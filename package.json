@@ -17,7 +17,8 @@
     "build:extension": "bun run build:shared && bun run --cwd apps/extension build",
     "lint": "biome lint . --error-on-warnings",
     "format": "biome format --write .",
-    "check": "biome check . --error-on-warnings"
+    "check": "biome check . --error-on-warnings",
+    "postinstall": "bun run --cwd apps/desktop install-electron"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
