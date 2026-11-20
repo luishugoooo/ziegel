@@ -1,11 +1,15 @@
 import {
   autocompletion,
+  type Completion,
   type CompletionContext,
+  startCompletion,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import {
   Annotation,
+  EditorSelection,
   EditorState,
+  type Range,
   StateEffect,
   StateField,
 } from '@codemirror/state';
@@ -14,30 +18,41 @@ import {
   type DecorationSet,
   EditorView,
   hoverTooltip,
+  type KeyBinding,
   WidgetType,
 } from '@codemirror/view';
-import { parseMapleLink, type SourceItem } from '@maple/shared';
+import {
+  type HighlightColor,
+  parseMapleLink,
+  type SourceItem,
+} from '@maple/shared';
 import {
   byline,
   citations,
+  type HighlightBlock,
   highlightActions,
   highlightBlocks,
   highlightColors,
   pageLabel,
   pageLinks,
+  parseMarkdownTable,
+  renderInlineNote,
 } from './note-markdown';
 
-interface NoteContext {
+export interface NoteContext {
   sources: SourceItem[];
   linkedSourceId?: string;
+  livePreview: boolean;
   jump: (sourceId: string, page: number, highlightId?: string) => void;
   openPdf: (sourceId: string) => void;
+  openExternal: (url: string) => void;
 }
 
-const configureNote = StateEffect.define<NoteContext>();
+export const configureNote = StateEffect.define<NoteContext>();
 export const remoteNote = Annotation.define<boolean>();
+export const noteInternalEdit = Annotation.define<boolean>();
 
-class PageLink extends WidgetType {
+class PageLinkWidget extends WidgetType {
   constructor(
     readonly label: string,
     readonly url: string,
@@ -47,13 +62,17 @@ class PageLink extends WidgetType {
     super();
   }
 
-  eq(widget: PageLink) {
+  eq(widget: PageLinkWidget) {
     return (
       widget.url === this.url &&
       widget.label === this.label &&
       widget.orphan === this.orphan &&
       widget.jump === this.jump
     );
+  }
+
+  ignoreEvent() {
+    return true;
   }
 
   toDOM() {
@@ -68,7 +87,9 @@ class PageLink extends WidgetType {
     button.className = 'page-link';
     button.textContent = this.label;
     button.addEventListener('mousedown', (event) => event.preventDefault());
-    button.addEventListener('click', () => {
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
       const link = parseMapleLink(this.url);
       if (link) this.jump(link.sourceId, link.page, link.highlightId);
     });
@@ -76,24 +97,326 @@ class PageLink extends WidgetType {
   }
 }
 
-class HighlightActions extends WidgetType {
-  constructor(readonly id: string) {
+class HighlightCapWidget extends WidgetType {
+  constructor(
+    readonly id: string,
+    readonly color: HighlightColor | undefined,
+  ) {
     super();
   }
 
-  eq(widget: HighlightActions) {
-    return widget.id === this.id;
+  eq(widget: HighlightCapWidget) {
+    return widget.id === this.id && widget.color === this.color;
+  }
+
+  ignoreEvent() {
+    return true;
   }
 
   toDOM() {
-    const wrapper = document.createElement('span');
-    wrapper.className = 'note-block-widget';
-    wrapper.innerHTML = highlightActions(this.id);
-    return wrapper;
+    const cap = document.createElement('div');
+    cap.className = 'hl-cap';
+    if (this.color) {
+      cap.dataset.color = this.color;
+      cap.innerHTML = highlightActions(this.id);
+    } else {
+      cap.setAttribute('data-orphan', '');
+      const badge = document.createElement('span');
+      badge.className = 'note-orphan-label';
+      badge.textContent = 'Highlight removed';
+      cap.append(badge);
+    }
+    return cap;
   }
 }
 
-function inCode(state: EditorState, position: number) {
+class HighlightFooterWidget extends WidgetType {
+  constructor(
+    readonly id: string,
+    readonly color: HighlightColor | undefined,
+    readonly hasAnnotation: boolean,
+    readonly metaEnd: number,
+  ) {
+    super();
+  }
+
+  eq(widget: HighlightFooterWidget) {
+    return (
+      widget.id === this.id &&
+      widget.color === this.color &&
+      widget.hasAnnotation === this.hasAnnotation &&
+      widget.metaEnd === this.metaEnd
+    );
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+
+  toDOM(view: EditorView) {
+    const foot = document.createElement('div');
+    foot.className = 'hl-foot';
+    if (this.color) foot.dataset.color = this.color;
+    else foot.setAttribute('data-orphan', '');
+
+    if (!this.hasAnnotation) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'hl-add-note';
+      button.textContent = 'Add a note…';
+      button.addEventListener('mousedown', (event) => event.preventDefault());
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const block = view.state
+          .field(noteState)
+          .blocks.find((candidate) => candidate.id === this.id);
+        if (!block) return;
+        const insertAt = block.metaEnd;
+        const existingBetween = view.state.sliceDoc(insertAt, block.bodyEnd);
+        const leadingNewlines = existingBetween.match(/^\n*/)?.[0].length ?? 0;
+        if (leadingNewlines >= 3) {
+          const target = Math.min(
+            insertAt + 2,
+            Math.max(insertAt, block.bodyEnd - 1),
+          );
+          view.dispatch({
+            selection: { anchor: target },
+            scrollIntoView: true,
+          });
+          view.focus();
+          return;
+        }
+        const needed = '\n'.repeat(3 - leadingNewlines);
+        view.dispatch({
+          changes: { from: insertAt, to: insertAt, insert: needed },
+          selection: { anchor: insertAt + 2 },
+          annotations: noteInternalEdit.of(true),
+          scrollIntoView: true,
+        });
+        view.focus();
+      });
+      foot.append(button);
+    }
+    return foot;
+  }
+}
+
+class BulletWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+
+  toDOM() {
+    const bullet = document.createElement('span');
+    bullet.className = 'note-bullet';
+    bullet.setAttribute('aria-hidden', 'true');
+    bullet.textContent = '•';
+    return bullet;
+  }
+}
+
+class TaskCheckboxWidget extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly markerFrom: number,
+    readonly markerTo: number,
+  ) {
+    super();
+  }
+
+  eq(widget: TaskCheckboxWidget) {
+    return (
+      widget.checked === this.checked &&
+      widget.markerFrom === this.markerFrom &&
+      widget.markerTo === this.markerTo
+    );
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+
+  toDOM(view: EditorView) {
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'note-task-checkbox';
+    input.checked = this.checked;
+    input.setAttribute(
+      'aria-label',
+      this.checked ? 'Mark task incomplete' : 'Mark task complete',
+    );
+    input.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+    });
+    input.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const current = view.state.sliceDoc(this.markerFrom, this.markerTo);
+      if (!/^\[[ xX]\]$/.test(current)) return;
+      const next = current[1] === ' ' ? '[x]' : '[ ]';
+      view.dispatch({
+        changes: { from: this.markerFrom, to: this.markerTo, insert: next },
+        userEvent: 'input',
+      });
+    });
+    return input;
+  }
+}
+
+class HorizontalRuleWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+
+  toDOM() {
+    const rule = document.createElement('span');
+    rule.className = 'note-hr-inline';
+    rule.setAttribute('aria-hidden', 'true');
+    return rule;
+  }
+}
+
+class CodeFenceWidget extends WidgetType {
+  constructor(
+    readonly kind: 'open' | 'close',
+    readonly language: string,
+  ) {
+    super();
+  }
+
+  eq(widget: CodeFenceWidget) {
+    return widget.kind === this.kind && widget.language === this.language;
+  }
+
+  toDOM() {
+    const span = document.createElement('span');
+    span.className =
+      this.kind === 'open'
+        ? 'note-codeblock-fence-label'
+        : 'note-codeblock-fence-end';
+    if (this.kind === 'open' && this.language) {
+      span.textContent = this.language;
+    }
+    return span;
+  }
+}
+
+class ImageChipWidget extends WidgetType {
+  constructor(readonly label: string) {
+    super();
+  }
+
+  eq(widget: ImageChipWidget) {
+    return widget.label === this.label;
+  }
+
+  toDOM() {
+    const chip = document.createElement('span');
+    chip.className = 'note-image-chip';
+    chip.innerHTML =
+      '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="M2.5 11.5 6 8l2.5 2.5 2-2 3 3"/></svg>';
+    const text = document.createElement('span');
+    text.textContent = this.label;
+    chip.append(text);
+    return chip;
+  }
+}
+
+class TableWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly tableFrom: number,
+    readonly sources: SourceItem[],
+    readonly linkedSourceId: string | undefined,
+  ) {
+    super();
+  }
+
+  eq(widget: TableWidget) {
+    return (
+      widget.source === this.source &&
+      widget.tableFrom === this.tableFrom &&
+      widget.sources === this.sources &&
+      widget.linkedSourceId === this.linkedSourceId
+    );
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+
+  toDOM(view: EditorView) {
+    const wrap = document.createElement('div');
+    wrap.className = 'note-table-wrap note-table-widget';
+    const parsed = parseMarkdownTable(this.source, this.tableFrom);
+    if (!parsed) {
+      wrap.textContent = this.source;
+      return wrap;
+    }
+    const table = document.createElement('table');
+    const thead = document.createElement('thead');
+    const headerRow = document.createElement('tr');
+    parsed.headers.forEach((cell, colIndex) => {
+      const th = document.createElement('th');
+      const align = parsed.alignments[colIndex];
+      if (align) th.style.textAlign = align;
+      th.dataset.cellPos = String(cell.to);
+      th.innerHTML = renderInlineNote(
+        cell.text,
+        this.sources,
+        this.linkedSourceId,
+      );
+      headerRow.append(th);
+    });
+    thead.append(headerRow);
+    table.append(thead);
+
+    const tbody = document.createElement('tbody');
+    for (const row of parsed.rows) {
+      const tr = document.createElement('tr');
+      row.forEach((cell, colIndex) => {
+        const td = document.createElement('td');
+        const align = parsed.alignments[colIndex];
+        if (align) td.style.textAlign = align;
+        td.dataset.cellPos = String(cell.to);
+        td.innerHTML = renderInlineNote(
+          cell.text,
+          this.sources,
+          this.linkedSourceId,
+        );
+        tr.append(td);
+      });
+      tbody.append(tr);
+    }
+    table.append(tbody);
+    wrap.append(table);
+
+    wrap.addEventListener('mousedown', (event) => {
+      if (!(event.target instanceof Element)) return;
+      if (
+        event.target.closest(
+          'a, button, [data-maple], [data-source], [data-external]',
+        )
+      )
+        return;
+      event.preventDefault();
+      const cell = event.target.closest<HTMLElement>('[data-cell-pos]');
+      const pos = cell?.dataset.cellPos
+        ? Number(cell.dataset.cellPos)
+        : this.tableFrom;
+      const clamped = Math.max(0, Math.min(view.state.doc.length, pos));
+      view.dispatch({
+        selection: { anchor: clamped },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+    return wrap;
+  }
+}
+
+export function inCode(state: EditorState, position: number) {
   for (
     let node = syntaxTree(state).resolveInner(position, 1);
     node.parent;
@@ -105,94 +428,733 @@ function inCode(state: EditorState, position: number) {
   return false;
 }
 
+function selectionTouchesRange(
+  state: EditorState,
+  from: number,
+  to: number,
+): boolean {
+  for (const range of state.selection.ranges) {
+    if (range.from <= to && range.to >= from) return true;
+  }
+  return false;
+}
+
+function selectionTouchesLines(
+  state: EditorState,
+  from: number,
+  to: number,
+): boolean {
+  const startLine = state.doc.lineAt(from).number;
+  const endLine = state.doc.lineAt(to).number;
+  for (const range of state.selection.ranges) {
+    const rStart = state.doc.lineAt(range.from).number;
+    const rEnd = state.doc.lineAt(range.to).number;
+    if (rStart <= endLine && rEnd >= startLine) return true;
+  }
+  return false;
+}
+
+function isSafeExternalUrl(url: string): boolean {
+  return /^(?:https?:\/\/|mailto:)/i.test(url.trim());
+}
+
 function decorate(state: EditorState, context: NoteContext) {
   const doc = state.doc.toString();
   const colors = highlightColors(context.sources);
   const blocks = highlightBlocks(doc);
-  const decorations = [];
-  const atomic = [];
+  const live = context.livePreview;
+  const decorations: Range<Decoration>[] = [];
+  const atomic: Range<Decoration>[] = [];
+  const replaced: { from: number; to: number }[] = [];
+
+  const overlapsReplaced = (from: number, to: number) =>
+    replaced.some((r) => from < r.to && to > r.from);
+
+  const insideReplaced = (from: number, to: number) =>
+    replaced.some((r) => r.from <= from && r.to >= to);
+
+  const addReplace = (
+    from: number,
+    to: number,
+    spec: Parameters<typeof Decoration.replace>[0],
+    makeAtomic = false,
+  ) => {
+    if (from >= to || overlapsReplaced(from, to)) return false;
+    const deco = Decoration.replace(spec).range(from, to);
+    decorations.push(deco);
+    if (makeAtomic) atomic.push(deco);
+    replaced.push({ from, to });
+    return true;
+  };
+
+  const addMark = (
+    from: number,
+    to: number,
+    spec: Parameters<typeof Decoration.mark>[0],
+  ) => {
+    if (from >= to || insideReplaced(from, to)) return;
+    decorations.push(Decoration.mark(spec).range(from, to));
+  };
+
+  // Track highlight quote ranges so generic blockquote styling doesn't double-border them.
+  const highlightQuoteLines = new Set<number>();
+
+  // 1. Synced Highlight Blocks
   for (const block of blocks) {
     const color = colors.get(block.id);
-    if (color)
-      decorations.push(
-        Decoration.widget({ widget: new HighlightActions(block.id) }).range(
-          block.bodyStart,
-        ),
+    const openLine = state.doc.lineAt(block.start);
+    const closeLine = state.doc.lineAt(block.end);
+    const quoteEndLine = state.doc.lineAt(block.quoteEnd);
+    const metaEndLine = state.doc.lineAt(block.metaEnd);
+
+    if (live) {
+      addReplace(
+        openLine.from,
+        openLine.to,
+        {
+          widget: new HighlightCapWidget(block.id, color),
+          block: true,
+        },
+        true,
       );
+      const hasCommentArea =
+        block.annotation.length > 0 ||
+        (block.bodyEnd > block.metaEnd + 2 &&
+          selectionTouchesRange(state, block.metaEnd + 1, block.bodyEnd - 1));
+      addReplace(
+        closeLine.from,
+        closeLine.to,
+        {
+          widget: new HighlightFooterWidget(
+            block.id,
+            color,
+            hasCommentArea,
+            block.metaEnd,
+          ),
+          block: true,
+        },
+        true,
+      );
+    }
+
     for (
-      let number = state.doc.lineAt(block.start).number;
-      number <= state.doc.lineAt(block.end).number;
-      number++
+      let lineNumber = openLine.number;
+      lineNumber <= closeLine.number;
+      lineNumber++
     ) {
-      const line = state.doc.line(number);
+      const line = state.doc.line(lineNumber);
+      const isMarker =
+        lineNumber === openLine.number || lineNumber === closeLine.number;
+      if (live && isMarker) continue;
+
+      let roleClass: string;
+      if (isMarker) {
+        roleClass = 'hl-marker';
+      } else if (lineNumber <= quoteEndLine.number) {
+        roleClass = 'hl-quote';
+        highlightQuoteLines.add(lineNumber);
+        if (live) {
+          const quotePrefix = /^[ \t]*>[ \t]?/.exec(line.text);
+          if (quotePrefix) {
+            addReplace(line.from, line.from + quotePrefix[0].length, {});
+          }
+        }
+      } else if (lineNumber < metaEndLine.number && !line.text.trim()) {
+        roleClass = 'hl-spacer';
+      } else if (lineNumber <= metaEndLine.number) {
+        roleClass = 'hl-meta';
+      } else {
+        roleClass = line.text.trim()
+          ? 'hl-comment'
+          : 'hl-comment hl-comment-empty';
+      }
+
+      const extraClasses = [
+        'hl-block',
+        roleClass,
+        !live ? 'hl-source' : '',
+        !live && lineNumber === openLine.number ? 'hl-source-first' : '',
+        !live && lineNumber === closeLine.number ? 'hl-source-last' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
       decorations.push(
         Decoration.line({
           attributes: {
-            class: `hl-block ${line.from < block.bodyStart || line.from >= block.bodyEnd ? 'hl-marker' : line.to <= block.quoteEnd ? 'hl-quote' : 'hl-comment'}`,
+            class: extraClasses,
             ...(color ? { 'data-color': color } : { 'data-orphan': '' }),
           },
         }).range(line.from),
       );
     }
   }
-  const active = new Set(
-    state.selection.ranges.map(({ head }) => state.doc.lineAt(head).number),
-  );
-  for (const match of doc.matchAll(/^ {0,3}(#{1,6})[ \t]+.+$/gm)) {
-    if (inCode(state, match.index)) continue;
-    const line = state.doc.lineAt(match.index);
-    decorations.push(
-      Decoration.line({ class: `note-heading note-h${match[1].length}` }).range(
-        line.from,
-      ),
-    );
-    if (!active.has(line.number)) {
-      const marker = /^ {0,3}#{1,6}[ \t]+/.exec(match[0]);
-      if (marker)
-        decorations.push(
-          Decoration.replace({}).range(line.from, line.from + marker[0].length),
-        );
-    }
-  }
-  const links: { start: number; end: number }[] = [];
+
+  // 2. Maple page-jump links
   let blockIndex = 0;
+  const mapleLinks: { start: number; end: number }[] = [];
   for (const match of doc.matchAll(pageLinks)) {
-    if (inCode(state, match.index)) continue;
+    const from = match.index ?? 0;
+    if (inCode(state, from)) continue;
     const url = match[1] ?? match[2];
     const link = parseMapleLink(url);
     if (!link) continue;
-    const from = match.index;
     const to = from + match[0].length;
     while (blocks[blockIndex] && blocks[blockIndex].end < from) blockIndex++;
     const block = blocks[blockIndex];
-    const orphan = block && block.start <= from && !colors.has(block.id);
-    const widget = Decoration.replace({
-      widget: new PageLink(
-        pageLabel(link, context.sources, context.linkedSourceId),
-        url,
-        context.jump,
-        Boolean(orphan),
-      ),
-    }).range(from, to);
-    decorations.push(widget);
-    atomic.push(widget);
-    links.push({ start: from, end: to });
+    const orphan = Boolean(
+      block && block.start <= from && !colors.has(block.id),
+    );
+    mapleLinks.push({ start: from, end: to });
+
+    if (live) {
+      addReplace(
+        from,
+        to,
+        {
+          widget: new PageLinkWidget(
+            pageLabel(link, context.sources, context.linkedSourceId),
+            url,
+            context.jump,
+            orphan,
+          ),
+        },
+        true,
+      );
+    } else {
+      addMark(from, to, {
+        class: orphan ? 'note-orphan-label' : 'note-link',
+        attributes: { 'data-maple': url },
+      });
+    }
   }
-  let linkIndex = 0;
-  for (const match of doc.matchAll(citations)) {
-    while (links[linkIndex] && links[linkIndex].end <= match.index) linkIndex++;
-    if (
-      inCode(state, match.index) ||
-      (links[linkIndex] && links[linkIndex].start <= match.index)
-    )
-      continue;
+
+  const overlapsMapleLink = (from: number, to: number) =>
+    mapleLinks.some((link) => from < link.end && to > link.start);
+
+  // 3. Markdown AST Live Preview & Syntax Styling
+  const tree = syntaxTree(state);
+  const blockquoteLines = new Map<number, number>();
+
+  tree.iterate({
+    enter(node) {
+      if (node.from < node.to && insideReplaced(node.from, node.to))
+        return false;
+
+      // Fenced Code Blocks
+      if (node.name === 'FencedCode') {
+        const startLine = state.doc.lineAt(node.from);
+        const endLine = state.doc.lineAt(node.to);
+        const codeInfoNode = node.node.getChild('CodeInfo');
+        const language = codeInfoNode
+          ? state.sliceDoc(codeInfoNode.from, codeInfoNode.to).trim()
+          : '';
+        const hasClosingFence =
+          endLine.number > startLine.number &&
+          /^ {0,3}(?:`{3,}|~{3,})[ \t]*$/.test(endLine.text);
+
+        for (let ln = startLine.number; ln <= endLine.number; ln++) {
+          const line = state.doc.line(ln);
+          const isOpen = ln === startLine.number;
+          const isClose = hasClosingFence && ln === endLine.number;
+          const active = selectionTouchesLines(state, line.from, line.to);
+          const cls = [
+            'note-codeblock-line',
+            isOpen ? 'note-codeblock-first' : '',
+            ln === endLine.number ? 'note-codeblock-last' : '',
+            isOpen || isClose ? 'note-codeblock-fence' : '',
+            live && !active && (isOpen || isClose)
+              ? 'note-codeblock-fence-hidden'
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          decorations.push(
+            Decoration.line({ attributes: { class: cls } }).range(line.from),
+          );
+
+          if (isOpen || isClose) {
+            if (live && !active && line.from < line.to) {
+              addReplace(line.from, line.to, {
+                widget: new CodeFenceWidget(
+                  isOpen ? 'open' : 'close',
+                  isOpen ? language : '',
+                ),
+              });
+            } else if (line.from < line.to) {
+              addMark(line.from, line.to, { class: 'note-syntax' });
+            }
+          }
+        }
+        return false;
+      }
+
+      // Indented Code Blocks
+      if (node.name === 'CodeBlock') {
+        const startLine = state.doc.lineAt(node.from);
+        const endLine = state.doc.lineAt(node.to);
+        for (let ln = startLine.number; ln <= endLine.number; ln++) {
+          const line = state.doc.line(ln);
+          const cls = [
+            'note-codeblock-line',
+            ln === startLine.number ? 'note-codeblock-first' : '',
+            ln === endLine.number ? 'note-codeblock-last' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          decorations.push(
+            Decoration.line({ attributes: { class: cls } }).range(line.from),
+          );
+        }
+        return false;
+      }
+
+      // Inline Code
+      if (node.name === 'InlineCode') {
+        const marks = node.node.getChildren('CodeMark');
+        if (marks.length >= 2) {
+          const open = marks[0];
+          const close = marks[marks.length - 1];
+          const active =
+            !live || selectionTouchesRange(state, node.from, node.to);
+          if (open.to < close.from) {
+            addMark(open.to, close.from, { class: 'note-inline-code' });
+          }
+          if (active) {
+            addMark(open.from, open.to, {
+              class: 'note-syntax note-inline-code-mark',
+            });
+            addMark(close.from, close.to, {
+              class: 'note-syntax note-inline-code-mark',
+            });
+          } else {
+            addReplace(open.from, open.to, {});
+            addReplace(close.from, close.to, {});
+          }
+        }
+        return false;
+      }
+
+      // GFM Tables
+      if (node.name === 'Table') {
+        const active =
+          !live || selectionTouchesLines(state, node.from, node.to);
+        if (!active) {
+          const source = state.sliceDoc(node.from, node.to);
+          if (parseMarkdownTable(source, node.from)) {
+            addReplace(
+              node.from,
+              node.to,
+              {
+                widget: new TableWidget(
+                  source,
+                  node.from,
+                  context.sources,
+                  context.linkedSourceId,
+                ),
+                block: true,
+              },
+              true,
+            );
+            return false;
+          }
+        }
+        const startLine = state.doc.lineAt(node.from);
+        const endLine = state.doc.lineAt(node.to);
+        for (let ln = startLine.number; ln <= endLine.number; ln++) {
+          const line = state.doc.line(ln);
+          decorations.push(
+            Decoration.line({
+              attributes: {
+                class: `note-table-source${ln === startLine.number ? ' note-table-source-header' : ''}`,
+              },
+            }).range(line.from),
+          );
+        }
+        return true;
+      }
+
+      if (node.name === 'TableDelimiter') {
+        addMark(node.from, node.to, { class: 'note-syntax' });
+        return false;
+      }
+
+      // ATX Headings (# to ######)
+      if (/^ATXHeading([1-6])$/.test(node.name)) {
+        const level = Number(node.name.slice(-1));
+        const line = state.doc.lineAt(node.from);
+        decorations.push(
+          Decoration.line({
+            attributes: { class: `note-heading note-h${level}` },
+          }).range(line.from),
+        );
+        const marks = node.node.getChildren('HeaderMark');
+        const openMark = marks[0];
+        if (openMark) {
+          let markEnd = openMark.to;
+          while (
+            markEnd < line.to &&
+            (doc[markEnd] === ' ' || doc[markEnd] === '\t')
+          ) {
+            markEnd++;
+          }
+          const hasText =
+            line.text.slice(markEnd - line.from).trim().length > 0;
+          const active =
+            !live || selectionTouchesLines(state, line.from, line.to);
+          if (active || !hasText) {
+            addMark(openMark.from, markEnd, { class: 'note-heading-mark' });
+          } else {
+            addReplace(line.from, markEnd, {});
+          }
+        }
+        if (marks.length > 1) {
+          const closeMark = marks[marks.length - 1];
+          const active =
+            !live || selectionTouchesLines(state, line.from, line.to);
+          if (active) {
+            addMark(closeMark.from, closeMark.to, {
+              class: 'note-heading-mark',
+            });
+          } else {
+            let hideFrom = closeMark.from;
+            while (
+              hideFrom > line.from &&
+              (doc[hideFrom - 1] === ' ' || doc[hideFrom - 1] === '\t')
+            ) {
+              hideFrom--;
+            }
+            addReplace(hideFrom, closeMark.to, {});
+          }
+        }
+        return true;
+      }
+
+      // Setext Headings (=== / ---)
+      if (node.name === 'SetextHeading1' || node.name === 'SetextHeading2') {
+        const level = node.name.endsWith('1') ? 1 : 2;
+        const headerMark = node.node.getChild('HeaderMark');
+        const startLine = state.doc.lineAt(node.from);
+        const markLine = headerMark
+          ? state.doc.lineAt(headerMark.from)
+          : state.doc.lineAt(node.to);
+        for (let ln = startLine.number; ln < markLine.number; ln++) {
+          const line = state.doc.line(ln);
+          decorations.push(
+            Decoration.line({
+              attributes: { class: `note-heading note-h${level}` },
+            }).range(line.from),
+          );
+        }
+        if (headerMark) {
+          addMark(headerMark.from, headerMark.to, { class: 'note-syntax' });
+        }
+        return true;
+      }
+
+      // Horizontal Rule (---, ***, ___)
+      if (node.name === 'HorizontalRule') {
+        const line = state.doc.lineAt(node.from);
+        const active =
+          !live || selectionTouchesLines(state, line.from, line.to);
+        decorations.push(
+          Decoration.line({
+            attributes: { class: 'note-hr-line' },
+          }).range(line.from),
+        );
+        if (active) {
+          addMark(node.from, node.to, { class: 'note-syntax' });
+        } else {
+          addReplace(node.from, node.to, {
+            widget: new HorizontalRuleWidget(),
+          });
+        }
+        return false;
+      }
+
+      // Blockquotes (outside synced highlight quote blocks)
+      if (node.name === 'Blockquote') {
+        const startLine = state.doc.lineAt(node.from);
+        const endLine = state.doc.lineAt(node.to);
+        for (let ln = startLine.number; ln <= endLine.number; ln++) {
+          if (highlightQuoteLines.has(ln)) continue;
+          blockquoteLines.set(ln, (blockquoteLines.get(ln) ?? 0) + 1);
+        }
+        return true;
+      }
+
+      if (node.name === 'QuoteMark') {
+        const line = state.doc.lineAt(node.from);
+        if (highlightQuoteLines.has(line.number)) return false;
+        const active =
+          !live || selectionTouchesLines(state, line.from, line.to);
+        let markEnd = node.to;
+        if (markEnd < line.to && doc[markEnd] === ' ') markEnd++;
+        if (active) {
+          addMark(node.from, markEnd, { class: 'note-syntax' });
+        } else {
+          addReplace(node.from, markEnd, {});
+        }
+        return false;
+      }
+
+      // List Items (Bullets, Ordered Lists, Interactive Task Checkboxes)
+      if (node.name === 'ListItem') {
+        const listMark = node.node.getChild('ListMark');
+        if (!listMark) return true;
+        const line = state.doc.lineAt(listMark.from);
+        const task = node.node.getChild('Task');
+        const taskMarker = task?.getChild('TaskMarker');
+
+        if (taskMarker) {
+          const markerText = state.sliceDoc(taskMarker.from, taskMarker.to);
+          const checked = markerText[1] === 'x' || markerText[1] === 'X';
+          const active =
+            !live || selectionTouchesRange(state, listMark.from, taskMarker.to);
+          if (active) {
+            addMark(listMark.from, taskMarker.to, { class: 'note-syntax' });
+          } else {
+            addReplace(
+              listMark.from,
+              taskMarker.to,
+              {
+                widget: new TaskCheckboxWidget(
+                  checked,
+                  taskMarker.from,
+                  taskMarker.to,
+                ),
+              },
+              true,
+            );
+          }
+          if (checked) {
+            const textStart = Math.min(taskMarker.to + 1, line.to);
+            if (textStart < line.to) {
+              addMark(textStart, line.to, { class: 'note-task-done' });
+            }
+          }
+          return true;
+        }
+
+        const markText = state.sliceDoc(listMark.from, listMark.to);
+        const isBullet =
+          markText === '-' || markText === '*' || markText === '+';
+        if (isBullet) {
+          const active =
+            !live ||
+            selectionTouchesRange(
+              state,
+              listMark.from,
+              Math.min(listMark.to + 1, line.to),
+            );
+          if (active) {
+            addMark(listMark.from, listMark.to, { class: 'note-list-mark' });
+          } else {
+            addReplace(listMark.from, listMark.to, {
+              widget: new BulletWidget(),
+            });
+          }
+        } else {
+          addMark(listMark.from, listMark.to, { class: 'note-list-mark' });
+        }
+        return true;
+      }
+
+      // Strong Emphasis (**bold** / __bold__)
+      if (node.name === 'StrongEmphasis') {
+        const marks = node.node.getChildren('EmphasisMark');
+        if (marks.length >= 2) {
+          const open = marks[0];
+          const close = marks[marks.length - 1];
+          const active =
+            !live || selectionTouchesRange(state, node.from, node.to);
+          if (open.to < close.from) {
+            addMark(open.to, close.from, { class: 'note-strong' });
+          }
+          if (active) {
+            addMark(open.from, open.to, { class: 'note-syntax' });
+            addMark(close.from, close.to, { class: 'note-syntax' });
+          } else {
+            addReplace(open.from, open.to, {});
+            addReplace(close.from, close.to, {});
+          }
+        }
+        return true;
+      }
+
+      // Emphasis (*italic* / _italic_)
+      if (node.name === 'Emphasis') {
+        const marks = node.node.getChildren('EmphasisMark');
+        if (marks.length >= 2) {
+          const open = marks[0];
+          const close = marks[marks.length - 1];
+          const active =
+            !live || selectionTouchesRange(state, node.from, node.to);
+          if (open.to < close.from) {
+            addMark(open.to, close.from, { class: 'note-em' });
+          }
+          if (active) {
+            addMark(open.from, open.to, { class: 'note-syntax' });
+            addMark(close.from, close.to, { class: 'note-syntax' });
+          } else {
+            addReplace(open.from, open.to, {});
+            addReplace(close.from, close.to, {});
+          }
+        }
+        return true;
+      }
+
+      // Strikethrough (~~text~~)
+      if (node.name === 'Strikethrough') {
+        const marks = node.node.getChildren('StrikethroughMark');
+        if (marks.length >= 2) {
+          const open = marks[0];
+          const close = marks[marks.length - 1];
+          const active =
+            !live || selectionTouchesRange(state, node.from, node.to);
+          if (open.to < close.from) {
+            addMark(open.to, close.from, { class: 'note-strike' });
+          }
+          if (active) {
+            addMark(open.from, open.to, { class: 'note-syntax' });
+            addMark(close.from, close.to, { class: 'note-syntax' });
+          } else {
+            addReplace(open.from, open.to, {});
+            addReplace(close.from, close.to, {});
+          }
+        }
+        return true;
+      }
+
+      // Escape (\*, \#, \[)
+      if (node.name === 'Escape' && node.to - node.from === 2) {
+        const active =
+          !live || selectionTouchesRange(state, node.from, node.to);
+        if (active) {
+          addMark(node.from, node.from + 1, { class: 'note-syntax' });
+        } else {
+          addReplace(node.from, node.from + 1, {});
+        }
+        return false;
+      }
+
+      // Inline Links [label](url)
+      if (node.name === 'Link') {
+        if (overlapsMapleLink(node.from, node.to)) return false;
+        const urlNode = node.node.getChild('URL');
+        const linkMarks = node.node.getChildren('LinkMark');
+        if (!urlNode || linkMarks.length < 2) return true;
+        const rawUrl = state.sliceDoc(urlNode.from, urlNode.to).trim();
+        if (parseMapleLink(rawUrl)) return false;
+        const openBracket = linkMarks[0];
+        const closeBracket = linkMarks.find(
+          (mark) =>
+            mark.from > openBracket.to &&
+            state.sliceDoc(mark.from, mark.to) === ']',
+        );
+        if (!closeBracket) return true;
+
+        const labelFrom = openBracket.to;
+        const labelTo = closeBracket.from;
+        const active =
+          !live || selectionTouchesRange(state, node.from, node.to);
+        const safeHref = isSafeExternalUrl(rawUrl) ? rawUrl : undefined;
+
+        if (labelFrom < labelTo) {
+          addMark(labelFrom, labelTo, {
+            class: 'note-link',
+            attributes: safeHref ? { 'data-href': safeHref } : undefined,
+          });
+        }
+        if (active) {
+          addMark(openBracket.from, openBracket.to, { class: 'note-syntax' });
+          addMark(closeBracket.from, node.to, { class: 'note-url' });
+        } else {
+          addReplace(openBracket.from, openBracket.to, {});
+          addReplace(closeBracket.from, node.to, {});
+        }
+        return true;
+      }
+
+      // Autolinks (<https://...>)
+      if (node.name === 'Autolink') {
+        if (overlapsMapleLink(node.from, node.to)) return false;
+        const urlNode = node.node.getChild('URL');
+        const rawUrl = urlNode
+          ? state.sliceDoc(urlNode.from, urlNode.to).trim()
+          : state.sliceDoc(node.from + 1, node.to - 1).trim();
+        const safeHref = isSafeExternalUrl(rawUrl) ? rawUrl : undefined;
+        const active =
+          !live || selectionTouchesRange(state, node.from, node.to);
+        if (urlNode) {
+          addMark(urlNode.from, urlNode.to, {
+            class: 'note-link',
+            attributes: safeHref ? { 'data-href': safeHref } : undefined,
+          });
+          if (active) {
+            addMark(node.from, urlNode.from, { class: 'note-syntax' });
+            addMark(urlNode.to, node.to, { class: 'note-syntax' });
+          } else {
+            addReplace(node.from, urlNode.from, {});
+            addReplace(urlNode.to, node.to, {});
+          }
+        }
+        return false;
+      }
+
+      // Images ![alt](url)
+      if (node.name === 'Image') {
+        const active =
+          !live || selectionTouchesRange(state, node.from, node.to);
+        if (active) {
+          addMark(node.from, node.to, { class: 'note-url' });
+        } else {
+          const raw = state.sliceDoc(node.from, node.to);
+          const altMatch = /^!\[([^\]]*)\]\(([^)]*)\)/.exec(raw);
+          const label =
+            altMatch?.[1]?.trim() ||
+            altMatch?.[2]?.trim().split('/').at(-1) ||
+            'Image';
+          addReplace(node.from, node.to, {
+            widget: new ImageChipWidget(label),
+          });
+        }
+        return false;
+      }
+
+      return true;
+    },
+  });
+
+  // Apply collected blockquote line decorations once per line
+  for (const [lineNumber, depth] of blockquoteLines) {
+    const line = state.doc.line(lineNumber);
+    if (line.from < line.to && insideReplaced(line.from, line.to)) continue;
     decorations.push(
-      Decoration.mark({ class: 'note-citation' }).range(
-        match.index,
-        match.index + match[0].length,
-      ),
+      Decoration.line({
+        attributes: {
+          class: `note-blockquote${depth > 1 ? ' note-blockquote-nested' : ''}`,
+        },
+      }).range(line.from),
     );
   }
+
+  // 4. @citekey citations
+  for (const match of doc.matchAll(citations)) {
+    const from = match.index ?? 0;
+    const to = from + match[0].length;
+    if (
+      inCode(state, from) ||
+      overlapsMapleLink(from, to) ||
+      overlapsReplaced(from, to)
+    )
+      continue;
+    addMark(from, to, {
+      class: 'note-citation',
+      attributes: { 'data-citekey': match[1] },
+    });
+  }
+
   return {
     decorations: Decoration.set(decorations, true),
     atomic: Decoration.set(atomic, true),
@@ -200,17 +1162,19 @@ function decorate(state: EditorState, context: NoteContext) {
   };
 }
 
-const noteState = StateField.define<{
+export const noteState = StateField.define<{
   context: NoteContext;
   decorations: DecorationSet;
   atomic: DecorationSet;
-  blocks: ReturnType<typeof highlightBlocks>;
+  blocks: HighlightBlock[];
 }>({
   create: (state) => {
     const context: NoteContext = {
       sources: [],
+      livePreview: true,
       jump: () => {},
       openPdf: () => {},
+      openExternal: () => {},
     };
     return { context, ...decorate(state, context) };
   },
@@ -218,8 +1182,11 @@ const noteState = StateField.define<{
     const context =
       transaction.effects.find((effect) => effect.is(configureNote))?.value ??
       value.context;
+    const treeChanged =
+      syntaxTree(transaction.startState) !== syntaxTree(transaction.state);
     return transaction.docChanged ||
       transaction.selection ||
+      treeChanged ||
       context !== value.context
       ? { context, ...decorate(transaction.state, context) }
       : value;
@@ -230,146 +1197,531 @@ const noteState = StateField.define<{
   ],
 });
 
-const slashCommands = [
-  { label: 'Heading 2', apply: '## ' },
-  { label: 'Heading 3', apply: '### ' },
-  { label: 'Bullet list', apply: '- ' },
-  { label: 'Quote', apply: '> ' },
-  { label: 'Citation', apply: '@' },
-  { label: 'Divider', apply: '---\n' },
+interface SlashCommand {
+  label: string;
+  detail: string;
+  apply: (
+    view: EditorView,
+    completion: Completion,
+    from: number,
+    to: number,
+  ) => void;
+}
+
+function insertSnippet(
+  snippet: string,
+  cursorOffset = snippet.length,
+  triggerCompletion = false,
+) {
+  return (
+    view: EditorView,
+    _completion: Completion,
+    from: number,
+    to: number,
+  ) => {
+    const start = from - 1;
+    view.dispatch({
+      changes: { from: start, to, insert: snippet },
+      selection: { anchor: start + cursorOffset },
+      userEvent: 'input.complete',
+    });
+    if (triggerCompletion) {
+      queueMicrotask(() => startCompletion(view));
+    }
+  };
+}
+
+const slashCommands: SlashCommand[] = [
+  { label: 'Heading 1', detail: '#', apply: insertSnippet('# ') },
+  { label: 'Heading 2', detail: '##', apply: insertSnippet('## ') },
+  { label: 'Heading 3', detail: '###', apply: insertSnippet('### ') },
+  { label: 'Bullet list', detail: '-', apply: insertSnippet('- ') },
+  { label: 'Numbered list', detail: '1.', apply: insertSnippet('1. ') },
+  { label: 'Task list', detail: '[ ]', apply: insertSnippet('- [ ] ') },
+  { label: 'Quote', detail: '>', apply: insertSnippet('> ') },
+  { label: 'Code block', detail: '```', apply: insertSnippet('```\n\n```', 4) },
+  {
+    label: 'Table',
+    detail: '| |',
+    apply: insertSnippet('| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', 2),
+  },
+  { label: 'Divider', detail: '---', apply: insertSnippet('---\n') },
+  { label: 'Citation', detail: '@', apply: insertSnippet('@', 1, true) },
 ];
 
 function complete(context: CompletionContext) {
-  const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z]*/);
+  const line = context.state.doc.lineAt(context.pos);
+  const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9 ]*/);
   if (
     slash &&
+    !inCode(context.state, slash.from) &&
     /^\s*\//.test(slash.text) &&
-    /^(?:\s|>)*$/.test(
-      context.state.doc
-        .lineAt(context.pos)
-        .text.slice(0, slash.from - context.state.doc.lineAt(context.pos).from),
-    )
+    /^(?:\s|>)*$/.test(line.text.slice(0, slash.from - line.from))
   ) {
     return {
       from: slash.from + slash.text.indexOf('/') + 1,
       options: slashCommands.map((command) => ({
         label: command.label,
-        apply: (
-          view: EditorView,
-          _completion: unknown,
-          from: number,
-          to: number,
-        ) => {
-          view.dispatch({
-            changes: { from: from - 1, to, insert: command.apply },
-            selection: { anchor: from - 1 + command.apply.length },
-            userEvent: 'input.complete',
-          });
-        },
+        detail: command.detail,
+        apply: command.apply,
       })),
     };
   }
+
   const cite = context.matchBefore(/@[\p{L}\p{N}_:.+/-]*/u);
   if (!cite || inCode(context.state, cite.from)) return null;
+  const charBefore =
+    cite.from > line.from
+      ? context.state.sliceDoc(cite.from - 1, cite.from)
+      : '';
+  if (charBefore && /[\p{L}\p{N}_.@]/u.test(charBefore)) return null;
+
+  const query = cite.text.slice(1).toLowerCase();
+  const sources = context.state.field(noteState).context.sources;
+  const matched = sources.filter((source) => {
+    if (!query) return true;
+    const haystack = [source.citekey, source.title, byline(source)]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+
   return {
     from: cite.from + 1,
-    options: context.state.field(noteState).context.sources.map((source) => ({
+    filter: false,
+    options: matched.map((source) => ({
       label: source.citekey,
-      detail: source.title,
+      detail: [byline(source), source.title].filter(Boolean).join(' · '),
       type: 'reference',
+      apply: source.citekey,
     })),
   };
 }
+
+export function toggleWrap(marker: string) {
+  return (view: EditorView): boolean => {
+    const { state } = view;
+    const len = marker.length;
+    const changes: { from: number; to: number; insert: string }[] = [];
+    let delta = 0;
+    const nextRanges: { anchor: number; head: number }[] = [];
+
+    for (const range of state.selection.ranges) {
+      let from = range.from;
+      let to = range.to;
+      let expandedWord = false;
+      if (from === to) {
+        const word = state.wordAt(from);
+        if (word) {
+          from = word.from;
+          to = word.to;
+          expandedWord = true;
+        }
+      }
+
+      const before = state.sliceDoc(Math.max(0, from - len), from);
+      const after = state.sliceDoc(to, Math.min(state.doc.length, to + len));
+      const selected = state.sliceDoc(from, to);
+
+      if (
+        before === marker &&
+        after === marker &&
+        (from < to || expandedWord)
+      ) {
+        changes.push({ from: from - len, to: from, insert: '' });
+        changes.push({ from: to, to: to + len, insert: '' });
+        if (expandedWord) {
+          const cursor = range.head - len + delta;
+          nextRanges.push({ anchor: cursor, head: cursor });
+        } else {
+          nextRanges.push({
+            anchor: from - len + delta,
+            head: to - len + delta,
+          });
+        }
+        delta -= len * 2;
+      } else if (
+        !expandedWord &&
+        selected.length >= len * 2 &&
+        selected.startsWith(marker) &&
+        selected.endsWith(marker)
+      ) {
+        const inner = selected.slice(len, -len);
+        changes.push({ from, to, insert: inner });
+        nextRanges.push({
+          anchor: from + delta,
+          head: from + inner.length + delta,
+        });
+        delta -= len * 2;
+      } else if (from === to) {
+        changes.push({ from, to, insert: marker + marker });
+        const cursor = from + len + delta;
+        nextRanges.push({ anchor: cursor, head: cursor });
+        delta += len * 2;
+      } else {
+        changes.push({ from, to, insert: `${marker}${selected}${marker}` });
+        if (expandedWord) {
+          const cursor = range.head + len + delta;
+          nextRanges.push({ anchor: cursor, head: cursor });
+        } else {
+          nextRanges.push({
+            anchor: from + len + delta,
+            head: to + len + delta,
+          });
+        }
+        delta += len * 2;
+      }
+    }
+
+    view.dispatch({
+      changes,
+      selection: EditorSelection.create(
+        nextRanges.map((r) => EditorSelection.range(r.anchor, r.head)),
+        state.selection.mainIndex,
+      ),
+      userEvent: 'input',
+    });
+    return true;
+  };
+}
+
+export function insertMarkdownLink(view: EditorView): boolean {
+  const { state } = view;
+  const { from, to } = state.selection.main;
+  const selected = state.sliceDoc(from, to);
+  if (selected && isSafeExternalUrl(selected)) {
+    const insert = `[](${selected})`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + 1 },
+      userEvent: 'input',
+    });
+    return true;
+  }
+  if (selected) {
+    const insert = `[${selected}](https://)`;
+    const urlStart = from + selected.length + 3;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: urlStart, head: urlStart + 8 },
+      userEvent: 'input',
+    });
+    return true;
+  }
+  const insert = '[](https://)';
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + 1 },
+    userEvent: 'input',
+  });
+  return true;
+}
+
+const listLinePattern = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/;
+
+export function indentListItem(view: EditorView): boolean {
+  const { state } = view;
+  const lines = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const start = state.doc.lineAt(range.from).number;
+    const end = state.doc.lineAt(range.to).number;
+    for (let ln = start; ln <= end; ln++) lines.add(ln);
+  }
+  const listLines = [...lines]
+    .map((ln) => state.doc.line(ln))
+    .filter((line) => listLinePattern.test(line.text));
+  if (!listLines.length) return false;
+  view.dispatch({
+    changes: listLines.map((line) => ({ from: line.from, insert: '  ' })),
+    userEvent: 'input.indent',
+  });
+  return true;
+}
+
+export function outdentListItem(view: EditorView): boolean {
+  const { state } = view;
+  const lines = new Set<number>();
+  for (const range of state.selection.ranges) {
+    const start = state.doc.lineAt(range.from).number;
+    const end = state.doc.lineAt(range.to).number;
+    for (let ln = start; ln <= end; ln++) lines.add(ln);
+  }
+  const changes: { from: number; to: number }[] = [];
+  for (const ln of lines) {
+    const line = state.doc.line(ln);
+    const indent = /^(?: {1,2}|\t)/.exec(line.text);
+    if (indent) {
+      changes.push({ from: line.from, to: line.from + indent[0].length });
+    }
+  }
+  if (!changes.length) return false;
+  view.dispatch({ changes, userEvent: 'delete.dedent' });
+  return true;
+}
+
+export const noteFormattingKeymap: KeyBinding[] = [
+  { key: 'Mod-Shift-b', run: toggleWrap('**') },
+  { key: 'Mod-i', run: toggleWrap('*') },
+  { key: 'Mod-Shift-x', run: toggleWrap('~~') },
+  { key: 'Mod-`', run: toggleWrap('`') },
+  { key: 'Mod-Shift-k', run: insertMarkdownLink },
+  { key: 'Tab', run: indentListItem },
+  { key: 'Shift-Tab', run: outdentListItem },
+];
+
+const wrapPairs: Record<string, [string, string]> = {
+  '*': ['*', '*'],
+  _: ['_', '_'],
+  '`': ['`', '`'],
+  '~': ['~', '~'],
+  '(': ['(', ')'],
+  '[': ['[', ']'],
+};
+
+const autoWrapSelection = EditorView.inputHandler.of((view, from, to, text) => {
+  if (from >= to || text.length !== 1) return false;
+  const pair = wrapPairs[text];
+  if (!pair) return false;
+  const [open, close] = pair;
+  const selected = view.state.sliceDoc(from, to);
+  view.dispatch({
+    changes: { from, to, insert: open + selected + close },
+    selection: { anchor: from + open.length, head: to + open.length },
+    userEvent: 'input.type',
+  });
+  return true;
+});
 
 export function refreshNotes(view: EditorView, context: NoteContext) {
   view.dispatch({ effects: configureNote.of(context) });
 }
 
+function flashHighlightBlock(view: EditorView, pos: number) {
+  const blocks = view.state.field(noteState).blocks;
+  const block = blocks.find((b) => pos >= b.start && pos <= b.end);
+  if (!block) return;
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const duration = reducedMotion ? 0 : 300;
+  const probe = Math.min(view.state.doc.length, Math.max(block.bodyStart, pos));
+  const { node } = view.domAtPos(probe);
+  const el = (node instanceof Element ? node : node.parentElement)?.closest(
+    '.hl-block',
+  );
+  el?.animate(
+    [{ borderLeftColor: 'var(--primary)' }, { borderLeftColor: 'var(--hl)' }],
+    { duration },
+  );
+}
+
+function isProtectedChange(
+  doc: EditorState['doc'],
+  blocks: HighlightBlock[],
+  fromA: number,
+  toA: number,
+  inserted: string,
+): boolean {
+  for (const block of blocks) {
+    // 1. Opening marker, quote, spacer, and page link [block.start, block.metaEnd]
+    if (fromA === toA) {
+      if (fromA === block.start && !inserted.endsWith('\n')) return true;
+      if (fromA > block.start && fromA < block.metaEnd) return true;
+      if (fromA === block.metaEnd && !inserted.startsWith('\n')) return true;
+    } else if (fromA < block.metaEnd && toA > block.start) {
+      return true;
+    }
+
+    // 2. Closing marker [block.bodyEnd, block.end]
+    if (fromA === toA) {
+      if (fromA === block.bodyEnd && !inserted.endsWith('\n')) return true;
+      if (fromA > block.bodyEnd && fromA < block.end) return true;
+      if (fromA === block.end && !inserted.startsWith('\n')) return true;
+    } else {
+      if (fromA < block.end && toA > block.bodyEnd) return true;
+      // Prevent forward-deleting the newline immediately before <!-- /maple:hl:... -->
+      if (
+        fromA < block.bodyEnd &&
+        toA === block.bodyEnd &&
+        block.bodyEnd > 0 &&
+        doc.sliceString(block.bodyEnd - 1, block.bodyEnd) === '\n' &&
+        !inserted.endsWith('\n')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function protectHighlightQuotes() {
+  return EditorState.transactionFilter.of((transaction) => {
+    if (
+      !transaction.docChanged ||
+      transaction.annotation(remoteNote) ||
+      transaction.annotation(noteInternalEdit)
+    )
+      return transaction;
+    const blocks = transaction.startState.field(noteState).blocks;
+    if (!blocks.length) return transaction;
+    let blocked = false;
+    transaction.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      if (
+        !blocked &&
+        isProtectedChange(
+          transaction.startState.doc,
+          blocks,
+          fromA,
+          toA,
+          inserted.toString(),
+        )
+      ) {
+        blocked = true;
+      }
+    });
+    return blocked ? [] : transaction;
+  });
+}
+
 export const noteExtensions = [
   noteState,
   autocompletion({ override: [complete], icons: false }),
+  autoWrapSelection,
   protectHighlightQuotes(),
   EditorView.domEventHandlers({
     beforeinput(_event, view) {
       const head = view.state.selection.main.head;
       const blocks = view.state.field(noteState).blocks;
       if (
-        !blocks.some((block) => head >= block.start && head <= block.quoteEnd)
-      )
-        return;
-      const { node } = view.domAtPos(head);
-      (node instanceof Element ? node : node.parentElement)
-        ?.closest('.hl-block')
-        ?.animate(
-          [
-            { borderLeftColor: 'var(--primary)' },
-            { borderLeftColor: 'var(--hl)' },
-          ],
-          {
-            duration: window.matchMedia('(prefers-reduced-motion: reduce)')
-              .matches
-              ? 0
-              : 300,
-          },
+        blocks.some(
+          (block) =>
+            (head >= block.start && head <= block.metaEnd) ||
+            (head >= block.bodyEnd && head <= block.end),
+        )
+      ) {
+        flashHighlightBlock(view, head);
+      }
+    },
+    mousedown(event, view) {
+      if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
+      if (!(event.target instanceof Element)) return false;
+      const { context } = view.state.field(noteState);
+
+      const mapleEl = event.target.closest<HTMLElement>('[data-maple]');
+      if (mapleEl?.dataset.maple) {
+        const link = parseMapleLink(mapleEl.dataset.maple);
+        if (link) {
+          event.preventDefault();
+          context.jump(link.sourceId, link.page, link.highlightId);
+          return true;
+        }
+      }
+
+      const citeEl = event.target.closest<HTMLElement>('[data-citekey]');
+      if (citeEl?.dataset.citekey) {
+        const source = context.sources.find(
+          (candidate) => candidate.citekey === citeEl.dataset.citekey,
         );
+        if (source) {
+          event.preventDefault();
+          context.openPdf(source.id);
+          return true;
+        }
+      }
+
+      const hrefEl = event.target.closest<HTMLElement>('[data-href]');
+      if (hrefEl?.dataset.href && isSafeExternalUrl(hrefEl.dataset.href)) {
+        event.preventDefault();
+        context.openExternal(hrefEl.dataset.href);
+        return true;
+      }
+      return false;
     },
   }),
   hoverTooltip(
     (view, pos) => {
       const { context } = view.state.field(noteState);
-      const line = view.state.doc.lineAt(pos);
       if (inCode(view.state, pos)) return null;
+      const line = view.state.doc.lineAt(pos);
+
+      // Citation hover card
       const citation = Array.from(line.text.matchAll(citations)).find(
         (match) =>
-          line.from + match.index <= pos &&
-          line.from + match.index + match[0].length >= pos,
+          line.from + (match.index ?? 0) <= pos &&
+          line.from + (match.index ?? 0) + match[0].length >= pos,
       );
       const source = context.sources.find(
         (candidate) => candidate.citekey === citation?.[1],
       );
-      if (!citation || !source) return null;
-      return {
-        pos: line.from + citation.index,
-        end: line.from + citation.index + citation[0].length,
-        above: true,
-        create() {
-          const dom = document.createElement('div');
-          dom.className = 'note-hover-card';
-          const title = document.createElement('strong');
-          title.textContent = source.title;
-          const metadata = document.createElement('span');
-          metadata.textContent = byline(source);
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = 'Open PDF';
-          button.addEventListener('click', () => context.openPdf(source.id));
-          dom.append(title, metadata, button);
-          return { dom };
-        },
-      };
+      if (citation && source) {
+        const start = line.from + (citation.index ?? 0);
+        return {
+          pos: start,
+          end: start + citation[0].length,
+          above: true,
+          create() {
+            const dom = document.createElement('div');
+            dom.className = 'note-hover-card';
+            const title = document.createElement('strong');
+            title.textContent = source.title;
+            const metadata = document.createElement('span');
+            metadata.textContent = byline(source);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Open PDF';
+            button.addEventListener('click', () => context.openPdf(source.id));
+            dom.append(title, metadata, button);
+            return { dom };
+          },
+        };
+      }
+
+      // External link hover card
+      let linkNode = syntaxTree(view.state).resolveInner(pos, 1);
+      while (
+        linkNode.parent &&
+        linkNode.name !== 'Link' &&
+        linkNode.name !== 'Autolink'
+      ) {
+        linkNode = linkNode.parent;
+      }
+      if (linkNode.name === 'Link' || linkNode.name === 'Autolink') {
+        const urlNode = linkNode.getChild('URL');
+        const url = urlNode
+          ? view.state.sliceDoc(urlNode.from, urlNode.to).trim()
+          : '';
+        if (url && isSafeExternalUrl(url)) {
+          const isMac =
+            typeof navigator !== 'undefined' &&
+            navigator.userAgent.includes('Macintosh');
+          return {
+            pos: linkNode.from,
+            end: linkNode.to,
+            above: true,
+            create() {
+              const dom = document.createElement('div');
+              dom.className = 'note-hover-card note-link-card';
+              const urlLabel = document.createElement('span');
+              urlLabel.className = 'note-link-card-url';
+              urlLabel.textContent = url;
+              const actions = document.createElement('div');
+              actions.className = 'note-link-card-actions';
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.textContent = 'Open link ↗';
+              button.addEventListener('click', () => context.openExternal(url));
+              const hint = document.createElement('span');
+              hint.textContent = isMac ? '⌘+Click' : 'Ctrl+Click';
+              actions.append(button, hint);
+              dom.append(urlLabel, actions);
+              return { dom };
+            },
+          };
+        }
+      }
+
+      return null;
     },
-    { hoverTime: 400 },
+    { hoverTime: 350 },
   ),
 ];
-
-function protectHighlightQuotes() {
-  return EditorState.transactionFilter.of((transaction) => {
-    if (!transaction.docChanged || transaction.annotation(remoteNote))
-      return transaction;
-    const blocks = transaction.startState.field(noteState).blocks;
-    let blocked = false;
-    transaction.changes.iterChangedRanges((from, to) => {
-      if (
-        blocks.some(
-          (block) =>
-            (from <= block.quoteEnd && to > block.start) ||
-            (from === to && from >= block.start && from <= block.quoteEnd) ||
-            (from < block.end && to > block.bodyEnd) ||
-            (from === to && from >= block.bodyEnd && from < block.end),
-        )
-      )
-        blocked = true;
-    });
-    return blocked ? [] : transaction;
-  });
-}

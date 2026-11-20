@@ -1,15 +1,44 @@
 <script lang="ts">
-  import { markdown } from '@codemirror/lang-markdown';
+  import { completionKeymap } from '@codemirror/autocomplete';
+  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import {
+    markdown,
+    markdownKeymap,
+    markdownLanguage,
+    pasteURLAsLink,
+  } from '@codemirror/lang-markdown';
+  import { bracketMatching, indentOnInput } from '@codemirror/language';
+  import {
+    highlightSelectionMatches,
+    search,
+    searchKeymap,
+  } from '@codemirror/search';
   import { EditorState, Transaction } from '@codemirror/state';
-  import { EditorView, keymap } from '@codemirror/view';
+  import {
+    drawSelection,
+    dropCursor,
+    EditorView,
+    keymap,
+  } from '@codemirror/view';
   import { parseMapleLink, type SourceItem } from '@maple/shared';
-  import { basicSetup } from 'codemirror';
   import { BookOpen } from 'lucide-svelte';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
-  import { noteExtensions, refreshNotes, remoteNote } from './note-extensions';
-  import { byline, highlightBlocks, mergeNote, renderNote } from './note-markdown';
+  import {
+    noteExtensions,
+    noteFormattingKeymap,
+    noteInternalEdit,
+    refreshNotes,
+    remoteNote,
+  } from './note-extensions';
+  import {
+    byline,
+    highlightBlocks,
+    mergeNote,
+    renderNote,
+    toggleTaskInMarkdown,
+  } from './note-markdown';
 
   interface Props {
     notePath: string;
@@ -22,10 +51,27 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { notePath, sources, linkedSource, externalUpdate, onJumpToHighlight, onOpenSourcePdf, onDirtyChange, onNotify }: Props = $props();
-  type Mode = 'Edit' | 'Preview' | 'Split';
-  const modes: Mode[] = ['Edit', 'Preview', 'Split'];
+  let {
+    notePath,
+    sources,
+    linkedSource,
+    externalUpdate,
+    onJumpToHighlight,
+    onOpenSourcePdf,
+    onDirtyChange,
+    onNotify,
+  }: Props = $props();
+
+  type Mode = 'Edit' | 'Source' | 'Preview' | 'Split';
+  const modes: { value: Mode; label: string; title: string }[] = [
+    { value: 'Edit', label: 'Edit', title: 'Live preview (hybrid editor)' },
+    { value: 'Source', label: 'Source', title: 'Raw Markdown source' },
+    { value: 'Preview', label: 'Preview', title: 'Reading view' },
+    { value: 'Split', label: 'Split', title: 'Side-by-side edit and preview' },
+  ];
+
   let mode = $state<Mode>('Edit');
+  let root = $state<HTMLDivElement>();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   let save = $state.raw<ReturnType<typeof documentSave>>();
@@ -35,26 +81,173 @@
   let error = $state('');
   let revision = $state(0);
   let consumedUpdate: number | undefined;
-  let html = $derived(mode === 'Edit' ? '' : renderNote(content, sources, linkedSource?.id));
+
+  let html = $derived(
+    mode === 'Edit' || mode === 'Source'
+      ? ''
+      : renderNote(content, sources, linkedSource?.id),
+  );
+
   const theme = EditorView.theme({
-    '&': { height: '100%', color: 'var(--foreground)', background: 'var(--background)' },
+    '&': {
+      height: '100%',
+      color: 'var(--foreground)',
+      background: 'var(--background)',
+    },
     '&.cm-focused': { outline: 'none' },
-    '.cm-scroller': { fontFamily: 'var(--maple-note-font, Georgia, serif)', fontSize: '15px', lineHeight: '1.65', overflow: 'auto' },
-    '.cm-content': { width: '100%', maxWidth: '72ch', margin: '0 auto', padding: '32px clamp(16px, 6%, 40px) 40vh', caretColor: 'var(--primary)' },
-    '.cm-line': { paddingInline: '0' },
-    '.cm-gutters, .cm-activeLine': { display: 'none' },
-    '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
-    '.cm-tooltip': { borderColor: 'var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', boxShadow: 'var(--maple-shadow-popover)', color: 'var(--popover-foreground)', font: '12px var(--font-sans)' },
-    '.cm-tooltip-autocomplete ul li': { padding: '4px 8px' },
-    '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'var(--accent)', color: 'var(--foreground)' },
+    '.cm-scroller': {
+      fontFamily: 'var(--maple-note-font, Georgia, serif)',
+      fontSize: '15px',
+      lineHeight: '1.65',
+      overflow: 'auto',
+    },
+    '.cm-content': {
+      width: '100%',
+      maxWidth: '72ch',
+      margin: '0 auto',
+      padding: '32px clamp(16px, 6%, 40px) 40vh',
+      caretColor: 'var(--primary)',
+    },
+    '.cm-line': {
+      paddingInline: '0',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeft: '2px solid var(--primary)',
+    },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+      {
+        background: 'var(--maple-selection)',
+      },
+    '.cm-selectionMatch': {
+      background: 'color-mix(in oklab, var(--primary) 12%, transparent)',
+      borderRadius: '2px',
+    },
+    '&.cm-focused .cm-matchingBracket': {
+      background: 'var(--accent)',
+      borderRadius: '2px',
+    },
+    '.cm-tooltip': {
+      border: '1px solid var(--border)',
+      backgroundColor: 'var(--popover)',
+      borderRadius: '6px',
+      boxShadow: 'var(--maple-shadow-popover)',
+      color: 'var(--popover-foreground)',
+      font: '12px var(--font-sans)',
+    },
+    '.cm-tooltip-autocomplete': {
+      padding: '4px',
+      minWidth: '220px',
+      maxWidth: '380px',
+    },
+    '.cm-tooltip-autocomplete > ul': {
+      maxHeight: '240px',
+      fontFamily: 'var(--font-sans)',
+    },
+    '.cm-tooltip-autocomplete ul li': {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '12px',
+      padding: '5px 8px',
+      borderRadius: '4px',
+      fontSize: '13px',
+      lineHeight: '1.35',
+    },
+    '.cm-tooltip-autocomplete ul li[aria-selected]': {
+      backgroundColor: 'var(--accent)',
+      color: 'var(--foreground)',
+    },
+    '.cm-completionDetail': {
+      marginLeft: 'auto',
+      fontSize: '11px',
+      fontStyle: 'normal',
+      color: 'var(--muted-foreground)',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      maxWidth: '200px',
+    },
+    '.cm-panels': {
+      backgroundColor: 'var(--sidebar)',
+      color: 'var(--foreground)',
+      borderColor: 'var(--border)',
+      fontFamily: 'var(--font-sans)',
+    },
+    '.cm-panels.cm-panels-top': {
+      borderBottom: '1px solid var(--border)',
+    },
+    '.cm-search': {
+      display: 'flex',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: '6px',
+      padding: '6px 10px',
+      fontSize: '12px',
+    },
+    '.cm-search input.cm-textfield': {
+      backgroundColor: 'var(--background)',
+      color: 'var(--foreground)',
+      border: '1px solid var(--input)',
+      borderRadius: '4px',
+      padding: '2px 6px',
+      fontSize: '12px',
+      outline: 'none',
+    },
+    '.cm-search input.cm-textfield:focus': {
+      borderColor: 'var(--ring)',
+    },
+    '.cm-search button.cm-button': {
+      backgroundImage: 'none',
+      backgroundColor: 'var(--secondary)',
+      color: 'var(--secondary-foreground)',
+      border: '1px solid var(--border)',
+      borderRadius: '4px',
+      padding: '2px 8px',
+      fontSize: '12px',
+      cursor: 'pointer',
+    },
+    '.cm-search button.cm-button:hover': {
+      backgroundColor: 'var(--accent)',
+    },
+    '.cm-search button[name="close"]': {
+      color: 'var(--muted-foreground)',
+      fontSize: '14px',
+      cursor: 'pointer',
+    },
+    '.cm-search label': {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '4px',
+      fontSize: '12px',
+      color: 'var(--muted-foreground)',
+    },
   });
 
   function applyContent(view: EditorView, next: string) {
     const previous = view.state.doc.toString();
     if (next === previous) return;
-    view.dispatch({ changes: editorChange(previous, next), annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)], effects: view.scrollSnapshot() });
+    view.dispatch({
+      changes: editorChange(previous, next),
+      annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)],
+      effects: view.scrollSnapshot(),
+    });
     content = next;
+  }
+
+  function openExternal(url: string) {
+    void window.maple.shell
+      .openExternal(url)
+      .catch(() => onNotify?.('Could not open the link.', 'error'));
+  }
+
+  function closeOpenMenus(except?: Element | null) {
+    if (!root) return;
+    for (const details of root.querySelectorAll<HTMLDetailsElement>(
+      'details.note-block-actions[open]',
+    )) {
+      if (except && details.contains(except)) continue;
+      details.open = false;
+    }
   }
 
   $effect(() => {
@@ -69,71 +262,155 @@
     status = 'saved';
     error = '';
     content = '';
+
     function accept(next: string) {
-      if (active) applyContent(view, controller.accept(next.replace(/\r\n?/g, '\n'), mergeNote));
+      if (active)
+        applyContent(view, controller.accept(next.replace(/\r\n?/g, '\n'), mergeNote));
     }
-    const controller = documentSave(async (draft, previous) => {
-      const latest = (await window.maple.notes.read(path)).replace(/\r\n?/g, '\n');
-      const next = mergeNote(previous, draft, latest);
-      const previousBlocks = new Map(highlightBlocks(previous).map((block) => [block.id, block.annotation]));
-      const latestBlocks = new Set(highlightBlocks(latest).map((block) => block.id));
-      const draftBlocks = new Map(highlightBlocks(draft).map((block) => [block.id, block.annotation]));
-      const changed = highlightBlocks(next).filter((block) =>
-        previousBlocks.has(block.id) && latestBlocks.has(block.id)
-        && previousBlocks.get(block.id) !== block.annotation
-        && draftBlocks.has(block.id) && draftBlocks.get(block.id) !== previousBlocks.get(block.id),
-      );
-      const index = new Map(sources.flatMap((source) => source.highlights.map((highlight) => [highlight.id, source.id] as const)));
-      // The write event can arrive before the invoke reply. The controller recognizes its own echo.
-      if (latest !== previous) accept(latest);
-      if (next !== latest) await window.maple.notes.write(path, next);
-      for (const block of changed) {
-        const sourceId = index.get(block.id);
-        if (sourceId) await window.maple.highlights.update(sourceId, block.id, { annotation: block.annotation });
-      }
-    }, (value) => {
-      if (!active) return;
-      status = value;
-      onDirtyChange?.(value !== 'saved');
-    }, () => {
-      onNotify?.('Could not save the note.', 'error');
-    });
+
+    const controller = documentSave(
+      async (draft, previous) => {
+        const latest = (await window.maple.notes.read(path)).replace(
+          /\r\n?/g,
+          '\n',
+        );
+        const next = mergeNote(previous, draft, latest);
+        const previousBlocks = new Map(
+          highlightBlocks(previous).map((block) => [block.id, block.annotation]),
+        );
+        const latestBlocks = new Set(
+          highlightBlocks(latest).map((block) => block.id),
+        );
+        const draftBlocks = new Map(
+          highlightBlocks(draft).map((block) => [block.id, block.annotation]),
+        );
+        const changed = highlightBlocks(next).filter(
+          (block) =>
+            previousBlocks.has(block.id) &&
+            latestBlocks.has(block.id) &&
+            previousBlocks.get(block.id) !== block.annotation &&
+            draftBlocks.has(block.id) &&
+            draftBlocks.get(block.id) !== previousBlocks.get(block.id),
+        );
+        const index = new Map(
+          sources.flatMap((source) =>
+            source.highlights.map((highlight) => [highlight.id, source.id] as const),
+          ),
+        );
+        if (latest !== previous) accept(latest);
+        if (next !== latest) {
+          controller.markWriting(next);
+          await window.maple.notes.write(path, next);
+        }
+        for (const block of changed) {
+          const sourceId = index.get(block.id);
+          if (sourceId)
+            await window.maple.highlights.update(sourceId, block.id, {
+              annotation: block.annotation,
+            });
+        }
+        return next;
+      },
+      (value) => {
+        if (!active) return;
+        status = value;
+        onDirtyChange?.(value !== 'saved');
+      },
+      () => {
+        onNotify?.('Could not save the note.', 'error');
+      },
+    );
 
     const view = new EditorView({
       parent: node,
       state: EditorState.create({
         extensions: [
-          keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { void controller.flush(); return true; } }]),
-          basicSetup,
-          markdown(),
+          history(),
+          drawSelection(),
+          dropCursor(),
+          EditorState.allowMultipleSelections.of(true),
+          indentOnInput(),
+          bracketMatching(),
+          highlightSelectionMatches(),
+          search({ top: true }),
+          markdown({ base: markdownLanguage, addKeymap: false }),
+          pasteURLAsLink,
           EditorView.lineWrapping,
           theme,
           noteExtensions,
+          keymap.of([
+            {
+              key: 'Mod-s',
+              preventDefault: true,
+              run: () => {
+                void controller.flush();
+                return true;
+              },
+            },
+            {
+              key: 'Mod-e',
+              preventDefault: true,
+              run: () => {
+                setMode(mode === 'Preview' ? 'Edit' : 'Preview');
+                return true;
+              },
+            },
+            ...completionKeymap,
+            ...noteFormattingKeymap,
+            ...markdownKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+            ...defaultKeymap,
+          ]),
           EditorView.updateListener.of((update) => {
-            if (!update.docChanged || update.transactions.some((transaction) => transaction.annotation(remoteNote))) return;
+            if (
+              !update.docChanged ||
+              update.transactions.some((transaction) =>
+                transaction.annotation(remoteNote),
+              )
+            )
+              return;
             content = update.state.doc.toString();
             controller.edit(content);
           }),
         ],
       }),
     });
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        view.requestMeasure();
+      }
+    });
+    resizeObserver.observe(node);
+
     editor = view;
     save = controller;
     untrack(() => onDirtyChange?.(false));
-    void window.maple.notes.read(path).then((initial) => {
-      if (!active) return;
-      accept(initial);
-      const update = externalUpdate;
-      if (update?.path === path && update.nonce !== initialUpdate) {
-        accept(update.content);
-        consumedUpdate = update.nonce;
-      }
-      ready = true;
-    }).catch(() => {
-      if (active) error = 'Could not open the note.';
-    });
+
+    void window.maple.notes
+      .read(path)
+      .then((initial) => {
+        if (!active) return;
+        accept(initial);
+        const update = externalUpdate;
+        if (update?.path === path && update.nonce !== initialUpdate) {
+          accept(update.content);
+          consumedUpdate = update.nonce;
+        }
+        ready = true;
+        void tick().then(() => {
+          if (active) view.requestMeasure();
+        });
+      })
+      .catch(() => {
+        if (active) error = 'Could not open the note.';
+      });
+
     return () => {
       active = false;
+      resizeObserver.disconnect();
       controller.close();
       view.destroy();
     };
@@ -143,33 +420,64 @@
     const view = editor;
     const available = sources;
     const id = linkedSource?.id;
-    if (view) refreshNotes(view, { sources: available, linkedSourceId: id, jump: onJumpToHighlight, openPdf: onOpenSourcePdf });
+    const livePreview = mode !== 'Source';
+    if (view)
+      refreshNotes(view, {
+        sources: available,
+        linkedSourceId: id,
+        livePreview,
+        jump: onJumpToHighlight,
+        openPdf: onOpenSourcePdf,
+        openExternal,
+      });
   });
 
   $effect(() => {
     const update = externalUpdate;
     const view = editor;
     const controller = save;
-    if (!ready || !view || !controller || update?.path !== notePath || update.nonce === consumedUpdate) return;
+    if (
+      !ready ||
+      !view ||
+      !controller ||
+      update?.path !== notePath ||
+      update.nonce === consumedUpdate
+    )
+      return;
     consumedUpdate = update.nonce;
-    untrack(() => applyContent(view, controller.accept(update.content.replace(/\r\n?/g, '\n'), mergeNote)));
+    untrack(() =>
+      applyContent(
+        view,
+        controller.accept(update.content.replace(/\r\n?/g, '\n'), mergeNote),
+      ),
+    );
   });
 
-  function openExternal(url: string) {
-    void window.maple.shell.openExternal(url).catch(() => onNotify?.('Could not open the link.', 'error'));
+  function setMode(choice: Mode) {
+    mode = choice;
+    if (choice !== 'Preview') {
+      void tick().then(() => editor?.requestMeasure());
+    }
   }
 
   async function blockAction(id: string, action: string) {
-    const source = sources.find((candidate) => candidate.highlights.some((highlight) => highlight.id === id));
+    closeOpenMenus();
+    const source = sources.find((candidate) =>
+      candidate.highlights.some((highlight) => highlight.id === id),
+    );
     if (!source) return;
     try {
       if (action === 'unlink' && editor && save) {
-        const block = highlightBlocks(content).find((candidate) => candidate.id === id);
+        const block = highlightBlocks(content).find(
+          (candidate) => candidate.id === id,
+        );
         if (!block) return;
         const body = content.slice(block.bodyStart, block.bodyEnd).trimEnd();
-        const next = content.slice(0, block.start) + body + content.slice(block.end);
-        applyContent(editor, next);
-        save.edit(next);
+        editor.dispatch({
+          changes: { from: block.start, to: block.end, insert: body },
+          annotations: noteInternalEdit.of(true),
+          userEvent: 'delete',
+        });
         await save.flush();
       } else if (action === 'delete') {
         if (save && !(await save.flush())) return;
@@ -188,47 +496,146 @@
 
   function handleClick(event: MouseEvent) {
     if (!(event.target instanceof Element)) return;
-    const target = event.target.closest<HTMLElement>('[data-maple], [data-source], [data-external], [data-action]');
+    closeOpenMenus(event.target);
+
+    const checkbox = event.target.closest<HTMLInputElement>(
+      'input[data-task-index]',
+    );
+    if (checkbox && editor) {
+      const idx = Number(checkbox.dataset.taskIndex);
+      if (Number.isInteger(idx) && idx >= 0) {
+        const next = toggleTaskInMarkdown(content, idx);
+        if (next !== null && next !== content) {
+          editor.dispatch({
+            changes: editorChange(content, next),
+            userEvent: 'input',
+          });
+        }
+      }
+      return;
+    }
+
+    const target = event.target.closest<HTMLElement>(
+      '[data-maple], [data-source], [data-external], [data-action]',
+    );
     if (!target) return;
     event.preventDefault();
     if (target.dataset.maple) {
       const link = parseMapleLink(target.dataset.maple);
       if (link) onJumpToHighlight(link.sourceId, link.page, link.highlightId);
-    } else if (target.dataset.source) onOpenSourcePdf(target.dataset.source);
-    else if (target.dataset.action && target.dataset.block) void blockAction(target.dataset.block, target.dataset.action);
-    else if (target instanceof HTMLAnchorElement) openExternal(target.href);
+    } else if (target.dataset.source) {
+      onOpenSourcePdf(target.dataset.source);
+    } else if (target.dataset.action && target.dataset.block) {
+      void blockAction(target.dataset.block, target.dataset.action);
+    } else if (target instanceof HTMLAnchorElement) {
+      openExternal(target.href);
+    }
   }
 </script>
 
+<svelte:window
+  onpointerdown={(event) => {
+    if (event.target instanceof Element) closeOpenMenus(event.target);
+  }}
+/>
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Delegates events from rendered Markdown buttons and links.) -->
-<div role="region" aria-label="Markdown note editor" class="note-editor flex h-full min-h-0 min-w-0 flex-col bg-background" onclick={handleClick} onkeydown={(event) => {
-  if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void save?.flush(); }
-}}>
+<div
+  bind:this={root}
+  role="region"
+  aria-label="Markdown note editor"
+  class="note-editor flex h-full min-h-0 min-w-0 flex-col bg-background"
+  class:note-source-mode={mode === 'Source'}
+  onclick={handleClick}
+  onkeydown={(event) => {
+    if (event.defaultPrevented) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void save?.flush();
+    } else if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'e'
+    ) {
+      event.preventDefault();
+      setMode(mode === 'Preview' ? 'Edit' : 'Preview');
+    } else if (event.key === 'Escape') {
+      closeOpenMenus();
+    }
+  }}
+>
   <div class="chrome flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs">
     {#if linkedSource}
       {@const source = linkedSource}
-      <button type="button" class="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" title={source.title} onclick={() => onOpenSourcePdf(source.id)}>
+      <button
+        type="button"
+        class="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        title={source.title}
+        onclick={() => onOpenSourcePdf(source.id)}
+      >
         <BookOpen class="shrink-0" size={12} />
-        <span class="truncate">{[byline(source), source.title].filter(Boolean).join(' · ')}</span>
+        <span class="truncate"
+          >{[byline(source), source.title].filter(Boolean).join(' · ')}</span
+        >
       </button>
     {/if}
     <div class="ml-auto flex shrink-0 items-center gap-1">
-      <span class="pr-1 text-2xs text-muted-foreground" aria-live="polite">{ready ? status === 'saved' ? 'Saved' : status === 'error' ? 'Save failed' : 'Saving…' : ''}</span>
-      {#each modes as choice (choice)}
-        <button type="button" class="rounded-sm px-1.5 py-0.5 hover:bg-accent" aria-pressed={mode === choice} class:bg-accent={mode === choice} onclick={() => { mode = choice; if (choice !== 'Preview') editor?.requestMeasure(); }}>{choice}</button>
-      {/each}
+      <span class="pr-1.5 text-2xs text-muted-foreground" aria-live="polite"
+        >{ready
+          ? status === 'saved'
+            ? 'Saved'
+            : status === 'error'
+              ? 'Save failed'
+              : 'Saving…'
+          : ''}</span
+      >
+      <div class="flex items-center gap-0.5 rounded-sm bg-muted/60 p-0.5">
+        {#each modes as choice (choice.value)}
+          <button
+            type="button"
+            class="rounded-sm px-1.5 py-0.5 text-xs transition-colors duration-100 hover:text-foreground"
+            class:bg-background={mode === choice.value}
+            class:text-foreground={mode === choice.value}
+            class:font-medium={mode === choice.value}
+            class:text-muted-foreground={mode !== choice.value}
+            title={choice.title}
+            aria-pressed={mode === choice.value}
+            onclick={() => setMode(choice.value)}>{choice.label}</button
+          >
+        {/each}
+      </div>
     </div>
   </div>
+
   <div class="relative flex min-h-0 flex-1">
-    <div bind:this={host} class="min-w-0 flex-1" hidden={!ready || mode === 'Preview'}></div>
+    <div
+      bind:this={host}
+      class="min-h-0 min-w-0 flex-1"
+      hidden={!ready || mode === 'Preview'}
+    ></div>
     {#if !ready}
-      <div class="grid flex-1 place-content-center justify-items-center gap-2 p-4 text-xs text-muted-foreground" role="status">
+      <div
+        class="grid flex-1 place-content-center justify-items-center gap-2 p-4 text-xs text-muted-foreground"
+        role="status"
+      >
         {error || 'Opening note…'}
-        {#if error}<button type="button" class="rounded-sm border px-2 py-1 hover:bg-accent" onclick={() => { revision++; }}>Retry</button>{/if}
+        {#if error}<button
+            type="button"
+            class="rounded-sm border px-2 py-1 hover:bg-accent"
+            onclick={() => {
+              revision++;
+            }}>Retry</button
+          >{/if}
       </div>
-    {:else if mode !== 'Edit'}
-      <div class="min-w-0 flex-1 overflow-auto" class:border-l={mode === 'Split'}>
-        <article class="note-prose mx-auto max-w-[72ch] px-[clamp(16px,6%,40px)] pt-8 pb-[40vh]">
+    {:else if mode === 'Preview' || mode === 'Split'}
+      <div
+        class="min-h-0 min-w-0 flex-1 overflow-auto"
+        class:border-l={mode === 'Split'}
+      >
+        <article
+          class="note-prose mx-auto max-w-[72ch] px-[clamp(16px,6%,40px)] pt-8 pb-[40vh]"
+        >
           {@html html}
         </article>
       </div>
@@ -237,64 +644,491 @@
 </div>
 
 <style>
-  .note-prose { font: 15px/1.65 var(--maple-note-font, Georgia, serif); overflow-wrap: anywhere; }
-  .note-prose :global(:is(p, ul, ol, pre, blockquote) + :is(p, ul, ol, pre, blockquote)) { margin-top: .75em; }
-  .note-prose :global(ul) { list-style: disc; padding-left: 1.5em; }
-  .note-prose :global(ol) { list-style: decimal; padding-left: 1.5em; }
-  .note-prose :global(li::marker) { color: var(--muted-foreground); }
-  .note-prose :global(hr) { margin: 1.5rem 0; border-color: var(--border); }
-  .note-prose :global(input[type=checkbox]) { accent-color: var(--primary); }
-  .note-prose :global(blockquote) { border-left: 2px solid var(--border); padding-left: 12px; color: var(--muted-foreground); }
-  .note-prose :global(a) { color: var(--maple-link); text-decoration: underline; text-underline-offset: 3px; }
-  .note-prose :global(:is(pre, code)) { background: var(--muted); border-radius: 4px; font: .85em/1.6 var(--font-mono, monospace); }
-  .note-prose :global(code) { padding: 1px 4px; }
-  .note-prose :global(pre) { padding: 12px; overflow: auto; }
-  .note-prose :global(pre code) { padding: 0; font-size: inherit; }
-  .note-editor :global(:is(.note-heading, .note-prose h1, .note-prose h2, .note-prose h3, .note-prose h4, .note-prose h5, .note-prose h6)) { font-family: var(--font-sans, sans-serif); font-weight: 600; letter-spacing: -.01em; }
-  .note-editor :global(:is(.note-h1, .note-prose h1)) { font-size: 22px; line-height: 1.27; margin-top: 32px; margin-bottom: 12px; }
-  .note-editor :global(:is(.note-h2, .note-prose h2)) { font-size: 18px; margin-top: 24px; margin-bottom: 8px; }
-  .note-editor :global(:is(.note-h3, .note-prose h3)) { font-size: 15px; margin-top: 20px; margin-bottom: 6px; }
-  .note-editor :global(:is(.note-heading, .note-prose h1):first-child) { margin-top: 0; }
-  .note-editor :global(.hl-block) {
-    --hl: var(--hl-amber);
-    position: relative;
-    padding-inline: 14px 12px;
-    border-left: 3px solid var(--hl);
-    background: color-mix(in oklab, var(--hl) var(--hl-tint-mix, 12%), var(--background));
+  /* ───────────── Live Preview & Source (CodeMirror) ───────────── */
+  .note-editor.note-source-mode :global(.cm-scroller) {
+    font-family: var(--font-mono, monospace);
+    font-size: 13.5px;
+    line-height: 1.65;
   }
-  .note-editor :global(.hl-block[data-color="maple"]) { --hl: var(--hl-maple); }
-  .note-editor :global(.hl-block[data-color="sage"]) { --hl: var(--hl-sage); }
-  .note-editor :global(.hl-block[data-color="slate"]) { --hl: var(--hl-slate); }
-  .note-editor :global(.hl-block[data-orphan]) { --hl: var(--muted-foreground); border-left-style: dashed; background: var(--muted); }
-  .note-editor :global(.cm-line.hl-block) { padding-inline: 14px 12px; }
-  .note-editor :global(.cm-line.hl-marker) { color: var(--muted-foreground); font: 10px/1.6 var(--font-mono, monospace); }
-  .note-editor :global(.cm-line.hl-comment) { font: 13px/1.55 var(--font-sans, sans-serif); }
-  .note-prose :global(.hl-block) { margin: 12px 0; padding-block: 8px; border-radius: 0 6px 6px 0; }
-  .note-prose :global(.hl-block blockquote) { border: 0; padding: 0; color: var(--foreground); }
-  .note-prose :global(.hl-block blockquote ~ p) { font: 13px/1.55 var(--font-sans, sans-serif); }
-  .note-editor :global(.page-link) {
-    color: var(--maple-link);
-    padding: 1px 3px;
+
+  /* Headings (use padding on .cm-line — never vertical margin — so CM6 hit-testing stays exact) */
+  .note-editor :global(.cm-line.note-heading),
+  .note-prose :global(:is(h1, h2, h3, h4, h5, h6)) {
+    font-family: var(--font-sans, sans-serif);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--foreground);
+  }
+  .note-editor :global(.cm-line.note-h1) {
+    font-size: 22px;
+    line-height: 1.3;
+    padding-top: 24px;
+    padding-bottom: 8px;
+  }
+  .note-editor :global(.cm-line.note-h2) {
+    font-size: 18px;
+    line-height: 1.35;
+    padding-top: 20px;
+    padding-bottom: 6px;
+  }
+  .note-editor :global(.cm-line.note-h3) {
+    font-size: 15.5px;
+    line-height: 1.4;
+    padding-top: 16px;
+    padding-bottom: 4px;
+  }
+  .note-editor :global(.cm-line.note-h4) {
+    font-size: 14.5px;
+    line-height: 1.45;
+    padding-top: 12px;
+    padding-bottom: 2px;
+  }
+  .note-editor :global(.cm-line.note-h5),
+  .note-editor :global(.cm-line.note-h6) {
+    font-size: 13.5px;
+    line-height: 1.45;
+    padding-top: 10px;
+    padding-bottom: 2px;
+    color: var(--muted-foreground);
+  }
+  .note-editor :global(.cm-line.note-heading:first-child) {
+    padding-top: 0;
+  }
+  .note-editor :global(.note-heading-mark) {
+    color: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+    font-weight: 400;
+  }
+
+  /* Inline syntax & live formatting */
+  .note-editor :global(.note-syntax) {
+    color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+    font-weight: 400;
+    font-style: normal;
+    text-decoration: none;
+  }
+  .note-editor :global(.note-url) {
+    color: var(--muted-foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+    font-weight: 400;
+    text-decoration: none;
+  }
+  .note-editor :global(.note-strong) {
+    font-weight: 700;
+  }
+  .note-editor :global(.note-em) {
+    font-style: italic;
+  }
+  .note-editor :global(.note-strike) {
+    text-decoration: line-through;
+    color: var(--muted-foreground);
+  }
+  .note-editor :global(.note-inline-code) {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+    font-variant-ligatures: none;
+    background: var(--muted);
+    padding: 1px 4px;
     border-radius: 4px;
-    font: 500 .8125em/1 var(--font-sans, sans-serif);
-    font-variant-numeric: tabular-nums;
-    text-decoration: underline dotted;
-    text-underline-offset: 3px;
   }
-  .note-editor :global(.page-link::after) { content: ' ↗'; opacity: .65; }
-  .note-editor :global(.page-link:hover) { background: var(--accent); text-decoration-style: solid; }
-  .note-editor :global(.note-orphan-label) { color: var(--muted-foreground); font: 11px var(--font-sans, sans-serif); }
-  .note-editor :global(.note-citation) { color: var(--maple-link); font: 500 .9em var(--font-sans, sans-serif); }
-  .note-editor :global(.note-citation-wrap) { position: relative; display: inline-block; }
+  .note-editor :global(.note-inline-code-mark) {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.85em;
+  }
+  .note-editor :global(.note-link) {
+    color: var(--maple-link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: color-mix(in oklab, var(--maple-link) 45%, transparent);
+  }
+  .note-editor :global(.note-link:hover) {
+    text-decoration-color: var(--maple-link);
+  }
+
+  /* Lists & interactive task checkboxes */
+  .note-editor :global(.note-bullet) {
+    display: inline-block;
+    width: 0.75em;
+    color: var(--muted-foreground);
+    text-align: center;
+    user-select: none;
+  }
+  .note-editor :global(.note-list-mark) {
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .note-editor :global(.note-task-checkbox),
+  .note-prose :global(.note-preview-checkbox) {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 14px;
+    height: 14px;
+    margin-right: 4px;
+    vertical-align: -2px;
+    border: 1.25px solid var(--input);
+    border-radius: 3px;
+    background: var(--background);
+    cursor: pointer;
+    transition:
+      background-color 100ms,
+      border-color 100ms;
+  }
+  .note-editor :global(.note-task-checkbox:hover),
+  .note-prose :global(.note-preview-checkbox:hover) {
+    border-color: var(--primary);
+  }
+  .note-editor :global(.note-task-checkbox:checked),
+  .note-prose :global(.note-preview-checkbox:checked) {
+    background: var(--primary);
+    border-color: var(--primary);
+  }
+  .note-editor :global(.note-task-checkbox:checked::after),
+  .note-prose :global(.note-preview-checkbox:checked::after) {
+    content: '';
+    width: 8px;
+    height: 5px;
+    border-left: 1.75px solid var(--primary-foreground);
+    border-bottom: 1.75px solid var(--primary-foreground);
+    transform: rotate(-45deg) translate(0.5px, -1px);
+  }
+  .note-editor :global(.note-task-done) {
+    color: var(--muted-foreground);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+  }
+
+  /* Blockquotes */
+  .note-editor :global(.cm-line.note-blockquote) {
+    border-left: 2px solid var(--border);
+    padding-left: 14px;
+    color: var(--muted-foreground);
+  }
+  .note-editor :global(.cm-line.note-blockquote-nested) {
+    border-left-width: 3px;
+    padding-left: 20px;
+  }
+
+  /* Horizontal rule */
+  .note-editor :global(.cm-line.note-hr-line) {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .note-editor :global(.note-hr-inline) {
+    display: inline-block;
+    width: 100%;
+    height: 0;
+    vertical-align: middle;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Fenced & indented code blocks */
+  .note-editor :global(.cm-line.note-codeblock-line) {
+    font-family: var(--font-mono, monospace);
+    font-size: 13px;
+    line-height: 1.55;
+    font-variant-ligatures: none;
+    background: var(--muted);
+    padding-inline: 14px;
+  }
+  .note-editor :global(.cm-line.note-codeblock-first) {
+    border-radius: 6px 6px 0 0;
+    padding-top: 8px;
+  }
+  .note-editor :global(.cm-line.note-codeblock-last) {
+    border-radius: 0 0 6px 6px;
+    padding-bottom: 8px;
+  }
+  .note-editor :global(.cm-line.note-codeblock-first.note-codeblock-last) {
+    border-radius: 6px;
+  }
+  .note-editor :global(.cm-line.note-codeblock-fence-hidden) {
+    line-height: 1.1;
+    font-size: 11px;
+    padding-top: 4px;
+    padding-bottom: 2px;
+  }
+  .note-editor :global(.note-codeblock-fence-label) {
+    display: inline-block;
+    width: 100%;
+    text-align: right;
+    font-family: var(--font-sans, sans-serif);
+    font-size: 11px;
+    color: var(--muted-foreground);
+    user-select: none;
+  }
+  .note-editor :global(.note-codeblock-fence-end) {
+    display: inline-block;
+    height: 2px;
+  }
+
+  /* Image chip */
+  .note-editor :global(.note-image-chip) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font: 12px/1.4 var(--font-sans, sans-serif);
+    vertical-align: baseline;
+  }
+
+  /* Tables (Live Preview widget + raw source + Preview mode) */
+  .note-editor :global(.cm-line.note-table-source) {
+    font-family: var(--font-mono, monospace);
+    font-size: 13px;
+    line-height: 1.55;
+    background: color-mix(in oklab, var(--muted) 55%, transparent);
+    padding-inline: 8px;
+  }
+  .note-editor :global(.cm-line.note-table-source-header) {
+    font-weight: 600;
+  }
+  .note-editor :global(.note-table-wrap) {
+    margin: 12px 0;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .note-editor :global(.note-table-widget) {
+    cursor: text;
+  }
+  .note-editor :global(.note-table-wrap table) {
+    width: 100%;
+    border-collapse: collapse;
+    font: 14px/1.5 var(--font-sans, sans-serif);
+  }
+  .note-editor :global(.note-table-wrap th),
+  .note-editor :global(.note-table-wrap td) {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .note-editor :global(.note-table-wrap th:last-child),
+  .note-editor :global(.note-table-wrap td:last-child) {
+    border-right: 0;
+  }
+  .note-editor :global(.note-table-wrap tbody tr:last-child td) {
+    border-bottom: 0;
+  }
+  .note-editor :global(.note-table-wrap th) {
+    font-weight: 600;
+    font-size: 12.5px;
+    background: color-mix(in oklab, var(--muted) 70%, var(--background));
+    color: var(--foreground);
+  }
+  .note-editor :global(.note-table-wrap td code),
+  .note-editor :global(.note-table-wrap th code) {
+    background: var(--muted);
+    padding: 1px 4px;
+    border-radius: 3px;
+    font: 0.85em var(--font-mono, monospace);
+  }
+  .note-editor :global(.note-table-wrap a) {
+    color: var(--maple-link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* Synced Highlight Blocks in CodeMirror (unified card across cap + lines + footer) */
+  .note-editor :global(.hl-cap),
+  .note-editor :global(.hl-foot),
+  .note-editor :global(.cm-line.hl-block) {
+    --hl: var(--hl-amber);
+    border-left: 3px solid var(--hl);
+    background: color-mix(
+      in oklab,
+      var(--hl) var(--hl-tint-mix, 12%),
+      var(--background)
+    );
+  }
+  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='maple']) {
+    --hl: var(--hl-maple);
+  }
+  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='sage']) {
+    --hl: var(--hl-sage);
+  }
+  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='slate']) {
+    --hl: var(--hl-slate);
+  }
+  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-orphan]) {
+    --hl: var(--muted-foreground);
+    border-left-style: dashed;
+    background: var(--muted);
+  }
+  .note-editor :global(.hl-cap) {
+    position: relative;
+    margin-top: 12px;
+    min-height: 10px;
+    padding: 4px 12px 0 14px;
+    border-radius: 0 6px 0 0;
+  }
+  .note-editor :global(.hl-foot) {
+    margin-bottom: 12px;
+    min-height: 10px;
+    padding: 2px 12px 8px 14px;
+    border-radius: 0 0 6px 0;
+  }
+  .note-editor :global(.hl-add-note) {
+    display: inline-block;
+    margin-top: 2px;
+    padding: 1px 0;
+    font: 12px/1.4 var(--font-sans, sans-serif);
+    color: var(--muted-foreground);
+    opacity: 0.7;
+    transition: opacity 100ms, color 100ms;
+  }
+  .note-editor :global(.hl-add-note:hover) {
+    opacity: 1;
+    color: var(--foreground);
+  }
+  .note-editor :global(.cm-line.hl-block) {
+    padding-inline: 14px 32px;
+    margin: 0;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-quote) {
+    color: var(--foreground);
+  }
+  .note-editor :global(.cm-line.hl-block.hl-spacer) {
+    font-size: 6px;
+    line-height: 1;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-meta) {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    line-height: 1.3;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-comment) {
+    font: 400 13px/1.55 var(--font-sans, sans-serif);
+    color: color-mix(in oklab, var(--foreground) 86%, transparent);
+    padding-top: 2px;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-comment-empty) {
+    font-size: 13px;
+    line-height: 1.25;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-marker) {
+    color: var(--muted-foreground);
+    font: 11px/1.5 var(--font-mono, monospace);
+  }
+  .note-editor :global(.cm-line.hl-block.hl-source-first) {
+    border-radius: 0 6px 0 0;
+    padding-top: 6px;
+  }
+  .note-editor :global(.cm-line.hl-block.hl-source-last) {
+    border-radius: 0 0 6px 0;
+    padding-bottom: 6px;
+  }
+
+  /* Highlight actions menu */
+  .note-editor :global(.note-block-actions) {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    font: 12px var(--font-sans, sans-serif);
+    z-index: 5;
+  }
+  .note-editor :global(.note-block-actions summary) {
+    list-style: none;
+    cursor: pointer;
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: var(--muted-foreground);
+    opacity: 0.35;
+    transition: opacity 100ms, background-color 100ms;
+  }
+  .note-editor :global(.note-block-actions summary::-webkit-details-marker) {
+    display: none;
+  }
+  .note-editor :global(.hl-cap:hover .note-block-actions summary),
+  .note-editor :global(.hl-block:hover .note-block-actions summary),
+  .note-editor :global(.note-block-actions:is(:focus-within, [open]) summary),
+  .note-editor :global(.note-block-actions summary:hover) {
+    opacity: 1;
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .note-editor :global(.note-block-actions div) {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 2px);
+    display: grid;
+    gap: 5px;
+    width: 136px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--maple-shadow-popover);
+  }
+  .note-editor :global(.note-block-actions button) {
+    text-align: left;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .note-editor :global(.note-block-actions button:hover) {
+    background: var(--accent);
+  }
+  .note-editor :global(.note-block-actions span) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+  }
+  .note-editor :global(.note-block-actions span button) {
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.14);
+  }
+
+  /* Citations, orphan labels & hover cards */
+  .note-editor :global(.note-orphan-label) {
+    color: var(--muted-foreground);
+    font: 11px var(--font-sans, sans-serif);
+  }
+  .note-editor :global(.note-citation) {
+    color: var(--maple-link);
+    font: 500 0.9em var(--font-sans, sans-serif);
+    cursor: pointer;
+  }
+  .note-editor :global(.note-citation-wrap) {
+    position: relative;
+    display: inline-block;
+  }
   .note-editor :global(.note-hover-card),
   .note-prose :global(.note-citation-card) {
     display: grid;
     gap: 4px;
     width: min(320px, 65vw);
-    padding: 12px;
+    padding: 10px 12px;
     background: var(--popover);
     color: var(--popover-foreground);
     font: 13px/1.4 var(--font-sans, sans-serif);
+    border-radius: 6px;
+  }
+  .note-editor :global(.note-link-card-url) {
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note-editor :global(.note-link-card-actions) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 2px;
   }
   .note-prose :global(.note-citation-card) {
     position: absolute;
@@ -303,18 +1137,143 @@
     z-index: 3;
     visibility: hidden;
     border: 1px solid var(--border);
-    border-radius: 6px;
     box-shadow: var(--maple-shadow-popover);
   }
-  .note-prose :global(.note-citation-wrap:is(:hover, :focus-within) .note-citation-card) { visibility: visible; transition: visibility 0s 400ms; }
-  .note-editor :global(:is(.note-citation-card, .note-hover-card) span) { font-size: 12px; color: var(--muted-foreground); }
-  .note-editor :global(:is(.note-citation-card, .note-hover-card) button) { justify-self: start; border-radius: 4px; padding: 2px 6px; }
-  .note-editor :global(:is(.note-citation-card, .note-hover-card) button:hover) { background: var(--accent); }
-  .note-editor :global(.note-block-actions) { position: absolute; top: 2px; right: 5px; font: 12px var(--font-sans, sans-serif); z-index: 2; }
-  .note-editor :global(.note-block-actions summary) { list-style: none; cursor: pointer; padding: 2px 4px; opacity: 0; }
-  .note-editor :global(.hl-block:hover .note-block-actions summary), .note-editor :global(.note-block-actions:is(:focus-within, [open]) summary) { opacity: 1; }
-  .note-editor :global(.note-block-widget) { display: inline; }
-  .note-editor :global(.note-block-actions div) { position: absolute; right: 0; display: grid; gap: 5px; width: 120px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--popover); box-shadow: var(--maple-shadow-popover); }
-  .note-editor :global(.note-block-actions button) { text-align: left; }
-  .note-editor :global(.note-block-actions span button) { width: 12px; height: 12px; margin-right: 5px; border-radius: 50%; }
+  .note-prose :global(.note-citation-wrap:is(:hover, :focus-within) .note-citation-card) {
+    visibility: visible;
+    transition: visibility 0s 300ms;
+  }
+  .note-editor :global(:is(.note-citation-card, .note-hover-card) span) {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .note-editor :global(:is(.note-citation-card, .note-hover-card) button) {
+    justify-self: start;
+    border-radius: 4px;
+    padding: 2px 6px;
+    color: var(--maple-link);
+    font-weight: 500;
+    font-size: 12px;
+  }
+  .note-editor :global(:is(.note-citation-card, .note-hover-card) button:hover) {
+    background: var(--accent);
+  }
+
+  /* ───────────── Preview Mode (.note-prose) ───────────── */
+  .note-prose {
+    font: 15px/1.65 var(--maple-note-font, Georgia, serif);
+    overflow-wrap: anywhere;
+  }
+  .note-prose :global(h1) {
+    font-size: 22px;
+    line-height: 1.27;
+    margin-top: 28px;
+    margin-bottom: 10px;
+  }
+  .note-prose :global(h2) {
+    font-size: 18px;
+    line-height: 1.35;
+    margin-top: 24px;
+    margin-bottom: 8px;
+  }
+  .note-prose :global(h3) {
+    font-size: 15.5px;
+    line-height: 1.4;
+    margin-top: 20px;
+    margin-bottom: 6px;
+  }
+  .note-prose :global(h4) {
+    font-size: 14.5px;
+    margin-top: 16px;
+    margin-bottom: 4px;
+  }
+  .note-prose :global(h5),
+  .note-prose :global(h6) {
+    font-size: 13.5px;
+    margin-top: 14px;
+    margin-bottom: 4px;
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(:is(h1, h2, h3):first-child) {
+    margin-top: 0;
+  }
+  .note-prose :global(:is(p, ul, ol, pre, blockquote, .note-table-wrap) + :is(p, ul, ol, pre, blockquote, .note-table-wrap)) {
+    margin-top: 0.75em;
+  }
+  .note-prose :global(ul) {
+    list-style: disc;
+    padding-left: 1.5em;
+  }
+  .note-prose :global(ul:has(> li > input[type='checkbox'])) {
+    list-style: none;
+    padding-left: 0.25em;
+  }
+  .note-prose :global(ol) {
+    list-style: decimal;
+    padding-left: 1.5em;
+  }
+  .note-prose :global(li + li) {
+    margin-top: 0.2em;
+  }
+  .note-prose :global(li::marker) {
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(li:has(> input[type='checkbox']:checked)) {
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(hr) {
+    margin: 1.5rem 0;
+    border-color: var(--border);
+  }
+  .note-prose :global(strong) {
+    font-weight: 700;
+  }
+  .note-prose :global(del) {
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(blockquote) {
+    border-left: 2px solid var(--border);
+    padding-left: 12px;
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(a) {
+    color: var(--maple-link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: color-mix(in oklab, var(--maple-link) 45%, transparent);
+  }
+  .note-prose :global(a:hover) {
+    text-decoration-color: var(--maple-link);
+  }
+  .note-prose :global(:is(pre, code)) {
+    background: var(--muted);
+    border-radius: 4px;
+    font: 0.85em/1.6 var(--font-mono, monospace);
+    font-variant-ligatures: none;
+  }
+  .note-prose :global(code) {
+    padding: 1px 4px;
+  }
+  .note-prose :global(pre) {
+    padding: 12px;
+    overflow: auto;
+    border-radius: 6px;
+  }
+  .note-prose :global(pre code) {
+    padding: 0;
+    font-size: inherit;
+    background: transparent;
+  }
+  .note-prose :global(.hl-block) {
+    position: relative;
+  }
+  .note-prose :global(.hl-block blockquote) {
+    border: 0;
+    padding: 0;
+    color: var(--foreground);
+  }
+  .note-prose :global(.hl-block blockquote ~ p) {
+    font: 13px/1.55 var(--font-sans, sans-serif);
+    color: color-mix(in oklab, var(--foreground) 86%, transparent);
+  }
 </style>

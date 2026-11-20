@@ -1,7 +1,7 @@
 type SaveStatus = 'saved' | 'pending' | 'saving' | 'error';
 
 export function documentSave(
-  write: (content: string, previous: string) => Promise<void>,
+  write: (content: string, previous: string) => Promise<string> | Promise<void>,
   onStatus: (status: SaveStatus) => void,
   onError: (error: unknown) => void,
 ) {
@@ -11,6 +11,8 @@ export function documentSave(
   let pending: Promise<boolean> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let acceptVersion = 0;
+  let writeVersion = 0;
 
   function status() {
     if (!closed)
@@ -31,11 +33,12 @@ export function documentSave(
 
   async function persist(content: string) {
     const previous = saved;
+    writeVersion = acceptVersion;
     writing = content;
     status();
     try {
-      await write(content, previous);
-      if (saved === previous) saved = content;
+      const persisted = (await write(content, previous)) ?? content;
+      if (acceptVersion === writeVersion) saved = persisted;
       writing = undefined;
       status();
       return true;
@@ -72,11 +75,18 @@ export function documentSave(
       merge: (base: string, draft: string, incoming: string) => string,
     ) {
       if (content === writing || content === saved) return draft;
+      acceptVersion++;
       draft = draft === saved ? content : merge(saved, draft, content);
       saved = content;
       status();
       schedule();
       return draft;
+    },
+    markWriting(content: string) {
+      if (writing !== undefined) {
+        writing = content;
+        writeVersion = acceptVersion;
+      }
     },
     flush,
     close() {

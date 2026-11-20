@@ -19,6 +19,7 @@ export interface HighlightBlock {
   bodyStart: number;
   bodyEnd: number;
   quoteEnd: number;
+  metaEnd: number;
   annotation: string;
 }
 
@@ -45,15 +46,26 @@ export function highlightBlocks(markdown: string): HighlightBlock[] {
     } else if (block?.id === marker[2]) {
       const body = markdown.slice(block.bodyStart, index);
       const quote = /^(?:>[^\n]*(?:\n|$))+/.exec(body)?.[0] ?? '';
-      const annotation = body
-        .slice(quote.length)
-        .replace(/^\s*\[p\. \d+\]\(maple:\/\/source\/[^)]+\)/i, '')
-        .trim();
+      const quoteEnd = block.bodyStart + quote.replace(/\r?\n$/, '').length;
+      const afterQuote = body.slice(quote.length);
+      const pageLinkMatch =
+        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(maple:\/\/source\/[^)\s]+\)[ \t]*/i.exec(
+          afterQuote,
+        );
+      const metaEnd = pageLinkMatch
+        ? block.bodyStart +
+          quote.length +
+          pageLinkMatch[0].replace(/[ \t]+$/, '').length
+        : quoteEnd;
+      const annotation = (
+        pageLinkMatch ? afterQuote.slice(pageLinkMatch[0].length) : afterQuote
+      ).trim();
       result.push({
         ...block,
         bodyEnd: index,
         end: index + line.length,
-        quoteEnd: block.bodyStart + quote.replace(/\r?\n$/, '').length,
+        quoteEnd,
+        metaEnd,
         annotation,
       });
       block = undefined;
@@ -223,20 +235,157 @@ function sourceChip(source: SourceItem) {
   return `<span class="note-citation-wrap"><button type="button" class="note-citation" aria-label="Citation: ${escapeHtml(source.citekey)}">@${escapeHtml(source.citekey)}</button><span class="note-citation-card"><strong>${escapeHtml(source.title)}</strong><span>${escapeHtml(byline(source))}</span><button type="button" data-source="${escapeHtml(source.id)}">Open PDF</button></span></span>`;
 }
 
-export function renderNote(
+export type TableAlign = 'left' | 'center' | 'right' | null;
+
+export interface ParsedTableCell {
+  text: string;
+  from: number;
+  to: number;
+}
+
+export interface ParsedTable {
+  headers: ParsedTableCell[];
+  alignments: TableAlign[];
+  rows: ParsedTableCell[][];
+}
+
+function splitTableRow(line: string, lineStart: number): ParsedTableCell[] {
+  const cells: ParsedTableCell[] = [];
+  let start = 0;
+  let end = line.length;
+  const leading = /^[ \t]*\|/.exec(line);
+  if (leading) start = leading[0].length;
+  const trailing = /(?<!\\)\|[ \t]*$/.exec(line);
+  if (trailing && trailing.index >= start) end = trailing.index;
+
+  let cellStart = start;
+  let inCode = false;
+  for (let i = start; i <= end; i++) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < end) {
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      continue;
+    }
+    if (i === end || (ch === '|' && !inCode)) {
+      const raw = line.slice(cellStart, i);
+      const leadSpaces = raw.match(/^[ \t]*/)?.[0].length ?? 0;
+      const trimmed = raw.trim().replace(/\\\|/g, '|');
+      const from = lineStart + cellStart + Math.min(leadSpaces, raw.length);
+      const to = lineStart + i - (raw.match(/[ \t]*$/)?.[0].length ?? 0);
+      cells.push({
+        text: trimmed,
+        from,
+        to: Math.max(from, to),
+      });
+      cellStart = i + 1;
+    }
+  }
+  return cells;
+}
+
+export function parseMarkdownTable(
+  source: string,
+  baseOffset = 0,
+): ParsedTable | null {
+  const lineMatches = [...source.matchAll(/[^\n]*(?:\n|$)/g)].filter(
+    (m, i, arr) => i < arr.length - 1 || m[0].length > 0,
+  );
+  if (lineMatches.length < 2) return null;
+  const headerRaw = lineMatches[0][0].replace(/\r?\n$/, '');
+  const sepRaw = lineMatches[1][0].replace(/\r?\n$/, '');
+  if (!/\|/.test(headerRaw) || !/^[ \t|:-]+$/.test(sepRaw)) return null;
+
+  const headers = splitTableRow(
+    headerRaw,
+    baseOffset + (lineMatches[0].index ?? 0),
+  );
+  const sepCells = splitTableRow(
+    sepRaw,
+    baseOffset + (lineMatches[1].index ?? 0),
+  );
+  if (!headers.length || sepCells.length !== headers.length) return null;
+
+  const alignments: TableAlign[] = [];
+  for (const sep of sepCells) {
+    if (!/^:?-{1,}:?$/.test(sep.text)) return null;
+    const left = sep.text.startsWith(':');
+    const right = sep.text.endsWith(':');
+    alignments.push(
+      left && right ? 'center' : right ? 'right' : left ? 'left' : null,
+    );
+  }
+
+  const rows: ParsedTableCell[][] = [];
+  for (let i = 2; i < lineMatches.length; i++) {
+    const raw = lineMatches[i][0].replace(/\r?\n$/, '');
+    if (!raw.trim()) continue;
+    const lineStart = baseOffset + (lineMatches[i].index ?? 0);
+    const cells = splitTableRow(raw, lineStart);
+    while (cells.length < headers.length) {
+      cells.push({
+        text: '',
+        from: lineStart + raw.length,
+        to: lineStart + raw.length,
+      });
+    }
+    rows.push(cells.slice(0, headers.length));
+  }
+
+  return { headers, alignments, rows };
+}
+
+export function toggleTaskInMarkdown(
   markdown: string,
+  taskIndex: number,
+): string | null {
+  let current = 0;
+  let fence = '';
+  for (const match of markdown.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const raw = match[0];
+    const index = match.index ?? 0;
+    const line = raw.replace(/\r?\n$/, '');
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
+      continue;
+    }
+    if (delimiter) {
+      fence = delimiter[1];
+      continue;
+    }
+    const task =
+      /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t]|$))/.exec(
+        line,
+      );
+    if (!task) continue;
+    if (current === taskIndex) {
+      const boxPos = index + task[1].length;
+      const nextChar = task[2] === ' ' ? 'x' : ' ';
+      return markdown.slice(0, boxPos) + nextChar + markdown.slice(boxPos + 1);
+    }
+    current++;
+  }
+  return null;
+}
+
+function createNoteParser(
   sources: SourceItem[],
   linkedSourceId?: string,
+  nextTaskIndex?: () => number,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
-  const colors = highlightColors(sources);
   function pageButton(url: string) {
     const link = parseMapleLink(url);
     return link
       ? `<button type="button" class="page-link" data-maple="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`
       : '';
   }
-  const parser = new Marked({
+  return new Marked({
+    gfm: true,
     renderer: {
       html: () => '',
       link({ href, tokens }) {
@@ -249,6 +398,33 @@ export function renderNote(
       },
       image({ text }) {
         return escapeHtml(text);
+      },
+      checkbox({ checked }) {
+        const idx = nextTaskIndex ? nextTaskIndex() : -1;
+        return idx >= 0
+          ? `<input type="checkbox" class="note-preview-checkbox" data-task-index="${idx}"${checked ? ' checked' : ''} />`
+          : `<input type="checkbox" disabled${checked ? ' checked' : ''} />`;
+      },
+      table(token) {
+        let header = '';
+        for (let i = 0; i < token.header.length; i++) {
+          const cell = token.header[i];
+          const align = token.align[i];
+          const style = align ? ` style="text-align:${align}"` : '';
+          header += `<th${style}>${this.parser.parseInline(cell.tokens)}</th>`;
+        }
+        let body = '';
+        for (const row of token.rows) {
+          let cells = '';
+          for (let i = 0; i < row.length; i++) {
+            const cell = row[i];
+            const align = token.align[i];
+            const style = align ? ` style="text-align:${align}"` : '';
+            cells += `<td${style}>${this.parser.parseInline(cell.tokens)}</td>`;
+          }
+          body += `<tr>${cells}</tr>`;
+        }
+        return `<div class="note-table-wrap"><table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>`;
       },
     },
     extensions: [
@@ -285,6 +461,25 @@ export function renderNote(
       },
     ],
   });
+}
+
+export function renderInlineNote(
+  text: string,
+  sources: SourceItem[],
+  linkedSourceId?: string,
+) {
+  const parser = createNoteParser(sources, linkedSourceId);
+  return parser.parseInline(text, { async: false });
+}
+
+export function renderNote(
+  markdown: string,
+  sources: SourceItem[],
+  linkedSourceId?: string,
+) {
+  let taskCounter = 0;
+  const parser = createNoteParser(sources, linkedSourceId, () => taskCounter++);
+  const colors = highlightColors(sources);
   const parse = (text: string) => parser.parse(text, { async: false });
   let html = '';
   let offset = 0;

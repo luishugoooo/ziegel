@@ -1,0 +1,614 @@
+import { describe, expect, it } from 'bun:test';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { syntaxTree } from '@codemirror/language';
+import { EditorSelection, EditorState } from '@codemirror/state';
+import type { DecorationSet, EditorView } from '@codemirror/view';
+import type { SourceItem } from '@maple/shared';
+import { documentSave } from '../src/renderer/src/components/notes/document-save';
+import {
+  configureNote,
+  indentListItem,
+  insertMarkdownLink,
+  noteExtensions,
+  noteInternalEdit,
+  noteState,
+  outdentListItem,
+  toggleWrap,
+} from '../src/renderer/src/components/notes/note-extensions';
+import {
+  highlightBlocks,
+  mergeNote,
+  parseMarkdownTable,
+  renderNote,
+  toggleTaskInMarkdown,
+} from '../src/renderer/src/components/notes/note-markdown';
+
+const sampleSources: SourceItem[] = [
+  {
+    id: 'src-1',
+    citekey: 'smith2021',
+    type: 'article',
+    title: 'Situated Cognition and Learning',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+    year: 2021,
+    collectionIds: [],
+    tags: [],
+    highlights: [
+      {
+        id: 'hl-1',
+        sourceId: 'src-1',
+        page: 12,
+        text: 'Knowledge is situated in activity.',
+        color: 'amber',
+        rects: [],
+        annotation: 'Key thesis',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
+];
+
+function createNoteState(doc: string, cursor = 0, livePreview = true) {
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(cursor),
+    extensions: [markdown({ base: markdownLanguage }), noteExtensions],
+  });
+  // Force full synchronous parse so syntaxTree is complete in tests
+  syntaxTree(state);
+  state = state.update({
+    effects: configureNote.of({
+      sources: sampleSources,
+      linkedSourceId: 'src-1',
+      livePreview,
+      jump: () => {},
+      openPdf: () => {},
+      openExternal: () => {},
+    }),
+  }).state;
+  return state;
+}
+
+function collectDecorations(set: DecorationSet) {
+  const items: {
+    from: number;
+    to: number;
+    kind: 'replace' | 'mark' | 'line' | 'widget';
+    className?: string;
+    widgetName?: string;
+    block?: boolean;
+  }[] = [];
+  const cursor = set.iter();
+  while (cursor.value) {
+    const spec = cursor.value.spec as {
+      class?: string;
+      attributes?: { class?: string };
+      widget?: { constructor?: { name?: string } };
+      block?: boolean;
+    };
+    const isLine =
+      cursor.from === cursor.to &&
+      !spec.widget &&
+      Boolean(spec.class || spec.attributes?.class);
+    const isWidget = cursor.from === cursor.to && Boolean(spec.widget);
+    const isReplace =
+      cursor.from < cursor.to &&
+      ('widget' in spec ||
+        (!spec.class && !spec.attributes && !('tagName' in spec)));
+    items.push({
+      from: cursor.from,
+      to: cursor.to,
+      kind: isLine
+        ? 'line'
+        : isWidget
+          ? 'widget'
+          : isReplace
+            ? 'replace'
+            : 'mark',
+      className: spec.class ?? spec.attributes?.class,
+      widgetName: spec.widget?.constructor?.name,
+      block: spec.block,
+    });
+    cursor.next();
+  }
+  return items;
+}
+
+function runCommand(
+  doc: string,
+  selection: { anchor: number; head?: number },
+  command: (view: EditorView) => boolean,
+) {
+  let state = EditorState.create({
+    doc,
+    selection: EditorSelection.range(
+      selection.anchor,
+      selection.head ?? selection.anchor,
+    ),
+    extensions: [markdown({ base: markdownLanguage }), noteExtensions],
+  });
+  const fakeView = {
+    get state() {
+      return state;
+    },
+    dispatch(spec: Parameters<EditorState['update']>[0]) {
+      state = state.update(spec).state;
+    },
+  } as unknown as EditorView;
+  const handled = command(fakeView);
+  return { handled, state };
+}
+
+describe('note-markdown helpers', () => {
+  it('parses highlight blocks with accurate metaEnd and annotations while ignoring fenced code', () => {
+    const md = [
+      '```md',
+      '<!-- maple:hl:fake -->',
+      '> ignored',
+      '<!-- /maple:hl:fake -->',
+      '```',
+      '',
+      '<!-- maple:hl:hl-1 -->',
+      '> Knowledge is situated',
+      '> across two lines.',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'My comment here',
+      '<!-- /maple:hl:hl-1 -->',
+    ].join('\n');
+
+    const blocks = highlightBlocks(md);
+    expect(blocks).toHaveLength(1);
+    const [block] = blocks;
+    expect(block.id).toBe('hl-1');
+    expect(block.annotation).toBe('My comment here');
+    expect(md.slice(block.bodyStart, block.quoteEnd)).toBe(
+      '> Knowledge is situated\n> across two lines.',
+    );
+    expect(md.slice(block.metaEnd - 1, block.metaEnd)).toBe(')');
+    expect(md.slice(block.bodyEnd, block.end)).toBe('<!-- /maple:hl:hl-1 -->');
+  });
+
+  it('parses GFM tables with alignments, escaped pipes, and cell offsets', () => {
+    const table = [
+      '| Name | Score | Notes |',
+      '| :--- | :---: | ---: |',
+      '| **Ada** | 95 | `a | b` and c\\|d |',
+    ].join('\n');
+    const parsed = parseMarkdownTable(table, 10);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.alignments).toEqual(['left', 'center', 'right']);
+    expect(parsed?.headers.map((h) => h.text)).toEqual([
+      'Name',
+      'Score',
+      'Notes',
+    ]);
+    expect(parsed?.rows[0].map((c) => c.text)).toEqual([
+      '**Ada**',
+      '95',
+      '`a | b` and c|d',
+    ]);
+    // Verify cell offset points into the exact cell text
+    const nameCell = parsed?.headers[0];
+    expect(nameCell).toBeDefined();
+    if (nameCell) {
+      expect(table.slice(nameCell.from - 10, nameCell.to - 10)).toBe('Name');
+    }
+  });
+
+  it('toggles task checkboxes while skipping fenced code blocks', () => {
+    const md = [
+      '```md',
+      '- [ ] not a real task',
+      '```',
+      '- [ ] First task',
+      '  - [X] Nested done',
+    ].join('\n');
+
+    const toggledFirst = toggleTaskInMarkdown(md, 0);
+    expect(toggledFirst).toContain('- [x] First task');
+    expect(toggledFirst).toContain('- [ ] not a real task');
+
+    const toggledSecond = toggleTaskInMarkdown(toggledFirst ?? '', 1);
+    expect(toggledSecond).toContain('  - [ ] Nested done');
+  });
+
+  it('renders interactive checkboxes, tables, citations, highlights, and strips raw HTML in preview', () => {
+    const md = [
+      '# Title',
+      '',
+      '- [ ] Todo item',
+      '- [x] Done item',
+      '',
+      '| A | B |',
+      '| - | - |',
+      '| 1 | @smith2021 |',
+      '',
+      '<script>alert(1)</script>',
+      '',
+      '[bad](javascript:alert(1)) [good](https://example.com)',
+    ].join('\n');
+
+    const html = renderNote(md, sampleSources, 'src-1');
+    expect(html).toContain('data-task-index="0"');
+    expect(html).toContain('data-task-index="1" checked');
+    expect(html).toContain('<div class="note-table-wrap"><table>');
+    expect(html).toContain('@smith2021');
+    expect(html).toContain('href="https://example.com" data-external');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('javascript:');
+  });
+});
+
+describe('documentSave concurrency', () => {
+  it('marks merged writes as saved when no newer external update arrives during write', async () => {
+    const statuses: string[] = [];
+    const writes: string[] = [];
+    const controller = documentSave(
+      async (draft, previous) => {
+        const latest = 'external\n\nbase';
+        const next = mergeNote(previous, draft, latest);
+        if (latest !== previous) controller.accept(latest, mergeNote);
+        if (next !== latest) {
+          controller.markWriting(next);
+          writes.push(next);
+        }
+        return next;
+      },
+      (status) => statuses.push(status),
+      () => {},
+    );
+
+    controller.accept('base', mergeNote);
+    controller.edit('base\n\nlocal');
+    const ok = await controller.flush();
+    expect(ok).toBe(true);
+    expect(writes).toEqual(['external\n\nbase\n\nlocal']);
+    expect(statuses.at(-1)).toBe('saved');
+    controller.close();
+  });
+});
+
+describe('Obsidian-style Live Preview decorations', () => {
+  it('hides markdown markers when cursor is away and reveals them when cursor touches the construct', () => {
+    const doc = [
+      '# Heading One',
+      '',
+      'Some **bold**, *italic*, ~~strike~~, `code`, and [link](https://example.com).',
+      '',
+      '- Bullet item',
+      '- [ ] Open task',
+      '- [x] Done task',
+      '',
+      '> Blockquote line',
+      '',
+      '---',
+      '',
+      '| Col 1 | Col 2 |',
+      '| --- | --- |',
+      '| A | B |',
+      '',
+      'Footer line',
+    ].join('\n');
+
+    // Cursor on the very last line (away from all formatted constructs)
+    const awayState = createNoteState(doc, doc.length, true);
+    const awayDecos = collectDecorations(
+      awayState.field(noteState).decorations,
+    );
+
+    // Heading mark "# " is hidden via replace
+    expect(
+      awayDecos.some((d) => d.kind === 'replace' && d.from === 0 && d.to === 2),
+    ).toBe(true);
+    // Bold/italic/strike/code marks hidden, content styled
+    expect(
+      awayDecos.some((d) => d.kind === 'mark' && d.className === 'note-strong'),
+    ).toBe(true);
+    expect(
+      awayDecos.some((d) => d.kind === 'mark' && d.className === 'note-em'),
+    ).toBe(true);
+    expect(
+      awayDecos.some((d) => d.kind === 'mark' && d.className === 'note-strike'),
+    ).toBe(true);
+    expect(
+      awayDecos.some(
+        (d) => d.kind === 'mark' && d.className === 'note-inline-code',
+      ),
+    ).toBe(true);
+    expect(
+      awayDecos.some((d) => d.kind === 'mark' && d.className === 'note-link'),
+    ).toBe(true);
+    // Widgets rendered for bullet, task checkboxes, horizontal rule, and table
+    expect(awayDecos.some((d) => d.widgetName === 'BulletWidget')).toBe(true);
+    expect(
+      awayDecos.filter((d) => d.widgetName === 'TaskCheckboxWidget'),
+    ).toHaveLength(2);
+    expect(awayDecos.some((d) => d.widgetName === 'HorizontalRuleWidget')).toBe(
+      true,
+    );
+    expect(
+      awayDecos.some((d) => d.widgetName === 'TableWidget' && d.block),
+    ).toBe(true);
+
+    // Move cursor onto the heading line -> "# " should NOT be hidden, should have .note-heading-mark
+    const onHeading = awayState.update({
+      selection: EditorSelection.cursor(4),
+    }).state;
+    const headingDecos = collectDecorations(
+      onHeading.field(noteState).decorations,
+    );
+    expect(
+      headingDecos.some(
+        (d) => d.kind === 'replace' && d.from === 0 && d.to === 2,
+      ),
+    ).toBe(false);
+    expect(
+      headingDecos.some(
+        (d) => d.kind === 'mark' && d.className === 'note-heading-mark',
+      ),
+    ).toBe(true);
+
+    // Move cursor inside **bold** -> ** markers should reveal while text remains .note-strong
+    const boldPos = doc.indexOf('bold') + 1;
+    const onBold = awayState.update({
+      selection: EditorSelection.cursor(boldPos),
+    }).state;
+    const boldDecos = collectDecorations(onBold.field(noteState).decorations);
+    const openStar = doc.indexOf('**bold**');
+    expect(
+      boldDecos.some((d) => d.kind === 'replace' && d.from === openStar),
+    ).toBe(false);
+    expect(
+      boldDecos.some((d) => d.kind === 'mark' && d.className === 'note-strong'),
+    ).toBe(true);
+    expect(
+      boldDecos.some(
+        (d) =>
+          d.kind === 'mark' &&
+          d.className === 'note-syntax' &&
+          d.from === openStar,
+      ),
+    ).toBe(true);
+
+    // Move cursor inside the table -> TableWidget disappears and raw table lines get .note-table-source
+    const tablePos = doc.indexOf('| A | B |') + 2;
+    const onTable = awayState.update({
+      selection: EditorSelection.cursor(tablePos),
+    }).state;
+    const tableDecos = collectDecorations(onTable.field(noteState).decorations);
+    expect(tableDecos.some((d) => d.widgetName === 'TableWidget')).toBe(false);
+    expect(
+      tableDecos.some(
+        (d) => d.kind === 'line' && d.className?.includes('note-table-source'),
+      ),
+    ).toBe(true);
+  });
+
+  it('shows raw syntax in Source mode (livePreview: false)', () => {
+    const doc =
+      '# Heading\n\n**bold** and [link](https://example.com)\n\n| A | B |\n| - | - |\n| 1 | 2 |';
+    const sourceState = createNoteState(doc, doc.length, false);
+    const decos = collectDecorations(sourceState.field(noteState).decorations);
+    expect(decos.filter((d) => d.kind === 'replace')).toHaveLength(0);
+    expect(
+      decos.some(
+        (d) => d.kind === 'mark' && d.className === 'note-heading-mark',
+      ),
+    ).toBe(true);
+    expect(
+      decos.some((d) => d.kind === 'mark' && d.className === 'note-strong'),
+    ).toBe(true);
+  });
+
+  it('never emits overlapping replace decorations and preserves full live preview alongside highlight blocks', () => {
+    const doc = [
+      '# Title with \\*escape\\* and **bold**',
+      '',
+      'Link with [**bold *italic* `code`**](https://example.com) and ***triple*** and @smith2021',
+      '',
+      '- [ ] Open task',
+      '',
+      '<!-- maple:hl:hl-1 -->',
+      '> **Quoted** passage with [link](https://example.com) and @smith2021',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'Annotation with *emphasis* and `code`',
+      '<!-- /maple:hl:hl-1 -->',
+      '',
+      '> Plain blockquote line',
+      '> > Nested quote with **bold** and `code`',
+      '',
+      '```ts',
+      'const x = "**not bold** @smith2021";',
+      '```',
+      '',
+      '| **Header** | `Code` |',
+      '| --- | --- |',
+      '| [link](https://example.com) | @smith2021 |',
+      '',
+      'End',
+    ].join('\n');
+
+    for (const pos of [
+      0,
+      15,
+      doc.indexOf('Quoted'),
+      doc.indexOf('Annotation'),
+      doc.length,
+    ]) {
+      const state = createNoteState(doc, pos, true);
+      const decos = collectDecorations(state.field(noteState).decorations);
+      const replaces = decos
+        .filter((d) => d.kind === 'replace')
+        .sort((a, b) => a.from - b.from || a.to - b.to);
+      for (let i = 1; i < replaces.length; i++) {
+        expect(replaces[i].from).toBeGreaterThanOrEqual(replaces[i - 1].to);
+      }
+      if (pos === doc.length) {
+        // Verify full live preview works EVEN when highlight blocks are present
+        expect(
+          decos.some((d) => d.kind === 'replace' && d.from === 0 && d.to === 2),
+        ).toBe(true);
+        expect(decos.some((d) => d.widgetName === 'TaskCheckboxWidget')).toBe(
+          true,
+        );
+        expect(
+          decos.some((d) => d.widgetName === 'TableWidget' && d.block),
+        ).toBe(true);
+        expect(decos.some((d) => d.widgetName === 'HighlightCapWidget')).toBe(
+          true,
+        );
+        expect(
+          decos.some((d) => d.widgetName === 'HighlightFooterWidget'),
+        ).toBe(true);
+        expect(decos.some((d) => d.widgetName === 'PageLinkWidget')).toBe(true);
+        expect(
+          decos.some(
+            (d) =>
+              d.kind === 'line' && d.className?.includes('note-blockquote'),
+          ),
+        ).toBe(true);
+        expect(
+          decos.some((d) => d.kind === 'mark' && d.className === 'note-strong'),
+        ).toBe(true);
+      }
+    }
+  });
+});
+
+describe('highlight quote protection & formatting commands', () => {
+  it('inserts an editable comment line strictly before the closing highlight marker', () => {
+    const doc = [
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '<!-- /maple:hl:hl-1 -->',
+    ].join('\n');
+
+    const state = createNoteState(doc, 0, true);
+    const [block] = state.field(noteState).blocks;
+    expect(block.annotation).toBe('');
+    const existingBetween = state.sliceDoc(block.metaEnd, block.bodyEnd);
+    const leadingNewlines = existingBetween.match(/^\n*/)?.[0].length ?? 0;
+    const needed = '\n'.repeat(3 - leadingNewlines);
+    const withLine = state.update({
+      changes: { from: block.metaEnd, to: block.metaEnd, insert: needed },
+      selection: { anchor: block.metaEnd + 2 },
+      annotations: noteInternalEdit.of(true),
+    }).state;
+    const typed = withLine.update({
+      changes: {
+        from: withLine.selection.main.head,
+        to: withLine.selection.main.head,
+        insert: 'QA annotation',
+      },
+    }).state;
+    const [updatedBlock] = highlightBlocks(typed.doc.toString());
+    expect(updatedBlock.annotation).toBe('QA annotation');
+  });
+  it('protects highlight markers and quotes while allowing edits before, after, and in annotations', () => {
+    const doc = [
+      'Before',
+      '',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'My note',
+      '<!-- /maple:hl:hl-1 -->',
+      '',
+      'After',
+    ].join('\n');
+
+    const state = createNoteState(doc, 0, true);
+    const [block] = state.field(noteState).blocks;
+
+    // Blocked: typing inside quote
+    const inQuote = doc.indexOf('Quoted') + 2;
+    const blockedQuote = state.update({
+      changes: { from: inQuote, to: inQuote, insert: 'X' },
+    }).state;
+    expect(blockedQuote.doc.toString()).toBe(doc);
+
+    // Blocked: deleting page link
+    const linkPos = doc.indexOf('[p. 12]');
+    const blockedLink = state.update({
+      changes: { from: linkPos, to: linkPos + 4, insert: '' },
+    }).state;
+    expect(blockedLink.doc.toString()).toBe(doc);
+
+    // Blocked: forward-deleting the newline immediately before <!-- /maple:hl:hl-1 -->
+    const blockedNewline = state.update({
+      changes: { from: block.bodyEnd - 1, to: block.bodyEnd, insert: '' },
+    }).state;
+    expect(blockedNewline.doc.toString()).toBe(doc);
+
+    // Allowed: editing the annotation
+    const notePos = doc.indexOf('My note') + 7;
+    const editedNote = state.update({
+      changes: { from: notePos, to: notePos, insert: ' updated' },
+    }).state;
+    expect(editedNote.doc.toString()).toContain('My note updated');
+
+    // Allowed: pressing Enter at metaEnd (to start a new comment)
+    const enterAfterLink = state.update({
+      changes: { from: block.metaEnd, to: block.metaEnd, insert: '\n' },
+    }).state;
+    expect(enterAfterLink.doc.toString()).not.toBe(doc);
+
+    // Allowed: editing before and after the block
+    const editedBefore = state.update({
+      changes: { from: 6, to: 6, insert: '!' },
+    }).state;
+    expect(editedBefore.doc.toString().startsWith('Before!')).toBe(true);
+
+    // Allowed: internal edit (e.g. Unlink)
+    const unlinked = state.update({
+      changes: { from: block.start, to: block.end, insert: '> Quoted text' },
+      annotations: noteInternalEdit.of(true),
+    }).state;
+    expect(unlinked.doc.toString()).not.toContain('maple:hl:hl-1');
+  });
+
+  it('toggles bold/italic wrapping, inserts links, and indents/outdents list items', () => {
+    const bolded = runCommand(
+      'hello world',
+      { anchor: 0, head: 5 },
+      toggleWrap('**'),
+    );
+    expect(bolded.handled).toBe(true);
+    expect(bolded.state.doc.toString()).toBe('**hello** world');
+    expect(bolded.state.selection.main.from).toBe(2);
+    expect(bolded.state.selection.main.to).toBe(7);
+
+    const unbolded = runCommand(
+      '**hello** world',
+      { anchor: 2, head: 7 },
+      toggleWrap('**'),
+    );
+    expect(unbolded.state.doc.toString()).toBe('hello world');
+
+    const linked = runCommand(
+      'click here',
+      { anchor: 0, head: 10 },
+      insertMarkdownLink,
+    );
+    expect(linked.state.doc.toString()).toBe('[click here](https://)');
+
+    const indented = runCommand('- item', { anchor: 4 }, indentListItem);
+    expect(indented.handled).toBe(true);
+    expect(indented.state.doc.toString()).toBe('  - item');
+
+    const outdented = runCommand('  - item', { anchor: 6 }, outdentListItem);
+    expect(outdented.handled).toBe(true);
+    expect(outdented.state.doc.toString()).toBe('- item');
+  });
+});

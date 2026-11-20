@@ -413,7 +413,7 @@
   --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.hl-block {
+.note-prose .hl-block {
   --hl: var(--hl-amber); /* set per data-color */
   margin: 12px 0;
   padding: 8px 12px 8px 14px;
@@ -425,26 +425,16 @@
     var(--background)
   );
 }
-.hl-block[data-color="maple"] {
+.note-prose .hl-block[data-color="maple"] {
   --hl: var(--hl-maple);
 }
-.hl-block[data-color="sage"] {
+.note-prose .hl-block[data-color="sage"] {
   --hl: var(--hl-sage);
 }
-.hl-block[data-color="slate"] {
+.note-prose .hl-block[data-color="slate"] {
   --hl: var(--hl-slate);
 }
-.hl-block .hl-quote {
-  font: inherit;
-  color: var(--foreground);
-  cursor: default;
-} /* read-only mirror */
-.hl-block .hl-comment {
-  margin-top: 4px;
-  font: 400 13px / 1.55 var(--font-sans);
-  color: color-mix(in oklab, var(--foreground) 82%, transparent);
-}
-.hl-block[data-orphan] {
+.note-prose .hl-block[data-orphan] {
   border-left-style: dashed;
   border-left-color: var(--muted-foreground);
   background: var(--muted);
@@ -471,13 +461,13 @@
 }
 .page-link::after {
   content: " ↗";
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 100ms;
 }
 .page-link:hover::after {
-  opacity: 0.7;
+  opacity: 0.85;
 }
-.hl-block .page-link {
+.note-prose .hl-block .page-link {
   float: right;
   margin-left: 12px;
 }
