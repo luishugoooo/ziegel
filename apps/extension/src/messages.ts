@@ -2,6 +2,7 @@ import type {
   ConnectorImportPayload,
   ConnectorStatusResponse,
 } from '@maple/shared';
+import { extensionApi } from './browser';
 
 export interface PageDetection {
   source: ConnectorImportPayload['source'];
@@ -28,5 +29,5 @@ export function sendPopupMessage<T extends PopupMessage>(
 ): Promise<
   T extends { type: 'MAPLE_GET_STATUS' } ? StatusResponse : ImportResponse
 > {
-  return chrome.runtime.sendMessage(message);
+  return extensionApi().runtime.sendMessage(message);
 }

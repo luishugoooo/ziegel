@@ -142,3 +142,29 @@ test('handles an occupied port and rejects requests from an unsupported origin',
   expect(response.headers.has('access-control-allow-origin')).toBe(false);
   await response.json();
 });
+
+test('accepts requests from Firefox extension origins', async () => {
+  await manager.createProject(root, 'Firefox Research');
+  const firefoxOrigin = 'moz-extension://12345678-1234-4123-8123-123456789abc';
+  const statusResponse = await fetch(endpoint('/api/status'), {
+    headers: { Origin: firefoxOrigin },
+  });
+  expect(statusResponse.status).toBe(200);
+  expect(statusResponse.headers.get('access-control-allow-origin')).toBe(
+    firefoxOrigin,
+  );
+  await statusResponse.json();
+
+  const importResponse = await fetch(endpoint('/api/import'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: firefoxOrigin },
+    body: JSON.stringify({
+      source: { title: 'Firefox Import', type: 'article' },
+    }),
+  });
+  expect(importResponse.status).toBe(201);
+  expect(importResponse.headers.get('access-control-allow-origin')).toBe(
+    firefoxOrigin,
+  );
+  await importResponse.json();
+});

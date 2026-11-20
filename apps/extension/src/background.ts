@@ -2,6 +2,7 @@ import type {
   ConnectorImportPayload,
   ConnectorStatusResponse,
 } from '@maple/shared';
+import { extensionApi } from './browser';
 import {
   type ImportResponse,
   messageType,
@@ -9,6 +10,7 @@ import {
 } from './messages';
 import { connectorOrigin, readSettings } from './settings';
 
+const ext = extensionApi();
 const offline = { connected: false } as const;
 
 async function connectorRequest(
@@ -75,9 +77,9 @@ async function importSource(
 
 function setToolbarIcon(detected: boolean, tabId?: number): void {
   const leaf = detected ? 'maple' : 'maple-dim';
-  void chrome.action
+  void ext.action
     .setIcon({
-      tabId,
+      ...(tabId !== undefined ? { tabId } : {}),
       path: Object.fromEntries(
         [16, 32, 48, 128].map((size) => [size, `icons/${leaf}-${size}.png`]),
       ),
@@ -87,9 +89,9 @@ function setToolbarIcon(detected: boolean, tabId?: number): void {
     });
 }
 
-chrome.runtime.onInstalled.addListener(() => setToolbarIcon(false));
-chrome.runtime.onStartup.addListener(() => setToolbarIcon(false));
-chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+ext.runtime.onInstalled.addListener(() => setToolbarIcon(false));
+ext.runtime.onStartup.addListener(() => setToolbarIcon(false));
+ext.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status === 'loading' || change.url !== undefined) {
     const url = URL.parse(change.url ?? tab.url ?? '');
     setToolbarIcon(
@@ -103,7 +105,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = messageType(message);
   if (
     type === 'MAPLE_PAGE_DETECTION' &&
@@ -118,7 +120,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return undefined;
   }
 
-  if (sender.url !== chrome.runtime.getURL('popup.html')) return undefined;
+  if (sender.url !== ext.runtime.getURL('popup.html')) return undefined;
 
   if (type === 'MAPLE_GET_STATUS') {
     void getStatus().then(sendResponse);

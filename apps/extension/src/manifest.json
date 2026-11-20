@@ -4,8 +4,6 @@
   "description": "Save academic sources and PDFs to Maple",
   "version": "0.1.0",
   "permissions": ["activeTab", "storage"],
-  "host_permissions": ["http://127.0.0.1:24816/*", "http://localhost:24816/*"],
-  "optional_host_permissions": ["http://127.0.0.1/*"],
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
@@ -20,9 +18,6 @@
     "32": "icons/maple-32.png",
     "48": "icons/maple-48.png",
     "128": "icons/maple-128.png"
-  },
-  "background": {
-    "service_worker": "background.js"
   },
   "content_scripts": [
     {

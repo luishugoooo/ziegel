@@ -1,56 +1,177 @@
 import { watch } from 'node:fs';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generateIcons } from './generate-icons';
 
-const src = join(import.meta.dir, '../src');
-const dist = join(import.meta.dir, '../dist');
+export type ExtensionTarget = 'chromium' | 'firefox';
 
-async function build(): Promise<void> {
-  await mkdir(dist, { recursive: true });
+const allTargets: readonly ExtensionTarget[] = ['chromium', 'firefox'];
+const src = join(import.meta.dir, '../src');
+const distRoot = join(import.meta.dir, '../dist');
+
+interface BaseManifest {
+  manifest_version: 3;
+  name: string;
+  description: string;
+  version: string;
+  permissions: string[];
+  action: {
+    default_popup: string;
+    default_icon: Record<string, string>;
+  };
+  icons: Record<string, string>;
+  content_scripts: Array<{
+    matches: string[];
+    js: string[];
+    run_at: string;
+  }>;
+}
+
+export function createManifest(base: BaseManifest, target: ExtensionTarget) {
+  if (target === 'firefox') {
+    return {
+      manifest_version: base.manifest_version,
+      name: base.name,
+      description: base.description,
+      version: base.version,
+      permissions: base.permissions,
+      host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+      action: base.action,
+      icons: base.icons,
+      background: {
+        scripts: ['background.js'],
+      },
+      content_scripts: base.content_scripts,
+      content_security_policy: {
+        extension_pages: "script-src 'self';",
+      },
+      browser_specific_settings: {
+        gecko: {
+          id: 'connector@maple.app',
+          strict_min_version: '140.0',
+          data_collection_permissions: {
+            required: ['none'],
+          },
+        },
+      },
+    };
+  }
+
+  return {
+    manifest_version: base.manifest_version,
+    name: base.name,
+    description: base.description,
+    version: base.version,
+    permissions: base.permissions,
+    host_permissions: ['http://127.0.0.1:24816/*', 'http://localhost:24816/*'],
+    optional_host_permissions: ['http://127.0.0.1/*'],
+    action: base.action,
+    icons: base.icons,
+    background: {
+      service_worker: 'background.js',
+    },
+    content_scripts: base.content_scripts,
+  };
+}
+
+function parseTargets(argv: string[]): ExtensionTarget[] {
+  const index = argv.findIndex(
+    (arg) => arg === '--target' || arg.startsWith('--target='),
+  );
+  if (index === -1) return [...allTargets];
+  const value = argv[index].includes('=')
+    ? argv[index].slice('--target='.length)
+    : argv[index + 1];
+  if (value === 'all') return [...allTargets];
+  if (value === 'chromium' || value === 'firefox') return [value];
+  throw new Error(
+    `Unknown extension target: ${value ?? '(missing)'}. Use chromium, firefox, or all.`,
+  );
+}
+
+async function cleanLegacyRootFiles(): Promise<void> {
+  await Promise.all(
+    [
+      'background.js',
+      'content.js',
+      'popup.js',
+      'popup.html',
+      'popup.css',
+      'manifest.json',
+      'icons',
+    ].map((entry) =>
+      rm(join(distRoot, entry), { recursive: true, force: true }),
+    ),
+  );
+}
+
+async function buildTarget(
+  target: ExtensionTarget,
+  baseManifest: BaseManifest,
+): Promise<void> {
+  const outdir = join(distRoot, target);
+  await mkdir(outdir, { recursive: true });
   const result = await Bun.build({
     entrypoints: ['background', 'content', 'popup'].map((name) =>
       join(src, `${name}.ts`),
     ),
-    outdir: dist,
+    outdir,
     target: 'browser',
     format: 'iife',
     minify: true,
   });
   if (!result.success)
-    throw new AggregateError(result.logs, 'Extension build failed');
+    throw new AggregateError(result.logs, `Extension build failed (${target})`);
 
+  const manifest = createManifest(baseManifest, target);
   await Promise.all([
-    generateIcons(join(dist, 'icons')),
-    ...['manifest.json', 'popup.html', 'popup.css'].map((name) =>
-      copyFile(join(src, name), join(dist, name)),
+    generateIcons(join(outdir, 'icons')),
+    Bun.write(
+      join(outdir, 'manifest.json'),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+    ),
+    ...['popup.html', 'popup.css'].map((name) =>
+      copyFile(join(src, name), join(outdir, name)),
     ),
   ]);
-  console.info('Built Maple Connector in apps/extension/dist');
+  console.info(
+    `Built Maple Connector (${target}) in apps/extension/dist/${target}`,
+  );
 }
 
-if (process.argv.includes('--watch')) {
-  let pending = false;
-  let building = false;
-  async function rebuild(): Promise<void> {
-    pending = true;
-    if (building) return;
-    building = true;
-    while (pending) {
-      pending = false;
-      try {
-        await build();
-      } catch (error) {
-        console.error(error);
-      }
-    }
-    building = false;
-  }
+async function build(targets: ExtensionTarget[]): Promise<void> {
+  await cleanLegacyRootFiles();
+  const baseManifest = (await Bun.file(
+    join(src, 'manifest.json'),
+  ).json()) as BaseManifest;
+  await Promise.all(targets.map((target) => buildTarget(target, baseManifest)));
+}
 
-  watch(src, { recursive: true }, () => {
-    void rebuild();
-  });
-  await rebuild();
-} else {
-  await build();
+if (import.meta.main) {
+  const targets = parseTargets(process.argv.slice(2));
+  if (process.argv.includes('--watch')) {
+    let pending = false;
+    let building = false;
+    async function rebuild(): Promise<void> {
+      pending = true;
+      if (building) return;
+      building = true;
+      while (pending) {
+        pending = false;
+        try {
+          await build(targets);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      building = false;
+    }
+
+    watch(src, { recursive: true }, () => {
+      void rebuild();
+    });
+    await rebuild();
+  } else {
+    await build(targets);
+  }
 }

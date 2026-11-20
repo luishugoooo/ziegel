@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { extractPage } from '../src/extractor';
 import { pageFromUrl } from '../src/extractor-fallback';
+import { connectorPermissionOrigin } from '../src/settings';
 
 function page(
   url: string,
@@ -220,57 +221,120 @@ describe('page extraction', () => {
       source: { title: 'Study' },
     });
     expect(pageFromUrl('chrome://extensions')).toBeUndefined();
+    expect(
+      pageFromUrl('about:debugging#/runtime/this-firefox'),
+    ).toBeUndefined();
+    expect(
+      pageFromUrl(
+        'moz-extension://12345678-1234-4123-8123-123456789abc/popup.html',
+      ),
+    ).toBeUndefined();
   });
 });
 
-test('build produces all manifest assets and eight anti-aliased leaf icons', async () => {
+test('formats connector permission origins for Chromium and Firefox', () => {
+  expect(connectorPermissionOrigin(24817, false)).toBe(
+    'http://127.0.0.1:24817/*',
+  );
+  expect(connectorPermissionOrigin(24817, true)).toBe('http://127.0.0.1/*');
+});
+
+test('build produces Chromium and Firefox packages with valid manifests and icons', async () => {
   const app = join(import.meta.dir, '..');
   const build = Bun.spawnSync(['bun', 'run', 'scripts/build.ts'], { cwd: app });
   expect(build.exitCode, build.stderr.toString()).toBe(0);
 
-  const dist = join(app, 'dist');
-  const manifest = await Bun.file(join(dist, 'manifest.json')).json();
-  expect(manifest.manifest_version).toBe(3);
-  for (const name of [
-    manifest.background.service_worker,
-    ...manifest.content_scripts[0].js,
-    manifest.action.default_popup,
-    'popup.css',
-    'popup.js',
-  ]) {
-    expect(await Bun.file(join(dist, name)).exists()).toBe(true);
-  }
+  for (const target of ['chromium', 'firefox'] as const) {
+    const dist = join(app, 'dist', target);
+    const manifest = await Bun.file(join(dist, 'manifest.json')).json();
+    expect(manifest.manifest_version).toBe(3);
 
-  for (const size of [16, 32, 48, 128]) {
-    expect(manifest.action.default_icon[size]).toBe(`icons/maple-${size}.png`);
-    for (const [leaf, alpha] of [
-      ['maple', 255],
-      ['maple-dim', 115],
-    ] as const) {
-      const png = new Uint8Array(
-        await Bun.file(
-          join(dist, 'icons', `${leaf}-${size}.png`),
-        ).arrayBuffer(),
+    const backgroundFiles =
+      target === 'firefox'
+        ? manifest.background.scripts
+        : [manifest.background.service_worker];
+    if (target === 'firefox') {
+      expect(manifest.background.scripts).toEqual(['background.js']);
+      expect(manifest.background.service_worker).toBeUndefined();
+      expect(manifest.host_permissions).toEqual([
+        'http://127.0.0.1/*',
+        'http://localhost/*',
+      ]);
+      expect(manifest.optional_host_permissions).toBeUndefined();
+      expect(manifest.content_security_policy).toEqual({
+        extension_pages: "script-src 'self';",
+      });
+      expect(manifest.browser_specific_settings).toEqual({
+        gecko: {
+          id: 'connector@maple.app',
+          strict_min_version: '140.0',
+          data_collection_permissions: {
+            required: ['none'],
+          },
+        },
+      });
+    } else {
+      expect(manifest.background.service_worker).toBe('background.js');
+      expect(manifest.background.scripts).toBeUndefined();
+      expect(manifest.host_permissions).toEqual([
+        'http://127.0.0.1:24816/*',
+        'http://localhost:24816/*',
+      ]);
+      expect(manifest.optional_host_permissions).toEqual([
+        'http://127.0.0.1/*',
+      ]);
+      expect(manifest.browser_specific_settings).toBeUndefined();
+    }
+
+    for (const name of [
+      ...backgroundFiles,
+      ...manifest.content_scripts[0].js,
+      manifest.action.default_popup,
+      'popup.css',
+      'popup.js',
+    ]) {
+      expect(await Bun.file(join(dist, name)).exists()).toBe(true);
+    }
+
+    for (const size of [16, 32, 48, 128]) {
+      expect(manifest.action.default_icon[size]).toBe(
+        `icons/maple-${size}.png`,
       );
-      const view = new DataView(png.buffer);
-      expect([...png.subarray(0, 8)]).toEqual([
-        137, 80, 78, 71, 13, 10, 26, 10,
-      ]);
-      expect(view.getUint32(16)).toBe(size);
-      expect(view.getUint32(20)).toBe(size);
-      const raw = inflateSync(png.subarray(41, 41 + view.getUint32(33)));
-      const stride = 1 + size * 4;
-      const center = Math.floor(size / 2);
-      const offset = center * stride + center * 4 + 1;
-      expect([...raw.subarray(offset, offset + 4)]).toEqual([
-        197,
-        92,
-        70,
-        alpha,
-      ]);
-      const alphas = raw.filter((_, index) => (index % stride) % 4 === 0);
-      expect(alphas.some((value) => value > 0 && value < alpha)).toBe(true);
-      expect(alphas.includes(0)).toBe(true);
+      for (const [leaf, alpha] of [
+        ['maple', 255],
+        ['maple-dim', 115],
+      ] as const) {
+        const png = new Uint8Array(
+          await Bun.file(
+            join(dist, 'icons', `${leaf}-${size}.png`),
+          ).arrayBuffer(),
+        );
+        const view = new DataView(png.buffer);
+        expect([...png.subarray(0, 8)]).toEqual([
+          137, 80, 78, 71, 13, 10, 26, 10,
+        ]);
+        expect(view.getUint32(16)).toBe(size);
+        expect(view.getUint32(20)).toBe(size);
+        const raw = inflateSync(png.subarray(41, 41 + view.getUint32(33)));
+        const stride = 1 + size * 4;
+        const center = Math.floor(size / 2);
+        const offset = center * stride + center * 4 + 1;
+        expect([...raw.subarray(offset, offset + 4)]).toEqual([
+          197,
+          92,
+          70,
+          alpha,
+        ]);
+        const alphas = raw.filter((_, index) => (index % stride) % 4 === 0);
+        expect(alphas.some((value) => value > 0 && value < alpha)).toBe(true);
+        expect(alphas.includes(0)).toBe(true);
+      }
     }
   }
+
+  const firefoxOnly = Bun.spawnSync(
+    ['bun', 'run', 'scripts/build.ts', '--target', 'firefox'],
+    { cwd: app },
+  );
+  expect(firefoxOnly.exitCode, firefoxOnly.stderr.toString()).toBe(0);
 });

@@ -2,15 +2,18 @@ import type {
   ConnectorImportPayload,
   ConnectorStatusResponse,
 } from '@maple/shared';
+import { extensionApi, isFirefoxExtension } from './browser';
 import { pageFromUrl } from './extractor-fallback';
 import { type PageDetection, sendPopupMessage } from './messages';
 import {
-  connectorOrigin,
+  connectorPermissionOrigin,
   DEFAULT_PORT,
   isConnectorPort,
   readSettings,
   type Settings,
 } from './settings';
+
+const ext = extensionApi();
 
 function element<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -100,17 +103,19 @@ settingsForm.addEventListener('submit', async (event) => {
   applySettings.disabled = true;
   settingsToggle.disabled = true;
   try {
+    const firefox = isFirefoxExtension(ext);
+    const needsPermission =
+      firefox || (next.port !== DEFAULT_PORT && next.port !== settings.port);
     if (
-      next.port !== DEFAULT_PORT &&
-      next.port !== settings.port &&
-      !(await chrome.permissions.request({
-        origins: [`${connectorOrigin(next.port)}/*`],
+      needsPermission &&
+      !(await ext.permissions.request({
+        origins: [connectorPermissionOrigin(next.port, firefox)],
       }))
     ) {
       setError(settingsError, 'Allow access to the local port to use it.');
       return;
     }
-    await chrome.storage.local.set({ ...next });
+    await ext.storage.local.set({ ...next });
     const portChanged = next.port !== settings.port;
     settings = next;
     showSettings(false);
@@ -125,17 +130,17 @@ settingsForm.addEventListener('submit', async (event) => {
 });
 
 async function activePage(): Promise<PageDetection | undefined> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) return;
   try {
-    const result = await chrome.tabs.sendMessage<PageDetection | null>(
+    const result = await ext.tabs.sendMessage<PageDetection | null>(
       tab.id,
       { type: 'MAPLE_EXTRACT_PAGE' },
       { frameId: 0 },
     );
     if (result) return result;
   } catch {
-    // Chromium's PDF viewer and tabs opened before installation can lack a content script.
+    // Built-in PDF viewers and tabs opened before installation can lack a content script.
   }
   return pageFromUrl(tab.url, tab.title);
 }
@@ -220,6 +225,13 @@ async function refreshStatus(): Promise<void> {
 retry.addEventListener('click', async () => {
   retry.disabled = true;
   try {
+    if (isFirefoxExtension(ext)) {
+      await ext.permissions
+        .request({
+          origins: [connectorPermissionOrigin(settings.port, true)],
+        })
+        .catch(() => false);
+    }
     page = await activePage().catch(() => page);
     if (page) showPage(page);
     await refreshStatus();

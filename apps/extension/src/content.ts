@@ -1,9 +1,12 @@
+import { extensionApi } from './browser';
 import { extractPage } from './extractor';
 import { messageType } from './messages';
 
+const ext = extensionApi();
+
 function notifyDetection(): void {
   const result = extractPage(document);
-  void chrome.runtime
+  void ext.runtime
     .sendMessage({
       type: 'MAPLE_PAGE_DETECTION',
       detectedAcademic: result?.detectedAcademic ?? false,
@@ -13,7 +16,7 @@ function notifyDetection(): void {
     });
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (messageType(message) === 'MAPLE_EXTRACT_PAGE') {
     sendResponse(extractPage(document) ?? null);
   }

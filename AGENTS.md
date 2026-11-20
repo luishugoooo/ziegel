@@ -1,3 +1,1 @@
-- For quick fixes/changes, make them yourself
-- For larger code changes use Sol 6.2 Medium, High if they are complex
 - For major (extensive only!) design changes/extension, consult Opus 5.5

@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "build:chromium": "bun run scripts/build.ts --target chromium",
+    "build:firefox": "bun run scripts/build.ts --target firefox",
     "dev": "bun run scripts/build.ts --watch",
+    "dev:chromium": "bun run scripts/build.ts --target chromium --watch",
+    "dev:firefox": "bun run scripts/build.ts --target firefox --watch",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

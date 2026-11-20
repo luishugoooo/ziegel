@@ -12,7 +12,7 @@ import type { ProjectManager } from './project-manager';
 
 const maxBodyBytes = 512 * 1024;
 const allowedOrigin =
-  /^(?:chrome-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
+  /^(?:(?:chrome|moz)-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
 const validTypes = new Set([
   'article',
   'inproceedings',
