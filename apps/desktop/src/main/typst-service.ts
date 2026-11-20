@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import {
   cp,
+  lstat,
   mkdir,
   mkdtemp,
   open,
@@ -12,13 +13,19 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import type { TypstCompileResult, TypstDiagnostic } from '@maple/shared';
 import type { TypstAvailability, TypstExportResult } from '../shared/ipc';
 import { projectPath, sibling } from './project-files';
 
 const exec = promisify(execFile);
+const excludedProjectDirectories = new Set([
+  '.git',
+  'node_modules',
+  '.venv',
+  'venv',
+]);
 
 export function parseTypstDiagnostics(stderr: string): TypstDiagnostic[] {
   const diagnostics: TypstDiagnostic[] = [];
@@ -63,18 +70,6 @@ export function parseTypstDiagnostics(stderr: string): TypstDiagnostic[] {
     if (hint) current.hint = [current.hint, hint[1]].filter(Boolean).join('\n');
   }
   return diagnostics;
-}
-
-async function checkProjectLinks(directory: string): Promise<void> {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) {
-      throw new Error(
-        `Typst projects cannot contain symbolic links: ${entry.name}`,
-      );
-    }
-    if (entry.isDirectory())
-      await checkProjectLinks(join(directory, entry.name));
-  }
 }
 
 export class TypstService {
@@ -152,7 +147,6 @@ export class TypstService {
     let input = savedPath;
     let temporary: string | undefined;
     try {
-      await checkProjectLinks(project);
       if (content !== undefined) {
         const candidate = sibling(savedPath, '.typ');
         try {
@@ -170,7 +164,19 @@ export class TypstService {
             throw error;
           // Preserve relative and project-root imports even when the source folder is read-only.
           root = join(outputDir, 'project');
-          await cp(project, root, { recursive: true });
+          await cp(project, root, {
+            recursive: true,
+            filter: async (source) => {
+              if (source === savedPath) return false;
+              const info = await lstat(source);
+              return !(
+                info.isSymbolicLink() ||
+                (info.isDirectory() &&
+                  dirname(source) === project &&
+                  excludedProjectDirectories.has(basename(source)))
+              );
+            },
+          });
           input = await projectPath(root, relativePath, 'typst');
           await mkdir(dirname(input), { recursive: true });
           await writeFile(input, content);
@@ -229,7 +235,6 @@ export class TypstService {
   ): Promise<TypstExportResult> {
     const root = await realpath(projectRoot);
     const input = await projectPath(root, relativePath, 'typst');
-    await checkProjectLinks(root);
     const output = resolve(outputPath);
     if (output === input || !output.toLowerCase().endsWith('.pdf'))
       throw new Error('Choose a PDF destination.');

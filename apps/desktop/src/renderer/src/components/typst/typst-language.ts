@@ -1,4 +1,9 @@
-import { StreamLanguage, syntaxTree } from '@codemirror/language';
+import {
+  HighlightStyle,
+  StreamLanguage,
+  syntaxHighlighting,
+  syntaxTree,
+} from '@codemirror/language';
 import { type EditorState, StateEffect, StateField } from '@codemirror/state';
 import {
   Decoration,
@@ -210,6 +215,8 @@ const decorations = ViewPlugin.fromClass(
 
 export const typstExtensions = [
   typstLanguage,
+  // Maple's decorations style Typst tokens, including headings.
+  syntaxHighlighting(HighlightStyle.define([], { scope: typstLanguage })),
   metadata,
   decorations,
   hoverTooltip(

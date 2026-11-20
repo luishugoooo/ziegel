@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectManager } from '../src/main/project-manager';
@@ -71,6 +78,31 @@ test('returns real CLI diagnostics at the unsaved document path', async () => {
     hint: expect.any(String),
   });
   expect(await readdir(join(root, 'typst'))).toEqual(['main.typ']);
+});
+
+test('compiles and exports a project with unrelated symbolic links', async () => {
+  const bin = join(root, '.venv', 'bin');
+  await mkdir(bin, { recursive: true });
+  await symlink(join(scratch, 'missing-python'), join(bin, 'python'));
+  await symlink(join(scratch, 'missing-asset'), join(root, 'asset-link'));
+
+  const result = await typst.compile('typst/main.typ');
+  expect(result).toMatchObject({ success: true, diagnostics: [] });
+  expect(result.pages).toHaveLength(1);
+
+  const output = join(scratch, 'paper.pdf');
+  expect(await typst.exportPdf(root, 'typst/main.typ', output)).toEqual({
+    success: true,
+    diagnostics: [],
+  });
+
+  // A missing parent directory forces the same fallback as a read-only project.
+  const draft = await typst.compile(
+    'typst/drafts/new.typ',
+    '#include "../main.typ"',
+  );
+  expect(draft).toMatchObject({ success: true, diagnostics: [] });
+  expect(draft.pages).toHaveLength(1);
 });
 
 test('previews a buffer in a new subfolder without saving it', async () => {

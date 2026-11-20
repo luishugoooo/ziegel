@@ -16,6 +16,7 @@
     notes: NoteSummary[];
     compileResult?: TypstCompileResult | null;
     compiling?: boolean;
+    openDiagnosticsNonce?: number;
     jumpToLine?: { line: number; column?: number; nonce: number } | null;
     onContentChange: (path: string, content: string) => void;
     onOpenPreview: (path: string) => void;
@@ -23,7 +24,7 @@
     onDirtyChange?: (dirty: boolean) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
-  let { filePath, sources, notes, compileResult, compiling = false, jumpToLine, onContentChange, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
+  let { filePath, sources, notes, compileResult, compiling = false, openDiagnosticsNonce, jumpToLine, onContentChange, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
   const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const theme = EditorView.theme({
     '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
@@ -158,6 +159,10 @@
     view.dispatch({ effects: setTypstContext.of({
       file: filePath, diagnostics, keys: new Set(sources.map((source) => source.citekey)), addSource: onAddSource,
     }) });
+  });
+
+  $effect(() => {
+    if (openDiagnosticsNonce !== undefined && editor) panel = true;
   });
 
   $effect(() => {

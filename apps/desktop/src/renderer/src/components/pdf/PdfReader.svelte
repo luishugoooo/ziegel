@@ -456,7 +456,7 @@
       <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent" disabled={attaching} onclick={attach}>Attach PDF…</button>
     </div>
   {:else}
-    <div class="pdf-tools chrome flex h-8 shrink-0 items-center justify-between gap-1 border-b px-1.5">
+    <div class="pdf-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
       <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
       <div class="flex items-center gap-0.5 text-xs tabular-nums">
         <form class="flex items-center gap-1" onsubmit={(event) => { event.preventDefault(); if (/^\d+$/.test(pageInput)) goTo(Number(pageInput)); pageInput = String(pageNumber); }}>
@@ -464,7 +464,7 @@
           <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
-        <select aria-label="Zoom" class="zoom-menu h-6 w-15 rounded-sm hover:bg-accent" onchange={(event) => { const value = event.currentTarget.value; changeZoom(value === 'width' || value === 'page' ? value : Number(value)); }}>
+        <select aria-label="Zoom" class="h-6 w-auto shrink-0 rounded-sm px-1.5 hover:bg-accent" onchange={(event) => { const value = event.currentTarget.value; changeZoom(value === 'width' || value === 'page' ? value : Number(value)); }}>
           <option value="width" selected={zoom === 'width'}>{zoom === 'width' ? `${percent}% · Fit width` : 'Fit width'}</option>
           <option value="page" selected={zoom === 'page'}>{zoom === 'page' ? `${percent}% · Fit page` : 'Fit page'}</option>
           {#each zoomSteps as step (step)}<option value={step} selected={zoom === step}>{step}%</option>{/each}
@@ -618,7 +618,6 @@
     .pdf-tools .reader-icon { width: 20px; }
     .pdf-tools .swatch-button { width: 17px; }
     .pdf-tools .page-input { width: 24px; }
-    .pdf-tools .zoom-menu { width: 42px; }
   }
   .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
   .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }

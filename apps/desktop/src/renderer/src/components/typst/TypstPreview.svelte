@@ -110,11 +110,11 @@
 </script>
 
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-  <div class="chrome flex h-8 shrink-0 items-center justify-between gap-1 border-b px-1.5">
+  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
     <span class="whitespace-nowrap px-1 text-xs tabular-nums text-muted-foreground">{pages.length ? pageNumber : '–'} / {pages.length || '–'}</span>
     <div class="flex items-center gap-0.5 text-xs tabular-nums">
       <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))} disabled={!pages.length}><Minus size={14} /></button>
-      <select class="h-6 max-w-24 rounded-sm hover:bg-accent" aria-label="Preview zoom" onchange={(event) => changeZoom(event.currentTarget.value === 'width' ? 'width' : Number(event.currentTarget.value))} disabled={!pages.length}>
+      <select class="h-6 w-auto shrink-0 rounded-sm px-1.5 hover:bg-accent" aria-label="Preview zoom" onchange={(event) => changeZoom(event.currentTarget.value === 'width' ? 'width' : Number(event.currentTarget.value))} disabled={!pages.length}>
         <option value="width" selected={zoom === 'width'}>{zoom === 'width' ? `${fit}% · Fit width` : 'Fit width'}</option>
         {#each zoomSteps as step (step)}<option value={step} selected={zoom === step}>{step}%</option>{/each}
       </select>

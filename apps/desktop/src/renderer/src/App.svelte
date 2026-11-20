@@ -177,11 +177,9 @@
     const diagnostic = workbench.typstBuilds[filePath]?.result?.diagnostics.find(
       (entry) => entry.line !== undefined && inCurrentFile(entry, filePath),
     );
-    if (diagnostic?.line !== undefined) {
-      workbench.jumpToTypstLine(filePath, diagnostic.line, diagnostic.column);
-    } else {
-      workbench.openTab({ kind: 'typst', filePath }, { target: 'sibling' });
-    }
+    workbench.openTypstDiagnostics(filePath, diagnostic?.line !== undefined
+      ? { line: diagnostic.line, column: diagnostic.column }
+      : undefined);
   }
 
   const mod = navigator.userAgent.includes('Macintosh') ? '⌘' : 'Ctrl';
@@ -275,6 +273,7 @@
                 notes={workbench.snapshot?.notes ?? []}
                 compileResult={build?.result ?? null}
                 compiling={build?.compiling ?? false}
+                openDiagnosticsNonce={build?.diagnosticsOpenNonce}
                 jumpToLine={build?.jumpToLine ?? null}
                 onContentChange={(path, content) => workbench.scheduleTypstCompile(path, content)}
                 onOpenPreview={(path) => workbench.openTypstPreview(path)}

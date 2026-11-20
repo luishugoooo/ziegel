@@ -19,6 +19,7 @@ export interface Pane {
 interface TypstBuild {
   result: TypstCompileResult | null;
   compiling: boolean;
+  diagnosticsOpenNonce?: number;
   jumpToLine?: { line: number; column?: number; nonce: number };
 }
 type ToastKind = 'info' | 'success' | 'error';
@@ -399,11 +400,16 @@ class Workbench {
     this.compileTypst(filePath);
   }
 
-  jumpToTypstLine(filePath: string, line: number, column?: number) {
+  openTypstDiagnostics(
+    filePath: string,
+    location?: { line: number; column?: number },
+  ) {
     this.openTab({ kind: 'typst', filePath }, { target: 'sibling' });
+    const nonce = ++this.nonce;
     this.typstBuilds[filePath] = {
       ...(this.typstBuilds[filePath] ?? { result: null, compiling: false }),
-      jumpToLine: { line, column, nonce: ++this.nonce },
+      diagnosticsOpenNonce: nonce,
+      jumpToLine: location && { ...location, nonce },
     };
   }
 
