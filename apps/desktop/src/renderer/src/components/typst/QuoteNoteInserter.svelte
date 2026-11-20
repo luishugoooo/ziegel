@@ -1,0 +1,154 @@
+<script lang="ts">
+  import type { NoteSummary, PdfHighlight, SourceItem } from '@maple/shared';
+  import { ChevronLeft, Highlighter, NotebookText, X } from 'lucide-svelte';
+  import { tick } from 'svelte';
+  import { byline } from '../notes/note-markdown';
+  import { formatQuote, noteExcerpts } from './quote-note';
+  import { rankSources } from './typst-language';
+
+  interface Props {
+    source?: SourceItem;
+    sources: SourceItem[];
+    notes: NoteSummary[];
+    onInsert: (text: string) => void;
+    onClose: () => void;
+  }
+  let { source, sources, notes, onInsert, onClose }: Props = $props();
+
+  type Row = {
+    key: string;
+    text: string;
+    detail?: string;
+    source?: SourceItem;
+    highlight?: PdfHighlight;
+    insertion?: string;
+    note?: NoteSummary;
+  };
+
+  let scoped = $state<string | undefined>();
+  let selectedSource = $derived(sources.find((candidate) => candidate.id === scoped));
+  let tab = $state<'Highlights' | 'Notes'>('Highlights');
+  let filter = $state('');
+  let active = $state(0);
+  let reader = $state<NoteSummary>();
+  let excerpts = $state<ReturnType<typeof noteExcerpts>>([]);
+  let loading = $state(false);
+  let failed = $state(false);
+  let input = $state<HTMLInputElement>();
+  let list = $state<HTMLDivElement>();
+  let options = $derived.by((): Row[] => {
+    const query = filter.trim().toLowerCase();
+    if (reader) return excerpts.map((excerpt, index) => ({ key: String(index), ...excerpt }))
+      .filter((row) => row.text.toLowerCase().includes(query));
+    if (tab === 'Notes') return notes.filter((note) =>
+      (!scoped || note.sourceId === scoped || note.path === selectedSource?.notePath)
+      && `${note.title} ${note.name}`.toLowerCase().includes(query),
+    ).map((note) => ({ key: note.path, text: note.title || note.name, detail: note.path, note }));
+    const pool = scoped ? sources.filter((candidate) => candidate.id === scoped) : sources;
+    const sourceMatches = new Set(rankSources(pool, query).map(({ id }) => id));
+    return pool.flatMap((candidate) => candidate.highlights.filter((highlight) =>
+      sourceMatches.has(candidate.id) || `${highlight.text} ${highlight.annotation ?? ''}`.toLowerCase().includes(query),
+    ).map((highlight) => ({
+      key: highlight.id, text: highlight.text, detail: scoped ? undefined : candidate.title, source: candidate, highlight,
+    })));
+  });
+
+  $effect(() => { scoped = source?.id; });
+  $effect(() => { input?.focus(); });
+  $effect(() => {
+    const note = reader;
+    excerpts = [];
+    failed = false;
+    loading = Boolean(note);
+    if (!note) return;
+    let live = true;
+    void window.maple.notes.read(note.path).then((markdown) => {
+      if (live) excerpts = noteExcerpts(markdown);
+    }).catch(() => { if (live) failed = true; })
+      .finally(() => { if (live) loading = false; });
+    return () => { live = false; };
+  });
+
+  function reset() {
+    filter = '';
+    active = 0;
+    list?.scrollTo({ top: 0 });
+    input?.focus();
+  }
+
+  function back() {
+    if (reader) reader = undefined;
+    else if (scoped) scoped = undefined;
+    else { onClose(); return; }
+    reset();
+  }
+
+  function choose(row: Row, block = false) {
+    if (row.insertion) onInsert(row.insertion);
+    else if (row.highlight && row.source) onInsert(formatQuote(row.source, row.highlight, block));
+    else if (row.note) {
+      reader = row.note;
+      reset();
+    }
+  }
+
+  function keyboard(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      event.preventDefault();
+      back();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!options.length) return;
+      event.preventDefault();
+      active = (active + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
+      void tick().then(() => list?.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest' }));
+    } else if (event.key === 'Enter' && !event.isComposing && (event.target === input || event.target instanceof HTMLButtonElement && event.target.dataset.quoteRow !== undefined)) {
+      const index = event.target instanceof HTMLButtonElement ? Number(event.target.dataset.quoteRow) : active;
+      const option = options[index];
+      if (!option) return;
+      event.preventDefault();
+      choose(option, event.shiftKey);
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="overflow-hidden rounded-md border bg-popover shadow-popover" onkeydown={keyboard}>
+  <div class="flex h-8 items-center gap-1 border-b px-1.5 text-xs">
+    {#if scoped || reader}
+      <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" title="Back" aria-label="Back" onclick={back}><ChevronLeft size={14} /></button>
+    {/if}
+    <span class="min-w-0 flex-1 truncate font-medium" title={reader?.title ?? selectedSource?.title}>
+      {reader?.title || (selectedSource ? byline(selectedSource) || selectedSource.title : 'All sources')}
+    </span>
+    {#each ['Highlights', 'Notes'] as choice (choice)}
+      <button type="button" class="h-6 rounded-sm px-1.5 hover:bg-accent" class:bg-accent={tab === choice} aria-pressed={tab === choice} onclick={() => { tab = choice === 'Notes' ? 'Notes' : 'Highlights'; reader = undefined; reset(); }}>
+        {choice}
+      </button>
+    {/each}
+    <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" aria-label="Close inserter" title="Close inserter" onclick={onClose}><X size={14} /></button>
+  </div>
+  <input type="search" class="h-7 w-full border-b bg-transparent px-2.5 text-xs outline-none" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+  <div class="max-h-[min(240px,35vh)] overflow-auto p-1" bind:this={list}>
+    {#each options as row, index (row.key)}
+      <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent/60" class:bg-accent={active === index} data-selected={active === index ? '' : undefined} data-quote-row={index} onpointerenter={() => { active = index; }} onclick={(event) => choose(row, event.shiftKey)}>
+        {#if row.highlight}
+          <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${row.highlight.color})`}></span>
+        {:else}
+          <NotebookText size={12} class="mt-0.5 shrink-0 text-muted-foreground" />
+        {/if}
+        <span class="min-w-0 flex-1">
+          <span class="line-clamp-3 text-xs">{row.text}</span>
+          {#if row.detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.detail}</span>{/if}
+        </span>
+        {#if row.highlight}<span class="shrink-0 text-2xs tabular-nums text-muted-foreground">p. {row.highlight.page}</span>{/if}
+      </button>
+    {:else}
+      <div class="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground" role="status">
+        {#if tab === 'Highlights'}<Highlighter size={12} />{/if}
+        {loading ? 'Reading note…' : failed ? 'Could not read the note.' : reader ? 'No matching excerpts.' : tab === 'Notes' ? 'No matching notes.' : 'No matching highlights.'}
+      </div>
+    {/each}
+  </div>
+  <div class="flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">{tab === 'Notes' && !reader ? '↵ browse note · esc back' : '↵ inline · ⇧↵ block · esc back'}</div>
+</div>

@@ -1,0 +1,276 @@
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { extractPage } from '../src/extractor';
+import { pageFromUrl } from '../src/extractor-fallback';
+
+function page(
+  url: string,
+  html: string,
+  fields: {
+    title?: string;
+    contentType?: string;
+    text?: string;
+    selectors?: Record<string, Partial<HTMLMetaElement>>;
+  } = {},
+): Document {
+  return {
+    URL: url,
+    title: fields.title ?? '',
+    contentType: fields.contentType ?? 'text/html',
+    documentElement: { outerHTML: html },
+    body: { innerText: fields.text ?? '' },
+    querySelector: (selector: string) =>
+      Object.entries(fields.selectors ?? {}).find(([key]) =>
+        selector.includes(key),
+      )?.[1] ?? null,
+  } as unknown as Document;
+}
+
+describe('page extraction', () => {
+  test('arXiv preserves the version, author order and a canonical abstract URL', () => {
+    const result = extractPage(
+      page(
+        'https://arxiv.org/abs/1706.03762v7',
+        `<meta name="citation_title" content="Attention Is All You Need">
+        <meta name="citation_author" content="Vaswani, Ashish">
+        <meta name="citation_author" content="Noam Shazeer">
+        <meta name="citation_date" content="2017/06/12">`,
+      ),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: true,
+      pdfUrl: 'https://arxiv.org/pdf/1706.03762v7.pdf',
+      source: {
+        title: 'Attention Is All You Need',
+        type: 'preprint',
+        arxivId: '1706.03762v7',
+        venue: 'arXiv',
+        year: '2017',
+        authors: [
+          { first: 'Ashish', last: 'Vaswani' },
+          { first: 'Noam', last: 'Shazeer' },
+        ],
+        url: 'https://arxiv.org/abs/1706.03762v7',
+      },
+    });
+    expect(pageFromUrl('https://arxiv.org/pdf/hep-th/9901001v2')).toMatchObject(
+      {
+        detectedAcademic: true,
+        pdfUrl: 'https://arxiv.org/pdf/hep-th/9901001v2',
+        source: { url: 'https://arxiv.org/abs/hep-th/9901001v2' },
+      },
+    );
+  });
+
+  test('Nature-style Highwire metadata wins over OpenGraph and resolves relative PDFs', () => {
+    const result = extractPage(
+      page(
+        'https://www.nature.com/articles/s41586-024-07123-4',
+        `<meta property="og:title" content="Nature page title">
+        <meta name="citation_title" content="An example study">
+        <meta name="citation_author" content="Smith, Alex">
+        <meta name="citation_publication_date" content="2024-03-11">
+        <meta name="citation_journal_title" content="Nature">
+        <meta name="citation_doi" content="10.1038/s41586-024-07123-4">
+        <meta name="citation_pdf_url" content="/articles/s41586-024-07123-4.pdf">
+        <meta name="citation_volume" content="627">
+        <meta name="citation_issue" content="8003">
+        <meta name="citation_firstpage" content="100">
+        <meta name="citation_lastpage" content="108">
+        <meta name="citation_abstract" content="A short study abstract.">`,
+      ),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: true,
+      pdfUrl: 'https://www.nature.com/articles/s41586-024-07123-4.pdf',
+      source: {
+        title: 'An example study',
+        authors: [{ first: 'Alex', last: 'Smith' }],
+        year: '2024',
+        venue: 'Nature',
+        type: 'article',
+        doi: '10.1038/s41586-024-07123-4',
+        volume: '627',
+        issue: '8003',
+        pages: '100--108',
+        abstract: 'A short study abstract.',
+      },
+    });
+  });
+
+  test('selects a JSON-LD scholarly article from a graph after malformed JSON-LD', () => {
+    const result = extractPage(
+      page(
+        'https://repository.example/paper',
+        `<script type="application/ld+json">{invalid}</script>
+        <script type="application/ld+json">{"@graph":[
+          {"@type":"WebPage","name":"Repository"},
+          {"@type":"https://schema.org/ScholarlyArticle","headline":"Open research",
+           "author":[{"givenName":"Sam","familyName":"Lee"}],
+           "isPartOf":{"name":"Research Journal"},"datePublished":"2025-09-18",
+           "identifier":{"propertyID":"DOI","value":"10.1234/research"},
+           "encoding":{"encodingFormat":"application/pdf","contentUrl":"paper/download"}}
+        ]}</script>`,
+      ),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: true,
+      pdfUrl: 'https://repository.example/paper/download',
+      source: {
+        type: 'article',
+        title: 'Open research',
+        authors: [{ first: 'Sam', last: 'Lee' }],
+        year: '2025',
+        doi: '10.1234/research',
+        venue: 'Research Journal',
+      },
+    });
+  });
+
+  test('Dublin Core title, author and date are combined with the live document type', () => {
+    const result = extractPage(
+      page(
+        'https://repository.example/book',
+        `<meta name="DC.Title" content="Research Methods">
+        <meta name="DC.Creator" content="Rao, Jo">
+        <meta name="DC.Type" content="Book">
+        <meta name="DC.Date" content="2019">
+        <meta name="DC.Publisher" content="University Press">`,
+        { selectors: { 'dc.type': { content: 'Book' } } },
+      ),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: true,
+      source: {
+        type: 'book',
+        title: 'Research Methods',
+        authors: [{ first: 'Jo', last: 'Rao' }],
+        year: '2019',
+        publisher: 'University Press',
+      },
+    });
+  });
+
+  test('recognizes PubMed and finds a DOI in visible text', () => {
+    const result = extractPage(
+      page('https://pubmed.ncbi.nlm.nih.gov/123456/', '<title>PubMed</title>', {
+        text: 'DOI: 10.1234/example. View full text.',
+        selectors: {
+          'h1.heading-title': { textContent: 'A PubMed article' },
+          '.journal-actions-trigger': { textContent: 'Example Journal' },
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: true,
+      source: {
+        title: 'A PubMed article',
+        type: 'article',
+        doi: '10.1234/example',
+        venue: 'Example Journal',
+      },
+    });
+  });
+
+  test('falls back to a clean webpage title and hostname', () => {
+    const url = 'https://notes.example/about?ref=home';
+    expect(extractPage(page(url, '<title>  About\n us  </title>'))).toEqual({
+      detectedAcademic: false,
+      hostname: 'notes.example',
+      pdfUrl: undefined,
+      source: { title: 'About us', type: 'webpage', url },
+    });
+  });
+
+  test('uses OpenGraph for generic pages and offers linked PDFs without classifying the page as academic', () => {
+    const result = extractPage(
+      page(
+        'https://notes.example/about',
+        `<meta property="og:title" content="About us">
+        <meta property="og:description" content="Our team">
+        <meta property="article:author" content="Jo Rao">
+        <meta property="article:published_time" content="2026-01-01">
+        <a href="/assets/handout.pdf?download=1">Handout</a>`,
+      ),
+    );
+    expect(result).toMatchObject({
+      detectedAcademic: false,
+      pdfUrl: 'https://notes.example/assets/handout.pdf?download=1',
+      source: {
+        title: 'About us',
+        type: 'webpage',
+        abstract: 'Our team',
+        authors: [{ first: 'Jo', last: 'Rao' }],
+        year: '2026',
+      },
+    });
+  });
+
+  test('accepts direct PDFs by content type or pathname, including a query string', () => {
+    const url = 'https://repository.example/download?id=42';
+    expect(
+      extractPage(page(url, '', { contentType: 'application/pdf' })),
+    ).toMatchObject({ detectedAcademic: true, pdfUrl: url });
+    expect(
+      pageFromUrl('https://repository.example/study.PDF?v=2', 'Study'),
+    ).toMatchObject({
+      detectedAcademic: true,
+      pdfUrl: 'https://repository.example/study.PDF?v=2',
+      source: { title: 'Study' },
+    });
+    expect(pageFromUrl('chrome://extensions')).toBeUndefined();
+  });
+});
+
+test('build produces all manifest assets and eight anti-aliased leaf icons', async () => {
+  const app = join(import.meta.dir, '..');
+  const build = Bun.spawnSync(['bun', 'run', 'scripts/build.ts'], { cwd: app });
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+
+  const dist = join(app, 'dist');
+  const manifest = await Bun.file(join(dist, 'manifest.json')).json();
+  expect(manifest.manifest_version).toBe(3);
+  for (const name of [
+    manifest.background.service_worker,
+    ...manifest.content_scripts[0].js,
+    manifest.action.default_popup,
+    'popup.css',
+    'popup.js',
+  ]) {
+    expect(await Bun.file(join(dist, name)).exists()).toBe(true);
+  }
+
+  for (const size of [16, 32, 48, 128]) {
+    expect(manifest.action.default_icon[size]).toBe(`icons/maple-${size}.png`);
+    for (const [leaf, alpha] of [
+      ['maple', 255],
+      ['maple-dim', 115],
+    ] as const) {
+      const png = new Uint8Array(
+        await Bun.file(
+          join(dist, 'icons', `${leaf}-${size}.png`),
+        ).arrayBuffer(),
+      );
+      const view = new DataView(png.buffer);
+      expect([...png.subarray(0, 8)]).toEqual([
+        137, 80, 78, 71, 13, 10, 26, 10,
+      ]);
+      expect(view.getUint32(16)).toBe(size);
+      expect(view.getUint32(20)).toBe(size);
+      const raw = inflateSync(png.subarray(41, 41 + view.getUint32(33)));
+      const stride = 1 + size * 4;
+      const center = Math.floor(size / 2);
+      const offset = center * stride + center * 4 + 1;
+      expect([...raw.subarray(offset, offset + 4)]).toEqual([
+        197,
+        92,
+        70,
+        alpha,
+      ]);
+      const alphas = raw.filter((_, index) => (index % stride) % 4 === 0);
+      expect(alphas.some((value) => value > 0 && value < alpha)).toBe(true);
+      expect(alphas.includes(0)).toBe(true);
+    }
+  }
+});

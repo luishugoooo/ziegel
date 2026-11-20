@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Maple Connector</title>
+    <link rel="stylesheet" href="popup.css">
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <header class="toolbar">
+      <svg class="leaf" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+        <path d="M8 .5 9.5 3.5 11 2.75 10.25 6.75 13.25 4.25 13.5 5.75 15.5 5.5 13.75 8.5 14.75 9.25 11.25 11 11.75 12.25 8.625 11.5V15.25H7.375V11.5L4.25 12.25 4.75 11 1.25 9.25 2.25 8.5.5 5.5 2.5 5.75 2.75 4.25 5.75 6.75 5 2.75 6.5 3.5Z"/>
+      </svg>
+      <span class="wordmark">Maple</span>
+      <span id="connection" class="connection" role="img" aria-label="Checking connection" title="Checking connection"></span>
+      <button id="settings-toggle" class="icon-button" type="button" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="settings" disabled>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M4 7h16M4 17h16"/>
+          <circle cx="9" cy="7" r="2" class="slider-knob"/>
+          <circle cx="15" cy="17" r="2" class="slider-knob"/>
+        </svg>
+      </button>
+    </header>
+    <form id="settings" class="settings" hidden>
+      <label for="port">Local port</label>
+      <input id="port" type="number" min="1" max="65535" step="1" required>
+      <label class="checkbox-row">
+        <input id="auto-close" type="checkbox">
+        Close popup after saving
+      </label>
+      <p id="settings-error" class="error" role="alert" hidden></p>
+      <button id="apply-settings" class="outline-button" type="submit">Apply</button>
+    </form>
+    <main id="main">
+      <section id="loading" class="message muted" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Loading…</span>
+      </section>
+      <section id="offline" class="message" hidden>
+        <svg class="muted" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M9 7V3m6 4V3M7 7h10v4a5 5 0 0 1-5 5v4m0-4a5 5 0 0 1-5-5V7m-2 0h14"/>
+        </svg>
+        <h1>Maple isn't running</h1>
+        <p>Open the desktop app to save sources.</p>
+        <button id="retry" class="outline-button" type="button">Retry</button>
+      </section>
+      <section id="unavailable" class="message" hidden>
+        <h1>This page can’t be saved</h1>
+        <p>Open a webpage or PDF to save it to Maple.</p>
+      </section>
+      <form id="source-form" hidden>
+        <section class="item">
+          <div class="item-heading">
+            <svg class="muted" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 4h6m-6 4h6"/>
+            </svg>
+            <h1 id="source-title"></h1>
+            <input id="title-input" type="text" aria-label="Source title" placeholder="Source title" required disabled hidden>
+            <button id="edit-title" type="button" class="icon-button" title="Edit title" aria-label="Edit title" aria-expanded="false" aria-controls="title-input">
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <path d="m4 16-1 5 5-1L20 8l-4-4zM14 6l4 4"/>
+              </svg>
+            </button>
+          </div>
+          <p id="source-meta" class="metadata"></p>
+        </section>
+        <div class="options">
+          <label for="project">Project</label>
+          <select id="project" required></select>
+          <label for="collection">Collection</label>
+          <select id="collection"></select>
+          <label id="pdf-option" class="checkbox-row" hidden>
+            <input id="attach-pdf" type="checkbox" checked>
+            Attach PDF
+          </label>
+        </div>
+        <footer>
+          <p id="save-error" class="error" role="alert" hidden></p>
+          <button id="save" class="primary-button" type="submit">
+            <span id="save-spinner" class="spinner" aria-hidden="true" hidden></span>
+            <span id="save-label">Save to Maple</span>
+          </button>
+          <a id="saved" class="saved" href="maple://" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <path d="m5 12 4 4L19 6"/>
+            </svg>
+            <span role="status">Saved · Open in Maple</span>
+          </a>
+        </footer>
+      </form>
+    </main>
+  </body>
+</html>

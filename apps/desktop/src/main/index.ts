@@ -1,0 +1,105 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, nativeTheme } from 'electron';
+import { NOTE_UPDATED, PROJECT_UPDATED } from '../shared/ipc';
+import { ConnectorServer } from './connector-server';
+import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
+import { ProjectManager } from './project-manager';
+import { TypstService } from './typst-service';
+
+let mainWindow: BrowserWindow | undefined;
+let connector: ConnectorServer | undefined;
+let quitting = false;
+
+function createWindow() {
+  const rendererPath = join(import.meta.dirname, '../renderer/index.html');
+  const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
+  const rendererUrl = new URL(devUrl ?? pathToFileURL(rendererPath));
+  const window = new BrowserWindow({
+    width: 1360,
+    height: 860,
+    minWidth: 1041,
+    minHeight: 640,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+    ...(process.platform === 'darwin'
+      ? { trafficLightPosition: { x: 14, y: 12 } }
+      : { titleBarOverlay: titleBarColors(nativeTheme.shouldUseDarkColors) }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1612' : '#fbf9f5',
+    show: false,
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow = window;
+  window.once('ready-to-show', () => window.show());
+  window.once('closed', () => {
+    if (mainWindow === window) mainWindow = undefined;
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => {
+    const destination = new URL(url);
+    if (
+      destination.origin !== rendererUrl.origin ||
+      destination.pathname !== rendererUrl.pathname
+    )
+      event.preventDefault();
+  });
+  window.webContents.on('will-redirect', (event) => event.preventDefault());
+  void (devUrl ? window.loadURL(devUrl) : window.loadFile(rendererPath)).catch(
+    console.error,
+  );
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow?.isMinimized()) mainWindow.restore();
+    mainWindow?.focus();
+  });
+
+  void app
+    .whenReady()
+    .then(async () => {
+      const projects = new ProjectManager({
+        registryDir: app.getPath('userData'),
+        onProjectUpdated: (event) =>
+          mainWindow?.webContents.send(PROJECT_UPDATED, event),
+        onNoteUpdated: (event) =>
+          mainWindow?.webContents.send(NOTE_UPDATED, event),
+      });
+      const typst = new TypstService(() => projects.getActivePath());
+      connector = new ConnectorServer(projects, {
+        version: app.getVersion(),
+        onError: (error) => console.warn('Maple connector:', error.message),
+      });
+      registerIpcHandlers(() => mainWindow, projects, typst, connector);
+      await connector.start();
+      if (!quitting) createWindow();
+    })
+    .catch((error: unknown) => {
+      console.error(error);
+      app.quit();
+    });
+
+  app.on('activate', () => {
+    if (connector && !mainWindow && !quitting) createWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('before-quit', (event) => {
+    if (!connector || quitting) return;
+    event.preventDefault();
+    quitting = true;
+    void connector
+      .stop()
+      .catch(console.error)
+      .finally(() => app.quit());
+  });
+}

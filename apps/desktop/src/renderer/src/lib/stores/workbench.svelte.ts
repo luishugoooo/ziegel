@@ -1,0 +1,452 @@
+import type {
+  ProjectRegistryEntry,
+  SourceItem,
+  TypstCompileResult,
+} from '@maple/shared';
+import type { NoteUpdatedEvent, ProjectSnapshot } from '../../../../shared/ipc';
+
+export type PaneId = 'left' | 'right';
+export type Tab =
+  | { kind: 'pdf' | 'source'; sourceId: string }
+  | { kind: 'note'; notePath: string }
+  | { kind: 'typst' | 'typst-preview'; filePath: string }
+  | { kind: 'library' };
+export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
+export interface Pane {
+  tabs: OpenTab[];
+  activeId: string | null;
+}
+interface TypstBuild {
+  result: TypstCompileResult | null;
+  compiling: boolean;
+  jumpToLine?: { line: number; column?: number; nonce: number };
+}
+type ToastKind = 'info' | 'success' | 'error';
+interface Toast {
+  id: number;
+  message: string;
+  kind: ToastKind;
+}
+const emptyPane = (): Pane => ({ tabs: [], activeId: null });
+export const siblingPane = (pane: PaneId): PaneId =>
+  pane === 'left' ? 'right' : 'left';
+export function tabId(tab: Tab) {
+  if ('sourceId' in tab) return `${tab.kind}:${tab.sourceId}`;
+  if ('notePath' in tab) return `note:${tab.notePath}`;
+  if ('filePath' in tab) return `${tab.kind}:${tab.filePath}`;
+  return tab.kind;
+}
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error
+    ? error.message.replace(
+        /^Error invoking remote method '[^']+': Error: /,
+        '',
+      )
+    : String(error);
+}
+
+class Workbench {
+  snapshot = $state.raw<ProjectSnapshot | null>(null);
+  recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
+  loading = $state(true);
+  error = $state<string | null>(null);
+  sidebarOpen = $state(true);
+  sidebarWidth = $state(248);
+  left = $state<Pane>(emptyPane());
+  right = $state<Pane | null>(null);
+  focusedPane = $state<PaneId>('left');
+  splitRatio = $state(0.5);
+  draggedTab = $state<string | null>(null);
+  pdfJumpTargets = $state<
+    Record<string, { page: number; highlightId?: string; nonce: number }>
+  >({});
+  noteExternalUpdates = $state<
+    Record<string, NoteUpdatedEvent & { nonce: number }>
+  >({});
+  typstBuilds = $state<Record<string, TypstBuild>>({});
+  toasts = $state<Toast[]>([]);
+  private nonce = 0;
+  private generation = 0;
+  private compileRequests = new Map<
+    string,
+    { id: number; content?: string; timer?: ReturnType<typeof setTimeout> }
+  >();
+  private recentRequest = 0;
+
+  isTabVisible(tab: Tab) {
+    const id = tabId(tab);
+    return this.left.activeId === id || this.right?.activeId === id;
+  }
+
+  get activeTab() {
+    const pane = this[this.focusedPane];
+    return pane?.tabs.find((tab) => tab.id === pane.activeId);
+  }
+
+  connect() {
+    const api = window.maple;
+    let connected = true;
+    let receivedProject = false;
+    const offProject = api.events.onProjectUpdated((event) => {
+      if (event.projectId !== event.activeProjectId) return;
+      receivedProject = true;
+      const previous = this.snapshot?.project.meta;
+      this.acceptSnapshot(event.snapshot);
+      if (
+        previous?.id !== event.activeProjectId ||
+        previous?.name !== event.snapshot?.project.meta.name
+      )
+        void this.refreshRecents();
+    });
+    const offNote = api.events.onNoteUpdated((event) => {
+      if (event.projectId === this.snapshot?.project.meta.id) {
+        this.noteExternalUpdates[event.path] = {
+          ...event,
+          nonce: ++this.nonce,
+        };
+      }
+    });
+    void api.projects
+      .getActive()
+      .then((snapshot) => {
+        if (connected && !receivedProject) this.acceptSnapshot(snapshot);
+      })
+      .catch((error) => {
+        if (connected) this.error = errorMessage(error);
+      })
+      .finally(() => {
+        if (connected) this.loading = false;
+      });
+    void this.refreshRecents();
+    return () => {
+      connected = false;
+      offProject();
+      offNote();
+      this.clearCompiles();
+    };
+  }
+
+  private acceptSnapshot(snapshot: ProjectSnapshot | null) {
+    const previous = this.snapshot;
+    if (
+      previous?.project.meta.id !== snapshot?.project.meta.id ||
+      previous?.path !== snapshot?.path
+    ) {
+      this.generation++;
+      this.clearCompiles();
+      this.left = emptyPane();
+      this.right = null;
+      this.focusedPane = 'left';
+      this.splitRatio = 0.5;
+      this.draggedTab = null;
+      this.pdfJumpTargets = {};
+      this.noteExternalUpdates = {};
+      this.typstBuilds = {};
+    } else if (snapshot && previous) {
+      this.closeRemovedTabs(previous, snapshot);
+    }
+    this.snapshot = snapshot;
+  }
+
+  private closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
+    const knownTabs = (snapshot: ProjectSnapshot) =>
+      new Set([
+        ...snapshot.project.sources.flatMap(({ id }) => [
+          `pdf:${id}`,
+          `source:${id}`,
+        ]),
+        ...snapshot.notes.map(({ path }) => `note:${path}`),
+        ...snapshot.typstFiles.flatMap(({ path }) => [
+          `typst:${path}`,
+          `typst-preview:${path}`,
+        ]),
+      ]);
+    const before = knownTabs(previous);
+    const after = knownTabs(next);
+    for (const pane of [this.left, this.right]) {
+      if (!pane) continue;
+      for (const tab of [...pane.tabs]) {
+        if (before.has(tab.id) && !after.has(tab.id))
+          this.detachTab(pane, tab.id);
+      }
+    }
+  }
+
+  private clearCompiles() {
+    for (const request of this.compileRequests.values())
+      clearTimeout(request.timer);
+    this.compileRequests.clear();
+  }
+
+  async refreshRecents() {
+    const request = ++this.recentRequest;
+    await this.run(async () => {
+      const projects = await window.maple.projects.listRecent();
+      if (this.recentRequest === request) this.recentProjects = projects;
+    });
+  }
+
+  async changeProject(action: () => Promise<ProjectSnapshot | null>) {
+    if (
+      this.loading ||
+      !this.confirmClose([...this.left.tabs, ...(this.right?.tabs ?? [])])
+    )
+      return false;
+    this.loading = true;
+    this.error = null;
+    try {
+      const snapshot = await action();
+      if (
+        snapshot &&
+        (this.snapshot?.project.meta.id !== snapshot.project.meta.id ||
+          this.snapshot.path !== snapshot.path)
+      ) {
+        this.acceptSnapshot(snapshot);
+      }
+      if (snapshot) await this.refreshRecents();
+      return Boolean(snapshot);
+    } catch (error) {
+      this.error = errorMessage(error);
+      this.notify(this.error, 'error');
+      return false;
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async run<T>(action: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await action();
+    } catch (error) {
+      this.notify(errorMessage(error), 'error');
+      return undefined;
+    }
+  }
+
+  notify(message: string, kind: ToastKind = 'info') {
+    const id = ++this.nonce;
+    this.toasts = [...this.toasts.slice(-3), { id, message, kind }];
+    setTimeout(() => this.dismissToast(id), kind === 'error' ? 7000 : 4200);
+  }
+
+  dismissToast(id: number) {
+    this.toasts = this.toasts.filter((toast) => toast.id !== id);
+  }
+
+  activate(paneId: PaneId, id: string, pin = false) {
+    const pane = this[paneId];
+    const tab = pane?.tabs.find((entry) => entry.id === id);
+    if (!pane || !tab) return;
+    if (pin) tab.preview = false;
+    pane.activeId = id;
+    this.focusedPane = paneId;
+  }
+
+  openTab(
+    tab: Tab,
+    options: {
+      target?: 'focused' | 'sibling' | PaneId;
+      preview?: boolean;
+    } = {},
+  ) {
+    const id = tabId(tab);
+    const existing = this.left.tabs.some((entry) => entry.id === id)
+      ? 'left'
+      : this.right?.tabs.some((entry) => entry.id === id)
+        ? 'right'
+        : undefined;
+    const target =
+      options.target === 'sibling'
+        ? siblingPane(this.focusedPane)
+        : options.target === 'left' || options.target === 'right'
+          ? options.target
+          : options.target === 'focused'
+            ? this.focusedPane
+            : (existing ?? this.focusedPane);
+    if (existing) {
+      if (existing !== target) this.moveTab(id, target);
+      this.activate(target, id, !options.preview);
+      return id;
+    }
+    const pane = this.ensurePane(target);
+    const entry: OpenTab = {
+      ...tab,
+      id,
+      dirty: false,
+      preview: options.preview ?? false,
+    };
+    const previewIndex = entry.preview
+      ? pane.tabs.findIndex((item) => item.preview && !item.dirty)
+      : -1;
+    if (previewIndex >= 0) pane.tabs.splice(previewIndex, 1, entry);
+    else pane.tabs.push(entry);
+    this.activate(target, id);
+    return id;
+  }
+
+  private ensurePane(pane: PaneId) {
+    if (pane === 'left') return this.left;
+    this.right ??= emptyPane();
+    return this.right;
+  }
+
+  splitRight() {
+    this.ensurePane('right');
+    this.focusedPane = 'right';
+  }
+
+  private detachTab(pane: Pane, id: string) {
+    const index = pane.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    const [tab] = pane.tabs.splice(index, 1);
+    if (pane.activeId === id)
+      pane.activeId =
+        pane.tabs[Math.min(index, pane.tabs.length - 1)]?.id ?? null;
+    return tab;
+  }
+
+  moveTab(id: string, target: PaneId) {
+    if (this[target]?.tabs.some((tab) => tab.id === id))
+      return this.activate(target, id);
+    const origin = this[siblingPane(target)];
+    const tab = origin && this.detachTab(origin, id);
+    if (!tab) return;
+    tab.preview = false;
+    this.ensurePane(target).tabs.push(tab);
+    this.activate(target, id);
+  }
+
+  private confirmClose(tabs: OpenTab[]) {
+    return (
+      !tabs.some(({ dirty }) => dirty) ||
+      window.confirm('Close tabs with unsaved changes?')
+    );
+  }
+
+  closeTab(paneId: PaneId, id: string) {
+    const pane = this[paneId];
+    const tab = pane?.tabs.find((entry) => entry.id === id);
+    if (pane && tab && this.confirmClose([tab])) this.detachTab(pane, id);
+  }
+
+  closeOthers(paneId: PaneId) {
+    const pane = this[paneId];
+    if (!pane?.activeId) return;
+    const others = pane.tabs.filter((tab) => tab.id !== pane.activeId);
+    if (this.confirmClose(others))
+      pane.tabs = pane.tabs.filter((tab) => tab.id === pane.activeId);
+  }
+
+  closePane(paneId: PaneId) {
+    if (!this.right || !this.confirmClose(this[paneId]?.tabs ?? [])) return;
+    if (paneId === 'left') this.left = this.right;
+    this.right = null;
+    this.focusedPane = 'left';
+    this.splitRatio = 0.5;
+  }
+
+  setTabDirty(tab: Tab | string, dirty: boolean) {
+    const id = typeof tab === 'string' ? tab : tabId(tab);
+    for (const pane of [this.left, this.right]) {
+      const entry = pane?.tabs.find((item) => item.id === id);
+      if (entry) {
+        entry.dirty = dirty;
+        if (dirty) entry.preview = false;
+      }
+    }
+  }
+
+  openSource(source: SourceItem, preview = false) {
+    return this.openTab(
+      { kind: source.pdfPath ? 'pdf' : 'source', sourceId: source.id },
+      { preview },
+    );
+  }
+
+  jumpToHighlight(sourceId: string, page: number, highlightId?: string) {
+    this.openTab({ kind: 'pdf', sourceId }, { target: 'sibling' });
+    this.pdfJumpTargets[sourceId] = { page, highlightId, nonce: ++this.nonce };
+  }
+
+  async openLinkedNote(sourceId: string) {
+    const generation = this.generation;
+    const target = siblingPane(this.focusedPane);
+    const note = await this.run(() =>
+      window.maple.sources.ensureLinkedNote(sourceId),
+    );
+    if (note && generation === this.generation)
+      this.openTab({ kind: 'note', notePath: note.path }, { target });
+  }
+
+  scheduleTypstCompile(filePath: string, content: string) {
+    this.scheduleCompile(filePath, content, 300);
+  }
+
+  compileTypst(filePath: string) {
+    const id = tabId({ kind: 'typst', filePath });
+    const dirty =
+      this.left.tabs.some((tab) => tab.id === id && tab.dirty) ||
+      this.right?.tabs.some((tab) => tab.id === id && tab.dirty);
+    const content = dirty
+      ? this.compileRequests.get(filePath)?.content
+      : undefined;
+    this.scheduleCompile(filePath, content, 0);
+  }
+
+  openTypstPreview(filePath: string) {
+    this.openTab({ kind: 'typst-preview', filePath }, { target: 'sibling' });
+    this.compileTypst(filePath);
+  }
+
+  jumpToTypstLine(filePath: string, line: number, column?: number) {
+    this.openTab({ kind: 'typst', filePath }, { target: 'sibling' });
+    this.typstBuilds[filePath] = {
+      ...(this.typstBuilds[filePath] ?? { result: null, compiling: false }),
+      jumpToLine: { line, column, nonce: ++this.nonce },
+    };
+  }
+
+  private scheduleCompile(
+    filePath: string,
+    content: string | undefined,
+    delay: number,
+  ) {
+    clearTimeout(this.compileRequests.get(filePath)?.timer);
+    const id = ++this.nonce;
+    const request: {
+      id: number;
+      content?: string;
+      timer?: ReturnType<typeof setTimeout>;
+    } = { id, content };
+    this.compileRequests.set(filePath, request);
+    this.typstBuilds[filePath] = {
+      ...this.typstBuilds[filePath],
+      result: this.typstBuilds[filePath]?.result ?? null,
+      compiling: true,
+    };
+    const compile = async () => {
+      let result: TypstCompileResult;
+      try {
+        result = await window.maple.typst.compile(filePath, content);
+      } catch (error) {
+        result = {
+          success: false,
+          pages: [],
+          durationMs: 0,
+          diagnostics: [{ severity: 'error', message: errorMessage(error) }],
+        };
+      }
+      if (this.compileRequests.get(filePath)?.id !== id) return;
+      this.typstBuilds[filePath] = {
+        ...this.typstBuilds[filePath],
+        result,
+        compiling: false,
+      };
+    };
+    if (delay) request.timer = setTimeout(() => void compile(), delay);
+    else void compile();
+  }
+}
+
+export const workbench = new Workbench();

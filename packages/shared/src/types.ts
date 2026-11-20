@@ -1,0 +1,155 @@
+export interface ProjectMeta {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+
+export interface ProjectRegistryEntry {
+  id: string;
+  name: string;
+  path: string;
+  lastOpenedAt: string;
+}
+
+export interface Collection {
+  id: string;
+  name: string;
+  parentId?: string | null;
+  createdAt: string;
+}
+
+export interface SourceAuthor {
+  first?: string;
+  last: string;
+  literal?: string;
+}
+
+export type SourceType =
+  | 'article'
+  | 'inproceedings'
+  | 'book'
+  | 'incollection'
+  | 'phdthesis'
+  | 'mastersthesis'
+  | 'techreport'
+  | 'preprint'
+  | 'webpage'
+  | 'misc';
+
+export type HighlightColor = 'amber' | 'maple' | 'sage' | 'slate';
+
+/** Top-left origin, with all dimensions normalized to 0–1 relative to the PDF page. */
+export interface HighlightRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PdfHighlight {
+  id: string;
+  sourceId: string;
+  /** One-indexed PDF page number. */
+  page: number;
+  text: string;
+  annotation?: string;
+  color: HighlightColor;
+  rects: HighlightRect[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SourceItem {
+  id: string;
+  citekey: string;
+  type: SourceType;
+  title: string;
+  authors: SourceAuthor[];
+  year?: string;
+  venue?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  publisher?: string;
+  doi?: string;
+  arxivId?: string;
+  isbn?: string;
+  url?: string;
+  abstract?: string;
+  tags: string[];
+  collectionIds: string[];
+  /** Relative to the project root, e.g. sources/foo.pdf. */
+  pdfPath?: string;
+  /** Relative to the project root, e.g. notes/smith2024.md. */
+  notePath?: string;
+  highlights: PdfHighlight[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectData {
+  meta: ProjectMeta;
+  collections: Collection[];
+  sources: SourceItem[];
+}
+
+export interface NoteSummary {
+  /** Relative to the project root. */
+  path: string;
+  name: string;
+  title: string;
+  sourceId?: string;
+  updatedAt: string;
+}
+
+export interface TypstFileSummary {
+  /** Relative to the project root. */
+  path: string;
+  name: string;
+  updatedAt: string;
+}
+
+export interface TypstDiagnostic {
+  severity: 'error' | 'warning';
+  message: string;
+  file?: string;
+  line?: number;
+  column?: number;
+  hint?: string;
+}
+
+export interface TypstCompileResult {
+  success: boolean;
+  /** Each page is an SVG string. */
+  pages: string[];
+  diagnostics: TypstDiagnostic[];
+  durationMs: number;
+}
+
+export interface ConnectorImportPayload {
+  projectId?: string;
+  collectionId?: string;
+  source: Partial<SourceItem> & { title: string };
+  pdfUrl?: string;
+}
+
+export interface ConnectorStatusResponse {
+  ok: boolean;
+  app: 'maple';
+  version: string;
+  activeProjectId?: string;
+  projects: Array<{
+    id: string;
+    name: string;
+    path: string;
+    collections: Array<{ id: string; name: string }>;
+  }>;
+}
+
+export interface MetadataLookupResult {
+  source: Partial<SourceItem> & { title: string };
+  pdfUrl?: string;
+  resolvedFrom: 'doi' | 'arxiv' | 'isbn' | 'url' | 'bibtex';
+}

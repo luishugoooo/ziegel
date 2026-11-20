@@ -1,0 +1,397 @@
+<script lang="ts">
+  import { EditorState, Transaction } from '@codemirror/state';
+  import { EditorView, keymap } from '@codemirror/view';
+  import type { NoteSummary, SourceItem, TypstCompileResult, TypstDiagnostic } from '@maple/shared';
+  import { basicSetup } from 'codemirror';
+  import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
+  import { tick, untrack } from 'svelte';
+  import { slide } from 'svelte/transition';
+  import { documentSave } from '../notes/document-save';
+  import QuoteNoteInserter from './QuoteNoteInserter.svelte';
+  import { citationContext, inCurrentFile, linePosition, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
+
+  interface Props {
+    filePath: string;
+    sources: SourceItem[];
+    notes: NoteSummary[];
+    compileResult?: TypstCompileResult | null;
+    compiling?: boolean;
+    jumpToLine?: { line: number; column?: number; nonce: number } | null;
+    onContentChange: (path: string, content: string) => void;
+    onOpenPreview: (path: string) => void;
+    onAddSource?: () => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
+  }
+  let { filePath, sources, notes, compileResult, compiling = false, jumpToLine, onContentChange, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
+  const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
+  const theme = EditorView.theme({
+    '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: 'var(--font-mono, monospace)', fontSize: '13px', fontVariantLigatures: 'none', lineHeight: '1.6' },
+    '.cm-content': { caretColor: 'var(--primary)', paddingBlock: '8px 24vh' },
+    '.cm-line': { paddingInline: '6px' },
+    '.cm-gutters': { background: 'var(--background)', border: 0, color: 'var(--muted-foreground)' },
+    '.cm-lineNumbers .cm-gutterElement': { minWidth: '32px', paddingRight: '12px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
+    '.cm-activeLineGutter': { background: 'var(--maple-active-line)', color: 'var(--foreground)' },
+    '.cm-activeLine': { background: 'var(--maple-active-line)' },
+    '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
+    '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', outline: '1px solid var(--border)' },
+    '.cm-tooltip': { borderColor: 'var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--maple-shadow-popover)' },
+  });
+
+  let root: HTMLDivElement;
+  let host = $state<HTMLDivElement>();
+  let menu = $state<HTMLDivElement>();
+  let editor = $state.raw<EditorView>();
+  let save = $state.raw<ReturnType<typeof documentSave>>();
+  let ready = $state(false);
+  let error = $state(false);
+  let revision = $state(0);
+  let line = $state(1);
+  let column = $state(1);
+  let panel = $state(false);
+  let diagnosticIndex = $state(-1);
+  let diagnostics = $derived(compileResult?.diagnostics ?? []);
+  let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
+  let warnings = $derived(diagnostics.length - errors);
+  let cite = $state<ReturnType<typeof citationContext>>(null);
+  let ranked = $derived(cite ? rankSources(sources, cite.query) : []);
+  let selected = $state(0);
+  let quote = $state<{ from: number; to: number; sourceId?: string }>();
+  let quoteSource = $derived(sources.find((source) => source.id === quote?.sourceId));
+  let anchor = $state({ x: 8, y: 28, above: false });
+
+  $effect(() => {
+    const path = filePath;
+    const node = host;
+    void revision;
+    if (!node) return;
+    ready = false;
+    error = false;
+    cite = null;
+    quote = undefined;
+    panel = false;
+    line = 1;
+    column = 1;
+    let active = true;
+    const controller = documentSave(
+      async (content) => { await window.maple.typst.write(path, content); },
+      (status) => { if (active) onDirtyChange?.(status !== 'saved'); },
+      () => onNotify?.('Could not save the Typst file.', 'error'),
+    );
+    const view = new EditorView({
+      parent: node,
+      state: EditorState.create({
+        extensions: [
+          keymap.of([
+            { key: 'Mod-s', preventDefault: true, run: () => { void controller.flush(); return true; } },
+            { key: 'Mod-Shift-q', preventDefault: true, run: () => { openQuote(); return true; } },
+            { key: 'Mod-Shift-v', preventDefault: true, run: () => { onOpenPreview(path); return true; } },
+            { key: 'F8', run: () => cycle(1), shift: () => cycle(-1) },
+            { key: 'ArrowDown', run: () => selectCitation(1) },
+            { key: 'ArrowUp', run: () => selectCitation(-1) },
+            { key: 'Enter', run: () => insertCitation() },
+            { key: 'Tab', run: () => {
+              const source = ranked[selected];
+              if (!cite || !source) return false;
+              openQuote(source);
+              return true;
+            } },
+            { key: 'Escape', run: () => {
+              if (cite) { cite = null; return true; }
+              if (panel) { panel = false; return true; }
+              return false;
+            } },
+          ]),
+          basicSetup,
+          EditorView.lineWrapping,
+          theme,
+          typstExtensions,
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged && !update.selectionSet) return;
+            const { state } = update;
+            const { head } = state.selection.main;
+            const cursorLine = state.doc.lineAt(head);
+            line = cursorLine.number;
+            column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
+            if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'maple.load')) return;
+            if (update.docChanged) {
+              const content = state.doc.toString();
+              controller.edit(content);
+              onContentChange(path, content);
+            }
+            if (quote) return;
+            const next = citationContext(state);
+            if (next?.query !== cite?.query || next?.from !== cite?.from) selected = 0;
+            cite = next;
+            if (next) void tick().then(() => placeMenu(next.from));
+          }),
+        ],
+      }),
+    });
+    editor = view;
+    save = controller;
+    untrack(() => onDirtyChange?.(false));
+    void window.maple.typst.read(path).then((contents) => {
+      if (!active) return;
+      const content = contents.replace(/\r\n?/g, '\n');
+      controller.accept(content, (_base, _draft, incoming) => incoming);
+      view.dispatch({
+        changes: { from: 0, insert: content },
+        annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('maple.load')],
+      });
+      ready = true;
+      onContentChange(path, content);
+    }).catch(() => { if (active) error = true; });
+    return () => {
+      active = false;
+      controller.close();
+      view.destroy();
+    };
+  });
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    view.dispatch({ effects: setTypstContext.of({
+      file: filePath, diagnostics, keys: new Set(sources.map((source) => source.citekey)), addSource: onAddSource,
+    }) });
+  });
+
+  $effect(() => {
+    const destination = jumpToLine;
+    if (!ready || !editor || !destination) return;
+    const view = editor;
+    void tick().then(() => {
+      if (editor === view) jump(destination.line, destination.column);
+    });
+  });
+
+  $effect(() => {
+    void diagnostics;
+    diagnosticIndex = -1;
+  });
+
+  function placeMenu(pos: number) {
+    const view = editor;
+    if (!view || !root) return;
+    const bounds = root.getBoundingClientRect();
+    const caret = view.coordsAtPos(pos);
+    if (!caret) {
+      anchor = { x: 8, y: 30, above: false };
+      return;
+    }
+    const above = bounds.bottom - caret.bottom < Math.min(290, bounds.height * 0.55) && caret.top - bounds.top > bounds.bottom - caret.bottom;
+    const width = Math.min(quote ? 420 : 360, bounds.width - 12);
+    anchor = {
+      x: Math.max(6, Math.min(caret.left - bounds.left, bounds.width - width - 6)),
+      y: above ? bounds.bottom - caret.top + 4 : caret.bottom - bounds.top + 4,
+      above,
+    };
+  }
+
+  function openQuote(source?: SourceItem) {
+    if (!editor || !ready) return;
+    const selection = editor.state.selection.main;
+    quote = source && cite
+      ? { from: cite.quoteFrom, to: cite.quoteTo, sourceId: source.id }
+      : { from: selection.from, to: selection.to };
+    cite = null;
+    placeMenu(quote.from);
+  }
+
+  function selectCitation(direction: number) {
+    if (!cite || !ranked.length) return false;
+    selected = (selected + direction + ranked.length) % ranked.length;
+    void tick().then(() => menu?.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest' }));
+    return true;
+  }
+
+  function insert(from: number, to: number, text: string) {
+    if (!editor) return;
+    editor.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.complete', scrollIntoView: true });
+    cite = null;
+    editor.focus();
+  }
+
+  function insertCitation(source = ranked[selected]) {
+    if (!source || !cite || !editor) return false;
+    const { from, to, label } = cite;
+    const suffix = editor.state.sliceDoc(to, Math.min(to + 2, editor.state.doc.length));
+    if (label) {
+      const hasLabelEnd = suffix.startsWith('>');
+      const hasCallEnd = suffix.startsWith('>)') || suffix.startsWith(')');
+      insert(from, to + (hasLabelEnd ? 1 : 0), `<${source.citekey}>${hasCallEnd ? '' : ')'}`);
+    } else insert(from, to, `@${source.citekey}`);
+    return true;
+  }
+
+  function startCitation() {
+    if (!editor || !ready) return;
+    const { from, to } = editor.state.selection.main;
+    const previous = editor.state.sliceDoc(Math.max(0, from - 1), from);
+    const marker = /[\p{L}\p{N}_@\\]/u.test(previous) ? ' @' : '@';
+    editor.focus();
+    editor.dispatch({ changes: { from, to, insert: marker }, selection: { anchor: from + marker.length }, userEvent: 'input.type', scrollIntoView: true });
+  }
+
+  function closeQuote(focus = true) {
+    quote = undefined;
+    if (focus) editor?.focus();
+  }
+
+  function insertQuote(content: string) {
+    if (!quote) return;
+    const { from, to } = quote;
+    closeQuote(false);
+    insert(from, to, content);
+  }
+
+  function jump(row: number, col?: number) {
+    if (!editor) return;
+    const position = linePosition(editor.state, row, col);
+    editor.dispatch({
+      selection: { anchor: position },
+      effects: EditorView.scrollIntoView(position, { y: 'center' }),
+    });
+    cite = null;
+    editor.focus();
+  }
+
+  function openDiagnostic(diagnostic: TypstDiagnostic, index: number) {
+    if (!diagnostic.line || !inCurrentFile(diagnostic, filePath)) {
+      if (diagnostic.file) onNotify?.(`${diagnostic.file}: ${diagnostic.message}`, diagnostic.severity === 'error' ? 'error' : 'info');
+      return;
+    }
+    diagnosticIndex = index;
+    jump(diagnostic.line, diagnostic.column);
+  }
+
+  function cycle(direction: number) {
+    const entries = diagnostics.flatMap((diagnostic, index) =>
+      diagnostic.line && inCurrentFile(diagnostic, filePath) ? [{ diagnostic, index }] : [],
+    );
+    if (!entries.length) return false;
+    const current = entries.findIndex(({ index }) => index === diagnosticIndex);
+    const next = entries[current < 0 ? (direction < 0 ? entries.length - 1 : 0) : (current + direction + entries.length) % entries.length];
+    panel = true;
+    openDiagnostic(next.diagnostic, next.index);
+    return true;
+  }
+
+  function dismissOutside(event: PointerEvent) {
+    if (!(event.target instanceof Node) || !root || menu?.contains(event.target)) return;
+    if (quote) closeQuote(false);
+    if (!host?.contains(event.target)) cite = null;
+  }
+
+  function paneKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    if (event.key === 'Escape' && panel) panel = false;
+    if (event.key === 'F8' && cycle(event.shiftKey ? -1 : 1)) event.preventDefault();
+    if (!event.ctrlKey && !event.metaKey) return;
+    if (event.key.toLowerCase() === 's' && !event.shiftKey) { event.preventDefault(); void save?.flush(); }
+    else if (event.shiftKey && event.key.toLowerCase() === 'v') { event.preventDefault(); onOpenPreview(filePath); }
+    else if (event.shiftKey && event.key.toLowerCase() === 'q') { event.preventDefault(); openQuote(); }
+  }
+</script>
+
+<svelte:window onpointerdown={dismissOutside} />
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
+  <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
+    <button type="button" class={tool} title="Insert quote or note (Ctrl+Shift+Q)" disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
+    <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
+    <button type="button" class="{tool} ml-auto" title="Open preview (Ctrl+Shift+V)" onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
+  </div>
+
+  <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>
+  {#if !ready}
+    <div class="grid flex-1 place-content-center justify-items-center gap-2 text-xs text-muted-foreground" role="status">
+      {error ? 'Could not open the Typst file.' : 'Opening Typst file…'}
+      {#if error}<button type="button" class="rounded-sm border px-2 py-1 hover:bg-accent" onclick={() => { revision++; }}>Retry</button>{/if}
+    </div>
+  {/if}
+
+  {#if panel}
+    <div class="h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
+      {#each diagnostics as diagnostic, index}
+        <button type="button" title={[diagnostic.message, diagnostic.hint].filter(Boolean).join('\n')} aria-current={diagnosticIndex === index ? 'true' : undefined} class="flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/60" class:bg-accent={diagnosticIndex === index} onclick={() => openDiagnostic(diagnostic, index)}>
+          {#if diagnostic.severity === 'error'}<CircleX size={12} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} class="shrink-0 text-maple-warning" />{/if}
+          <span class="min-w-0 flex-1 truncate">{diagnostic.message}</span>
+          {#if diagnostic.line}<span class="max-w-[42%] truncate font-mono text-2xs text-muted-foreground">{diagnostic.file ?? filePath}:{diagnostic.line}:{diagnostic.column ?? 1}</span>{/if}
+        </button>
+      {:else}
+        <p class="px-2 py-1 text-xs text-muted-foreground">No diagnostics.</p>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="chrome flex h-6 shrink-0 items-center justify-between border-t px-2 text-2xs tabular-nums text-muted-foreground">
+    {#if compiling}
+      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />Compiling…</span>
+    {:else if errors || warnings}
+      <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
+        {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
+        {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-maple-warning" />{warnings}</span>{/if}
+      </button>
+    {:else if compileResult?.success}
+      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />Compiled · {compileResult.durationMs} ms</span>
+    {:else if compileResult}
+      <button type="button" class="flex items-center gap-1.5" aria-expanded={panel} onclick={() => { panel = !panel; }}><CircleX size={12} class="text-destructive" />Compile failed</button>
+    {:else}<span></span>{/if}
+    <span>Ln {line}, Col {column}</span>
+  </div>
+
+  {#if cite || quote}
+    <div
+      class="absolute z-20"
+      style:width={quote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
+      style:left="{anchor.x}px"
+      style:top={anchor.above ? undefined : `${anchor.y}px`}
+      style:bottom={anchor.above ? `${anchor.y}px` : undefined}
+      bind:this={menu}
+    >
+      {#if quote}
+        <QuoteNoteInserter {sources} {notes} source={quoteSource} onInsert={insertQuote} onClose={() => closeQuote()} />
+      {:else}
+        <div class="rounded-md border bg-popover p-1 shadow-popover">
+          <div class="max-h-[min(252px,35vh)] overflow-auto" aria-label="Citations">
+            {#each ranked as source, index (source.id)}
+              <button type="button" title={source.title} class="flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent" class:bg-accent={selected === index} data-selected={selected === index ? '' : undefined} onmousedown={(event) => event.preventDefault()} onpointerenter={() => { selected = index; }} onclick={() => insertCitation(source)}>
+                <span class="w-full truncate text-sm">{source.title}</span>
+                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-maple-link">@{source.citekey}</span>{referenceAuthors(source) ? ' · ' + referenceAuthors(source) : ''}{source.year ? ' · ' + source.year : ''}</span>
+              </button>
+            {:else}
+              <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
+              {#if onAddSource}<button type="button" class="{tool} mx-1" onclick={() => { cite = null; onAddSource?.(); }}>Add source…</button>{/if}
+            {/each}
+          </div>
+          <div class="-mx-1 -mb-1 mt-1 flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">↵ cite · ⇥ quote or note · esc</div>
+        </div>
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .typst-editor :global(.typst-syn-keyword) { color: var(--syn-keyword); }
+  .typst-editor :global(.typst-syn-function) { color: var(--syn-function); }
+  .typst-editor :global(.typst-syn-string) { color: var(--syn-string); }
+  .typst-editor :global(.typst-syn-number) { color: var(--syn-number); }
+  .typst-editor :global(.typst-syn-math) { color: var(--syn-math); }
+  .typst-editor :global(.typst-syn-ref) { color: var(--syn-ref); }
+  .typst-editor :global(.typst-syn-comment) { color: var(--syn-comment); font-style: italic; }
+  .typst-editor :global(.typst-syn-punct) { color: var(--syn-punct); }
+  .typst-editor :global(.typst-syn-heading) { font-weight: 600; }
+  .typst-editor :global(.typst-syn-strong) { font-weight: 700; }
+  .typst-editor :global(.typst-syn-emphasis) { font-style: italic; }
+  .typst-editor :global(.typst-diagnostic-error) { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
+  .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--maple-warning); text-underline-offset: 3px; }
+  .typst-editor :global(.typst-reference-tooltip) { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font: 12px var(--font-sans, sans-serif); }
+  .typst-editor :global(.typst-reference-tooltip button) { padding: 2px 4px; color: var(--maple-link); border-radius: 4px; }
+  .typst-editor :global(.typst-reference-tooltip button:hover) { background: var(--accent); }
+</style>

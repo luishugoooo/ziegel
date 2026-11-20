@@ -1,0 +1,61 @@
+<script lang="ts">
+  import type { SourceItem } from '@maple/shared';
+  import { ContextMenu } from 'bits-ui';
+  import { Book, File, FileText, Globe } from 'lucide-svelte';
+  import { authorYear } from '../../lib/sources';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { cn, menuItem, menuSurface } from '../ui/utils';
+
+  let { source, level, collectionId, trail }:
+    { source: SourceItem; level: number; collectionId?: string; trail?: string } = $props();
+  let focused = $derived(workbench.activeTab && 'sourceId' in workbench.activeTab && workbench.activeTab.sourceId === source.id);
+  let selected = $derived(workbench.isTabVisible({ kind: 'pdf', sourceId: source.id }) || workbench.isTabVisible({ kind: 'source', sourceId: source.id }));
+  let Icon = $derived(source.pdfPath ? FileText : source.type === 'webpage' ? Globe : source.type === 'book' ? Book : File);
+  const actions = $derived([
+    { label: 'Open PDF', disabled: !source.pdfPath, action: () => workbench.openTab({ kind: 'pdf', sourceId: source.id }) },
+    { label: 'Edit metadata', action: () => workbench.openTab({ kind: 'source', sourceId: source.id }) },
+    { label: 'Open linked note', action: () => void workbench.openLinkedNote(source.id) },
+    ...(collectionId ? [{
+      label: 'Remove from collection',
+      action: () => void workbench.run(() => window.maple.sources.update(source.id, {
+        collectionIds: source.collectionIds.filter((id) => id !== collectionId),
+      })),
+    }] : []),
+  ]);
+</script>
+
+<ContextMenu.Root>
+  <ContextMenu.Trigger>
+    {#snippet child({ props })}
+      <button
+        {...props}
+        type="button"
+        title={source.title}
+        class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground', focused && 'font-medium')}
+        style:padding-left={`${8 + level * 12}px`}
+        draggable="true"
+        onclick={() => workbench.openSource(source, true)}
+        ondblclick={() => workbench.openSource(source)}
+        ondragstart={(event) => {
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'copy';
+            event.dataTransfer.setData('application/x-maple-source', source.id);
+          }
+        }}
+      >
+        <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+        <span class="min-w-0 flex-1 truncate">{source.title}</span>
+        {#if workbench.sidebarWidth >= 232}
+          <span class="max-w-[46%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums">{trail ?? authorYear(source)}</span>
+        {/if}
+      </button>
+    {/snippet}
+  </ContextMenu.Trigger>
+  <ContextMenu.Portal>
+    <ContextMenu.Content class={menuSurface}>
+      {#each actions as item (item.label)}
+        <ContextMenu.Item class={menuItem} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
+      {/each}
+    </ContextMenu.Content>
+  </ContextMenu.Portal>
+</ContextMenu.Root>

@@ -1,0 +1,550 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+/* ───────────── LIGHT · warm parchment ───────────── */
+:root {
+  --radius: 0.5rem; /* → sm 4px · md 6px · lg 8px · xl 12px */
+
+  --background: oklch(0.982 0.006 82); /* editor / content surface  #fbf9f5 */
+  --foreground: oklch(0.235 0.018 55); /* warm ink                  #251c16 */
+  --card: oklch(0.99 0.004 85);
+  --card-foreground: oklch(0.235 0.018 55);
+  --popover: oklch(0.994 0.003 85);
+  --popover-foreground: oklch(0.235 0.018 55);
+  --primary: oklch(0.515 0.135 33); /* maple red                 #a74430 */
+  --primary-foreground: oklch(0.985 0.008 80);
+  --secondary: oklch(0.94 0.013 78);
+  --secondary-foreground: oklch(0.3 0.02 55);
+  --muted: oklch(0.948 0.011 78);
+  --muted-foreground: oklch(0.505 0.02 60); /* 5.6:1 on background */
+  --accent: oklch(0.928 0.016 76); /* hover / selected fill */
+  --accent-foreground: oklch(0.235 0.018 55);
+  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from maple rust */
+  --border: oklch(0.892 0.014 76);
+  --input: oklch(0.865 0.016 74);
+  --ring: oklch(0.6 0.12 34);
+
+  --chart-1: oklch(0.76 0.14 75);
+  --chart-2: oklch(0.6 0.15 32);
+  --chart-3: oklch(0.64 0.08 140);
+  --chart-4: oklch(0.58 0.07 245);
+  --chart-5: oklch(0.55 0.06 330);
+
+  --sidebar: oklch(
+    0.958 0.011 78
+  ); /* chrome: sidebar, titlebar, tab strip  #f5f0e9 */
+  --sidebar-foreground: oklch(0.3 0.018 55);
+  --sidebar-primary: oklch(0.515 0.135 33);
+  --sidebar-primary-foreground: oklch(0.985 0.008 80);
+  --sidebar-accent: oklch(0.918 0.017 74);
+  --sidebar-accent-foreground: oklch(0.22 0.02 50);
+  --sidebar-border: oklch(0.885 0.014 76);
+  --sidebar-ring: oklch(0.6 0.12 34);
+
+  /* Maple-specific */
+  --maple-leaf: oklch(0.56 0.145 33); /* brand mark */
+  --maple-indicator: var(--primary); /* active tab, focused pane */
+  --maple-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
+  --maple-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
+  --maple-paper: oklch(0.997 0.002 90);
+  --maple-page-filter: none;
+  --maple-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
+  --maple-selection: oklch(0.515 0.135 33 / 0.16);
+  --maple-pdf-selection: oklch(0.45 0.04 60 / 0.24);
+  --maple-active-line: oklch(0.955 0.011 78);
+  --maple-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
+  --maple-success: oklch(0.56 0.09 145);
+  --maple-warning: oklch(0.66 0.14 70);
+  --maple-info: oklch(0.55 0.07 245);
+  --maple-scrollbar: oklch(0.235 0.018 55 / 0.18);
+
+  --maple-shadow-popover:
+    0 1px 2px oklch(0.3 0.03 50 / 0.06),
+    0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
+  --maple-shadow-dialog:
+    0 2px 4px oklch(0.3 0.03 50 / 0.06),
+    0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
+  --maple-shadow-paper:
+    0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.1);
+
+  /* Highlight swatches (UI dots, note-block borders). See §2 for page overlays. */
+  --hl-amber: oklch(0.76 0.14 75);
+  --hl-maple: oklch(0.6 0.15 32);
+  --hl-sage: oklch(0.64 0.08 140);
+  --hl-slate: oklch(0.58 0.07 245);
+  --hl-tint-mix: 12%;
+
+  /* Syntax (Typst + Markdown code) */
+  --syn-keyword: oklch(0.48 0.12 340); /* #let #set #show #import */
+  --syn-function: oklch(0.48 0.1 250);
+  --syn-string: oklch(0.5 0.1 140);
+  --syn-number: oklch(0.52 0.09 200);
+  --syn-math: oklch(0.52 0.11 70); /* $ … $ */
+  --syn-ref: oklch(0.48 0.12 34); /* @key, <label> */
+  --syn-comment: oklch(0.62 0.02 70); /* italic */
+  --syn-punct: oklch(0.505 0.02 60);
+}
+
+/* ───────────── DARK · roasted walnut ───────────── */
+.dark {
+  --background: oklch(0.205 0.012 55); /* #1c1612 */
+  --foreground: oklch(0.91 0.016 78); /* warm cream #e7e0d6 */
+  --card: oklch(0.232 0.013 55);
+  --card-foreground: oklch(0.91 0.016 78);
+  --popover: oklch(0.248 0.014 55);
+  --popover-foreground: oklch(0.91 0.016 78);
+  --primary: oklch(0.68 0.12 34); /* rosy maple #d87b66 */
+  --primary-foreground: oklch(0.2 0.02 45);
+  --secondary: oklch(0.27 0.013 55);
+  --secondary-foreground: oklch(0.88 0.014 78);
+  --muted: oklch(0.255 0.012 55);
+  --muted-foreground: oklch(0.68 0.018 70); /* 6.2:1 on background */
+  --accent: oklch(0.29 0.015 55);
+  --accent-foreground: oklch(0.94 0.012 78);
+  --destructive: oklch(0.66 0.18 24);
+  --border: oklch(0.3 0.013 58);
+  --input: oklch(0.34 0.014 58);
+  --ring: oklch(0.68 0.12 34);
+
+  --chart-1: oklch(0.8 0.13 78);
+  --chart-2: oklch(0.7 0.14 32);
+  --chart-3: oklch(0.74 0.08 140);
+  --chart-4: oklch(0.72 0.07 245);
+  --chart-5: oklch(0.7 0.06 330);
+
+  --sidebar: oklch(0.178 0.011 55); /* #15100d */
+  --sidebar-foreground: oklch(0.86 0.015 78);
+  --sidebar-primary: oklch(0.68 0.12 34);
+  --sidebar-primary-foreground: oklch(0.2 0.02 45);
+  --sidebar-accent: oklch(0.265 0.015 55);
+  --sidebar-accent-foreground: oklch(0.95 0.012 78);
+  --sidebar-border: oklch(0.27 0.012 58);
+  --sidebar-ring: oklch(0.68 0.12 34);
+
+  --maple-leaf: oklch(0.7 0.13 34);
+  --maple-indicator-idle: oklch(0.4 0.015 60);
+  --maple-canvas: oklch(0.155 0.01 55);
+  --maple-paper: oklch(0.997 0.002 90); /* pages stay paper */
+  --maple-page-filter: brightness(0.93); /* gentle dim; user can disable */
+  --maple-link: oklch(0.76 0.11 36);
+  --maple-selection: oklch(0.68 0.12 34 / 0.26);
+  --maple-active-line: oklch(0.232 0.013 55);
+  --maple-drop: oklch(0.68 0.12 34 / 0.1);
+  --maple-success: oklch(0.74 0.09 145);
+  --maple-warning: oklch(0.8 0.13 78);
+  --maple-info: oklch(0.72 0.07 245);
+  --maple-scrollbar: oklch(0.91 0.016 78 / 0.16);
+
+  --maple-shadow-popover:
+    0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -6px oklch(0 0 0 / 0.6);
+  --maple-shadow-dialog:
+    0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.7);
+  --maple-shadow-paper:
+    0 0 0 1px oklch(0 0 0 / 0.4), 0 2px 8px oklch(0 0 0 / 0.45);
+
+  --hl-amber: oklch(0.8 0.13 78);
+  --hl-maple: oklch(0.7 0.14 32);
+  --hl-sage: oklch(0.74 0.08 140);
+  --hl-slate: oklch(0.72 0.07 245);
+  --hl-tint-mix: 16%;
+
+  --syn-keyword: oklch(0.76 0.1 340);
+  --syn-function: oklch(0.78 0.08 250);
+  --syn-string: oklch(0.78 0.09 140);
+  --syn-number: oklch(0.78 0.08 200);
+  --syn-math: oklch(0.8 0.1 75);
+  --syn-ref: oklch(0.76 0.11 36);
+  --syn-comment: oklch(0.58 0.02 70);
+  --syn-punct: oklch(0.68 0.018 70);
+}
+
+:root[data-dim-pages="false"] {
+  --maple-page-filter: none;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-maple-leaf: var(--maple-leaf);
+  --color-maple-indicator: var(--maple-indicator);
+  --color-maple-indicator-idle: var(--maple-indicator-idle);
+  --color-maple-canvas: var(--maple-canvas);
+  --color-maple-paper: var(--maple-paper);
+  --color-maple-link: var(--maple-link);
+  --color-maple-success: var(--maple-success);
+  --color-maple-warning: var(--maple-warning);
+  --color-maple-info: var(--maple-info);
+  --color-hl-amber: var(--hl-amber);
+  --color-hl-maple: var(--hl-maple);
+  --color-hl-sage: var(--hl-sage);
+  --color-hl-slate: var(--hl-slate);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --shadow-popover: var(--maple-shadow-popover);
+  --shadow-dialog: var(--maple-shadow-dialog);
+  --shadow-paper: var(--maple-shadow-paper);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  :root {
+    color-scheme: light;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  html {
+    font-size: 16px;
+  } /* keep rem = 16px; UI zoom via webContents.setZoomFactor */
+  body {
+    @apply bg-background text-foreground font-sans text-sm antialiased;
+    font-feature-settings: "cv11"; /* Inter single-storey a: a little softer */
+    cursor: default;
+  }
+  ::selection {
+    background: var(--maple-selection);
+  }
+  .chrome {
+    user-select: none;
+  } /* titlebar, tabs, sidebar, toolbars */
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--maple-scrollbar);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    border-width: 2px;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/* Page overlay layer: between the PDF canvas and the text layer */
+.hl-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+.hl-rect {
+  position: absolute;
+  border-radius: 2px;
+  background: var(--hl-fill);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.hl-rect:hover {
+  box-shadow: 0 0 0 1px var(--hl-ring);
+}
+
+.hl-rect[data-color="amber"] {
+  --hl-fill: rgba(240, 180, 60, 0.4);
+  --hl-strong: rgba(240, 180, 60, 0.7);
+  --hl-ring: rgba(200, 140, 30, 0.55);
+}
+.hl-rect[data-color="maple"] {
+  --hl-fill: rgba(226, 104, 84, 0.32);
+  --hl-strong: rgba(226, 104, 84, 0.58);
+  --hl-ring: rgba(190, 70, 50, 0.5);
+}
+.hl-rect[data-color="sage"] {
+  --hl-fill: rgba(120, 170, 105, 0.36);
+  --hl-strong: rgba(120, 170, 105, 0.62);
+  --hl-ring: rgba(80, 130, 70, 0.5);
+}
+.hl-rect[data-color="slate"] {
+  --hl-fill: rgba(96, 140, 190, 0.34);
+  --hl-strong: rgba(96, 140, 190, 0.6);
+  --hl-ring: rgba(60, 100, 150, 0.5);
+}
+
+/* Page modes (set on the scroll container). Filter the page CANVAS only. Never filter the
+   highlight/text layers, or Night mode would invert the overlays too. */
+.pdf-view[data-page-mode="paper"] .pdf-page > canvas {
+  filter: var(--maple-page-filter);
+}
+.pdf-view[data-page-mode="sepia"] .pdf-page > canvas {
+  filter: sepia(0.22) brightness(0.97);
+}
+.pdf-view[data-page-mode="night"] .pdf-page > canvas {
+  filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
+}
+.pdf-view[data-page-mode="night"] {
+  --maple-pdf-selection: oklch(0.85 0.03 70 / 0.25);
+}
+.pdf-view[data-page-mode="night"] .hl-layer {
+  mix-blend-mode: normal;
+}
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="amber"] {
+  --hl-fill: rgba(235, 179, 83, 0.3);
+  --hl-strong: rgba(235, 179, 83, 0.55);
+}
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="maple"] {
+  --hl-fill: rgba(232, 122, 101, 0.3);
+  --hl-strong: rgba(232, 122, 101, 0.55);
+}
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="sage"] {
+  --hl-fill: rgba(144, 184, 136, 0.28);
+  --hl-strong: rgba(144, 184, 136, 0.52);
+}
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="slate"] {
+  --hl-fill: rgba(128, 170, 206, 0.3);
+  --hl-strong: rgba(128, 170, 206, 0.55);
+}
+.textLayer ::selection {
+  background: var(--maple-pdf-selection);
+}
+
+/* Swatch dot (toolbar, popover, side panel) */
+.hl-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--dot);
+  box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12);
+}
+.dark .hl-dot {
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.14);
+}
+.hl-dot[data-active] {
+  outline: 2px solid var(--dot);
+  outline-offset: 2px;
+}
+
+/* Jump-from-note pulse: two 700ms beats, then settle */
+@keyframes hl-pulse {
+  0% {
+    background: var(--hl-strong);
+    box-shadow: 0 0 0 0 var(--hl-ring);
+  }
+  40% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+  100% {
+    background: var(--hl-fill);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.hl-rect[data-pulse] {
+  animation: hl-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hl-rect[data-pulse] {
+    animation: none;
+    background: var(--hl-strong);
+    transition: background 400ms 1200ms;
+  }
+}
+
+@theme {
+  --font-sans:
+    "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
+  --font-serif:
+    "Source Serif 4 Variable", "Source Serif 4", "Iowan Old Style", Charter,
+    Georgia, serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono",
+    "Cascadia Code", Menlo, monospace;
+}
+
+@theme {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem; /* 11/16 status bars, kbd, page refs */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem; /* 12/16 tabs, toolbar labels, meta, tooltips */
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.125rem; /* 13/18 DEFAULT UI: rows, menus, inputs, buttons */
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem; /* 14/20 dialog titles, popup item title */
+  --text-note: 0.9375rem;
+  --text-note--line-height: 1.65; /* 15 note body */
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem; /* 18 note H2 */
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem; /* 22 note H1 */
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.hl-block {
+  --hl: var(--hl-amber); /* set per data-color */
+  margin: 12px 0;
+  padding: 8px 12px 8px 14px;
+  border-left: 3px solid var(--hl);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(
+    in oklab,
+    var(--hl) var(--hl-tint-mix),
+    var(--background)
+  );
+}
+.hl-block[data-color="maple"] {
+  --hl: var(--hl-maple);
+}
+.hl-block[data-color="sage"] {
+  --hl: var(--hl-sage);
+}
+.hl-block[data-color="slate"] {
+  --hl: var(--hl-slate);
+}
+.hl-block .hl-quote {
+  font: inherit;
+  color: var(--foreground);
+  cursor: default;
+} /* read-only mirror */
+.hl-block .hl-comment {
+  margin-top: 4px;
+  font: 400 13px / 1.55 var(--font-sans);
+  color: color-mix(in oklab, var(--foreground) 82%, transparent);
+}
+.hl-block[data-orphan] {
+  border-left-style: dashed;
+  border-left-color: var(--muted-foreground);
+  background: var(--muted);
+} /* highlight deleted in PDF */
+
+.page-link {
+  font: 500 0.8125em / 1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--maple-link);
+  padding: 1px 3px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--maple-link) 45%,
+    transparent
+  );
+}
+.page-link:hover {
+  background: var(--accent);
+  text-decoration-style: solid;
+}
+.page-link::after {
+  content: " ↗";
+  opacity: 0;
+  transition: opacity 100ms;
+}
+.page-link:hover::after {
+  opacity: 0.7;
+}
+.hl-block .page-link {
+  float: right;
+  margin-left: 12px;
+}
+
+@layer base {
+  :root {
+    --maple-note-font: var(--font-serif);
+  }
+  :root[data-note-font="sans"] {
+    --maple-note-font: var(--font-sans);
+  }
+  html,
+  body,
+  #app {
+    height: 100%;
+    overflow: hidden;
+  }
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+  kbd {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+  }
+  code,
+  pre,
+  .font-mono {
+    font-variant-ligatures: none;
+  }
+}
+
+@keyframes maple-pop-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+.maple-pop-in {
+  animation: maple-pop-in 150ms var(--ease-snappy);
+}
+.window-drag {
+  -webkit-app-region: drag;
+}
+.window-no-drag,
+.window-drag button {
+  -webkit-app-region: no-drag;
+}
+.window-controls-space {
+  width: max(
+    0px,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+  .maple-pop-in {
+    animation: none;
+  }
+}
+
+@layer components {
+  .maple-sidebar-row {
+    @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
+  }
+}

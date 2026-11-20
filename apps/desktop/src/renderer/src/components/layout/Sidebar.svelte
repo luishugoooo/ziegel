@@ -1,0 +1,254 @@
+<script lang="ts" module>
+  export interface CollectionDialogRequest {
+    id?: string;
+    parentId?: string;
+    name?: string;
+  }
+</script>
+
+<script lang="ts">
+  import type { Collection } from '@maple/shared';
+  import { ContextMenu } from 'bits-ui';
+  import { ChevronRight, FileCode2, Folder, FolderOpen, Link2, NotebookText, Plus, Search } from 'lucide-svelte';
+  import { tick } from 'svelte';
+  import { slide } from 'svelte/transition';
+  import { collectionPath, matchesSource } from '../../lib/sources';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import type { AddMode } from '../sources/AddSourceDialog.svelte';
+  import Button from '../ui/Button.svelte';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import Input from '../ui/Input.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
+  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import SidebarSourceRow from './SidebarSourceRow.svelte';
+
+  let { addSource, importPdf, newCollection, deleteCollection, newDocument }:
+    {
+      addSource: (mode: AddMode, collectionId?: string) => void;
+      importPdf: () => void;
+      newCollection: (request: CollectionDialogRequest) => void;
+      deleteCollection: (collection: Collection) => void;
+      newDocument: (kind: 'notes' | 'typst') => void;
+    } = $props();
+
+  const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
+  const expanded = $state({ sources: true, notes: true, typst: true });
+  let collapsed = $state<Record<string, boolean>>({});
+  let draggedOver = $state<string | null>(null);
+  let filterOpen = $state(false);
+  let query = $state('');
+  let filterInput = $state<HTMLInputElement | null>(null);
+  let container: HTMLElement;
+  let resizing = $state(false);
+  let startWidth = 0;
+  let startX = 0;
+  let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let sources = $derived(workbench.snapshot?.project.sources ?? []);
+  let notes = $derived(workbench.snapshot?.notes ?? []);
+  let typst = $derived([...workbench.snapshot?.typstFiles ?? []].sort((a, b) =>
+    Number(b.path === 'typst/main.typ') - Number(a.path === 'typst/main.typ') || a.path.localeCompare(b.path)));
+  let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
+  const sectionControl = 'flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-semibold text-sidebar-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60';
+  const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100';
+
+  function resize(width: number) {
+    workbench.sidebarWidth = Math.round(Math.max(200, Math.min(400, width)));
+  }
+
+  async function showFilter() {
+    expanded.sources = true;
+    filterOpen = true;
+    await tick();
+    filterInput?.focus();
+  }
+
+  function filterShortcut(event: KeyboardEvent) {
+    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && container?.contains(document.activeElement)
+      && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable]'))) {
+      event.preventDefault();
+      void showFilter();
+    }
+  }
+
+  function dropSource(event: DragEvent, collectionId: string) {
+    event.preventDefault();
+    draggedOver = null;
+    const source = sources.find(({ id }) => id === event.dataTransfer?.getData('application/x-maple-source'));
+    if (source && !source.collectionIds.includes(collectionId)) {
+      void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+    }
+  }
+
+  function dragSource(event: DragEvent, collectionId: string) {
+    if (!event.dataTransfer?.types.includes('application/x-maple-source')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    draggedOver = collectionId;
+  }
+
+  function openLibrary() { workbench.openTab({ kind: 'library' }); }
+  const collapseDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
+</script>
+
+<svelte:window onkeydown={filterShortcut} />
+
+{#snippet collectionRow(collection: Collection, level: number, ancestors: string[])}
+  {@const open = !collapsed[collection.id]}
+  {@const Icon = open ? FolderOpen : Folder}
+  <ContextMenu.Root>
+    <ContextMenu.Trigger>
+      {#snippet child({ props })}
+        <button
+          {...props}
+          type="button"
+          title={collection.name}
+          aria-expanded={open}
+          class={cn('maple-sidebar-row', draggedOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+          style:padding-left={`${8 + level * 12}px`}
+          onclick={() => { collapsed[collection.id] = open; }}
+          ondragover={(event) => dragSource(event, collection.id)}
+          ondragleave={() => { draggedOver = null; }}
+          ondrop={(event) => dropSource(event, collection.id)}
+        >
+          <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+          <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+          <span class="truncate">{collection.name}</span>
+        </button>
+      {/snippet}
+    </ContextMenu.Trigger>
+    <ContextMenu.Portal>
+      <ContextMenu.Content class={menuSurface}>
+        <ContextMenu.Item class={menuItem} onSelect={() => addSource('identifier', collection.id)}>Add source…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ parentId: collection.id })}>New subcollection…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+        <ContextMenu.Separator class="my-1 h-px bg-border" />
+        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection)}>Delete collection…</ContextMenu.Item>
+      </ContextMenu.Content>
+    </ContextMenu.Portal>
+  </ContextMenu.Root>
+  {#if open}
+    {#each collections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+      {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
+    {/each}
+    {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
+      <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
+    {/each}
+  {/if}
+{/snippet}
+
+{#snippet empty(label: string, action: string, callback: () => void)}
+  <p class="px-3 py-1 text-xs text-muted-foreground">
+    {label} · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={callback}>{action}</button>
+  </p>
+{/snippet}
+
+<div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.sidebarWidth}px`}>
+  <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full overflow-auto pb-2 text-sidebar-foreground">
+    {#each sections as section (section.id)}
+      <section aria-label={section.label}>
+        <div class="group sticky top-0 z-10 flex h-7 items-center gap-1 bg-sidebar px-2">
+          <button class={sectionControl} aria-expanded={expanded[section.id]} aria-controls={`sidebar-${section.id}`} onclick={() => { expanded[section.id] = !expanded[section.id]; }}>
+            <ChevronRight size={12} strokeWidth={1.75} class={cn('transition-transform duration-200 ease-snappy motion-reduce:transition-none', expanded[section.id] && 'rotate-90')} />
+            {section.label}
+          </button>
+          <div class={actions}>
+            {#if section.id === 'sources'}
+              <Button size="compact" title="Filter sources (/)" aria-label="Filter sources" onclick={() => void showFilter()}><Search size={12} strokeWidth={1.75} /></Button>
+              <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
+                { label: 'Add by identifier…', action: () => addSource('identifier') },
+                { label: 'Import PDF…', action: importPdf },
+                { label: 'Import BibTeX…', action: () => addSource('bibtex') },
+                { separator: true },
+                { label: 'New collection…', action: () => newCollection({}) },
+                { label: 'Open library table', action: openLibrary },
+              ]}>
+                {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
+              </DropdownMenu>
+            {:else}
+              {@const kind = section.id}
+              <Button size="compact" title={kind === 'notes' ? 'New note' : 'New Typst file'} aria-label={kind === 'notes' ? 'New note' : 'New Typst file'} onclick={() => newDocument(kind)}><Plus size={12} strokeWidth={1.75} /></Button>
+            {/if}
+          </div>
+        </div>
+        {#if expanded[section.id]}
+          <div id={`sidebar-${section.id}`} transition:slide={{ duration: collapseDuration() }}>
+            {#if section.id === 'sources'}
+              {#if filterOpen}
+                <div class="mx-2 mb-1">
+                  <Input bind:ref={filterInput} bind:value={query} aria-label="Filter sources" placeholder="Filter sources" class="h-6 rounded-sm border-0 bg-sidebar-accent/60 text-xs" onkeydown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.stopPropagation();
+                      query = '';
+                      filterOpen = false;
+                      container.querySelector<HTMLButtonElement>('button[aria-label="Filter sources"]')?.focus();
+                    }
+                  }} />
+                </div>
+              {/if}
+              {#if query.trim()}
+                {#each queryResults as source (source.id)}
+                  <SidebarSourceRow {source} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
+                {:else}
+                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
+                {/each}
+              {:else}
+                {#each collections.filter((collection) => !collections.some(({ id }) => id === collection.parentId)) as collection (collection.id)}
+                  {@render collectionRow(collection, 0, [])}
+                {/each}
+                {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
+                  <SidebarSourceRow {source} level={0} />
+                {/each}
+                {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
+              {/if}
+            {:else if section.id === 'notes'}
+              {#each notes as note (note.path)}
+                {@const tab = { kind: 'note' as const, notePath: note.path }}
+                {@const selected = workbench.activeTab?.kind === 'note' && workbench.activeTab.notePath === note.path}
+                <button class={cn('maple-sidebar-row', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')} onclick={() => workbench.openTab(tab, { preview: true })} ondblclick={() => workbench.openTab(tab)} title={note.title}>
+                  <NotebookText size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+                  <span class="flex-1 truncate">{note.title}</span>
+                  {#if note.sourceId}<span title="Linked to a source"><Link2 size={12} strokeWidth={1.75} class="text-muted-foreground" /><span class="sr-only">Linked to a source</span></span>{/if}
+                </button>
+              {:else}
+                {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+              {/each}
+            {:else}
+              {#each typst as file (file.path)}
+                {@const tab = { kind: 'typst' as const, filePath: file.path }}
+                {@const main = file.path === 'typst/main.typ'}
+                {@const selected = workbench.activeTab?.kind === 'typst' && workbench.activeTab.filePath === file.path}
+                <button class={cn('maple-sidebar-row', main && 'font-medium', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')} onclick={() => workbench.openTab(tab, { preview: true })} ondblclick={() => workbench.openTab(tab)} title={main ? 'Main file' : file.path}>
+                  <FileCode2 size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+                  <span class="truncate">{file.path.slice('typst/'.length)}</span>
+                </button>
+              {:else}
+                {@render empty('No Typst files yet', 'New Typst file', () => newDocument('typst'))}
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </section>
+    {/each}
+  </aside>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A focusable ARIA separator is the sidebar splitter control.) -->
+  <div
+    role="separator" aria-label="Resize sidebar" aria-orientation="vertical" tabindex="0"
+    aria-valuemin={200} aria-valuemax={400} aria-valuenow={workbench.sidebarWidth}
+    class="absolute inset-y-0 -right-1 z-20 w-[7px] cursor-col-resize outline-none focus-visible:bg-primary/60"
+    onpointerdown={(event) => {
+      if (event.button !== 0) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      startWidth = workbench.sidebarWidth;
+      startX = event.clientX;
+      resizing = true;
+    }}
+    onpointermove={(event) => { if (resizing) resize(startWidth + event.clientX - startX); }}
+    onlostpointercapture={() => { resizing = false; }}
+    onkeydown={(event) => {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        resize(workbench.sidebarWidth + (event.key === 'ArrowLeft' ? -12 : 12));
+      }
+    }}
+  ></div>
+</div>

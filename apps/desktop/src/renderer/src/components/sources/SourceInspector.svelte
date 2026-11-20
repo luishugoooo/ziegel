@@ -1,0 +1,119 @@
+<script lang="ts">
+  import { generateBibtex, type SourceItem } from '@maple/shared';
+  import { BookOpen, Copy, FileUp, NotebookText } from 'lucide-svelte';
+  import { collectionPath } from '../../lib/sources';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
+  import type { SourceFields as EditableFields } from '../../../../shared/ipc';
+
+  let { source }: { source: SourceItem } = $props();
+  const currentSource = () => source;
+  const initial = currentSource();
+  let original = $state.raw(initial);
+  let draft = $state(sourceDraft(initial));
+  let selected = $state([...initial.collectionIds]);
+  let busy = $state(false);
+  let confirmDelete = $state(false);
+  let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let metadataChanged = $derived(JSON.stringify(draft) !== JSON.stringify(sourceDraft(original)));
+  let collectionsChanged = $derived(JSON.stringify(selected) !== JSON.stringify(original.collectionIds));
+  let dirty = $derived(metadataChanged || collectionsChanged);
+  const tab = { kind: 'source' as const, sourceId: initial.id };
+
+  $effect(() => {
+    if (source !== original && !dirty) {
+      original = source;
+      draft = sourceDraft(source);
+      selected = [...source.collectionIds];
+    }
+  });
+
+  $effect(() => {
+    workbench.setTabDirty(tab, dirty);
+  });
+
+  async function perform(action: () => Promise<void>) {
+    busy = true;
+    await workbench.run(action);
+    busy = false;
+  }
+
+  function toggleCollection(id: string, checked: boolean) {
+    selected = checked ? [...new Set([...selected, id])] : selected.filter((entry) => entry !== id);
+  }
+
+  async function save() {
+    const next = sourceInput(draft, original);
+    const previous = sourceInput(sourceDraft(original), original);
+    const changes: Partial<EditableFields> = Object.fromEntries(
+      (Object.keys(next) as (keyof typeof next)[]).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(previous[key]))
+        .map((key) => [key, next[key]]),
+    );
+    if (collectionsChanged) changes.collectionIds = $state.snapshot(selected);
+    const updated = await window.maple.sources.update(source.id, changes);
+    original = updated;
+    draft = sourceDraft(updated);
+    selected = [...updated.collectionIds];
+    workbench.notify('Source saved', 'success');
+  }
+
+  async function copy(value: string, message: string) {
+    await workbench.run(async () => {
+      await navigator.clipboard.writeText(value);
+      workbench.notify(message, 'success');
+    });
+  }
+
+  async function remove() {
+    await window.maple.sources.delete(source.id);
+    confirmDelete = false;
+    workbench.notify('Source deleted', 'success');
+  }
+</script>
+
+<div class="h-full overflow-auto">
+  <form class="mx-auto grid max-w-[42rem] gap-4 p-4" onsubmit={(event) => { event.preventDefault(); if (dirty) void perform(save); }}>
+    <div class="flex flex-wrap items-center gap-1">
+      <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
+        <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
+      </Button>
+      <Button size="sm" onclick={() => void copy(generateBibtex([source]), 'BibTeX copied')}>Copy BibTeX</Button>
+    </div>
+    <SourceFields {draft} details />
+    {#if collections.length}
+      <fieldset class="grid gap-2 border-t pt-2">
+        <legend class="pr-2 text-xs text-muted-foreground">Collections</legend>
+        {#each collections as collection (collection.id)}
+          <Checkbox
+            label={collectionPath(collections, collection.id)}
+            bind:checked={() => selected.includes(collection.id), (checked) => toggleCollection(collection.id, checked)}
+          />
+        {/each}
+      </fieldset>
+    {/if}
+    <div class="flex flex-wrap gap-1 border-t pt-2">
+      {#if source.pdfPath}
+        <Button onclick={() => workbench.openTab({ kind: 'pdf', sourceId: source.id })}><BookOpen size={14} strokeWidth={1.75} /> Open PDF</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.detachPdf(source.id); })}>Detach PDF</Button>
+      {:else}
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
+      {/if}
+      <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id)}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
+    </div>
+    <div class="flex items-center justify-between gap-2 border-t pt-3">
+      <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => { confirmDelete = true; }}>Delete source…</Button>
+      <Button variant="default" type="submit" disabled={busy || !dirty || !draft.title.trim()}>Save changes</Button>
+    </div>
+  </form>
+</div>
+
+<Dialog bind:open={confirmDelete} title="Delete source?" {busy}>
+  <p class="break-words">Delete “{source.title}” from this project?</p>
+  <div class="flex justify-end gap-2">
+    <Button variant="outline" disabled={busy} onclick={() => { confirmDelete = false; }}>Cancel</Button>
+    <Button variant="destructive" disabled={busy} onclick={() => void perform(remove)}>Delete source</Button>
+  </div>
+</Dialog>

@@ -1,0 +1,332 @@
+<script lang="ts">
+  import type { Collection } from '@maple/shared';
+  import { Tooltip } from 'bits-ui';
+  import { Columns2, Download, FileCode2, Library, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
+  import { onMount } from 'svelte';
+  import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
+  import SettingsDialog from './components/layout/SettingsDialog.svelte';
+  import Sidebar, { type CollectionDialogRequest } from './components/layout/Sidebar.svelte';
+  import SplitWorkbench from './components/layout/SplitWorkbench.svelte';
+  import Titlebar from './components/layout/Titlebar.svelte';
+  import ToastStack from './components/layout/ToastStack.svelte';
+  import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
+  import NoteEditor from './components/notes/NoteEditor.svelte';
+  import PdfReader from './components/pdf/PdfReader.svelte';
+  import AddSourceDialog, { type AddMode } from './components/sources/AddSourceDialog.svelte';
+  import LibraryTable from './components/sources/LibraryTable.svelte';
+  import SourceInspector from './components/sources/SourceInspector.svelte';
+  import TypstEditor from './components/typst/TypstEditor.svelte';
+  import TypstPreview from './components/typst/TypstPreview.svelte';
+  import { inCurrentFile } from './components/typst/typst-language';
+  import Button from './components/ui/Button.svelte';
+  import Dialog from './components/ui/Dialog.svelte';
+  import Input from './components/ui/Input.svelte';
+  import { theme } from './lib/stores/theme.svelte';
+  import { errorMessage, workbench } from './lib/stores/workbench.svelte';
+
+  let paletteOpen = $state(false);
+  let quickOpen = $state(false);
+  let settingsOpen = $state(false);
+  let sourceOpen = $state(false);
+  let addMode = $state<AddMode>('identifier');
+  let sourceCollection = $state('');
+  let connectorReady = $state<boolean | null>(null);
+  let nameOpen = $state(false);
+  let name = $state('');
+  let nameTitle = $state('');
+  let nameLabel = $state('');
+  let nameActionLabel = $state('');
+  let nameError = $state('');
+  let nameBusy = $state(false);
+  let saveName: (name: string) => Promise<boolean>;
+  let collectionToDelete = $state<Collection | null>(null);
+  let confirmCollectionDelete = $state(false);
+  let deletingCollection = $state(false);
+
+  function checkConnector() {
+    void window.maple?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
+  }
+
+  onMount(() => {
+    const stopTheme = theme.connect();
+    if (!window.maple) {
+      workbench.loading = false;
+      workbench.error = 'The desktop project service is unavailable.';
+      return stopTheme;
+    }
+    const stopWorkbench = workbench.connect();
+    checkConnector();
+    return () => {
+      stopTheme();
+      stopWorkbench();
+    };
+  });
+
+  function openPalette(openFiles = false) {
+    quickOpen = openFiles;
+    paletteOpen = true;
+  }
+
+  function openProject() {
+    void workbench.changeProject(() => window.maple.projects.open());
+  }
+
+  function newProject() {
+    requestName('New project', 'Project name', 'Choose folder…', '', (value) =>
+      workbench.changeProject(() => window.maple.projects.create(value)));
+  }
+
+  function toggleSidebar() { workbench.sidebarOpen = !workbench.sidebarOpen; }
+
+  function openAddSource(mode: AddMode, collection = '') {
+    addMode = mode;
+    sourceCollection = collection;
+    sourceOpen = true;
+  }
+
+  function importPdf() {
+    const projectId = workbench.snapshot?.project.meta.id;
+    void workbench.run(async () => {
+      const source = await window.maple.sources.importPdf();
+      if (source && projectId === workbench.snapshot?.project.meta.id) workbench.openSource(source);
+    });
+  }
+
+  function requestName(title: string, label: string, actionLabel: string, initial: string, action: (value: string) => Promise<boolean>) {
+    nameTitle = title;
+    nameLabel = label;
+    nameActionLabel = actionLabel;
+    nameError = '';
+    name = initial;
+    saveName = action;
+    nameOpen = true;
+  }
+
+  async function submitName(event: SubmitEvent) {
+    event.preventDefault();
+    if (!name.trim() || nameBusy) return;
+    nameBusy = true;
+    nameError = '';
+    try {
+      if (await saveName(name.trim())) nameOpen = false;
+    } catch (error) {
+      nameError = errorMessage(error);
+    } finally {
+      nameBusy = false;
+    }
+  }
+
+  function newDocument(kind: 'notes' | 'typst') {
+    const isNote = kind === 'notes';
+    requestName(isNote ? 'New note' : 'New Typst file', isNote ? 'Note name' : 'File name', 'Create', '', async (value) => {
+      if (isNote) {
+        const title = value.replace(/\.md$/i, '').split('/').at(-1);
+        const note = await window.maple.notes.create(`notes/${value.replace(/\.md$/i, '')}.md`, `# ${title}\n`);
+        workbench.openTab({ kind: 'note', notePath: note.path });
+      } else {
+        const file = await window.maple.typst.create(`typst/${value.replace(/\.typ$/i, '')}.typ`);
+        workbench.openTab({ kind: 'typst', filePath: file.path });
+      }
+      return true;
+    });
+  }
+
+  function newCollection({ id, name = '', parentId }: CollectionDialogRequest) {
+    requestName(id ? 'Rename collection' : 'New collection', 'Collection name', id ? 'Rename' : 'Create', name, async (value) => {
+      if (id) await window.maple.collections.update(id, { name: value });
+      else await window.maple.collections.create({ name: value, parentId });
+      return true;
+    });
+  }
+
+  function deleteCollection(collection: Collection) {
+    collectionToDelete = collection;
+    confirmCollectionDelete = true;
+  }
+
+  async function removeCollection() {
+    const collection = collectionToDelete;
+    if (!collection) return;
+    deletingCollection = true;
+    await workbench.run(async () => {
+      await window.maple.collections.delete(collection.id);
+      confirmCollectionDelete = false;
+      workbench.notify('Collection deleted', 'success');
+    });
+    deletingCollection = false;
+  }
+
+  function exportTypst(filePath?: string) {
+    const active = workbench.activeTab;
+    const files = workbench.snapshot?.typstFiles ?? [];
+    const path = filePath ?? (active && 'filePath' in active ? active.filePath :
+      files.find((file) => file.path === 'typst/main.typ')?.path ?? files[0]?.path);
+    if (!path) {
+      workbench.notify('Create a Typst file before exporting.', 'error');
+      return;
+    }
+    void workbench.run(async () => {
+      const result = await window.maple.typst.exportPdf(path);
+      if (!result) return;
+      if (result.success) workbench.notify('Typst PDF exported', 'success');
+      else workbench.notify(result.diagnostics.find((entry) => entry.severity === 'error')?.message ?? 'Typst export failed.', 'error');
+    });
+  }
+
+  function openTypstDiagnostics(filePath: string) {
+    const diagnostic = workbench.typstBuilds[filePath]?.result?.diagnostics.find(
+      (entry) => entry.line !== undefined && inCurrentFile(entry, filePath),
+    );
+    if (diagnostic?.line !== undefined) {
+      workbench.jumpToTypstLine(filePath, diagnostic.line, diagnostic.column);
+    } else {
+      workbench.openTab({ kind: 'typst', filePath }, { target: 'sibling' });
+    }
+  }
+
+  const mod = navigator.userAgent.includes('Macintosh') ? '⌘' : 'Ctrl';
+  let commands = $derived<PaletteCommand[]>([
+    ...(workbench.snapshot ? [
+      { label: 'New note', icon: NotebookText, shortcut: `${mod} N`, action: () => newDocument('notes') },
+      { label: 'New Typst file', icon: FileCode2, action: () => newDocument('typst') },
+      { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
+      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: `${mod} B`, action: toggleSidebar },
+      { label: 'Split right', icon: Columns2, shortcut: `${mod} \\`, action: () => workbench.splitRight() },
+      { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
+      { label: 'Export Typst PDF', icon: Download, action: exportTypst },
+    ] : []),
+    { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
+    { label: 'Settings', icon: Settings, shortcut: `${mod} ,`, action: () => { settingsOpen = true; } },
+  ]);
+
+  function handleShortcut(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (paletteOpen && (key === 'k' || key === 'p') && !event.shiftKey) {
+      event.preventDefault();
+      paletteOpen = false;
+      return;
+    }
+    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
+    let action: (() => void) | undefined;
+    if (!event.shiftKey && (key === 'k' || key === 'p')) action = () => openPalette(key === 'p');
+    else if (!event.shiftKey && key === ',') action = () => { settingsOpen = true; };
+    else if (workbench.snapshot && !workbench.loading) {
+      const active = workbench.activeTab;
+      if (event.shiftKey && key === 'v' && active?.kind === 'typst') action = () => workbench.openTypstPreview(active.filePath);
+      if (!event.shiftKey) {
+        if (key === 'b') action = toggleSidebar;
+        else if (key === '\\') action = () => workbench.splitRight();
+        else if (key === 'n') action = () => newDocument('notes');
+        else if (key === 'w' && active) action = () => workbench.closeTab(workbench.focusedPane, active.id);
+      }
+    }
+    if (action) {
+      event.preventDefault();
+      if (!event.repeat) action();
+    }
+  }
+</script>
+
+<svelte:window onkeydown={handleShortcut} />
+
+<Tooltip.Provider delayDuration={500}>
+  <div class="flex h-full min-h-0 flex-col">
+    <Titlebar {newProject} {openProject} openSettings={() => { settingsOpen = true; }} openPalette={() => openPalette()} {connectorReady} />
+    {#if workbench.snapshot}
+      {#key workbench.snapshot.project.meta.id}
+        <main class="flex min-h-0 flex-1">
+          {#if workbench.sidebarOpen}
+            <Sidebar addSource={openAddSource} {importPdf} {newCollection} {deleteCollection} {newDocument} />
+          {/if}
+          <SplitWorkbench>
+            {#snippet renderPdf(sourceId)}
+              {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
+              {#if source}
+                <PdfReader
+                  {source}
+                  jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
+                  linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
+                  onOpenLinkedNote={(id) => void workbench.openLinkedNote(id)}
+                  onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}
+                  onNotify={(message, kind) => workbench.notify(message, kind)}
+                />
+              {/if}
+            {/snippet}
+            {#snippet renderNote(notePath)}
+              {@const sources = workbench.snapshot?.project.sources ?? []}
+              {@const update = workbench.noteExternalUpdates[notePath]}
+              <NoteEditor
+                {notePath}
+                {sources}
+                linkedSource={sources.find((source) => source.notePath === notePath) ?? null}
+                externalUpdate={update && update.content !== null ? { path: update.path, content: update.content, nonce: update.nonce } : null}
+                onJumpToHighlight={(sourceId, page, highlightId) => workbench.jumpToHighlight(sourceId, page, highlightId)}
+                onOpenSourcePdf={(sourceId) => workbench.openTab({ kind: 'pdf', sourceId }, { target: 'sibling' })}
+                onDirtyChange={(dirty) => workbench.setTabDirty(`note:${notePath}`, dirty)}
+                onNotify={(message, kind) => workbench.notify(message, kind)}
+              />
+            {/snippet}
+            {#snippet renderTypst(filePath)}
+              {@const build = workbench.typstBuilds[filePath]}
+              <TypstEditor
+                {filePath}
+                sources={workbench.snapshot?.project.sources ?? []}
+                notes={workbench.snapshot?.notes ?? []}
+                compileResult={build?.result ?? null}
+                compiling={build?.compiling ?? false}
+                jumpToLine={build?.jumpToLine ?? null}
+                onContentChange={(path, content) => workbench.scheduleTypstCompile(path, content)}
+                onOpenPreview={(path) => workbench.openTypstPreview(path)}
+                onAddSource={() => openAddSource('identifier')}
+                onDirtyChange={(dirty) => workbench.setTabDirty(`typst:${filePath}`, dirty)}
+                onNotify={(message, kind) => workbench.notify(message, kind)}
+              />
+            {/snippet}
+            {#snippet renderTypstPreview(filePath)}
+              {@const build = workbench.typstBuilds[filePath]}
+              <TypstPreview
+                {filePath}
+                compileResult={build?.result ?? null}
+                compiling={build?.compiling ?? false}
+                dimPagesInDark={theme.dimPagesInDark}
+                onExportPdf={(path) => exportTypst(path)}
+                onOpenDiagnostics={() => openTypstDiagnostics(filePath)}
+                onRecompile={(path) => workbench.compileTypst(path)}
+              />
+            {/snippet}
+            {#snippet renderSource(sourceId)}
+              {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
+              {#if source}<SourceInspector {source} />{/if}
+            {/snippet}
+            {#snippet renderLibrary()}<LibraryTable />{/snippet}
+          </SplitWorkbench>
+        </main>
+      {/key}
+    {:else}
+      <WelcomeScreen {openProject} />
+    {/if}
+  </div>
+
+  <CommandPalette bind:open={paletteOpen} {quickOpen} {commands} />
+  <AddSourceDialog bind:open={sourceOpen} initialMode={addMode} initialCollection={sourceCollection} />
+  <SettingsDialog bind:open={settingsOpen} {connectorReady} {checkConnector} />
+  <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
+    <form class="grid gap-3" onsubmit={submitName}>
+      <Input aria-label={nameLabel} placeholder={nameLabel} bind:value={name} required disabled={nameBusy} />
+      {#if nameError}<p role="alert" class="text-xs text-destructive">{nameError}</p>{/if}
+      <div class="flex justify-end gap-2">
+        <Button variant="outline" disabled={nameBusy} onclick={() => { nameOpen = false; }}>Cancel</Button>
+        <Button type="submit" variant="default" disabled={nameBusy || !name.trim()}>{nameActionLabel}</Button>
+      </div>
+    </form>
+  </Dialog>
+  <Dialog bind:open={confirmCollectionDelete} title="Delete collection?" busy={deletingCollection}>
+    <p>Delete “{collectionToDelete?.name}”? Its sources will stay in the project.</p>
+    <div class="flex justify-end gap-2">
+      <Button variant="outline" disabled={deletingCollection} onclick={() => { confirmCollectionDelete = false; }}>Cancel</Button>
+      <Button variant="destructive" disabled={deletingCollection} onclick={() => void removeCollection()}>Delete collection</Button>
+    </div>
+  </Dialog>
+  <ToastStack />
+</Tooltip.Provider>

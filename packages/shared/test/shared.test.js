@@ -1,0 +1,508 @@
+import { expect, test } from 'bun:test';
+import {
+  buildHighlightLink,
+  createSourceNoteTemplate,
+  extractArxivId,
+  extractDoi,
+  extractIsbn,
+  extractMetadataFromHtml,
+  formatHighlightBlock,
+  generateBibtex,
+  generateCitekey,
+  parseBibtex,
+  parseMapleLink,
+  removeHighlightFromMarkdown,
+  resolveArxiv,
+  resolveDoi,
+  resolveIdentifierOrUrl,
+  resolveIsbn,
+  resolveUrl,
+  sanitizeCitekey,
+  upsertHighlightInMarkdown,
+} from '@maple/shared';
+
+const timestamp = '2026-11-20T12:00:00Z';
+const source = {
+  id: 'paper',
+  citekey: 'vaswani2017attention',
+  type: 'inproceedings',
+  title: 'Attention Is All You Need',
+  authors: [{ first: 'Ashish', last: 'Vaswani' }],
+  year: '2017',
+  venue: 'NeurIPS',
+  tags: [],
+  collectionIds: [],
+  highlights: [],
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+const highlight = {
+  id: 'selection',
+  sourceId: 'paper',
+  page: 3,
+  text: 'First line\n\nSecond paragraph.',
+  annotation: 'Compare this with the baseline.',
+  color: 'maple',
+  rects: [{ x: 0.25, y: 0.4, width: 0.5, height: 0.02 }],
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+test('citekeys fold accents and skip leading stopwords', () => {
+  expect(generateCitekey(source)).toBe('vaswani2017attention');
+  expect(
+    generateCitekey({
+      authors: [{ last: 'García-López' }],
+      year: '2024',
+      title: 'On the rôle of attention',
+    }),
+  ).toBe('garcialopez2024role');
+  expect(sanitizeCitekey('  JØRGEN_ÆŒ / Méta:-2023  ')).toBe(
+    'jorgenaeoemeta2023',
+  );
+  expect(generateCitekey({})).toBe('anonuntitled');
+});
+
+test('citekey suffixes skip occupied keys and continue after z', () => {
+  const base = generateCitekey(source);
+  const used = new Set([
+    base,
+    ...[...'abcdefghijklmnopqrstuvwxyz'].map((letter) => base + letter),
+  ]);
+  expect(generateCitekey(source, [base, `${base}a`, `${base}c`])).toBe(
+    `${base}b`,
+  );
+  expect(generateCitekey(source, used)).toBe(`${base}aa`);
+});
+
+test('BibTeX exports protected titles, authors and verbatim URLs and round trips supported fields', () => {
+  const tricky = {
+    ...source,
+    citekey: 'case:Key',
+    title: 'PDF & 50% of {data} #_ $ \\ ~^',
+    authors: [
+      { first: 'Jane', last: 'Doe' },
+      { last: 'R&D and Labs', literal: 'R&D and Labs' },
+    ],
+    url: 'https://example.org/a_b?read=1&part=2#chapter%20one',
+    doi: '10.1234/has_underscores',
+    abstract: 'An abstract with a "quote".',
+    tags: ['analysis', 'computing'],
+  };
+  const output = generateBibtex([tricky]);
+  expect(output).toContain('@inproceedings{case:Key,');
+  expect(output).toContain('author = {Doe, Jane and {R\\&D and Labs}}');
+  expect(output).toContain('booktitle = {NeurIPS}');
+  expect(output).toContain('title = {{PDF \\& 50\\% of \\{data\\}');
+  expect(output).toContain(`url = {${tricky.url}}`);
+  expect(parseBibtex(output)).toEqual([
+    {
+      citekey: tricky.citekey,
+      type: tricky.type,
+      title: tricky.title,
+      authors: tricky.authors,
+      year: tricky.year,
+      venue: tricky.venue,
+      url: tricky.url,
+      doi: tricky.doi,
+      abstract: tricky.abstract,
+      tags: tricky.tags,
+    },
+  ]);
+});
+
+test('BibTeX parses macros, nested values, TeX accents, and common aliases', () => {
+  const entries = parseBibtex(String.raw`
+    % @article{ignored, title={Ignored}}
+    @comment{ @article{alsoIgnored, title={Ignored}} }
+    @string{venue = "Proceedings"}
+    @conference(example,
+      title = "A {NASA} Result" # { with nested {braces}},
+      author = {Jos\'e de la Cruz and Bront{\"e}, Anne and {Council for R and D}},
+      booktitle = venue # " of Example",
+      date = "2024-01-20", number = 4, pages = {10--19},
+    )
+    @misc{snapshot, title={An arXiv Paper}, eprint={1706.03762v2}, archivePrefix={arXiv}}
+  `);
+  expect(entries).toEqual([
+    {
+      citekey: 'example',
+      type: 'inproceedings',
+      title: 'A NASA Result with nested braces',
+      authors: [
+        { first: 'José', last: 'de la Cruz' },
+        { first: 'Anne', last: 'Brontë' },
+        { last: 'Council for R and D', literal: 'Council for R and D' },
+      ],
+      venue: 'Proceedings of Example',
+      year: '2024',
+      issue: '4',
+      pages: '10--19',
+      tags: [],
+    },
+    {
+      citekey: 'snapshot',
+      type: 'preprint',
+      title: 'An arXiv Paper',
+      arxivId: '1706.03762v2',
+      authors: [],
+      tags: [],
+    },
+  ]);
+  const output = generateBibtex([
+    { ...source, type: 'preprint', arxivId: '1706.03762' },
+    { ...source, citekey: 'site', type: 'webpage' },
+  ]);
+  expect(output).toContain('@unpublished{');
+  expect(output).toContain('@online{');
+  expect(parseBibtex(output).map(({ type }) => type)).toEqual([
+    'preprint',
+    'webpage',
+  ]);
+});
+
+test('Maple links round trip escaped IDs and validate page numbers', () => {
+  expect(buildHighlightLink('paper', 3, 'selection')).toBe(
+    'maple://source/paper?page=3&hl=selection',
+  );
+  expect(
+    parseMapleLink(buildHighlightLink('Source / α', 2, 'mark & (1)')),
+  ).toEqual({
+    sourceId: 'Source / α',
+    page: 2,
+    highlightId: 'mark & (1)',
+  });
+  expect(parseMapleLink('maple://source/paper?page=1')).toEqual({
+    sourceId: 'paper',
+    page: 1,
+  });
+  for (const url of [
+    'https://source/paper?page=1',
+    'maple://source/a/b?page=1',
+    'maple://source/%A0?page=1',
+    'maple://source/paper?hl=h',
+    'maple://source/paper?page=0',
+    'maple://source/paper?page=2.1',
+    'maple://source/paper?page=9007199254740993',
+  ])
+    expect(parseMapleLink(url)).toBeNull();
+});
+
+test('highlight insertion, replacement and deletion preserve notes and adjacent blocks', () => {
+  const note =
+    '# My note\n\nOpening prose.\n\n## Highlights\n\nMy observations.\n\n## Discussion\n\nClosing prose.\n';
+  expect(createSourceNoteTemplate(source)).toContain(
+    'Ashish Vaswani · 2017 · @vaswani2017attention',
+  );
+  expect(formatHighlightBlock(highlight)).toContain(
+    '> First line\n>\n> Second paragraph.',
+  );
+  expect(formatHighlightBlock(highlight)).toContain(
+    '[p. 3](maple://source/paper?page=3&hl=selection)',
+  );
+  const inserted = upsertHighlightInMarkdown(note, source, highlight);
+  expect(inserted).toBe(
+    note.replace(
+      '## Discussion',
+      `${formatHighlightBlock(highlight)}\n\n## Discussion`,
+    ),
+  );
+  const next = { ...highlight, id: 'other', text: 'Other quote.' };
+  const withTwo = upsertHighlightInMarkdown(inserted, source, next);
+  const revision = {
+    ...highlight,
+    text: 'Revised quote.',
+    annotation: '**An edited annotation.**',
+  };
+  const refreshed = upsertHighlightInMarkdown(withTwo, source, revision);
+  expect(refreshed).toBe(
+    withTwo.replace(
+      formatHighlightBlock(highlight),
+      formatHighlightBlock(revision),
+    ),
+  );
+  expect(removeHighlightFromMarkdown(refreshed, highlight.id)).toBe(
+    upsertHighlightInMarkdown(note, source, next),
+  );
+  expect(removeHighlightFromMarkdown(inserted, highlight.id)).toBe(note);
+  expect(removeHighlightFromMarkdown(note, 'missing')).toBe(note);
+});
+
+test('Markdown updates ignore fenced examples and preserve CRLF', () => {
+  const eol = '\r\n';
+  const demo = [
+    '~~~markdown',
+    '## Highlights',
+    formatHighlightBlock(highlight),
+    '~~~',
+  ]
+    .join('\n')
+    .replaceAll('\n', eol);
+  const note = [
+    demo,
+    '',
+    '## Highlights',
+    '',
+    'User prose.',
+    '',
+    '## Next',
+    '',
+  ].join(eol);
+  const inserted = upsertHighlightInMarkdown(note, source, highlight);
+  expect(inserted.startsWith(demo)).toBe(true);
+  expect(inserted.replaceAll(eol, '')).not.toContain('\n');
+  const updated = upsertHighlightInMarkdown(inserted, source, {
+    ...highlight,
+    text: 'Updated',
+  });
+  expect(updated).toContain('> Updated\r\n');
+  expect(removeHighlightFromMarkdown(updated, highlight.id)).toBe(note);
+  expect(
+    upsertHighlightInMarkdown('User prose only.', source, highlight),
+  ).toStartWith('User prose only.\n\n<!--');
+  expect(upsertHighlightInMarkdown('', source, highlight)).toStartWith(
+    createSourceNoteTemplate(source),
+  );
+});
+
+test('identifier extraction handles DOI punctuation, arXiv versions and checksummed ISBNs', () => {
+  expect(extractDoi('See (doi:10.1002/(SICI)1234).')).toBe(
+    '10.1002/(SICI)1234',
+  );
+  expect(extractDoi('https://doi.org/10.1234%2Fsome_id?ref=1')).toBe(
+    '10.1234/some_id',
+  );
+  expect(extractDoi('not a DOI')).toBeNull();
+  expect(extractArxivId('arXiv:1706.03762v7')).toBe('1706.03762v7');
+  expect(
+    extractArxivId('https://arxiv.org/pdf/hep-th/9901001v2.pdf?download=1'),
+  ).toBe('hep-th/9901001v2');
+  expect(extractArxivId('https://example.org/pdf/1706.03762')).toBeNull();
+  expect(extractIsbn('ISBN 978-0-14-032872-1')).toBe('9780140328721');
+  expect(extractIsbn('0-8044-2957-X')).toBe('080442957X');
+  expect(extractIsbn('978-0-14-032872-2')).toBeNull();
+});
+
+test('HTML extraction combines Highwire, Dublin Core, JSON-LD and OpenGraph', () => {
+  const html = `
+    <base href="/papers/">
+    <meta name="citation_title" content="Signal &amp; Noise">
+    <meta content="Doe, Jane" name="citation_author">
+    <meta name="citation_author" content="Mina Lee">
+    <meta name="citation_firstpage" content="10">
+    <meta name="citation_lastpage" content="14">
+    <meta name="DCTERMS.issued" content="2024-04-09">
+    <meta name="DC.identifier" content="doi:10.1234/signal">
+    <meta property="og:description" content="A study of signal">
+    <link rel="canonical" href="signal">
+    <link type="application/pdf" rel="alternate" href="./download?id=123&amp;download=1">
+    <script type="application/ld+json">{"@graph":[{"@type":"WebPage"},{"@type":"ScholarlyArticle",
+      "isPartOf":{"name":"Journal of Signals"},"publisher":{"name":"Maple Press"}}]}</script>
+    <title>Fallback</title>
+  `;
+  expect(extractMetadataFromHtml(html, 'https://example.org/page')).toEqual({
+    source: {
+      title: 'Signal & Noise',
+      url: 'https://example.org/papers/signal',
+      type: 'article',
+      doi: '10.1234/signal',
+      authors: [
+        { first: 'Jane', last: 'Doe' },
+        { first: 'Mina', last: 'Lee' },
+      ],
+      venue: 'Journal of Signals',
+      year: '2024',
+      pages: '10--14',
+      publisher: 'Maple Press',
+      abstract: 'A study of signal',
+    },
+    pdfUrl: 'https://example.org/papers/download?id=123&download=1',
+    resolvedFrom: 'url',
+  });
+  expect(
+    extractMetadataFromHtml(
+      '<meta property="og:title" content="OG"><title>Fallback</title>',
+      'https://example.org',
+    ).source.title,
+  ).toBe('OG');
+  expect(
+    extractMetadataFromHtml(
+      '<title>Title &amp; text</title><a href="/item.PDF">PDF</a>',
+      'https://example.org',
+    ).pdfUrl,
+  ).toBe('https://example.org/item.PDF');
+});
+
+test('Crossref lookup normalizes fields and extracts the direct PDF', async () => {
+  const mockFetch = async (url) => {
+    expect(url).toBe('https://api.crossref.org/works/10.1234/signal');
+    return Response.json({
+      message: {
+        DOI: '10.1234/signal',
+        type: 'journal-article',
+        title: ['Signal'],
+        URL: 'https://doi.org/10.1234/signal',
+        author: [{ given: 'Jane', family: 'Doe' }, { name: 'Signal Group' }],
+        issued: { 'date-parts': [[2023, 6]] },
+        'container-title': ['Journal'],
+        volume: '4',
+        issue: '2',
+        page: '10-15',
+        abstract: '<jats:p>A &amp; B</jats:p>',
+        link: [
+          {
+            URL: 'https://example.org/signal.pdf',
+            'content-type': 'application/pdf',
+          },
+        ],
+      },
+    });
+  };
+  expect(await resolveDoi('https://doi.org/10.1234/signal', mockFetch)).toEqual(
+    {
+      source: {
+        title: 'Signal',
+        type: 'article',
+        doi: '10.1234/signal',
+        url: 'https://doi.org/10.1234/signal',
+        authors: [
+          { first: 'Jane', last: 'Doe' },
+          { last: 'Signal Group', literal: 'Signal Group' },
+        ],
+        year: '2023',
+        venue: 'Journal',
+        volume: '4',
+        issue: '2',
+        pages: '10-15',
+        abstract: 'A & B',
+      },
+      pdfUrl: 'https://example.org/signal.pdf',
+      resolvedFrom: 'doi',
+    },
+  );
+});
+
+test('arXiv Atom lookup reads repeated authors, XML entities and versioned links', async () => {
+  const mockFetch = async (url) => {
+    expect(url).toBe('https://export.arxiv.org/api/query?id_list=1706.03762v2');
+    return new Response(`<?xml version="1.0"?>
+      <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+        <title>Feed title</title>
+        <entry><title>Attention &amp; Memory</title><published>2017-06-12T00:00:00Z</published>
+          <author><name>Ashish Vaswani</name></author><author><name>Noam Shazeer</name></author>
+          <summary>First line
+            and second line.</summary><arxiv:doi>10.1234/attention</arxiv:doi>
+        </entry>
+      </feed>`);
+  };
+  expect(await resolveArxiv('1706.03762v2', mockFetch)).toEqual({
+    source: {
+      title: 'Attention & Memory',
+      arxivId: '1706.03762v2',
+      type: 'preprint',
+      url: 'https://arxiv.org/abs/1706.03762v2',
+      year: '2017',
+      authors: [
+        { first: 'Ashish', last: 'Vaswani' },
+        { first: 'Noam', last: 'Shazeer' },
+      ],
+      abstract: 'First line and second line.',
+      doi: '10.1234/attention',
+      venue: 'arXiv',
+    },
+    pdfUrl: 'https://arxiv.org/pdf/1706.03762v2.pdf',
+    resolvedFrom: 'arxiv',
+  });
+});
+
+test('Open Library lookup and automatic ISBN and BibTeX routing', async () => {
+  const mockFetch = async (url) => {
+    expect(new URL(url).searchParams.get('bibkeys')).toBe('ISBN:9780140328721');
+    return Response.json({
+      'ISBN:9780140328721': {
+        title: 'Matilda',
+        authors: [{ name: 'Roald Dahl' }],
+        publishers: [{ name: 'Puffin' }],
+        publish_date: 'October 1988',
+      },
+    });
+  };
+  const book = await resolveIdentifierOrUrl(
+    'ISBN 978-0-14-032872-1',
+    mockFetch,
+  );
+  expect(book).toEqual(await resolveIsbn('9780140328721', mockFetch));
+  expect(book.source).toMatchObject({
+    title: 'Matilda',
+    type: 'book',
+    publisher: 'Puffin',
+    year: '1988',
+  });
+  const imported = await resolveIdentifierOrUrl(
+    '@book{x, title={A book}}',
+    () => {
+      throw new Error('BibTeX import should be local');
+    },
+  );
+  expect(imported).toMatchObject({
+    resolvedFrom: 'bibtex',
+    source: { title: 'A book', citekey: 'x' },
+  });
+});
+
+test('URL lookup enriches page metadata and falls back on provider errors', async () => {
+  const url = 'https://example.org/signal';
+  const page =
+    '<meta name="citation_doi" content="10.1234/signal"><title>Web title</title><a href="/signal.pdf">PDF</a>';
+  const requests = [];
+  const mockFetch = async (target) => {
+    requests.push(target);
+    if (target === url) return new Response(page);
+    return Response.json({
+      message: { title: ['Provider title'], type: 'journal-article' },
+    });
+  };
+  const enriched = await resolveIdentifierOrUrl(url, mockFetch);
+  expect(requests).toEqual([
+    url,
+    'https://api.crossref.org/works/10.1234/signal',
+  ]);
+  expect(enriched).toMatchObject({
+    resolvedFrom: 'doi',
+    source: { title: 'Provider title' },
+    pdfUrl: 'https://example.org/signal.pdf',
+  });
+  const fallback = await resolveUrl(url, async (target) =>
+    target === url ? new Response(page) : new Response(null, { status: 503 }),
+  );
+  expect(fallback).toMatchObject({
+    resolvedFrom: 'url',
+    source: { title: 'Web title' },
+    pdfUrl: 'https://example.org/signal.pdf',
+  });
+});
+
+test('URL lookup uses an arXiv identifier declared on a different site', async () => {
+  const url = 'https://example.org/paper';
+  const lookups = [];
+  const found = await resolveUrl(url, async (target) => {
+    lookups.push(target);
+    if (target === url) {
+      return new Response(
+        '<meta name="DC.identifier" content="repository-42"><meta name="DC.identifier" content="arXiv:1706.03762">',
+      );
+    }
+    return new Response(
+      '<feed><entry><title>arXiv title</title></entry></feed>',
+    );
+  });
+  expect(lookups).toEqual([
+    url,
+    'https://export.arxiv.org/api/query?id_list=1706.03762',
+  ]);
+  expect(found).toMatchObject({
+    resolvedFrom: 'arxiv',
+    source: { title: 'arXiv title', arxivId: '1706.03762' },
+    pdfUrl: 'https://arxiv.org/pdf/1706.03762.pdf',
+  });
+});

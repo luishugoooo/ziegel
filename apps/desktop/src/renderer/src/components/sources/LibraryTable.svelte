@@ -1,0 +1,80 @@
+<script lang="ts">
+  import { ArrowDown, ArrowUp, BookOpen, NotebookText, Pencil } from 'lucide-svelte';
+  import { authorName, collectionOptions, matchesSource } from '../../lib/sources';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import Button from '../ui/Button.svelte';
+  import Input from '../ui/Input.svelte';
+  import Select from '../ui/Select.svelte';
+
+  const columns = [{ key: 'title', label: 'Title' }, { key: 'author', label: 'Author' }, { key: 'year', label: 'Year' }] as const;
+  type SortKey = typeof columns[number]['key'];
+  let query = $state('');
+  let collection = $state('');
+  let sort = $state<SortKey>('title');
+  let descending = $state(false);
+  let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'All collections'));
+  let rows = $derived((workbench.snapshot?.project.sources ?? [])
+    .filter((source) => (!collection || source.collectionIds.includes(collection)) && matchesSource(source, query))
+    .map((source) => ({
+      source,
+      title: source.title,
+      author: source.authors.map(authorName).join('; '),
+      year: source.year ?? '',
+    }))
+    .sort((first, second) => (descending ? -1 : 1) * first[sort].localeCompare(second[sort], undefined, { numeric: true })));
+
+  $effect(() => {
+    if (collection && !options.some(({ value }) => value === collection)) collection = '';
+  });
+
+  function sortBy(key: SortKey) {
+    descending = sort === key && !descending;
+    sort = key;
+  }
+</script>
+
+<div class="flex h-full min-w-0 flex-col">
+  <div class="chrome flex h-8 shrink-0 items-center gap-2 border-b px-2">
+    <Input aria-label="Filter library" placeholder="Filter library" bind:value={query} class="h-6 max-w-56 text-xs" />
+    <Select label="Filter by collection" bind:value={collection} {options} class="h-6 w-44 max-w-[50%] text-xs" />
+  </div>
+  <div class="min-h-0 overflow-auto">
+    <table class="w-full min-w-76 table-fixed text-left">
+      <thead class="chrome sticky top-0 z-10 bg-sidebar text-xs text-muted-foreground">
+        <tr class="border-b border-sidebar-border">
+          {#each columns as column (column.key)}
+            <th scope="col" class={column.key === 'year' ? 'w-12' : column.key === 'author' ? 'w-1/4' : ''} aria-sort={sort === column.key ? (descending ? 'descending' : 'ascending') : 'none'}>
+              <button class="flex h-7 w-full items-center gap-1 px-2 text-left font-medium hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" onclick={() => sortBy(column.key)}>
+                {column.label}
+                {#if sort === column.key}
+                  {#if descending}<ArrowDown size={12} strokeWidth={1.75} />{:else}<ArrowUp size={12} strokeWidth={1.75} />{/if}
+                {/if}
+              </button>
+            </th>
+          {/each}
+          <th scope="col" class="w-20"><span class="sr-only">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each rows as row (row.source.id)}
+          <tr class="h-6.5 border-b hover:bg-accent/60">
+            <td class="px-2">
+              <button class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" title={row.title} onclick={() => workbench.openSource(row.source)}>{row.title}</button>
+            </td>
+            <td class="truncate px-2 text-xs text-muted-foreground" title={row.author}>{row.author}</td>
+            <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
+            <td>
+              <div class="flex items-center gap-0.5">
+                <Button size="compact" title="Open PDF" aria-label="Open PDF" disabled={!row.source.pdfPath} onclick={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}><BookOpen size={12} strokeWidth={1.75} /></Button>
+                <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
+                <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
+              </div>
+            </td>
+          </tr>
+        {:else}
+          <tr><td colspan="4" class="px-3 py-2 text-xs text-muted-foreground">{query || collection ? 'No matching sources' : 'No sources yet'}</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+</div>

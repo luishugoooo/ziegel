@@ -1,0 +1,251 @@
+import { execFile } from 'node:child_process';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { promisify, stripVTControlCharacters } from 'node:util';
+import type { TypstCompileResult, TypstDiagnostic } from '@maple/shared';
+import type { TypstAvailability, TypstExportResult } from '../shared/ipc';
+import { projectPath, sibling } from './project-files';
+
+const exec = promisify(execFile);
+
+export function parseTypstDiagnostics(stderr: string): TypstDiagnostic[] {
+  const diagnostics: TypstDiagnostic[] = [];
+  let current: TypstDiagnostic | undefined;
+  for (const raw of stripVTControlCharacters(stderr).split('\n')) {
+    const line = raw.trim();
+    const short = /^(.*):(\d+):(\d+):\s*(error|warning):\s*(.*)$/.exec(line);
+    if (short) {
+      const [, file, row, column, severity, message] = short;
+      current = {
+        severity: severity === 'error' ? 'error' : 'warning',
+        message,
+        file,
+        line: Number(row),
+        column: Number(column),
+      };
+      diagnostics.push(current);
+      continue;
+    }
+
+    const heading = /^(error|warning):\s*(.*)$/.exec(line);
+    if (heading) {
+      current = {
+        severity: heading[1] === 'error' ? 'error' : 'warning',
+        message: heading[2],
+      };
+      diagnostics.push(current);
+      continue;
+    }
+    if (!current) continue;
+
+    const location = /^(?:┌─|╭─|-->)\s*(.*):(\d+):(\d+)$/.exec(line);
+    if (location && !current.file) {
+      const [, file, row, column] = location;
+      Object.assign(current, {
+        file,
+        line: Number(row),
+        column: Number(column),
+      });
+    }
+    const hint = /^(?:[=│]\s*)?(?:hint|help):\s*(.*)$/.exec(line);
+    if (hint) current.hint = [current.hint, hint[1]].filter(Boolean).join('\n');
+  }
+  return diagnostics;
+}
+
+async function checkProjectLinks(directory: string): Promise<void> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(
+        `Typst projects cannot contain symbolic links: ${entry.name}`,
+      );
+    }
+    if (entry.isDirectory())
+      await checkProjectLinks(join(directory, entry.name));
+  }
+}
+
+export class TypstService {
+  constructor(
+    private readonly getProjectPath: () => string | Promise<string>,
+    private readonly binary = 'typst',
+  ) {}
+
+  async checkAvailability(): Promise<TypstAvailability> {
+    try {
+      const { stdout } = await exec(this.binary, ['--version'], {
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return { available: true, version: stdout.trim() };
+    } catch (error) {
+      return { available: false, error: this.failure(error) };
+    }
+  }
+
+  private failure(error: unknown): string {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return 'The Typst CLI was not found. Install typst and make it available on PATH.';
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  private async runCompiler(
+    root: string,
+    input: string,
+    output: string,
+    format: 'svg' | 'pdf',
+    displayPath: string,
+  ): Promise<TypstExportResult> {
+    const args = ['compile', '--root', root, '--format', format, input, output];
+    const options = {
+      cwd: root,
+      timeout: 60_000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    };
+    const parse = (stderr: string) => {
+      const diagnostics = parseTypstDiagnostics(stderr);
+      for (const diagnostic of diagnostics) {
+        if (diagnostic.file && resolve(root, diagnostic.file) === input)
+          diagnostic.file = displayPath;
+      }
+      return diagnostics;
+    };
+    try {
+      const { stderr } = await exec(this.binary, args, options);
+      return { success: true, diagnostics: parse(stderr) };
+    } catch (error) {
+      const stderr = (error as { stderr?: string })?.stderr ?? '';
+      const diagnostics = parse(stderr);
+      if (!diagnostics.some(({ severity }) => severity === 'error')) {
+        diagnostics.push({
+          severity: 'error',
+          message: stderr.trim() || this.failure(error),
+        });
+      }
+      return { success: false, diagnostics };
+    }
+  }
+
+  async compile(
+    relativePath: string,
+    content?: string,
+  ): Promise<TypstCompileResult> {
+    const start = Date.now();
+    const project = await realpath(await this.getProjectPath());
+    const savedPath = await projectPath(project, relativePath, 'typst');
+    const outputDir = await mkdtemp(join(tmpdir(), 'maple-typst-'));
+    let root = project;
+    let input = savedPath;
+    let temporary: string | undefined;
+    try {
+      await checkProjectLinks(project);
+      if (content !== undefined) {
+        const candidate = sibling(savedPath, '.typ');
+        try {
+          const file = await open(candidate, 'wx');
+          temporary = candidate;
+          try {
+            await file.writeFile(content);
+          } finally {
+            await file.close();
+          }
+          input = candidate;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (!code || !['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes(code))
+            throw error;
+          // Preserve relative and project-root imports even when the source folder is read-only.
+          root = join(outputDir, 'project');
+          await cp(project, root, { recursive: true });
+          input = await projectPath(root, relativePath, 'typst');
+          await mkdir(dirname(input), { recursive: true });
+          await writeFile(input, content);
+        }
+      }
+      const result = await this.runCompiler(
+        root,
+        input,
+        join(outputDir, 'page-{p}.svg'),
+        'svg',
+        relativePath,
+      );
+      const pages: string[] = [];
+      if (result.success) {
+        const files = (await readdir(outputDir)).filter((name) =>
+          /^page(?:-\d+|-\{p\})?\.svg$/.test(name),
+        );
+        files.sort((left, right) =>
+          left.localeCompare(right, undefined, { numeric: true }),
+        );
+        pages.push(
+          ...(await Promise.all(
+            files.map((name) => readFile(join(outputDir, name), 'utf8')),
+          )),
+        );
+        if (pages.length === 0) {
+          result.success = false;
+          result.diagnostics.push({
+            severity: 'error',
+            message: 'Typst produced no SVG pages.',
+          });
+        }
+      }
+      return { ...result, pages, durationMs: Date.now() - start };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        success: false,
+        pages: [],
+        diagnostics: [{ severity: 'error', message }],
+        durationMs: Date.now() - start,
+      };
+    } finally {
+      try {
+        if (temporary) await rm(temporary, { force: true });
+      } finally {
+        await rm(outputDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  async exportPdf(
+    projectRoot: string,
+    relativePath: string,
+    outputPath: string,
+  ): Promise<TypstExportResult> {
+    const root = await realpath(projectRoot);
+    const input = await projectPath(root, relativePath, 'typst');
+    await checkProjectLinks(root);
+    const output = resolve(outputPath);
+    if (output === input || !output.toLowerCase().endsWith('.pdf'))
+      throw new Error('Choose a PDF destination.');
+    const temporary = sibling(output, '.pdf');
+    try {
+      const result = await this.runCompiler(
+        root,
+        input,
+        temporary,
+        'pdf',
+        relativePath,
+      );
+      if (result.success) await rename(temporary, output);
+      return result;
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+}

@@ -1,0 +1,59 @@
+<script lang="ts">
+  import { FolderOpen, Plus, X } from 'lucide-svelte';
+  import { tick } from 'svelte';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import Button from '../ui/Button.svelte';
+  import Input from '../ui/Input.svelte';
+  import MapleMark from '../ui/MapleMark.svelte';
+
+  let { openProject }: { openProject: () => void } = $props();
+  let creating = $state(false);
+  let name = $state('');
+  let nameInput = $state<HTMLInputElement | null>(null);
+
+  async function startCreate() {
+    creating = true;
+    await tick();
+    nameInput?.focus();
+  }
+</script>
+
+<main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
+  <div class="grid w-full max-w-88 gap-5">
+    <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
+      <MapleMark size={20} /> Maple
+    </h1>
+    <div class="grid gap-2">
+      {#if creating}
+        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); if (name.trim()) void workbench.changeProject(() => window.maple.projects.create(name.trim())); }}>
+          <Input aria-label="Project name" placeholder="Project name" bind:ref={nameInput} bind:value={name} required onkeydown={(event) => { if (event.key === 'Escape') creating = false; }} />
+          <Button type="submit" variant="default" disabled={workbench.loading || !name.trim()}>Choose folder…</Button>
+          <Button size="icon" aria-label="Cancel new project" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
+        </form>
+      {:else}
+        <Button variant="default" disabled={workbench.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new project</Button>
+      {/if}
+      <Button variant="outline" disabled={workbench.loading} class="justify-start" onclick={openProject}><FolderOpen size={14} strokeWidth={1.75} /> Open existing project</Button>
+      {#if workbench.error}<div role="alert" class="text-xs text-destructive">{workbench.error}</div>{/if}
+    </div>
+    {#if workbench.recentProjects.length}
+      <section class="grid gap-1" aria-label="Recent projects">
+        <h2 class="text-xs font-semibold text-muted-foreground">Recent projects</h2>
+        <ul>
+          {#each workbench.recentProjects as entry (entry.id)}
+            <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
+              <button title={entry.path} disabled={workbench.loading} onclick={() => void workbench.changeProject(() => window.maple.projects.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
+                <FolderOpen size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+                <span class="truncate">{entry.name}</span>
+              </button>
+              <Button size="compact" title="Forget recent project" aria-label={`Forget ${entry.name}`} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.run(async () => {
+                await window.maple.projects.forget(entry.id);
+                await workbench.refreshRecents();
+              })}><X size={12} strokeWidth={1.75} /></Button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+  </div>
+</main>
