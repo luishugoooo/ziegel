@@ -163,6 +163,23 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   expect(noteEvents.at(-1)).toMatchObject({ path: note, content: markdown });
 });
 
+test('classifies PDFs with an extracted ISBN as books', async () => {
+  const projects = new ProjectManager({
+    registryDir: join(dir, 'registry'),
+    fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
+      preconnect: fetch.preconnect,
+    }),
+  });
+  await projects.createProject(root, 'Research');
+  await writeMetadataPdf(
+    'BT /F1 12 Tf 40 100 Td (ISBN 978-0-14-032872-1) Tj ET',
+    '/Title (A Maple Book)',
+  );
+  const result = await projects.importPdfFromPath(pdf);
+  expect(result).toMatchObject({ status: 'imported' });
+  if (result.status === 'imported') expect(result.source.type).toBe('book');
+});
+
 test('reports preprint and content conflicts, supports forced duplicates and replacement', async () => {
   const { projects } = await setup();
   const preprint = await projects.addSource({

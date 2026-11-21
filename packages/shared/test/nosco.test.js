@@ -96,6 +96,9 @@ test('Nosco header and bibliography fields map all publication data', () => {
     title: 'Fallback',
     type: 'preprint',
   });
+  expect(
+    noscoHeaderToSourceFields({ title: 'A book', isbn: '978-0-14-032872-1' }),
+  ).toMatchObject({ title: 'A book', isbn: '9780140328721', type: 'book' });
   expect(noscoPersonToSourceAuthor({ raw_name: 'Maple Group' })).toEqual({
     last: 'Maple Group',
     literal: 'Maple Group',

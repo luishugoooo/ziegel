@@ -79,6 +79,7 @@ export interface NoscoHeader {
   publication_date?: NoscoDate;
   doi?: string;
   arxiv_id?: string;
+  isbn?: string;
   pmid?: string;
   pmcid?: string;
   issn?: string;
@@ -267,6 +268,7 @@ export function noscoHeaderToSourceFields(
 ): Partial<SourceItem> & { title: string } {
   const doi = extractDoi(header.doi ?? '') ?? undefined;
   const arxivId = extractArxivId(header.arxiv_id ?? '') ?? undefined;
+  const isbn = extractIsbn(header.isbn ?? '') ?? undefined;
   return {
     title: header.title?.trim() || fallbackTitle,
     authors: authorsFrom(header.authors),
@@ -276,6 +278,7 @@ export function noscoHeaderToSourceFields(
     venue: header.journal || header.meeting,
     doi,
     arxivId,
+    isbn,
     volume: header.volume,
     issue: header.issue,
     pages: header.pages,
@@ -289,7 +292,9 @@ export function noscoHeaderToSourceFields(
         ? 'preprint'
         : header.journal || doi
           ? 'article'
-          : 'misc',
+          : isbn
+            ? 'book'
+            : 'misc',
   };
 }
 

@@ -1295,10 +1295,7 @@ export class ProjectManager {
     const normalizeTitle = (value: string) =>
       value.replace(/\s+/g, ' ').toLowerCase();
     const normalizedTitle = normalizeTitle(title ?? '');
-    const pdf =
-      !title || !doi || !arxivId || coverFields.test(normalizedTitle)
-        ? await extractPdfFallback(localPdfPath)
-        : undefined;
+    const pdf = await extractPdfFallback(localPdfPath);
     const fallback = pdf?.header;
     const embeddedTitle = pdf?.embeddedTitle;
     const normalizedEmbedded = normalizeTitle(embeddedTitle ?? '');
@@ -1311,20 +1308,36 @@ export class ProjectManager {
       {
         ...fallback,
         ...header,
-        title: (hasCoverSuffix ? embeddedTitle : title) ?? fallback?.title,
+        title:
+          pdf?.bookTitle ??
+          (hasCoverSuffix ? embeddedTitle : title) ??
+          fallback?.title,
         doi: doi ?? fallback?.doi,
         arxiv_id: arxivId ?? fallback?.arxiv_id,
+        isbn: fallback?.isbn ?? header?.isbn,
       },
       stem,
     );
     const publishedDoi = fields.doi && !/^10\.48550\/arxiv\./i.test(fields.doi);
     const candidate = {
       ...fields,
-      type:
-        fields.type === 'preprint' && publishedDoi
+      type: pdf?.bookTitle
+        ? ('book' as const)
+        : fields.type === 'preprint' && publishedDoi
           ? ('article' as const)
           : fields.type,
-      isbn: fallback?.isbn,
+      ...(pdf?.bookTitle
+        ? {
+            authors: undefined,
+            doi: undefined,
+            arxivId: undefined,
+            venue: undefined,
+          }
+        : {}),
+      year: pdf?.bookTitle
+        ? noscoHeaderToSourceFields(fallback ?? {}).year
+        : fields.year,
+      isbn: fields.isbn,
       pdfSha256,
     };
     const input = {

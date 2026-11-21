@@ -25,9 +25,39 @@ function metadataText(value: unknown): string | undefined {
     return value.map(metadataText).filter(Boolean).join('; ') || undefined;
 }
 
+// A short half-title followed by an ISBN/copyright page identifies book front
+// matter. Keep the evidence local so series lists and cited books cannot win.
+export function bookFrontMatter(
+  pages: string[],
+): { title: string; isbn: string; year?: number } | undefined {
+  const first = pages.findIndex((page) => page.trim().length > 0);
+  if (first < 0) return;
+  const lines = pages[first]
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length > 8) return;
+  const title = lines.join(' ').replace(/\s+/g, ' ');
+  if (title.length < 8 || title.length > 250) return;
+  for (const page of pages.slice(first + 1)) {
+    if (!/(?:©|copyright|all rights reserved)/i.test(page)) continue;
+    const isbn = page
+      .split('\n')
+      .filter((line) => /\bISBN(?:-1[03])?\s*:?/i.test(line))
+      .map(extractIsbn)
+      .find(Boolean);
+    if (!isbn) continue;
+    const year = page.match(
+      /(?:©|copyright)\s*(?:\(c\)\s*)?((?:19|20)\d{2})/i,
+    )?.[1];
+    return { title, isbn, year: year ? Number(year) : undefined };
+  }
+}
+
 export async function extractPdfFallback(pdfPath: string): Promise<{
   header: NoscoHeader & { isbn?: string };
   embeddedTitle?: string;
+  bookTitle?: string;
   document: NoscoDocument;
   isScanned: boolean;
 }> {
@@ -54,7 +84,8 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         metadataText(info?.[key]) ?? metadataText(xmp?.get(xmpKey));
       const paragraphs: NoscoParagraph[] = [];
       const firstLines: Array<{ text: string; size: number }> = [];
-      const sampleCount = Math.min(pdf.numPages, 3);
+      const sampleCount = Math.min(pdf.numPages, 6);
+      const sampledPages: string[] = [];
       let letters = 0;
       for (let page = 1; page <= sampleCount; page++) {
         const data = await pdf
@@ -77,7 +108,8 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         }
         flush();
         const body = lines.map(({ text }) => text).join('\n');
-        if (page === 1) firstLines.push(...lines);
+        sampledPages.push(body);
+        if (!firstLines.length) firstLines.push(...lines);
         if (body)
           paragraphs.push({
             text: body,
@@ -85,6 +117,7 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
           });
         letters += body.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
       }
+      const book = bookFrontMatter(sampledPages);
       const author = field('Author', 'dc:creator');
       const subject = field('Subject', 'dc:description');
       const keywords =
@@ -105,6 +138,7 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         usablePdfTitle(metadataText(xmp?.get('dc:title')), fileStem);
       header.title =
         embeddedTitle ??
+        book?.title ??
         titleLines.sort((a, b) => b.size - a.size)[0]?.text ??
         fileStem;
       header.authors = author
@@ -123,7 +157,8 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
           ([, id]) => extractArxivId(id),
         ).find(Boolean) ??
         undefined;
-      header.isbn = extractIsbn(identifiers) ?? undefined;
+      header.isbn = book?.isbn ?? extractIsbn(identifiers) ?? undefined;
+      if (book?.year) header.publication_date = { year: book.year };
       if (paragraphs.length)
         document.body = [
           { elements: paragraphs.map((Paragraph) => ({ Paragraph })) },
@@ -131,6 +166,7 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
       return {
         header,
         embeddedTitle,
+        bookTitle: book ? header.title : undefined,
         document,
         isScanned: sampleCount > 0 && letters / sampleCount < 30,
       };
