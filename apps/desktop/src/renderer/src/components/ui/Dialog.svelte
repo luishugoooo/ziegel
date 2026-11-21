@@ -14,11 +14,16 @@
     <Dialog.Content
       onEscapeKeydown={(event) => { if (busy) event.preventDefault(); }}
       onInteractOutside={(event) => { if (busy) event.preventDefault(); }}
-      class={cn('maple-pop-in fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 overflow-auto rounded-lg border bg-popover p-5 text-popover-foreground shadow-dialog outline-none', classes)}
+      class={cn('maple-pop-in fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border bg-popover text-popover-foreground shadow-dialog outline-none', compact ? 'gap-4 overflow-auto p-5' : 'overflow-visible', classes)}
     >
-      <Dialog.Title class={compact ? 'sr-only' : 'pr-6 text-base font-semibold'}>{title}</Dialog.Title>
-      {@render children()}
-      {#if !compact}
+      {#if compact}
+        <Dialog.Title class="sr-only">{title}</Dialog.Title>
+        {@render children()}
+      {:else}
+        <div class="grid max-h-[calc(100dvh-2rem)] gap-4 overflow-auto p-5">
+          <Dialog.Title class="pr-6 text-base font-semibold">{title}</Dialog.Title>
+          {@render children()}
+        </div>
         <Dialog.Close disabled={busy} aria-label="Close dialog" class="absolute top-4 right-4 grid size-6 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40">
           <X size={14} strokeWidth={1.75} />
         </Dialog.Close>

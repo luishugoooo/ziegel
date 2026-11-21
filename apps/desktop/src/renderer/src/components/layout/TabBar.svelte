@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatShortcut } from '../../lib/platform';
   import { BookOpen, Columns2, Ellipsis, Eye, FileCode2, Library, NotebookText, Pencil, X } from 'lucide-svelte';
   import { type OpenTab, type Pane, type PaneId, siblingPane, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -105,7 +106,7 @@
     </div>
   </div>
   <div class="flex shrink-0 items-center gap-0.5 px-1 text-muted-foreground">
-    <Tooltip label="Split right" shortcut="Ctrl \">
+    <Tooltip label="Split right" shortcut={formatShortcut('\\')}>
       {#snippet trigger(props)}
         <Button {...props} size="icon" aria-label="Split right" onclick={() => workbench.splitRight()}><Columns2 size={14} strokeWidth={1.75} /></Button>
       {/snippet}

@@ -47,6 +47,7 @@ import {
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
+  syncSourceNoteMetadata,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
@@ -63,6 +64,7 @@ import type {
   SkippedCopySource,
   SourceFields,
   SourceInput,
+  SourceUpdateFields,
   SourceUpgradedEvent,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
@@ -1169,8 +1171,9 @@ export class ProjectManager {
       );
       if (!Object.keys(changes).length)
         return { ...result, source, upgraded: false };
+      const before = structuredClone(source);
       applySourceFields(source, changes);
-      await this.save(target, data, [], true);
+      await this.saveSourceEdit(target, data, before, source);
       this.options.onSourceUpgraded?.({
         projectId: data.meta.id,
         source: structuredClone(source),
@@ -1407,7 +1410,11 @@ export class ProjectManager {
                 usedPaths,
                 source.id.slice(0, 8),
               );
-              let content = originalNote;
+              let content = syncSourceNoteMetadata(
+                originalNote,
+                original,
+                source,
+              );
               for (const { id } of original.highlights) {
                 const replacement = highlightIds.get(id);
                 content = replacement
@@ -1520,17 +1527,60 @@ export class ProjectManager {
     return structuredClone(source);
   }
 
-  updateSource(
-    id: string,
-    changes: Partial<SourceFields>,
-  ): Promise<SourceItem> {
+  private async saveSourceEdit(
+    project: OpenProject,
+    data: ProjectData,
+    before: SourceItem,
+    source: SourceItem,
+  ) {
+    const relative = source.notePath;
+    if (
+      relative &&
+      (before.title !== source.title ||
+        before.year !== source.year ||
+        before.citekey !== source.citekey ||
+        !isDeepStrictEqual(before.authors, source.authors))
+    ) {
+      const path = await projectPath(project.path, relative, 'notes');
+      const existing = await readIfPresent(path);
+      if (existing !== undefined) {
+        const content = syncSourceNoteMetadata(existing, before, source);
+        if (content !== existing) {
+          await this.save(project, data, [{ path, content }], true, {
+            note: { path: relative, content },
+          });
+          this.notifyNote(project, relative, content);
+          return;
+        }
+      }
+    }
+    await this.save(project, data, [], true);
+  }
+
+  updateSource(id: string, changes: SourceUpdateFields): Promise<SourceItem> {
     return this.run(async () => {
       const project = this.requireActive();
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
+      const before = structuredClone(source);
       applySourceFields(source, changes);
+      if (changes.citekey !== undefined) {
+        const citekey =
+          typeof changes.citekey === 'string' ? changes.citekey.trim() : '';
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(citekey))
+          throw new Error(
+            'Citation key must start with a letter or number and contain only letters, numbers, periods, underscores, colons, or hyphens.',
+          );
+        if (
+          data.sources.some(
+            (item) => item.id !== id && item.citekey === citekey,
+          )
+        )
+          throw new Error(`Citation key “${citekey}” is already in use.`);
+        source.citekey = citekey;
+      }
       validateSource(data, source);
-      await this.save(project, data, [], true);
+      await this.saveSourceEdit(project, data, before, source);
       return structuredClone(source);
     });
   }

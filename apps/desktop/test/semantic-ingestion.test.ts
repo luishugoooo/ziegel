@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { NoscoDocument } from '@maple/shared';
+import { generateCitekey } from '@maple/shared';
 import { NoscoService } from '../src/main/nosco-service';
 import { extractPdfFallback } from '../src/main/pdf-fallback';
 import { ProjectManager } from '../src/main/project-manager';
@@ -114,6 +115,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   expect(result.status).toBe('imported');
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const source = result.source;
+  const { path: note } = await projects.ensureLinkedNote(source.id);
   await projects.updateSource(source.id, { title: 'My edited title' });
   await Promise.all(attached);
   const index = await semantic.getIndex(source.id);
@@ -138,6 +140,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
         DOI: '10.1234/maple',
         title: ['Canonical Maple title'],
         publisher: 'Maple Press',
+        published: { 'date-parts': [[2026]] },
         volume: '12',
         type: 'journal-article',
       },
@@ -154,6 +157,10 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
     'Maple Press',
   );
+  const markdown = await projects.readNote(note);
+  expect(markdown).toContain('# My edited title');
+  expect(markdown).toContain(`2026 · @${source.citekey}`);
+  expect(noteEvents.at(-1)).toMatchObject({ path: note, content: markdown });
 });
 
 test('reports preprint and content conflicts, supports forced duplicates and replacement', async () => {
@@ -475,6 +482,11 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     localPdfPath: pdf,
     tags: ['tree'],
   });
+  const edited = await projects.updateSource(original.id, {
+    title: 'A revised red maple',
+    authors: [{ last: 'Example' }],
+    year: '2026',
+  });
   const plain = await projects.addSource({ title: 'Paper without a PDF' });
   const highlight = await projects.addHighlight(original.id, {
     page: 2,
@@ -495,7 +507,11 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   await projects.writeNote(
     figure.notePath,
     [
-      await projects.readNote(figure.notePath),
+      (await projects.readNote(figure.notePath)).replace(
+        `Example · 2026 · @${original.citekey}`,
+        `Stale Author · 2025 · @${original.citekey}`,
+      ),
+      `Citing @${original.citekey}.`,
       `![relative](../assets/${filename})`,
       `[download](<notes/assets/${filename}>)`,
       `<img src="notes/assets/${filename}">`,
@@ -507,13 +523,17 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
 
   const destination = await projects.createProject(root, 'Destination');
   const collection = await projects.addCollection({ name: 'Copied' });
+  const collision = await projects.addSource({
+    title: 'Unrelated source',
+  });
+  const generated = generateCitekey(edited);
+  await projects.updateSource(collision.id, { citekey: generated });
   await mkdir(join(root, 'notes/assets'), { recursive: true });
   await writeFile(join(root, figure.imagePath), 'existing asset');
-  await writeFile(
-    join(root, `sources/${original.citekey}.pdf`),
-    'existing PDF',
-  );
-  await projects.createNote(note, '# Existing note');
+  const occupiedPdf = `sources/${generated}a.pdf`;
+  const occupiedNote = `notes/${generated}a.md`;
+  await writeFile(join(root, occupiedPdf), 'existing PDF');
+  await projects.createNote(occupiedNote, '# Existing note');
   await rm(join(registryDir, 'recent-projects.json'));
   expect(await semantic.search('Maple')).toEqual([]);
 
@@ -527,16 +547,17 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   expect(result.copied).toHaveLength(2);
   const [source] = result.copied;
   expect(source).toMatchObject({
-    title: original.title,
+    title: edited.title,
     doi: original.doi,
     tags: ['tree'],
     collectionIds: [collection.id],
     pdfSha256: original.pdfSha256,
   });
   expect(source.id).not.toBe(original.id);
-  expect(source.pdfPath).not.toBe(original.pdfPath);
-  expect(source.notePath).not.toBe(note);
-  expect(await projects.readNote(note)).toBe('# Existing note');
+  expect(source.pdfPath).not.toBe(occupiedPdf);
+  expect(source.notePath).not.toBe(occupiedNote);
+  expect(await projects.readNote(occupiedNote)).toBe('# Existing note');
+  expect(await readFile(join(root, occupiedPdf), 'utf8')).toBe('existing PDF');
   expect(await readFile(join(root, figure.imagePath), 'utf8')).toBe(
     'existing asset',
   );
@@ -562,6 +583,12 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   });
   expect(copiedHighlight.id).not.toBe(highlight.id);
   const markdown = await projects.readNote(source.notePath ?? '');
+  expect(source.citekey).toBe(`${generated}a`);
+  expect(markdown).toStartWith(
+    `# ${edited.title}\n\nExample · 2026 · @${source.citekey}\n`,
+  );
+  expect(markdown).toContain(`Citing @${source.citekey}.`);
+  expect(markdown).not.toContain(`@${original.citekey}`);
   expect(markdown).toContain(`<!-- maple:hl:${copiedHighlight.id} -->`);
   expect(markdown).toContain(`<!-- /maple:hl:${copiedHighlight.id} -->`);
   expect(markdown).toContain(
@@ -582,7 +609,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     skipped: [
       {
         sourceId: original.id,
-        title: original.title,
+        title: edited.title,
         reason: 'Identical PDF content',
         existingSourceId: source.id,
       },
@@ -643,7 +670,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   expect(attachedIds).toEqual([original.id]);
   expect(
     await projects.listProjectSources(destination.project.meta.id),
-  ).toHaveLength(4);
+  ).toHaveLength(5);
   await expect(
     projects.copySourcesFromProject({
       ...input,

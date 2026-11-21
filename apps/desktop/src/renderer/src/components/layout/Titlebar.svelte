@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check, ChevronDown, PanelLeft, Search } from 'lucide-svelte';
+  import { formatShortcut, isMac } from '../../lib/platform';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -10,8 +11,6 @@
   let { newProject, openProject, openSettings, openPalette, connectorReady }:
     { newProject: () => void; openProject: () => void; openSettings: () => void; openPalette: () => void; connectorReady: boolean | null } = $props();
   let project = $derived(workbench.snapshot?.project.meta);
-  const mac = navigator.userAgent.includes('Macintosh');
-  const mod = mac ? '⌘' : 'Ctrl';
   let items = $derived<MenuEntry[]>([
     ...workbench.recentProjects.map((entry): MenuEntry => ({
       label: entry.name,
@@ -23,19 +22,20 @@
     { label: 'New project…', action: newProject, disabled: workbench.loading },
     { label: 'Open project…', action: openProject, disabled: workbench.loading },
     { label: 'Reveal folder', action: () => void workbench.run(() => window.maple.shell.revealProject()), disabled: !project },
+    ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
     { separator: true },
-    { label: 'Settings', action: openSettings, shortcut: `${mod} ,` },
+    { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
     { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
   ]);
 </script>
 
 <header class="chrome window-drag flex h-9 shrink-0 items-stretch border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
   <div
-    class="flex min-w-0 shrink-0 items-center justify-between gap-1 border-r border-sidebar-border pr-1 pl-1"
-    class:pl-[76px]={mac}
+    class="flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1 pl-1"
+    class:pl-[70px]={isMac}
     style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label="Switch project" title={project?.name ?? 'Maple'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start px-2">
+    <DropdownMenu label="Switch project" title={project?.name ?? 'Maple'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
       {#snippet trigger()}
         <MapleMark class="shrink-0" />
         <span class="truncate font-medium">{project?.name ?? 'Maple'}</span>
@@ -43,7 +43,7 @@
       {/snippet}
     </DropdownMenu>
     {#if project}
-      <Tooltip label={workbench.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={`${mod} B`}>
+      <Tooltip label={workbench.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('B')}>
         {#snippet trigger(props)}
           <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.sidebarOpen} onclick={() => { workbench.sidebarOpen = !workbench.sidebarOpen; }}>
             <PanelLeft size={16} strokeWidth={1.75} />
@@ -56,7 +56,7 @@
     <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border bg-background/60 px-2 text-xs font-normal text-muted-foreground" onclick={openPalette}>
       <Search size={14} strokeWidth={1.75} class="shrink-0" />
       <span class="truncate">Search or run a command</span>
-      <kbd class="ml-auto text-2xs">{mod} K</kbd>
+      <kbd class="ml-auto text-2xs">{formatShortcut('K')}</kbd>
     </Button>
   </div>
   <div class="flex shrink-0 items-center px-2">

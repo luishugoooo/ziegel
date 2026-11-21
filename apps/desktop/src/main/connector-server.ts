@@ -208,11 +208,17 @@ export class ConnectorServer {
     if (!this.server.listening) return;
     this.stopping = new Promise<void>((done, reject) => {
       this.server.close((error) => (error ? reject(error) : done()));
-      this.server.closeIdleConnections();
+      this.server.closeAllConnections();
     }).finally(() => {
       this.stopping = undefined;
     });
     return this.stopping;
+  }
+
+  closeNow(): void {
+    if (!this.server.listening) return;
+    this.server.close();
+    this.server.closeAllConnections();
   }
 
   status(): Promise<ConnectorStatusResponse> {

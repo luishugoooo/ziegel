@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Collection } from '@maple/shared';
   import { Tooltip } from 'bits-ui';
-  import { Columns2, Copy, Download, FileCode2, Library, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
+  import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
@@ -23,6 +23,7 @@
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
   import { extractPdfPaths, hasPdfFiles } from './lib/pdf-drop';
+  import { formatShortcut } from './lib/platform';
   import { theme } from './lib/stores/theme.svelte';
   import { errorMessage, workbench } from './lib/stores/workbench.svelte';
 
@@ -200,20 +201,20 @@
       : undefined);
   }
 
-  const mod = navigator.userAgent.includes('Macintosh') ? '⌘' : 'Ctrl';
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.snapshot ? [
-      { label: 'New note', icon: NotebookText, shortcut: `${mod} N`, action: () => newDocument('notes') },
+      { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
       { label: 'New Typst file', icon: FileCode2, action: () => newDocument('typst') },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
       { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
-      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: `${mod} B`, action: toggleSidebar },
-      { label: 'Split right', icon: Columns2, shortcut: `${mod} \\`, action: () => workbench.splitRight() },
+      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
+      { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.splitRight() },
       { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
       { label: 'Export Typst PDF', icon: Download, action: exportTypst },
+      { label: 'Close project', icon: LogOut, action: () => void workbench.closeProject() },
     ] : []),
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
-    { label: 'Settings', icon: Settings, shortcut: `${mod} ,`, action: () => { settingsOpen = true; } },
+    { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { settingsOpen = true; } },
   ]);
 
   function handleShortcut(event: KeyboardEvent) {
@@ -304,7 +305,7 @@
                 openDiagnosticsNonce={build?.diagnosticsOpenNonce}
                 jumpToLine={build?.jumpToLine ?? null}
                 onContentChange={(path, content) => workbench.scheduleTypstCompile(path, content)}
-                onOpenPreview={(path) => workbench.openTypstPreview(path)}
+                onOpenPreview={(path, content) => workbench.openTypstPreview(path, content)}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`typst:${filePath}`, dirty)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}

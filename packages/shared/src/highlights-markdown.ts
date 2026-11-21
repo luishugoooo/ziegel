@@ -75,7 +75,9 @@ function inlineText(value: string): string {
     .replace(/[\\`*_~[\]#<>]/g, '\\$&');
 }
 
-export function createSourceNoteTemplate(source: SourceItem): string {
+type NoteMetadata = Pick<SourceItem, 'title' | 'authors' | 'year' | 'citekey'>;
+
+function sourceNoteByline(source: NoteMetadata): string {
   const authors = source.authors.map(
     ({ first, last, literal }) =>
       literal || [first, last].filter(Boolean).join(' '),
@@ -83,10 +85,69 @@ export function createSourceNoteTemplate(source: SourceItem): string {
   const byline = [authors.filter(Boolean).join(', '), source.year]
     .filter(Boolean)
     .join(' · ');
-  const header = [byline && inlineText(byline), `@${source.citekey}`]
+  return [byline && inlineText(byline), `@${source.citekey}`]
     .filter(Boolean)
     .join(' · ');
-  return `# ${inlineText(source.title)}\n\n${header}\n\n## Highlights\n`;
+}
+
+export function createSourceNoteTemplate(source: SourceItem): string {
+  return `# ${inlineText(source.title)}\n\n${sourceNoteByline(source)}\n\n## Highlights\n`;
+}
+
+export function syncSourceNoteMetadata(
+  markdown: string,
+  previous: NoteMetadata,
+  next: NoteMetadata,
+): string {
+  const lines = markdown.split(/(\r\n|\n|\r)/);
+  const oldHeading = `# ${inlineText(previous.title)}`;
+  const oldByline = sourceNoteByline(previous);
+  const oldReference = `@${previous.citekey}`;
+  const escaped = oldReference.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reference =
+    previous.citekey !== next.citekey && previous.citekey
+      ? new RegExp(
+          `(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_:-]|\\.[A-Za-z0-9._:-])`,
+          'gu',
+        )
+      : undefined;
+
+  let header: 'heading' | 'byline' | 'done' = 'heading';
+  let fence: string | undefined;
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i];
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim())
+        fence = undefined;
+      continue;
+    }
+    if (delimiter) {
+      fence = delimiter[1];
+      header = 'done';
+      continue;
+    }
+    if (!line.trim()) continue;
+    if (header === 'heading') {
+      header = /^#\s/.test(line) ? 'byline' : 'done';
+      if (line === oldHeading) {
+        lines[i] = `# ${inlineText(next.title)}`;
+        continue;
+      }
+    } else if (header === 'byline') {
+      header = 'done';
+      if (
+        line === oldByline ||
+        line === oldReference ||
+        line.endsWith(` · ${oldReference}`)
+      ) {
+        lines[i] = sourceNoteByline(next);
+        continue;
+      }
+    }
+    if (reference) lines[i] = line.replace(reference, () => `@${next.citekey}`);
+  }
+  return lines.join('');
 }
 
 interface Span {

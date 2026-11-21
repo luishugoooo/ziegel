@@ -10,6 +10,7 @@
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { tick, untrack } from 'svelte';
+  import { formatShortcut } from '../../lib/platform';
   import PdfPage from './PdfPage.svelte';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomSteps } from './pdf-model';
 
@@ -35,9 +36,10 @@
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
-  type Popup = { anchor: DOMRect; passage: Passage; highlight?: PdfHighlight };
+  type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+  type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfHighlight };
   type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
-  type Peek = { anchor: DOMRect } & ({ bib: NoscoBibItem } | { visual: Visual });
+  type Peek = { anchor: ReaderAnchor } & ({ bib: NoscoBibItem } | { visual: Visual });
   type Zoom = 'width' | 'page' | number;
   const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40';
   const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent';
@@ -69,6 +71,7 @@
   let autoHighlight = $state(false);
   let popup = $state.raw<Popup>();
   let composer = $state(false);
+  let popupWidth = $state(0);
   let popupHeight = $state(0);
   let annotation = $state('');
   let commentInput = $state<HTMLTextAreaElement>();
@@ -172,8 +175,9 @@
   let peek = $state.raw<Peek>();
   let peekElement = $state<HTMLDivElement>();
   let peekHeight = $state(0);
-  let windowWidth = $state(0);
-  let windowHeight = $state(0);
+  let peekWidth = $state(0);
+  let readerWidth = $state(0);
+  let readerHeight = $state(0);
   let peekTimer: ReturnType<typeof setTimeout>;
   let peekBusy = $state(false);
   let crop = $derived.by(() => {
@@ -518,10 +522,24 @@
     peekTimer = setTimeout(closePeek, 180);
   }
 
+  function readerAnchor(anchor: DOMRect): ReaderAnchor {
+    const { left, top } = root.getBoundingClientRect();
+    return {
+      left: anchor.left - left,
+      right: anchor.right - left,
+      top: anchor.top - top,
+      bottom: anchor.bottom - top,
+    };
+  }
+
+  function clampOverlay(position: number, available: number, size: number) {
+    return Math.max(8, Math.min(position, available - size - 8));
+  }
+
   function openVisual(visual: Visual, anchor: DOMRect) {
     cancelPeekClose();
     dismiss();
-    peek = { visual, anchor };
+    peek = { visual, anchor: readerAnchor(anchor) };
   }
 
   function openCallout(target: CalloutTarget, anchor: DOMRect) {
@@ -534,7 +552,7 @@
     if (bib) {
       cancelPeekClose();
       dismiss();
-      peek = { bib, anchor };
+      peek = { bib, anchor: readerAnchor(anchor) };
     } else if (visual) openVisual(visual, anchor);
   }
 
@@ -573,7 +591,7 @@
     showCitedRefs = false;
   }
 
-  function openHighlight(highlight: PdfHighlight, anchor: DOMRect) {
+  function openHighlight(highlight: PdfHighlight, anchor: ReaderAnchor) {
     getSelection()?.removeAllRanges();
     composer = false;
     showCitedRefs = false;
@@ -597,7 +615,7 @@
           return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
         }) : undefined;
         const entry = highlights.find((highlight) => highlight.id === hit?.dataset.highlight);
-        if (entry && hit) openHighlight(entry, hit.getBoundingClientRect());
+        if (entry && hit) openHighlight(entry, readerAnchor(hit.getBoundingClientRect()));
         else dismiss();
         return;
       }
@@ -617,7 +635,7 @@
         return { ...unrotated, x: unrotated.x + page.view[0] / size.width, y: unrotated.y + page.view[1] / size.height };
       }) : undefined;
       const reconciled = reconcileSelectionText(text, activeIndex?.document, number, absoluteRects, size);
-      popup = { anchor, passage: { page: number, text: reconciled.text, rects, section: reconciled.section } };
+      popup = { anchor: readerAnchor(anchor), passage: { page: number, text: reconciled.text, rects, section: reconciled.section } };
       if (autoHighlight) void saveHighlight(color);
     }, 80);
   }
@@ -733,9 +751,9 @@
   }
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} bind:innerHeight={windowHeight} onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
+<svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
 
-<div class="reader flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root}>
+<div class="reader relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" bind:this={root} bind:clientWidth={readerWidth} bind:clientHeight={readerHeight}>
   {#if !pdfPath}
     <div class="grid flex-1 place-content-center justify-items-center gap-3 text-sm text-muted-foreground">
       <p>No PDF attached to this source.</p>
@@ -764,7 +782,7 @@
           </button>
         {/each}
         <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; }}><Highlighter size={14} /></button>
-        <button type="button" class={icon} title="Find (Ctrl+F)" aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
+        <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
         <button type="button" class={icon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={() => onOpenLinkedNote(source.id)}><NotebookText size={14} /></button>
         <details class="relative z-20" bind:this={overflow}>
           <summary class={icon} title="Reader options" aria-label="Reader options"><Ellipsis size={14} /></summary>
@@ -918,7 +936,7 @@
               <PdfPage {page} scale={percent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex}
                 targetRect={targetPulse?.page === page.pageNumber ? targetPulse.rect : undefined}
                 onCalloutHover={openCallout} onCalloutClick={openCallout} onCalloutLeave={schedulePeekClose} onCalloutTargets={rememberCallouts}
-                findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={openHighlight} onRendered={() => settleMatch(page.pageNumber)} />
+                findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={(highlight, anchor) => openHighlight(highlight, readerAnchor(anchor))} onRendered={() => settleMatch(page.pageNumber)} />
             {/each}
           </div>
         {/if}
@@ -928,17 +946,19 @@
 
   {#if popup}
     <div
-      class="fixed z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
+      class="absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
       class:w-72={composer || showCitedRefs}
+      class:w-max={!composer && !showCitedRefs}
+      bind:offsetWidth={popupWidth}
       bind:offsetHeight={popupHeight}
       data-highlight-popup
-      style:max-height="{Math.max(0, windowHeight - 16)}px"
-      style:max-width="{Math.max(0, windowWidth - 16)}px"
-      style:left="{Math.max(8, Math.min(popup.anchor.right - 20, windowWidth - (composer || showCitedRefs ? 296 : 288)))}px"
-      style:top="{Math.max(8, Math.min(
+      style:max-height="{Math.max(0, readerHeight - 16)}px"
+      style:max-width="{Math.max(0, readerWidth - 16)}px"
+      style:left="{clampOverlay(popup.anchor.right - 20, readerWidth, popupWidth)}px"
+      style:top="{clampOverlay(
         popup.anchor.top >= popupHeight + 16 ? popup.anchor.top - popupHeight - 8 : popup.anchor.bottom + 8,
-        windowHeight - popupHeight - 8
-      ))}px"
+        readerHeight, popupHeight
+      )}px"
     >
       {#if composer}
         <textarea
@@ -992,16 +1012,17 @@
     <div
       role="group"
       aria-label={'bib' in peek ? 'Citation' : visualLabel(peek.visual)}
-      class="fixed z-40 w-80 overflow-auto rounded-lg border bg-popover p-2.5 shadow-popover"
+      class="absolute z-40 w-80 overflow-auto rounded-lg border bg-popover p-2.5 shadow-popover"
       bind:this={peekElement}
+      bind:offsetWidth={peekWidth}
       bind:offsetHeight={peekHeight}
-      style:max-width="{Math.max(0, windowWidth - 16)}px"
-      style:max-height="{Math.max(0, windowHeight - 16)}px"
-      style:left="{Math.max(8, Math.min(peek.anchor.left, windowWidth - 328))}px"
-      style:top="{Math.max(8, Math.min(
-        peek.anchor.bottom + 6 + peekHeight <= windowHeight - 8 ? peek.anchor.bottom + 6 : peek.anchor.top - peekHeight - 6,
-        windowHeight - peekHeight - 8
-      ))}px"
+      style:max-width="{Math.max(0, readerWidth - 16)}px"
+      style:max-height="{Math.max(0, readerHeight - 16)}px"
+      style:left="{clampOverlay(peek.anchor.left, readerWidth, peekWidth)}px"
+      style:top="{clampOverlay(
+        peek.anchor.bottom + 6 + peekHeight <= readerHeight - 8 ? peek.anchor.bottom + 6 : peek.anchor.top - peekHeight - 6,
+        readerHeight, peekHeight
+      )}px"
       onpointerenter={cancelPeekClose}
       onpointerleave={schedulePeekClose}
     >

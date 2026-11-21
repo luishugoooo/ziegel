@@ -351,3 +351,56 @@ test('settings persist the projects folder alongside independent Nosco updates',
     noscoModelsPath: '/models',
   });
 });
+
+test('edits citation keys and tags with atomic updates to the bibliography and linked note', async () => {
+  const project = await manager.createProject(root, 'Research');
+  const source = await manager.addSource({
+    title: 'Original title',
+    year: '2025',
+  });
+  const other = await manager.addSource({ title: 'Another source' });
+  const { path } = await manager.ensureLinkedNote(source.id);
+  await manager.writeNote(
+    path,
+    `# My notes\n\n2025 · @${source.citekey}\n\nProse citing @${source.citekey}.\n`,
+  );
+  const oldMarkdown = await manager.readNote(path);
+  const oldBibliography = await readFile(join(root, 'references.bib'), 'utf8');
+  for (const citekey of ['', '-paper', 'a b']) {
+    await expect(manager.updateSource(source.id, { citekey })).rejects.toThrow(
+      'Citation key must start',
+    );
+  }
+  await expect(
+    manager.updateSource(source.id, { citekey: other.citekey }),
+  ).rejects.toThrow('already in use');
+  expect(await manager.readNote(path)).toBe(oldMarkdown);
+  expect(await readFile(join(root, 'references.bib'), 'utf8')).toBe(
+    oldBibliography,
+  );
+
+  const edited = await manager.updateSource(source.id, {
+    title: 'Revised title',
+    year: '2026',
+    authors: [{ first: 'Ada', last: 'Example' }],
+    citekey: '  ada:paper.v2  ',
+    tags: ['methods', 'reading'],
+  });
+  expect(edited).toMatchObject({
+    citekey: 'ada:paper.v2',
+    tags: ['methods', 'reading'],
+    notePath: path,
+  });
+  const content =
+    '# My notes\n\nAda Example · 2026 · @ada:paper.v2\n\nProse citing @ada:paper.v2.\n';
+  expect(await manager.readNote(path)).toBe(content);
+  expect(noteEvents.at(-1)).toEqual({
+    projectId: project.project.meta.id,
+    path,
+    content,
+  });
+  const bib = await readFile(join(root, 'references.bib'), 'utf8');
+  expect(bib).toContain('{ada:paper.v2,');
+  expect(bib).toContain('keywords = {methods, reading}');
+  expect(bib).not.toContain(`{${source.citekey},`);
+});

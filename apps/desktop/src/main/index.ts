@@ -130,13 +130,19 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('before-quit', (event) => {
-    if (!connector || quitting) return;
-    event.preventDefault();
+  const closeConnector = () => {
     quitting = true;
-    void connector
-      .stop()
-      .catch(console.error)
-      .finally(() => app.quit());
-  });
+    connector?.closeNow();
+  };
+  app.on('before-quit', closeConnector);
+  app.on('will-quit', closeConnector);
+
+  const quitFromSignal = () => {
+    closeConnector();
+    setTimeout(() => app.exit(0), 1500).unref();
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    app.quit();
+  };
+  process.once('SIGTERM', quitFromSignal);
+  process.once('SIGINT', quitFromSignal);
 }

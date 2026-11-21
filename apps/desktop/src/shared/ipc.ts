@@ -47,6 +47,7 @@ export type SourceFields = Omit<
   | 'notePath'
   | 'highlights'
 >;
+export type SourceUpdateFields = Partial<SourceFields> & { citekey?: string };
 export type SourceInput = Partial<SourceFields> & {
   title: string;
   localPdfPath?: string;
@@ -180,7 +181,7 @@ export interface MapleApi {
       input: CopySourcesFromProjectInput,
     ): Promise<CopySourcesFromProjectResult>;
     add(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
-    update(id: string, changes: Partial<SourceFields>): Promise<SourceItem>;
+    update(id: string, changes: SourceUpdateFields): Promise<SourceItem>;
     delete(id: string): Promise<void>;
     lookup(input: string): Promise<MetadataLookupResult | null>;
     importPdf(): Promise<SourceItem | null>;

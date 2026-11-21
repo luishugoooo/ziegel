@@ -18,6 +18,7 @@ import {
   resolveIsbn,
   resolveUrl,
   sanitizeCitekey,
+  syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
 
@@ -505,4 +506,54 @@ test('URL lookup uses an arXiv identifier declared on a different site', async (
     source: { title: 'arXiv title', arxivId: '1706.03762' },
     pdfUrl: 'https://arxiv.org/pdf/1706.03762.pdf',
   });
+});
+
+test('syncs generated note metadata while preserving custom headings, prose, and fenced code', () => {
+  const previous = { ...source, citekey: 'paper.v1' };
+  const next = {
+    ...previous,
+    title: 'Paper *revised*',
+    authors: [{ first: 'Ada', last: 'Example' }],
+    year: '2026',
+    citekey: 'paper:v2',
+  };
+  const body = [
+    'See @paper.v1. Keep @paper.v10, @paper.v1.extra and mail@paper.v1.',
+    '````typst',
+    '@paper.v1',
+    '```',
+    '@paper.v1',
+    '````',
+    '~~~',
+    '@paper.v1',
+    '~~~',
+    'See @paper.v1[p. 3].',
+  ];
+  const markdown = [
+    '# My heading',
+    '',
+    'Stale Author · 2025 · @paper.v1',
+    '',
+    ...body,
+  ].join('\r\n');
+  const expected = [
+    '# My heading',
+    '',
+    'Ada Example · 2026 · @paper:v2',
+    '',
+    'See @paper:v2. Keep @paper.v10, @paper.v1.extra and mail@paper.v1.',
+    ...body.slice(1, -1),
+    'See @paper:v2[p. 3].',
+  ].join('\r\n');
+  expect(syncSourceNoteMetadata(markdown, previous, next)).toBe(expected);
+  expect(
+    syncSourceNoteMetadata(createSourceNoteTemplate(previous), previous, next),
+  ).toBe(createSourceNoteTemplate(next));
+  expect(
+    syncSourceNoteMetadata(
+      '# My heading\n\nSee @paper.v1 for context.',
+      previous,
+      next,
+    ),
+  ).toBe('# My heading\n\nSee @paper:v2 for context.');
 });

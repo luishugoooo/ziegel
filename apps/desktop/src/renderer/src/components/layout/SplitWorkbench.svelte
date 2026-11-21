@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatShortcut } from '../../lib/platform';
   import type { Snippet } from 'svelte';
   import { type PaneId, workbench } from '../../lib/stores/workbench.svelte';
   import { cn } from '../ui/utils';
@@ -50,9 +51,9 @@
     <div class="grid justify-items-center gap-4 text-xs text-muted-foreground">
       <MapleMark size={32} class="text-muted-foreground opacity-10" />
       <div class="grid grid-cols-[auto_auto] gap-x-3 gap-y-1">
-        <span>Open</span><kbd class="text-2xs">Ctrl P</kbd>
-        <span>New note</span><kbd class="text-2xs">Ctrl N</kbd>
-        <span>Commands</span><kbd class="text-2xs">Ctrl K</kbd>
+        <span>Open</span><kbd class="text-2xs">{formatShortcut('P')}</kbd>
+        <span>New note</span><kbd class="text-2xs">{formatShortcut('N')}</kbd>
+        <span>Commands</span><kbd class="text-2xs">{formatShortcut('K')}</kbd>
       </div>
     </div>
   </div>

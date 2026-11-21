@@ -7,7 +7,7 @@
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
-  import type { SourceFields as EditableFields } from '../../../../shared/ipc';
+  import type { SourceUpdateFields } from '../../../../shared/ipc';
 
   let { source }: { source: SourceItem } = $props();
   const currentSource = () => source;
@@ -70,10 +70,11 @@
   async function save() {
     const next = sourceInput(draft, original);
     const previous = sourceInput(sourceDraft(original), original);
-    const changes: Partial<EditableFields> = Object.fromEntries(
+    const changes: SourceUpdateFields = Object.fromEntries(
       (Object.keys(next) as (keyof typeof next)[]).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(previous[key]))
         .map((key) => [key, next[key]]),
     );
+    if (draft.citekey !== original.citekey) changes.citekey = draft.citekey;
     if (collectionsChanged) changes.collectionIds = $state.snapshot(selected);
     const updated = await window.maple.sources.update(source.id, changes);
     original = updated;
@@ -123,7 +124,7 @@
       <Button size="sm" onclick={() => void copy(generateBibtex([source]), 'BibTeX copied')}>Copy BibTeX</Button>
       <Button size="sm" disabled={busy || dirty} onclick={() => void perform(consolidate)}>Look up metadata</Button>
     </div>
-    <SourceFields {draft} details />
+    <SourceFields bind:draft details showCitekey />
     {#if collections.length}
       <fieldset class="grid gap-2 border-t pt-2">
         <legend class="pr-2 text-xs text-muted-foreground">Collections</legend>
@@ -162,7 +163,7 @@
     {/if}
     <div class="flex items-center justify-between gap-2 border-t pt-3">
       <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => { confirmDelete = true; }}>Delete source…</Button>
-      <Button variant="default" type="submit" disabled={busy || !dirty || !draft.title.trim()}>Save changes</Button>
+      <Button variant="default" type="submit" disabled={busy || !dirty || !draft.title.trim() || !draft.citekey.trim()}>Save changes</Button>
     </div>
   </form>
 </div>

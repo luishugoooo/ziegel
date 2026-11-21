@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatShortcut } from '../../lib/platform';
   import { EditorState, Transaction } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
   import type { NoteSummary, SourceItem, TypstCompileResult, TypstDiagnostic } from '@maple/shared';
@@ -19,7 +20,7 @@
     openDiagnosticsNonce?: number;
     jumpToLine?: { line: number; column?: number; nonce: number } | null;
     onContentChange: (path: string, content: string) => void;
-    onOpenPreview: (path: string) => void;
+    onOpenPreview: (path: string, content?: string) => void;
     onAddSource?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
@@ -64,6 +65,10 @@
   let quoteSource = $derived(sources.find((source) => source.id === quote?.sourceId));
   let anchor = $state({ x: 8, y: 28, above: false });
 
+  function openPreview() {
+    onOpenPreview(filePath, ready && editor ? editor.state.doc.toString() : undefined);
+  }
+
   $effect(() => {
     const path = filePath;
     const node = host;
@@ -89,7 +94,7 @@
           keymap.of([
             { key: 'Mod-s', preventDefault: true, run: () => { void controller.flush(); return true; } },
             { key: 'Mod-Shift-q', preventDefault: true, run: () => { openQuote(); return true; } },
-            { key: 'Mod-Shift-v', preventDefault: true, run: () => { onOpenPreview(path); return true; } },
+            { key: 'Mod-Shift-v', preventDefault: true, run: () => { openPreview(); return true; } },
             { key: 'F8', run: () => cycle(1), shift: () => cycle(-1) },
             { key: 'ArrowDown', run: () => selectCitation(1) },
             { key: 'ArrowUp', run: () => selectCitation(-1) },
@@ -298,7 +303,7 @@
     if (event.key === 'F8' && cycle(event.shiftKey ? -1 : 1)) event.preventDefault();
     if (!event.ctrlKey && !event.metaKey) return;
     if (event.key.toLowerCase() === 's' && !event.shiftKey) { event.preventDefault(); void save?.flush(); }
-    else if (event.shiftKey && event.key.toLowerCase() === 'v') { event.preventDefault(); onOpenPreview(filePath); }
+    else if (event.shiftKey && event.key.toLowerCase() === 'v') { event.preventDefault(); openPreview(); }
     else if (event.shiftKey && event.key.toLowerCase() === 'q') { event.preventDefault(); openQuote(); }
   }
 </script>
@@ -308,9 +313,9 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-    <button type="button" class={tool} title="Insert quote or note (Ctrl+Shift+Q)" disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
+    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'Q')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
     <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
-    <button type="button" class="{tool} ml-auto" title="Open preview (Ctrl+Shift+V)" onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
+    <button type="button" class="{tool} ml-auto" title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={openPreview}><Columns2 size={14} />Preview</button>
   </div>
 
   <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>
