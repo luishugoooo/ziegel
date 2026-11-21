@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ArrowDown, ArrowUp, BookOpen, NotebookText, Pencil } from 'lucide-svelte';
   import { authorName, collectionOptions, matchesSource } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -8,6 +9,13 @@
 
   const columns = [{ key: 'title', label: 'Title' }, { key: 'author', label: 'Author' }, { key: 'year', label: 'Year' }] as const;
   type SortKey = typeof columns[number]['key'];
+  const rowHeight = 26;
+  const headerHeight = 29;
+  const overscan = 12;
+  let viewport = $state<HTMLDivElement>();
+  let scrollTop = $state(0);
+  let clientHeight = $state(0);
+
   let query = $state('');
   let collection = $state('');
   let sort = $state<SortKey>('title');
@@ -27,6 +35,22 @@
     if (collection && !options.some(({ value }) => value === collection)) collection = '';
   });
 
+  let endIndex = $derived(Math.min(rows.length, Math.ceil((scrollTop + clientHeight) / rowHeight) + overscan));
+  let startIndex = $derived(Math.min(endIndex, Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)));
+
+  $effect.pre(() => {
+    // These inputs change the ordering or membership of the result list.
+    [query, collection, sort, descending];
+    untrack(() => {
+      if (viewport) viewport.scrollTop = 0;
+      scrollTop = 0;
+    });
+  });
+  $effect.pre(() => {
+    const maxScroll = Math.max(0, rows.length * rowHeight + headerHeight - clientHeight);
+    if (scrollTop > maxScroll) scrollTop = maxScroll;
+  });
+
   function sortBy(key: SortKey) {
     descending = sort === key && !descending;
     sort = key;
@@ -38,7 +62,7 @@
     <Input aria-label="Filter library" placeholder="Filter library" bind:value={query} class="h-6 max-w-56 text-xs" />
     <Select label="Filter by collection" bind:value={collection} {options} class="h-6 w-44 max-w-[50%] text-xs" />
   </div>
-  <div class="min-h-0 overflow-auto">
+  <div class="min-h-0 overflow-auto [overflow-anchor:none]" bind:this={viewport} bind:clientHeight onscroll={(event) => { scrollTop = event.currentTarget.scrollTop; }}>
     <table class="w-full min-w-76 table-fixed text-left">
       <thead class="chrome sticky top-0 z-10 bg-sidebar text-xs text-muted-foreground">
         <tr class="border-b border-sidebar-border">
@@ -56,7 +80,10 @@
         </tr>
       </thead>
       <tbody>
-        {#each rows as row (row.source.id)}
+        {#if startIndex > 0}
+          <tr aria-hidden="true" style:height={`${startIndex * rowHeight}px`}><td colspan="4"></td></tr>
+        {/if}
+        {#each rows.slice(startIndex, endIndex) as row (row.source.id)}
           <tr class="h-6.5 border-b hover:bg-accent/60">
             <td class="px-2">
               <button class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" title={row.title} onclick={() => workbench.openSource(row.source)}>{row.title}</button>
@@ -71,9 +98,13 @@
               </div>
             </td>
           </tr>
-        {:else}
-          <tr><td colspan="4" class="px-3 py-2 text-xs text-muted-foreground">{query || collection ? 'No matching sources' : 'No sources yet'}</td></tr>
         {/each}
+        {#if endIndex < rows.length}
+          <tr aria-hidden="true" style:height={`${(rows.length - endIndex) * rowHeight}px`}><td colspan="4"></td></tr>
+        {/if}
+        {#if rows.length === 0}
+          <tr><td colspan="4" class="px-3 py-2 text-xs text-muted-foreground">{query || collection ? 'No matching sources' : 'No sources yet'}</td></tr>
+        {/if}
       </tbody>
     </table>
   </div>

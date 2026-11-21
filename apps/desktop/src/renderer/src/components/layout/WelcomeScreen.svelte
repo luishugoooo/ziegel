@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FolderOpen, Plus, X } from 'lucide-svelte';
+  import { FolderOpen, Plus, Trash2, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -10,6 +10,14 @@
   let creating = $state(false);
   let name = $state('');
   let nameInput = $state<HTMLInputElement | null>(null);
+
+  function createProject(customFolder = false) {
+    const value = name.trim();
+    if (!value || workbench.loading) return;
+    void workbench.changeProject(() => customFolder
+      ? window.maple.projects.create(value, { customFolder: true })
+      : window.maple.projects.create(value));
+  }
 
   async function startCreate() {
     creating = true;
@@ -25,11 +33,12 @@
     </h1>
     <div class="grid gap-2">
       {#if creating}
-        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); if (name.trim()) void workbench.changeProject(() => window.maple.projects.create(name.trim())); }}>
+        <form class="flex gap-2" onsubmit={(event) => { event.preventDefault(); createProject(); }}>
           <Input aria-label="Project name" placeholder="Project name" bind:ref={nameInput} bind:value={name} required onkeydown={(event) => { if (event.key === 'Escape') creating = false; }} />
-          <Button type="submit" variant="default" disabled={workbench.loading || !name.trim()}>Choose folder…</Button>
+          <Button type="submit" variant="default" disabled={workbench.loading || !name.trim()}>Create</Button>
           <Button size="icon" aria-label="Cancel new project" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
         </form>
+        <Button variant="outline" class="justify-start" disabled={workbench.loading || !name.trim()} onclick={() => createProject(true)}>Choose custom folder…</Button>
       {:else}
         <Button variant="default" disabled={workbench.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new project</Button>
       {/if}
@@ -46,10 +55,13 @@
                 <FolderOpen size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                 <span class="truncate">{entry.name}</span>
               </button>
-              <Button size="compact" title="Forget recent project" aria-label={`Forget ${entry.name}`} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.run(async () => {
-                await window.maple.projects.forget(entry.id);
+              <Button size="compact" title={entry.managed ? 'Move to Trash' : 'Forget recent project'} aria-label={entry.managed ? `Move ${entry.name} to Trash` : `Forget ${entry.name}`} disabled={workbench.loading} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.run(async () => {
+                if (entry.managed) await window.maple.projects.delete(entry.id);
+                else await window.maple.projects.forget(entry.id);
                 await workbench.refreshRecents();
-              })}><X size={12} strokeWidth={1.75} /></Button>
+              })}>
+                {#if entry.managed}<Trash2 size={12} strokeWidth={1.75} />{:else}<X size={12} strokeWidth={1.75} />{/if}
+              </Button>
             </li>
           {/each}
         </ul>

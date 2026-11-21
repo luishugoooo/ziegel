@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Collection } from '@maple/shared';
   import { Tooltip } from 'bits-ui';
-  import { Columns2, Download, FileCode2, Library, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
+  import { Columns2, Copy, Download, FileCode2, Library, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
@@ -40,6 +40,7 @@
   let nameActionLabel = $state('');
   let nameError = $state('');
   let nameBusy = $state(false);
+  let customNameAction = $state<((name: string) => Promise<boolean>) | undefined>();
   let saveName: (name: string) => Promise<boolean>;
   let collectionToDelete = $state<Collection | null>(null);
   let confirmCollectionDelete = $state(false);
@@ -74,8 +75,10 @@
   }
 
   function newProject() {
-    requestName('New project', 'Project name', 'Choose folder…', '', (value) =>
+    requestName('New project', 'Project name', 'Create', '', (value) =>
       workbench.changeProject(() => window.maple.projects.create(value)));
+    customNameAction = (value) =>
+      workbench.changeProject(() => window.maple.projects.create(value, { customFolder: true }));
   }
 
   function toggleSidebar() { workbench.sidebarOpen = !workbench.sidebarOpen; }
@@ -102,6 +105,8 @@
     for (const pane of [workbench.left, workbench.right]) {
       const tab = pane?.tabs.find(({ id }) => id === pane.activeId);
       if (tab?.kind === 'pdf') void workbench.ensureSemanticIndex(tab.sourceId);
+      if (tab?.kind === 'typst-preview' && !workbench.typstBuilds[tab.filePath])
+        workbench.compileTypst(tab.filePath);
     }
   });
 
@@ -112,16 +117,16 @@
     nameError = '';
     name = initial;
     saveName = action;
+    customNameAction = undefined;
     nameOpen = true;
   }
 
-  async function submitName(event: SubmitEvent) {
-    event.preventDefault();
+  async function submitName(action = saveName) {
     if (!name.trim() || nameBusy) return;
     nameBusy = true;
     nameError = '';
     try {
-      if (await saveName(name.trim())) nameOpen = false;
+      if (await action(name.trim())) nameOpen = false;
     } catch (error) {
       nameError = errorMessage(error);
     } finally {
@@ -201,6 +206,7 @@
       { label: 'New note', icon: NotebookText, shortcut: `${mod} N`, action: () => newDocument('notes') },
       { label: 'New Typst file', icon: FileCode2, action: () => newDocument('typst') },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
+      { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
       { label: 'Toggle sidebar', icon: PanelLeft, shortcut: `${mod} B`, action: toggleSidebar },
       { label: 'Split right', icon: Columns2, shortcut: `${mod} \\`, action: () => workbench.splitRight() },
       { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
@@ -338,11 +344,14 @@
   />
   <SettingsDialog bind:open={settingsOpen} {connectorReady} {checkConnector} />
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
-    <form class="grid gap-3" onsubmit={submitName}>
+    <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submitName(); }}>
       <Input aria-label={nameLabel} placeholder={nameLabel} bind:value={name} required disabled={nameBusy} />
       {#if nameError}<p role="alert" class="text-xs text-destructive">{nameError}</p>{/if}
       <div class="flex justify-end gap-2">
         <Button variant="outline" disabled={nameBusy} onclick={() => { nameOpen = false; }}>Cancel</Button>
+        {#if customNameAction}
+          <Button variant="outline" disabled={nameBusy || !name.trim()} onclick={() => void submitName(customNameAction)}>Choose custom folder…</Button>
+        {/if}
         <Button type="submit" variant="default" disabled={nameBusy || !name.trim()}>{nameActionLabel}</Button>
       </div>
     </form>

@@ -40,6 +40,10 @@ function subscribe<T>(
 const maple: MapleApi = {
   projects: {
     create: request('projects', 'create'),
+    listSources: request('projects', 'listSources'),
+    getProjectsDir: request('projects', 'getProjectsDir'),
+    pickProjectsDir: request('projects', 'pickProjectsDir'),
+    setProjectsDir: request('projects', 'setProjectsDir'),
     open: request('projects', 'open'),
     openRecent: request('projects', 'openRecent'),
     getActive: request('projects', 'getActive'),
@@ -55,6 +59,7 @@ const maple: MapleApi = {
     delete: request('collections', 'delete'),
   },
   sources: {
+    copyFromProject: request('sources', 'copyFromProject'),
     add: request('sources', 'add'),
     update: request('sources', 'update'),
     delete: request('sources', 'delete'),

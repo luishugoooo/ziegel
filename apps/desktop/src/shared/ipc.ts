@@ -74,6 +74,41 @@ export interface NoscoSettings {
   noscoModelsPath?: string;
 }
 
+export interface AppSettings extends NoscoSettings {
+  projectsDir?: string;
+}
+
+export interface ProjectsDirInfo {
+  current: string;
+  custom?: string;
+  defaultDir: string;
+}
+
+export interface CreateProjectOptions {
+  customFolder?: boolean;
+}
+
+export interface CopySourcesFromProjectInput {
+  fromProjectId: string;
+  sourceIds: string[];
+  includeHighlights?: boolean;
+  includeNote?: boolean;
+  targetCollectionId?: string;
+  forceDuplicate?: boolean;
+}
+
+export interface SkippedCopySource {
+  sourceId: string;
+  title: string;
+  reason: string;
+  existingSourceId: string;
+}
+
+export interface CopySourcesFromProjectResult {
+  copied: SourceItem[];
+  skipped: SkippedCopySource[];
+}
+
 export interface NoscoAvailability {
   available: boolean;
   binaryFound: boolean;
@@ -118,7 +153,14 @@ export interface ClipFigureResult {
 
 export interface MapleApi {
   projects: {
-    create(name: string): Promise<ProjectSnapshot | null>;
+    create(
+      name: string,
+      options?: CreateProjectOptions,
+    ): Promise<ProjectSnapshot | null>;
+    listSources(projectId: string): Promise<SourceItem[]>;
+    getProjectsDir(): Promise<ProjectsDirInfo>;
+    pickProjectsDir(): Promise<string | null>;
+    setProjectsDir(dir: string | null): Promise<ProjectsDirInfo>;
     open(): Promise<ProjectSnapshot | null>;
     openRecent(projectId: string): Promise<ProjectSnapshot>;
     getActive(): Promise<ProjectSnapshot | null>;
@@ -134,6 +176,9 @@ export interface MapleApi {
     delete(id: string): Promise<void>;
   };
   sources: {
+    copyFromProject(
+      input: CopySourcesFromProjectInput,
+    ): Promise<CopySourcesFromProjectResult>;
     add(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
     update(id: string, changes: Partial<SourceFields>): Promise<SourceItem>;
     delete(id: string): Promise<void>;

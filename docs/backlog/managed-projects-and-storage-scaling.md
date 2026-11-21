@@ -1,6 +1,6 @@
 # Managed Projects & Storage Scaling
 
-**Status:** Planned
+**Status:** Implemented
 
 **Goal:** Keep Maple's portable, Git-friendly, DB-less project model fast up to thousands of sources while making casual multi-project workflows (courses, reading lists, papers) as low-friction as Zotero collections.
 

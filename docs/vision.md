@@ -3,9 +3,9 @@
 - A unified academic workspace that connects citation management, note-taking and typesetting in typst.
 - Project based: Within a project, all three functions work seamlessly together
 
-- A simple but robust source/citation manager. Organize sources in collections within projects, have a reader that allows highlighting and annotations. Support for metadata retrieval and a browser extension similar to Zotero connector.
-- A markdown based note-taker. Within a project, highlights (and optionally annotations on them) go directly to a linked and editable note.
-- A typst editor that is integrated into the citation-management and note-taking.
+- A robust source/citation manager. Organize sources in collections within projects, have a reader that allows highlighting and annotations. Support for metadata retrieval and a browser extension similar to Zotero connector.
+- A markdown based note-taker. Within a project, highlights (and optionally annotations on them) are fully integrated with a linked and editable note.
+- A typst editor that is fully integrated into the citation-management and note-taking.
 
 ## Tech choices
 - Electron + Svelte
@@ -13,5 +13,9 @@
 - This the root directory of this project acts as a monorepo for all packages.
 
 ## Design
-- Keep it compact, avoid clutter (non-exhaustive examples: excessive subtitles, unnecessary badges)
-- Make it tastefully maple-themed 
+- Keep it compact and quiet, avoid clutter (non-exhaustive examples: excessive subtitles, unnecessary badges)
+- Make it tastefully maple-themed
+
+## Principles
+- Maple is always striving to be the best academic workspace that ever existed
+- Local computers are extremely fast. Maple almost exclusively runs on a local computer. Therefore Maple is extremely fast (i.e. instant for all actions that don't have an explicit reason to not be instant)

@@ -27,7 +27,7 @@
   function updateSplit(offset: number) {
     const available = width - 1;
     if (available < 640) return;
-    workbench.splitRatio = Math.max(320, Math.min(available - 320, offset)) / available;
+    workbench.setSplitRatio(Math.max(320, Math.min(available - 320, offset)) / available);
   }
 
   function resize(event: PointerEvent) {
@@ -85,7 +85,7 @@
       }}
       onpointermove={resize}
       onlostpointercapture={() => { resizing = false; }}
-      ondblclick={() => { workbench.splitRatio = 0.5; }}
+      ondblclick={() => { workbench.setSplitRatio(0.5); }}
       onkeydown={(event) => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
@@ -104,8 +104,8 @@
       tabindex="0"
       aria-labelledby={`tab-${tab.id}`}
       hidden={workbench[pane]?.activeId !== tab.id}
-      onfocusin={() => { workbench.focusedPane = pane; }}
-      onpointerdown={() => { workbench.focusedPane = pane; }}
+      onfocusin={() => { workbench.focusPane(pane); }}
+      onpointerdown={() => { workbench.focusPane(pane); }}
       class={cn(column(pane), 'row-start-2 min-h-0 min-w-0 overflow-hidden')}
     >
       {#if tab.kind === 'pdf'}{@render renderPdf(tab.sourceId)}
@@ -119,7 +119,7 @@
   {/each}
   {#each (['left', 'right'] as const) as pane (pane)}
     {#if workbench[pane] && !workbench[pane]?.activeId}
-      <div role="presentation" onpointerdown={() => { workbench.focusedPane = pane; }} class={cn(column(pane), 'row-start-2')}>
+      <div role="presentation" onpointerdown={() => { workbench.focusPane(pane); }} class={cn(column(pane), 'row-start-2')}>
         {@render emptyPane()}
       </div>
     {/if}

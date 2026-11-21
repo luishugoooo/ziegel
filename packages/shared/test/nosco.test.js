@@ -19,6 +19,7 @@ import {
   removeHighlightFromMarkdown,
   resolveDataCite,
   resolveDoi,
+  SemanticSearchIndex,
   searchSemanticProject,
   titleSimilarity,
   upsertHighlightInMarkdown,
@@ -423,6 +424,113 @@ test('citation graph maps references and collects nested and annex contexts', ()
   });
 });
 
+test('citation graph preserves identifier precedence and fuzzy match ordering', () => {
+  const title =
+    'Modeling the long term effects of persistent seasonal ocean temperature changes';
+  const authors = [{ first: 'Maria', last: 'García-López' }];
+  const fuzzy = {
+    title,
+    authors: [{ first_name: 'M.', last_name: 'Garcia Lopez' }],
+    date: { year: 2021 },
+  };
+  const doi = '10.1234/paper';
+  const arxivId = '2108.12345v2';
+  const isbn = '9780306406157';
+  const citing = source('citing');
+  const sources = [
+    citing,
+    source('isbn-first', { isbn }),
+    source('isbn-second', { isbn }),
+    source('arxiv-first', { arxivId }),
+    source('arxiv-second', { arxivId: '2108.12345v3' }),
+    source('doi-first', { doi }),
+    source('doi-second', { doi }),
+    source('wrong-year', { title, authors, year: '2023' }),
+    source('wrong-first-name', {
+      title,
+      authors: [{ first: 'Elena', last: 'Garcia Lopez' }],
+    }),
+    source('low-similarity', { title: 'Completely unrelated work', authors }),
+    source('similar', { title: `${title} worldwide`, authors }),
+    source('best-first', { title, authors, year: '2020' }),
+    source('best-second', { title, authors, year: '2021' }),
+  ];
+  const references = [
+    {
+      ...fuzzy,
+      doi: 'https://doi.org/10.1234/PAPER',
+      arxiv_id: '2108.12345v8',
+      isbn,
+    },
+    { ...fuzzy, arxiv_id: 'ARXIV:2108.12345v8', isbn },
+    { ...fuzzy, isbn: '978-0-306-40615-7' },
+    fuzzy,
+    { ...fuzzy, date: { year: 2015 } },
+    { ...fuzzy, authors: [] },
+    { ...fuzzy, title: 'Unmatched research' },
+  ];
+  const { referencesBySource, citedBySource } = buildCitationGraph(sources, {
+    citing: index({ references }),
+    'doi-first': index({ references: [{ isbn }] }),
+  });
+  expect(
+    referencesBySource.citing.map(({ matchedSourceId }) => matchedSourceId),
+  ).toEqual([
+    'doi-first',
+    'arxiv-first',
+    'isbn-first',
+    'best-first',
+    'similar',
+    undefined,
+    undefined,
+  ]);
+  expect(
+    referencesBySource.citing.map(({ matchedSourceId }) => matchedSourceId),
+  ).toEqual(references.map((bib) => matchBibItemToSources(bib, sources)?.id));
+  expect(
+    citedBySource['isbn-first'].map(({ citingSourceId }) => citingSourceId),
+  ).toEqual(['citing', 'doi-first']);
+});
+
+test('citation graph normalizes each source identifier once across 500 sources with 50 references each', () => {
+  let doiReads = 0;
+  const sources = Array.from({ length: 500 }, (_, i) => {
+    const paper = source(`paper-${i}`);
+    Object.defineProperty(paper, 'doi', {
+      get() {
+        doiReads++;
+        return `10.1234/paper-${i}`;
+      },
+    });
+    return paper;
+  });
+  const indices = Object.fromEntries(
+    sources.map(({ id }, i) => [
+      id,
+      index({
+        references: Array.from({ length: 50 }, (_, j) => ({
+          doi: `10.1234/paper-${(i + j + 1) % sources.length}`,
+        })),
+      }),
+    ]),
+  );
+  const graph = buildCitationGraph(sources, indices);
+  expect(doiReads).toBe(sources.length);
+  for (const [i, { id }] of sources.entries()) {
+    expect(
+      graph.referencesBySource[id].map(
+        ({ matchedSourceId }) => matchedSourceId,
+      ),
+    ).toEqual(
+      Array.from(
+        { length: 50 },
+        (_, j) => sources[(i + j + 1) % sources.length].id,
+      ),
+    );
+    expect(graph.citedBySource[id]).toHaveLength(50);
+  }
+});
+
 test('semantic search weights zones, filters, centers snippets and returns jump info', () => {
   const highlight = {
     id: 'h',
@@ -478,6 +586,127 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
     }),
   ).toMatchObject([{ zone: 'highlight', highlightId: 'h', page: 2 }]);
   expect(searchSemanticProject('??', [paper], indices)).toEqual([]);
+});
+
+test('semantic search index matches scan results through incremental changes', () => {
+  const searchIndex = new SemanticSearchIndex();
+  let paper = source('paper', {
+    abstract: 'Café theory metadata',
+    highlights: [
+      { id: 'h', text: 'Café', annotation: 'theory initial', page: 2 },
+    ],
+  });
+  const other = source('other', {
+    abstract: 'Café theory',
+    highlights: [{ id: 'other-h', text: 'Café theory', page: 4 }],
+  });
+  let pdf = index({
+    header: { abstract_text: 'Café theory PDF' },
+    body: [
+      {
+        title: 'Design',
+        elements: [
+          paragraph(
+            `${'before '.repeat(35)}CAFÉ\n theory${' after'.repeat(35)}`,
+            2,
+            40,
+          ),
+          paragraph('Theory followed by café', 3, 15),
+        ],
+      },
+    ],
+    figures: [{ caption: 'Café theory figure', bboxes: [box(3, 7)] }],
+    tables: [{ caption: 'Café theory table', bboxes: [box(4, 7)] }],
+    references: [
+      { raw_citation: 'Café theory reference', bboxes: [box(5, 7)] },
+    ],
+  });
+  let note = {
+    path: 'notes/paper.md',
+    title: 'Note',
+    content: 'Café theory note',
+  };
+  const otherNote = {
+    path: 'notes/other.md',
+    title: 'Other note',
+    content: 'Theory café',
+  };
+  searchIndex.setNote(note);
+  searchIndex.setSource(paper, pdf);
+  searchIndex.setSourceMetadata(other);
+  searchIndex.setNote(otherNote);
+
+  function compare(sources, indices, notes) {
+    for (const query of [
+      'cafe theory',
+      'café café',
+      'theory café',
+      'cafe missing',
+      'metadata',
+      'initial',
+      'revised',
+      'replacement',
+      'note',
+      '??',
+    ]) {
+      for (const options of [
+        {},
+        { zones: ['body', 'note', 'abstract'], limit: 3 },
+        { zones: [] },
+        { limit: -1 },
+      ]) {
+        expect(searchIndex.search(query, options)).toEqual(
+          searchSemanticProject(query, sources, indices, { ...options, notes }),
+        );
+      }
+    }
+  }
+
+  compare([paper, other], { paper: pdf }, [note, otherNote]);
+  expect(searchIndex.search('cafe theory').map(({ zone }) => zone)).toEqual([
+    'abstract',
+    'abstract',
+    'body',
+    'highlight',
+    'highlight',
+    'caption',
+    'caption',
+    'note',
+    'body',
+    'reference',
+    'note',
+  ]);
+  paper = {
+    ...paper,
+    title: 'Updated paper',
+    abstract: 'Café theory revised',
+    highlights: [{ id: 'new', text: 'Café theory revised' }],
+  };
+  searchIndex.setSourceMetadata(paper);
+  note = { ...note, title: 'Updated note', content: 'Theory café replacement' };
+  searchIndex.setNote(note);
+  compare([paper, other], { paper: pdf }, [note, otherNote]);
+
+  pdf = index({
+    body: [{ elements: [paragraph('Café theory replacement', 1, 10)] }],
+  });
+  searchIndex.setSourcePdfIndex(paper, pdf);
+  searchIndex.removeNote(note.path);
+  compare([paper, other], { paper: pdf }, [otherNote]);
+
+  searchIndex.setSource(paper);
+  compare([paper, other], { paper: pdf }, [otherNote]);
+  searchIndex.setSourcePdfIndex(paper, null);
+  compare([paper, other], {}, [otherNote]);
+  pdf.document.header.abstract_text = '   ';
+  searchIndex.setSourcePdfIndex(paper, pdf);
+  compare([paper, other], { paper: pdf }, [otherNote]);
+  searchIndex.removeSource(paper.id);
+  compare([other], {}, [otherNote]);
+  searchIndex.clear();
+  compare([], {}, []);
+  searchIndex.setSourceMetadata(paper);
+  compare([paper], {}, []);
 });
 
 test('DOI lookup falls back to DataCite and records the provider in consolidation', async () => {

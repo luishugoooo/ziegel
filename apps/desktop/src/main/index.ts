@@ -73,6 +73,7 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(async () => {
       const registryDir = app.getPath('userData');
+      const defaultProjectsDir = join(app.getPath('documents'), 'Maple');
       const settings = new SettingsStore(registryDir);
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
@@ -80,6 +81,8 @@ if (!app.requestSingleInstanceLock()) {
       });
       const projects = new ProjectManager({
         registryDir,
+        getProjectsDir: async () =>
+          (await settings.get()).projectsDir ?? defaultProjectsDir,
         nosco,
         onPdfAttached: (projectId, sourceId) => {
           void semanticIndex
@@ -109,6 +112,7 @@ if (!app.requestSingleInstanceLock()) {
         settings,
         nosco,
         semanticIndex,
+        defaultProjectsDir,
       );
       await connector.start();
       if (!quitting) createWindow();

@@ -11,6 +11,7 @@ export interface ProjectRegistryEntry {
   name: string;
   path: string;
   lastOpenedAt: string;
+  managed?: boolean;
 }
 
 export interface Collection {

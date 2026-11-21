@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { NoscoAvailability, NoscoSettings, TypstAvailability } from '../../../../shared/ipc';
+  import type { NoscoAvailability, NoscoSettings, ProjectsDirInfo, TypstAvailability } from '../../../../shared/ipc';
   import { type NoteFont, theme, type ThemeMode } from '../../lib/stores/theme.svelte';
-  import { errorMessage } from '../../lib/stores/workbench.svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -12,6 +12,31 @@
     { open?: boolean; connectorReady: boolean | null; checkConnector: () => void } = $props();
   let typst = $state<TypstAvailability | null>(null);
   let checking = $state(false);
+
+  let projectsDir = $state<ProjectsDirInfo | null>(null);
+  let projectsDirBusy = $state(false);
+  let projectsDirError = $state('');
+
+  async function updateProjectsDir(action: 'load' | 'browse' | 'reset') {
+    if (projectsDirBusy) return;
+    projectsDirBusy = true;
+    projectsDirError = '';
+    try {
+      const api = window.maple.projects;
+      if (action === 'load') {
+        projectsDir = await api.getProjectsDir();
+      } else {
+        const picked = action === 'browse' ? await api.pickProjectsDir() : null;
+        if (action === 'browse' && !picked) return;
+        projectsDir = await api.setProjectsDir(picked);
+        await workbench.refreshRecents();
+      }
+    } catch (error) {
+      projectsDirError = errorMessage(error);
+    } finally {
+      projectsDirBusy = false;
+    }
+  }
 
   let availability = $state<NoscoAvailability | null>(null);
   let noscoSettings = $state.raw<NoscoSettings>({});
@@ -63,7 +88,10 @@
   $effect(() => {
     if (open) {
       void check();
-      untrack(() => void updatePdfEngine('check'));
+      untrack(() => {
+        void updatePdfEngine('check');
+        void updateProjectsDir('load');
+      });
       checkConnector();
     }
   });
@@ -85,6 +113,21 @@
       ]} />
     </div>
   </div>
+  <section aria-label="Projects folder" class="grid gap-2 border-t pt-3">
+    <div class="flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div>Projects folder {#if projectsDir && !projectsDir.custom}<span class="text-2xs text-muted-foreground">Default</span>{/if}</div>
+        {#if projectsDir}<div class="wrap-break-word font-mono text-2xs text-muted-foreground">{projectsDir.current}</div>{/if}
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <Button size="sm" disabled={projectsDirBusy} aria-label="Browse for projects folder" onclick={() => void updateProjectsDir('browse')}>Browse…</Button>
+        {#if projectsDir?.custom}
+          <Button size="sm" disabled={projectsDirBusy} aria-label="Reset projects folder" onclick={() => void updateProjectsDir('reset')}>Reset</Button>
+        {/if}
+      </div>
+    </div>
+    {#if projectsDirError}<p role="alert" class="wrap-break-word text-xs text-destructive">{projectsDirError}</p>{/if}
+  </section>
   <div class="grid gap-2 border-t pt-3">
     <div class="flex items-center justify-between gap-2">
       <span>Typst CLI</span>

@@ -1,9 +1,22 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ProjectManager } from '../src/main/project-manager';
-import type { NoteUpdatedEvent } from '../src/shared/ipc';
+import {
+  ProjectManager,
+  slugifyProjectName,
+} from '../src/main/project-manager';
+import { SettingsStore } from '../src/main/settings-store';
+import type { NoteUpdatedEvent, ProjectUpdatedEvent } from '../src/shared/ipc';
 
 let scratch: string;
 let root: string;
@@ -182,4 +195,159 @@ test('keeps the current source and bibliography when a PDF download fails', asyn
   expect(await readFile(join(root, 'references.bib'), 'utf8')).not.toContain(
     'Bad URL',
   );
+});
+
+test('autosaves documents without touching metadata and caches note summaries by mtime', async () => {
+  await manager.createProject(root, 'Research');
+  const source = await manager.addSource({ title: 'Paper' });
+  const path = `notes/${source.citekey}.md`;
+  const metadata = join(root, '.maple/project.json');
+  const metadataBefore = await readFile(metadata, 'utf8');
+  await manager.createNote(path, '# Original');
+  const linkedMetadata = await readFile(metadata, 'utf8');
+  expect(linkedMetadata).not.toBe(metadataBefore);
+  expect((await manager.getActiveProject())?.project.sources[0].notePath).toBe(
+    path,
+  );
+
+  const updates: ProjectUpdatedEvent[] = [];
+  const unsubscribe = manager.addListener({
+    onProjectUpdated: (event) => updates.push(event),
+  });
+  const sentinel = new Date('2020-01-01');
+  await utimes(metadata, sentinel, sentinel);
+  await manager.writeTypstFile('typst/main.typ', '= Autosaved');
+  await manager.writeNote(path, '# Autosaved');
+  expect(await readFile(metadata, 'utf8')).toBe(linkedMetadata);
+  expect((await stat(metadata)).mtimeMs).toBe(sentinel.getTime());
+  expect(updates).toHaveLength(2);
+  expect(updates[1].snapshot?.notes[0].title).toBe('Autosaved');
+
+  // Hold the mtime fixed while replacing bytes to distinguish a cache hit from a read.
+  const note = join(root, path);
+  await utimes(note, sentinel, sentinel);
+  expect((await manager.listNotes())[0].title).toBe('Autosaved');
+  await writeFile(note, '# Changed externally');
+  await utimes(note, sentinel, sentinel);
+  expect((await manager.listNotes())[0].title).toBe('Autosaved');
+  await utimes(note, sentinel, new Date('2020-01-02'));
+  expect((await manager.listNotes())[0].title).toBe('Changed externally');
+  unsubscribe();
+  await manager.deleteNote(path);
+  expect(updates).toHaveLength(2);
+});
+
+test('creates, discovers and resolves managed projects independently of recents', async () => {
+  const managedDir = join(scratch, 'managed');
+  const projects = new ProjectManager({
+    registryDir,
+    getProjectsDir: () => managedDir,
+  });
+  const first = await projects.createManagedProject('  Étude n° 2  ');
+  const source = await projects.addSource({ title: 'Managed paper' });
+  const second = await projects.createManagedProject('Étude n° 2');
+  const third = await projects.createManagedProject('Étude n° 2');
+  expect([first.path, second.path, third.path]).toEqual(
+    ['etude-n-2', 'etude-n-2-2', 'etude-n-2-3'].map((slug) =>
+      join(managedDir, slug),
+    ),
+  );
+  expect(slugifyProjectName('森林')).toBe('project');
+  expect(slugifyProjectName('a'.repeat(100))).toHaveLength(64);
+  expect((await stat(join(first.path, 'sources'))).isDirectory()).toBe(true);
+  expect((await stat(join(first.path, 'notes'))).isDirectory()).toBe(true);
+  expect(await readFile(join(first.path, 'typst/main.typ'), 'utf8')).toContain(
+    'bibliography',
+  );
+  expect(await readFile(join(first.path, 'references.bib'), 'utf8')).toContain(
+    source.citekey,
+  );
+  const custom = await projects.createProject(root, 'Custom');
+  const customSource = await projects.addSource({ title: 'Custom paper' });
+  expect(await projects.listRecentProjects()).toContainEqual(
+    expect.objectContaining({ id: custom.project.meta.id, managed: false }),
+  );
+  await projects.closeProject();
+  expect(await projects.listProjectSources(custom.project.meta.id)).toEqual([
+    customSource,
+  ]);
+  await rm(join(registryDir, 'recent-projects.json'));
+  expect(await projects.listRecentProjects()).toHaveLength(3);
+  expect(
+    (await projects.listRecentProjects()).every(({ managed }) => managed),
+  ).toBe(true);
+  expect(await projects.listProjectSources(first.project.meta.id)).toEqual([
+    source,
+  ]);
+  expect(
+    (await projects.getConnectorStatus('test')).projects.map(({ id }) => id),
+  ).toContain(first.project.meta.id);
+  expect((await projects.openRecent(first.project.meta.id)).path).toBe(
+    first.path,
+  );
+  await projects.deleteProject(second.project.meta.id, async (path) => {
+    await rm(path, { recursive: true });
+    return true;
+  });
+  await rm(first.path, { recursive: true });
+  expect((await projects.listRecentProjects()).map(({ id }) => id)).toEqual([
+    third.project.meta.id,
+  ]);
+});
+
+test('reconciles a managed move with the recent timestamp through a symlinked root', async () => {
+  const projectsDir = join(scratch, 'managed');
+  const alias = join(scratch, 'alias');
+  const projects = new ProjectManager({
+    registryDir,
+    getProjectsDir: () => `${alias}/`,
+  });
+  const creator = new ProjectManager({
+    registryDir,
+    getProjectsDir: () => projectsDir,
+  });
+  const created = await creator.createManagedProject('Original');
+  await creator.closeProject();
+  await symlink(
+    projectsDir,
+    alias,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const [recent] = await projects.listRecentProjects();
+  const destination = join(projectsDir, 'moved');
+  await rename(created.path, destination);
+  const metadata = join(destination, '.maple/project.json');
+  await writeFile(
+    metadata,
+    JSON.stringify({
+      ...created.project,
+      meta: { ...created.project.meta, name: 'Moved' },
+    }),
+  );
+  expect(await projects.listRecentProjects()).toEqual([
+    { ...recent, path: destination, name: 'Moved', managed: true },
+  ]);
+  expect((await projects.openRecent(created.project.meta.id)).path).toBe(
+    destination,
+  );
+});
+
+test('settings persist the projects folder alongside independent Nosco updates', async () => {
+  const settings = new SettingsStore(registryDir);
+  await Promise.all([
+    settings.update({ projectsDir: root }),
+    settings.update({ noscoBinaryPath: '/nosco', noscoModelsPath: '/models' }),
+  ]);
+  const reopened = new SettingsStore(registryDir);
+  expect(await reopened.get()).toEqual({
+    projectsDir: root,
+    noscoBinaryPath: '/nosco',
+    noscoModelsPath: '/models',
+  });
+  await reopened.update({ projectsDir: undefined });
+  expect(await settings.get()).toEqual({
+    projectsDir: undefined,
+    noscoBinaryPath: '/nosco',
+    noscoModelsPath: '/models',
+  });
 });

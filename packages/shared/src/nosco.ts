@@ -1,5 +1,9 @@
 import { extractArxivId, extractDoi, extractIsbn } from './metadata.js';
-import { firstAuthorMatches, titleSimilarity } from './title-matching.js';
+import {
+  firstAuthorKey,
+  firstAuthorMatches,
+  titleSimilarity,
+} from './title-matching.js';
 import type {
   DuplicateMatch,
   HighlightRect,
@@ -9,6 +13,7 @@ import type {
 } from './types.js';
 
 export {
+  firstAuthorKey,
   firstAuthorMatches,
   normalizeTitle,
   titleSimilarity,
@@ -340,7 +345,7 @@ export interface SemanticOutlineItem {
   children: SemanticOutlineItem[];
 }
 
-function rootSections(doc: NoscoDocument): NoscoSection[] {
+export function rootSections(doc: NoscoDocument): NoscoSection[] {
   return [...(doc.body ?? []), ...(doc.annexes ?? [])];
 }
 
@@ -377,7 +382,7 @@ function sectionHeading(section: {
   return section.title?.trim() || section.number?.trim() || undefined;
 }
 
-function* paragraphs(
+export function* paragraphs(
   sections: NoscoSection[],
   parentHeading?: string,
   depth = 0,
@@ -758,7 +763,13 @@ export function matchBibItemToSources(
 ): SourceItem | undefined {
   const candidate = noscoBibItemToSourceFields(bib, '');
   const exact = exactSourceMatch(candidate, sources);
-  if (exact) return exact.source;
+  return exact?.source ?? matchBibCandidateByTitle(candidate, sources);
+}
+
+function matchBibCandidateByTitle(
+  candidate: ReturnType<typeof noscoBibItemToSourceFields>,
+  sources: SourceItem[],
+): SourceItem | undefined {
   let best: SourceItem | undefined;
   let bestSimilarity = 0;
   for (const source of sources) {
@@ -776,6 +787,42 @@ export function matchBibItemToSources(
     }
   }
   return best;
+}
+
+function indexCitationSources(sources: SourceItem[]) {
+  const byDoi = new Map<string, SourceItem>();
+  const byArxiv = new Map<string, SourceItem>();
+  const byIsbn = new Map<string, SourceItem>();
+  const byFirstAuthor = new Map<string, SourceItem[]>();
+  for (const source of sources) {
+    const { DOI, arXiv, ISBN } = identifiers(source);
+    if (DOI && !byDoi.has(DOI)) byDoi.set(DOI, source);
+    if (arXiv && !byArxiv.has(arXiv)) byArxiv.set(arXiv, source);
+    if (ISBN && !byIsbn.has(ISBN)) byIsbn.set(ISBN, source);
+    const author = firstAuthorKey(source.authors);
+    if (author) {
+      const matches = byFirstAuthor.get(author);
+      if (matches) matches.push(source);
+      else byFirstAuthor.set(author, [source]);
+    }
+  }
+  return { byDoi, byArxiv, byIsbn, byFirstAuthor };
+}
+
+function matchBibItemToIndexedSources(
+  bib: NoscoBibItem,
+  index: ReturnType<typeof indexCitationSources>,
+): SourceItem | undefined {
+  const candidate = noscoBibItemToSourceFields(bib, '');
+  const { DOI, arXiv, ISBN } = identifiers(candidate);
+  const exact =
+    (DOI ? index.byDoi.get(DOI) : undefined) ??
+    (arXiv ? index.byArxiv.get(arXiv) : undefined) ??
+    (ISBN ? index.byIsbn.get(ISBN) : undefined);
+  if (exact) return exact;
+  const author = firstAuthorKey(candidate.authors);
+  const matches = author ? index.byFirstAuthor.get(author) : undefined;
+  return matches && matchBibCandidateByTitle(candidate, matches);
 }
 
 export interface CitationContext {
@@ -814,6 +861,7 @@ export function buildCitationGraph(
   sources: SourceItem[],
   indicesBySourceId: Record<string, SemanticPdfIndex>,
 ): ProjectCitationGraph {
+  const sourceIndex = indexCitationSources(sources);
   const references = new Map<string, ReferenceMatch[]>();
   const citedBy = new Map<string, CitedByEntry[]>();
   for (const source of sources) {
@@ -843,7 +891,7 @@ export function buildCitationGraph(
     references.set(
       source.id,
       (doc.references ?? []).map((bibItem) => {
-        const matched = matchBibItemToSources(bibItem, sources);
+        const matched = matchBibItemToIndexedSources(bibItem, sourceIndex);
         if (!matched) return { bibItem };
         if (matched.id !== source.id) {
           const contexts = [
@@ -880,7 +928,7 @@ export interface SemanticSearchHit {
   score: number;
 }
 
-const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
+export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
   abstract: 1.4,
   body: 1.25,
   caption: 1.15,
@@ -889,7 +937,7 @@ const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
   reference: 0.65,
 };
 
-function searchTokens(text: string) {
+export function searchTokens(text: string) {
   return [...text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)].map(
     ({ 0: word, index }) => ({
       word: word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(),
@@ -899,7 +947,11 @@ function searchTokens(text: string) {
   );
 }
 
-function centeredSnippet(text: string, index: number, length: number): string {
+export function centeredSnippet(
+  text: string,
+  index: number,
+  length: number,
+): string {
   const size = 160;
   if (text.length <= size) return text;
   const start = Math.max(
@@ -913,13 +965,155 @@ function centeredSnippet(text: string, index: number, length: number): string {
   return `${start ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
 }
 
+export type SemanticSearchChunk = Omit<SemanticSearchHit, 'snippet' | 'score'>;
+
+type VisitSearchChunk = (hit: SemanticSearchChunk, content?: string) => void;
+
+export function scoreSemanticSearchChunk(
+  hit: SemanticSearchChunk,
+  text: string,
+  words: string[],
+  terms: ReadonlySet<string>,
+): SemanticSearchHit | undefined {
+  const tokens = searchTokens(text);
+  const matched = tokens.filter(({ word }) => terms.has(word));
+  if (!matched.length) return undefined;
+  const phrase =
+    words.length > 1
+      ? tokens.findIndex(
+          ({ word }, index) =>
+            word === words[0] &&
+            words.every(
+              (part, offset) => tokens[index + offset]?.word === part,
+            ),
+        )
+      : -1;
+  const coverage = new Set(matched.map(({ word }) => word)).size / terms.size;
+  const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
+  const anchor = phrase >= 0 ? tokens[phrase] : matched[0];
+  const end = phrase >= 0 ? tokens[phrase + words.length - 1] : anchor;
+  return {
+    ...hit,
+    score,
+    snippet: centeredSnippet(
+      text,
+      anchor.index,
+      end.index + end.length - anchor.index,
+    ),
+  };
+}
+
+export function visitPdfSearchChunks(
+  source: SourceItem,
+  doc: NoscoDocument,
+  search: VisitSearchChunk,
+): void {
+  const base = { sourceId: source.id, title: source.title };
+  let index = 0;
+  for (const { paragraph, section } of paragraphs(rootSections(doc))) {
+    search(
+      {
+        ...base,
+        id: `${source.id}:body:${index++}`,
+        zone: 'body',
+        section,
+        page: paragraph.bboxes?.[0]?.page,
+      },
+      paragraph.text,
+    );
+  }
+  [...(doc.figures ?? []), ...(doc.tables ?? [])].forEach((caption, index) => {
+    search(
+      {
+        ...base,
+        id: `${source.id}:caption:${index}`,
+        zone: 'caption',
+        page: caption.bboxes?.[0]?.page,
+      },
+      caption.caption,
+    );
+  });
+  doc.references?.forEach((bib, index) => {
+    search(
+      {
+        ...base,
+        id: `${source.id}:reference:${index}`,
+        zone: 'reference',
+        section: 'References',
+        page: bib.bboxes?.[0]?.page,
+      },
+      bib.raw_citation ||
+        [
+          bib.title,
+          bib.journal,
+          bib.book_title,
+          ...(bib.authors ?? []).map(
+            (author) =>
+              author.raw_name ??
+              [author.first_name, author.last_name].filter(Boolean).join(' '),
+          ),
+        ]
+          .filter(Boolean)
+          .join(' '),
+    );
+  });
+}
+
+export function visitHighlightSearchChunks(
+  source: SourceItem,
+  search: VisitSearchChunk,
+): void {
+  const base = { sourceId: source.id, title: source.title };
+  for (const highlight of source.highlights) {
+    search(
+      {
+        ...base,
+        id: `${source.id}:highlight:${highlight.id}`,
+        highlightId: highlight.id,
+        zone: 'highlight',
+        section: highlight.section,
+        page: highlight.page,
+      },
+      [highlight.text, highlight.annotation].filter(Boolean).join(' '),
+    );
+  }
+}
+
+export function abstractSearchChunk(
+  source: Pick<SourceItem, 'id' | 'title'>,
+  page?: number,
+): SemanticSearchChunk {
+  return {
+    sourceId: source.id,
+    title: source.title,
+    id: `${source.id}:abstract`,
+    zone: 'abstract',
+    page,
+  };
+}
+
+export interface SemanticSearchNote {
+  path: string;
+  title: string;
+  content: string;
+}
+
+export function noteSearchChunk(note: SemanticSearchNote): SemanticSearchChunk {
+  return {
+    id: `note:${note.path}`,
+    notePath: note.path,
+    title: note.title,
+    zone: 'note',
+  };
+}
+
 export function searchSemanticProject(
   query: string,
   sources: SourceItem[],
   indicesBySourceId: Record<string, SemanticPdfIndex>,
   options?: {
     zones?: SemanticSearchHit['zone'][];
-    notes?: Array<{ path: string; title: string; content: string }>;
+    notes?: SemanticSearchNote[];
     limit?: number;
   },
 ): SemanticSearchHit[] {
@@ -928,129 +1122,23 @@ export function searchSemanticProject(
   const terms = new Set(words);
   const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
   const hits: SemanticSearchHit[] = [];
-  function search(
-    hit: Omit<SemanticSearchHit, 'snippet' | 'score'>,
-    content?: string,
-  ) {
-    if (!content || !zones.has(hit.zone)) return;
+  function search(chunk: SemanticSearchChunk, content?: string) {
+    if (!content || !zones.has(chunk.zone)) return;
     const text = content.replace(/\s+/g, ' ').trim();
-    const tokens = searchTokens(text);
-    const matched = tokens.filter(({ word }) => terms.has(word));
-    if (!matched.length) return;
-    const phrase =
-      words.length > 1
-        ? tokens.findIndex(
-            ({ word }, index) =>
-              word === words[0] &&
-              words.every(
-                (part, offset) => tokens[index + offset]?.word === part,
-              ),
-          )
-        : -1;
-    const coverage = new Set(matched.map(({ word }) => word)).size / terms.size;
-    const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
-    const anchor = phrase >= 0 ? tokens[phrase] : matched[0];
-    const end = phrase >= 0 ? tokens[phrase + words.length - 1] : anchor;
-    hits.push({
-      ...hit,
-      score,
-      snippet: centeredSnippet(
-        text,
-        anchor.index,
-        end.index + end.length - anchor.index,
-      ),
-    });
+    const hit = scoreSemanticSearchChunk(chunk, text, words, terms);
+    if (hit) hits.push(hit);
   }
   for (const source of sources) {
     const doc = indicesBySourceId[source.id]?.document;
-    const base = { sourceId: source.id, title: source.title };
     search(
-      {
-        ...base,
-        id: `${source.id}:abstract`,
-        zone: 'abstract',
-        page: doc?.page_count ? 1 : undefined,
-      },
+      abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
       doc?.header.abstract_text || source.abstract,
     );
-    if (doc) {
-      let index = 0;
-      for (const { paragraph, section } of paragraphs(rootSections(doc))) {
-        search(
-          {
-            ...base,
-            id: `${source.id}:body:${index++}`,
-            zone: 'body',
-            section,
-            page: paragraph.bboxes?.[0]?.page,
-          },
-          paragraph.text,
-        );
-      }
-      [...(doc.figures ?? []), ...(doc.tables ?? [])].forEach(
-        (caption, index) => {
-          search(
-            {
-              ...base,
-              id: `${source.id}:caption:${index}`,
-              zone: 'caption',
-              page: caption.bboxes?.[0]?.page,
-            },
-            caption.caption,
-          );
-        },
-      );
-      doc.references?.forEach((bib, index) => {
-        search(
-          {
-            ...base,
-            id: `${source.id}:reference:${index}`,
-            zone: 'reference',
-            section: 'References',
-            page: bib.bboxes?.[0]?.page,
-          },
-          bib.raw_citation ||
-            [
-              bib.title,
-              bib.journal,
-              bib.book_title,
-              ...(bib.authors ?? []).map(
-                (author) =>
-                  author.raw_name ??
-                  [author.first_name, author.last_name]
-                    .filter(Boolean)
-                    .join(' '),
-              ),
-            ]
-              .filter(Boolean)
-              .join(' '),
-        );
-      });
-    }
-    for (const highlight of source.highlights) {
-      search(
-        {
-          ...base,
-          id: `${source.id}:highlight:${highlight.id}`,
-          highlightId: highlight.id,
-          zone: 'highlight',
-          section: highlight.section,
-          page: highlight.page,
-        },
-        [highlight.text, highlight.annotation].filter(Boolean).join(' '),
-      );
-    }
+    if (doc) visitPdfSearchChunks(source, doc, search);
+    visitHighlightSearchChunks(source, search);
   }
   for (const note of options?.notes ?? []) {
-    search(
-      {
-        id: `note:${note.path}`,
-        notePath: note.path,
-        title: note.title,
-        zone: 'note',
-      },
-      note.content,
-    );
+    search(noteSearchChunk(note), note.content);
   }
   return hits
     .sort((a, b) => b.score - a.score)

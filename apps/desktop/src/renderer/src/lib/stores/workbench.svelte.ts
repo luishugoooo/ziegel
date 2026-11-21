@@ -11,6 +11,34 @@ import {
 } from '@maple/shared';
 import type { NoteUpdatedEvent, ProjectSnapshot } from '../../../../shared/ipc';
 
+import {
+  clampSplitRatio,
+  loadWorkspaceLayout,
+  saveWorkspaceLayout,
+  tabId,
+} from '../workspace-layout';
+
+function sameCitationFields(before: SourceItem, after: SourceItem) {
+  return (
+    before.title === after.title &&
+    before.year === after.year &&
+    before.doi === after.doi &&
+    before.arxivId === after.arxivId &&
+    before.isbn === after.isbn &&
+    before.pdfPath === after.pdfPath &&
+    before.pdfSha256 === after.pdfSha256 &&
+    before.authors.length === after.authors.length &&
+    before.authors.every((author, index) => {
+      const other = after.authors[index];
+      return (
+        author.first === other.first &&
+        author.last === other.last &&
+        author.literal === other.literal
+      );
+    })
+  );
+}
+
 export type PaneId = 'left' | 'right';
 export type Tab =
   | { kind: 'pdf' | 'source'; sourceId: string }
@@ -37,13 +65,6 @@ interface Toast {
 const emptyPane = (): Pane => ({ tabs: [], activeId: null });
 export const siblingPane = (pane: PaneId): PaneId =>
   pane === 'left' ? 'right' : 'left';
-export function tabId(tab: Tab) {
-  if ('sourceId' in tab) return `${tab.kind}:${tab.sourceId}`;
-  if ('notePath' in tab) return `note:${tab.notePath}`;
-  if ('filePath' in tab) return `${tab.kind}:${tab.filePath}`;
-  return tab.kind;
-}
-
 export function errorMessage(error: unknown) {
   return error instanceof Error
     ? error.message.replace(
@@ -168,16 +189,19 @@ class Workbench {
 
   private acceptSnapshot(snapshot: ProjectSnapshot | null) {
     const previous = this.snapshot;
-    if (
+    const switched =
       previous?.project.meta.id !== snapshot?.project.meta.id ||
-      previous?.path !== snapshot?.path
-    ) {
+      previous?.path !== snapshot?.path;
+    let sourcesChanged = switched;
+    if (switched) {
+      this.persistLayout();
+      const layout = snapshot && loadWorkspaceLayout(snapshot);
       this.generation++;
       this.clearCompiles();
-      this.left = emptyPane();
-      this.right = null;
-      this.focusedPane = 'left';
-      this.splitRatio = 0.5;
+      this.left = layout?.left ?? emptyPane();
+      this.right = layout?.right ?? null;
+      this.focusedPane = layout?.focusedPane ?? 'left';
+      this.splitRatio = layout?.splitRatio ?? 0.5;
       this.draggedTab = null;
       this.pdfJumpTargets = {};
       this.semanticIndices = {};
@@ -192,8 +216,11 @@ class Workbench {
       const sources = new Map(
         snapshot.project.sources.map((source) => [source.id, source]),
       );
+      sourcesChanged =
+        previous.project.sources.length !== snapshot.project.sources.length;
       for (const before of previous.project.sources) {
         const after = sources.get(before.id);
+        if (!after || !sameCitationFields(before, after)) sourcesChanged = true;
         if (
           !after ||
           before.pdfPath !== after.pdfPath ||
@@ -205,7 +232,7 @@ class Workbench {
       }
     }
     this.snapshot = snapshot;
-    if (snapshot) void this.refreshCitationGraph();
+    if (snapshot && sourcesChanged) void this.refreshCitationGraph();
   }
 
   private closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
@@ -223,13 +250,42 @@ class Workbench {
       ]);
     const before = knownTabs(previous);
     const after = knownTabs(next);
+    let removed = false;
     for (const pane of [this.left, this.right]) {
       if (!pane) continue;
       for (const tab of [...pane.tabs]) {
-        if (before.has(tab.id) && !after.has(tab.id))
+        if (before.has(tab.id) && !after.has(tab.id)) {
           this.detachTab(pane, tab.id);
+          removed = true;
+        }
       }
     }
+    if (removed) this.persistLayout();
+  }
+
+  private persistLayout() {
+    const projectId = this.snapshot?.project.meta.id;
+    if (projectId)
+      saveWorkspaceLayout(
+        projectId,
+        this.left,
+        this.right,
+        this.focusedPane,
+        this.splitRatio,
+      );
+  }
+
+  focusPane(pane: PaneId) {
+    if (this.focusedPane === pane) return;
+    this.focusedPane = pane;
+    this.persistLayout();
+  }
+
+  setSplitRatio(ratio: number) {
+    const clamped = clampSplitRatio(ratio);
+    if (this.splitRatio === clamped) return;
+    this.splitRatio = clamped;
+    this.persistLayout();
   }
 
   private clearCompiles() {
@@ -300,6 +356,7 @@ class Workbench {
     if (pin) tab.preview = false;
     pane.activeId = id;
     this.focusedPane = paneId;
+    this.persistLayout();
   }
 
   openTab(
@@ -353,6 +410,7 @@ class Workbench {
   splitRight() {
     this.ensurePane('right');
     this.focusedPane = 'right';
+    this.persistLayout();
   }
 
   private detachTab(pane: Pane, id: string) {
@@ -386,15 +444,20 @@ class Workbench {
   closeTab(paneId: PaneId, id: string) {
     const pane = this[paneId];
     const tab = pane?.tabs.find((entry) => entry.id === id);
-    if (pane && tab && this.confirmClose([tab])) this.detachTab(pane, id);
+    if (pane && tab && this.confirmClose([tab])) {
+      this.detachTab(pane, id);
+      this.persistLayout();
+    }
   }
 
   closeOthers(paneId: PaneId) {
     const pane = this[paneId];
     if (!pane?.activeId) return;
     const others = pane.tabs.filter((tab) => tab.id !== pane.activeId);
-    if (this.confirmClose(others))
+    if (this.confirmClose(others)) {
       pane.tabs = pane.tabs.filter((tab) => tab.id === pane.activeId);
+      this.persistLayout();
+    }
   }
 
   closePane(paneId: PaneId) {
@@ -403,6 +466,7 @@ class Workbench {
     this.right = null;
     this.focusedPane = 'left';
     this.splitRatio = 0.5;
+    this.persistLayout();
   }
 
   setTabDirty(tab: Tab | string, dirty: boolean) {

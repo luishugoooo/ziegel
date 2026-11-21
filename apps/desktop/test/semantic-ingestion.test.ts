@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { NoscoDocument } from '@maple/shared';
 import { NoscoService } from '../src/main/nosco-service';
 import { extractPdfFallback } from '../src/main/pdf-fallback';
@@ -351,4 +359,340 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
   expect(await readFile(join(root, '.maple/cache/.gitignore'), 'utf8')).toBe(
     '*\n',
   );
+});
+
+test('reuses disk-parsed PDFs and citation graphs, then updates search incrementally', async () => {
+  const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
+  const project = await projects.createProject(root, 'Research');
+  const source = await projects.addSource({
+    title: 'Paper',
+    localPdfPath: pdf,
+  });
+  const cache = join(root, '.maple/cache', `${source.pdfSha256}.json`);
+  const writer = new SemanticIndexService(projects, new TestNosco());
+  await writer.reindex(source.id);
+  const semantic = new SemanticIndexService(projects, new TestNosco());
+  const index = await semantic.getIndex(source.id);
+  expect(index?.document).toEqual(document);
+  await rm(cache);
+  expect(await semantic.getIndex(source.id)).toBe(index);
+  const graph = await semantic.getCitationGraph();
+  expect(await semantic.getCitationGraph()).toBe(graph);
+  await projects.createNote('notes/background.md', '# Notes\nPaleobotany');
+  expect(await semantic.getCitationGraph()).toBe(graph);
+  expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
+  expect(await semantic.search('Maple', ['body'])).toHaveLength(1);
+
+  // Removing the backing files outside Maple makes a full rebuild observable.
+  await rm(join(root, 'notes/background.md'));
+  const reference = await projects.addSource({
+    title: 'Earlier research',
+    doi: '10.1234/reference',
+  });
+  const updatedGraph = await semantic.getCitationGraph();
+  expect(updatedGraph).not.toBe(graph);
+  expect(updatedGraph.referencesBySource[source.id]).toMatchObject([
+    { matchedSourceId: reference.id },
+  ]);
+  const linked = await projects.ensureLinkedNote(source.id);
+  await projects.writeNote(linked.path, '# Fieldwork\nDendrochronology');
+  expect(await semantic.search('Dendrochronology', ['note'])).toHaveLength(1);
+  expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
+  const highlight = await projects.addHighlight(source.id, {
+    page: 1,
+    text: 'Evergreen',
+    color: 'amber',
+    rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+  });
+  expect(await semantic.search('Evergreen', ['highlight'])).toHaveLength(1);
+  await projects.updateHighlight(source.id, highlight.id, {
+    text: 'Deciduous',
+  });
+  expect(await semantic.search('Evergreen', ['highlight'])).toEqual([]);
+  expect(await semantic.search('Deciduous', ['highlight'])).toHaveLength(1);
+  expect(await semantic.getCitationGraph()).toBe(updatedGraph);
+  await projects.renameNote(linked.path, 'notes/fieldwork.md');
+  expect(await semantic.search('Dendrochronology', ['note'])).toMatchObject([
+    { notePath: 'notes/fieldwork.md' },
+  ]);
+  await projects.deleteNote('notes/fieldwork.md');
+  expect(await semantic.search('Dendrochronology', ['note'])).toEqual([]);
+
+  class UpdatedNosco extends TestNosco {
+    async processFulltext() {
+      return {
+        ...document,
+        body: [{ elements: [{ Paragraph: { text: 'Photosynthesis' } }] }],
+      };
+    }
+  }
+  // A second source with new PDF content exercises completion on an already-built search index.
+  const latestPdf = join(dir, 'updated.pdf');
+  await writeFile(latestPdf, '%PDF-1.6\n');
+  const latest = await projects.addSource({
+    title: 'Second paper',
+    localPdfPath: latestPdf,
+  });
+  const live = new SemanticIndexService(projects, new UpdatedNosco());
+  expect(await live.search('Photosynthesis', ['body'])).toEqual([]);
+  const beforeParse = await live.getCitationGraph();
+  await live.reindex(latest.id);
+  expect(await live.search('Photosynthesis', ['body'])).toMatchObject([
+    { sourceId: latest.id },
+  ]);
+  expect(await live.getCitationGraph()).not.toBe(beforeParse);
+  await projects.closeProject();
+  expect(await live.search('Photosynthesis')).toEqual([]);
+  expect(await live.getIndex(latest.id)).toBeNull();
+  await projects.openRecent(project.project.meta.id);
+  expect(await live.search('Photosynthesis', ['body'])).toHaveLength(1);
+  expect(await semantic.search('Paleobotany', ['note'])).toEqual([]);
+});
+
+test('copies sources with cached PDFs, rebased highlights and collision-safe note assets', async () => {
+  const registryDir = join(dir, 'registry');
+  let parses = 0;
+  const attachedIds: string[] = [];
+  class CountingNosco extends TestNosco {
+    async processFulltext() {
+      parses++;
+      return document;
+    }
+  }
+  const projects = new ProjectManager({
+    registryDir,
+    getProjectsDir: () => join(dir, 'managed'),
+    onPdfAttached: (projectId, sourceId) => {
+      attachedIds.push(sourceId);
+      attached.push(semantic.indexSource(sourceId, { projectId }));
+    },
+  });
+  const semantic = new SemanticIndexService(projects, new CountingNosco());
+  const origin = await projects.createManagedProject('Origin');
+  const original = await projects.addSource({
+    title: 'A red maple',
+    doi: '10.1234/origin',
+    localPdfPath: pdf,
+    tags: ['tree'],
+  });
+  const plain = await projects.addSource({ title: 'Paper without a PDF' });
+  const highlight = await projects.addHighlight(original.id, {
+    page: 2,
+    text: 'Quoted observation',
+    color: 'amber',
+    rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+  });
+  const note = `notes/${original.citekey}.md`;
+  await projects.renameNote(note, 'notes/nested/reading.md');
+  const pngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMl8AAAAASUVORK5CYII=';
+  const figure = await semantic.clipFigure({
+    sourceId: original.id,
+    page: 4,
+    pngBase64,
+  });
+  const filename = basename(figure.imagePath);
+  await projects.writeNote(
+    figure.notePath,
+    [
+      await projects.readNote(figure.notePath),
+      `![relative](../assets/${filename})`,
+      `[download](<notes/assets/${filename}>)`,
+      `<img src="notes/assets/${filename}">`,
+      `[loose](maple://source/${original.id}?page=3&hl=${highlight.id})`,
+    ].join('\n'),
+  );
+  await Promise.all(attached);
+  expect(parses).toBe(1);
+
+  const destination = await projects.createProject(root, 'Destination');
+  const collection = await projects.addCollection({ name: 'Copied' });
+  await mkdir(join(root, 'notes/assets'), { recursive: true });
+  await writeFile(join(root, figure.imagePath), 'existing asset');
+  await writeFile(
+    join(root, `sources/${original.citekey}.pdf`),
+    'existing PDF',
+  );
+  await projects.createNote(note, '# Existing note');
+  await rm(join(registryDir, 'recent-projects.json'));
+  expect(await semantic.search('Maple')).toEqual([]);
+
+  const input = {
+    fromProjectId: origin.project.meta.id,
+    sourceIds: [original.id, original.id, plain.id],
+    targetCollectionId: collection.id,
+  };
+  const result = await projects.copySourcesFromProject(input);
+  expect(result.skipped).toEqual([]);
+  expect(result.copied).toHaveLength(2);
+  const [source] = result.copied;
+  expect(source).toMatchObject({
+    title: original.title,
+    doi: original.doi,
+    tags: ['tree'],
+    collectionIds: [collection.id],
+    pdfSha256: original.pdfSha256,
+  });
+  expect(source.id).not.toBe(original.id);
+  expect(source.pdfPath).not.toBe(original.pdfPath);
+  expect(source.notePath).not.toBe(note);
+  expect(await projects.readNote(note)).toBe('# Existing note');
+  expect(await readFile(join(root, figure.imagePath), 'utf8')).toBe(
+    'existing asset',
+  );
+  expect(await readFile(join(root, source.pdfPath ?? ''), 'utf8')).toBe(
+    await readFile(pdf, 'utf8'),
+  );
+  const relativeCache = `.maple/cache/${original.pdfSha256}.json`;
+  expect(await readFile(join(root, relativeCache), 'utf8')).toBe(
+    await readFile(join(origin.path, relativeCache), 'utf8'),
+  );
+  expect(await readFile(join(root, '.maple/cache/.gitignore'), 'utf8')).toBe(
+    '*\n',
+  );
+  expect(attachedIds).toEqual([original.id]);
+  expect(await semantic.search('Maple', ['body'])).toMatchObject([
+    { sourceId: source.id },
+  ]);
+  expect(parses).toBe(1);
+  const [copiedHighlight] = source.highlights;
+  expect(copiedHighlight).toMatchObject({
+    sourceId: source.id,
+    text: highlight.text,
+  });
+  expect(copiedHighlight.id).not.toBe(highlight.id);
+  const markdown = await projects.readNote(source.notePath ?? '');
+  expect(markdown).toContain(`<!-- maple:hl:${copiedHighlight.id} -->`);
+  expect(markdown).toContain(`<!-- /maple:hl:${copiedHighlight.id} -->`);
+  expect(markdown).toContain(
+    `maple://source/${source.id}?page=3&hl=${copiedHighlight.id}`,
+  );
+  expect(markdown).not.toContain(original.id);
+  const asset = /!\[relative\]\((assets\/[^)]+)\)/.exec(markdown)?.[1];
+  expect(asset).toBeDefined();
+  expect(markdown).toContain(`<img src="${asset}">`);
+  expect(markdown).toContain(`[download](<${asset}>)`);
+  expect(await readFile(join(root, 'notes', asset ?? ''))).toEqual(
+    Buffer.from(pngBase64, 'base64'),
+  );
+
+  const duplicating = { ...input, sourceIds: [original.id] };
+  expect(await projects.copySourcesFromProject(duplicating)).toEqual({
+    copied: [],
+    skipped: [
+      {
+        sourceId: original.id,
+        title: original.title,
+        reason: 'Identical PDF content',
+        existingSourceId: source.id,
+      },
+    ],
+  });
+  const graph = await semantic.getCitationGraph();
+  const existingFiles = await readdir(join(root, 'sources'));
+  await expect(
+    projects.copySourcesFromProject({
+      ...duplicating,
+      forceDuplicate: true,
+      sourceIds: [original.id, 'missing'],
+    }),
+  ).rejects.toThrow('Source not found');
+  expect(await readdir(join(root, 'sources'))).toEqual(existingFiles);
+  expect(await semantic.getCitationGraph()).toBe(graph);
+  const replacementIndex = {
+    ...JSON.parse(await readFile(join(origin.path, relativeCache), 'utf8')),
+    document: {
+      ...document,
+      body: [{ elements: [{ Paragraph: { text: 'Xylem transport' } }] }],
+    },
+  };
+  await writeFile(
+    join(origin.path, relativeCache),
+    JSON.stringify(replacementIndex),
+  );
+  const withoutHighlights = (
+    await projects.copySourcesFromProject({
+      ...duplicating,
+      forceDuplicate: true,
+      includeHighlights: false,
+    })
+  ).copied[0];
+  expect(await semantic.getCitationGraph()).not.toBe(graph);
+  expect(await semantic.search('Maple', ['body'])).toEqual([]);
+  expect(await semantic.search('Xylem', ['body'])).toMatchObject([
+    { sourceId: source.id },
+    { sourceId: withoutHighlights.id },
+  ]);
+  expect(withoutHighlights.citekey).not.toBe(source.citekey);
+  expect(withoutHighlights.highlights).toEqual([]);
+  const stripped = await projects.readNote(withoutHighlights.notePath ?? '');
+  expect(stripped).not.toContain('Quoted observation');
+  expect(stripped).not.toContain('maple:hl:');
+  expect(stripped).toContain(
+    `[loose](maple://source/${withoutHighlights.id}?page=3)`,
+  );
+  const withoutNote = (
+    await projects.copySourcesFromProject({
+      ...duplicating,
+      forceDuplicate: true,
+      includeNote: false,
+    })
+  ).copied[0];
+  expect(withoutNote.notePath).toBeUndefined();
+  expect(withoutNote.highlights).toHaveLength(1);
+  expect(attachedIds).toEqual([original.id]);
+  expect(
+    await projects.listProjectSources(destination.project.meta.id),
+  ).toHaveLength(4);
+  await expect(
+    projects.copySourcesFromProject({
+      ...input,
+      targetCollectionId: 'missing',
+    }),
+  ).rejects.toThrow('Collection not found');
+  await expect(
+    projects.copySourcesFromProject({
+      ...input,
+      fromProjectId: destination.project.meta.id,
+    }),
+  ).rejects.toThrow('Choose a different source project.');
+});
+
+test('requests indexing after committing a copied PDF with no source cache', async () => {
+  let indexCopies = false;
+  let parses = 0;
+  class CountingNosco extends TestNosco {
+    async processFulltext() {
+      parses++;
+      return document;
+    }
+  }
+  const projects = new ProjectManager({
+    registryDir: join(dir, 'registry'),
+    onPdfAttached: (projectId, sourceId) => {
+      if (indexCopies)
+        attached.push(semantic.indexSource(sourceId, { projectId }));
+    },
+  });
+  const semantic = new SemanticIndexService(projects, new CountingNosco());
+  const origin = await projects.createProject(join(dir, 'origin'), 'Origin');
+  const source = await projects.addSource({
+    title: 'Unindexed paper',
+    localPdfPath: pdf,
+  });
+  await projects.createProject(root, 'Destination');
+  indexCopies = true;
+  const {
+    copied: [copy],
+  } = await projects.copySourcesFromProject({
+    fromProjectId: origin.project.meta.id,
+    sourceIds: [source.id],
+  });
+  expect(attached).toHaveLength(1);
+  await Promise.all(attached);
+  expect(parses).toBe(1);
+  expect(await semantic.getIndex(copy.id)).toMatchObject({
+    engine: 'nosco',
+    sha256: copy.pdfSha256,
+  });
 });

@@ -15,7 +15,9 @@ import {
   isAbsolute,
   join,
   posix,
+  relative,
   resolve,
+  sep,
 } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -41,6 +43,7 @@ import {
   type PdfImportResult,
   type ProjectData,
   type ProjectRegistryEntry,
+  parseMapleLink,
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
@@ -50,11 +53,14 @@ import {
 import type {
   ClipFigureResult,
   CollectionInput,
+  CopySourcesFromProjectInput,
+  CopySourcesFromProjectResult,
   HighlightInput,
   ImportPdfOptions,
   NoteUpdatedEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
+  SkippedCopySource,
   SourceFields,
   SourceInput,
   SourceUpgradedEvent,
@@ -104,6 +110,7 @@ interface OpenProject {
 
 interface ProjectManagerOptions {
   registryDir: string;
+  getProjectsDir?: () => Promise<string | undefined> | string | undefined;
   nosco?: NoscoService;
   onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
   onPdfAttached?: (projectId: string, sourceId: string) => void;
@@ -114,6 +121,34 @@ interface ProjectManagerOptions {
 
 const now = () => new Date().toISOString();
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+interface ProjectListener {
+  onProjectUpdated?: (
+    event: ProjectUpdatedEvent,
+    updatedPdfHashes?: ReadonlySet<string>,
+  ) => void;
+  onNoteUpdated?: (event: NoteUpdatedEvent) => void;
+}
+
+export function slugifyProjectName(name: string): string {
+  return (
+    name
+      .normalize('NFKD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64)
+      .replace(/-$/, '') || 'project'
+  );
+}
+
+function isInsideDir(targetPath: string, rootDir: string): boolean {
+  const path = relative(rootDir, targetPath);
+  return Boolean(
+    path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path),
+  );
+}
 
 function requiredName(value: string): string {
   if (!value.trim()) throw new Error('A name is required.');
@@ -255,8 +290,130 @@ async function stagePdf(
   }
 }
 
+function availableCitekey(source: SourceItem, sources: SourceItem[]) {
+  // Keep filenames bounded even when imported titles or author names are unusually long.
+  return generateCitekey(
+    {
+      ...source,
+      title: source.title.slice(0, 80),
+      authors: source.authors.slice(0, 1).map(({ first, last, literal }) => ({
+        first,
+        last: last.slice(0, 80),
+        literal: literal?.slice(0, 80),
+      })),
+    },
+    sources.map(({ citekey }) => citekey),
+  );
+}
+
+async function availableCopyPath(
+  root: string,
+  path: string,
+  kind: 'sources' | 'notes' | 'assets',
+  used: Set<string>,
+  suffix: string,
+) {
+  const extension = posix.extname(path);
+  const stem = path.slice(0, -extension.length);
+  for (let attempt = 0; ; attempt++) {
+    const candidate =
+      attempt === 0
+        ? path
+        : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
+    const absolute = await projectPath(root, candidate, kind);
+    if (used.has(absolute) || (await fileInfo(absolute))) continue;
+    used.add(absolute);
+    return { path: candidate, absolute };
+  }
+}
+
+async function copyNoteAssets(
+  content: string,
+  fromRoot: string,
+  fromNote: string,
+  toRoot: string,
+  toNote: string,
+  files: FileChange[],
+  usedPaths: Set<string>,
+) {
+  const images =
+    /(!?\[[^\]\r\n]*\]\(\s*)(?:<([^<>\r\n]+)>|([^\s<>()]+))(?=\s|\))|(<img\b[^>]*?\s+src\s*=\s*)(["'])([^"']+)\5/gi;
+  const replacements = new Map<string, string>();
+  const assets = new Map<string, string>();
+  for (const match of content.matchAll(images)) {
+    const target = match[2] ?? match[3] ?? match[6];
+    if (replacements.has(target) || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target))
+      continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(target);
+    } catch {
+      continue;
+    }
+    const path = decoded.startsWith('notes/assets/')
+      ? posix.normalize(decoded)
+      : posix.join(posix.dirname(fromNote), decoded);
+    if (!/^notes\/assets\/[^/]+\.png$/i.test(path)) continue;
+    let copied = assets.get(path);
+    if (!copied) {
+      const absolute = await projectPath(fromRoot, path, 'assets');
+      const bytes = await readFile(absolute).catch((error) => {
+        if (!isMissing(error)) throw error;
+      });
+      if (!bytes) continue;
+      const destination = await availableCopyPath(
+        toRoot,
+        path,
+        'assets',
+        usedPaths,
+        randomUUID().slice(0, 8),
+      );
+      files.push({ path: destination.absolute, content: bytes });
+      copied = destination.path;
+      assets.set(path, copied);
+    }
+    replacements.set(
+      target,
+      posix
+        .relative(posix.dirname(toNote), copied)
+        .split('/')
+        .map((part) =>
+          encodeURIComponent(part).replace(
+            /[()']/g,
+            (char) => `%${char.charCodeAt(0).toString(16)}`,
+          ),
+        )
+        .join('/'),
+    );
+  }
+  return content.replace(
+    images,
+    (image, markdown, angleHref, href, html, quote, src) => {
+      const replacement = replacements.get(angleHref ?? href ?? src);
+      if (!replacement) return image;
+      return markdown
+        ? `${markdown}${angleHref ? `<${replacement}>` : replacement}`
+        : `${html}${quote}${replacement}${quote}`;
+    },
+  );
+}
+
 export class ProjectManager {
   private active?: OpenProject;
+  private readonly listeners = new Set<ProjectListener>();
+  private readonly noteSummaryCache = new Map<
+    string,
+    { mtimeMs: number; title: string; updatedAt: string }
+  >();
+
+  addListener(listener: ProjectListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private get wantsProjectUpdates() {
+    return this.options.onProjectUpdated || this.listeners.size > 0;
+  }
   private queue = Promise.resolve();
   private readonly registryPath: string;
 
@@ -289,7 +446,10 @@ export class ProjectManager {
       await readFile(await projectPath(root, projectFile), 'utf8'),
     );
     if (
-      !data.meta?.id ||
+      typeof data.meta?.id !== 'string' ||
+      !data.meta.id ||
+      typeof data.meta.name !== 'string' ||
+      typeof data.meta.createdAt !== 'string' ||
       !Array.isArray(data.collections) ||
       !Array.isArray(data.sources)
     ) {
@@ -313,20 +473,52 @@ export class ProjectManager {
     project: OpenProject,
     path: string,
     content?: string,
+    sourceIds?: Map<string, string>,
   ): Promise<NoteSummary> {
     const absolute = await projectPath(project.path, path, 'notes');
     const info = await fileInfo(absolute);
     if (!info) throw new Error(`Note not found: ${path}`);
     const name = basename(path, extname(path));
-    const text = content ?? (await readFile(absolute, 'utf8'));
+    let cached =
+      project === this.active ? this.noteSummaryCache.get(path) : undefined;
+    if (content !== undefined || cached?.mtimeMs !== info.mtimeMs) {
+      const text = content ?? (await readFile(absolute, 'utf8'));
+      cached = {
+        mtimeMs: info.mtimeMs,
+        title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
+        updatedAt: info.mtime.toISOString(),
+      };
+      if (project === this.active) this.noteSummaryCache.set(path, cached);
+    }
     return {
       path,
       name,
-      title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
-      sourceId: project.data.sources.find((source) => source.notePath === path)
-        ?.id,
-      updatedAt: info.mtime.toISOString(),
+      title: cached.title,
+      updatedAt: cached.updatedAt,
+      sourceId: sourceIds
+        ? sourceIds.get(path)
+        : project.data.sources.find((source) => source.notePath === path)?.id,
     };
+  }
+
+  private async noteSummaries(project: OpenProject) {
+    const paths = await listFiles(project.path, 'notes');
+    if (project === this.active) {
+      const existing = new Set(paths);
+      for (const path of this.noteSummaryCache.keys()) {
+        if (!existing.has(path)) this.noteSummaryCache.delete(path);
+      }
+    }
+    const sourceIds = new Map<string, string>();
+    for (const source of project.data.sources) {
+      if (source.notePath && !sourceIds.has(source.notePath))
+        sourceIds.set(source.notePath, source.id);
+    }
+    return Promise.all(
+      paths.map((path) =>
+        this.noteSummary(project, path, undefined, sourceIds),
+      ),
+    );
   }
 
   private async typstSummary(
@@ -344,9 +536,7 @@ export class ProjectManager {
 
   private async snapshot(project: OpenProject): Promise<ProjectSnapshot> {
     const [notes, typstFiles] = await Promise.all([
-      listFiles(project.path, 'notes').then((paths) =>
-        Promise.all(paths.map((path) => this.noteSummary(project, path))),
-      ),
+      this.noteSummaries(project),
       listFiles(project.path, 'typst').then((paths) =>
         Promise.all(paths.map((path) => this.typstSummary(project, path))),
       ),
@@ -362,12 +552,16 @@ export class ProjectManager {
   private notifyProject(
     project: OpenProject | undefined,
     snapshot: ProjectSnapshot | null,
+    updatedPdfHashes?: ReadonlySet<string>,
   ) {
-    this.options.onProjectUpdated?.({
+    const event = {
       projectId: project?.data.meta.id ?? null,
       activeProjectId: this.active?.data.meta.id ?? null,
       snapshot,
-    });
+    };
+    this.options.onProjectUpdated?.(event);
+    for (const listener of this.listeners)
+      listener.onProjectUpdated?.(event, updatedPdfHashes);
   }
 
   private notifyNote(
@@ -375,11 +569,13 @@ export class ProjectManager {
     path: string,
     content: string | null,
   ) {
-    this.options.onNoteUpdated?.({
+    const event = {
       projectId: project.data.meta.id,
       path,
       content,
-    });
+    };
+    this.options.onNoteUpdated?.(event);
+    for (const listener of this.listeners) listener.onNoteUpdated?.(event);
   }
 
   private async save(
@@ -387,6 +583,10 @@ export class ProjectManager {
     data: ProjectData,
     files: FileChange[] = [],
     sourcesChanged = false,
+    changes?: {
+      note?: { path: string; content: string };
+      updatedPdfHashes?: ReadonlySet<string>;
+    },
   ) {
     data.meta.updatedAt = now();
     const metadata = await projectPath(project.path, projectFile);
@@ -397,72 +597,109 @@ export class ProjectManager {
       });
     await commitFiles([...files, { path: metadata, content: json(data) }]);
     project.data = data;
-    if (this.options.onProjectUpdated)
-      this.notifyProject(project, await this.snapshot(project));
+    if (changes?.note)
+      await this.noteSummary(project, changes.note.path, changes.note.content);
+    if (this.wantsProjectUpdates)
+      this.notifyProject(
+        project,
+        await this.snapshot(project),
+        changes?.updatedPdfHashes,
+      );
   }
 
   createProject(path: string, name: string): Promise<ProjectSnapshot> {
+    return this.run(() => this.create(path, requiredName(name)));
+  }
+
+  createManagedProject(name: string): Promise<ProjectSnapshot> {
     return this.run(async () => {
       const projectName = requiredName(name);
-      const location = resolve(path);
-      await mkdir(location, { recursive: true });
-      const root = await realpath(location);
-      if (await fileInfo(await projectPath(root, projectFile)))
-        throw new Error('A Maple project already exists in this folder.');
-      const createdAt = now();
-      const project = {
-        path: root,
-        data: {
-          meta: {
-            id: randomUUID(),
-            name: projectName,
-            createdAt,
-            updatedAt: createdAt,
-            version: 1,
-          },
-          collections: [],
-          sources: [],
-        },
-      };
-      const paths = await Promise.all([
-        projectPath(root, 'references.bib'),
-        projectPath(root, 'typst/main.typ', 'typst'),
-        projectPath(root, projectFile),
-        projectPath(root, 'sources/.maple-init'),
-        projectPath(root, 'notes/.maple-init'),
-      ]);
-      const [bib, starter, metadata, sources, notes] = paths;
-      if ((await fileInfo(bib)) || (await fileInfo(starter))) {
-        throw new Error(
-          'The folder already contains references.bib or typst/main.typ.',
-        );
+      const dir = await this.options.getProjectsDir?.();
+      if (!dir) throw new Error('No managed projects folder is configured.');
+      await mkdir(dir, { recursive: true });
+      const slug = slugifyProjectName(projectName);
+      for (let suffix = 1; ; suffix++) {
+        const candidate = join(dir, suffix === 1 ? slug : `${slug}-${suffix}`);
+        if (await fileInfo(candidate)) continue;
+        try {
+          await mkdir(candidate);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+          throw error;
+        }
+        return this.create(candidate, projectName);
       }
-      await Promise.all([
-        mkdir(dirname(sources), { recursive: true }),
-        mkdir(dirname(notes), { recursive: true }),
-      ]);
-      await commitFiles([
-        { path: bib, content: generateBibtex([]) },
-        { path: starter, content: starterTypst },
-        { path: metadata, content: json(project.data) },
-        {
-          path: this.registryPath,
-          content: await this.registryWithProject(root, project.data.meta),
-        },
-      ]);
-      return this.activate(project, false);
     });
   }
 
-  private async activate(project: OpenProject, remember = true) {
-    const snapshot = await this.snapshot(project);
-    if (remember) {
-      await atomicWrite(
-        this.registryPath,
-        await this.registryWithProject(project.path, project.data.meta),
+  private async create(path: string, projectName: string) {
+    const location = resolve(path);
+    await mkdir(location, { recursive: true });
+    const root = await realpath(location);
+    if (await fileInfo(await projectPath(root, projectFile)))
+      throw new Error('A Maple project already exists in this folder.');
+    const createdAt = now();
+    const project = {
+      path: root,
+      data: {
+        meta: {
+          id: randomUUID(),
+          name: projectName,
+          createdAt,
+          updatedAt: createdAt,
+          version: 1,
+        },
+        collections: [],
+        sources: [],
+      },
+    };
+    const paths = await Promise.all([
+      projectPath(root, 'references.bib'),
+      projectPath(root, 'typst/main.typ', 'typst'),
+      projectPath(root, projectFile),
+      projectPath(root, 'sources/.maple-init'),
+      projectPath(root, 'notes/.maple-init'),
+    ]);
+    const [bib, starter, metadata, sources, notes] = paths;
+    if ((await fileInfo(bib)) || (await fileInfo(starter))) {
+      throw new Error(
+        'The folder already contains references.bib or typst/main.typ.',
       );
     }
+    await Promise.all([
+      mkdir(dirname(sources), { recursive: true }),
+      mkdir(dirname(notes), { recursive: true }),
+    ]);
+    await commitFiles([
+      { path: bib, content: generateBibtex([]) },
+      { path: starter, content: starterTypst },
+      { path: metadata, content: json(project.data) },
+      {
+        path: this.registryPath,
+        content: await this.registryWithProject(root, project.data.meta),
+      },
+    ]);
+    return this.activate(project, false);
+  }
+
+  private async activate(project: OpenProject, remember = true) {
+    const previous = this.active;
+    if (previous !== project) this.noteSummaryCache.clear();
     this.active = project;
+    let snapshot: ProjectSnapshot;
+    try {
+      snapshot = await this.snapshot(project);
+      if (remember) {
+        await atomicWrite(
+          this.registryPath,
+          await this.registryWithProject(project.path, project.data.meta),
+        );
+      }
+    } catch (error) {
+      this.active = previous;
+      this.noteSummaryCache.clear();
+      throw error;
+    }
     this.notifyProject(project, snapshot);
     return snapshot;
   }
@@ -480,11 +717,86 @@ export class ProjectManager {
   private async resolveProject(projectId?: string): Promise<OpenProject> {
     if (!projectId || this.active?.data.meta.id === projectId)
       return this.requireActive();
-    const entry = findById(await this.registry(), projectId, 'Recent project');
-    const project = await this.load(entry.path);
-    if (project.data.meta.id !== projectId)
-      throw new Error('The project in this folder has changed.');
-    return project;
+    const entry = (await this.registry()).find(({ id }) => id === projectId);
+    let project: OpenProject | undefined;
+    let loadError: unknown;
+    if (entry) {
+      try {
+        project = await this.load(entry.path);
+        if (project.data.meta.id === projectId) return project;
+      } catch (error) {
+        loadError = error;
+      }
+    }
+    const discovered = (await this.discoverManagedProjects()).find(
+      ({ data }) => data.meta.id === projectId,
+    );
+    if (discovered) return discovered;
+    if (project) throw new Error('The project in this folder has changed.');
+    if (loadError && !isMissing(loadError)) throw loadError;
+    throw new Error('Recent project not found.');
+  }
+
+  private async managedRoot() {
+    const dir = await this.options.getProjectsDir?.();
+    return dir ? realpath(dir).catch(() => resolve(dir)) : undefined;
+  }
+
+  private async discoverManagedProjects(root?: string): Promise<OpenProject[]> {
+    root ??= await this.managedRoot();
+    if (!root) return [];
+    const children = await readdir(root, { withFileTypes: true }).catch(
+      () => [],
+    );
+    const projects: OpenProject[] = [];
+    for (const child of children) {
+      if (!child.isDirectory()) continue;
+      const project = await this.load(join(root, child.name)).catch(
+        () => undefined,
+      );
+      if (project && isInsideDir(project.path, root)) projects.push(project);
+    }
+    return projects;
+  }
+
+  private async mergedRegistry(): Promise<ProjectRegistryEntry[]> {
+    const root = await this.managedRoot();
+    const entries = await this.registry();
+    const discovered = await this.discoverManagedProjects(root);
+    const merged = new Map<string, ProjectRegistryEntry>();
+    const paths = new Set<string>();
+    const recentById = new Map(entries.map((entry) => [entry.id, entry]));
+    for (const {
+      path,
+      data: { meta },
+    } of discovered) {
+      if (merged.has(meta.id) || paths.has(path)) continue;
+      merged.set(meta.id, {
+        id: meta.id,
+        name: meta.name,
+        path,
+        managed: true,
+        lastOpenedAt:
+          recentById.get(meta.id)?.lastOpenedAt ??
+          ((typeof meta.updatedAt === 'string' && meta.updatedAt) ||
+            meta.createdAt),
+      });
+      paths.add(path);
+    }
+    for (const entry of entries) {
+      if (merged.has(entry.id)) continue;
+      const canonical = await realpath(entry.path).catch(() => undefined);
+      const path = canonical ?? resolve(entry.path);
+      const managed = Boolean(root && isInsideDir(path, root));
+      if ((!canonical && managed) || paths.has(path)) continue;
+      merged.set(entry.id, { ...entry, path, managed });
+      paths.add(path);
+    }
+    return [...merged.values()].sort(
+      (a, b) =>
+        b.lastOpenedAt.localeCompare(a.lastOpenedAt) ||
+        a.name.localeCompare(b.name),
+    );
   }
 
   getActiveProject(): Promise<ProjectSnapshot | null> {
@@ -496,7 +808,7 @@ export class ProjectManager {
   }
 
   listRecentProjects(): Promise<ProjectRegistryEntry[]> {
-    return this.run(() => this.registry());
+    return this.run(() => this.mergedRegistry());
   }
 
   renameProject(name: string): Promise<ProjectSnapshot> {
@@ -517,6 +829,7 @@ export class ProjectManager {
   closeProject(): Promise<void> {
     return this.run(() => {
       this.active = undefined;
+      this.noteSummaryCache.clear();
       this.notifyProject(undefined, null);
     });
   }
@@ -543,6 +856,7 @@ export class ProjectManager {
       if (!(await dispose(project.path))) return;
       if (this.active?.data.meta.id === projectId) {
         this.active = undefined;
+        this.noteSummaryCache.clear();
         this.notifyProject(undefined, null);
       }
       await atomicWrite(this.registryPath, json(entries));
@@ -554,7 +868,7 @@ export class ProjectManager {
     ok = true,
   ): Promise<ConnectorStatusResponse> {
     return this.run(async () => {
-      const entries = await this.registry();
+      const entries = await this.mergedRegistry();
       const projects: ConnectorStatusResponse['projects'] = [];
       if (this.active) {
         const { path, data } = this.active;
@@ -866,6 +1180,14 @@ export class ProjectManager {
     });
   }
 
+  getActiveProjectLocation() {
+    return this.run(() =>
+      this.active
+        ? { projectId: this.active.data.meta.id, path: this.active.path }
+        : null,
+    );
+  }
+
   getActiveProjectContext() {
     return this.run(() =>
       this.active
@@ -902,6 +1224,250 @@ export class ProjectManager {
       if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid PDF hash.');
       source.pdfSha256 = sha256;
       await this.save(project, data);
+    });
+  }
+
+  listProjectSources(projectId: string): Promise<SourceItem[]> {
+    return this.run(async () =>
+      structuredClone((await this.resolveProject(projectId)).data.sources),
+    );
+  }
+
+  copySourcesFromProject(
+    input: CopySourcesFromProjectInput,
+  ): Promise<CopySourcesFromProjectResult> {
+    return this.run(async () => {
+      const destination = this.requireActive();
+      if (input.fromProjectId === destination.data.meta.id)
+        throw new Error('Choose a different source project.');
+      const fromProject = await this.resolveProject(input.fromProjectId);
+      const { targetCollectionId } = input;
+      const includeHighlights = input.includeHighlights ?? true;
+      const includeNote = input.includeNote ?? true;
+      const forceDuplicate = input.forceDuplicate ?? false;
+      const data = structuredClone(destination.data);
+      if (targetCollectionId !== undefined)
+        findById(data.collections, targetCollectionId, 'Collection');
+      const files: FileChange[] = [];
+      const stagedPaths: string[] = [];
+      const copiedNotes: Array<{ path: string; content: string }> = [];
+      const copiedPdfSourceIdsWithoutCache: string[] = [];
+      const copied: SourceItem[] = [];
+      const skipped: SkippedCopySource[] = [];
+      const usedPaths = new Set<string>();
+      const hashes = new Map<string, string | undefined>();
+      const updatedPdfHashes = new Set<string>();
+
+      try {
+        for (const sourceId of new Set(input.sourceIds)) {
+          const original = findById(
+            fromProject.data.sources,
+            sourceId,
+            'Source',
+          );
+          const originalPdf =
+            original.pdfPath &&
+            (await projectPath(fromProject.path, original.pdfPath, 'sources'));
+          const pdf =
+            originalPdf && (await fileInfo(originalPdf))
+              ? originalPdf
+              : undefined;
+          const originalHash =
+            original.pdfSha256 ??
+            (!forceDuplicate && pdf ? await computeFileSha256(pdf) : undefined);
+          if (!forceDuplicate) {
+            let exact: SourceItem | undefined;
+            if (originalHash) {
+              for (const source of data.sources) {
+                if (!hashes.has(source.id)) {
+                  hashes.set(
+                    source.id,
+                    source.pdfSha256 ??
+                      (source.pdfPath
+                        ? await projectPath(
+                            destination.path,
+                            source.pdfPath,
+                            'sources',
+                          )
+                            .then(computeFileSha256)
+                            .catch((error) => {
+                              if (!isMissing(error)) throw error;
+                              return undefined;
+                            })
+                        : undefined),
+                  );
+                }
+                if (hashes.get(source.id) === originalHash) {
+                  exact = source;
+                  break;
+                }
+              }
+            }
+            const match = exact
+              ? { reason: 'Identical PDF content', existingSourceId: exact.id }
+              : detectDuplicateOrPreprint(original, data.sources);
+            if (match) {
+              skipped.push({
+                sourceId,
+                title: original.title,
+                reason: match.reason,
+                existingSourceId: match.existingSourceId,
+              });
+              continue;
+            }
+          }
+
+          const timestamp = now();
+          const source: SourceItem = {
+            ...structuredClone(sourceFields(original)),
+            id: randomUUID(),
+            citekey: '',
+            title: original.title,
+            type: original.type,
+            authors: structuredClone(original.authors),
+            tags: [...original.tags],
+            collectionIds:
+              targetCollectionId === undefined ? [] : [targetCollectionId],
+            highlights: [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          source.citekey = availableCitekey(source, data.sources);
+          if (pdf) {
+            const target = await availableCopyPath(
+              destination.path,
+              `sources/${source.citekey}.pdf`,
+              'sources',
+              usedPaths,
+              source.id,
+            );
+            const staged = await stagePdf(target.absolute, {
+              localPdfPath: pdf,
+            });
+            stagedPaths.push(staged);
+            const sha256 = await computeFileSha256(staged);
+            if (originalHash && sha256 !== originalHash)
+              throw new Error('The source PDF changed during copying.');
+            source.pdfPath = target.path;
+            source.pdfSha256 = sha256;
+            files.push({ path: target.absolute, staged });
+            const relative = `.maple/cache/${sha256}.json`;
+            const cached = await readIfPresent(
+              await projectPath(fromProject.path, relative, 'cache'),
+            ).catch((error) => {
+              if (
+                (error as NodeJS.ErrnoException).code !== 'EACCES' &&
+                (error as NodeJS.ErrnoException).code !== 'EPERM'
+              )
+                throw error;
+              return undefined;
+            });
+            if (cached === undefined) {
+              copiedPdfSourceIdsWithoutCache.push(source.id);
+            } else {
+              const cache = await projectPath(
+                destination.path,
+                relative,
+                'cache',
+              );
+              const ignore = await projectPath(
+                destination.path,
+                '.maple/cache/.gitignore',
+              );
+              if (!usedPaths.has(ignore) && !(await fileInfo(ignore))) {
+                usedPaths.add(ignore);
+                files.push({ path: ignore, content: '*\n' });
+              }
+              if (!usedPaths.has(cache)) {
+                usedPaths.add(cache);
+                files.push({ path: cache, content: cached });
+                updatedPdfHashes.add(sha256);
+              }
+            }
+          }
+
+          const highlightIds = new Map<string, string>();
+          if (includeHighlights) {
+            source.highlights = original.highlights.map((highlight) => {
+              const id = randomUUID();
+              highlightIds.set(highlight.id, id);
+              return { ...structuredClone(highlight), id, sourceId: source.id };
+            });
+          }
+
+          if (includeNote && original.notePath) {
+            const originalNote = await readIfPresent(
+              await projectPath(fromProject.path, original.notePath, 'notes'),
+            );
+            if (originalNote !== undefined) {
+              const target = await availableCopyPath(
+                destination.path,
+                `notes/${source.citekey}.md`,
+                'notes',
+                usedPaths,
+                source.id.slice(0, 8),
+              );
+              let content = originalNote;
+              for (const { id } of original.highlights) {
+                const replacement = highlightIds.get(id);
+                content = replacement
+                  ? content
+                      .replaceAll(
+                        `<!-- maple:hl:${id} -->`,
+                        `<!-- maple:hl:${replacement} -->`,
+                      )
+                      .replaceAll(
+                        `<!-- /maple:hl:${id} -->`,
+                        `<!-- /maple:hl:${replacement} -->`,
+                      )
+                  : removeHighlightFromMarkdown(content, id);
+              }
+              content = content.replace(
+                /maple:\/\/source\/[^\s<>"')]+/gi,
+                (link) => {
+                  const parsed = parseMapleLink(link);
+                  if (parsed?.sourceId !== original.id) return link;
+                  const query = new URLSearchParams(
+                    link.slice(link.indexOf('?') + 1),
+                  );
+                  const highlight =
+                    parsed.highlightId && highlightIds.get(parsed.highlightId);
+                  if (highlight) query.set('hl', highlight);
+                  else query.delete('hl');
+                  return `maple://source/${encodeURIComponent(source.id)}?${query}`;
+                },
+              );
+              content = await copyNoteAssets(
+                content,
+                fromProject.path,
+                original.notePath,
+                destination.path,
+                target.path,
+                files,
+                usedPaths,
+              );
+              source.notePath = target.path;
+              files.push({ path: target.absolute, content });
+              copiedNotes.push({ path: target.path, content });
+            }
+          }
+
+          data.sources.push(source);
+          copied.push(structuredClone(source));
+        }
+        if (copied.length) {
+          await this.save(destination, data, files, true, { updatedPdfHashes });
+          for (const note of copiedNotes)
+            this.notifyNote(destination, note.path, note.content);
+          for (const sourceId of copiedPdfSourceIdsWithoutCache)
+            this.options.onPdfAttached?.(destination.data.meta.id, sourceId);
+        }
+        return { copied, skipped };
+      } finally {
+        await Promise.allSettled(
+          stagedPaths.map((path) => rm(path, { force: true })),
+        );
+      }
     });
   }
 
@@ -945,19 +1511,7 @@ export class ProjectManager {
     };
     applySourceFields(source, input);
     validateSource(data, source);
-    // Keep filenames bounded even when imported titles or author names are unusually long.
-    source.citekey = generateCitekey(
-      {
-        ...source,
-        title: source.title.slice(0, 80),
-        authors: source.authors.slice(0, 1).map(({ first, last, literal }) => ({
-          first,
-          last: last.slice(0, 80),
-          literal: literal?.slice(0, 80),
-        })),
-      },
-      data.sources.map(({ citekey }) => citekey),
-    );
+    source.citekey = availableCitekey(source, data.sources);
     const note = `notes/${source.citekey}.md`;
     if (await fileInfo(await projectPath(project.path, note, 'notes')))
       source.notePath = note;
@@ -1242,14 +1796,7 @@ export class ProjectManager {
   }
 
   listNotes(): Promise<NoteSummary[]> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      return Promise.all(
-        (await listFiles(project.path, 'notes')).map((path) =>
-          this.noteSummary(project, path),
-        ),
-      );
-    });
+    return this.run(() => this.noteSummaries(this.requireActive()));
   }
 
   listTypstFiles(): Promise<TypstFileSummary[]> {
@@ -1293,14 +1840,23 @@ export class ProjectManager {
       throw new Error(
         create ? `File already exists: ${path}` : `File not found: ${path}`,
       );
-    const data = structuredClone(project.data);
-    if (kind === 'notes') {
-      const source = data.sources.find(
-        (entry) => !entry.notePath && `notes/${entry.citekey}.md` === path,
-      );
-      if (source) source.notePath = path;
+    const sourceIndex =
+      kind === 'notes'
+        ? project.data.sources.findIndex(
+            (entry) => !entry.notePath && `notes/${entry.citekey}.md` === path,
+          )
+        : -1;
+    const files = [{ path: absolute, content }];
+    if (sourceIndex >= 0) {
+      const data = structuredClone(project.data);
+      data.sources[sourceIndex].notePath = path;
+      await this.save(project, data, files, false, { note: { path, content } });
+    } else {
+      await commitFiles(files);
+      if (kind === 'notes') await this.noteSummary(project, path, content);
+      if (this.wantsProjectUpdates)
+        this.notifyProject(project, await this.snapshot(project));
     }
-    await this.save(project, data, [{ path: absolute, content }]);
     if (kind === 'notes') this.notifyNote(project, path, content);
   }
 

@@ -1,4 +1,5 @@
-import { basename, extname } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
 import type { ConnectorServer } from './connector-server';
@@ -26,6 +27,7 @@ export function registerIpcHandlers(
   settings: SettingsStore,
   nosco: NoscoService,
   semanticIndex: SemanticIndexService,
+  defaultProjectsDir: string,
 ) {
   const window = () => {
     const owner = getWindow();
@@ -66,18 +68,51 @@ export function registerIpcHandlers(
   const startIndexing = () =>
     void semanticIndex.indexProjectInBackground().catch(console.warn);
 
+  const projectsDirInfo = (custom?: string) => ({
+    current: custom ?? defaultProjectsDir,
+    custom,
+    defaultDir: defaultProjectsDir,
+  });
+
   const handlers: MapleRequests = {
     projects: {
-      async create(name) {
-        const result = await dialog.showOpenDialog(window(), {
-          title: 'Choose a folder for your project',
-          properties: ['openDirectory', 'createDirectory'],
-        });
-        if (result.canceled) return null;
-        const project = await projects.createProject(result.filePaths[0], name);
+      async create(name, options) {
+        const folder = options?.customFolder
+          ? (
+              await dialog.showOpenDialog(window(), {
+                title: 'Choose a folder for your project',
+                properties: ['openDirectory', 'createDirectory'],
+              })
+            ).filePaths[0]
+          : undefined;
+        if (options?.customFolder && !folder) return null;
+        const project = folder
+          ? await projects.createProject(folder, name)
+          : await projects.createManagedProject(name);
         startIndexing();
         return project;
       },
+      async getProjectsDir() {
+        return projectsDirInfo((await settings.get()).projectsDir);
+      },
+      async pickProjectsDir() {
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Choose the managed projects folder',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+        return filePaths[0] ?? null;
+      },
+      async setProjectsDir(dir) {
+        const path = dir?.trim();
+        if (path && !isAbsolute(path))
+          throw new Error('Choose an absolute folder path.');
+        const projectsDir = path ? resolve(path) : undefined;
+        if (projectsDir) await mkdir(projectsDir, { recursive: true });
+        return projectsDirInfo(
+          (await settings.update({ projectsDir })).projectsDir,
+        );
+      },
+      listSources: (id) => projects.listProjectSources(id),
       async open() {
         const result = await dialog.showOpenDialog(window(), {
           title: 'Open a Maple project folder',
@@ -123,6 +158,7 @@ export function registerIpcHandlers(
       delete: (id) => projects.deleteCollection(id),
     },
     sources: {
+      copyFromProject: (input) => projects.copySourcesFromProject(input),
       add: (input) => projects.addSource({ ...input, localPdfPath: undefined }),
       update: (id, changes) => projects.updateSource(id, changes),
       delete: (id) => projects.deleteSource(id),
@@ -161,7 +197,10 @@ export function registerIpcHandlers(
     },
     semantic: {
       checkAvailability: () => nosco.checkAvailability(),
-      getSettings: () => settings.get(),
+      async getSettings() {
+        const { noscoBinaryPath, noscoModelsPath } = await settings.get();
+        return { noscoBinaryPath, noscoModelsPath };
+      },
       async configure(changes) {
         const binary = changes.noscoBinaryPath?.trim();
         const current = await settings.get();
@@ -174,7 +213,14 @@ export function registerIpcHandlers(
           throw new Error(
             'Use the Settings file picker to choose the Nosco executable.',
           );
-        await settings.update(changes);
+        await settings.update({
+          ...(Object.hasOwn(changes, 'noscoBinaryPath')
+            ? { noscoBinaryPath: changes.noscoBinaryPath }
+            : {}),
+          ...(Object.hasOwn(changes, 'noscoModelsPath')
+            ? { noscoModelsPath: changes.noscoModelsPath }
+            : {}),
+        });
         pickedBinary = undefined;
         return nosco.checkAvailability();
       },

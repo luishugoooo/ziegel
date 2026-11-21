@@ -47,6 +47,12 @@ export function titleSimilarity(a: string, b: string): number {
   return (jaccard + (pairCount ? (2 * sharedPairs) / pairCount : 0)) / 2;
 }
 
+export function firstAuthorKey(
+  authors: SourceAuthor[] | undefined,
+): string | undefined {
+  return words(authors?.[0]?.last ?? '').join('') || undefined;
+}
+
 export function firstAuthorMatches(
   a: SourceAuthor[] | undefined,
   b: SourceAuthor[] | undefined,
@@ -54,8 +60,8 @@ export function firstAuthorMatches(
   const left = a?.[0];
   const right = b?.[0];
   if (!left || !right) return false;
-  const last = words(left.last).join('');
-  if (!last || last !== words(right.last).join('')) return false;
+  const last = firstAuthorKey(a);
+  if (!last || last !== firstAuthorKey(b)) return false;
   const first = words(left.first ?? '')[0];
   const other = words(right.first ?? '')[0];
   return (
