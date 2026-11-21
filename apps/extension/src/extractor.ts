@@ -1,101 +1,279 @@
 import {
-  extractDoi,
+  extractIsbn,
   extractMetadataFromHtml,
   type SourceType,
 } from '@maple/shared';
 import { pageFromUrl } from './extractor-fallback';
 import type { PageDetection } from './messages';
+import {
+  clean,
+  cleanDoi,
+  extractSite,
+  httpUrl,
+  json,
+  pageRange,
+  people,
+  plainText,
+  record,
+  year,
+} from './sites';
 
-function clean(value: string | null | undefined): string | undefined {
-  return value?.replace(/\s+/g, ' ').trim() || undefined;
+const scholarlyTypes: Record<string, SourceType> = {
+  scholarlyarticle: 'article',
+  medicalscholarlyarticle: 'article',
+  book: 'book',
+  chapter: 'incollection',
+  thesis: 'phdthesis',
+  preprint: 'preprint',
+  report: 'techreport',
+};
+
+function schemaNodes(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.flatMap(schemaNodes);
+  const node = record(value);
+  return [
+    node,
+    ...(Array.isArray(node['@graph'])
+      ? node['@graph'].flatMap(schemaNodes)
+      : []),
+  ];
 }
 
-function bibliographicType(page: Document): SourceType | undefined {
-  const description = page.querySelector<HTMLMetaElement>(
-    'meta[name="dc.type" i], meta[name="dcterms.type" i], meta[name="dc:type" i]',
-  )?.content;
-  if (!description) return;
-  if (/bookchapter|book chapter/i.test(description)) return 'incollection';
-  if (/book/i.test(description)) return 'book';
-  if (/conference|proceedings/i.test(description)) return 'inproceedings';
-  if (/article/i.test(description)) return 'article';
-  if (/preprint/i.test(description)) return 'preprint';
+function schemaType(node: Record<string, unknown>): SourceType | undefined {
+  const types = Array.isArray(node['@type']) ? node['@type'] : [node['@type']];
+  return types
+    .map((type) => String(type).split('/').at(-1)?.toLowerCase() ?? '')
+    .filter((type) => Object.hasOwn(scholarlyTypes, type))
+    .map((type) => scholarlyTypes[type])[0];
+}
+
+function dcType(value: string | undefined): SourceType | undefined {
+  if (!value) return;
+  if (/chapter/i.test(value)) return 'incollection';
+  if (/\bbook\b/i.test(value)) return 'book';
+  if (/conference|proceedings/i.test(value)) return 'inproceedings';
+  if (/journal.?article|^article$/i.test(value)) return 'article';
+  if (/preprint/i.test(value)) return 'preprint';
+  if (/thesis|dissertation/i.test(value)) return 'phdthesis';
+  if (/technical report/i.test(value)) return 'techreport';
 }
 
 export function extractPage(
   page: Document,
-  url = page.URL,
+  value = page.URL,
 ): PageDetection | undefined {
-  const fallback = pageFromUrl(url, page.title, page.contentType);
+  const url = httpUrl(value);
+  if (!url) return;
+  const fallback = pageFromUrl(value, page.title, page.contentType);
   if (!fallback) return;
 
-  const { source, pdfUrl } = extractMetadataFromHtml(
-    page.documentElement.outerHTML,
-    url,
+  const tags = Array.from(
+    page.querySelectorAll<HTMLMetaElement>('meta[content]'),
   );
-  const pubmed = fallback.hostname === 'pubmed.ncbi.nlm.nih.gov';
-  const doi =
-    source.doi ??
-    extractDoi(
-      page.querySelector('a[href*="doi.org/" i]')?.getAttribute('href') ?? '',
-    ) ??
-    // biome-ignore lint/performance/useDomNodeTextContent: Ignore hidden text, styles, and inline scripts.
-    extractDoi(page.body?.innerText ?? '');
-  const citation = Boolean(
-    page.querySelector(
-      'meta[name="citation_title" i], meta[name="citation_journal_title" i], meta[name="citation_conference_title" i], meta[name="citation_book_title" i], meta[name="citation_dissertation_institution" i], meta[name="citation_isbn" i], meta[name="citation_pdf_url" i]',
+  const metadata = new Map<string, string[]>();
+  for (const tag of tags) {
+    const key = clean(
+      tag.name || tag.getAttribute('property') || tag.getAttribute('itemprop'),
+    )?.toLowerCase();
+    const content = clean(tag.content);
+    if (key && content) {
+      const normalized = key.replace(/^bepress_citation_/, 'citation_');
+      const entries = metadata.get(normalized) ?? [];
+      entries.push(content);
+      metadata.set(normalized, entries);
+    }
+  }
+  const meta = (...keys: string[]) =>
+    keys.map((key) => metadata.get(key)?.[0]).find(Boolean);
+  const site = extractSite(url, page, (key) =>
+    key === 'bepress_citation_title' &&
+    tags.some((tag) => tag.name.toLowerCase() === key)
+      ? meta('citation_title')
+      : meta(key),
+  );
+  const schemaTags = Array.from(
+    page.querySelectorAll('script[type="application/ld+json"]'),
+  );
+  const schema = schemaTags
+    .flatMap((tag) => schemaNodes(json(tag.textContent)))
+    .find(schemaType);
+  const bibliographicType = dcType(
+    meta('dc.type', 'dcterms.type', 'dc:type', 'eprints.type'),
+  );
+  const citation = meta(
+    'citation_title',
+    'citation_journal_title',
+    'citation_conference_title',
+    'citation_book_title',
+    'citation_isbn',
+    'citation_pmid',
+    'citation_technical_report_institution',
+    'eprints.title',
+  );
+  const identifiedDoi = cleanDoi(
+    meta(
+      'citation_doi',
+      'prism.doi',
+      'dc.identifier.doi',
+      'dc.identifier',
+      'eprints.id_number',
     ),
   );
-  const dcType = bibliographicType(page);
-  const book =
-    source.isbn || page.querySelector('meta[name="citation_book_title" i]');
-  const directPdf = fallback.pdfUrl === url ? url : undefined;
-  const title =
-    source.title === source.url ? fallback.source.title : source.title;
   const detectedAcademic = Boolean(
-    fallback.detectedAcademic ||
+    site ||
+      fallback.isDirectPdf ||
+      schema ||
+      bibliographicType ||
       citation ||
-      dcType ||
-      doi ||
-      book ||
-      source.arxivId ||
-      (source.type && source.type !== 'webpage'),
+      identifiedDoi,
   );
-  const arxivId = source.arxivId ?? fallback.source.arxivId;
-  const type = arxivId
-    ? 'preprint'
-    : source.type && source.type !== 'webpage'
-      ? source.type
-      : (dcType ??
-        (book ? 'book' : citation || doi ? 'article' : fallback.source.type));
 
+  // The shared parser receives only page-level metadata. Article text, citations, and
+  // download anchors cannot affect bibliographic classification or PDF selection.
+  const canonical = page.querySelector('link[rel="canonical"]');
+  const base = page.querySelector('base[href]');
+  const html =
+    tags.map((tag) => tag.outerHTML).join('') +
+    (canonical?.outerHTML ?? '') +
+    (base?.outerHTML ?? '') +
+    (schema
+      ? `<script type="application/ld+json">${JSON.stringify(schema).replaceAll('<', '\\u003c')}</script>`
+      : '');
+  const parsed = extractMetadataFromHtml(html, url.href);
+  const parsedSource = parsed.source;
+  const title =
+    meta('og:title', 'twitter:title') ??
+    clean(page.title) ??
+    fallback.source.title;
+  if (!detectedAcademic)
+    return {
+      ...fallback,
+      source: {
+        title,
+        type: 'webpage',
+        url: url.href,
+        authors: parsedSource.authors,
+        year: parsedSource.year,
+        abstract: meta('og:description', 'description'),
+      },
+    };
+
+  const type =
+    meta('citation_inbook_title') &&
+    (!site ||
+      site.source.type === 'article' ||
+      site.source.type === 'incollection')
+      ? 'incollection'
+      : meta('citation_technical_report_institution')
+        ? 'techreport'
+        : site?.source.type === 'misc' && schema
+          ? schemaType(schema)
+          : (site?.source.type ??
+            bibliographicType ??
+            (parsedSource.type === 'webpage' ? 'article' : parsedSource.type));
+  const metadataBase =
+    httpUrl(base?.getAttribute('href') ?? undefined, url.href)?.href ??
+    url.href;
+  const explicitPdf = httpUrl(
+    meta('citation_pdf_url', 'eprints.document_url') ??
+      page
+        .querySelector(
+          'link[rel="alternate"][type="application/pdf"], link[rel="item"][type="application/pdf"]',
+        )
+        ?.getAttribute('href') ??
+      parsed.pdfUrl,
+    metadataBase,
+  )?.href;
+  const platformPdf = httpUrl(
+    page
+      .querySelector('a.article-pdfLink, a.al-link.pdf')
+      ?.getAttribute('href') ?? undefined,
+    metadataBase,
+  )?.href;
+  const candidates = site?.webOnly
+    ? []
+    : [
+        fallback.isDirectPdf ? url.href : undefined,
+        ...(site?.pdfs ?? []),
+        explicitPdf,
+        platformPdf,
+      ];
+  const [pdfUrl, ...pdfFallbackUrls] = [
+    ...new Set(
+      candidates
+        .map((candidate) => {
+          const target = httpUrl(candidate, url.href);
+          if (
+            !target ||
+            /(?:MOESM|supplement|Special:DownloadAsPdf)/i.test(target.pathname)
+          )
+            return undefined;
+          if (
+            /(?:^|\.)(nature\.com|springer\.com|biomedcentral\.com)$/.test(
+              url.hostname,
+            )
+          )
+            target.search = '';
+          target.hash = '';
+          return target.href;
+        })
+        .filter((candidate): candidate is string => Boolean(candidate)),
+    ),
+  ];
+  const citationAuthors =
+    metadata.get('citation_author') ??
+    metadata.get('dc.creator.personalname') ??
+    metadata.get('eprints.creators_name');
+  const abstract =
+    plainText(
+      meta(
+        'citation_abstract',
+        'dc.description',
+        'dcterms.abstract',
+        'eprints.abstract',
+      ) ??
+        schema?.abstract ??
+        schema?.description,
+    ) ??
+    clean(
+      page.querySelector(
+        'section[aria-labelledby*="abstract"] p, #abstract > p, .abstract > p, .paper-abstract',
+      )?.textContent,
+    );
   return {
     ...fallback,
     detectedAcademic,
-    pdfUrl:
-      directPdf ??
-      pdfUrl ??
-      fallback.pdfUrl ??
-      (arxivId ? `https://arxiv.org/pdf/${arxivId}.pdf` : undefined),
+    pdfUrl,
+    pdfFallbackUrls,
     source: {
-      ...source,
+      ...parsedSource,
       title:
-        (pubmed &&
-          clean(page.querySelector('h1.heading-title')?.textContent)) ||
-        title,
+        meta('citation_title', 'eprints.title') ??
+        (parsedSource.title !== parsedSource.url ? parsedSource.title : title),
+      authors:
+        people(citationAuthors) ??
+        parsedSource.authors ??
+        people(schema?.editor),
+      year:
+        parsedSource.year ??
+        year(
+          meta(
+            'citation_publication_date',
+            'citation_date',
+            'dc.date.issued',
+            'prism.publicationdate',
+            'eprints.date',
+          ) ?? schema?.copyrightYear,
+        ),
+      venue: meta('citation_inbook_title') ?? parsedSource.venue,
+      pages:
+        parsedSource.pages ??
+        pageRange(meta('prism.startingpage'), meta('prism.endingpage')),
+      isbn: extractIsbn(meta('citation_isbn') ?? '') ?? parsedSource.isbn,
+      ...site?.source,
       type,
-      doi: doi ?? undefined,
-      arxivId,
-      venue:
-        source.venue ??
-        (pubmed
-          ? clean(page.querySelector('.journal-actions-trigger')?.textContent)
-          : fallback.source.venue),
-      url: arxivId
-        ? `https://arxiv.org/abs/${arxivId}`
-        : detectedAcademic
-          ? source.url
-          : url,
+      doi: site?.source.doi ?? identifiedDoi ?? cleanDoi(parsedSource.doi),
+      abstract: site?.source.abstract ?? abstract,
     },
   };
 }

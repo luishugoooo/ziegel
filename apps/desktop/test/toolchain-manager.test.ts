@@ -140,7 +140,7 @@ describe('ToolchainManager', () => {
       'win32/arm64',
     ];
     expect(DEFAULT_TOOLCHAIN_MANIFEST.typstVersion).toBe('v0.15.1');
-    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.1.0');
+    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.2.0');
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModelsVersion).toBe('grobid-0.9.1');
     for (const key of platforms) {
       const typstAsset = DEFAULT_TOOLCHAIN_MANIFEST.typst[key];

@@ -1,7 +1,15 @@
-import { extractArxivId, extractDoi, extractIsbn } from './metadata.js';
+import {
+  extractArxivId,
+  extractDoi,
+  extractIsbn,
+  extractPmcid,
+  extractPmid,
+  parseSourceAuthor,
+} from './metadata.js';
 import {
   firstAuthorKey,
   firstAuthorMatches,
+  stripAuthorAffiliations,
   titleSimilarity,
 } from './title-matching.js';
 import type {
@@ -72,6 +80,7 @@ export interface NoscoAffiliation {
 export interface NoscoHeader {
   title?: string;
   authors?: NoscoPerson[];
+  editors?: NoscoPerson[];
   affiliations?: NoscoAffiliation[];
   abstract_text?: string;
   keywords?: string[];
@@ -239,13 +248,16 @@ export interface SemanticPdfIndex {
 export function noscoPersonToSourceAuthor(
   person: NoscoPerson,
 ): SourceAuthor | undefined {
-  const first = [person.first_name?.trim(), person.middle_name?.trim()]
+  const first = [
+    stripAuthorAffiliations(person.first_name ?? ''),
+    stripAuthorAffiliations(person.middle_name ?? ''),
+  ]
     .filter(Boolean)
     .join(' ');
-  const last = person.last_name?.trim();
+  const last = stripAuthorAffiliations(person.last_name ?? '');
   if (last) return first ? { first, last } : { last };
-  const literal = person.raw_name?.trim();
-  if (literal) return { last: literal, literal };
+  const author = parseSourceAuthor(person.raw_name);
+  if (author) return author;
   if (first) return { last: first };
 }
 
@@ -262,39 +274,75 @@ function dateYear(date?: NoscoDate): string | undefined {
     : date?.raw?.match(/\b\d{4}\b/)?.[0];
 }
 
+function sanitizeHeaderText(value?: string): string | undefined {
+  return (
+    value
+      ?.replace(/[\u00ad\u200b-\u200f\u2060\ufeff]/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(/\p{Cc}/gu, '')
+      .trim() || undefined
+  );
+}
+
+export function sanitizeNoscoTitle(value?: string): string | undefined {
+  return sanitizeHeaderText(value)
+    ?.replace(/^(?:NBER WORKING PAPER SERIES|DISCUSSION PAPER SERIES)\s+/i, '')
+    .replace(/\u019F/g, 'ti')
+    .replace(/\b(?!wifi\b|hifi\b)(\p{L}+(?:fi|fl)) (\p{Ll}{2,})/gu, '$1$2');
+}
+
+function publicationVenue(value?: string): string | undefined {
+  const venue = sanitizeHeaderText(value);
+  return venue &&
+    !/(?<!\p{L})(?:Portal Books|Scholars Portal|Téléchargé|Downloaded from|LIBRARIES|Stable URL)(?!\p{L})/iu.test(
+      venue,
+    )
+    ? venue
+    : undefined;
+}
+
 export function noscoHeaderToSourceFields(
   header: NoscoHeader,
   fallbackTitle = 'Untitled',
 ): Partial<SourceItem> & { title: string } {
   const doi = extractDoi(header.doi ?? '') ?? undefined;
-  const arxivId = extractArxivId(header.arxiv_id ?? '') ?? undefined;
+  const arxivId = extractArxivId(header.arxiv_id ?? doi ?? '') ?? undefined;
   const isbn = extractIsbn(header.isbn ?? '') ?? undefined;
+  const journal = publicationVenue(header.journal);
+  const meeting = publicationVenue(header.meeting);
   return {
-    title: header.title?.trim() || fallbackTitle,
-    authors: authorsFrom(header.authors),
+    title: sanitizeNoscoTitle(header.title) || fallbackTitle,
+    authors: authorsFrom(header.authors) ?? authorsFrom(header.editors),
     year:
       dateYear(header.publication_date) ??
-      header.dates?.map(dateYear).find(Boolean),
-    venue: header.journal || header.meeting,
+      header.dates?.map(dateYear).find(Boolean) ??
+      meeting?.match(/\b(19\d\d|20[0-2]\d)\b/)?.[1],
+    venue: journal ?? meeting,
     doi,
     arxivId,
+    pmid: extractPmid(header.pmid ?? '') ?? undefined,
+    pmcid: extractPmcid(header.pmcid ?? '') ?? undefined,
     isbn,
     volume: header.volume,
     issue: header.issue,
     pages: header.pages,
-    publisher: header.publisher,
-    abstract: header.abstract_text,
+    publisher: sanitizeHeaderText(header.publisher),
+    abstract: sanitizeHeaderText(header.abstract_text),
     tags: header.keywords,
     url: header.urls?.[0],
-    type: header.meeting
-      ? 'inproceedings'
-      : arxivId && !header.journal
+    type:
+      doi?.toLowerCase().startsWith('10.48550/arxiv.') ||
+      (arxivId && !journal && !meeting)
         ? 'preprint'
-        : header.journal || doi
-          ? 'article'
-          : isbn
-            ? 'book'
-            : 'misc',
+        : doi && /^(?:10\.1007\/978-[^/]+_|10\.1093\/acrefore\/)/i.test(doi)
+          ? 'incollection'
+          : meeting
+            ? 'inproceedings'
+            : isbn && !journal
+              ? 'book'
+              : journal || doi
+                ? 'article'
+                : 'misc',
   };
 }
 

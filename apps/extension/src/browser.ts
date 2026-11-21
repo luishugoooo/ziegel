@@ -15,6 +15,7 @@ export interface ExtensionChangeInfo {
 }
 
 export interface ExtensionMessageSender {
+  id?: string;
   url?: string;
   tab?: ExtensionTab;
   frameId?: number;
@@ -28,6 +29,7 @@ export type ExtensionMessageListener = (
 
 export interface ExtensionApi {
   runtime: {
+    readonly id: string;
     getURL(path: string): string;
     sendMessage<Response>(message: unknown): Promise<Response>;
     readonly onMessage: ExtensionEvent<ExtensionMessageListener>;

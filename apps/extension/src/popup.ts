@@ -50,6 +50,7 @@ const saveError = element('save-error');
 
 let settings: Settings = { port: DEFAULT_PORT, autoClose: false };
 let page: PageDetection | undefined;
+let activeTabId: number | undefined;
 let status: ConnectorStatusResponse | undefined;
 let saveState: 'ready' | 'saving' | 'saved' = 'ready';
 
@@ -104,8 +105,10 @@ settingsForm.addEventListener('submit', async (event) => {
   settingsToggle.disabled = true;
   try {
     const firefox = isFirefoxExtension(ext);
-    const needsPermission =
-      firefox || (next.port !== DEFAULT_PORT && next.port !== settings.port);
+    const origin = connectorPermissionOrigin(next.port, firefox);
+    const needsPermission = !(await ext.permissions.contains({
+      origins: [origin],
+    }));
     if (
       needsPermission &&
       !(await ext.permissions.request({
@@ -131,6 +134,7 @@ settingsForm.addEventListener('submit', async (event) => {
 
 async function activePage(): Promise<PageDetection | undefined> {
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id;
   if (tab?.id === undefined) return;
   try {
     const result = await ext.tabs.sendMessage<PageDetection | null>(
@@ -295,11 +299,15 @@ sourceForm.addEventListener('submit', async (event) => {
     return;
   }
   setError(saveError);
+  const wantsPdf = !pdfOption.hidden && attachPdf.checked;
   const payload: ConnectorImportPayload = {
     projectId: project.value,
     collectionId: collection.value || undefined,
     source: { ...page.source, title },
-    pdfUrl: attachPdf.checked ? page.pdfUrl : undefined,
+    pdfUrl: wantsPdf ? page.pdfUrl : undefined,
+    pdfFallbackUrls: wantsPdf ? page.pdfFallbackUrls : undefined,
+    pageUrl: page.pageUrl,
+    isDirectPdf: wantsPdf && page.isDirectPdf,
   };
   saveState = 'saving';
   showSettings(false);
@@ -307,9 +315,17 @@ sourceForm.addEventListener('submit', async (event) => {
   const result = await sendPopupMessage({
     type: 'MAPLE_IMPORT_SOURCE',
     payload,
+    tabId: activeTabId,
   }).catch(() => undefined);
   if (result?.ok) {
     saveState = 'saved';
+    const pdfUnavailable = wantsPdf && !result.pdfAttached;
+    const label = saved.querySelector('span');
+    if (label)
+      label.textContent = pdfUnavailable
+        ? 'Saved · PDF unavailable'
+        : 'Saved · Open in Maple';
+    saved.title = pdfUnavailable ? (result.pdfError ?? '') : '';
     setTitleEditing(false);
     if (settings.autoClose) window.setTimeout(() => window.close(), 2500);
   } else {

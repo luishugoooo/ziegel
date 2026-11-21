@@ -139,6 +139,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
       message: {
         DOI: '10.1234/maple',
         title: ['Canonical Maple title'],
+        author: [{ given: 'Ada', family: 'Smith' }],
         publisher: 'Maple Press',
         published: { 'date-parts': [[2026]] },
         volume: '12',
@@ -288,13 +289,16 @@ test('clips a PNG into a linked note and rejects invalid PNGs and symlink escape
   });
 });
 
-async function writeMetadataPdf(text: string, metadata: string) {
+async function writeMetadataPdf(text: string | string[], metadata: string) {
+  const pages = Array.isArray(text) ? text : [text];
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    `<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    ...pages.flatMap((content, index) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ]),
     `<< ${metadata} >>`,
   ];
   let data = '%PDF-1.4\n';
@@ -304,10 +308,10 @@ async function writeMetadataPdf(text: string, metadata: string) {
     return offset;
   });
   const startxref = data.length;
-  data += 'xref\n0 7\n0000000000 65535 f \n';
+  data += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (const offset of offsets)
     data += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  data += `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${startxref}\n%%EOF\n`;
+  data += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info ${objects.length} 0 R >>\nstartxref\n${startxref}\n%%EOF\n`;
   await writeFile(pdf, data);
 }
 
@@ -326,7 +330,10 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
   expect(await extractPdfFallback(pdf)).toMatchObject({
     header: {
       title: 'Maple Metadata',
-      authors: [{ raw_name: 'Ada Smith' }, { raw_name: 'Jane Jones' }],
+      authors: [
+        { first_name: 'Ada', last_name: 'Smith' },
+        { first_name: 'Jane', last_name: 'Jones' },
+      ],
       doi: '10.1234/test',
       arxiv_id: '2401.12345',
     },
@@ -813,5 +820,41 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   expect(await semantic.getIndex(copy.id)).toMatchObject({
     engine: 'nosco',
     sha256: copy.pdfSha256,
+  });
+});
+
+test('joins adjacent PDF title lines, ranks identifiers across pages, and enriches direct PDF imports', async () => {
+  await writeMetadataPdf(
+    [
+      'BT /F1 24 Tf 30 160 Td (The Maple) Tj 0 -27 Td (Research Handbook) Tj ET BT /F1 10 Tf 30 90 Td (See also 10.1234/cited) Tj ET',
+      'BT /F1 12 Tf 30 160 Td (10.1234/) Tj (maple) Tj 0 -20 Td (ISBN 978-0-14-032872-1) Tj ET',
+    ],
+    '/Title (Microsoft Word) /Author (Ada Bell)',
+  );
+  const parsed = await extractPdfFallback(pdf);
+  expect(parsed.header.title).toBe('The Maple Research Handbook');
+  expect(parsed.candidateDois).toEqual(['10.1234/maple', '10.1234/cited']);
+  expect(parsed.candidateIsbns).toEqual(['9780140328721']);
+  const manager = new ProjectManager({
+    registryDir: join(dir, 'registry'),
+    fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
+      preconnect: fetch.preconnect,
+    }),
+  });
+  await manager.createProject(root, 'Research');
+  const imported = await manager.importSource(
+    {
+      source: { title: 'paper.pdf', type: 'webpage' },
+      isDirectPdf: true,
+    },
+    pdf,
+  );
+  expect(imported).toMatchObject({
+    pdfAttached: true,
+    source: {
+      title: 'The Maple Research Handbook',
+      doi: '10.1234/maple',
+      authors: [{ first: 'Ada', last: 'Bell' }],
+    },
   });
 });

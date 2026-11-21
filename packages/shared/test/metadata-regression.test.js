@@ -1,0 +1,329 @@
+import { expect, test } from 'bun:test';
+import {
+  consolidateMetadata,
+  extractAllDois,
+  extractAllIsbns,
+  extractArxivId,
+  extractMetadataFromHtml,
+  findOpenAccessPdf,
+  firstAuthorKey,
+  firstAuthorMatches,
+  noscoHeaderToSourceFields,
+  resolveDoi,
+  resolveIsbn,
+  resolvePubmed,
+  subtitleAwareTitleSimilarity,
+} from '../dist/index.js';
+
+test('normalizes PDF identifiers, affiliation markers, ligatures, and subtitles', () => {
+  expect(
+    extractAllDois('10.1007/sl; 10.1101/2020.05.01.072975v1” 10.1000/valid).'),
+  ).toEqual(['10.1101/2020.05.01.072975', '10.1000/valid']);
+  expect(
+    extractAllDois(
+      'https://publisher.example/10.1000%2F%28A%29%3AB%3BC%2BD/epdf?ref=2',
+    ),
+  ).toEqual(['10.1000/(A):B;C+D']);
+  expect(extractAllIsbns('978–0–14–032872–1; 0−387−32458−5')).toEqual([
+    '9780140328721',
+    '9780387324586',
+  ]);
+  expect(extractArxivId('Preprint arXiv 2401.12345v2, updated')).toBe(
+    '2401.12345v2',
+  );
+  expect(extractArxivId('https://huggingface.co/papers/2401.12345')).toBe(
+    '2401.12345',
+  );
+  expect(extractArxivId('10.48550/arXiv.2401.12345')).toBe('2401.12345');
+  const authors = [{ first: 'Yajiao', last: 'LIU ¹ , ²' }];
+  expect(firstAuthorKey(authors)).toBe('liu');
+  expect(firstAuthorMatches(authors, [{ first: 'Y.', last: 'Liu3†' }])).toBe(
+    true,
+  );
+  expect(
+    subtitleAwareTitleSimilarity(
+      'Fluﬀ, ﬁlm and Straße',
+      'Fluff, film and Strasse: A study',
+    ),
+  ).toBe(1);
+});
+
+test('maps sanitized Nosco metadata and edited books and recognizes chapter and arXiv DOIs', () => {
+  expect(
+    noscoHeaderToSourceFields({
+      title: 'A\u00ad Title\u200b\nTwo',
+      authors: [],
+      editors: [{ first_name: 'Ada', last_name: 'Bell ¹ , ²' }],
+      isbn: '9780140328721',
+      publisher: 'Maple\u200b Press',
+      abstract_text: 'First\u0001\nSecond',
+    }),
+  ).toMatchObject({
+    title: 'A Title Two',
+    authors: [{ first: 'Ada', last: 'Bell' }],
+    type: 'book',
+    publisher: 'Maple Press',
+    abstract: 'First Second',
+  });
+  expect(
+    noscoHeaderToSourceFields({ doi: '10.1007/978-0-14-032872-1_3' }).type,
+  ).toBe('incollection');
+  expect(
+    noscoHeaderToSourceFields({ doi: '10.48550/arXiv.2401.12345' }),
+  ).toMatchObject({ type: 'preprint', arxivId: '2401.12345' });
+});
+
+test('retries a throttled Crossref request and uses the print year and clean edited title', async () => {
+  let calls = 0;
+  const work = await resolveDoi('10.1234/edited', async (_url, options) => {
+    expect(new Headers(options.headers).get('User-Agent')).toContain(
+      'mailto:support@ziegel.app',
+    );
+    if (++calls === 1)
+      return new Response(null, {
+        status: 429,
+        headers: { 'Retry-After': '0' },
+      });
+    return Response.json({
+      message: {
+        title: ['<i>Music &amp; Sound</i>'],
+        subtitle: ['Collected essays'],
+        type: 'reference-book',
+        editor: [{ family: 'Smith', given: 'Ada' }],
+        published: { 'date-parts': [[2020]] },
+        'published-online': { 'date-parts': [[2019]] },
+        'published-print': { 'date-parts': [[2021]] },
+        'container-title': ['Maple &amp; Oak'],
+        abstract: '<jats:p>A &amp; B.</jats:p><jats:p>C.</jats:p>',
+      },
+    });
+  });
+  expect(calls).toBe(2);
+  expect(work.source).toMatchObject({
+    title: 'Music & Sound: Collected essays',
+    year: '2021',
+    type: 'book',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+    venue: 'Maple & Oak',
+    abstract: 'A & B. C.',
+  });
+});
+
+test('uses a book-level ISBN catalog record and falls back to MODS when catalogs fail', async () => {
+  const isbn = '9780140328721';
+  const match = await resolveIsbn(isbn, async (url) => {
+    const host = new URL(url).hostname;
+    if (host === 'api.crossref.org')
+      return Response.json({
+        message: { items: [{ title: ['Chapter'], type: 'book-chapter' }] },
+      });
+    if (host === 'lobid.org')
+      return Response.json({
+        member: [
+          {
+            title: 'Das Buch',
+            otherTitleInformation: ['Ein Handbuch'],
+            isbn: [isbn],
+            contribution: [{ agent: { label: 'Smith, Ada' } }],
+            publication: [{ startDate: '2005', publishedBy: 'Maple Press' }],
+          },
+        ],
+      });
+    throw new Error('Unavailable');
+  });
+  expect(match.source).toMatchObject({
+    title: 'Das Buch: Ein Handbuch',
+    isbn,
+    type: 'book',
+    year: '2005',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+    publisher: 'Maple Press',
+  });
+  const mods = await resolveIsbn(isbn, async (url) => {
+    if (!String(url).includes('sru.k10plus.de'))
+      return new Response(null, { status: 404 });
+    return new Response(
+      '<searchRetrieveResponse><records><record><recordData><mods><titleInfo><title>Maple Manual</title></titleInfo><name><namePart type="family">Smith</namePart><namePart type="given">Ada</namePart></name><originInfo><dateIssued encoding="w3cdtf">2006</dateIssued></originInfo></mods></recordData></record></records></searchRetrieveResponse>',
+    );
+  });
+  expect(mods.source).toMatchObject({
+    title: 'Maple Manual',
+    year: '2006',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+  });
+});
+
+test('rejects a cited DOI and incompatible proceedings ISBN before matching a two-word title', async () => {
+  const local = {
+    title: 'Maple Trees',
+    authors: [{ last: 'Bell²' }],
+    isbn: '9780140328721',
+    arxivId: '2401.12345',
+    abstract: 'A richer abstract already extracted from the PDF.',
+    tags: ['trees'],
+    type: 'inproceedings',
+    year: '2024',
+  };
+  const work = (title, family, type, doi) => ({
+    title: [title],
+    author: [{ family }],
+    type,
+    DOI: doi,
+    published: { 'date-parts': [[2024]] },
+  });
+  const fetchImpl = async (url) => {
+    const target = new URL(url);
+    if (target.pathname.endsWith('/cited'))
+      return Response.json({
+        message: work(
+          'Unrelated Cited Report',
+          'Wells',
+          'report',
+          '10.1234/cited',
+        ),
+      });
+    if (target.searchParams.has('filter'))
+      return Response.json({
+        message: { items: [work('Conference Proceedings', 'Wells', 'book')] },
+      });
+    if (target.searchParams.has('query.title'))
+      return Response.json({
+        message: {
+          items: [
+            work('Maple Trees', 'Bell', 'posted-content', '10.1234/preprint'),
+            work(
+              'Maple Trees: An Introduction',
+              'Bell',
+              'proceedings-article',
+              '10.1234/published',
+            ),
+          ],
+        },
+      });
+    throw new Error('Provider unavailable');
+  };
+  const result = await consolidateMetadata(
+    { ...local, title: 'Maple Trees: An Introduction', doi: '10.1234/cited' },
+    fetchImpl,
+  );
+  expect(result.source).toMatchObject({
+    doi: '10.1234/published',
+    arxivId: local.arxivId,
+    isbn: local.isbn,
+    abstract: local.abstract,
+    tags: local.tags,
+    type: 'inproceedings',
+  });
+  expect((await consolidateMetadata(local, fetchImpl)).source.doi).toBe(
+    '10.1234/published',
+  );
+});
+
+test('extracts scholarly metadata from publisher formats and scopes PDF links', () => {
+  const content = '<p>Résumé &amp; method</p>';
+  const html = `
+    <meta name="bepress_citation_title" content="A chapter">
+    <meta name="bepress_citation_inbook_title" content="Maple Studies">
+    <meta name="citation_authors" content="Maple Research Consortium; Ada Bell">
+    <meta name="dc.date.issued" content="2024">
+    <meta name="dc.identifier.doi" content="10.1234/chapter">
+    <meta name="citation_keywords" content="Trees; Forests">
+    <meta name="citation_pmid" content="12345"><meta name="citation_pmcid" content="PMC123">
+    <meta name="citation_abstract" content='a:2:{s:4:"lang";s:2:"en";s:7:"content";s:${new TextEncoder().encode(content).length}:"${content.replaceAll('&', '&amp;')}";}'>
+    <meta name="prism.startingpage" content="10"><meta name="prism.endingpage" content="14">
+    <meta name="prism.isbn" content="9780140328721">
+    <div class="references"><a href="/cited.pdf">Download PDF</a></div>
+    <a href="https://other.example/paper.pdf">Download PDF</a>
+    <a href="/appendix.pdf">Download appendix</a>
+    <a class="galley-link" href="/article/view/p123/42"><i class="fa-file-pdf"></i>Paper</a>
+  `;
+  expect(
+    extractMetadataFromHtml(html, 'https://press.example/article'),
+  ).toMatchObject({
+    source: {
+      type: 'incollection',
+      title: 'A chapter',
+      venue: 'Maple Studies',
+      year: '2024',
+      doi: '10.1234/chapter',
+      authors: [
+        {
+          last: 'Maple Research Consortium',
+          literal: 'Maple Research Consortium',
+        },
+        { first: 'Ada', last: 'Bell' },
+      ],
+      tags: ['Trees', 'Forests'],
+      pages: '10--14',
+      isbn: '9780140328721',
+      abstract: 'Résumé & method',
+      pmid: '12345',
+      pmcid: 'PMC123',
+    },
+    pdfUrl: 'https://press.example/article/download/p123/42',
+  });
+});
+
+test('classifies generic JSON-LD as a webpage and ignores reference-list COinS', () => {
+  const coin =
+    '<span class="Z3988" title="rft.atitle=Cited+Work&amp;rft_id=info:doi/10.1234/cited"></span>';
+  const page = `<meta property="og:title" content="Maple Trees"><script type="application/ld+json">{"@type":"Article","headline":"Other Headline"}</script>${coin}`;
+  expect(
+    extractMetadataFromHtml(page, 'https://en.wikipedia.org/wiki/Maple').source,
+  ).toMatchObject({ type: 'webpage', title: 'Maple Trees' });
+  expect(
+    extractMetadataFromHtml(page + coin.repeat(3), 'https://example.org').source
+      .doi,
+  ).toBeUndefined();
+  expect(
+    extractMetadataFromHtml(coin, 'https://example.org').source,
+  ).toMatchObject({
+    type: 'article',
+    title: 'Cited Work',
+    doi: '10.1234/cited',
+  });
+});
+
+test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).includes('api.openalex.org'))
+      throw new Error('Unavailable');
+    expect(new URL(url).searchParams.get('query')).toBe('EXT_ID:12345');
+    return Response.json({
+      resultList: {
+        result: [
+          {
+            source: 'MED',
+            pmid: '12345',
+            pmcid: 'PMC123',
+            title: 'Maple Study',
+            pubYear: '2020',
+            abstractText: '<p>Abstract &amp; summary</p>',
+            fullTextUrlList: {
+              fullTextUrl: [
+                {
+                  documentStyle: 'pdf',
+                  availability: 'Open access',
+                  url: 'https://archive.example/maple.pdf',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+  };
+  expect(await resolvePubmed('12345', fetchImpl)).toMatchObject({
+    source: {
+      title: 'Maple Study',
+      year: '2020',
+      pmid: '12345',
+      pmcid: 'PMC123',
+      abstract: 'Abstract & summary',
+    },
+    pdfUrl: 'https://archive.example/maple.pdf',
+  });
+  expect(
+    await findOpenAccessPdf({ pmid: '12345', doi: '10.1234/maple' }, fetchImpl),
+  ).toBe('https://archive.example/maple.pdf');
+});

@@ -3,6 +3,7 @@
   "name": "Maple Connector",
   "description": "Save academic sources and PDFs to Maple",
   "version": "0.1.0",
+  "host_permissions": ["http://*/*", "https://*/*"],
   "permissions": ["activeTab", "storage"],
   "action": {
     "default_popup": "popup.html",

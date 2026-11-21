@@ -168,3 +168,196 @@ test('accepts requests from Firefox extension origins', async () => {
   );
   await importResponse.json();
 });
+
+function upload(body: BodyInit, type = 'application/pdf') {
+  return fetch(endpoint('/api/pdf-uploads'), {
+    method: 'POST',
+    headers: { 'Content-Type': type, Origin: extensionOrigin },
+    body,
+  });
+}
+
+function importFromConnector(
+  payload: import('@maple/shared').ConnectorImportPayload,
+) {
+  return fetch(endpoint('/api/import'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: extensionOrigin },
+    body: JSON.stringify(payload),
+  });
+}
+
+function blankPdfBytes() {
+  const header = Buffer.from('%PDF-1.7\n%âãÏÓ\n', 'latin1');
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>',
+  ];
+  let body = '';
+  const offsets = objects.map((object, index) => {
+    const offset = header.length + body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, '0')} 00000 n \n`;
+  });
+  const xref = `xref\n0 4\n0000000000 65535 f \n${offsets.join('')}`;
+  const trailer = `trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${header.length + body.length}\n%%EOF\n`;
+  return Buffer.concat([header, Buffer.from(body + xref + trailer)]);
+}
+
+test('validates binary uploads and consumes each verified upload exactly once', async () => {
+  await manager.createProject(root, 'Research');
+  const wrongType = await upload('%PDF-1.7\n', 'text/plain');
+  expect(wrongType.status).toBe(415);
+  await wrongType.text();
+  const html = await upload('<html>Sign in</html>');
+  expect(html.status).toBe(422);
+  await html.text();
+
+  const bytes = blankPdfBytes();
+  const uploaded = await upload(bytes, 'application/octet-stream');
+  expect(uploaded.status).toBe(201);
+  const receipt = await uploaded.json();
+  expect(receipt).toEqual({
+    ok: true,
+    uploadId: expect.any(String),
+    bytes: bytes.length,
+  });
+  const { uploadId } = receipt;
+  const temporary = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+  expect(await readFile(temporary)).toEqual(bytes);
+  const payload = {
+    pdfUploadId: uploadId,
+    source: { title: 'Binary attachment', type: 'webpage' as const },
+  };
+  const [first, second] = await Promise.all([
+    importFromConnector(payload),
+    importFromConnector(payload),
+  ]);
+  expect(first.status).toBe(201);
+  expect(second.status).toBe(201);
+  const imported = await Promise.all([first.json(), second.json()]);
+  expect(imported.map(({ pdfAttached }) => pdfAttached).sort()).toEqual([
+    false,
+    true,
+  ]);
+  const attached = imported.find(({ pdfAttached }) => pdfAttached);
+  const unattached = imported.find(({ pdfAttached }) => !pdfAttached);
+  expect(await readFile(join(root, attached.source.pdfPath))).toEqual(bytes);
+  expect(await Bun.file(temporary).exists()).toBe(false);
+  expect(unattached.pdfError).toContain('already used');
+});
+
+test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metadata on failure', async () => {
+  const previous = connector;
+  await previous.stop();
+  const attempts: Array<{ url: string; referer: string | null }> = [];
+  manager = new ProjectManager({
+    registryDir: join(scratch, 'registry'),
+    fetchImpl: Object.assign(
+      async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+        const url = String(input);
+        attempts.push({
+          url,
+          referer: new Headers(options?.headers).get('Referer'),
+        });
+        if (url === 'https://publisher.example/paper.pdf')
+          return new Response('<html>Sign in</html>');
+        if (url === 'https://publisher.example/copy.pdf')
+          return new Response(null, { status: 403 });
+        if (url.startsWith('https://api.openalex.org/works/https://doi.org/'))
+          return Response.json({
+            best_oa_location: { pdf_url: 'https://archive.example/open.pdf' },
+          });
+        if (url === 'https://archive.example/open.pdf')
+          return new Response('%PDF-1.7\n', {
+            headers: { 'Content-Type': 'text/plain' },
+          });
+        return new Response(null, { status: 404 });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+  connector = new ConnectorServer(manager, { port: 0, version: '0.1.0' });
+  await connector.start();
+  await manager.createProject(root, 'Research');
+  const pdfUrl = 'https://publisher.example/paper.pdf';
+  const pageUrl = 'https://publisher.example/paper';
+  const failed = await importFromConnector({
+    source: { title: 'Paywalled work', type: 'webpage' },
+    pdfUrl,
+    pageUrl,
+  });
+  expect(failed.status).toBe(201);
+  expect(await failed.json()).toMatchObject({
+    ok: true,
+    source: { title: 'Paywalled work' },
+    pdfAttached: false,
+    pdfError: expect.stringContaining('PDF header'),
+  });
+
+  const forbidden = await importFromConnector({
+    source: { title: 'Forbidden PDF', type: 'webpage', year: '2024' },
+    pdfUrl: 'https://publisher.example/copy.pdf',
+  });
+  expect(forbidden.status).toBe(201);
+  expect(await forbidden.json()).toMatchObject({
+    ok: true,
+    source: { title: 'Forbidden PDF', year: '2024' },
+    pdfAttached: false,
+    pdfError: expect.stringContaining('403'),
+  });
+
+  expect((await manager.getActiveProject())?.project.sources).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ title: 'Paywalled work' }),
+      expect.objectContaining({ title: 'Forbidden PDF', year: '2024' }),
+    ]),
+  );
+
+  attempts.length = 0;
+  const imported = await importFromConnector({
+    source: {
+      title: 'Open Work',
+      doi: '10.1234/open',
+      authors: [{ last: 'Bell' }],
+      year: '2024',
+      venue: 'Journal',
+      abstract: 'An abstract',
+    },
+    pdfUrl,
+    pageUrl,
+    pdfFallbackUrls: ['https://publisher.example/copy.pdf'],
+  });
+  const result = await imported.json();
+  expect(result).toMatchObject({
+    ok: true,
+    pdfAttached: true,
+    source: { title: 'Open Work' },
+  });
+  expect(await readFile(join(root, result.source.pdfPath), 'utf8')).toBe(
+    '%PDF-1.7\n',
+  );
+  expect(attempts).toEqual([
+    { url: pdfUrl, referer: pageUrl },
+    { url: 'https://publisher.example/copy.pdf', referer: pageUrl },
+    {
+      url: 'https://api.openalex.org/works/https://doi.org/10.1234/open',
+      referer: null,
+    },
+    { url: 'https://archive.example/open.pdf', referer: pageUrl },
+  ]);
+});
+
+test('removes unused uploads on stop and closeNow', async () => {
+  for (const stop of [() => connector.stop(), () => connector.closeNow()]) {
+    const response = await upload('%PDF-1.7\n');
+    expect(response.status).toBe(201);
+    const { uploadId } = await response.json();
+    const path = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+    expect(await readFile(path, 'utf8')).toBe('%PDF-1.7\n');
+    await stop();
+    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await connector.start()).toBe(true);
+  }
+});

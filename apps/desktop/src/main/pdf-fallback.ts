@@ -1,22 +1,39 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import {
+  extractAllDois,
+  extractAllIsbns,
   extractArxivId,
   extractDoi,
   extractIsbn,
+  isCorruptedOrPlaceholderTitle,
   type NoscoDocument,
   type NoscoHeader,
   type NoscoParagraph,
+  normalizeTitle,
+  parseSourceAuthor,
 } from '@maple/shared';
 
 export function usablePdfTitle(value: string | undefined, fileStem: string) {
   const title = value?.trim();
   return title &&
-    !/^(?:microsoft word\b|untitled\b|document\d*$)/i.test(title) &&
-    !/\.(?:pdf|docx?)$/i.test(title) &&
+    title.length <= 240 &&
+    !isCorruptedOrPlaceholderTitle(title) &&
+    !/^(?:microsoft word\b|untitled\b|document(?:\s*\d+)?$|(?:doi|pii|arxiv):|latex\b|powerpoint\b|slide(?:\s*\d+)?$|layout$|cover(?: sheet| page)?$|full[- ]text$|https?:\/\/|www\.|[\d\s.,/-]+$|(?:springer(?: nature)?|elsevier|wiley|taylor & francis|routledge|sage publications|cambridge university press|oxford university press)$)/i.test(
+      title,
+    ) &&
+    !/\.(?:pdf|docx?|dvi|tex)$/i.test(title) &&
     title.toLowerCase() !== fileStem.toLowerCase()
     ? title
     : undefined;
+}
+
+function pdfAuthor(name: string) {
+  const author = parseSourceAuthor(name);
+  if (!author) return;
+  return author.literal
+    ? { raw_name: author.literal }
+    : { first_name: author.first, last_name: author.last };
 }
 
 function metadataText(value: unknown): string | undefined {
@@ -27,9 +44,15 @@ function metadataText(value: unknown): string | undefined {
 
 // A short half-title followed by an ISBN/copyright page identifies book front
 // matter. Keep the evidence local so series lists and cited books cannot win.
-export function bookFrontMatter(
-  pages: string[],
-): { title: string; isbn: string; year?: number } | undefined {
+export function bookFrontMatter(pages: string[]):
+  | {
+      title: string;
+      isbn: string;
+      year?: number;
+      doi?: string;
+      authors?: NoscoHeader['authors'];
+    }
+  | undefined {
   const first = pages.findIndex((page) => page.trim().length > 0);
   if (first < 0) return;
   const lines = pages[first]
@@ -37,10 +60,37 @@ export function bookFrontMatter(
     .map((line) => line.trim())
     .filter(Boolean);
   if (lines.length > 8) return;
-  const title = lines.join(' ').replace(/\s+/g, ' ');
-  if (title.length < 8 || title.length > 250) return;
+  const contributor =
+    /^(?:(?:edited|written) by|by|herausgegeben von|herausgeber(?:innen)?\s*:?)\s*(.*)$/i;
+  const contributorLine = lines.findIndex((line) => contributor.test(line));
+  const title = lines
+    .slice(0, contributorLine < 0 ? undefined : contributorLine)
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  if (title.length < 8 || !usablePdfTitle(title, '')) return;
+  let names =
+    contributorLine < 0
+      ? undefined
+      : lines[contributorLine].match(contributor)?.[1] ||
+        lines[contributorLine + 1];
   for (const page of pages.slice(first + 1)) {
-    if (!/(?:©|copyright|all rights reserved)/i.test(page)) continue;
+    const normalized = normalizeTitle(page);
+    if (!names && normalized.startsWith(normalizeTitle(title))) {
+      const pageLines = page
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const index = pageLines.findIndex((line) => contributor.test(line));
+      if (index >= 0)
+        names =
+          pageLines[index].match(contributor)?.[1] || pageLines[index + 1];
+    }
+    if (
+      !/(?:©|copyright|all rights reserved|alle rechte vorbehalten|bibliografische information|deutsche nationalbibliothek|auflage|verlag|printed in|first published)/i.test(
+        page,
+      )
+    )
+      continue;
     const isbn = page
       .split('\n')
       .filter((line) => /\bISBN(?:-1[03])?\s*:?/i.test(line))
@@ -48,9 +98,22 @@ export function bookFrontMatter(
       .find(Boolean);
     if (!isbn) continue;
     const year = page.match(
-      /(?:©|copyright)\s*(?:\(c\)\s*)?((?:19|20)\d{2})/i,
+      /(?:©|copyright|first published|auflage)[^\n]{0,80}?\b((?:19|20)\d{2})\b/i,
     )?.[1];
-    return { title, isbn, year: year ? Number(year) : undefined };
+    const doi =
+      extractDoi(page.split(/\n(?:references|bibliography)\b/i)[0]) ??
+      undefined;
+    const authors = names
+      ?.split(/\s*(?:;|\band\b|\bund\b|&)\s*/i)
+      .map(pdfAuthor)
+      .filter((author) => author !== undefined);
+    return {
+      title,
+      isbn,
+      year: year ? Number(year) : undefined,
+      ...(doi ? { doi } : {}),
+      ...(authors?.length ? { authors } : {}),
+    };
   }
 }
 
@@ -58,6 +121,9 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
   header: NoscoHeader & { isbn?: string };
   embeddedTitle?: string;
   bookTitle?: string;
+  bookDoi?: string;
+  candidateDois?: string[];
+  candidateIsbns?: string[];
   document: NoscoDocument;
   isScanned: boolean;
 }> {
@@ -83,7 +149,7 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
       const field = (key: string, xmpKey: string) =>
         metadataText(info?.[key]) ?? metadataText(xmp?.get(xmpKey));
       const paragraphs: NoscoParagraph[] = [];
-      const firstLines: Array<{ text: string; size: number }> = [];
+      const firstLines: Array<{ text: string; size: number; y?: number }> = [];
       const sampleCount = Math.min(pdf.numPages, 6);
       const sampledPages: string[] = [];
       let letters = 0;
@@ -94,15 +160,32 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
           .catch(() => undefined);
         let line = '';
         let size = 0;
+        let baseline: number | undefined;
+        let previous: { x: number; y: number; width: number } | undefined;
         const lines: typeof firstLines = [];
         const flush = () => {
-          if (line.trim()) lines.push({ text: line.trim(), size });
+          if (line.trim()) lines.push({ text: line.trim(), size, y: baseline });
           line = '';
           size = 0;
+          previous = undefined;
+          baseline = undefined;
         };
         for (const item of data?.items ?? []) {
           if (!('str' in item)) continue;
-          line += `${item.str} `;
+          const [, , , , x, y] = item.transform;
+          if (previous && Math.abs(y - previous.y) > Math.max(2, size * 0.65))
+            flush();
+          if (
+            previous &&
+            x - previous.x - previous.width >
+              Math.max(0.75, item.height * 0.12) &&
+            !/\s$/.test(line) &&
+            !/^\s/.test(item.str)
+          )
+            line += ' ';
+          line += item.str;
+          if (item.str.trim()) baseline ??= y;
+          if (item.str) previous = { x, y, width: item.width };
           size = Math.max(size, item.height);
           if (item.hasEOL) flush();
         }
@@ -128,36 +211,89 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         ...Array.from((xmp ?? []) as Iterable<[string, unknown]>, ([, value]) =>
           metadataText(value),
         ),
-        ...firstLines.map(({ text }) => text),
-      ].join('\n');
-      const titleLines = firstLines.filter(
-        ({ text }) => text.length <= 250 && /\p{L}/u.test(text),
+        metadataText(xmp?.getRaw()),
+        ...sampledPages,
+      ].filter((value): value is string => !!value);
+      const strongDois: string[] = [];
+      const weakerDois: string[] = [];
+      for (const block of identifiers) {
+        let inReferences = false;
+        for (const line of block.split('\n')) {
+          if (
+            /^(?:references|bibliography|literaturverzeichnis)\s*$/i.test(line)
+          )
+            inReferences = true;
+          const cue = line.search(
+            /\b(?:superseded by|see also|cited|references)\b/i,
+          );
+          if (inReferences) weakerDois.push(...extractAllDois(line));
+          else if (cue >= 0) {
+            strongDois.push(...extractAllDois(line.slice(0, cue)));
+            weakerDois.push(...extractAllDois(line.slice(cue)));
+          } else strongDois.push(...extractAllDois(line));
+        }
+      }
+      const candidateDois = [
+        ...new Set([
+          ...(book?.doi ? [book.doi] : []),
+          ...strongDois,
+          ...weakerDois,
+        ]),
+      ];
+      const candidateIsbns = [
+        ...new Set([
+          ...(book ? [book.isbn] : []),
+          ...identifiers.flatMap(extractAllIsbns),
+        ]),
+      ];
+      const usableTitleLine = (line: { text: string }) =>
+        /\p{L}/u.test(line.text) && usablePdfTitle(line.text, fileStem);
+      const topLines = firstLines.slice(0, 24);
+      const largest = Math.max(
+        ...topLines.filter(usableTitleLine).map(({ size }) => size),
       );
+      const start = topLines.findIndex(
+        (line) => line.size === largest && usableTitleLine(line),
+      );
+      const titleLines: string[] = [];
+      if (start >= 0) {
+        let y = topLines[start].y;
+        for (const line of topLines.slice(start, start + 5)) {
+          if (
+            Math.abs(line.size - largest) > Math.max(0.5, largest * 0.05) ||
+            !usableTitleLine(line) ||
+            (y !== undefined &&
+              line.y !== undefined &&
+              Math.abs(y - line.y) > largest * 2)
+          )
+            break;
+          titleLines.push(line.text);
+          y = line.y;
+        }
+      }
       const embeddedTitle =
         usablePdfTitle(metadataText(info?.Title), fileStem) ??
         usablePdfTitle(metadataText(xmp?.get('dc:title')), fileStem);
       header.title =
         embeddedTitle ??
         book?.title ??
-        titleLines.sort((a, b) => b.size - a.size)[0]?.text ??
+        usablePdfTitle(titleLines.join(' '), fileStem) ??
+        titleLines[0] ??
         fileStem;
-      header.authors = author
-        ?.split(/\s*(?:[;,]|\band\b|&)\s*/i)
-        .filter(Boolean)
-        .map((raw_name) => ({ raw_name }));
+      header.authors =
+        book?.authors ??
+        author
+          ?.split(/\s*(?:[;,]|\band\b|&)\s*/i)
+          .map(pdfAuthor)
+          .filter((author) => author !== undefined);
       header.abstract_text = subject;
       header.keywords = keywords?.split(/\s*[,;]\s*/).filter(Boolean);
-      header.doi = extractDoi(identifiers) ?? undefined;
+      header.doi = book?.doi ?? strongDois[0];
       header.arxiv_id =
-        identifiers.split('\n').map(extractArxivId).find(Boolean) ??
-        Array.from(
-          identifiers.matchAll(
-            /(?:arxiv:\s*|https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf)\/)([a-z][a-z0-9.-]*\/\d{7}(?:v\d+)?|\d{4}\.\d{4,5}(?:v\d+)?)/gi,
-          ),
-          ([, id]) => extractArxivId(id),
-        ).find(Boolean) ??
+        extractArxivId(identifiers.join('\n')) ??
+        identifiers.map(extractArxivId).find(Boolean) ??
         undefined;
-      header.isbn = book?.isbn ?? extractIsbn(identifiers) ?? undefined;
+      header.isbn = candidateIsbns[0];
       if (book?.year) header.publication_date = { year: book.year };
       if (paragraphs.length)
         document.body = [
@@ -166,7 +302,10 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
       return {
         header,
         embeddedTitle,
-        bookTitle: book ? header.title : undefined,
+        bookTitle: book?.title,
+        bookDoi: book?.doi,
+        candidateDois,
+        candidateIsbns,
         document,
         isScanned: sampleCount > 0 && letters / sampleCount < 30,
       };

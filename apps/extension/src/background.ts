@@ -1,20 +1,25 @@
 import type {
   ConnectorImportPayload,
+  ConnectorImportResponse,
+  ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
 import { extensionApi } from './browser';
+import { isPdfUrl } from './extractor-fallback';
 import {
   type ImportResponse,
   messageType,
+  pdfChunkBytes,
   type StatusResponse,
 } from './messages';
+import { fetchPdfBytes, hasPdfMagic } from './pdf-fetch';
 import { connectorOrigin, readSettings } from './settings';
 
 const ext = extensionApi();
 const offline = { connected: false } as const;
 
 async function connectorRequest(
-  path: '/api/status' | '/api/import',
+  path: '/api/status' | '/api/import' | '/api/pdf-uploads',
   init?: RequestInit,
 ): Promise<Response> {
   const { port } = await readSettings();
@@ -42,14 +47,75 @@ async function getStatus(): Promise<StatusResponse> {
   }
 }
 
+async function fetchPagePdf(
+  tabId: number,
+  pageUrl: string,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const info = await ext.tabs.sendMessage<{ id: string; size: number } | null>(
+    tabId,
+    { type: 'MAPLE_FETCH_PAGE_PDF', pageUrl },
+    { frameId: 0 },
+  );
+  if (
+    !info ||
+    !Number.isInteger(info.size) ||
+    info.size <= 0 ||
+    info.size > 100 * 1024 * 1024
+  )
+    return;
+  const bytes = new Uint8Array(info.size);
+  for (let offset = 0; offset < bytes.length; offset += pdfChunkBytes) {
+    const encoded = await ext.tabs.sendMessage<string>(
+      tabId,
+      { type: 'MAPLE_READ_PDF_CHUNK', id: info.id, offset },
+      { frameId: 0 },
+    );
+    const chunk = atob(encoded);
+    if (chunk.length !== Math.min(pdfChunkBytes, bytes.length - offset)) return;
+    for (let i = 0; i < chunk.length; i++)
+      bytes[offset + i] = chunk.charCodeAt(i);
+  }
+  return hasPdfMagic(bytes) ? bytes : undefined;
+}
+
+async function uploadPdf(
+  payload: ConnectorImportPayload,
+  tabId?: number,
+): Promise<string | undefined> {
+  const candidates = [
+    payload.pdfUrl,
+    ...(payload.pdfFallbackUrls ?? []),
+  ].filter((url): url is string => Boolean(url));
+  if (!candidates.length) return;
+  const result = await fetchPdfBytes(candidates);
+  const bytes = result.ok
+    ? result.bytes
+    : tabId !== undefined && payload.pageUrl
+      ? await fetchPagePdf(tabId, payload.pageUrl).catch(() => undefined)
+      : undefined;
+  if (!bytes) return;
+  const response = await connectorRequest('/api/pdf-uploads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf' },
+    body: bytes,
+  });
+  if (!response.ok) return;
+  const body = (await response.json()) as ConnectorPdfUploadResponse;
+  return body.ok && typeof body.uploadId === 'string'
+    ? body.uploadId
+    : undefined;
+}
+
 async function importSource(
   payload: ConnectorImportPayload,
+  tabId?: number,
 ): Promise<ImportResponse> {
   try {
+    const pdfUploadId = await uploadPdf(payload, tabId).catch(() => undefined);
     const response = await connectorRequest('/api/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, pdfUploadId }),
     });
     const body: unknown = await response.json().catch(() => null);
     if (
@@ -66,7 +132,9 @@ async function importSource(
             : `Maple couldn't save this source (HTTP ${response.status}).`,
       };
     }
-    return { ok: true };
+    if (body && typeof body === 'object' && 'ok' in body && body.ok === true)
+      return body as ConnectorImportResponse;
+    return { ok: false, error: 'Maple returned an invalid save response.' };
   } catch {
     return {
       ok: false,
@@ -96,9 +164,7 @@ ext.tabs.onUpdated.addListener((tabId, change, tab) => {
     const url = URL.parse(change.url ?? tab.url ?? '');
     setToolbarIcon(
       Boolean(
-        url &&
-          ['http:', 'https:'].includes(url.protocol) &&
-          /\.pdf$/i.test(url.pathname),
+        url && ['http:', 'https:'].includes(url.protocol) && isPdfUrl(url),
       ),
       tabId,
     );
@@ -114,7 +180,9 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     typeof message === 'object' &&
     message &&
     'detectedAcademic' in message &&
-    typeof message.detectedAcademic === 'boolean'
+    typeof message.detectedAcademic === 'boolean' &&
+    'pageUrl' in message &&
+    message.pageUrl === sender.tab.url
   ) {
     setToolbarIcon(message.detectedAcademic, sender.tab.id);
     return undefined;
@@ -132,9 +200,12 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     message &&
     'payload' in message
   ) {
-    void importSource(message.payload as ConnectorImportPayload).then(
-      sendResponse,
-    );
+    void importSource(
+      message.payload as ConnectorImportPayload,
+      'tabId' in message && typeof message.tabId === 'number'
+        ? message.tabId
+        : undefined,
+    ).then(sendResponse);
     return true;
   }
   return undefined;

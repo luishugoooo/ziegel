@@ -11,16 +11,41 @@ function page(
   fields: {
     title?: string;
     contentType?: string;
-    text?: string;
     selectors?: Record<string, Partial<HTMLMetaElement>>;
   } = {},
 ): Document {
+  const metas = Array.from(
+    html.matchAll(/<meta\s+([^>]+)>/gi),
+    ([outerHTML, attributes]) => {
+      const attrs = Object.fromEntries(
+        Array.from(
+          attributes.matchAll(/([\w:-]+)="([^"]*)"/g),
+          ([, key, value]) => [key, value],
+        ),
+      );
+      return {
+        outerHTML,
+        name: attrs.name ?? '',
+        content: attrs.content,
+        getAttribute: (key: string) => attrs[key] ?? null,
+      };
+    },
+  );
+  const schemas = Array.from(
+    html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g),
+    ([, textContent]) => ({ textContent }),
+  );
   return {
     URL: url,
-    title: fields.title ?? '',
+    title: fields.title ?? /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? '',
     contentType: fields.contentType ?? 'text/html',
-    documentElement: { outerHTML: html },
-    body: { innerText: fields.text ?? '' },
+    querySelectorAll: (selector: string) => {
+      if (selector === 'meta[content]') return metas;
+      if (selector === 'script[type="application/ld+json"]') return schemas;
+      return Object.entries(fields.selectors ?? {})
+        .filter(([key]) => selector.includes(key))
+        .map(([, node]) => node);
+    },
     querySelector: (selector: string) =>
       Object.entries(fields.selectors ?? {}).find(([key]) =>
         selector.includes(key),
@@ -153,11 +178,11 @@ describe('page extraction', () => {
     });
   });
 
-  test('recognizes PubMed and finds a DOI in visible text', () => {
+  test('recognizes PubMed and reads the DOI from the citation block', () => {
     const result = extractPage(
       page('https://pubmed.ncbi.nlm.nih.gov/123456/', '<title>PubMed</title>', {
-        text: 'DOI: 10.1234/example. View full text.',
         selectors: {
+          'span.citation-doi': { textContent: '10.1234/example' },
           'h1.heading-title': { textContent: 'A PubMed article' },
           '.journal-actions-trigger': { textContent: 'Example Journal' },
         },
@@ -170,6 +195,7 @@ describe('page extraction', () => {
         type: 'article',
         doi: '10.1234/example',
         venue: 'Example Journal',
+        pmid: '123456',
       },
     });
   });
@@ -180,11 +206,21 @@ describe('page extraction', () => {
       detectedAcademic: false,
       hostname: 'notes.example',
       pdfUrl: undefined,
-      source: { title: 'About us', type: 'webpage', url },
+      pdfFallbackUrls: [],
+      pageUrl: url,
+      isDirectPdf: false,
+      source: {
+        title: 'About us',
+        type: 'webpage',
+        url,
+        authors: undefined,
+        year: undefined,
+        abstract: undefined,
+      },
     });
   });
 
-  test('uses OpenGraph for generic pages and offers linked PDFs without classifying the page as academic', () => {
+  test('uses OpenGraph for generic pages and ignores cited DOI and PDF links', () => {
     const result = extractPage(
       page(
         'https://notes.example/about',
@@ -192,12 +228,14 @@ describe('page extraction', () => {
         <meta property="og:description" content="Our team">
         <meta property="article:author" content="Jo Rao">
         <meta property="article:published_time" content="2026-01-01">
-        <a href="/assets/handout.pdf?download=1">Handout</a>`,
+        <a href="https://example.org/handout.pdf">Handout</a>
+        <a href="https://doi.org/10.1234/handout">DOI</a>
+        <script type="application/ld+json">{"@type":"NewsArticle","headline":"A generic headline"}</script>`,
       ),
     );
     expect(result).toMatchObject({
       detectedAcademic: false,
-      pdfUrl: 'https://notes.example/assets/handout.pdf?download=1',
+      pdfUrl: undefined,
       source: {
         title: 'About us',
         type: 'webpage',
@@ -248,6 +286,8 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
     const dist = join(app, 'dist', target);
     const manifest = await Bun.file(join(dist, 'manifest.json')).json();
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.host_permissions).toEqual(['http://*/*', 'https://*/*']);
+    expect(manifest.optional_host_permissions).toBeUndefined();
 
     const backgroundFiles =
       target === 'firefox'
@@ -256,11 +296,6 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
     if (target === 'firefox') {
       expect(manifest.background.scripts).toEqual(['background.js']);
       expect(manifest.background.service_worker).toBeUndefined();
-      expect(manifest.host_permissions).toEqual([
-        'http://127.0.0.1/*',
-        'http://localhost/*',
-      ]);
-      expect(manifest.optional_host_permissions).toBeUndefined();
       expect(manifest.content_security_policy).toEqual({
         extension_pages: "script-src 'self';",
       });
@@ -276,13 +311,6 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
     } else {
       expect(manifest.background.service_worker).toBe('background.js');
       expect(manifest.background.scripts).toBeUndefined();
-      expect(manifest.host_permissions).toEqual([
-        'http://127.0.0.1:24816/*',
-        'http://localhost:24816/*',
-      ]);
-      expect(manifest.optional_host_permissions).toEqual([
-        'http://127.0.0.1/*',
-      ]);
       expect(manifest.browser_specific_settings).toBeUndefined();
     }
 

@@ -21,7 +21,7 @@ import { isMissing } from './project-files';
 const exec = promisify(execFile);
 
 export const TYPST_VERSION = 'v0.15.1';
-export const NOSCO_VERSION = 'v0.1.0';
+export const NOSCO_VERSION = 'v0.2.0';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.maple-toolchain.json';
@@ -121,44 +121,44 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
     'darwin/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-apple-darwin.tar.gz',
-      '4b3df61b58e704a769e4233a43541135d1b0da79bfe1cc4ed7312b5b58fad8a1',
+      'c4189c9298499e0defd5e966a69d1f7a374241985a194f93d1a6dbb2c4c008e7',
       'tar.gz',
     ),
     'darwin/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-apple-darwin.tar.gz',
-      '5fb1b0514cc3da67c3f1f2f792f567782f580dcf52714a67285e5d639e91b6b4',
+      '0f8f7bd70c3e6ce1b9d5ac4011b2ba5ddad04939b6c08fc0175068b8e038711e',
       'tar.gz',
     ),
     'linux/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-unknown-linux-musl.tar.gz',
-      '896fa4630dcfa489146d92455ea003a3a9a59d071ee107a74817aeeefaaca5c0',
+      '0c96630645b056c1e7a084a1f073c143aa0fdb2f188b80da48b0207ee7bc635e',
       'tar.gz',
     ),
     'linux/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-unknown-linux-musl.tar.gz',
-      'bfcce759a37a86fb2d4cd61dcf942205d8af9440d91e28b41caed136ff8fb00c',
+      '8fdf774527d7ec9b99016c82ccef8c556cdbea71b042fa1e4f7e6f7b41151c65',
       'tar.gz',
     ),
     'win32/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-pc-windows-msvc.zip',
-      '8416d86c5fa529c2a2227173e35f6af05c016753835df97e40155c1456f3b165',
+      '085af7722ede8318c57521d3d4af1af77f008747a57d7ee6c07b0f5f499f6b6b',
       'zip',
     ),
     'win32/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-pc-windows-msvc.zip',
-      '8f16cad8874a9f0f852c49f186cb41b3350a3459a86b71cd3c40d16bd0ad5644',
+      'ea2c3f1778d7ad8c273c253a8a07c778365cd4d2cb4b590729044665abe3255d',
       'zip',
     ),
   },
   noscoModels: asset(
     NOSCO_BASE_URL,
     'nosco-models-grobid-0.9.1.tar.gz',
-    '6a280019d597daa157e89c2b403599f0cf36e0c1d856cfbd97587a02a25f3c86',
+    'e834d8107c0f10dd2e4b4bffede12d90db9ad5828eb8a2c475e54b92f1339563',
     'tar.gz',
   ),
 };

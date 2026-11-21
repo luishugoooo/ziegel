@@ -3,7 +3,8 @@ import type { SourceAuthor } from './types.js';
 function words(value: string): string[] {
   return (
     value
-      .normalize('NFD')
+      .normalize('NFKD')
+      .replace(/[ßẞ]/g, 'ss')
       .replace(/\p{M}/gu, '')
       .toLowerCase()
       .match(/[\p{L}\p{N}]+/gu) ?? []
@@ -47,10 +48,65 @@ export function titleSimilarity(a: string, b: string): number {
   return (jaccard + (pairCount ? (2 * sharedPairs) / pairCount : 0)) / 2;
 }
 
+export function subtitleAwareTitleSimilarity(a: string, b: string): number {
+  const main = (title: string) => title.split(/[:：]|\s+[–—]\s+/)[0];
+  return Math.max(
+    titleSimilarity(a, b),
+    titleSimilarity(main(a), b),
+    titleSimilarity(a, main(b)),
+  );
+}
+
+export const supplementaryTitle =
+  /^(?:online\s+appendix|supplementary\s+(?:materials?|information|data|appendix|file)|supporting\s+information|appendix)$/i;
+
+export function isCorruptedOrPlaceholderTitle(title: string): boolean {
+  const text = title.trim();
+  if (
+    /\uFFFD/.test(text) ||
+    /^(?:this page intentionally left blank|(?:NBER )?working paper series|discussion paper series|working paper number \d+|MIT Architecture|university of copenhagen)[.\s]*$/i.test(
+      text,
+    ) ||
+    /^\d+(?:\.\d+)*\.?\s+(?:introduction|background|methods?|related work|conclusion|abstract)\b/i.test(
+      text,
+    ) ||
+    supplementaryTitle.test(text)
+  )
+    return true;
+  const tokens = text.split(/\s+/);
+  const cmapTokens = tokens.filter(
+    (token) =>
+      /^[\d'`][A-Z]{2,}|^[A-Z]{2,}(?:[&\d][A-Z]{2,})+$/u.test(token) ||
+      /(?:[a-z][A-Z]){3}/u.test(token),
+  );
+  return (
+    (cmapTokens.length >= 2 && cmapTokens.length / tokens.length >= 0.4) ||
+    (tokens.length >= 5 &&
+      tokens.every((token) => /^[\p{Lu}]{1,2}$/u.test(token)) &&
+      tokens.filter((token) => token.length === 1).length >= tokens.length / 2)
+  );
+}
+
+export function stripAuthorAffiliations(name: string): string {
+  return name
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹*†‡§¶#⁎]/g, '')
+    .replace(/[\s,\d]+$/, '')
+    .trim();
+}
+
+export function isOrganizationAuthor(name: string): boolean {
+  return /\b(?:collaboration|consortium|group|committee|university|institute|cent(?:er|re)|team|association|commission|department|foundation|librar(?:y|ies)|ministry|OECD|WHO|World Bank|United Nations)\b/i.test(
+    name,
+  );
+}
+
 export function firstAuthorKey(
   authors: SourceAuthor[] | undefined,
 ): string | undefined {
-  return words(authors?.[0]?.last ?? '').join('') || undefined;
+  return (
+    words(stripAuthorAffiliations(authors?.[0]?.last ?? '')).join('') ||
+    undefined
+  );
 }
 
 export function firstAuthorMatches(
@@ -60,8 +116,15 @@ export function firstAuthorMatches(
   const left = a?.[0];
   const right = b?.[0];
   if (!left || !right) return false;
-  const last = firstAuthorKey(a);
-  if (!last || last !== firstAuthorKey(b)) return false;
+  const surnames = (author: SourceAuthor) => {
+    const tokens = words(stripAuthorAffiliations(author.last));
+    return author.literal && isOrganizationAuthor(author.literal)
+      ? [tokens.join('')]
+      : [tokens.join(''), tokens.at(-1)];
+  };
+  const rightNames = surnames(right);
+  if (!surnames(left).some((name) => name && rightNames.includes(name)))
+    return false;
   const first = words(left.first ?? '')[0];
   const other = words(right.first ?? '')[0];
   return (

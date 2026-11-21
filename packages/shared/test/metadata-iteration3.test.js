@@ -1,0 +1,430 @@
+import { expect, test } from 'bun:test';
+import {
+  consolidateMetadata,
+  extractIsbn,
+  firstAuthorMatches,
+  noscoHeaderToSourceFields,
+  searchCrossrefByTitle,
+  searchOpenAlexByTitle,
+} from '../dist/index.js';
+
+const missing = () => new Response(null, { status: 404 });
+const crossref = (message) => Response.json({ message });
+const openAlex = (...results) => Response.json({ results });
+const work = (title, family, fields = {}) => ({
+  title: [title],
+  type: 'journal-article',
+  author: [{ family }],
+  ...fields,
+});
+
+test.each(['empty', 'bad request'])(
+  'uses sanitized OpenAlex title filter and falls back on %s',
+  async (failure) => {
+    const title =
+      'New Social Movements: A Critical Review, [1979]* (Draft)? "|';
+    const requests = [];
+    const results = await searchOpenAlexByTitle(
+      title,
+      'Pichardo',
+      async (url) => {
+        requests.push(new URL(url).search);
+        if (requests.length === 1) {
+          return failure === 'empty'
+            ? openAlex()
+            : new Response(null, { status: 400 });
+        }
+        return openAlex(
+          { title, authorships: [{ author: { display_name: 'Ada Bell' } }] },
+          {
+            title,
+            authorships: [{ author: { display_name: 'Nelson Pichardo' } }],
+          },
+          {
+            title: 'Another Review',
+            authorships: [{ author: { display_name: 'Nelson Pichardo' } }],
+          },
+        );
+      },
+    );
+    const sanitized =
+      'New%20Social%20Movements%20A%20Critical%20Review%201979%20Draft';
+    expect(requests).toEqual([
+      `?filter=title.search:${sanitized}&per-page=5`,
+      `?search=${sanitized}&per-page=5`,
+    ]);
+    expect(results[0].source.authors).toEqual([
+      { first: 'Nelson', last: 'Pichardo' },
+    ]);
+    expect(results[0].source.title).toBe(title);
+  },
+);
+
+test.each([undefined, '2025'])(
+  'prefers the canonical OpenAlex publication over Crossref posted content (local year %s)',
+  async (year) => {
+    const title = 'Attention Is All You Need';
+    const result = await consolidateMetadata(
+      { title, year, authors: [{ last: 'Vaswani' }] },
+      async (url) =>
+        new URL(url).hostname === 'api.crossref.org'
+          ? crossref({
+              items: [
+                work(title, 'Vaswani', {
+                  type: 'posted-content',
+                  DOI: '10.65215/r5bs2d54',
+                  issued: { 'date-parts': [[2025]] },
+                }),
+              ],
+            })
+          : openAlex({
+              title,
+              type: 'conference-paper',
+              publication_year: 2017,
+              doi: '10.1234/canonical',
+              authorships: [{ author: { display_name: 'Ashish Vaswani' } }],
+            }),
+    );
+    expect(result).toMatchObject({
+      provider: 'openalex',
+      source: { doi: '10.1234/canonical', year: '2017', type: 'inproceedings' },
+    });
+  },
+);
+
+test('retries Crossref 429 twice with immediate Retry-After', async () => {
+  let calls = 0;
+  const response = await searchCrossrefByTitle(
+    'Maple Trees',
+    undefined,
+    async () =>
+      ++calls < 3
+        ? new Response(null, { status: 429, headers: { 'Retry-After': '0' } })
+        : crossref({ items: [work('Maple Trees', 'Bell')] }),
+  );
+  expect(calls).toBe(3);
+  expect(response[0].source.title).toBe('Maple Trees');
+});
+
+const arxivId = '2611.26622';
+const doi = `10.48550/arxiv.${arxivId}`;
+const arxivPdf = `https://arxiv.org/pdf/${arxivId}.pdf`;
+function atom(extra = '') {
+  return new Response(`<feed xmlns:arxiv="http://arxiv.org/schemas/atom"><entry>
+    <title>A Study of Trees</title><author><name>Ada Bell</name></author>
+    <published>2026-11-01</published>${extra}</entry></feed>`);
+}
+
+test.each(['arxivId', 'doi', 'candidate'])(
+  'routes arXiv %s through Atom before generic DOI lookup',
+  async (via) => {
+    const calls = [];
+    const result = await consolidateMetadata(
+      {
+        title: 'A Study of Trees',
+        venue: 'The Matrix',
+        ...(via === 'arxivId' ? { arxivId } : via === 'doi' ? { doi } : {}),
+      },
+      async (url) => {
+        calls.push(new URL(url).hostname);
+        return atom(
+          '<arxiv:journal_ref>Unverified journal reference</arxiv:journal_ref>',
+        );
+      },
+      { candidateDois: via === 'candidate' ? ['10.1234/cited', doi] : [] },
+    );
+    expect(calls).toEqual(['export.arxiv.org']);
+    expect(result).toMatchObject({
+      provider: 'arxiv',
+      pdfUrl: arxivPdf,
+      source: { arxivId, type: 'preprint', venue: 'arXiv' },
+    });
+    if (via !== 'arxivId') expect(result.source.doi).toBe(doi);
+  },
+);
+
+test.each(['crossref', 'openalex'])(
+  'upgrades an Atom publication link through %s and preserves arXiv PDF',
+  async (provider) => {
+    const calls = [];
+    const result = await consolidateMetadata(
+      { title: 'A Study of Trees', doi },
+      async (url) => {
+        const endpoint = new URL(url);
+        calls.push(endpoint.hostname);
+        if (endpoint.hostname === 'export.arxiv.org')
+          return atom(
+            '<arxiv:doi>10.1234/trees</arxiv:doi><arxiv:journal_ref>Forest Journal</arxiv:journal_ref>',
+          );
+        if (provider === 'crossref' && endpoint.hostname === 'api.crossref.org')
+          return crossref(work('A Study of Trees', 'Bell'));
+        if (endpoint.hostname === 'api.openalex.org') {
+          expect(endpoint.pathname).toBe(
+            '/works/https://doi.org/10.1234/trees',
+          );
+          return Response.json({
+            title: 'A Study of Trees',
+            type: 'article',
+            doi: 'https://doi.org/10.1234/trees',
+          });
+        }
+        return missing();
+      },
+    );
+    expect(calls[0]).toBe('export.arxiv.org');
+    expect(result).toMatchObject({
+      provider,
+      pdfUrl: arxivPdf,
+      source: {
+        arxivId,
+        doi: '10.1234/trees',
+        type: 'article',
+        venue: 'Forest Journal',
+      },
+    });
+  },
+);
+
+test('uses a separate publication DOI when the source also has an arXiv identifier', async () => {
+  const calls = [];
+  const result = await consolidateMetadata(
+    { title: 'A Study of Trees', doi: '10.1234/trees', arxivId },
+    async (url) => {
+      calls.push(new URL(url).hostname);
+      return crossref(work('A Study of Trees', 'Bell'));
+    },
+  );
+  expect(calls).toEqual(['api.crossref.org']);
+  expect(result.source).toMatchObject({
+    arxivId,
+    doi: '10.1234/trees',
+    type: 'article',
+  });
+});
+
+test.each(["1HROLEHUDOLVP DV&UHDWLYH 'HVWUXFWLRQ", 'A damaged � title'])(
+  'keeps a valid DOI despite a garbled title (%s)',
+  async (title) => {
+    const result = await consolidateMetadata(
+      { title, doi: '10.1177/0002716206296780', authors: [{ last: 'Wrong' }] },
+      async () =>
+        crossref(work('Neoliberalism as Creative Destruction', 'Harvey')),
+    );
+    expect(result.source.title).toBe('Neoliberalism as Creative Destruction');
+  },
+);
+
+test.each([
+  'This page intentionally left blank',
+  'DISCUSSION PAPER SERIES',
+  'WORKING PAPER SERIES',
+  'Working Paper Number 17',
+  'Online Appendix',
+  '2. Background',
+  '2. Method',
+  'MIT Architecture',
+  'university of copenhagen',
+  'G LO B A L I N E Q UA L I T Y',
+])('allows a catalog ISBN to replace the placeholder %s', async (title) => {
+  const result = await consolidateMetadata(
+    { title, isbn: '0691076766', type: 'misc', venue: 'Unrelated local venue' },
+    async (url) =>
+      new URL(url).hostname === 'api.crossref.org'
+        ? crossref({
+            items: [work('Global Inequality', 'Milanovic', { type: 'book' })],
+          })
+        : missing(),
+  );
+  expect(result.source).toMatchObject({
+    title: 'Global Inequality',
+    isbn: '9780691076768',
+    type: 'book',
+  });
+});
+
+test('rejects an incompatible book record for a proceedings ISBN', async () => {
+  const local = {
+    title: 'A Study of Maple Trees',
+    isbn: '9780691076768',
+    type: 'misc',
+    authors: [{ last: 'Bell' }],
+  };
+  const result = await consolidateMetadata(local, async (url) =>
+    new URL(url).searchParams.get('filter') === 'isbn:9780691076768'
+      ? crossref({
+          items: [work('A Study of Maple Trees', 'Smith', { type: 'book' })],
+        })
+      : missing(),
+  );
+  expect(result).toEqual({ source: local, upgraded: false });
+});
+
+test('protects a clean two-word title from a cited DOI', async () => {
+  const local = {
+    title: 'Weaponized Interdependence',
+    venue: 'International Security',
+    authors: [{ last: 'Farrell' }],
+    doi: '10.2469/cp.v29.n3.2',
+  };
+  const result = await consolidateMetadata(local, async (url) =>
+    String(url).endsWith('cp.v29.n3.2')
+      ? crossref(
+          work('Anti-Money-Laundering', 'Wille', {
+            'container-title': ['CFA Publications'],
+          }),
+        )
+      : missing(),
+  );
+  expect(result.upgraded).toBe(false);
+});
+
+test.each(['parent', 'title', 'supplement title'])(
+  'recovers the article via %s when the PDF identifier is supplementary',
+  async (mode) => {
+    const title = 'Parsing Party Polarization in Congress';
+    const parent = '10.1561/100.00022039';
+    const calls = [];
+    const result = await consolidateMetadata(
+      {
+        title,
+        doi: mode === 'supplement title' ? '10.1561/appendix' : `${parent}_app`,
+        authors: [{ last: 'Bell' }],
+      },
+      async (url) => {
+        const target = new URL(url);
+        calls.push(target);
+        if (target.pathname.endsWith(parent) && mode === 'parent')
+          return crossref(work(title, 'Bell'));
+        if (target.pathname.endsWith('/appendix'))
+          return crossref(work('Supporting Information', 'Bell'));
+        if (target.searchParams.has('query.title'))
+          return crossref({ items: [work(title, 'Bell', { DOI: parent })] });
+        return missing();
+      },
+    );
+    expect(result.source).toMatchObject({ title, doi: parent });
+    expect(calls[0].pathname).toBe(
+      `/works/${mode === 'supplement title' ? '10.1561/appendix' : parent}`,
+    );
+    expect(calls.some((url) => url.searchParams.has('query.title'))).toBe(
+      mode !== 'parent',
+    );
+  },
+);
+
+test.each([{ authors: [{ last: 'RODWAN ABOUHARB' }] }, { authors: undefined }])(
+  'ignores erroneous PDF years on unambiguous matches (%j)',
+  async ({ authors }) => {
+    const title =
+      'Historical Patterns Across Modern Democratic Political Institutions';
+    const result = await consolidateMetadata(
+      { title, year: '2016', authors },
+      async (url) =>
+        new URL(url).searchParams.has('query.title')
+          ? crossref({
+              items: [
+                work(title, 'Abouharb', { issued: { 'date-parts': [[2003]] } }),
+              ],
+            })
+          : missing(),
+    );
+    expect(result.source.year).toBe('2003');
+  },
+);
+
+test.each(['book-chapter', 'reference-entry'])(
+  'overrides the local book type for a %s',
+  async (type) => {
+    const title = 'Political Change in Europe';
+    const remote = work(title, 'Tilly', {
+      type,
+      'container-title': ['Collected Essays'],
+    });
+    const result = await consolidateMetadata(
+      { title, type: 'book', doi: '10.1234/chapter' },
+      async () => crossref(remote),
+    );
+    expect(result.source).toMatchObject({
+      type: 'incollection',
+      venue: 'Collected Essays',
+    });
+  },
+);
+
+test.each([
+  'Portal Books',
+  'Scholars Portal',
+  'Téléchargé',
+  'Downloaded from',
+  'LIBRARIES',
+  'Stable URL',
+])('ignores the %s watermark when classifying a book', (watermark) => {
+  expect(
+    noscoHeaderToSourceFields({
+      title: 'A Book',
+      isbn: '0691076766',
+      meeting: watermark,
+      journal: watermark,
+    }),
+  ).toMatchObject({ type: 'book', venue: undefined, isbn: '9780691076768' });
+});
+
+test('uses a meeting year and repairs ligatures and series banners in PDF titles', () => {
+  expect(
+    noscoHeaderToSourceFields({
+      title:
+        'NBER WORKING PAPER SERIES Affl uence and Reconfi guration in AcƟon',
+      meeting: 'USENIX OSDI 2023',
+    }),
+  ).toMatchObject({
+    title: 'Affluence and Reconfiguration in Action',
+    year: '2023',
+    type: 'inproceedings',
+  });
+  expect(
+    noscoHeaderToSourceFields({
+      title: 'DISCUSSION PAPER SERIES Measuring Change',
+      meeting: 'USENIX OSDI 2023',
+      publication_date: { year: 2022 },
+    }),
+  ).toMatchObject({ title: 'Measuring Change', year: '2022' });
+});
+
+test('distinguishes valid ISBN-10 from a bare LCCN with a coincidentally valid check digit', () => {
+  expect(extractIsbn('0691076766')).toBe('9780691076768');
+  expect(extractIsbn('LCCN 2018008676')).toBeNull();
+  expect(extractIsbn('ISBN-10: 2018008676')).toMatch(/^978/);
+});
+
+test('matches full names in surname fields and keeps particle and given-name matching', () => {
+  expect(
+    firstAuthorMatches(
+      [{ last: 'Jeffry A. Frieden', literal: 'Jeffry A. Frieden' }],
+      [{ last: 'Frieden' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ last: 'Maple Research Group', literal: 'Maple Research Group' }],
+      [{ last: 'Group' }],
+    ),
+  ).toBe(false);
+  expect(
+    firstAuthorMatches([{ last: 'Jeffry A. Frieden' }], [{ last: 'Frieden' }]),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches([{ last: 'RODWAN ABOUHARB' }], [{ last: 'Abouharb' }]),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ first: 'J.', last: 'de Vries' }],
+      [{ first: 'Jan', last: 'Vries' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ first: 'Ada', last: 'de Vries' }],
+      [{ first: 'Jan', last: 'Vries' }],
+    ),
+  ).toBe(false);
+});

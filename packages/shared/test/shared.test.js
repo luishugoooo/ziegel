@@ -280,7 +280,7 @@ test('identifier extraction handles DOI punctuation, arXiv versions and checksum
   ).toBe('hep-th/9901001v2');
   expect(extractArxivId('https://example.org/pdf/1706.03762')).toBeNull();
   expect(extractIsbn('ISBN 978-0-14-032872-1')).toBe('9780140328721');
-  expect(extractIsbn('0-8044-2957-X')).toBe('080442957X');
+  expect(extractIsbn('0-8044-2957-X')).toBe('9780804429573');
   expect(extractIsbn('978-0-14-032872-2')).toBeNull();
 });
 

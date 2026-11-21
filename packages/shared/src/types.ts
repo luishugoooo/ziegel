@@ -77,6 +77,8 @@ export interface SourceItem {
   publisher?: string;
   doi?: string;
   arxivId?: string;
+  pmid?: string;
+  pmcid?: string;
   isbn?: string;
   url?: string;
   abstract?: string;
@@ -146,6 +148,23 @@ export interface ConnectorImportPayload {
   collectionId?: string;
   source: Partial<SourceItem> & { title: string };
   pdfUrl?: string;
+  pdfFallbackUrls?: string[];
+  pdfUploadId?: string;
+  pageUrl?: string;
+  isDirectPdf?: boolean;
+}
+
+export interface ConnectorPdfUploadResponse {
+  ok: true;
+  uploadId: string;
+  bytes: number;
+}
+
+export interface ConnectorImportResponse {
+  ok: true;
+  source: SourceItem;
+  pdfAttached: boolean;
+  pdfError?: string;
 }
 
 export interface ConnectorStatusResponse {
@@ -168,6 +187,7 @@ export interface MetadataLookupResult {
     | 'doi'
     | 'arxiv'
     | 'isbn'
+    | 'pmid'
     | 'url'
     | 'bibtex'
     | 'citation'
@@ -197,6 +217,14 @@ export type PdfImportResult =
 export interface MetadataConsolidationResult {
   source: Partial<SourceItem> & { title: string };
   upgraded: boolean;
-  provider?: 'crossref' | 'datacite' | 'arxiv' | 'openlibrary' | 'openalex';
+  provider?:
+    | 'crossref'
+    | 'datacite'
+    | 'arxiv'
+    | 'openlibrary'
+    | 'lobid'
+    | 'k10plus'
+    | 'openalex'
+    | 'europepmc';
   pdfUrl?: string;
 }

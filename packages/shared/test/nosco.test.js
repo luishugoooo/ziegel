@@ -763,7 +763,7 @@ test('DOI lookup falls back to DataCite and records the provider in consolidatio
   });
 });
 
-test('title consolidation rejects unrelated, wrong-author and wrong-year results', async () => {
+test('title consolidation rejects unrelated and wrong-author results and accepts an exact match with a different year', async () => {
   const local = {
     title: 'Robust Semantic PDF Extraction',
     authors: [{ first: 'Jane', last: 'Doe' }],
@@ -786,7 +786,6 @@ test('title consolidation rejects unrelated, wrong-author and wrong-year results
   const outliers = [
     { ...canonical, title: ['Semantic Retrieval for Biomedical Images'] },
     { ...canonical, author: [{ given: 'John', family: 'Doe' }] },
-    { ...canonical, published: { 'date-parts': [[2015]] } },
   ];
   const fetchWith =
     (items, works = []) =>
@@ -798,7 +797,11 @@ test('title consolidation rejects unrelated, wrong-author and wrong-year results
         return Response.json({ message: { items } });
       }
       expect(query.hostname).toBe('api.openalex.org');
-      expect(query.searchParams.get('search')).toBe(`${local.title} Doe`);
+      if (query.searchParams.has('filter'))
+        expect(query.searchParams.get('filter')).toBe(
+          `title.search:${local.title}`,
+        );
+      else expect(query.searchParams.get('search')).toBe(local.title);
       return Response.json({ results: works });
     };
 
@@ -807,7 +810,13 @@ test('title consolidation rejects unrelated, wrong-author and wrong-year results
     upgraded: false,
   });
   expect(
-    await consolidateMetadata(local, fetchWith([...outliers, canonical])),
+    await consolidateMetadata(
+      local,
+      fetchWith([
+        ...outliers,
+        { ...canonical, published: { 'date-parts': [[2015]] } },
+      ]),
+    ),
   ).toMatchObject({
     upgraded: true,
     provider: 'crossref',
@@ -817,7 +826,7 @@ test('title consolidation rejects unrelated, wrong-author and wrong-year results
       volume: '7',
       issue: '2',
       pages: '12–18',
-      year: '2025',
+      year: '2015',
       publisher: 'Maple Press',
       abstract: local.abstract,
       tags: local.tags,

@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
   type ConnectorImportPayload,
+  type ConnectorImportResponse,
   type ConnectorStatusResponse,
   consolidateMetadata,
   createSourceNoteTemplate,
@@ -31,12 +32,15 @@ import {
   extractArxivId,
   extractDoi,
   extractIsbn,
+  findOpenAccessPdf,
   generateBibtex,
   generateCitekey,
+  type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
   type MetadataLookupResult,
   type NoscoHeader,
   type NoteSummary,
+  normalizeTitle,
   noscoBibItemToSourceFields,
   noscoHeaderToSourceFields,
   type PdfHighlight,
@@ -48,6 +52,8 @@ import {
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
+  sanitizeNoscoTitle,
+  subtitleAwareTitleSimilarity,
   syncSourceNoteMetadata,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
@@ -70,6 +76,7 @@ import type {
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
+import { validatePdfStream, verifyPdfHeader } from './pdf-header';
 import {
   atomicWrite,
   canonicalJson,
@@ -190,6 +197,8 @@ const editableSourceKeys = [
   'publisher',
   'doi',
   'arxivId',
+  'pmid',
+  'pmcid',
   'isbn',
   'url',
   'abstract',
@@ -313,9 +322,10 @@ function validateHighlight(highlight: PdfHighlight) {
 
 async function stagePdf(
   destination: string,
-  input: Pick<SourceInput, 'localPdfPath' | 'pdfUrl'>,
+  input: Pick<SourceInput, 'localPdfPath' | 'pdfUrl'> & { pageUrl?: string },
+  fetchImpl = globalThis.fetch,
 ) {
-  const temporary = sibling(destination);
+  const temporary = sibling(destination, '.pdf');
   try {
     await mkdir(dirname(destination), { recursive: true });
     if (input.localPdfPath) {
@@ -324,16 +334,21 @@ async function stagePdf(
       const url = new URL(input.pdfUrl);
       if (url.protocol !== 'https:' && url.protocol !== 'http:')
         throw new Error('A PDF URL must use HTTP or HTTPS.');
-      const response = await fetch(url, {
+      const response = await fetchImpl(url, {
+        headers: input.pageUrl ? { Referer: input.pageUrl } : undefined,
         signal: AbortSignal.timeout(30_000),
       });
-      if (!response.ok || !response.body)
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
         throw new Error(`PDF download failed (${response.status}).`);
+      }
       await pipeline(
         response.body,
+        validatePdfStream,
         createWriteStream(temporary, { flags: 'wx' }),
       );
     }
+    await verifyPdfHeader(temporary);
     return temporary;
   } catch (error) {
     await rm(temporary, { force: true });
@@ -1282,64 +1297,14 @@ export class ProjectManager {
       !(await fileInfo(localPdfPath))?.isFile()
     )
       throw new Error('Choose a local PDF file.');
+    await verifyPdfHeader(localPdfPath);
     const pdfSha256 = await computeFileSha256(localPdfPath);
     const stem = basename(localPdfPath, extname(localPdfPath)) || 'Untitled';
-    const nosco = this.options.nosco;
-    let header: NoscoHeader | undefined;
-    if (nosco && (await nosco.checkAvailability().catch(() => null))?.available)
-      header = await nosco.processHeader(localPdfPath).catch(() => undefined);
-    const title = usablePdfTitle(header?.title, stem);
-    const doi = extractDoi(header?.doi ?? '');
-    const arxivId = extractArxivId(header?.arxiv_id ?? '');
-    const coverFields = / (?:Author\(s\)|Source|Published by|Stable URL):/i;
-    const normalizeTitle = (value: string) =>
-      value.replace(/\s+/g, ' ').toLowerCase();
-    const normalizedTitle = normalizeTitle(title ?? '');
-    const pdf = await extractPdfFallback(localPdfPath);
-    const fallback = pdf?.header;
-    const embeddedTitle = pdf?.embeddedTitle;
-    const normalizedEmbedded = normalizeTitle(embeddedTitle ?? '');
-    const hasCoverSuffix =
-      normalizedEmbedded &&
-      normalizedTitle.startsWith(normalizedEmbedded) &&
-      normalizedTitle.slice(normalizedEmbedded.length).search(coverFields) ===
-        0;
-    const fields = noscoHeaderToSourceFields(
-      {
-        ...fallback,
-        ...header,
-        title:
-          pdf?.bookTitle ??
-          (hasCoverSuffix ? embeddedTitle : title) ??
-          fallback?.title,
-        doi: doi ?? fallback?.doi,
-        arxiv_id: arxivId ?? fallback?.arxiv_id,
-        isbn: fallback?.isbn ?? header?.isbn,
-      },
+    const { fields, options: identifiers } = await this.readPdfMetadata(
+      localPdfPath,
       stem,
     );
-    const publishedDoi = fields.doi && !/^10\.48550\/arxiv\./i.test(fields.doi);
-    const candidate = {
-      ...fields,
-      type: pdf?.bookTitle
-        ? ('book' as const)
-        : fields.type === 'preprint' && publishedDoi
-          ? ('article' as const)
-          : fields.type,
-      ...(pdf?.bookTitle
-        ? {
-            authors: undefined,
-            doi: undefined,
-            arxivId: undefined,
-            venue: undefined,
-          }
-        : {}),
-      year: pdf?.bookTitle
-        ? noscoHeaderToSourceFields(fallback ?? {}).year
-        : fields.year,
-      isbn: fields.isbn,
-      pdfSha256,
-    };
+    const candidate = { ...fields, pdfSha256 };
     const input = {
       ...Object.fromEntries(
         Object.entries(candidate).filter(([, value]) => value !== undefined),
@@ -1412,8 +1377,111 @@ export class ProjectManager {
       return { status: 'imported', source };
     });
     if (result.status !== 'conflict')
-      void this.consolidate(project, result.source).catch(console.warn);
+      void this.consolidate(project, result.source, {
+        ...identifiers,
+        titleIsFallback:
+          identifiers.titleIsFallback && result.source.title === stem,
+      }).catch(console.warn);
     return result;
+  }
+
+  private async readPdfMetadata(localPdfPath: string, stem: string) {
+    const nosco = this.options.nosco;
+    const [header, pdf] = await Promise.all([
+      (async (): Promise<NoscoHeader | undefined> => {
+        if (
+          nosco &&
+          (await nosco.checkAvailability().catch(() => null))?.available
+        )
+          return nosco.processHeader(localPdfPath).catch(() => undefined);
+      })(),
+      extractPdfFallback(localPdfPath),
+    ]);
+    const fallback = pdf.header;
+    const noscoTitle = usablePdfTitle(sanitizeNoscoTitle(header?.title), stem);
+    const coversheet =
+      /\s(?:Author\(s\)|Source|Published by|Stable URL|HAL Id|To cite this version):/i;
+    const normalized = normalizeTitle(noscoTitle ?? '');
+    const doubled = normalized.split(' ').filter(Boolean);
+    const repeated =
+      doubled.length >= 4 &&
+      doubled.length % 2 === 0 &&
+      doubled.slice(0, doubled.length / 2).join(' ') ===
+        doubled.slice(doubled.length / 2).join(' ');
+    const title =
+      pdf.bookTitle ??
+      (noscoTitle && !coversheet.test(noscoTitle) && !repeated
+        ? noscoTitle
+        : undefined) ??
+      pdf.embeddedTitle ??
+      usablePdfTitle(fallback.title, stem) ??
+      stem;
+    const doi = extractDoi(header?.doi ?? '');
+    const bookDoi =
+      pdf.bookDoi ??
+      pdf.candidateDois?.find((id) => /^10\.\d+\/978[\d-]+$/i.test(id)) ??
+      (pdf.bookTitle &&
+      noscoTitle &&
+      doi &&
+      !header?.journal &&
+      !header?.meeting &&
+      !/^(?:10\.1007\/978-[^/]+_|10\.1093\/acrefore\/|10\.48550\/arxiv\.)/i.test(
+        doi,
+      ) &&
+      subtitleAwareTitleSimilarity(noscoTitle, pdf.bookTitle) >= 0.85
+        ? doi
+        : undefined);
+    const fields = noscoHeaderToSourceFields(
+      {
+        ...fallback,
+        ...Object.fromEntries(
+          Object.entries(header ?? {}).filter(
+            ([, value]) => value !== undefined,
+          ),
+        ),
+        title,
+        doi: pdf.bookTitle ? bookDoi : (doi ?? fallback.doi),
+        arxiv_id: pdf.bookTitle
+          ? undefined
+          : (extractArxivId(header?.arxiv_id ?? '') ?? fallback.arxiv_id),
+        isbn: fallback.isbn ?? header?.isbn,
+        authors: pdf.bookTitle
+          ? (fallback.authors ??
+            ((header?.authors?.length ?? 0) <= 15
+              ? header?.authors
+              : undefined))
+          : header?.authors?.length
+            ? header.authors
+            : fallback.authors,
+        editors:
+          (header?.editors?.length ?? 0) <= 15 ? header?.editors : undefined,
+        ...(pdf.bookTitle
+          ? {
+              journal: undefined,
+              meeting: undefined,
+              publication_date:
+                fallback.publication_date ?? header?.publication_date,
+            }
+          : {}),
+      },
+      stem,
+    );
+    if (
+      fields.type === 'preprint' &&
+      fields.doi &&
+      !/^10\.48550\/arxiv\./i.test(fields.doi)
+    )
+      fields.type = 'article';
+    return {
+      fields: Object.fromEntries(
+        Object.entries(fields).filter(([, value]) => value !== undefined),
+      ) as typeof fields,
+      options: {
+        candidateDois: pdf.candidateDois,
+        candidateIsbns: pdf.candidateIsbns,
+        titleIsFallback: title === stem,
+      },
+    };
   }
 
   async consolidateSource(
@@ -1430,8 +1498,13 @@ export class ProjectManager {
   private async consolidate(
     project: OpenProject,
     initial: SourceItem,
+    options?: MetadataConsolidationOptions,
   ): Promise<MetadataConsolidationResult> {
-    const result = await consolidateMetadata(initial, this.options.fetchImpl);
+    const result = await consolidateMetadata(
+      initial,
+      this.options.fetchImpl,
+      options,
+    );
     if (!result.upgraded) return result;
     return this.run(async () => {
       const target =
@@ -1451,7 +1524,7 @@ export class ProjectManager {
         return { ...result, upgraded: false };
       const changes = Object.fromEntries(
         editableSourceKeys
-          .filter((key) => key !== 'tags' && key !== 'collectionIds')
+          .filter((key) => key !== 'collectionIds')
           .filter(
             (key) =>
               result.source[key] !== undefined &&
@@ -1775,24 +1848,135 @@ export class ProjectManager {
     );
   }
 
-  importSource(payload: ConnectorImportPayload): Promise<SourceItem> {
-    const input = {
+  async importSource(
+    payload: ConnectorImportPayload,
+    uploadPath?: string,
+  ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
+    const project = await this.run(() =>
+      this.resolveProject(payload.projectId),
+    );
+    const metadata = {
       ...sourceFields(payload.source),
       title: payload.source.title,
-      pdfUrl: payload.pdfUrl,
     };
-    if (payload.collectionId)
-      input.collectionIds = [
-        ...(payload.source.collectionIds ?? []),
-        payload.collectionId,
-      ];
-    return this.addSource(input, payload.projectId);
+    const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
+    const urls = new Set(
+      [
+        payload.pdfUrl ?? (payload.isDirectPdf ? payload.pageUrl : undefined),
+        ...(payload.pdfFallbackUrls ?? []),
+      ].filter((url): url is string => !!url),
+    );
+    const wantsPdf = !!(
+      payload.pdfUploadId ||
+      uploadPath ||
+      urls.size ||
+      payload.isDirectPdf
+    );
+    let staged: string | undefined;
+    let pdfError: string | undefined;
+    const stage = async (input: { localPdfPath?: string; pdfUrl?: string }) => {
+      try {
+        const destination = await projectPath(
+          project.path,
+          `sources/${randomUUID()}.pdf`,
+          'sources',
+        );
+        staged = await stagePdf(
+          destination,
+          { ...input, pageUrl: payload.pageUrl },
+          fetchImpl,
+        );
+        pdfError = undefined;
+      } catch (error) {
+        pdfError =
+          error instanceof Error ? error.message : 'PDF attachment failed.';
+      }
+    };
+    try {
+      if (uploadPath) await stage({ localPdfPath: uploadPath });
+      else if (payload.pdfUploadId)
+        pdfError = 'The PDF upload has expired or was already used.';
+      for (const pdfUrl of urls) {
+        if (staged) break;
+        await stage({ pdfUrl });
+      }
+      if (!staged && wantsPdf) {
+        const tried = new Set(urls);
+        for (let attempt = 0; attempt < 3 && !staged; attempt++) {
+          const pdfUrl = await findOpenAccessPdf(metadata, fetchImpl, tried);
+          if (!pdfUrl || tried.has(pdfUrl)) break;
+          tried.add(pdfUrl);
+          await stage({ pdfUrl });
+        }
+        pdfError ??= staged ? undefined : 'No usable PDF was available.';
+      }
+      const thinTitle =
+        /\.(?:pdf|docx?|tex)$/i.test(metadata.title) ||
+        /^(?:https?:\/\/|[\w.-]+\.[a-z]{2,}$)/i.test(metadata.title) ||
+        metadata.title === 'Untitled';
+      let identifiers: MetadataConsolidationOptions | undefined;
+      if (
+        staged &&
+        (payload.isDirectPdf || (!metadata.authors?.length && thinTitle))
+      ) {
+        const stem = metadata.title.replace(/\.pdf$/i, '');
+        const parsed = await this.readPdfMetadata(staged, stem);
+        identifiers = {
+          ...parsed.options,
+          titleIsFallback: thinTitle && parsed.options.titleIsFallback,
+        };
+        const extractedTitle = usablePdfTitle(parsed.fields.title, stem);
+        const merged = { ...parsed.fields, ...metadata };
+        if (extractedTitle && (thinTitle || payload.isDirectPdf))
+          merged.title = extractedTitle;
+        if (!metadata.authors?.length && parsed.fields.authors?.length)
+          merged.authors = parsed.fields.authors;
+        if (metadata.type === 'webpage' || metadata.type === 'misc')
+          merged.type = parsed.fields.type ?? metadata.type;
+        Object.assign(metadata, merged);
+      }
+      if (payload.collectionId)
+        metadata.collectionIds = [
+          ...(metadata.collectionIds ?? []),
+          payload.collectionId,
+        ];
+      const source = await this.run(async () => {
+        const target = await this.resolveProject(project.data.meta.id);
+        // Stage and validate outside the project queue, then commit with the source.
+        return this.insertSource(target, metadata, undefined, staged);
+      });
+      if (
+        source.type !== 'webpage' ||
+        source.doi ||
+        source.arxivId ||
+        source.pmid
+      ) {
+        if (
+          !source.authors.length ||
+          !source.year ||
+          !source.venue ||
+          !source.abstract
+        )
+          void this.consolidate(project, source, {
+            ...identifiers,
+            trustedIdentifier: !!payload.source.doi && !payload.isDirectPdf,
+          }).catch(console.warn);
+      }
+      return {
+        source,
+        pdfAttached: !!source.pdfPath,
+        ...(pdfError ? { pdfError } : {}),
+      };
+    } finally {
+      if (staged) await rm(staged, { force: true });
+    }
   }
 
   private async insertSource(
     project: OpenProject,
     input: SourceInput,
     expectedSha256?: string,
+    stagedPdf?: string,
   ): Promise<SourceItem> {
     const data = structuredClone(project.data);
     const source: SourceItem = {
@@ -1814,7 +1998,14 @@ export class ProjectManager {
     if (await fileInfo(await projectPath(project.path, note, 'notes')))
       source.notePath = note;
     data.sources.push(source);
-    await this.saveSourceWithPdf(project, data, source, input, expectedSha256);
+    await this.saveSourceWithPdf(
+      project,
+      data,
+      source,
+      input,
+      expectedSha256,
+      stagedPdf,
+    );
     return structuredClone(source);
   }
 
@@ -1914,8 +2105,9 @@ export class ProjectManager {
     source: SourceItem,
     input: Pick<SourceInput, 'localPdfPath' | 'pdfUrl'>,
     expectedSha256?: string,
+    stagedPdf?: string,
   ) {
-    if (!input.localPdfPath && !input.pdfUrl)
+    if (!stagedPdf && !input.localPdfPath && !input.pdfUrl)
       return this.save(project, data, [], true);
     const previous = await this.removePdf(project, data, source);
     let relative = `sources/${source.citekey}.pdf`;
@@ -1924,7 +2116,8 @@ export class ProjectManager {
       relative = `sources/${source.citekey}-${source.id}.pdf`;
       path = await projectPath(project.path, relative, 'sources');
     }
-    const staged = await stagePdf(path, input);
+    const staged =
+      stagedPdf ?? (await stagePdf(path, input, this.options.fetchImpl));
     try {
       source.pdfPath = relative;
       source.pdfSha256 = await computeFileSha256(staged);

@@ -1,5 +1,6 @@
 import type {
   ConnectorImportPayload,
+  ConnectorImportResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
 import { extensionApi } from './browser';
@@ -8,15 +9,24 @@ export interface PageDetection {
   source: ConnectorImportPayload['source'];
   detectedAcademic: boolean;
   pdfUrl?: string;
+  pdfFallbackUrls?: string[];
+  pageUrl: string;
+  isDirectPdf?: boolean;
   hostname: string;
 }
 
 export type StatusResponse = ConnectorStatusResponse | { connected: false };
-export type ImportResponse = { ok: true } | { ok: false; error: string };
+export type ImportResponse =
+  | ConnectorImportResponse
+  | { ok: false; error: string };
 
 type PopupMessage =
   | { type: 'MAPLE_GET_STATUS' }
-  | { type: 'MAPLE_IMPORT_SOURCE'; payload: ConnectorImportPayload };
+  | {
+      type: 'MAPLE_IMPORT_SOURCE';
+      payload: ConnectorImportPayload;
+      tabId?: number;
+    };
 
 export function messageType(message: unknown): unknown {
   if (typeof message === 'object' && message && 'type' in message) {
@@ -31,3 +41,5 @@ export function sendPopupMessage<T extends PopupMessage>(
 > {
   return extensionApi().runtime.sendMessage(message);
 }
+
+export const pdfChunkBytes = 256 * 1024;

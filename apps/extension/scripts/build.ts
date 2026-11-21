@@ -15,6 +15,7 @@ interface BaseManifest {
   description: string;
   version: string;
   permissions: string[];
+  host_permissions: string[];
   action: {
     default_popup: string;
     default_icon: Record<string, string>;
@@ -35,7 +36,7 @@ export function createManifest(base: BaseManifest, target: ExtensionTarget) {
       description: base.description,
       version: base.version,
       permissions: base.permissions,
-      host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+      host_permissions: base.host_permissions,
       action: base.action,
       icons: base.icons,
       background: {
@@ -63,8 +64,7 @@ export function createManifest(base: BaseManifest, target: ExtensionTarget) {
     description: base.description,
     version: base.version,
     permissions: base.permissions,
-    host_permissions: ['http://127.0.0.1:24816/*', 'http://localhost:24816/*'],
-    optional_host_permissions: ['http://127.0.0.1/*'],
+    host_permissions: base.host_permissions,
     action: base.action,
     icons: base.icons,
     background: {

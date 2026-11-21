@@ -1,8 +1,20 @@
-import { extractArxivId, extractDoi } from '@maple/shared';
 import type { PageDetection } from './messages';
+import { extractSite, httpUrl } from './sites';
 
-function clean(value: string | null | undefined): string | undefined {
-  return value?.replace(/\s+/g, ' ').trim() || undefined;
+export function isPdfUrl(url: URL): boolean {
+  return (
+    /\.pdf$/i.test(url.pathname) ||
+    /\/(?:doi\/pdf(?:direct)?\/|article\/download\/|stampPDF\/)|\/pdfft\/?$/i.test(
+      url.pathname,
+    ) ||
+    (url.hostname === 'arxiv.org' && url.pathname.startsWith('/pdf/')) ||
+    (url.hostname === 'openreview.net' && url.pathname === '/pdf') ||
+    (url.hostname.endsWith('.plos.org') &&
+      url.pathname.endsWith('/article/file') &&
+      url.searchParams.get('type') === 'printable') ||
+    (url.hostname === 'pmc.ncbi.nlm.nih.gov' &&
+      /^\/articles\/PMC\d+\/pdf\/?$/i.test(url.pathname))
+  );
 }
 
 export function pageFromUrl(
@@ -10,34 +22,29 @@ export function pageFromUrl(
   title?: string,
   contentType?: string,
 ): PageDetection | undefined {
-  if (!value) return;
-  const url = URL.parse(value);
-  if (!url || !['http:', 'https:'].includes(url.protocol)) return;
-  const arxivId = extractArxivId(url.href);
-  const doi = extractDoi(url.href);
-  const pubmed =
-    url.hostname === 'pubmed.ncbi.nlm.nih.gov' &&
-    /^\/\d+\/?$/.test(url.pathname);
-  const directPdf =
-    contentType === 'application/pdf' ||
-    /\.pdf$/i.test(url.pathname) ||
-    (arxivId !== null && /^\/pdf\//i.test(url.pathname));
-  const detectedAcademic = Boolean(arxivId || doi || pubmed || directPdf);
-
+  const url = httpUrl(value);
+  if (!url) return;
+  const isDirectPdf = contentType === 'application/pdf' || isPdfUrl(url);
+  const site = extractSite(url);
+  const [pdfUrl, ...pdfFallbackUrls] = [
+    ...new Set(
+      [isDirectPdf ? url.href : undefined, ...(site?.pdfs ?? [])]
+        .map((candidate) => httpUrl(candidate, url.href)?.href)
+        .filter((candidate): candidate is string => Boolean(candidate)),
+    ),
+  ];
   return {
     hostname: url.hostname,
-    detectedAcademic,
+    pageUrl: url.href,
+    detectedAcademic: Boolean(site || isDirectPdf),
+    isDirectPdf,
     source: {
-      title: clean(title) ?? url.hostname,
-      type: arxivId ? 'preprint' : doi || pubmed ? 'article' : 'webpage',
-      url: arxivId ? `https://arxiv.org/abs/${arxivId}` : url.href,
-      ...(arxivId ? { arxivId, venue: 'arXiv' } : {}),
-      ...(doi ? { doi } : {}),
+      title: title?.replace(/\s+/g, ' ').trim() || url.hostname,
+      type: isDirectPdf ? 'misc' : 'webpage',
+      url: url.href,
+      ...site?.source,
     },
-    pdfUrl: directPdf
-      ? url.href
-      : arxivId
-        ? `https://arxiv.org/pdf/${arxivId}.pdf`
-        : undefined,
+    pdfUrl,
+    pdfFallbackUrls,
   };
 }

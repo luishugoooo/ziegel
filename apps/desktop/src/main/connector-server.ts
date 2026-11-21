@@ -1,15 +1,25 @@
+import { randomUUID } from 'node:crypto';
+import { renameSync, rmSync } from 'node:fs';
+import { open, rm } from 'node:fs/promises';
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   ConnectorImportPayload,
+  ConnectorImportResponse,
+  ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
+import { hasPdfHeader, pdfHeaderBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
 
+const maxPdfBytes = 100 * 1024 * 1024;
+const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
 const allowedOrigin =
   /^(?:(?:chrome|moz)-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
@@ -34,6 +44,8 @@ const sourceStrings = [
   'publisher',
   'doi',
   'arxivId',
+  'pmid',
+  'pmcid',
   'isbn',
   'url',
   'abstract',
@@ -65,7 +77,19 @@ function validImport(value: unknown): value is ConnectorImportPayload {
   if (
     !record(value) ||
     !record(value.source) ||
-    !optionalStrings(value, ['projectId', 'collectionId', 'pdfUrl'])
+    !optionalStrings(value, [
+      'projectId',
+      'collectionId',
+      'pdfUrl',
+      'pdfUploadId',
+      'pageUrl',
+    ]) ||
+    (value.isDirectPdf !== undefined &&
+      typeof value.isDirectPdf !== 'boolean') ||
+    (value.pdfFallbackUrls !== undefined &&
+      (!Array.isArray(value.pdfFallbackUrls) ||
+        value.pdfFallbackUrls.length > 16 ||
+        value.pdfFallbackUrls.some((url) => typeof url !== 'string')))
   )
     return false;
   const { source } = value;
@@ -145,6 +169,11 @@ export class ConnectorServer {
   private readonly server;
   private starting?: Promise<boolean>;
   private stopping?: Promise<void>;
+  private readonly uploads = new Map<
+    string,
+    { path: string; timer: ReturnType<typeof setTimeout> }
+  >();
+  private readonly incomingUploads = new Set<string>();
 
   constructor(
     private readonly manager: ProjectManager,
@@ -205,10 +234,14 @@ export class ConnectorServer {
   async stop(): Promise<void> {
     if (this.starting) await this.starting;
     if (this.stopping) return this.stopping;
-    if (!this.server.listening) return;
+    if (!this.server.listening) {
+      this.clearUploads();
+      return;
+    }
     this.stopping = new Promise<void>((done, reject) => {
       this.server.close((error) => (error ? reject(error) : done()));
       this.server.closeAllConnections();
+      this.clearUploads();
     }).finally(() => {
       this.stopping = undefined;
     });
@@ -216,9 +249,97 @@ export class ConnectorServer {
   }
 
   closeNow(): void {
-    if (!this.server.listening) return;
-    this.server.close();
-    this.server.closeAllConnections();
+    if (this.server.listening) {
+      this.server.close();
+      this.server.closeAllConnections();
+    }
+    this.clearUploads();
+  }
+
+  private clearUploads() {
+    for (const { path, timer } of this.uploads.values()) {
+      clearTimeout(timer);
+      this.incomingUploads.add(path);
+    }
+    this.uploads.clear();
+    for (const path of this.incomingUploads) {
+      try {
+        rmSync(path, { force: true });
+      } catch (error) {
+        (this.options.onError ?? console.warn)(error as Error);
+      }
+    }
+    this.incomingUploads.clear();
+  }
+
+  private async uploadPdf(
+    request: IncomingMessage,
+  ): Promise<ConnectorPdfUploadResponse> {
+    const mime = request.headers['content-type']
+      ?.split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (mime !== 'application/pdf' && mime !== 'application/octet-stream')
+      throw new RequestError(
+        415,
+        'Send an application/pdf or application/octet-stream request.',
+      );
+    if (Number(request.headers['content-length']) > maxPdfBytes)
+      throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
+    const uploadId = randomUUID();
+    const path = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+    const temporary = `${path}.part`;
+    this.incomingUploads.add(temporary);
+    let bytes = 0;
+    let prefix = Buffer.alloc(0);
+    let verified = false;
+    try {
+      const file = await open(temporary, 'wx', 0o600);
+      try {
+        for await (const chunk of request.iterator({
+          destroyOnReturn: false,
+        })) {
+          bytes += chunk.length;
+          if (bytes > maxPdfBytes)
+            throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
+          if (!verified) {
+            prefix = Buffer.concat([
+              prefix,
+              chunk.subarray(0, pdfHeaderBytes - prefix.length),
+            ]);
+            verified = hasPdfHeader(prefix);
+            if (!verified && prefix.length === pdfHeaderBytes)
+              throw new RequestError(
+                422,
+                'The upload does not contain a PDF header.',
+              );
+          }
+          await file.writeFile(chunk);
+        }
+        if (!verified)
+          throw new RequestError(
+            422,
+            'The upload does not contain a PDF header.',
+          );
+      } finally {
+        await file.close();
+      }
+      if (!this.incomingUploads.has(temporary))
+        throw new RequestError(503, 'The connector has stopped.');
+      renameSync(temporary, path);
+      const timer = setTimeout(() => {
+        this.uploads.delete(uploadId);
+        void rm(path, { force: true }).catch(
+          this.options.onError ?? console.warn,
+        );
+      }, uploadTtl);
+      timer.unref();
+      this.uploads.set(uploadId, { path, timer });
+      return { ok: true, uploadId, bytes };
+    } finally {
+      this.incomingUploads.delete(temporary);
+      await rm(temporary, { force: true });
+    }
   }
 
   status(): Promise<ConnectorStatusResponse> {
@@ -250,17 +371,36 @@ export class ConnectorServer {
       send(response, 200, await this.status());
     } else if (request.method === 'GET' && pathname === '/api/projects') {
       send(response, 200, (await this.status()).projects);
+    } else if (request.method === 'POST' && pathname === '/api/pdf-uploads') {
+      send(response, 201, await this.uploadPdf(request));
     } else if (request.method === 'POST' && pathname === '/api/import') {
       const payload = await readImport(request);
-      const source = await this.manager
-        .importSource(payload)
+      const upload = payload.pdfUploadId
+        ? this.uploads.get(payload.pdfUploadId)
+        : undefined;
+      if (upload && payload.pdfUploadId) {
+        this.uploads.delete(payload.pdfUploadId);
+        clearTimeout(upload.timer);
+        this.incomingUploads.add(upload.path);
+      }
+      const imported = await this.manager
+        .importSource(payload, upload?.path)
         .catch((error: unknown) => {
           throw new RequestError(
             400,
             error instanceof Error ? error.message : 'Import failed.',
           );
+        })
+        .finally(async () => {
+          if (upload) {
+            this.incomingUploads.delete(upload.path);
+            await rm(upload.path, { force: true }).catch(
+              this.options.onError ?? console.warn,
+            );
+          }
         });
-      send(response, 201, { ok: true, source });
+      const body: ConnectorImportResponse = { ok: true, ...imported };
+      send(response, 201, body);
     } else {
       throw new RequestError(404, 'Connector endpoint not found.');
     }
