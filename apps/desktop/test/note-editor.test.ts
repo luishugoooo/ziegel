@@ -1011,4 +1011,77 @@ describe('highlight quote protection & formatting commands', () => {
     }).state;
     expect(sourceMode.selection.main.head).toBe(soleBlockDoc.indexOf('Quoted'));
   });
+
+  it('delegates ArrowUp inside multi-line annotations and avoids vertical margins on CM6 block widgets', async () => {
+    const annotatedDoc = [
+      'Before line',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'First note line',
+      'Second note line',
+      '<!-- /maple:hl:hl-1 -->',
+      'After line',
+    ].join('\n');
+
+    let current = createNoteState(
+      annotatedDoc,
+      annotatedDoc.indexOf('Second note line') + 3,
+      true,
+    );
+    const fakeView = {
+      get state() {
+        return current;
+      },
+      dispatch(spec: Parameters<EditorState['update']>[0]) {
+        current = current.update(spec).state;
+      },
+    } as unknown as EditorView;
+
+    // ArrowUp on line 2 of an annotation must delegate to native movement (moving to line 1), not jump out the top
+    expect(moveHighlightVertically(false)(fakeView)).toBe(false);
+
+    // Ensure CM6 block widgets never declare vertical margins (which desync CM6 HeightMap from DOM coordinates
+    // and break lower-half click hit-testing, ArrowUp, and Cmd+Left/Right line-boundary navigation)
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const editorCss = fs.readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        '../src/renderer/src/components/notes/NoteEditor.svelte',
+      ),
+      'utf8',
+    );
+    for (const selector of [
+      '.hl-cap-wrap',
+      '.hl-foot-wrap',
+      '.hl-cap',
+      '.hl-foot',
+      '.note-table-widget',
+    ]) {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const blockRegex = new RegExp(
+        `\\.note-editor\\s+:global\\(${escaped}\\)\\s*\\{([^}]*)\\}`,
+        'g',
+      );
+      const matches = [...editorCss.matchAll(blockRegex)];
+      expect(matches.length).toBeGreaterThan(0);
+      for (const match of matches) {
+        for (const decl of match[1].split(';')) {
+          const [rawProp, rawVal] = decl.split(':');
+          const prop = rawProp?.trim();
+          const val = rawVal?.trim();
+          if (!prop || !val) continue;
+          if (prop === 'margin-top' || prop === 'margin-bottom') {
+            expect(val).toBe('0');
+          }
+          if (prop === 'margin') {
+            expect(val).toBe('0');
+          }
+        }
+      }
+    }
+  });
 });

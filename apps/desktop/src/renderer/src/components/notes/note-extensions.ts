@@ -247,14 +247,62 @@ function focusBeforeHighlight(view: EditorView, blockId: string) {
     -1,
   );
   if (target !== null) {
+    dispatchMoveOutOfHighlight(view, layout, target);
+  } else {
+    const collapseEmpty =
+      layout.block.annotation.length === 0 &&
+      layout.block.bodyEnd > layout.block.metaEnd + 1;
+    const changes = collapseEmpty
+      ? [
+          { from: 0, to: 0, insert: '\n' },
+          {
+            from: layout.block.metaEnd,
+            to: layout.block.bodyEnd,
+            insert: '\n',
+          },
+        ]
+      : [{ from: 0, to: 0, insert: '\n' }];
     view.dispatch({
-      selection: { anchor: target },
+      changes,
+      selection: { anchor: 0 },
+      annotations: noteInternalEdit.of(true),
       scrollIntoView: true,
     });
+  }
+  view.focus();
+}
+
+function focusAfterHighlight(view: EditorView, blockId: string) {
+  const { blocks } = view.state.field(noteState);
+  const layouts = highlightLayouts(view.state.doc, blocks);
+  const layout = layouts.find((candidate) => candidate.block.id === blockId);
+  if (!layout) return;
+  const target = findEditableFromLine(
+    view.state.doc,
+    layouts,
+    layout.closeLine.number + 1,
+    1,
+  );
+  if (target !== null) {
+    dispatchMoveOutOfHighlight(view, layout, target);
   } else {
+    const collapseEmpty =
+      layout.block.annotation.length === 0 &&
+      layout.block.bodyEnd > layout.block.metaEnd + 1;
+    const changes = collapseEmpty
+      ? [
+          {
+            from: layout.block.metaEnd,
+            to: layout.block.bodyEnd,
+            insert: '\n',
+          },
+          { from: layout.block.end, to: layout.block.end, insert: '\n' },
+        ]
+      : [{ from: layout.block.end, to: layout.block.end, insert: '\n' }];
+    const endPos = view.state.changes(changes).newLength;
     view.dispatch({
-      changes: { from: 0, to: 0, insert: '\n' },
-      selection: { anchor: 0 },
+      changes,
+      selection: { anchor: endPos },
       annotations: noteInternalEdit.of(true),
       scrollIntoView: true,
     });
@@ -318,6 +366,8 @@ class HighlightCapWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
+    const wrap = document.createElement('div');
+    wrap.className = 'hl-cap-wrap';
     const cap = document.createElement('div');
     cap.className = 'hl-cap';
     if (this.color) {
@@ -330,7 +380,8 @@ class HighlightCapWidget extends WidgetType {
       badge.textContent = 'Highlight removed';
       cap.append(badge);
     }
-    cap.addEventListener('mousedown', (event) => {
+    wrap.append(cap);
+    wrap.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       if ((event.target as Element | null)?.closest('.note-block-actions')) {
         return;
@@ -338,7 +389,7 @@ class HighlightCapWidget extends WidgetType {
       event.preventDefault();
       focusBeforeHighlight(view, this.id);
     });
-    return cap;
+    return wrap;
   }
 }
 
@@ -366,17 +417,12 @@ class HighlightFooterWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
+    const wrap = document.createElement('div');
+    wrap.className = 'hl-foot-wrap';
     const foot = document.createElement('div');
     foot.className = 'hl-foot';
     if (this.color) foot.dataset.color = this.color;
     else foot.setAttribute('data-orphan', '');
-
-    foot.addEventListener('mousedown', (event) => {
-      if (event.button !== 0) return;
-      if ((event.target as Element | null)?.closest('.hl-add-note')) return;
-      event.preventDefault();
-      openHighlightComment(view, this.id);
-    });
 
     if (!this.hasAnnotation) {
       const button = document.createElement('button');
@@ -394,7 +440,20 @@ class HighlightFooterWidget extends WidgetType {
       });
       foot.append(button);
     }
-    return foot;
+    wrap.append(foot);
+
+    wrap.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      const target = event.target as Element | null;
+      if (target?.closest('.hl-add-note')) return;
+      event.preventDefault();
+      if (target?.closest('.hl-foot')) {
+        openHighlightComment(view, this.id);
+      } else {
+        focusAfterHighlight(view, this.id);
+      }
+    });
+    return wrap;
   }
 }
 
@@ -543,12 +602,15 @@ class TableWidget extends WidgetType {
   }
 
   toDOM(view: EditorView) {
+    const outer = document.createElement('div');
+    outer.className = 'note-table-widget';
     const wrap = document.createElement('div');
-    wrap.className = 'note-table-wrap note-table-widget';
+    wrap.className = 'note-table-wrap';
+    outer.append(wrap);
     const parsed = parseMarkdownTable(this.source, this.tableFrom);
     if (!parsed) {
       wrap.textContent = this.source;
-      return wrap;
+      return outer;
     }
     const table = document.createElement('table');
     const thead = document.createElement('thead');
@@ -588,7 +650,7 @@ class TableWidget extends WidgetType {
     table.append(tbody);
     wrap.append(table);
 
-    wrap.addEventListener('mousedown', (event) => {
+    outer.addEventListener('mousedown', (event) => {
       if (!(event.target instanceof Element)) return;
       if (
         event.target.closest(
@@ -608,7 +670,7 @@ class TableWidget extends WidgetType {
       });
       view.focus();
     });
-    return wrap;
+    return outer;
   }
 }
 
@@ -2378,10 +2440,10 @@ export const noteExtensions = [
     },
     mouseup(event, view) {
       if (event.button !== 0) return false;
+      const eventEl = event.target instanceof Element ? event.target : null;
       if (
-        event.target instanceof Element &&
-        event.target.closest(
-          '.note-block-actions, .page-link, .hl-add-note, .hl-cap, .hl-foot',
+        eventEl?.closest(
+          '.note-block-actions, .page-link, .hl-add-note, .hl-cap-wrap, .hl-foot-wrap, .hl-cap, .hl-foot',
         )
       ) {
         return false;
@@ -2422,6 +2484,13 @@ export const noteExtensions = [
       }
 
       if (head >= layout.closeLine.from) {
+        if (layout.comment && eventEl?.closest('.cm-line.hl-comment')) {
+          view.dispatch({
+            selection: { anchor: layout.comment.endLine.to },
+            scrollIntoView: true,
+          });
+          return false;
+        }
         const below = findEditableFromLine(
           doc,
           layouts,

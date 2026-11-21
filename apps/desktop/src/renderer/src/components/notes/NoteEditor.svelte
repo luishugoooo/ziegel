@@ -894,7 +894,12 @@
     border-radius: 6px;
   }
   .note-editor :global(.note-table-widget) {
+    padding: 12px 0;
+    margin: 0;
     cursor: text;
+  }
+  .note-editor :global(.note-table-widget > .note-table-wrap) {
+    margin: 0;
   }
   .note-editor :global(.note-table-wrap table) {
     width: 100%;
@@ -936,6 +941,17 @@
   }
 
   /* Synced Highlight Blocks in CodeMirror (unified card across cap + lines + footer) */
+  /* Use wrapper padding — never vertical margin — on CM6 block widgets so HeightMap hit-testing and cursor motion stay exact. */
+  .note-editor :global(.hl-cap-wrap) {
+    padding-top: 12px;
+    margin: 0;
+    cursor: text;
+  }
+  .note-editor :global(.hl-foot-wrap) {
+    padding-bottom: 12px;
+    margin: 0;
+    cursor: text;
+  }
   .note-editor :global(.hl-cap),
   .note-editor :global(.hl-foot),
   .note-editor :global(.cm-line.hl-block) {
@@ -963,14 +979,14 @@
   }
   .note-editor :global(.hl-cap) {
     position: relative;
-    margin-top: 12px;
+    margin: 0;
     min-height: 10px;
     padding: 4px 12px 0 14px;
     border-radius: 0 6px 0 0;
     cursor: text;
   }
   .note-editor :global(.hl-foot) {
-    margin-bottom: 12px;
+    margin: 0;
     min-height: 10px;
     padding: 2px 12px 8px 14px;
     border-radius: 0 0 6px 0;
