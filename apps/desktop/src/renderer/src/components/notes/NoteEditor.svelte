@@ -967,12 +967,14 @@
     min-height: 10px;
     padding: 4px 12px 0 14px;
     border-radius: 0 6px 0 0;
+    cursor: text;
   }
   .note-editor :global(.hl-foot) {
     margin-bottom: 12px;
     min-height: 10px;
     padding: 2px 12px 8px 14px;
     border-radius: 0 0 6px 0;
+    cursor: text;
   }
   .note-editor :global(.hl-add-note) {
     display: inline-block;
@@ -981,6 +983,7 @@
     font: 12px/1.4 var(--font-sans, sans-serif);
     color: var(--muted-foreground);
     opacity: 0.7;
+    cursor: pointer;
     transition: opacity 100ms, color 100ms;
   }
   .note-editor :global(.hl-add-note:hover) {
@@ -997,6 +1000,7 @@
   .note-editor :global(.cm-line.hl-block.hl-spacer) {
     font-size: 6px;
     line-height: 1;
+    user-select: none;
   }
   .note-editor :global(.cm-line.hl-block.hl-meta) {
     padding-top: 2px;

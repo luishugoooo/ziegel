@@ -6,9 +6,16 @@ import type { DecorationSet, EditorView } from '@codemirror/view';
 import { formatHighlightBlock, type SourceItem } from '@maple/shared';
 import { documentSave } from '../src/renderer/src/components/notes/document-save';
 import {
+  backspaceInHighlight,
   configureNote,
+  deleteInHighlight,
+  enterInHighlight,
+  escapeHighlightBlock,
+  exitHighlightBlock,
   indentListItem,
   insertMarkdownLink,
+  moveHighlightHorizontally,
+  moveHighlightVertically,
   noteExtensions,
   noteInternalEdit,
   noteState,
@@ -739,5 +746,269 @@ describe('highlight quote protection & formatting commands', () => {
     const outdented = runCommand('  - item', { anchor: 6 }, outdentListItem);
     expect(outdented.handled).toBe(true);
     expect(outdented.state.doc.toString()).toBe('- item');
+  });
+
+  it('navigates cleanly into, inside, and out of highlight blocks with arrow keys', () => {
+    const annotatedDoc = [
+      'Before line',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1) · 2 Methods',
+      '',
+      'First note line',
+      'Second note line',
+      '<!-- /maple:hl:hl-1 -->',
+      'After line',
+    ].join('\n');
+
+    const runOnState = (
+      state: EditorState,
+      command: (view: EditorView) => boolean,
+    ) => {
+      let current = state;
+      const fakeView = {
+        get state() {
+          return current;
+        },
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          current = current.update(spec).state;
+        },
+      } as unknown as EditorView;
+      const handled = command(fakeView);
+      return { handled, state: current };
+    };
+
+    // ArrowDown from line above annotated highlight jumps straight to first note line (skipping cap, quote, meta, separator)
+    let state = createNoteState(annotatedDoc, 2, true);
+    let step = runOnState(state, moveHighlightVertically(true));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'First note line',
+    );
+
+    // ArrowDown inside multi-line annotation delegates to native CodeMirror line movement
+    step = runOnState(step.state, moveHighlightVertically(true));
+    expect(step.handled).toBe(false);
+
+    // ArrowDown from last note line skips closing footer widget and lands on "After line"
+    state = createNoteState(
+      annotatedDoc,
+      annotatedDoc.indexOf('Second note line') + 3,
+      true,
+    );
+    step = runOnState(state, moveHighlightVertically(true));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'After line',
+    );
+
+    // ArrowUp from "After line" skips closing footer and lands on "Second note line"
+    step = runOnState(step.state, moveHighlightVertically(false));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'Second note line',
+    );
+
+    // ArrowUp from "First note line" skips separator, meta, quote, and cap to "Before line"
+    state = createNoteState(
+      annotatedDoc,
+      annotatedDoc.indexOf('First note line') + 2,
+      true,
+    );
+    step = runOnState(state, moveHighlightVertically(false));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'Before line',
+    );
+
+    // ArrowRight from end of "Before line" enters start of "First note line" in one keypress
+    state = createNoteState(annotatedDoc, 'Before line'.length, true);
+    step = runOnState(state, moveHighlightHorizontally(true));
+    expect(step.handled).toBe(true);
+    expect(step.state.selection.main.head).toBe(
+      annotatedDoc.indexOf('First note line'),
+    );
+
+    // ArrowRight from end of "Second note line" exits to start of "After line" in one keypress
+    state = createNoteState(
+      annotatedDoc,
+      annotatedDoc.indexOf('Second note line') + 'Second note line'.length,
+      true,
+    );
+    step = runOnState(state, moveHighlightHorizontally(true));
+    expect(step.handled).toBe(true);
+    expect(step.state.selection.main.head).toBe(
+      annotatedDoc.indexOf('After line'),
+    );
+
+    // ArrowLeft from start of "After line" enters end of "Second note line" in one keypress
+    step = runOnState(step.state, moveHighlightHorizontally(false));
+    expect(step.handled).toBe(true);
+    expect(step.state.selection.main.head).toBe(
+      annotatedDoc.indexOf('Second note line') + 'Second note line'.length,
+    );
+
+    // Structural blank separator line between meta and annotation is styled as hl-spacer in Live Preview
+    const decos = collectDecorations(
+      createNoteState(annotatedDoc, 0, true).field(noteState).decorations,
+    );
+    const sepLine = createNoteState(annotatedDoc, 0, true).doc.line(6);
+    expect(
+      decos.some(
+        (d) =>
+          d.kind === 'line' &&
+          d.from === sepLine.from &&
+          d.className?.includes('hl-spacer'),
+      ),
+    ).toBe(true);
+
+    // Annotation-less highlight is skipped completely in a single ArrowDown or ArrowUp
+    const plainDoc = [
+      'Before line',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '<!-- /maple:hl:hl-1 -->',
+      'After line',
+    ].join('\n');
+
+    state = createNoteState(plainDoc, 0, true);
+    step = runOnState(state, moveHighlightVertically(true));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'After line',
+    );
+    step = runOnState(step.state, moveHighlightVertically(false));
+    expect(step.handled).toBe(true);
+    expect(step.state.doc.lineAt(step.state.selection.main.head).text).toBe(
+      'Before line',
+    );
+  });
+
+  it('collapses empty comment lines on exit/Escape/Backspace and prevents marker corruption on boundary edits', () => {
+    const emptyCommentDoc = [
+      'Before',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      '',
+      '<!-- /maple:hl:hl-1 -->',
+      'After',
+    ].join('\n');
+
+    const runOnState = (
+      state: EditorState,
+      command: (view: EditorView) => boolean,
+    ) => {
+      let current = state;
+      const fakeView = {
+        get state() {
+          return current;
+        },
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          current = current.update(spec).state;
+        },
+      } as unknown as EditorView;
+      const handled = command(fakeView);
+      return { handled, state: current };
+    };
+
+    // Cursor on the empty comment line (line 7)
+    const emptyLinePos = createNoteState(emptyCommentDoc, 0, true).doc.line(
+      7,
+    ).from;
+
+    // Backspace collapses empty comment lines and moves cursor to "After"
+    const afterBackspace = runOnState(
+      createNoteState(emptyCommentDoc, emptyLinePos, true),
+      backspaceInHighlight,
+    );
+    expect(afterBackspace.handled).toBe(true);
+    expect(afterBackspace.state.doc.toString()).toContain(
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+    );
+    expect(
+      afterBackspace.state.doc.lineAt(afterBackspace.state.selection.main.head)
+        .text,
+    ).toBe('After');
+
+    // Escape also collapses empty comment lines cleanly
+    const afterEscape = runOnState(
+      createNoteState(emptyCommentDoc, emptyLinePos, true),
+      escapeHighlightBlock,
+    );
+    expect(afterEscape.handled).toBe(true);
+    expect(afterEscape.state.doc.toString()).toContain(
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+    );
+
+    // Backspace right after <!-- /maple:hl:hl-1 --> cannot merge "After" onto the closing marker
+    const afterPos = emptyCommentDoc.indexOf('After');
+    const stateAtAfter = createNoteState(emptyCommentDoc, afterPos, true);
+    expect(runOnState(stateAtAfter, backspaceInHighlight).handled).toBe(true);
+    const blockedMergeAfter = stateAtAfter.update({
+      changes: { from: afterPos - 1, to: afterPos, insert: '' },
+    }).state;
+    expect(blockedMergeAfter.doc.toString()).toBe(emptyCommentDoc);
+
+    // Forward Delete at end of "Before" cannot merge "Before" onto <!-- maple:hl:hl-1 -->
+    const beforeEnd = 'Before'.length;
+    const stateAtBefore = createNoteState(emptyCommentDoc, beforeEnd, true);
+    expect(runOnState(stateAtBefore, deleteInHighlight).handled).toBe(true);
+    const blockedMergeBefore = stateAtBefore.update({
+      changes: { from: beforeEnd, to: beforeEnd + 1, insert: '' },
+    }).state;
+    expect(blockedMergeBefore.doc.toString()).toBe(emptyCommentDoc);
+
+    // Highlight at EOF: Mod-Enter creates a line below and exits cleanly; highlight at start: Enter opens a line above
+    const soleBlockDoc = [
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'A note',
+      '<!-- /maple:hl:hl-1 -->',
+    ].join('\n');
+
+    const enteredAbove = runOnState(
+      createNoteState(soleBlockDoc, 0, true),
+      enterInHighlight,
+    );
+    expect(enteredAbove.handled).toBe(true);
+    expect(
+      enteredAbove.state.doc.toString().startsWith('\n<!-- maple:hl:'),
+    ).toBe(true);
+    expect(enteredAbove.state.selection.main.head).toBe(0);
+
+    const exitedBelow = runOnState(
+      createNoteState(soleBlockDoc, soleBlockDoc.indexOf('A note'), true),
+      exitHighlightBlock,
+    );
+    expect(exitedBelow.handled).toBe(true);
+    expect(
+      exitedBelow.state.doc.toString().endsWith('<!-- /maple:hl:hl-1 -->\n\n'),
+    ).toBe(true);
+    expect(exitedBelow.state.selection.main.head).toBe(
+      exitedBelow.state.doc.length,
+    );
+
+    // Keyboard select filter keeps collapsed keyboard moves out of protected regions in Live Preview,
+    // while allowing Source mode and non-empty Shift-selections
+    const guarded = createNoteState(soleBlockDoc, 0, true).update({
+      selection: EditorSelection.cursor(soleBlockDoc.indexOf('Quoted')),
+      userEvent: 'select',
+    }).state;
+    expect(guarded.doc.lineAt(guarded.selection.main.head).text).toBe('A note');
+
+    const sourceMode = createNoteState(soleBlockDoc, 0, false).update({
+      selection: EditorSelection.cursor(soleBlockDoc.indexOf('Quoted')),
+      userEvent: 'select',
+    }).state;
+    expect(sourceMode.selection.main.head).toBe(soleBlockDoc.indexOf('Quoted'));
   });
 });
