@@ -16,7 +16,7 @@ By bundling a pure-Rust GROBID sidecar (`grobid-cli` + compacted `.gcrf`/`.glex`
 ## Phased Superpowers
 
 ### Phase 1 — Effortless Ingestion & Canonical Citations
-- **Zero-touch PDF import:** Dropping any born-digital PDF produces publication-grade metadata, citekey, and abstract offline, then silently upgrades to canonical bibliographic fields when online.
+- **Zero-touch PDF import:** Dragging and dropping any born-digital PDF onto the Sources sidebar, a collection, or the import dialog produces publication-grade metadata, citekey, and abstract offline, then silently upgrades to canonical bibliographic fields when online.
 - **Paste any citation string:** Expose the standalone `citation` model inside *Add by identifier…* so pasting an unformatted reference from a syllabus, footnote, or webpage parses directly into a `SourceItem` + BibTeX entry.
 - **Preprint & duplicate detection:** Detect when an imported PDF duplicates an existing source or represents the published version of an arXiv preprint already in the project.
 
@@ -32,7 +32,7 @@ By bundling a pure-Rust GROBID sidecar (`grobid-cli` + compacted `.gcrf`/`.glex`
 - **Primary-source nudges:** Detect inline citations inside a highlighted passage so Maple can surface or import the primary source before you secondary-cite in Typst.
 - **Direct figure/table capture:** Clip a detected figure with its parsed caption into a linked note, or copy a parsed table region straight into Markdown or Typst `#table(...)`.
 - **Section-aware notes & quotes:** Tag highlights with their enclosing section (`Methods`, `Results`, `Limitations`) to filter inside the `Ctrl+Shift+Q` Quote Inserter or group synced notes.
-- **Zone-aware `Ctrl+K` fulltext search:** Index **Abstract**, **Body**, **Captions**, and **References** separately so project-wide searches return high-signal body passages with section + page-jump links instead of bibliography noise.
+- **Zone-aware `Ctrl+K` fulltext search:** Extend project-wide search (notes, highlights, sources) by indexing PDF **Abstract**, **Body**, **Captions**, and **References** separately so queries return high-signal body passages with section + page-jump links instead of bibliography noise.
 - **Structured context for optional AI:** If Maple later adds opt-in cross-paper synthesis, pass clean section slices (`Methods`, `Results`) instead of raw PDF dumps.
 
 ## Prerequisites & Guardrails
