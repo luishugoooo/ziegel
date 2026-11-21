@@ -9,7 +9,6 @@ import {
   Decoration,
   type DecorationSet,
   type EditorView,
-  hoverTooltip,
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
@@ -85,7 +84,7 @@ interface TypstContext {
 }
 
 export const setTypstContext = StateEffect.define<TypstContext>();
-const metadata = StateField.define<TypstContext>({
+export const typstContext = StateField.define<TypstContext>({
   create: () => ({ file: '', diagnostics: [], keys: new Set() }),
   update: (context, transaction) =>
     transaction.effects.find((effect) => effect.is(setTypstContext))?.value ??
@@ -100,10 +99,7 @@ export function inCurrentFile(diagnostic: TypstDiagnostic, file: string) {
 
 export function linePosition(state: EditorState, line: number, column = 1) {
   const current = state.doc.line(Math.max(1, Math.min(state.doc.lines, line)));
-  const offset = Array.from(current.text)
-    .slice(0, Math.max(0, column - 1))
-    .join('').length;
-  return current.from + offset;
+  return current.from + Math.max(0, Math.min(column - 1, current.length));
 }
 
 const classes: Record<string, string> = {
@@ -137,8 +133,7 @@ function knownReferences(state: EditorState, keys: Set<string>) {
 }
 
 function decorate(view: EditorView): DecorationSet {
-  const context = view.state.field(metadata);
-  const known = knownReferences(view.state, context.keys);
+  const context = view.state.field(typstContext);
   const result = [];
   const ranges = view.visibleRanges;
   for (const { from, to } of ranges) {
@@ -148,44 +143,32 @@ function decorate(view: EditorView): DecorationSet {
       enter(node) {
         const name = classes[node.name];
         if (!name) return;
-        const key =
-          node.name === 'labelName'
-            ? view.state.sliceDoc(node.from + 1, node.to)
-            : '';
-        const unresolved = key && !known.has(key);
         result.push(
-          Decoration.mark({
-            class: `typst-syn-${name}${unresolved ? ' typst-diagnostic-error' : ''}`,
-          }).range(node.from, node.to),
+          Decoration.mark({ class: `typst-syn-${name}` }).range(
+            node.from,
+            node.to,
+          ),
         );
       },
     });
   }
   for (const diagnostic of context.diagnostics) {
-    if (
-      !diagnostic.line ||
-      !inCurrentFile(diagnostic, context.file) ||
-      diagnostic.line > view.state.doc.lines
-    )
-      continue;
-    const from = linePosition(view.state, diagnostic.line, diagnostic.column);
-    const line = view.state.doc.lineAt(from);
-    const to =
-      from +
-      (view.state.sliceDoc(from, line.to).match(/^\S+/)?.[0].length ?? 1);
-    if (from < line.to)
+    const range = diagnosticRange(view.state, diagnostic, context.file);
+    if (!range) continue;
+    const { from, to } = range;
+    if (from < to)
       result.push(
         Decoration.mark({
           class: `typst-diagnostic-${diagnostic.severity}`,
           attributes: { title: diagnostic.message },
-        }).range(from, Math.min(to, line.to)),
+        }).range(from, to),
       );
     else
       result.push(
         Decoration.line({
           class: `typst-diagnostic-${diagnostic.severity}`,
           attributes: { title: diagnostic.message },
-        }).range(line.from),
+        }).range(view.state.doc.lineAt(from).from),
       );
   }
   return Decoration.set(result, true);
@@ -204,7 +187,8 @@ const decorations = ViewPlugin.fromClass(
         update.docChanged ||
         update.viewportChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
-        update.startState.field(metadata) !== update.state.field(metadata)
+        update.startState.field(typstContext) !==
+          update.state.field(typstContext)
       ) {
         this.decorations = decorate(update.view);
       }
@@ -217,39 +201,46 @@ export const typstExtensions = [
   typstLanguage,
   // Maple's decorations style Typst tokens, including headings.
   syntaxHighlighting(HighlightStyle.define([], { scope: typstLanguage })),
-  metadata,
+  typstContext,
   decorations,
-  hoverTooltip(
-    (view, pos) => {
-      const node = syntaxTree(view.state).resolveInner(pos, -1);
-      const { keys, addSource } = view.state.field(metadata);
-      if (node.name !== 'labelName') return null;
-      const key = view.state.sliceDoc(node.from + 1, node.to);
-      if (knownReferences(view.state, keys).has(key)) return null;
-      return {
-        pos: node.from,
-        end: node.to,
-        above: true,
-        create() {
-          const dom = document.createElement('div');
-          dom.className = 'typst-reference-tooltip';
-          const label = document.createElement('span');
-          label.textContent = `Unresolved reference @${key}`;
-          dom.append(label);
-          if (addSource) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.textContent = 'Add source…';
-            button.addEventListener('click', addSource);
-            dom.append(button);
-          }
-          return { dom };
-        },
-      };
-    },
-    { hoverTime: 400 },
-  ),
 ];
+
+export function unresolvedReference(
+  state: EditorState,
+  pos: number,
+  side: -1 | 1,
+) {
+  const node = syntaxTree(state).resolveInner(pos, side);
+  if (node.name !== 'labelName') return null;
+  const key = state.sliceDoc(node.from + 1, node.to);
+  const { keys, addSource } = state.field(typstContext);
+  return knownReferences(state, keys).has(key)
+    ? null
+    : { key, from: node.from, to: node.to, addSource };
+}
+
+export function diagnosticRange(
+  state: EditorState,
+  diagnostic: TypstDiagnostic,
+  file: string,
+) {
+  if (
+    !diagnostic.line ||
+    diagnostic.line > state.doc.lines ||
+    !inCurrentFile(diagnostic, file)
+  )
+    return null;
+  const from = linePosition(state, diagnostic.line, diagnostic.column);
+  const line = state.doc.lineAt(from);
+  const next =
+    Array.from(state.sliceDoc(from, Math.min(from + 2, line.to)))[0]?.length ??
+    0;
+  const to =
+    diagnostic.endLine != null && diagnostic.endColumn != null
+      ? linePosition(state, diagnostic.endLine, diagnostic.endColumn)
+      : from + next;
+  return { from, to: Math.max(from, to) };
+}
 
 export function citationContext(state: EditorState) {
   const { head, empty } = state.selection.main;

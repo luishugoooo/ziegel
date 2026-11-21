@@ -1,6 +1,5 @@
 import {
   type DuplicateMatch,
-  generateBibtex,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
   type PdfImportResult,
@@ -8,9 +7,13 @@ import {
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceItem,
-  type TypstCompileResult,
+  type TypstDiagnostic,
 } from '@maple/shared';
-import type { NoteUpdatedEvent, ProjectSnapshot } from '../../../../shared/ipc';
+import type {
+  NoteUpdatedEvent,
+  ProjectSnapshot,
+  TypstPreviewStatusEvent,
+} from '../../../../shared/ipc';
 
 import { isMac } from '../platform';
 import {
@@ -51,12 +54,6 @@ export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
 export interface Pane {
   tabs: OpenTab[];
   activeId: string | null;
-}
-interface TypstBuild {
-  result: TypstCompileResult | null;
-  compiling: boolean;
-  diagnosticsOpenNonce?: number;
-  jumpToLine?: { line: number; column?: number; nonce: number };
 }
 type ToastKind = 'info' | 'success' | 'error';
 interface Toast {
@@ -106,7 +103,17 @@ class Workbench {
   noteExternalUpdates = $state<
     Record<string, NoteUpdatedEvent & { nonce: number }>
   >({});
-  typstBuilds = $state<Record<string, TypstBuild>>({});
+  typstDiagnostics = $state<Record<string, TypstDiagnostic[]>>({});
+  typstPreviewStatus = $state<Record<string, TypstPreviewStatusEvent>>({});
+  typstSyncScroll = $state(true);
+  typstJumpTargets = $state<
+    Record<string, { line: number; column?: number; nonce: number }>
+  >({});
+  typstDiagnosticsOpenNonce = $state<Record<string, number>>({});
+  typstFormatNonce = $state<Record<string, number>>({});
+  typstSaveNonce = $state<Record<string, number>>({});
+  typstExporting = $state<Record<string, boolean>>({});
+  private typstSavers = new Map<string, () => Promise<boolean>>();
   toasts = $state<Toast[]>([]);
   semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
@@ -116,11 +123,6 @@ class Workbench {
   private indexRequests = new Map<string, Promise<void>>();
   private nonce = 0;
   private generation = 0;
-  private typstBuffers = new Map<string, string>();
-  private compileRequests = new Map<
-    string,
-    { id: number; timer?: ReturnType<typeof setTimeout> }
-  >();
   private recentRequest = 0;
 
   isTabVisible(tab: Tab) {
@@ -166,6 +168,23 @@ class Workbench {
       if (event.projectId === this.snapshot?.project.meta.id)
         this.notify(`Metadata upgraded via ${event.provider}`, 'info');
     });
+    const offDiagnostics = api.events.onTypstDiagnostics((event) => {
+      if (event.projectId === this.snapshot?.project.meta.id)
+        this.typstDiagnostics[event.path] = event.diagnostics;
+    });
+    const offShowDocument = api.events.onTypstShowDocument((event) => {
+      if (event.projectId !== this.snapshot?.project.meta.id) return;
+      const sibling = siblingPane(this.focusedPane);
+      const preview = [this.focusedPane, sibling].find((pane) =>
+        this[pane]?.activeId?.startsWith('typst-preview:'),
+      );
+      const target = preview ? siblingPane(preview) : sibling;
+      this.jumpToTypst(event.path, event.line, event.column, target);
+    });
+    const offPreview = api.events.onTypstPreviewStatus((event) => {
+      if (event.projectId === this.snapshot?.project.meta.id)
+        this.typstPreviewStatus[event.path] = event;
+    });
     void api.projects
       .getActive()
       .then((snapshot) => {
@@ -186,7 +205,9 @@ class Workbench {
       offUpgraded();
       this.graphRequest++;
       this.indexRequests.clear();
-      this.clearCompiles();
+      offDiagnostics();
+      offShowDocument();
+      offPreview();
     };
   }
 
@@ -200,8 +221,6 @@ class Workbench {
       this.persistLayout();
       const layout = snapshot && loadWorkspaceLayout(snapshot);
       this.generation++;
-      this.clearCompiles();
-      this.typstBuffers.clear();
       this.left = layout?.left ?? emptyPane();
       this.right = layout?.right ?? null;
       this.focusedPane = layout?.focusedPane ?? 'left';
@@ -214,7 +233,14 @@ class Workbench {
       this.pendingConflicts = [];
       this.resolvingConflict = false;
       this.noteExternalUpdates = {};
-      this.typstBuilds = {};
+      this.typstDiagnostics = {};
+      this.typstPreviewStatus = {};
+      this.typstJumpTargets = {};
+      this.typstDiagnosticsOpenNonce = {};
+      this.typstFormatNonce = {};
+      this.typstSaveNonce = {};
+      this.typstExporting = {};
+      this.typstSavers.clear();
     } else if (snapshot && previous) {
       this.closeRemovedTabs(previous, snapshot);
       const sources = new Map(
@@ -237,23 +263,6 @@ class Workbench {
     }
     this.snapshot = snapshot;
     if (snapshot && sourcesChanged) void this.refreshCitationGraph();
-    if (snapshot && previous && !switched) {
-      const builds = new Set(
-        [...this.left.tabs, ...(this.right?.tabs ?? [])].flatMap((tab) =>
-          (tab.kind === 'typst' || tab.kind === 'typst-preview') &&
-          this.typstBuilds[tab.filePath]
-            ? [tab.filePath]
-            : [],
-        ),
-      );
-      if (
-        builds.size &&
-        generateBibtex(previous.project.sources) !==
-          generateBibtex(snapshot.project.sources)
-      ) {
-        for (const path of builds) this.compileTypst(path);
-      }
-    }
   }
 
   private closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
@@ -285,15 +294,6 @@ class Workbench {
   }
 
   private persistLayout() {
-    for (const path of this.typstBuffers.keys()) {
-      const id = tabId({ kind: 'typst', filePath: path });
-      if (
-        !this.left.tabs.some((tab) => tab.id === id) &&
-        !this.right?.tabs.some((tab) => tab.id === id)
-      ) {
-        this.typstBuffers.delete(path);
-      }
-    }
     const projectId = this.snapshot?.project.meta.id;
     if (projectId)
       saveWorkspaceLayout(
@@ -316,12 +316,6 @@ class Workbench {
     if (this.splitRatio === clamped) return;
     this.splitRatio = clamped;
     this.persistLayout();
-  }
-
-  private clearCompiles() {
-    for (const request of this.compileRequests.values())
-      clearTimeout(request.timer);
-    this.compileRequests.clear();
   }
 
   async refreshRecents() {
@@ -680,76 +674,96 @@ class Workbench {
       this.openTab({ kind: 'note', notePath: note.path }, { target });
   }
 
-  scheduleTypstCompile(filePath: string, content: string) {
-    this.typstBuffers.set(filePath, content);
-    this.scheduleCompile(filePath, content, 300);
-  }
-
-  compileTypst(filePath: string, content?: string) {
-    if (content !== undefined) this.typstBuffers.set(filePath, content);
-    this.scheduleCompile(
-      filePath,
-      content ?? this.typstBuffers.get(filePath),
-      0,
+  get hasTypstPreview() {
+    return (
+      this.left.tabs.some((tab) => tab.kind === 'typst-preview') ||
+      this.right?.tabs.some((tab) => tab.kind === 'typst-preview')
     );
   }
 
-  openTypstPreview(filePath: string, content?: string) {
+  openTypstPreview(filePath: string) {
     this.openTab({ kind: 'typst-preview', filePath }, { target: 'sibling' });
-    this.compileTypst(filePath, content);
+  }
+
+  jumpToTypst(
+    filePath: string,
+    line: number,
+    column?: number,
+    target?: PaneId,
+  ) {
+    const tab = { kind: 'typst', filePath } as const;
+    const id = tabId(tab);
+    const existing =
+      this.left.tabs.some((entry) => entry.id === id) ||
+      this.right?.tabs.some((entry) => entry.id === id);
+    this.openTab(tab, existing ? {} : { target });
+    this.typstJumpTargets[filePath] = { line, column, nonce: ++this.nonce };
+  }
+
+  revealTypstSource(filePath: string) {
+    const tab = { kind: 'typst', filePath } as const;
+    const id = tabId(tab);
+    const existing =
+      this.left.tabs.some((entry) => entry.id === id) ||
+      this.right?.tabs.some((entry) => entry.id === id);
+    this.openTab(tab, existing ? {} : { target: 'sibling' });
   }
 
   openTypstDiagnostics(
     filePath: string,
     location?: { line: number; column?: number },
   ) {
-    this.openTab({ kind: 'typst', filePath }, { target: 'sibling' });
-    const nonce = ++this.nonce;
-    this.typstBuilds[filePath] = {
-      ...(this.typstBuilds[filePath] ?? { result: null, compiling: false }),
-      diagnosticsOpenNonce: nonce,
-      jumpToLine: location && { ...location, nonce },
+    this.revealTypstSource(filePath);
+    if (location)
+      this.typstJumpTargets[filePath] = { ...location, nonce: ++this.nonce };
+    this.typstDiagnosticsOpenNonce[filePath] = ++this.nonce;
+  }
+
+  requestTypstFormat(path: string) {
+    this.typstFormatNonce[path] = ++this.nonce;
+  }
+
+  requestTypstSave(path: string) {
+    if (!this.typstSavers.has(path)) this.revealTypstSource(path);
+    this.typstSaveNonce[path] = ++this.nonce;
+  }
+
+  registerTypstSaver(path: string, flush: () => Promise<boolean>) {
+    this.typstSavers.set(path, flush);
+    return () => {
+      if (this.typstSavers.get(path) === flush) this.typstSavers.delete(path);
     };
   }
 
-  private scheduleCompile(
-    filePath: string,
-    content: string | undefined,
-    delay: number,
-  ) {
-    clearTimeout(this.compileRequests.get(filePath)?.timer);
-    const id = ++this.nonce;
-    const request: {
-      id: number;
-      timer?: ReturnType<typeof setTimeout>;
-    } = { id };
-    this.compileRequests.set(filePath, request);
-    this.typstBuilds[filePath] = {
-      ...this.typstBuilds[filePath],
-      result: this.typstBuilds[filePath]?.result ?? null,
-      compiling: true,
-    };
-    const compile = async () => {
-      let result: TypstCompileResult;
-      try {
-        result = await window.maple.typst.compile(filePath, content);
-      } catch (error) {
-        result = {
-          success: false,
-          pages: [],
-          durationMs: 0,
-          diagnostics: [{ severity: 'error', message: errorMessage(error) }],
-        };
-      }
-      if (this.compileRequests.get(filePath)?.id !== id) return;
-      this.typstBuilds[filePath] = {
-        ...this.typstBuilds[filePath],
-        result,
-        compiling: false,
-      };
-    };
-    if (delay) request.timer = setTimeout(() => void compile(), delay);
-    else void compile();
+  async exportTypst(path: string) {
+    if (this.typstExporting[path]) return;
+    if (
+      this.typstDiagnostics[path]?.some((entry) => entry.severity === 'error')
+    ) {
+      this.notify('Resolve Typst errors before exporting.', 'error');
+      return;
+    }
+    const generation = this.generation;
+    this.typstExporting[path] = true;
+    try {
+      const flush = this.typstSavers.get(path);
+      if (flush && !(await flush())) return;
+      if (generation !== this.generation) return;
+      const result = await window.maple.typst.exportPdf(path);
+      if (!result || generation !== this.generation) return;
+      if (result.success) this.notify('Typst PDF exported', 'success');
+      else
+        this.notify(
+          result.diagnostics.find((entry) => entry.severity === 'error')
+            ?.message ?? 'Typst export failed.',
+          'error',
+        );
+    } catch (error) {
+      if (generation === this.generation)
+        this.notify(errorMessage(error), 'error');
+    } finally {
+      if (generation === this.generation) delete this.typstExporting[path];
+    }
   }
 }
 

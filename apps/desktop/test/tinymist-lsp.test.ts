@@ -1,0 +1,346 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { LspFramer, TinymistLspService } from '../src/main/tinymist-lsp';
+import { TinymistPreviewProxy } from '../src/main/tinymist-preview-proxy';
+import type {
+  TypstDiagnosticsEvent,
+  TypstPreviewStatusEvent,
+  TypstShowDocumentEvent,
+} from '../src/shared/ipc';
+
+const main = 'typst/main.typ';
+const position = { line: 0, character: 0 };
+const bundled = resolve(
+  import.meta.dirname,
+  '../resources/tinymist',
+  process.platform === 'win32' ? 'tinymist.exe' : 'tinymist',
+);
+let root: string;
+let proxy: TinymistPreviewProxy;
+let lsp: TinymistLspService;
+let priorOverride: string | undefined;
+let diagnostics: TypstDiagnosticsEvent[];
+let jumps: TypstShowDocumentEvent[];
+let statuses: TypstPreviewStatusEvent[];
+
+beforeEach(async () => {
+  priorOverride = process.env.MAPLE_TINYMIST_BIN;
+  delete process.env.MAPLE_TINYMIST_BIN;
+  root = await realpath(await mkdtemp(join(tmpdir(), 'maple-tinymist-lsp-')));
+  await mkdir(join(root, 'typst'));
+  await writeFile(join(root, main), '= A paper\n#let answer = 42\n#answer\n');
+  await writeFile(
+    join(root, 'references.bib'),
+    '@article{maple2026,\n  title={Maple}\n}\n',
+  );
+  proxy = new TinymistPreviewProxy();
+  diagnostics = [];
+  jumps = [];
+  statuses = [];
+  lsp = new TinymistLspService({
+    proxy,
+    onDiagnostics: (event) => diagnostics.push(event),
+    onShowDocument: (event) => jumps.push(event),
+    onPreviewStatus: (event) => statuses.push(event),
+  });
+});
+afterEach(async () => {
+  lsp.dispose();
+  proxy.dispose();
+  if (priorOverride === undefined) delete process.env.MAPLE_TINYMIST_BIN;
+  else process.env.MAPLE_TINYMIST_BIN = priorOverride;
+  await rm(root, { recursive: true, force: true });
+});
+
+test('frames split headers, split UTF-8 and multiple messages per chunk', () => {
+  const framer = new LspFramer();
+  const frame = (result: string) => {
+    const body = Buffer.from(JSON.stringify({ id: 1, result }));
+    return Buffer.concat([
+      Buffer.from(
+        `content-length: ${body.length}\r\nContent-Type: application/json\r\n\r\n`,
+      ),
+      body,
+    ]);
+  };
+  const first = frame('é🍁');
+  const received: unknown[] = [];
+  const receive = (message: unknown) => received.push(message);
+  framer.push(first.subarray(0, 12), receive);
+  framer.push(first.subarray(12, first.length - 4), receive);
+  expect(received).toEqual([]);
+  framer.push(
+    Buffer.concat([
+      first.subarray(first.length - 4),
+      frame('next'),
+      frame('last'),
+    ]),
+    receive,
+  );
+  expect(received).toEqual([
+    { id: 1, result: 'é🍁' },
+    { id: 1, result: 'next' },
+    { id: 1, result: 'last' },
+  ]);
+  expect(() =>
+    new LspFramer().push(Buffer.from('Content-Length: -1\r\n\r\n'), receive),
+  ).toThrow('Invalid Tinymist LSP frame');
+});
+
+async function waitForCount(count: () => number, expected: number) {
+  const deadline = Date.now() + 3000;
+  while (count() < expected && Date.now() < deadline) await Bun.sleep(10);
+  expect(count()).toBe(expected);
+}
+
+async function fakeLsp() {
+  const binary = join(root, 'fake-tinymist');
+  const log = join(root, 'messages.jsonl');
+  await writeFile(
+    binary,
+    `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+if (process.argv[2] !== 'lsp') process.exit(2);
+const range = { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } };
+const uri = pathToFileURL(resolve('typst/main.typ')).href;
+function send(message) {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
+  process.stdout.write(Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\\r\\n\\r\\n'), body]));
+}
+let buffer = Buffer.alloc(0);
+process.stdin.on('data', chunk => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const header = buffer.indexOf('\\r\\n\\r\\n');
+    if (header < 0) return;
+    const length = Number(buffer.subarray(16, header).toString());
+    if (buffer.length < header + 4 + length) return;
+    const message = JSON.parse(buffer.subarray(header + 4, header + 4 + length));
+    buffer = buffer.subarray(header + 4 + length);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ ...message, pid: process.pid }) + '\\n');
+    const { id, method, params } = message;
+    if (method === 'initialized') {
+      send({ id: 'open', method: 'window/showDocument', params: { uri, selection: range } });
+      send({ id: 'external', method: 'window/showDocument', params: { uri: pathToFileURL(resolve('../outside.typ')).href } });
+      send({ id: 'config', method: 'workspace/configuration', params: { items: [{ section: 'tinymist.exportPdf' }] } });
+    }
+    if (method === 'textDocument/didOpen' || method === 'textDocument/didSave') {
+      send({ method: 'textDocument/publishDiagnostics', params: { uri: params.textDocument.uri,
+        diagnostics: method === 'textDocument/didOpen' ? [{ range, severity: 2, message: 'warning 🍁' }] : [] } });
+    }
+    let result = null;
+    if (method === 'textDocument/definition') {
+      const destination = [resolve('references.bib'), resolve('typst/main.typ'), resolve('../outside.typ')][params.position.line];
+      result = [{ targetUri: pathToFileURL(destination).href, targetSelectionRange: range }];
+    }
+    if (method === 'textDocument/completion') result = { items: [{ label: 'answer', documentation: { kind: 'markdown', value: '**42**' } }] };
+    if (method === 'textDocument/hover') {
+      if (params.position.line === 8) process.exit(1);
+      result = { contents: ['prefix', { language: 'typst', value: '#answer' }] };
+    }
+    if (method === 'textDocument/signatureHelp') result = { signatures: [{ label: 'answer()', documentation: { value: 'docs' } }] };
+    if (method === 'textDocument/formatting') result = [{ range, newText: 'formatted' }];
+    if (params?.command === 'tinymist.doStartPreview') result = { staticServerAddr: '127.0.0.1:32191', dataPlanePort: 32191 };
+    if (params?.command === 'tinymist.doKillPreview') send({ method: 'tinymist/preview/dispose', params: { taskId: params.arguments[0] } });
+    if (id !== undefined && method) send({ id, result });
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  process.env.MAPLE_TINYMIST_BIN = binary;
+  return async () =>
+    (await readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+}
+
+test.skipIf(process.platform === 'win32')(
+  'maps LSP queries, diagnostics and server requests, and clears state on project switch',
+  async () => {
+    const messages = await fakeLsp();
+    await lsp.ensureProject('one', root);
+    await lsp.openDocument(main, 'draft', 1);
+    await lsp.saveDocument(main);
+    await waitForCount(() => diagnostics.length, 2);
+    expect(diagnostics).toEqual([
+      {
+        projectId: 'one',
+        path: main,
+        diagnostics: [
+          {
+            file: main,
+            message: 'warning 🍁',
+            severity: 'warning',
+            line: 2,
+            column: 3,
+            endLine: 2,
+            endColumn: 6,
+          },
+        ],
+      },
+      { projectId: 'one', path: main, diagnostics: [] },
+    ]);
+    expect(jumps).toEqual([
+      { projectId: 'one', path: main, line: 2, column: 3 },
+    ]);
+    expect(await messages()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'open', result: { success: true } }),
+        expect.objectContaining({ id: 'external', result: { success: false } }),
+        expect.objectContaining({ id: 'config', result: ['never'] }),
+      ]),
+    );
+    expect(await lsp.definition(main, position)).toEqual({
+      kind: 'bib',
+      path: 'references.bib',
+      citekey: 'maple2026',
+      line: 2,
+      column: 3,
+    });
+    expect(await lsp.definition(main, { ...position, line: 1 })).toMatchObject({
+      kind: 'typst',
+      path: main,
+    });
+    expect(await lsp.definition(main, { ...position, line: 2 })).toMatchObject({
+      kind: 'external',
+    });
+    expect(await lsp.complete(main, position)).toMatchObject([
+      { label: 'answer', documentation: '**42**' },
+    ]);
+    expect(await lsp.hover(main, position)).toMatchObject({
+      contents: 'prefix\n\n```typst\n#answer\n```',
+    });
+    expect(await lsp.signatureHelp(main, position)).toMatchObject({
+      signatures: [{ label: 'answer()', documentation: 'docs' }],
+    });
+    expect(await lsp.format(main)).toMatchObject([{ newText: 'formatted' }]);
+    const preview = await lsp.startPreview(main);
+    const other = join(root, 'other');
+    await mkdir(join(other, 'typst'), { recursive: true });
+    await lsp.ensureProject('two', other);
+    expect((await fetch(preview.url)).status).toBe(404);
+    expect(statuses.at(-1)).toMatchObject({
+      projectId: 'one',
+      status: 'disposed',
+    });
+    await expect(lsp.openDocument('../escape.typ', '', 1)).rejects.toThrow(
+      'Invalid project path',
+    );
+    expect(
+      (await messages())
+        .filter((entry) => entry.method === 'initialize')
+        .map((entry) => entry.params.rootUri),
+    ).toHaveLength(2);
+  },
+);
+
+test.skipIf(process.platform === 'win32')(
+  'recovers the dirty buffer and preview at the same URL after the LSP crashes',
+  async () => {
+    const messages = await fakeLsp();
+    await lsp.ensureProject('one', root);
+    await Promise.all([
+      lsp.openDocument(main, 'draft', 1),
+      lsp.changeDocument(main, 'dirty 🍁', 2),
+    ]);
+    const [preview, same] = await Promise.all([
+      lsp.startPreview(main),
+      lsp.startPreview(main),
+    ]);
+    expect(same).toEqual(preview);
+    await expect(lsp.hover(main, { ...position, line: 8 })).rejects.toThrow(
+      'Tinymist exited',
+    );
+    await waitForCount(
+      () => statuses.filter(({ status }) => status === 'ready').length,
+      2,
+    );
+    expect(await lsp.startPreview(main)).toEqual(preview);
+    await lsp.scrollPreview('typst/include.typ', { line: 2, character: 3 });
+    const log = await messages();
+    const opens = log.filter(
+      (entry) => entry.method === 'textDocument/didOpen',
+    );
+    expect(opens).toHaveLength(2);
+    expect(opens[0].pid).not.toBe(opens[1].pid);
+    expect(opens[1].params.textDocument).toMatchObject({
+      text: 'dirty 🍁',
+      version: 2,
+    });
+    expect(
+      log.filter(
+        (entry) => entry.params?.command === 'tinymist.doStartPreview',
+      ),
+    ).toHaveLength(2);
+    expect(log.at(-1)?.params).toMatchObject({
+      command: 'tinymist.scrollPreview',
+      arguments: [
+        preview.taskId,
+        {
+          event: 'panelScrollTo',
+          filepath: join(root, 'typst/include.typ'),
+          line: 2,
+          character: 3,
+        },
+      ],
+    });
+    await lsp.killPreview(main);
+    expect((await fetch(preview.url)).status).toBe(404);
+    expect(statuses.at(-1)).toMatchObject({ status: 'disposed' });
+  },
+);
+
+test.skipIf(!existsSync(bundled))(
+  'formats and opens an HTTP and WebSocket preview with bundled Tinymist',
+  async () => {
+    await lsp.ensureProject('real', root);
+    await lsp.openDocument(main, '= A paper\n#let answer=42\n#answer\n', 1);
+    expect(await lsp.format(main)).not.toHaveLength(0);
+    const preview = await lsp.startPreview(main);
+    const response = await fetch(preview.url);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('maple-preview-bridge');
+    expect(html).toContain(
+      'const heightMargin = this.isContentPreview ? 6 * scale : 8 * scale;',
+    );
+    await lsp.scrollPreview(main, position, main);
+    expect(html).toContain(
+      'new URL(window.location.pathname, window.location.href)',
+    );
+    const ws = new WebSocket(preview.url.replace(/^http:/, 'ws:'));
+    try {
+      const message = await new Promise((resolve, reject) => {
+        ws.addEventListener('open', () => ws.send('current'), { once: true });
+        ws.addEventListener('message', (event) => resolve(event.data), {
+          once: true,
+        });
+        ws.addEventListener(
+          'error',
+          () => reject(new Error('Tinymist WebSocket handshake failed.')),
+          { once: true },
+        );
+      });
+      expect(message).toBeDefined();
+    } finally {
+      ws.close();
+      await lsp.killPreview(main);
+    }
+    expect((await fetch(preview.url)).status).toBe(404);
+  },
+  15_000,
+);

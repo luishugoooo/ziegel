@@ -19,6 +19,7 @@
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import { inCurrentFile } from './components/typst/typst-language';
+  import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import Button from './components/ui/Button.svelte';
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
@@ -109,8 +110,6 @@
     for (const pane of [workbench.left, workbench.right]) {
       const tab = pane?.tabs.find(({ id }) => id === pane.activeId);
       if (tab?.kind === 'pdf') void workbench.ensureSemanticIndex(tab.sourceId);
-      if (tab?.kind === 'typst-preview' && !workbench.typstBuilds[tab.filePath])
-        workbench.compileTypst(tab.filePath);
     }
   });
 
@@ -219,16 +218,11 @@
       workbench.notify('Create a Typst file before exporting.', 'error');
       return;
     }
-    void workbench.run(async () => {
-      const result = await window.maple.typst.exportPdf(path);
-      if (!result) return;
-      if (result.success) workbench.notify('Typst PDF exported', 'success');
-      else workbench.notify(result.diagnostics.find((entry) => entry.severity === 'error')?.message ?? 'Typst export failed.', 'error');
-    });
+    void workbench.exportTypst(path);
   }
 
   function openTypstDiagnostics(filePath: string) {
-    const diagnostic = workbench.typstBuilds[filePath]?.result?.diagnostics.find(
+    const diagnostic = workbench.typstDiagnostics[filePath]?.find(
       (entry) => entry.line !== undefined && inCurrentFile(entry, filePath),
     );
     workbench.openTypstDiagnostics(filePath, diagnostic?.line !== undefined
@@ -236,6 +230,7 @@
       : undefined);
   }
 
+  let activeTab = $derived(workbench.activeTab);
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
@@ -245,6 +240,10 @@
       { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
       { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.splitRight() },
       { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
+      ...(activeTab?.kind === 'typst' ? [{
+        label: 'Format Typst document', icon: FileCode2,
+        action: () => { if (activeTab?.kind === 'typst') workbench.requestTypstFormat(activeTab.filePath); },
+      }] : []),
       { label: 'Export Typst PDF', icon: Download, action: exportTypst },
       { label: 'Close project', icon: LogOut, action: () => void workbench.closeProject() },
     ] : []),
@@ -252,32 +251,44 @@
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { settingsOpen = true; } },
   ]);
 
+  function shortcutAction(key: string, shiftKey: boolean, previewPath?: string): (() => void) | undefined {
+    if (paletteOpen && (key === 'k' || key === 'p') && !shiftKey)
+      return () => { paletteOpen = false; };
+    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
+    if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
+    if (!shiftKey && key === ',') return () => { settingsOpen = true; };
+    if (!workbench.snapshot || workbench.loading) return;
+    const active = workbench.activeTab;
+    if (shiftKey && key === 'v') {
+      if (previewPath) return () => workbench.revealTypstSource(previewPath);
+      if (active?.kind === 'typst') return () => workbench.openTypstPreview(active.filePath);
+    }
+    if (shiftKey) return;
+    if (key === 's') {
+      const path = previewPath ?? (active && 'filePath' in active ? active.filePath : undefined);
+      if (path) return () => workbench.requestTypstSave(path);
+    }
+    if (key === 'b') return toggleSidebar;
+    if (key === '\\') return () => workbench.splitRight();
+    if (key === 'n') return () => newDocument('notes');
+    if (key === 'w' && active) return () => workbench.closeTab(workbench.focusedPane, active.id);
+  }
+
   function handleShortcut(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
-    const key = event.key.toLowerCase();
-    if (paletteOpen && (key === 'k' || key === 'p') && !event.shiftKey) {
-      event.preventDefault();
-      paletteOpen = false;
-      return;
-    }
-    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
-    let action: (() => void) | undefined;
-    if (!event.shiftKey && (key === 'k' || key === 'p')) action = () => openPalette(key === 'p');
-    else if (!event.shiftKey && key === ',') action = () => { settingsOpen = true; };
-    else if (workbench.snapshot && !workbench.loading) {
-      const active = workbench.activeTab;
-      if (event.shiftKey && key === 'v' && active?.kind === 'typst') action = () => workbench.openTypstPreview(active.filePath);
-      if (!event.shiftKey) {
-        if (key === 'b') action = toggleSidebar;
-        else if (key === '\\') action = () => workbench.splitRight();
-        else if (key === 'n') action = () => newDocument('notes');
-        else if (key === 'w' && active) action = () => workbench.closeTab(workbench.focusedPane, active.id);
-      }
-    }
-    if (action) {
-      event.preventDefault();
-      if (!event.repeat) action();
-    }
+    const action = shortcutAction(event.key.toLowerCase(), event.shiftKey);
+    if (!action) return;
+    event.preventDefault();
+    if (!event.repeat) action();
+  }
+
+  function handlePreviewShortcut(filePath: string, event: Extract<PreviewToHostMessage, { type: 'shortcut' }>) {
+    if (event.altKey || typeof event.key !== 'string') return;
+    const previewId = `typst-preview:${filePath}`;
+    if (workbench.left.activeId === previewId) workbench.focusPane('left');
+    else if (workbench.right?.activeId === previewId) workbench.focusPane('right');
+    else return;
+    shortcutAction(event.key.toLowerCase(), event.shiftKey, filePath)?.();
   }
 </script>
 
@@ -291,7 +302,7 @@
   <div class="flex h-full min-h-0 flex-col">
     <Titlebar {newProject} {openProject} openSettings={() => { settingsOpen = true; }} openPalette={() => openPalette()} {connectorReady} />
     {#if workbench.snapshot}
-      {#key workbench.snapshot.project.meta.id}
+      {#key JSON.stringify([workbench.snapshot.project.meta.id, workbench.snapshot.path])}
         <main class="flex min-h-0 flex-1">
           {#if workbench.sidebarOpen}
             <Sidebar addSource={openAddSource} {importPdf} {newCollection} {deleteCollection} {newDocument} {renameNote} {deleteNote} />
@@ -330,32 +341,24 @@
               />
             {/snippet}
             {#snippet renderTypst(filePath)}
-              {@const build = workbench.typstBuilds[filePath]}
               <TypstEditor
                 {filePath}
                 sources={workbench.snapshot?.project.sources ?? []}
                 notes={workbench.snapshot?.notes ?? []}
-                compileResult={build?.result ?? null}
-                compiling={build?.compiling ?? false}
-                openDiagnosticsNonce={build?.diagnosticsOpenNonce}
-                jumpToLine={build?.jumpToLine ?? null}
-                onContentChange={(path, content) => workbench.scheduleTypstCompile(path, content)}
-                onOpenPreview={(path, content) => workbench.openTypstPreview(path, content)}
+                diagnostics={workbench.typstDiagnostics[filePath]}
+                openDiagnosticsNonce={workbench.typstDiagnosticsOpenNonce[filePath]}
+                jumpToLine={workbench.typstJumpTargets[filePath]}
+                onOpenPreview={(path) => workbench.openTypstPreview(path)}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`typst:${filePath}`, dirty)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}
               />
             {/snippet}
             {#snippet renderTypstPreview(filePath)}
-              {@const build = workbench.typstBuilds[filePath]}
               <TypstPreview
                 {filePath}
-                compileResult={build?.result ?? null}
-                compiling={build?.compiling ?? false}
-                dimPagesInDark={theme.dimPagesInDark}
-                onExportPdf={(path) => exportTypst(path)}
                 onOpenDiagnostics={() => openTypstDiagnostics(filePath)}
-                onRecompile={(path) => workbench.compileTypst(path)}
+                onShortcut={(event) => handlePreviewShortcut(filePath, event)}
               />
             {/snippet}
             {#snippet renderSource(sourceId)}

@@ -12,7 +12,6 @@ import type {
   SemanticPdfIndex,
   SemanticSearchHit,
   SourceItem,
-  TypstCompileResult,
   TypstDiagnostic,
   TypstFileSummary,
 } from '@maple/shared';
@@ -59,17 +58,105 @@ export type HighlightInput = Omit<
 >;
 export type CollectionInput = Pick<Collection, 'name' | 'parentId'>;
 
-export interface TypstAvailability {
-  available: boolean;
-  version?: string;
-  binaryPath?: string;
-  managed?: boolean;
-  error?: string;
-}
-
 export interface TypstExportResult {
   success: boolean;
   diagnostics: TypstDiagnostic[];
+}
+
+export interface TypstPosition {
+  /** 0-indexed line (LSP convention). */
+  line: number;
+  /** 0-indexed UTF-16 character offset (LSP convention). */
+  character: number;
+}
+
+export interface TypstRange {
+  start: TypstPosition;
+  end: TypstPosition;
+}
+
+export interface TypstTextEdit {
+  range: TypstRange;
+  newText: string;
+}
+
+export interface TypstCompletionItem {
+  label: string;
+  kind?: number;
+  detail?: string;
+  documentation?: string;
+  insertText?: string;
+  /** 1 = PlainText, 2 = Snippet. */
+  insertTextFormat?: number;
+  filterText?: string;
+  sortText?: string;
+  textEdit?: TypstTextEdit;
+}
+
+export interface TypstHoverResult {
+  contents: string;
+  range?: TypstRange;
+}
+
+export interface TypstSignatureParameter {
+  label: string | [number, number];
+  documentation?: string;
+}
+
+export interface TypstSignatureInformation {
+  label: string;
+  documentation?: string;
+  parameters?: TypstSignatureParameter[];
+  activeParameter?: number;
+}
+
+export interface TypstSignatureHelp {
+  signatures: TypstSignatureInformation[];
+  activeSignature?: number;
+  activeParameter?: number;
+}
+
+export interface TypstDefinitionTarget {
+  kind: 'typst' | 'bib' | 'external';
+  /** Project-relative POSIX path if inside the project. */
+  path?: string;
+  /** Citekey extracted when kind === 'bib'. */
+  citekey?: string;
+  /** 1-indexed line. */
+  line: number;
+  /** 1-indexed column. */
+  column: number;
+}
+
+export interface TypstPreviewStartResult {
+  /** Proxied loopback URL served by Electron's main-process preview proxy. */
+  url: string;
+  /** Unique task/session id used for scroll sync and teardown. */
+  taskId: string;
+}
+
+export interface TypstDiagnosticsEvent {
+  projectId: string;
+  /** Project-relative POSIX path (e.g. 'typst/main.typ'). */
+  path: string;
+  diagnostics: TypstDiagnostic[];
+}
+
+export interface TypstShowDocumentEvent {
+  projectId: string;
+  /** Project-relative POSIX path (e.g. 'typst/main.typ'). */
+  path: string;
+  /** 1-indexed line. */
+  line: number;
+  /** 1-indexed column. */
+  column: number;
+}
+
+export interface TypstPreviewStatusEvent {
+  projectId: string;
+  path: string;
+  status: 'ready' | 'compiling' | 'disposed' | 'error';
+  message?: string;
 }
 
 export interface NoscoSettings {
@@ -126,7 +213,7 @@ export interface NoscoAvailability {
   error?: string;
 }
 
-export type ToolchainId = 'typst' | 'nosco';
+export type ToolchainId = 'nosco';
 
 export type ToolchainInstallStage =
   | 'downloading'
@@ -275,14 +362,40 @@ export interface MapleApi {
     write(path: string, content: string): Promise<TypstFileSummary>;
     rename(path: string, newPath: string): Promise<TypstFileSummary>;
     delete(path: string): Promise<void>;
-    checkAvailability(): Promise<TypstAvailability>;
-    compile(path: string, content?: string): Promise<TypstCompileResult>;
     exportPdf(path: string): Promise<TypstExportResult | null>;
+    lspOpen(path: string, text: string, version: number): Promise<void>;
+    lspChange(path: string, text: string, version: number): Promise<void>;
+    lspSave(path: string, text?: string): Promise<void>;
+    lspClose(path: string): Promise<void>;
+    lspComplete(
+      path: string,
+      position: TypstPosition,
+      triggerCharacter?: string,
+    ): Promise<TypstCompletionItem[]>;
+    lspHover(
+      path: string,
+      position: TypstPosition,
+    ): Promise<TypstHoverResult | null>;
+    lspSignatureHelp(
+      path: string,
+      position: TypstPosition,
+      triggerCharacter?: string,
+    ): Promise<TypstSignatureHelp | null>;
+    lspDefinition(
+      path: string,
+      position: TypstPosition,
+    ): Promise<TypstDefinitionTarget | null>;
+    lspFormat(path: string): Promise<TypstTextEdit[]>;
+    previewStart(path: string): Promise<TypstPreviewStartResult>;
+    previewKill(path: string): Promise<void>;
+    previewScroll(
+      sourcePath: string,
+      position: TypstPosition,
+      previewPath?: string,
+    ): Promise<void>;
   };
   toolchains: {
-    install(tool: 'typst'): Promise<TypstAvailability>;
-    install(tool: 'nosco'): Promise<NoscoAvailability>;
-    install(tool: ToolchainId): Promise<TypstAvailability | NoscoAvailability>;
+    install(tool: ToolchainId): Promise<NoscoAvailability>;
     uninstall(tool: ToolchainId): Promise<void>;
     onProgress(listener: (event: ToolchainProgressEvent) => void): () => void;
   };
@@ -305,6 +418,15 @@ export interface MapleApi {
       listener: (event: ProjectUpdatedEvent) => void,
     ): () => void;
     onNoteUpdated(listener: (event: NoteUpdatedEvent) => void): () => void;
+    onTypstDiagnostics(
+      listener: (event: TypstDiagnosticsEvent) => void,
+    ): () => void;
+    onTypstShowDocument(
+      listener: (event: TypstShowDocumentEvent) => void,
+    ): () => void;
+    onTypstPreviewStatus(
+      listener: (event: TypstPreviewStatusEvent) => void,
+    ): () => void;
   };
 }
 
@@ -320,6 +442,9 @@ export const NOTE_UPDATED = 'maple:note-updated';
 export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
 export const SOURCE_UPGRADED = 'maple:source-upgraded';
 export const TOOLCHAIN_PROGRESS = 'maple:toolchain-progress';
+export const TYPST_DIAGNOSTICS = 'maple:typst-diagnostics';
+export const TYPST_SHOW_DOCUMENT = 'maple:typst-show-document';
+export const TYPST_PREVIEW_STATUS = 'maple:typst-preview-status';
 
 declare global {
   interface Window {

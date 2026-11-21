@@ -105,6 +105,36 @@ async function cleanLegacyRootFiles(): Promise<void> {
   );
 }
 
+async function bundlePopupFont(outdir: string): Promise<void> {
+  const filename = 'inter-latin-wght-normal.woff2';
+  const font = Bun.resolveSync(
+    `@fontsource-variable/inter/files/${filename}`,
+    import.meta.dir,
+  );
+  const css = await Bun.file(
+    Bun.resolveSync('@fontsource-variable/inter/wght.css', import.meta.dir),
+  ).text();
+  const latinFace = css
+    .split('/* inter-latin-wght-normal */')[1]
+    ?.split('}')[0];
+  if (!latinFace?.includes(`./files/${filename}`)) {
+    throw new Error('Fontsource Inter CSS is missing the Latin variable face.');
+  }
+  await Promise.all([
+    copyFile(font, join(outdir, filename)),
+    Bun.write(
+      join(outdir, 'inter.css'),
+      `${latinFace.trim().replace('./files/', './')}
+}
+`,
+    ),
+    copyFile(
+      Bun.resolveSync('@fontsource-variable/inter/LICENSE', import.meta.dir),
+      join(outdir, 'inter-LICENSE'),
+    ),
+  ]);
+}
+
 async function buildTarget(
   target: ExtensionTarget,
   baseManifest: BaseManifest,
@@ -125,6 +155,7 @@ async function buildTarget(
 
   const manifest = createManifest(baseManifest, target);
   await Promise.all([
+    bundlePopupFont(outdir),
     generateIcons(join(outdir, 'icons')),
     Bun.write(
       join(outdir, 'manifest.json'),

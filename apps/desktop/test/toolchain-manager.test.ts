@@ -19,7 +19,6 @@ import {
   NOSCO_HEADER_MODELS,
   NoscoService,
 } from '../src/main/nosco-service';
-import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import {
   DEFAULT_TOOLCHAIN_MANIFEST,
@@ -27,9 +26,7 @@ import {
   NOSCO_VERSION,
   ToolchainManager,
   type ToolchainManifest,
-  TYPST_VERSION,
 } from '../src/main/toolchain-manager';
-import { TypstService } from '../src/main/typst-service';
 import type { ToolchainProgressEvent } from '../src/shared/ipc';
 
 const exec = promisify(execFile);
@@ -86,19 +83,6 @@ function streamedResponse(
   });
 }
 
-function makeFakeTypstScript(versionLabel: string): string {
-  return `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-if (args[0] === '--version') {
-  console.log('${versionLabel}');
-} else if (args[0] === 'compile') {
-  const output = args[args.length - 1].replace('{p}', '1');
-  writeFileSync(output, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>');
-}
-`;
-}
-
 function makeFakeNoscoScript(versionLabel: string): string {
   return `#!${process.execPath}
 const args = process.argv.slice(2);
@@ -139,21 +123,14 @@ describe('ToolchainManager', () => {
       'win32/x64',
       'win32/arm64',
     ];
-    expect(DEFAULT_TOOLCHAIN_MANIFEST.typstVersion).toBe('v0.15.1');
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.2.0');
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModelsVersion).toBe('grobid-0.9.1');
     for (const key of platforms) {
-      const typstAsset = DEFAULT_TOOLCHAIN_MANIFEST.typst[key];
       const noscoAsset = DEFAULT_TOOLCHAIN_MANIFEST.nosco[key];
-      expect(typstAsset).toBeDefined();
       expect(noscoAsset).toBeDefined();
-      expect(typstAsset.url).toStartWith(
-        `https://github.com/typst/typst/releases/download/${TYPST_VERSION}/`,
-      );
       expect(noscoAsset.url).toStartWith(
         `https://github.com/luishugoooo/nosco/releases/download/${NOSCO_VERSION}/`,
       );
-      expect(typstAsset.sha256).toMatch(/^[a-f0-9]{64}$/);
       expect(noscoAsset.sha256).toMatch(/^[a-f0-9]{64}$/);
     }
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModels.url).toBe(
@@ -164,90 +141,17 @@ describe('ToolchainManager', () => {
     );
   });
 
-  test('verifies SHA-256, extracts typst archive, preserves legal notices, sets executable mode, and cleans up on uninstall', async () => {
-    const typstArchive = await createTarGz('typst-x86_64-unknown-linux-musl', {
-      typst: makeFakeTypstScript('typst 0.15.1 (managed)'),
-      LICENSE: 'Apache-2.0',
-      NOTICE: 'Typst notices',
-    });
-    const key = `${process.platform}/${process.arch}`;
-    const manifest: ToolchainManifest = {
-      ...DEFAULT_TOOLCHAIN_MANIFEST,
-      typst: {
-        [key]: {
-          filename: 'typst-test.tar.gz',
-          url: 'https://example.test/typst-test.tar.gz',
-          sha256: typstArchive.digest,
-          format: 'tar.gz',
-        },
-      },
-    };
-    const events: ToolchainProgressEvent[] = [];
-    const manager = new ToolchainManager(userDataDir, {
-      manifest,
-      onProgress: (event) => events.push(event),
-      fetchImpl: (async (url: string | URL | Request) => {
-        expect(String(url)).toBe('https://example.test/typst-test.tar.gz');
-        return streamedResponse(typstArchive.bytes, 256);
-      }) as typeof fetch,
-    });
-
-    await manager.install('typst');
-
-    const installedBinary = await manager.getInstalledTypstBinary();
-    expect(installedBinary).toBe(manager.getTypstBinaryPath());
-    expect(installedBinary).toBe(
-      join(
-        userDataDir,
-        'tools',
-        'typst',
-        TYPST_VERSION,
-        process.platform === 'win32' ? 'typst.exe' : 'typst',
-      ),
-    );
-    expect(await readFile(join(manager.getTypstDir(), 'LICENSE'), 'utf8')).toBe(
-      'Apache-2.0',
-    );
-    expect(await readFile(join(manager.getTypstDir(), 'NOTICE'), 'utf8')).toBe(
-      'Typst notices',
-    );
-    if (process.platform !== 'win32') {
-      const info = await stat(manager.getTypstBinaryPath());
-      expect(info.mode & 0o111).toBe(0o111);
-    }
-
-    // Verify progress event sequence
-    const stages = events.map((event) => event.stage);
-    expect(stages[0]).toBe('downloading');
-    expect(stages).toContain('verifying');
-    expect(stages).toContain('extracting');
-    expect(stages.at(-1)).toBe('done');
-    const finalDownload = [...events]
-      .reverse()
-      .find((event) => event.stage === 'downloading');
-    expect(finalDownload?.receivedBytes).toBe(typstArchive.bytes.byteLength);
-    expect(finalDownload?.totalBytes).toBe(typstArchive.bytes.byteLength);
-
-    // No staging leftovers
-    expect(await readdir(manager.getToolsDir())).toEqual(['typst']);
-
-    // Uninstall removes everything cleanly
-    await manager.uninstall('typst');
-    expect(await manager.getInstalledTypstBinary()).toBeUndefined();
-    expect(await readdir(manager.getToolsDir())).toEqual([]);
-  });
-
   test('rejects SHA-256 mismatch and removes temporary staging files', async () => {
-    const typstArchive = await createTarGz('typst-bad', {
-      typst: makeFakeTypstScript('typst 0.15.1'),
+    const noscoArchive = await createTarGz('nosco-bad', {
+      nosco: makeFakeNoscoScript('nosco 0.15.1'),
     });
     const key = `${process.platform}/${process.arch}`;
     const manifest: ToolchainManifest = {
       ...DEFAULT_TOOLCHAIN_MANIFEST,
-      typst: {
+      nosco: {
         [key]: {
-          filename: 'typst-bad.tar.gz',
-          url: 'https://example.test/typst-bad.tar.gz',
+          filename: 'nosco-bad.tar.gz',
+          url: 'https://example.test/nosco-bad.tar.gz',
           sha256: '0'.repeat(64),
           format: 'tar.gz',
         },
@@ -258,15 +162,15 @@ describe('ToolchainManager', () => {
       manifest,
       onProgress: (event) => events.push(event),
       fetchImpl: (async () =>
-        streamedResponse(typstArchive.bytes)) as typeof fetch,
+        streamedResponse(noscoArchive.bytes)) as typeof fetch,
     });
 
-    await expect(manager.install('typst')).rejects.toThrow(
+    await expect(manager.install('nosco')).rejects.toThrow(
       /SHA-256 checksum mismatch/,
     );
-    expect(await manager.getInstalledTypstBinary()).toBeUndefined();
+    expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
     expect(await readdir(manager.getToolsDir())).toEqual([]);
-    expect(events.at(-1)).toMatchObject({ tool: 'typst', stage: 'error' });
+    expect(events.at(-1)).toMatchObject({ tool: 'nosco', stage: 'error' });
   });
 
   test('installs Nosco binary and full GROBID 0.9.1 models in one call and skips already-verified parts on retry', async () => {
@@ -348,18 +252,29 @@ describe('ToolchainManager', () => {
       await readFile(join(manager.getNoscoModelsDir(), 'NOTICE'), 'utf8'),
     ).toBe('GROBID 0.9.1 notice');
 
+    expect(await readFile(join(manager.getNoscoDir(), 'LICENSE'), 'utf8')).toBe(
+      'Apache-2.0',
+    );
+    if (process.platform !== 'win32') {
+      expect((await stat(manager.getNoscoBinaryPath())).mode & 0o111).toBe(
+        0o111,
+      );
+    }
+    expect(await readdir(manager.getToolsDir())).toEqual(['nosco']);
+
     await manager.uninstall('nosco');
+    expect(await readdir(manager.getToolsDir())).toEqual([]);
     expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
     expect(await manager.getInstalledNoscoModelsDir()).toBeUndefined();
   });
 
   test('rejects archives missing expected files or containing symbolic links', async () => {
-    const missingBinArchive = await createTarGz('typst-empty', {
+    const missingBinArchive = await createTarGz('nosco-empty', {
       LICENSE: 'Apache-2.0',
     });
     const symlinkArchive = await createTarGz(
-      'typst-symlink',
-      { typst: makeFakeTypstScript('typst 0.15.1') },
+      'nosco-symlink',
+      { nosco: makeFakeNoscoScript('nosco 0.15.1') },
       async (folder) => {
         await symlink('/etc/passwd', join(folder, 'evil-link'));
       },
@@ -369,7 +284,7 @@ describe('ToolchainManager', () => {
     const managerMissing = new ToolchainManager(userDataDir, {
       manifest: {
         ...DEFAULT_TOOLCHAIN_MANIFEST,
-        typst: {
+        nosco: {
           [key]: {
             filename: 'missing.tar.gz',
             url: 'https://example.test/missing.tar.gz',
@@ -381,15 +296,15 @@ describe('ToolchainManager', () => {
       fetchImpl: (async () =>
         streamedResponse(missingBinArchive.bytes)) as typeof fetch,
     });
-    await expect(managerMissing.install('typst')).rejects.toThrow(
+    await expect(managerMissing.install('nosco')).rejects.toThrow(
       /missing from archive/,
     );
-    expect(await managerMissing.getInstalledTypstBinary()).toBeUndefined();
+    expect(await managerMissing.getInstalledNoscoBinary()).toBeUndefined();
 
     const managerSymlink = new ToolchainManager(userDataDir, {
       manifest: {
         ...DEFAULT_TOOLCHAIN_MANIFEST,
-        typst: {
+        nosco: {
           [key]: {
             filename: 'symlink.tar.gz',
             url: 'https://example.test/symlink.tar.gz',
@@ -401,46 +316,50 @@ describe('ToolchainManager', () => {
       fetchImpl: (async () =>
         streamedResponse(symlinkArchive.bytes)) as typeof fetch,
     });
-    await expect(managerSymlink.install('typst')).rejects.toThrow(
+    await expect(managerSymlink.install('nosco')).rejects.toThrow(
       /symbolic link/i,
     );
-    expect(await managerSymlink.getInstalledTypstBinary()).toBeUndefined();
+    expect(await managerSymlink.getInstalledNoscoBinary()).toBeUndefined();
   });
 
   test('deduplicates concurrent installs of the same tool and reports unsupported platforms clearly', async () => {
-    const typstArchive = await createTarGz('typst-concurrent', {
-      typst: makeFakeTypstScript('typst 0.15.1'),
+    const noscoArchive = await createTarGz('nosco-concurrent', {
+      nosco: makeFakeNoscoScript('nosco 0.15.1'),
     });
     const key = `${process.platform}/${process.arch}`;
+    const modelsArchive = await createFullNoscoModelsArchive();
     let fetchCount = 0;
     const manager = new ToolchainManager(userDataDir, {
       manifest: {
         ...DEFAULT_TOOLCHAIN_MANIFEST,
-        typst: {
+        nosco: {
           [key]: {
-            filename: 'typst-concurrent.tar.gz',
-            url: 'https://example.test/typst-concurrent.tar.gz',
-            sha256: typstArchive.digest,
+            filename: 'nosco-concurrent.tar.gz',
+            url: 'https://example.test/nosco-concurrent.tar.gz',
+            sha256: noscoArchive.digest,
             format: 'tar.gz',
           },
         },
+        noscoModels: {
+          ...DEFAULT_TOOLCHAIN_MANIFEST.noscoModels,
+          sha256: modelsArchive.digest,
+        },
       },
-      fetchImpl: (async () => {
+      fetchImpl: (async (url: string) => {
+        if (url.endsWith(DEFAULT_TOOLCHAIN_MANIFEST.noscoModels.filename))
+          return streamedResponse(modelsArchive.bytes);
         fetchCount++;
-        return streamedResponse(typstArchive.bytes, 128, 10);
+        return streamedResponse(noscoArchive.bytes, 128, 10);
       }) as typeof fetch,
     });
 
-    await Promise.all([manager.install('typst'), manager.install('typst')]);
+    await Promise.all([manager.install('nosco'), manager.install('nosco')]);
     expect(fetchCount).toBe(1);
 
     const unsupported = new ToolchainManager(userDataDir, {
       platform: 'freebsd',
       arch: 'x64',
     });
-    await expect(unsupported.install('typst')).rejects.toThrow(
-      /not supported on freebsd\/x64/,
-    );
     await expect(unsupported.install('nosco')).rejects.toThrow(
       /not supported on freebsd\/x64/,
     );
@@ -448,93 +367,6 @@ describe('ToolchainManager', () => {
 });
 
 describe('Discovery precedence with Maple-managed toolchains', () => {
-  test('TypstService prefers explicit binary, then system PATH, then Maple-managed fallback', async () => {
-    const projectRoot = join(scratch, 'project');
-    const projects = new ProjectManager({
-      registryDir: join(scratch, 'registry'),
-    });
-    await projects.createProject(projectRoot, 'Paper');
-
-    const managedDir = join(userDataDir, 'tools', 'typst', TYPST_VERSION);
-    const managedBinary = join(managedDir, 'typst');
-    await mkdir(managedDir, { recursive: true });
-    await writeFile(
-      managedBinary,
-      makeFakeTypstScript('typst 0.15.1 (managed)'),
-      { mode: 0o755 },
-    );
-
-    const systemBinDir = join(scratch, 'sysbin');
-    await mkdir(systemBinDir, { recursive: true });
-    const systemBinary = join(systemBinDir, 'typst');
-    await writeFile(
-      systemBinary,
-      makeFakeTypstScript('typst 0.14.0 (system)'),
-      {
-        mode: 0o755,
-      },
-    );
-
-    const explicitBinary = join(scratch, 'explicit-typst');
-    await writeFile(
-      explicitBinary,
-      makeFakeTypstScript('typst 0.13.0 (explicit)'),
-      { mode: 0o755 },
-    );
-
-    // 1. Explicit constructor override beats system PATH and managed
-    const explicitService = new TypstService(
-      () => projects.getActivePath(),
-      explicitBinary,
-      {
-        getManagedBinary: () => managedBinary,
-        env: { ...process.env, PATH: systemBinDir },
-      },
-    );
-    expect(await explicitService.checkAvailability()).toMatchObject({
-      available: true,
-      version: 'typst 0.13.0 (explicit)',
-      binaryPath: explicitBinary,
-      managed: false,
-    });
-
-    // 2. System PATH beats Maple-managed
-    const pathService = new TypstService(
-      () => projects.getActivePath(),
-      'typst',
-      {
-        getManagedBinary: () => managedBinary,
-        env: { ...process.env, PATH: systemBinDir },
-      },
-    );
-    expect(await pathService.checkAvailability()).toMatchObject({
-      available: true,
-      version: 'typst 0.14.0 (system)',
-      binaryPath: 'typst',
-      managed: false,
-    });
-
-    // 3. Falls back to Maple-managed when typst is absent from PATH and compiles successfully
-    const managedService = new TypstService(
-      () => projects.getActivePath(),
-      'typst',
-      {
-        getManagedBinary: () => managedBinary,
-        env: { ...process.env, PATH: '' },
-      },
-    );
-    expect(await managedService.checkAvailability()).toMatchObject({
-      available: true,
-      version: 'typst 0.15.1 (managed)',
-      binaryPath: managedBinary,
-      managed: true,
-    });
-    const compiled = await managedService.compile('typst/main.typ');
-    expect(compiled.success).toBe(true);
-    expect(compiled.pages).toHaveLength(1);
-    expect(compiled.pages[0]).toContain('<svg');
-  });
-
   test('NoscoService prefers explicit settings and system PATH/models, falls back to Maple-managed, and upgrades header-only models to managed full models', async () => {
     const fakeHome = join(scratch, 'home');
     await mkdir(fakeHome, { recursive: true });

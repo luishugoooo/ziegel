@@ -132,15 +132,9 @@ export interface TypstDiagnostic {
   file?: string;
   line?: number;
   column?: number;
+  endLine?: number;
+  endColumn?: number;
   hint?: string;
-}
-
-export interface TypstCompileResult {
-  success: boolean;
-  /** Each page is an SVG string. */
-  pages: string[];
-  diagnostics: TypstDiagnostic[];
-  durationMs: number;
 }
 
 export interface ConnectorImportPayload {

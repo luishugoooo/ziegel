@@ -22,6 +22,8 @@
     "lint": "biome lint . --error-on-warnings",
     "format": "biome format --write .",
     "check": "biome check . --error-on-warnings",
+    "setup:tinymist": "bun run --cwd apps/desktop setup:tinymist",
+    "package:desktop": "bun run build:shared && bun run --cwd apps/desktop package",
     "postinstall": "bun run --cwd apps/desktop install-electron"
   },
   "devDependencies": {

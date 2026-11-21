@@ -1,12 +1,20 @@
+<script module lang="ts">
+  let documentVersion = 0;
+  const closingEditors = new Map<string, Promise<void>>();
+</script>
+
 <script lang="ts">
   import { formatShortcut } from '../../lib/platform';
   import { EditorState, Transaction } from '@codemirror/state';
   import { EditorView, keymap } from '@codemirror/view';
-  import type { NoteSummary, SourceItem, TypstCompileResult, TypstDiagnostic } from '@maple/shared';
+  import type { NoteSummary, SourceItem, TypstDiagnostic } from '@maple/shared';
   import { basicSetup } from 'codemirror';
   import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import type { TypstDefinitionTarget } from '../../../../shared/ipc';
+  import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave } from '../notes/document-save';
   import QuoteNoteInserter from './QuoteNoteInserter.svelte';
   import { citationContext, inCurrentFile, linePosition, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
@@ -15,17 +23,15 @@
     filePath: string;
     sources: SourceItem[];
     notes: NoteSummary[];
-    compileResult?: TypstCompileResult | null;
-    compiling?: boolean;
+    diagnostics?: TypstDiagnostic[];
     openDiagnosticsNonce?: number;
     jumpToLine?: { line: number; column?: number; nonce: number } | null;
-    onContentChange: (path: string, content: string) => void;
-    onOpenPreview: (path: string, content?: string) => void;
+    onOpenPreview: (path: string) => void;
     onAddSource?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
-  let { filePath, sources, notes, compileResult, compiling = false, openDiagnosticsNonce, jumpToLine, onContentChange, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
+  let { filePath, sources, notes, diagnostics = [], openDiagnosticsNonce, jumpToLine, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
   const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const theme = EditorView.theme({
     '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
@@ -47,7 +53,7 @@
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
-  let save = $state.raw<ReturnType<typeof documentSave>>();
+  let format = $state.raw<(save: boolean) => Promise<void>>();
   let ready = $state(false);
   let error = $state(false);
   let revision = $state(0);
@@ -55,7 +61,7 @@
   let column = $state(1);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
-  let diagnostics = $derived(compileResult?.diagnostics ?? []);
+  let checking = $derived(!ready || workbench.typstPreviewStatus[filePath]?.status === 'compiling');
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
   let cite = $state<ReturnType<typeof citationContext>>(null);
@@ -66,7 +72,7 @@
   let anchor = $state({ x: 8, y: 28, above: false });
 
   function openPreview() {
-    onOpenPreview(filePath, ready && editor ? editor.state.doc.toString() : undefined);
+    onOpenPreview(filePath);
   }
 
   $effect(() => {
@@ -81,18 +87,80 @@
     panel = false;
     line = 1;
     column = 1;
+    const project = untrack(() => workbench.snapshot);
+    const isCurrentProject = () => workbench.snapshot?.project.meta.id === project?.project.meta.id &&
+      workbench.snapshot?.path === project?.path;
+    const api = window.maple.typst;
     let active = true;
+    let opened = false;
+    let pending: Promise<boolean> = Promise.resolve(false);
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    let formatting: Promise<void> | undefined;
     const controller = documentSave(
-      async (content) => { await window.maple.typst.write(path, content); },
+      async (content) => {
+        if (!isCurrentProject()) throw new Error('The project has closed.');
+        await api.write(path, content);
+        if (await pending && isCurrentProject()) await api.lspSave(path, content).catch(console.error);
+      },
       (status) => { if (active) onDirtyChange?.(status !== 'saved'); },
-      () => onNotify?.('Could not save the Typst file.', 'error'),
+      () => { if (active) onNotify?.('Could not save the Typst file.', 'error'); },
     );
+    async function flushCurrent() {
+      let doc = view.state.doc;
+      while (await controller.flush()) {
+        if (!active || !isCurrentProject()) return false;
+        if (doc === view.state.doc) return true;
+        doc = view.state.doc;
+      }
+      return false;
+    }
+
+    const unregister = untrack(() => workbench.registerTypstSaver(path, flushCurrent));
+    function queue(update: () => Promise<void>) {
+      pending = pending.then(async () => {
+        if (!isCurrentProject()) return false;
+        await update();
+        return true;
+      }).catch((error) => { console.error(error); return false; });
+    }
+
+    function formatBuffer(save: boolean) {
+      if (!active || !ready) return Promise.resolve();
+      formatting ??= (async () => {
+        const { state } = view;
+        try {
+          if (await pending && active && isCurrentProject() && view.state.doc === state.doc) {
+            const edits = await api.lspFormat(path);
+            if (active && isCurrentProject() && view.state.doc === state.doc && edits.length) {
+              view.dispatch({ changes: lspChanges(state, edits), userEvent: 'input.format' });
+            }
+          }
+        } catch {
+          if (active) onNotify?.('Could not format the Typst file.', 'error');
+        }
+      })().finally(() => { formatting = undefined; });
+      return formatting.then(async () => {
+        if (save && active) await flushCurrent();
+      });
+    }
+
+    function onDefinition(result: TypstDefinitionTarget) {
+      if (!active || !isCurrentProject()) return;
+      if (result.kind === 'typst' && result.path) {
+        if (result.path === path) jump(result.line, result.column);
+        else workbench.jumpToTypst(result.path, result.line, result.column);
+      } else if (result.kind === 'bib') {
+        const source = sources.find((entry) => entry.citekey === result.citekey);
+        if (source) workbench.openTab({ kind: 'source', sourceId: source.id });
+      }
+    }
     const view = new EditorView({
       parent: node,
       state: EditorState.create({
         extensions: [
           keymap.of([
-            { key: 'Mod-s', preventDefault: true, run: () => { void controller.flush(); return true; } },
+            { key: 'Mod-s', preventDefault: true, run: () => { void formatBuffer(true); return true; } },
+            { key: 'Shift-Alt-f', preventDefault: true, run: () => { void formatBuffer(false); return true; } },
             { key: 'Mod-Shift-q', preventDefault: true, run: () => { openQuote(); return true; } },
             { key: 'Mod-Shift-v', preventDefault: true, run: () => { openPreview(); return true; } },
             { key: 'F8', run: () => cycle(1), shift: () => cycle(-1) },
@@ -115,6 +183,7 @@
           EditorView.lineWrapping,
           theme,
           typstExtensions,
+          typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
             const { state } = update;
@@ -126,7 +195,16 @@
             if (update.docChanged) {
               const content = state.doc.toString();
               controller.edit(content);
-              onContentChange(path, content);
+              queue(() => api.lspChange(path, content, ++documentVersion));
+            }
+            clearTimeout(scrollTimer);
+            if (workbench.typstSyncScroll && workbench.hasTypstPreview) {
+              scrollTimer = setTimeout(async () => {
+                if (!(await pending) || !active || !isCurrentProject() ||
+                  !workbench.typstSyncScroll || view.state.doc !== state.doc ||
+                  view.state.selection.main.head !== head) return;
+                void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
+              }, 60);
             }
             if (quote) return;
             const next = citationContext(state);
@@ -138,22 +216,44 @@
       }),
     });
     editor = view;
-    save = controller;
+    format = formatBuffer;
     untrack(() => onDirtyChange?.(false));
-    void window.maple.typst.read(path).then((contents) => {
-      if (!active) return;
+    const session = JSON.stringify([project?.project.meta.id, project?.path, path]);
+    const previousClose = closingEditors.get(session);
+    void (async () => {
+      await previousClose;
+      if (!active || !isCurrentProject()) return;
+      const contents = await api.read(path);
+      if (!active || !isCurrentProject()) return;
       const content = contents.replace(/\r\n?/g, '\n');
       controller.accept(content, (_base, _draft, incoming) => incoming);
       view.dispatch({
         changes: { from: 0, insert: content },
         annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('maple.load')],
       });
+      queue(async () => {
+        if (!active || !isCurrentProject()) return;
+        await api.lspOpen(path, content, ++documentVersion);
+        opened = true;
+      });
       ready = true;
-      onContentChange(path, content);
-    }).catch(() => { if (active) error = true; });
+    })().catch(() => { if (active) error = true; });
     return () => {
       active = false;
-      controller.close();
+      clearTimeout(scrollTimer);
+      unregister();
+      if (isCurrentProject()) {
+        const flushed = controller.flush();
+        controller.close();
+        const closing = flushed.then(async () => {
+          await pending;
+          if (opened && isCurrentProject()) await api.lspClose(path);
+        }).catch(console.error);
+        closingEditors.set(session, closing);
+        void closing.then(() => {
+          if (closingEditors.get(session) === closing) closingEditors.delete(session);
+        });
+      } else controller.close();
       view.destroy();
     };
   });
@@ -182,6 +282,22 @@
   $effect(() => {
     void diagnostics;
     diagnosticIndex = -1;
+  });
+
+  let seenFormat: number | undefined;
+  let seenSave: number | undefined;
+  $effect(() => {
+    const formatNonce = workbench.typstFormatNonce[filePath];
+    const saveNonce = workbench.typstSaveNonce[filePath];
+    if (!ready || !format) return;
+    if (saveNonce !== undefined && saveNonce !== seenSave) {
+      seenSave = saveNonce;
+      void untrack(() => format?.(true));
+    }
+    if (formatNonce !== undefined && formatNonce !== seenFormat) {
+      seenFormat = formatNonce;
+      void untrack(() => format?.(false));
+    }
   });
 
   function placeMenu(pos: number) {
@@ -271,17 +387,18 @@
   }
 
   function openDiagnostic(diagnostic: TypstDiagnostic, index: number) {
-    if (!diagnostic.line || !inCurrentFile(diagnostic, filePath)) {
-      if (diagnostic.file) onNotify?.(`${diagnostic.file}: ${diagnostic.message}`, diagnostic.severity === 'error' ? 'error' : 'info');
-      return;
-    }
+    if (!diagnostic.line) return;
     diagnosticIndex = index;
-    jump(diagnostic.line, diagnostic.column);
+    if (inCurrentFile(diagnostic, filePath)) jump(diagnostic.line, diagnostic.column);
+    else if (diagnostic.file?.endsWith('.typ')) {
+      const file = workbench.snapshot?.typstFiles.find(({ path }) => inCurrentFile(diagnostic, path));
+      if (file) workbench.jumpToTypst(file.path, diagnostic.line, diagnostic.column);
+    }
   }
 
   function cycle(direction: number) {
     const entries = diagnostics.flatMap((diagnostic, index) =>
-      diagnostic.line && inCurrentFile(diagnostic, filePath) ? [{ diagnostic, index }] : [],
+      diagnostic.line ? [{ diagnostic, index }] : [],
     );
     if (!entries.length) return false;
     const current = entries.findIndex(({ index }) => index === diagnosticIndex);
@@ -301,8 +418,13 @@
     if (event.defaultPrevented) return;
     if (event.key === 'Escape' && panel) panel = false;
     if (event.key === 'F8' && cycle(event.shiftKey ? -1 : 1)) event.preventDefault();
+    if (event.shiftKey && event.altKey && event.code === 'KeyF') {
+      event.preventDefault();
+      void format?.(false);
+      return;
+    }
     if (!event.ctrlKey && !event.metaKey) return;
-    if (event.key.toLowerCase() === 's' && !event.shiftKey) { event.preventDefault(); void save?.flush(); }
+    if (event.key.toLowerCase() === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
     else if (event.shiftKey && event.key.toLowerCase() === 'v') { event.preventDefault(); openPreview(); }
     else if (event.shiftKey && event.key.toLowerCase() === 'q') { event.preventDefault(); openQuote(); }
   }
@@ -341,18 +463,16 @@
   {/if}
 
   <div class="chrome flex h-6 shrink-0 items-center justify-between border-t px-2 text-2xs tabular-nums text-muted-foreground">
-    {#if compiling}
-      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />Compiling…</span>
+    {#if checking && !errors && !warnings}
+      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />Checking…</span>
     {:else if errors || warnings}
       <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
         {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
         {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-maple-warning" />{warnings}</span>{/if}
       </button>
-    {:else if compileResult?.success}
-      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />Compiled · {compileResult.durationMs} ms</span>
-    {:else if compileResult}
-      <button type="button" class="flex items-center gap-1.5" aria-expanded={panel} onclick={() => { panel = !panel; }}><CircleX size={12} class="text-destructive" />Compile failed</button>
-    {:else}<span></span>{/if}
+    {:else}
+      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />Ready</span>
+    {/if}
     <span>Ln {line}, Col {column}</span>
   </div>
 
@@ -401,7 +521,11 @@
   .typst-editor :global(.typst-syn-emphasis) { font-style: italic; }
   .typst-editor :global(.typst-diagnostic-error) { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
   .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--maple-warning); text-underline-offset: 3px; }
-  .typst-editor :global(.typst-reference-tooltip) { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font: 12px var(--font-sans, sans-serif); }
+  .typst-editor :global(.typst-lsp-tooltip) { max-width: min(420px, 80vw); max-height: 280px; overflow: auto; padding: 6px 8px; font: 12px/1.5 var(--font-sans, sans-serif); overflow-wrap: anywhere; }
+  .typst-editor :global(.typst-lsp-tooltip pre) { margin-block: 3px; padding: 4px; background: var(--accent); white-space: pre-wrap; }
+  .typst-editor :global(.typst-lsp-tooltip code), .typst-editor :global(.typst-signature) { font-family: var(--font-mono, monospace); }
+  .typst-editor :global(.typst-signature strong) { background: var(--accent); color: var(--maple-link); }
+  .typst-editor :global(.typst-reference-tooltip) { display: flex; align-items: center; gap: 8px; font: 12px var(--font-sans, sans-serif); }
   .typst-editor :global(.typst-reference-tooltip button) { padding: 2px 4px; color: var(--maple-link); border-radius: 4px; }
   .typst-editor :global(.typst-reference-tooltip button:hover) { background: var(--accent); }
 </style>

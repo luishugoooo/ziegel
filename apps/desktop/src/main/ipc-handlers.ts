@@ -1,11 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import type {
-  ImportPdfOptions,
-  MapleRequests,
-  ToolchainId,
-} from '../shared/ipc';
+import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
 import type { ConnectorServer } from './connector-server';
 import {
   detectNoscoModels,
@@ -15,6 +11,7 @@ import {
 import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
+import type { TinymistLspService } from './tinymist-lsp';
 import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
 
@@ -32,6 +29,7 @@ export function registerIpcHandlers(
   getWindow: () => BrowserWindow | undefined,
   projects: ProjectManager,
   typst: TypstService,
+  lsp: TinymistLspService,
   connector: ConnectorServer,
   settings: SettingsStore,
   nosco: NoscoService,
@@ -287,8 +285,22 @@ export function registerIpcHandlers(
       write: (path, content) => projects.writeTypstFile(path, content),
       rename: (path, newPath) => projects.renameTypstFile(path, newPath),
       delete: (path) => projects.deleteTypstFile(path),
-      checkAvailability: () => typst.checkAvailability(),
-      compile: (path, content) => typst.compile(path, content),
+      lspOpen: (path, text, version) => lsp.openDocument(path, text, version),
+      lspChange: (path, text, version) =>
+        lsp.changeDocument(path, text, version),
+      lspSave: (path, text) => lsp.saveDocument(path, text),
+      lspClose: (path) => lsp.closeDocument(path),
+      lspComplete: (path, position, trigger) =>
+        lsp.complete(path, position, trigger),
+      lspHover: (path, position) => lsp.hover(path, position),
+      lspSignatureHelp: (path, position, trigger) =>
+        lsp.signatureHelp(path, position, trigger),
+      lspDefinition: (path, position) => lsp.definition(path, position),
+      lspFormat: (path) => lsp.format(path),
+      previewStart: (path) => lsp.startPreview(path),
+      previewKill: (path) => lsp.killPreview(path),
+      previewScroll: (source, position, preview) =>
+        lsp.scrollPreview(source, position, preview),
       async exportPdf(path) {
         const projectPath = await projects.getActivePath();
         const target = await dialog.showSaveDialog(window(), {
@@ -302,66 +314,59 @@ export function registerIpcHandlers(
       },
     },
     toolchains: {
-      install: (async (tool: ToolchainId) => {
-        if (tool === 'typst') {
-          await toolchains.install('typst');
-          return typst.checkAvailability();
+      async install(tool) {
+        if (tool !== 'nosco')
+          throw new Error(`Unknown toolchain: ${String(tool)}`);
+        await toolchains.install('nosco');
+        const current = await settings.get();
+        const updates: {
+          noscoBinaryPath?: string;
+          noscoModelsPath?: string;
+        } = {};
+        let needsUpdate = false;
+        if (
+          current.noscoBinaryPath &&
+          (await probeNoscoBinary(current.noscoBinaryPath)) === undefined
+        ) {
+          updates.noscoBinaryPath = undefined;
+          needsUpdate = true;
         }
-        if (tool === 'nosco') {
-          await toolchains.install('nosco');
-          const current = await settings.get();
-          const updates: {
-            noscoBinaryPath?: string;
-            noscoModelsPath?: string;
-          } = {};
-          let needsUpdate = false;
-          if (
-            current.noscoBinaryPath &&
-            (await probeNoscoBinary(current.noscoBinaryPath)) === undefined
-          ) {
-            updates.noscoBinaryPath = undefined;
-            needsUpdate = true;
-          }
-          if (
-            current.noscoModelsPath &&
-            (await detectNoscoModels(current.noscoModelsPath)) !== 'full'
-          ) {
-            updates.noscoModelsPath = undefined;
-            needsUpdate = true;
-          }
-          if (needsUpdate) await settings.update(updates);
-          const availability = await nosco.checkAvailability();
-          if (availability.available && availability.modelMode === 'full')
-            startIndexing();
-          return availability;
+        if (
+          current.noscoModelsPath &&
+          (await detectNoscoModels(current.noscoModelsPath)) !== 'full'
+        ) {
+          updates.noscoModelsPath = undefined;
+          needsUpdate = true;
         }
-        throw new Error(`Unknown toolchain: ${String(tool)}`);
-      }) as MapleRequests['toolchains']['install'],
+        if (needsUpdate) await settings.update(updates);
+        const availability = await nosco.checkAvailability();
+        if (availability.available && availability.modelMode === 'full')
+          startIndexing();
+        return availability;
+      },
       async uninstall(tool) {
-        if (tool !== 'typst' && tool !== 'nosco') {
+        if (tool !== 'nosco') {
           throw new Error(`Unknown toolchain: ${String(tool)}`);
         }
         await toolchains.uninstall(tool);
-        if (tool === 'nosco') {
-          const current = await settings.get();
-          const managedRoot = `${resolve(toolchains.getToolsDir(), 'nosco')}`;
-          const isManagedPath = (candidate?: string) => {
-            if (!candidate) return false;
-            const resolved = resolve(candidate);
-            return (
-              resolved === managedRoot ||
-              resolved.startsWith(`${managedRoot}/`) ||
-              resolved.startsWith(`${managedRoot}\\`)
-            );
-          };
-          const clearBinary = isManagedPath(current.noscoBinaryPath);
-          const clearModels = isManagedPath(current.noscoModelsPath);
-          if (clearBinary || clearModels) {
-            await settings.update({
-              ...(clearBinary ? { noscoBinaryPath: undefined } : {}),
-              ...(clearModels ? { noscoModelsPath: undefined } : {}),
-            });
-          }
+        const current = await settings.get();
+        const managedRoot = `${resolve(toolchains.getToolsDir(), 'nosco')}`;
+        const isManagedPath = (candidate?: string) => {
+          if (!candidate) return false;
+          const resolved = resolve(candidate);
+          return (
+            resolved === managedRoot ||
+            resolved.startsWith(`${managedRoot}/`) ||
+            resolved.startsWith(`${managedRoot}\\`)
+          );
+        };
+        const clearBinary = isManagedPath(current.noscoBinaryPath);
+        const clearModels = isManagedPath(current.noscoModelsPath);
+        if (clearBinary || clearModels) {
+          await settings.update({
+            ...(clearBinary ? { noscoBinaryPath: undefined } : {}),
+            ...(clearModels ? { noscoModelsPath: undefined } : {}),
+          });
         }
       },
     },

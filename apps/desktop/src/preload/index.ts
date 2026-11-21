@@ -17,6 +17,12 @@ import {
   type SourceUpgradedEvent,
   TOOLCHAIN_PROGRESS,
   type ToolchainProgressEvent,
+  TYPST_DIAGNOSTICS,
+  TYPST_PREVIEW_STATUS,
+  TYPST_SHOW_DOCUMENT,
+  type TypstDiagnosticsEvent,
+  type TypstPreviewStatusEvent,
+  type TypstShowDocumentEvent,
 } from '../shared/ipc';
 
 function request<
@@ -114,9 +120,19 @@ const maple: MapleApi = {
     write: request('typst', 'write'),
     rename: request('typst', 'rename'),
     delete: request('typst', 'delete'),
-    checkAvailability: request('typst', 'checkAvailability'),
-    compile: request('typst', 'compile'),
     exportPdf: request('typst', 'exportPdf'),
+    lspOpen: request('typst', 'lspOpen'),
+    lspChange: request('typst', 'lspChange'),
+    lspSave: request('typst', 'lspSave'),
+    lspClose: request('typst', 'lspClose'),
+    lspComplete: request('typst', 'lspComplete'),
+    lspHover: request('typst', 'lspHover'),
+    lspSignatureHelp: request('typst', 'lspSignatureHelp'),
+    lspDefinition: request('typst', 'lspDefinition'),
+    lspFormat: request('typst', 'lspFormat'),
+    previewStart: request('typst', 'previewStart'),
+    previewKill: request('typst', 'previewKill'),
+    previewScroll: request('typst', 'previewScroll'),
   },
   toolchains: {
     install: request('toolchains', 'install'),
@@ -139,6 +155,12 @@ const maple: MapleApi = {
       subscribe<ProjectUpdatedEvent>(PROJECT_UPDATED, listener),
     onNoteUpdated: (listener) =>
       subscribe<NoteUpdatedEvent>(NOTE_UPDATED, listener),
+    onTypstDiagnostics: (listener) =>
+      subscribe<TypstDiagnosticsEvent>(TYPST_DIAGNOSTICS, listener),
+    onTypstShowDocument: (listener) =>
+      subscribe<TypstShowDocumentEvent>(TYPST_SHOW_DOCUMENT, listener),
+    onTypstPreviewStatus: (listener) =>
+      subscribe<TypstPreviewStatusEvent>(TYPST_PREVIEW_STATUS, listener),
   },
 };
 

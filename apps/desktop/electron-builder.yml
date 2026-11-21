@@ -1,0 +1,57 @@
+appId: app.maple.desktop
+productName: Maple
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - '!resources/**'
+asar: true
+# Maple has no native Node dependencies to rebuild per Electron target.
+npmRebuild: false
+extraResources:
+  - from: resources/tinymist
+    to: tinymist
+    filter:
+      - tinymist
+      - tinymist.exe
+      - LICENSE
+      - NOTICE
+# Each architecture stages its binary in the same resource directory.
+concurrency:
+  jobs: 1
+beforePack: ./build/before-pack.cjs
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # For signed releases, pass -c.mac.notarize=true with APPLE_ID,
+  # APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID in the environment.
+  notarize: false
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+linux:
+  icon: build/icon.png
+  category: Office;Education;Science
+  target:
+    - target: AppImage
+      arch: [x64, arm64]
+    - target: deb
+      arch: [x64, arm64]
+deb:
+  packageName: maple
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch: [x64, arm64]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

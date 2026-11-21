@@ -1,6 +1,6 @@
 # Bundled Tinymist: LSP, Compilation & Live Preview Sync
 
-**Status:** Planned
+**Status:** Implemented
 
 **Goal:** Replace the external `typst` CLI + static SVG preview pipeline with a single bundled `tinymist` binary powering editor IntelliSense, PDF export, selectable text, and bidirectional source ↔ preview sync with zero user setup and native Maple styling.
 

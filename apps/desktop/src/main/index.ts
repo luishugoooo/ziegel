@@ -7,6 +7,9 @@ import {
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
   TOOLCHAIN_PROGRESS,
+  TYPST_DIAGNOSTICS,
+  TYPST_PREVIEW_STATUS,
+  TYPST_SHOW_DOCUMENT,
 } from '../shared/ipc';
 import { ConnectorServer } from './connector-server';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
@@ -14,12 +17,17 @@ import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
+import { TinymistLspService } from './tinymist-lsp';
+import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 
 let mainWindow: BrowserWindow | undefined;
 let connector: ConnectorServer | undefined;
 let quitting = false;
+let tinymistLsp: TinymistLspService | undefined;
+let previewProxy: TinymistPreviewProxy | undefined;
+let typst: TypstService | undefined;
 
 function createWindow() {
   const rendererPath = join(import.meta.dirname, '../renderer/index.html');
@@ -87,6 +95,24 @@ if (!app.requestSingleInstanceLock()) {
         getManagedModelsDir: () => toolchains.getInstalledNoscoModelsDir(),
         resourcesPath: process.resourcesPath,
       });
+      if (quitting) return;
+      const bundle = {
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+      };
+      previewProxy = new TinymistPreviewProxy();
+      const lsp = new TinymistLspService({
+        ...bundle,
+        proxy: previewProxy,
+        onDiagnostics: (event) =>
+          mainWindow?.webContents.send(TYPST_DIAGNOSTICS, event),
+        onShowDocument: (event) =>
+          mainWindow?.webContents.send(TYPST_SHOW_DOCUMENT, event),
+        onPreviewStatus: (event) =>
+          mainWindow?.webContents.send(TYPST_PREVIEW_STATUS, event),
+      });
+      tinymistLsp = lsp;
+      typst = new TypstService(bundle);
       const projects = new ProjectManager({
         registryDir,
         getProjectsDir: async () =>
@@ -99,17 +125,26 @@ if (!app.requestSingleInstanceLock()) {
         },
         onSourceUpgraded: (event) =>
           mainWindow?.webContents.send(SOURCE_UPGRADED, event),
-        onProjectUpdated: (event) =>
-          mainWindow?.webContents.send(PROJECT_UPDATED, event),
+        onProjectUpdated: (event) => {
+          if (quitting) return;
+          if (!event.activeProjectId) lsp.stop();
+          else if (
+            event.snapshot &&
+            event.activeProjectId === event.projectId &&
+            lsp.switchProject(event.activeProjectId, event.snapshot.path)
+          ) {
+            void lsp
+              .ensureProject(event.activeProjectId, event.snapshot.path)
+              .catch(console.warn);
+          }
+          mainWindow?.webContents.send(PROJECT_UPDATED, event);
+        },
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
       });
       const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
         mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event),
       );
-      const typst = new TypstService(() => projects.getActivePath(), 'typst', {
-        getManagedBinary: () => toolchains.getInstalledTypstBinary(),
-      });
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
         onError: (error) => console.warn('Maple connector:', error.message),
@@ -118,6 +153,7 @@ if (!app.requestSingleInstanceLock()) {
         () => mainWindow,
         projects,
         typst,
+        lsp,
         connector,
         settings,
         nosco,
@@ -141,15 +177,18 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  const closeConnector = () => {
+  const closeServices = () => {
     quitting = true;
     connector?.closeNow();
+    tinymistLsp?.dispose();
+    previewProxy?.dispose();
+    typst?.dispose();
   };
-  app.on('before-quit', closeConnector);
-  app.on('will-quit', closeConnector);
+  app.on('before-quit', closeServices);
+  app.on('will-quit', closeServices);
 
   const quitFromSignal = () => {
-    closeConnector();
+    closeServices();
     setTimeout(() => app.exit(0), 1500).unref();
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
     app.quit();

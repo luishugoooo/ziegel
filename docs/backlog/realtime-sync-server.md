@@ -41,16 +41,17 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 ### 3. CRDT & Binary Sync Model (Loro)
 
 - **Metadata CRDT (Channel `0`):**
-  - Separate `LoroTree`s for nested `collections` (sources), `noteCollections` (notes), and the project file manifest (each file has an immutable `docId` so concurrent moves/renames are cycle-free and never disconnect active editors, and citation collections can never be nested under note-only collections).
+  - Separate `LoroTree`s for nested `collections` (sources), `noteCollections` (notes), and the project file manifest (`kind: 'folder' | 'text' | 'blob'`, each with an immutable `docId` so concurrent moves/renames are cycle-free and never disconnect active editors, and citation collections can never be nested under note-only collections).
+  - **Manifest projection edge cases:** Disambiguate concurrent same-parent (or case-insensitive) sibling name collisions deterministically via `docId` suffixing; define explicit delete-vs-child-edit resolution for concurrent folder deletions; project empty `folder` nodes on disk while avoiding treating Git's lack of empty directories as deletions during `chokidar` ingestion.
   - `LoroMap` for `meta`, `sources` (keyed by `source.id`), and `highlights` (keyed by `highlight.id`, adding optional `author` / `createdBy` attribution).
   - Model both `source.collectionIds` and per-note explicit collection memberships (stored on the note's immutable `docId` manifest node rather than keyed by `path`) as `LoroMap<collectionId, true>` add-wins sets so concurrent additions union cleanly and concurrent note renames never orphan memberships; project to sorted `noteCollectionIds[path]` in `.maple/project.json`.
 - **Collaborative Text Documents (Channels `1..N`, lazily subscribed):**
-  - Per-`docId` `LoroText` for `notes/*.md` and `typst/*.typ`, integrated into CodeMirror 6 via `loro-codemirror` (with custom cursor/selection styling matching `docs/design-spec.md`).
+  - Per-`docId` `LoroText` for `notes/*.md` and `typst/**/*.typ`, integrated into CodeMirror 6 via `loro-codemirror` (with custom cursor/selection styling matching `docs/design-spec.md`).
 - **Presence (`EphemeralStore`, never persisted to disk):**
   - Live CodeMirror 6 cursors/selections, active file/tab indicators, and PDF reader presence (who is viewing which paper/page).
 - **Content-Addressed Binary Blobs (HTTP CAS):**
   - `HEAD / PUT / GET /v1/projects/:projectId/blobs/:blobId` (project-scoped, `blobId = sha256` in `encryption: 'none'` mode).
-  - Used for `sources/*.pdf`, `notes/assets/*.png`, non-text `typst/**` assets, and optional `.maple/cache/<sha256>.json` Nosco semantic indices (so clients without local Nosco models—including future mobile clients—still get semantic search and citation graphs).
+  - Used for `sources/*.pdf`, `notes/assets/*.png`, all non-`.typ` assets under `typst/**` (LWW via manifest `blobId`), and optional `.maple/cache/<sha256>.json` Nosco semantic indices (so clients without local Nosco models—including future mobile clients—still get semantic search and citation graphs).
   - **Per-project PDF download policy:** Configurable between *Lazy on open* (instant join) and *Keep all PDFs offline* (background sync).
 
 ### 4. Maple-Specific Sync & Git Semantics
@@ -85,7 +86,7 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 
 ### Phase 0 — Pre-Prod Storage & Model Prep
 - Split `.maple/project.json` into `.maple/project.json` (`meta`, `collections`, `noteCollections`, `noteCollectionIds`) + `.maple/sources/<id>.json` with deterministic canonical JSON serialization. *(Done alongside note collections.)*
-- Generalize `project-files.ts` and `ProjectManager` to recognize arbitrary assets under `typst/**` alongside `.typ` files.
+- Generalize `project-files.ts` and `ProjectManager` to recognize folders and arbitrary assets under `typst/**` alongside `.typ` files (see `docs/backlog/typst-workspace-directories.md`).
 - Add optional `author?: { id: string; name: string }` to `PdfHighlight` in `@maple/shared`.
 - Route all `ProjectManager` mutations through a clean internal command/event boundary so disk and CRDT stay cleanly separated.
 

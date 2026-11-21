@@ -1,0 +1,421 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  createServer,
+  type IncomingMessage,
+  request,
+  type ServerResponse,
+} from 'node:http';
+import type { Duplex } from 'node:stream';
+import { MAPLE_PREVIEW_SOURCE } from '../shared/typst-preview-bridge';
+
+const previewStyle = `<style id="maple-preview-style">
+:root, html, body, #typst-app {
+  --typst-preview-background-color: var(--maple-canvas, #f4efe9);
+  background: var(--typst-preview-background-color) !important;
+}
+#typst-top-toolbar, #typst-help-panel { display: none !important; }
+#typst-container-main {
+  box-sizing: border-box;
+  padding: 24px;
+  overflow: auto !important;
+  scrollbar-color: var(--maple-scrollbar, #a99688) transparent;
+  scrollbar-width: thin;
+}
+#typst-container { cursor: auto; }
+.typst-doc[data-render-mode="canvas"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.typst-doc[data-render-mode="canvas"] > .typst-page {
+  margin: 0 !important;
+  background: var(--maple-paper, white);
+  box-shadow: var(--maple-shadow-paper, 0 2px 8px #0002);
+}
+.typst-page-inner {
+  fill: var(--maple-paper, white);
+  filter: var(--maple-svg-paper-shadow, drop-shadow(0 1px 2px #0003));
+}
+.typst-page canvas, svg.typst-doc > g.typst-page > :not(foreignObject, .tsel, :has(foreignObject, .tsel)),
+svg.typst-doc g.typst-page :has(> .tsel) > :not(foreignObject, .tsel, :has(foreignObject, .tsel)) {
+  filter: var(--maple-page-filter, none);
+}
+.tsel::selection, .tsel ::selection { background: var(--maple-pdf-selection, #d99c7c70); }
+.hover .typst-text, .typst-text:hover {
+  --glyph_fill: inherit !important;
+  --glyph_stroke: inherit !important;
+}
+.typst-jump-ripple, .maple-preview-flash {
+  border: 0 !important;
+  outline: 1.5px solid color-mix(in oklab, var(--maple-primary, #a74430) 50%, transparent);
+  border-radius: 2px !important;
+  width: 12px !important;
+  height: 12px !important;
+  margin: -6px !important;
+  pointer-events: none;
+  animation: maple-preview-fade 900ms ease-out both !important;
+}
+@keyframes maple-preview-fade { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .typst-jump-ripple, .maple-preview-flash { animation-timing-function: steps(1, end) !important; }
+}
+</style>`;
+
+// Runs in the preview iframe, before Tinymist's module installs its event handlers.
+const previewBridge = `<script id="maple-preview-bridge">
+(() => {
+  const source = ${JSON.stringify(MAPLE_PREVIEW_SOURCE)};
+  const send = (type, data = {}) => parent.postMessage({ source, type, ...data }, '*');
+  const steps = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+  const theme = { canvas:'canvas', paper:'paper', shadowPaper:'shadow-paper', pageFilter:'page-filter',
+    scrollbar:'scrollbar', pdfSelection:'pdf-selection', primary:'primary' };
+  let mode = 'width', percent = 100, requested = 100, sync = true, frame = 0, previous = '', rendered;
+  const configured = new WeakSet();
+  const byId = (id) => document.getElementById(id);
+  const pages = () => [...document.querySelectorAll(
+    '#typst-app .typst-page-inner, #typst-app .typst-doc[data-render-mode="canvas"] > .typst-page')];
+  function update() {
+    frame = 0;
+    const main = byId('typst-container-main'), container = byId('typst-container');
+    if (!main || !container) return;
+    const doc = container.documents?.at(-1), renderer = doc?.impl ?? doc, visiblePages = pages();
+    const info = doc?.kModule?.retrievePagesInfo() ?? [];
+    const width = Math.max(...info.map(page => page.width), ...visiblePages.map(page =>
+      Number((page.firstElementChild ?? page).getAttribute('data-page-width'))), 0);
+    const availableWidth = Math.max(1, main.clientWidth - 48);
+    const fit = width ? 100 * availableWidth / (width * 4 / 3) : 100;
+    percent = mode === 'width' ? Math.round(fit) : requested;
+    if (renderer && width) {
+      if (!configured.has(doc)) {
+        const retrieve = renderer.retrieveDOMState.bind(renderer);
+        renderer.retrieveDOMState = () => { const state = retrieve(); return { ...state, width: Math.max(1, state.width - 48) }; };
+        configured.add(doc);
+      }
+      const ratio = mode === 'width' ? 1 : requested / fit;
+      if (Math.abs(renderer.currentScaleRatio - ratio) > 0.00001 || renderer.cachedDOMState?.width !== availableWidth) {
+        renderer.currentScaleRatio = ratio;
+        doc.addViewportChange();
+      }
+    }
+    const anchor = main.getBoundingClientRect().top + main.clientHeight * 0.35;
+    let index = visiblePages.findIndex(page => page.getBoundingClientRect().bottom > anchor);
+    if (index < 0) index = Math.max(0, visiblePages.length - 1);
+    const page = visiblePages[index], totalPages = info.length || visiblePages.length;
+    const pageNumber = Number(page?.getAttribute('data-page-number') ?? index) + 1;
+    const state = { pageNumber, totalPages, zoomMode: mode, zoomPercent: percent };
+    const key = JSON.stringify(state);
+    if (key !== previous) { previous = key; send('state', state); }
+    const ready = visiblePages.length > 0;
+    if (rendered !== ready) { rendered = ready; send('render-status', { ready }); }
+  }
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+  addEventListener('message', ({ source: sender, data }) => {
+    if (sender !== parent || data?.source !== source) return;
+    if (data.type === 'theme') {
+      const style = document.documentElement.style;
+      for (const [key, variable] of Object.entries(theme)) style.setProperty('--maple-' + variable, data.tokens[key]);
+      const shadow = data.tokens.shadowPaper?.split(/,(?![^()]*\\))/).map(part => 'drop-shadow(' + part.trim() + ')').join(' ');
+      if (shadow) style.setProperty('--maple-svg-paper-shadow', shadow);
+      if (!data.tokens.dark || !data.tokens.dimPagesInDark) style.setProperty('--maple-page-filter', 'none');
+      style.colorScheme = data.tokens.dark ? 'dark' : 'light';
+    } else if (data.type === 'zoom') {
+      mode = data.mode; requested = data.value > 0 ? data.value : percent; schedule();
+    } else if (data.type === 'scroll-sync') sync = data.enabled;
+    else if (data.type === 'jump-page') pages()[data.page - 1]?.scrollIntoView({ block: 'start' });
+  });
+  addEventListener('keydown', event => {
+    const key = event.key.toLowerCase(), mod = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey;
+    if (mod && !event.altKey && ((!event.shiftKey && ['s','k','p','b','n','w',',','\\\\'].includes(key))
+        || (event.shiftKey && key === 'v'))) {
+      event.preventDefault(); event.stopImmediatePropagation();
+      send('shortcut', { key, shiftKey: event.shiftKey, altKey: event.altKey });
+    } else if (key.startsWith('arrow') || key === ' ' || ['?', 'o', 'g', 'h', 'j', 'k', 'l', 't'].includes(key)) {
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  let wheelDelta = 0;
+  addEventListener('wheel', event => {
+    if (!event.ctrlKey || !event.deltaY) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    wheelDelta += event.deltaY * (event.deltaMode ? 20 : 1);
+    if (Math.abs(wheelDelta) < 20) return;
+    const main = byId('typst-container-main');
+    if (!main) return;
+    const rect = main.getBoundingClientRect();
+    const next = wheelDelta < 0 ? steps.find(step => step > percent) : steps.findLast(step => step < percent);
+    wheelDelta = 0;
+    if (!next) return;
+    const x = event.clientX - rect.left, y = event.clientY - rect.top, ratio = next / percent;
+    const left = (main.scrollLeft + x) * ratio - x, top = (main.scrollTop + y) * ratio - y;
+    mode = 'percent'; requested = next; update();
+    requestAnimationFrame(() => main.scrollTo(left, top));
+  }, { capture: true, passive: false });
+  document.addEventListener('DOMContentLoaded', () => {
+    const container = byId('typst-container'), main = byId('typst-container-main'), app = byId('typst-app');
+    if (container && typeof container.handleTypstLocation === 'function') {
+      const jump = container.handleTypstLocation;
+      container.handleTypstLocation = function (...args) { if (sync) return jump.apply(this, args); };
+    }
+    if (app) new MutationObserver(schedule).observe(app, { childList: true, subtree: true });
+    main?.addEventListener('scroll', schedule, { passive: true });
+    addEventListener('resize', schedule);
+    send('ready'); schedule();
+  });
+})();
+</script>`;
+
+export function rewritePreviewHtml(html: string, sessionPath: string) {
+  return (
+    html
+      .replace(
+        /new URL\(\s*(['"])\/\1\s*,\s*window\.location\.href\s*\)/g,
+        'new URL(window.location.pathname, window.location.href)',
+      )
+      // The bundled SVG renderer computes page geometry, including the gap used for source jumps.
+      .replace(
+        'const heightMargin = this.isContentPreview ? 6 * scale : 5 * scale;',
+        'const heightMargin = this.isContentPreview ? 6 * scale : 8 * scale;',
+      )
+      .replace(
+        /(<(?:script|link|img|source)\b[^>]*?\s(?:src|href)=["'])\/(?!\/)/gi,
+        `$1${sessionPath}`,
+      )
+      .replace(
+        /<head(?:\s[^>]*)?>/i,
+        (head) => `${head}<base href="${sessionPath}">${previewBridge}`,
+      )
+      .replace(/<\/head>/i, `${previewStyle}</head>`)
+  );
+}
+
+interface Session {
+  revision: number;
+  staticPort?: number;
+  dataPort?: number;
+  sockets: Set<Duplex>;
+}
+
+export class TinymistPreviewProxy {
+  private readonly token = randomBytes(24).toString('base64url');
+  private readonly sessions = new Map<string, Session>();
+  private readonly connections = new Set<Duplex>();
+  private readonly server = createServer((incoming, outgoing) =>
+    this.handleHttp(incoming, outgoing),
+  );
+  private listening?: Promise<number>;
+  private disposed = false;
+
+  constructor() {
+    this.server.on('upgrade', (incoming, socket, head) =>
+      this.handleUpgrade(incoming, socket, head),
+    );
+    this.server.on('connection', (socket) => {
+      this.connections.add(socket);
+      socket.once('close', () => this.connections.delete(socket));
+    });
+  }
+
+  private listen() {
+    if (!this.listening) {
+      this.listening = new Promise<number>((resolve, reject) => {
+        this.server.once('error', reject);
+        this.server.listen(0, '127.0.0.1', () => {
+          this.server.off('error', reject);
+          const address = this.server.address();
+          if (this.disposed || !address || typeof address === 'string')
+            reject(new Error('The preview proxy is unavailable.'));
+          else resolve(address.port);
+        });
+      }).catch((error) => {
+        this.listening = undefined;
+        throw error;
+      });
+    }
+    return this.listening;
+  }
+
+  createSession() {
+    if (this.disposed) throw new Error('The preview proxy is disposed.');
+    const id = randomUUID();
+    this.sessions.set(id, { revision: 0, sockets: new Set() });
+    return id;
+  }
+
+  async setUpstream(id: string, address: string, dataPort: number) {
+    const staticPort = Number(/^127\.0\.0\.1:(\d+)$/.exec(address)?.[1]);
+    if (
+      ![staticPort, dataPort].every(
+        (port) => Number.isInteger(port) && port > 0 && port <= 65535,
+      )
+    ) {
+      throw new Error('Tinymist returned an invalid preview address.');
+    }
+    const session = this.sessions.get(id);
+    if (!session) throw new Error('The preview session is closed.');
+    const revision = session.revision;
+    const port = await this.listen();
+    if (session.revision !== revision)
+      throw new Error('The preview upstream changed.');
+    session.staticPort = staticPort;
+    session.dataPort = dataPort;
+    return `http://127.0.0.1:${port}/${this.token}/${id}/`;
+  }
+
+  suspendSession(id: string) {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    session.revision++;
+    session.staticPort = undefined;
+    session.dataPort = undefined;
+    for (const socket of session.sockets) socket.destroy();
+    session.sockets.clear();
+  }
+
+  removeSession(id: string) {
+    this.suspendSession(id);
+    this.sessions.delete(id);
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const id of this.sessions.keys()) this.removeSession(id);
+    this.server.close();
+    for (const socket of this.connections) socket.destroy();
+  }
+
+  private route(target = '') {
+    const match = /^\/([^/?]+)\/([^/?]+)(\/[^#]*)$/.exec(target);
+    if (match?.[1] !== this.token) return { status: 403 } as const;
+    const [, , id, path] = match;
+    const session = this.sessions.get(id);
+    if (!session) return { status: 404 } as const;
+    if (!session.staticPort || !session.dataPort)
+      return { status: 503 } as const;
+    return {
+      status: 200,
+      path,
+      sessionPath: `/${this.token}/${id}/`,
+      session,
+      staticPort: session.staticPort,
+      dataPort: session.dataPort,
+    } as const;
+  }
+
+  private handleHttp(incoming: IncomingMessage, outgoing: ServerResponse) {
+    const route = this.route(incoming.url);
+    outgoing.setHeader('Cache-Control', 'no-store');
+    outgoing.setHeader('Referrer-Policy', 'no-referrer');
+    if (route.status !== 200 || incoming.method !== 'GET') {
+      outgoing.writeHead(route.status !== 200 ? route.status : 405).end();
+      return;
+    }
+    const upstream = request(
+      { hostname: '127.0.0.1', port: route.staticPort, path: route.path },
+      (response) => {
+        const status = response.statusCode ?? 502;
+        const type =
+          response.headers['content-type'] ??
+          (route.path === '/' ? 'text/html' : 'application/octet-stream');
+        response.on('error', () => outgoing.destroy());
+        if (!type.includes('text/html') || status !== 200) {
+          outgoing.writeHead(status, { 'Content-Type': type });
+          response.pipe(outgoing);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => {
+          const html = rewritePreviewHtml(
+            Buffer.concat(chunks).toString('utf8'),
+            route.sessionPath,
+          );
+          outgoing
+            .writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' })
+            .end(html);
+        });
+      },
+    );
+    upstream.setTimeout(10_000, () => upstream.destroy());
+    upstream.on('error', () => {
+      if (!outgoing.headersSent) outgoing.writeHead(502).end();
+      else outgoing.destroy();
+    });
+    outgoing.on('close', () => upstream.destroy());
+    upstream.end();
+  }
+
+  private handleUpgrade(
+    incoming: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ) {
+    const route = this.route(incoming.url);
+    socket.on('error', () => socket.destroy());
+    if (
+      route.status !== 200 ||
+      incoming.headers.upgrade?.toLowerCase() !== 'websocket' ||
+      incoming.method !== 'GET'
+    ) {
+      socket.end(
+        `HTTP/1.1 ${route.status !== 200 ? route.status : 400} Preview unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      );
+      return;
+    }
+    const address = `127.0.0.1:${route.dataPort}`;
+    const headers: Record<string, string | string[]> = {
+      Host: address,
+      Origin: `http://${address}`,
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+    };
+    for (const name of [
+      'sec-websocket-key',
+      'sec-websocket-version',
+      'sec-websocket-protocol',
+      'sec-websocket-extensions',
+    ]) {
+      const value = incoming.headers[name];
+      if (value) headers[name] = value;
+    }
+    const upstream = request({
+      hostname: '127.0.0.1',
+      port: route.dataPort,
+      path: route.path,
+      headers,
+    });
+    route.session.sockets.add(socket);
+    socket.once('close', () => {
+      route.session.sockets.delete(socket);
+      upstream.destroy();
+    });
+    upstream.once('error', () => socket.destroy());
+    upstream.once('response', (response) => {
+      response.resume();
+      socket.destroy();
+    });
+    upstream.setTimeout(10_000, () => upstream.destroy());
+    upstream.once('upgrade', (response, peer, buffered) => {
+      peer.setTimeout(0);
+      peer.on('error', () => socket.destroy());
+      peer.once('close', () => socket.destroy());
+      socket.once('close', () => peer.destroy());
+      if (socket.destroyed) {
+        peer.destroy();
+        return;
+      }
+      const lines = ['HTTP/1.1 101 Switching Protocols'];
+      for (let index = 0; index < response.rawHeaders.length; index += 2) {
+        lines.push(
+          `${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}`,
+        );
+      }
+      socket.write(`${lines.join('\r\n')}\r\n\r\n`);
+      if (buffered.length) socket.write(buffered);
+      if (head.length) peer.write(head);
+      socket.pipe(peer).pipe(socket);
+    });
+    upstream.end();
+  }
+}

@@ -20,13 +20,12 @@ import { isMissing } from './project-files';
 
 const exec = promisify(execFile);
 
-export const TYPST_VERSION = 'v0.15.1';
 export const NOSCO_VERSION = 'v0.2.0';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.maple-toolchain.json';
 
-export type ArchiveFormat = 'tar.xz' | 'tar.gz' | 'zip';
+export type ArchiveFormat = 'tar.gz' | 'zip';
 
 export interface ToolchainAsset {
   filename: string;
@@ -36,10 +35,8 @@ export interface ToolchainAsset {
 }
 
 export interface ToolchainManifest {
-  typstVersion: string;
   noscoVersion: string;
   noscoModelsVersion: string;
-  typst: Record<string, ToolchainAsset>;
   nosco: Record<string, ToolchainAsset>;
   noscoModels: ToolchainAsset;
 }
@@ -58,7 +55,6 @@ interface VerificationMarker {
   sha256: string;
 }
 
-const TYPST_BASE_URL = `https://github.com/typst/typst/releases/download/${TYPST_VERSION}`;
 const NOSCO_BASE_URL = `https://github.com/luishugoooo/nosco/releases/download/${NOSCO_VERSION}`;
 
 function asset(
@@ -76,47 +72,8 @@ function asset(
 }
 
 export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
-  typstVersion: TYPST_VERSION,
   noscoVersion: NOSCO_VERSION,
   noscoModelsVersion: NOSCO_MODELS_VERSION,
-  typst: {
-    'darwin/arm64': asset(
-      TYPST_BASE_URL,
-      'typst-aarch64-apple-darwin.tar.xz',
-      '48f62ed034aa3a7978309579ac6ca00045e2ef0da73114e8af27cfd8e74dc05a',
-      'tar.xz',
-    ),
-    'darwin/x64': asset(
-      TYPST_BASE_URL,
-      'typst-x86_64-apple-darwin.tar.xz',
-      '7f9fdd9584866245de9a79e0add8f9236fae6f40a8a45e2c4771ccc14db4e0fa',
-      'tar.xz',
-    ),
-    'linux/x64': asset(
-      TYPST_BASE_URL,
-      'typst-x86_64-unknown-linux-musl.tar.xz',
-      'a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c',
-      'tar.xz',
-    ),
-    'linux/arm64': asset(
-      TYPST_BASE_URL,
-      'typst-aarch64-unknown-linux-musl.tar.xz',
-      '5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee',
-      'tar.xz',
-    ),
-    'win32/x64': asset(
-      TYPST_BASE_URL,
-      'typst-x86_64-pc-windows-msvc.zip',
-      '19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736',
-      'zip',
-    ),
-    'win32/arm64': asset(
-      TYPST_BASE_URL,
-      'typst-aarch64-pc-windows-msvc.zip',
-      '4ab28e1b71ec3184d38d580ab797f499b6770d952b6b19167be5cea5c2662e14',
-      'zip',
-    ),
-  },
   nosco: {
     'darwin/arm64': asset(
       NOSCO_BASE_URL,
@@ -286,17 +243,6 @@ export class ToolchainManager {
     return this.toolsDir;
   }
 
-  getTypstDir(): string {
-    return join(this.toolsDir, 'typst', this.manifest.typstVersion);
-  }
-
-  getTypstBinaryPath(): string {
-    return join(
-      this.getTypstDir(),
-      this.platform === 'win32' ? 'typst.exe' : 'typst',
-    );
-  }
-
   getNoscoDir(): string {
     return join(this.toolsDir, 'nosco', this.manifest.noscoVersion);
   }
@@ -317,11 +263,6 @@ export class ToolchainManager {
     );
   }
 
-  async getInstalledTypstBinary(): Promise<string | undefined> {
-    const path = this.getTypstBinaryPath();
-    return (await isRegularFile(path)) ? path : undefined;
-  }
-
   async getInstalledNoscoBinary(): Promise<string | undefined> {
     const path = this.getNoscoBinaryPath();
     return (await isRegularFile(path)) ? path : undefined;
@@ -335,8 +276,7 @@ export class ToolchainManager {
 
   private getPlatformAsset(tool: ToolchainId): ToolchainAsset {
     const key = `${this.platform}/${this.arch}`;
-    const entry =
-      tool === 'typst' ? this.manifest.typst[key] : this.manifest.nosco[key];
+    const entry = this.manifest.nosco[key];
     if (!entry) {
       throw new Error(
         `Automatic installation for ${tool} is not supported on ${this.platform}/${this.arch}.`,
@@ -374,11 +314,7 @@ export class ToolchainManager {
 
     const pending = (async () => {
       try {
-        if (tool === 'typst') {
-          await this.installTypst();
-        } else {
-          await this.installNosco();
-        }
+        await this.installNosco();
         this.emit({ tool, stage: 'done', message: 'Installed' });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -400,40 +336,6 @@ export class ToolchainManager {
       );
     }
     await rm(join(this.toolsDir, tool), { recursive: true, force: true });
-  }
-
-  private async installTypst(): Promise<void> {
-    const targetAsset = this.getPlatformAsset('typst');
-    const finalDir = this.getTypstDir();
-    const binaryName = this.platform === 'win32' ? 'typst.exe' : 'typst';
-    if (
-      (await isRegularFile(this.getTypstBinaryPath())) &&
-      (await this.hasVerifiedMarker(
-        finalDir,
-        this.manifest.typstVersion,
-        targetAsset,
-      ))
-    ) {
-      return;
-    }
-    await this.downloadAndInstallAsset({
-      tool: 'typst',
-      label: 'Typst',
-      version: this.manifest.typstVersion,
-      targetAsset,
-      finalDir,
-      verifyContent: async (contentDir) => {
-        const binaryPath = join(contentDir, binaryName);
-        if (!(await isRegularFile(binaryPath))) {
-          throw new Error(
-            `Expected Typst binary (${binaryName}) was missing from archive.`,
-          );
-        }
-        if (this.platform !== 'win32') {
-          await chmod(binaryPath, 0o755);
-        }
-      },
-    });
   }
 
   private async installNosco(): Promise<void> {
@@ -678,14 +580,12 @@ export class ToolchainManager {
       windowsHide: true,
     };
 
-    if (format === 'tar.gz' || format === 'tar.xz') {
-      const listFlag = format === 'tar.xz' ? '-tJf' : '-tzf';
-      const extractFlag = format === 'tar.xz' ? '-xJf' : '-xzf';
-      const { stdout } = await exec('tar', [listFlag, archivePath], options);
+    if (format === 'tar.gz') {
+      const { stdout } = await exec('tar', ['-tzf', archivePath], options);
       for (const line of stdout.split('\n')) {
         validateArchiveEntryPath(line);
       }
-      await exec('tar', [extractFlag, archivePath, '-C', extractDir], options);
+      await exec('tar', ['-xzf', archivePath, '-C', extractDir], options);
       return;
     }
 

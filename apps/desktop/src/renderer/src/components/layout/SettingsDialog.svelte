@@ -5,7 +5,6 @@
     NoscoSettings,
     ProjectsDirInfo,
     ToolchainProgressEvent,
-    TypstAvailability,
   } from '../../../../shared/ipc';
   import { type NoteFont, theme, type ThemeMode } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -17,12 +16,6 @@
 
   let { open = $bindable(false), connectorReady, checkConnector }:
     { open?: boolean; connectorReady: boolean | null; checkConnector: () => void } = $props();
-  let typst = $state<TypstAvailability | null>(null);
-  let checking = $state(false);
-  let installingTypst = $state(false);
-  let typstProgress = $state<ToolchainProgressEvent | null>(null);
-  let typstError = $state('');
-
   let projectsDir = $state<ProjectsDirInfo | null>(null);
   let projectsDirBusy = $state(false);
   let projectsDirError = $state('');
@@ -128,56 +121,12 @@
     }
   }
 
-  async function check() {
-    if (checking || installingTypst) return;
-    checking = true;
-    typstError = '';
-    try {
-      typst = await window.maple.typst.checkAvailability();
-    } catch (error) {
-      typst = { available: false, error: errorMessage(error) };
-    } finally {
-      checking = false;
-    }
-  }
-
-  async function installTypst() {
-    if (installingTypst || checking) return;
-    installingTypst = true;
-    typstProgress = null;
-    typstError = '';
-    try {
-      typst = await window.maple.toolchains.install('typst');
-    } catch (error) {
-      typstError = errorMessage(error);
-    } finally {
-      installingTypst = false;
-      typstProgress = null;
-    }
-  }
-
-  async function uninstallTypst() {
-    if (installingTypst || checking) return;
-    checking = true;
-    typstError = '';
-    try {
-      await window.maple.toolchains.uninstall('typst');
-      typst = await window.maple.typst.checkAvailability();
-    } catch (error) {
-      typstError = errorMessage(error);
-    } finally {
-      checking = false;
-    }
-  }
-
   $effect(() => {
     if (!open) return;
     const stopProgress = window.maple?.toolchains.onProgress((event) => {
-      if (event.tool === 'typst') typstProgress = event;
-      else if (event.tool === 'nosco') noscoProgress = event;
+      if (event.tool === 'nosco') noscoProgress = event;
     });
     untrack(() => {
-      void check();
       void updatePdfEngine('check');
       void updateProjectsDir('load');
       checkConnector();
@@ -218,31 +167,6 @@
     {#if projectsDirError}<p role="alert" class="wrap-break-word text-xs text-destructive">{projectsDirError}</p>{/if}
   </section>
   <div class="grid gap-2 border-t pt-3">
-    <div class="flex items-center justify-between gap-2">
-      <span>Typst CLI</span>
-      <div class="flex items-center gap-1.5">
-        <span class="text-xs tabular-nums text-muted-foreground" role="status">
-          {installingTypst
-            ? formatToolchainProgress(typstProgress, 'Installing Typst…')
-            : checking
-              ? 'Checking…'
-              : typst?.available
-                ? (typst.version ?? 'Available')
-                : 'Unavailable'}
-        </span>
-        {#if !installingTypst && typst && !typst.available}
-          <Button size="sm" variant="outline" disabled={checking} onclick={() => void installTypst()}>Install Typst</Button>
-        {:else if !installingTypst && typst?.available && typst.managed}
-          <Button size="sm" disabled={checking} onclick={() => void uninstallTypst()}>Remove</Button>
-        {/if}
-        <Button size="sm" disabled={checking || installingTypst} onclick={() => void check()}>Check again</Button>
-      </div>
-    </div>
-    {#if typstError}
-      <p role="alert" class="wrap-break-word text-xs text-destructive">{typstError}</p>
-    {:else if !checking && !installingTypst && typst?.error}
-      <p class="text-xs wrap-break-word text-muted-foreground">{typst.error}</p>
-    {/if}
     <div class="flex items-center justify-between gap-2">
       <span>PDF engine</span>
       <div class="flex items-center gap-1.5">
