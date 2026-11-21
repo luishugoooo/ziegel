@@ -22,6 +22,7 @@ import { projectPath, sibling } from './project-files';
 const exec = promisify(execFile);
 const excludedProjectDirectories = new Set([
   '.git',
+  '.maple',
   'node_modules',
   '.venv',
   'venv',

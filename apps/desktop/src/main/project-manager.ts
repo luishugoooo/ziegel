@@ -8,17 +8,37 @@ import {
   realpath,
   rm,
 } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  posix,
+  resolve,
+} from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
   type ConnectorImportPayload,
   type ConnectorStatusResponse,
+  consolidateMetadata,
   createSourceNoteTemplate,
+  detectDuplicateOrPreprint,
+  extractArxivId,
+  extractDoi,
+  extractIsbn,
   generateBibtex,
   generateCitekey,
+  type MetadataConsolidationResult,
+  type MetadataLookupResult,
+  type NoscoHeader,
   type NoteSummary,
+  noscoBibItemToSourceFields,
+  noscoHeaderToSourceFields,
   type PdfHighlight,
+  type PdfImportResult,
   type ProjectData,
   type ProjectRegistryEntry,
   removeHighlightFromMarkdown,
@@ -28,17 +48,23 @@ import {
   upsertHighlightInMarkdown,
 } from '@maple/shared';
 import type {
+  ClipFigureResult,
   CollectionInput,
   HighlightInput,
+  ImportPdfOptions,
   NoteUpdatedEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
   SourceFields,
   SourceInput,
+  SourceUpgradedEvent,
 } from '../shared/ipc';
+import type { NoscoService } from './nosco-service';
+import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import {
   atomicWrite,
   commitFiles,
+  computeFileSha256,
   type FileChange,
   fileInfo,
   isMissing,
@@ -78,6 +104,10 @@ interface OpenProject {
 
 interface ProjectManagerOptions {
   registryDir: string;
+  nosco?: NoscoService;
+  onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
+  onPdfAttached?: (projectId: string, sourceId: string) => void;
+  fetchImpl?: typeof globalThis.fetch;
   onProjectUpdated?: (event: ProjectUpdatedEvent) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
 }
@@ -633,8 +663,246 @@ export class ProjectManager {
     });
   }
 
-  lookupMetadata(input: string) {
-    return resolveIdentifierOrUrl(input);
+  async lookupMetadata(input: string): Promise<MetadataLookupResult> {
+    const { nosco, fetchImpl } = this.options;
+    try {
+      return await resolveIdentifierOrUrl(input, fetchImpl);
+    } catch (error) {
+      if (
+        !nosco ||
+        input.trim().length < 8 ||
+        extractDoi(input) ||
+        extractArxivId(input) ||
+        extractIsbn(input) ||
+        /^(?:https?:|@[a-z]+\s*[{(])/i.test(input.trim()) ||
+        !(await nosco.checkAvailability().catch(() => null))?.available
+      )
+        throw error;
+      const bib = await nosco.parseCitation(input.trim()).catch(() => null);
+      if (!bib?.title?.trim()) throw error;
+      const local = noscoBibItemToSourceFields(bib);
+      const { source, pdfUrl } = await consolidateMetadata(local, fetchImpl);
+      return { source, pdfUrl, resolvedFrom: 'citation' };
+    }
+  }
+
+  async importPdfFromPath(
+    localPdfPath: string,
+    options: ImportPdfOptions = {},
+    expectedProjectId?: string,
+  ): Promise<PdfImportResult> {
+    const project = await this.run(() => this.requireActive());
+    if (expectedProjectId && project.data.meta.id !== expectedProjectId)
+      throw new Error('The active project has changed.');
+    if (
+      !isAbsolute(localPdfPath) ||
+      extname(localPdfPath).toLowerCase() !== '.pdf' ||
+      !(await fileInfo(localPdfPath))?.isFile()
+    )
+      throw new Error('Choose a local PDF file.');
+    const pdfSha256 = await computeFileSha256(localPdfPath);
+    const stem = basename(localPdfPath, extname(localPdfPath)) || 'Untitled';
+    const nosco = this.options.nosco;
+    let header: NoscoHeader | undefined;
+    if (nosco && (await nosco.checkAvailability().catch(() => null))?.available)
+      header = await nosco.processHeader(localPdfPath).catch(() => undefined);
+    const title = usablePdfTitle(header?.title, stem);
+    const doi = extractDoi(header?.doi ?? '');
+    const arxivId = extractArxivId(header?.arxiv_id ?? '');
+    const fallback =
+      !title || !doi || !arxivId
+        ? (await extractPdfFallback(localPdfPath)).header
+        : undefined;
+    const fields = noscoHeaderToSourceFields(
+      {
+        ...fallback,
+        ...header,
+        title: title ?? fallback?.title,
+        doi: doi ?? fallback?.doi,
+        arxiv_id: arxivId ?? fallback?.arxiv_id,
+      },
+      stem,
+    );
+    const publishedDoi = fields.doi && !/^10\.48550\/arxiv\./i.test(fields.doi);
+    const candidate = {
+      ...fields,
+      type:
+        fields.type === 'preprint' && publishedDoi
+          ? ('article' as const)
+          : fields.type,
+      isbn: fallback?.isbn,
+      pdfSha256,
+    };
+    const input = {
+      ...Object.fromEntries(
+        Object.entries(candidate).filter(([, value]) => value !== undefined),
+      ),
+      title: candidate.title,
+      localPdfPath,
+    };
+    const result = await this.run(async (): Promise<PdfImportResult> => {
+      if (this.active !== project)
+        throw new Error('The active project has changed.');
+      if (options.replaceSourceId) {
+        const data = structuredClone(project.data);
+        const source = findById(
+          data.sources,
+          options.replaceSourceId,
+          'Source',
+        );
+        const changes = {
+          ...input,
+          title: candidate.title === stem ? source.title : candidate.title,
+          type: candidate.type === 'misc' ? source.type : candidate.type,
+          authors: candidate.authors?.length
+            ? candidate.authors
+            : source.authors,
+        };
+        applySourceFields(source, changes);
+        await this.saveSourceWithPdf(project, data, source, input, pdfSha256);
+        return { status: 'upgraded', source: structuredClone(source) };
+      }
+      if (!options.forceDuplicate) {
+        let exact: SourceItem | undefined;
+        for (const source of project.data.sources) {
+          if (!source.pdfPath) continue;
+          const hash =
+            source.pdfSha256 ??
+            (await projectPath(project.path, source.pdfPath, 'sources')
+              .then(computeFileSha256)
+              .catch(() => undefined));
+          if (hash === pdfSha256) {
+            exact = source;
+            break;
+          }
+        }
+        const match = exact
+          ? {
+              kind: 'duplicate' as const,
+              existingSourceId: exact.id,
+              reason: 'Identical PDF content',
+            }
+          : detectDuplicateOrPreprint(candidate, project.data.sources);
+        if (match)
+          return {
+            status: 'conflict',
+            match,
+            candidate,
+            localPdfPath,
+            existingSource: structuredClone(
+              findById(project.data.sources, match.existingSourceId, 'Source'),
+            ),
+          };
+      }
+      const source = await this.insertSource(
+        project,
+        {
+          ...input,
+          collectionIds: options.collectionId ? [options.collectionId] : [],
+        },
+        pdfSha256,
+      );
+      return { status: 'imported', source };
+    });
+    if (result.status !== 'conflict')
+      void this.consolidate(project, result.source).catch(console.warn);
+    return result;
+  }
+
+  async consolidateSource(
+    id: string,
+  ): Promise<MetadataConsolidationResult | null> {
+    const target = await this.run(() => {
+      const project = this.requireActive();
+      const source = project.data.sources.find((entry) => entry.id === id);
+      return source ? { project, source: structuredClone(source) } : null;
+    });
+    return target ? this.consolidate(target.project, target.source) : null;
+  }
+
+  private async consolidate(
+    project: OpenProject,
+    initial: SourceItem,
+  ): Promise<MetadataConsolidationResult> {
+    const result = await consolidateMetadata(initial, this.options.fetchImpl);
+    if (!result.upgraded) return result;
+    return this.run(async () => {
+      const target =
+        this.active?.path === project.path &&
+        this.active.data.meta.id === project.data.meta.id
+          ? this.active
+          : await this.load(project.path).catch(() => undefined);
+      if (!target || target.data.meta.id !== project.data.meta.id)
+        return { ...result, upgraded: false };
+      const data = structuredClone(target.data);
+      const source = data.sources.find(({ id }) => id === initial.id);
+      if (
+        !source ||
+        source.pdfPath !== initial.pdfPath ||
+        (initial.pdfSha256 && source.pdfSha256 !== initial.pdfSha256)
+      )
+        return { ...result, upgraded: false };
+      const changes = Object.fromEntries(
+        editableSourceKeys
+          .filter((key) => key !== 'tags' && key !== 'collectionIds')
+          .filter(
+            (key) =>
+              result.source[key] !== undefined &&
+              isDeepStrictEqual(source[key], initial[key]) &&
+              !isDeepStrictEqual(source[key], result.source[key]),
+          )
+          .map((key) => [key, result.source[key]]),
+      );
+      if (!Object.keys(changes).length)
+        return { ...result, source, upgraded: false };
+      applySourceFields(source, changes);
+      await this.save(target, data, [], true);
+      this.options.onSourceUpgraded?.({
+        projectId: data.meta.id,
+        source: structuredClone(source),
+        provider: result.provider ?? 'metadata',
+      });
+      return { ...result, source: structuredClone(source) };
+    });
+  }
+
+  getActiveProjectContext() {
+    return this.run(() =>
+      this.active
+        ? {
+            projectId: this.active.data.meta.id,
+            path: this.active.path,
+            sources: structuredClone(this.active.data.sources),
+          }
+        : null,
+    );
+  }
+
+  setSourcePdfSha256(
+    sourceId: string,
+    sha256: string,
+    expected?: { projectId: string; path: string; pdfPath: string },
+  ): Promise<void> {
+    return this.run(async () => {
+      const project = this.active;
+      if (
+        !project ||
+        (expected &&
+          (project.data.meta.id !== expected.projectId ||
+            project.path !== expected.path))
+      )
+        return;
+      const data = structuredClone(project.data);
+      const source = data.sources.find(({ id }) => id === sourceId);
+      if (
+        !source?.pdfPath ||
+        (expected && (source.pdfPath !== expected.pdfPath || source.pdfSha256))
+      )
+        return;
+      if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid PDF hash.');
+      source.pdfSha256 = sha256;
+      await this.save(project, data);
+    });
   }
 
   addSource(input: SourceInput, projectId?: string): Promise<SourceItem> {
@@ -660,6 +928,7 @@ export class ProjectManager {
   private async insertSource(
     project: OpenProject,
     input: SourceInput,
+    expectedSha256?: string,
   ): Promise<SourceItem> {
     const data = structuredClone(project.data);
     const source: SourceItem = {
@@ -693,7 +962,7 @@ export class ProjectManager {
     if (await fileInfo(await projectPath(project.path, note, 'notes')))
       source.notePath = note;
     data.sources.push(source);
-    await this.saveSourceWithPdf(project, data, source, input);
+    await this.saveSourceWithPdf(project, data, source, input, expectedSha256);
     return structuredClone(source);
   }
 
@@ -749,6 +1018,7 @@ export class ProjectManager {
     data: ProjectData,
     source: SourceItem,
     input: Pick<SourceInput, 'localPdfPath' | 'pdfUrl'>,
+    expectedSha256?: string,
   ) {
     if (!input.localPdfPath && !input.pdfUrl)
       return this.save(project, data, [], true);
@@ -762,6 +1032,11 @@ export class ProjectManager {
     const staged = await stagePdf(path, input);
     try {
       source.pdfPath = relative;
+      source.pdfSha256 = await computeFileSha256(staged);
+      if (expectedSha256 && source.pdfSha256 !== expectedSha256)
+        throw new Error(
+          'The PDF changed during import. Try importing it again.',
+        );
       await this.save(
         project,
         data,
@@ -774,6 +1049,7 @@ export class ProjectManager {
     } finally {
       await rm(staged, { force: true });
     }
+    this.options.onPdfAttached?.(data.meta.id, source.id);
   }
 
   attachPdf(id: string, localPdfPath: string): Promise<SourceItem> {
@@ -794,6 +1070,7 @@ export class ProjectManager {
       const source = findById(data.sources, id, 'Source');
       const files = await this.removePdf(project, data, source);
       delete source.pdfPath;
+      delete source.pdfSha256;
       source.updatedAt = now();
       await this.save(project, data, files, true);
       return structuredClone(source);
@@ -817,32 +1094,69 @@ export class ProjectManager {
   ensureLinkedNote(
     sourceId: string,
   ): Promise<{ path: string; source: SourceItem }> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, sourceId, 'Source');
-      const relative = source.notePath ?? `notes/${source.citekey}.md`;
-      const path = await projectPath(project.path, relative, 'notes');
-      const existing = await readIfPresent(path);
-      if (existing !== undefined && source.notePath === relative)
-        return { path: relative, source };
+    return this.run(() => this.saveLinkedNote(this.requireActive(), sourceId));
+  }
 
-      const files: FileChange[] = [];
-      let content: string | undefined;
-      if (existing === undefined) {
-        content = source.highlights.reduce(
-          (markdown, highlight) =>
-            upsertHighlightInMarkdown(markdown, source, highlight),
-          createSourceNoteTemplate(source),
-        );
-        files.push({ path, content });
-      }
-      source.notePath = relative;
-      source.updatedAt = now();
-      await this.save(project, data, files);
-      if (content !== undefined) this.notifyNote(project, relative, content);
-      return { path: relative, source };
+  appendSourceFigure(
+    sourceId: string,
+    png: Uint8Array,
+    slug: string,
+    figureBlock: (source: SourceItem, link: string) => string,
+  ): Promise<ClipFigureResult> {
+    return this.run(async () => {
+      const { path, imagePath } = await this.saveLinkedNote(
+        this.requireActive(),
+        sourceId,
+        { png, slug, figureBlock },
+      );
+      if (!imagePath) throw new Error('Figure image path is missing.');
+      return { notePath: path, imagePath };
     });
+  }
+
+  private async saveLinkedNote(
+    project: OpenProject,
+    sourceId: string,
+    figure?: {
+      png: Uint8Array;
+      slug: string;
+      figureBlock: (source: SourceItem, link: string) => string;
+    },
+  ) {
+    const data = structuredClone(project.data);
+    const source = findById(data.sources, sourceId, 'Source');
+    const relative = source.notePath ?? `notes/${source.citekey}.md`;
+    const path = await projectPath(project.path, relative, 'notes');
+    const existing = await readIfPresent(path);
+    if (!figure && existing !== undefined && source.notePath === relative)
+      return { path: relative, source };
+
+    const files: FileChange[] = [];
+    let content =
+      existing ??
+      source.highlights.reduce(
+        (markdown, highlight) =>
+          upsertHighlightInMarkdown(markdown, source, highlight),
+        createSourceNoteTemplate(source),
+      );
+    let imagePath: string | undefined;
+    if (figure) {
+      const citekey = source.citekey
+        .replace(/[^a-z0-9_-]+/gi, '-')
+        .slice(0, 80);
+      imagePath = `notes/assets/${citekey}-${figure.slug}-${randomUUID().slice(0, 8)}.png`;
+      const asset = await projectPath(project.path, imagePath, 'assets');
+      await mkdir(dirname(asset), { recursive: true });
+      files.push({ path: asset, content: figure.png });
+      const link = posix.relative(posix.dirname(relative), imagePath);
+      content = `${content.trimEnd()}\n\n${figure.figureBlock(source, link)}\n`;
+    }
+    if (content !== existing) files.push({ path, content });
+    source.notePath = relative;
+    source.updatedAt = now();
+    await this.save(project, data, files);
+    if (content !== existing) this.notifyNote(project, relative, content);
+    return { path: relative, source, imagePath };
   }
 
   private editHighlight<T>(
@@ -901,7 +1215,7 @@ export class ProjectManager {
   ): Promise<PdfHighlight> {
     return this.editHighlight(sourceId, (source) => {
       const highlight = findById(source.highlights, id, 'Highlight');
-      const { page, text, annotation, color, rects } = {
+      const { page, text, annotation, section, color, rects } = {
         ...highlight,
         ...changes,
       };
@@ -909,6 +1223,7 @@ export class ProjectManager {
         page,
         text,
         annotation,
+        section,
         color,
         rects,
         updatedAt: now(),

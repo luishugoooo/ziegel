@@ -29,6 +29,13 @@
   let selectedSource = $derived(sources.find((candidate) => candidate.id === scoped));
   let tab = $state<'Highlights' | 'Notes'>('Highlights');
   let filter = $state('');
+  let section = $state('');
+  let pool = $derived(scoped ? sources.filter((candidate) => candidate.id === scoped) : sources);
+  let sections = $derived([...new Set(pool.flatMap((candidate) =>
+    candidate.highlights.flatMap((highlight) => highlight.section ? [highlight.section] : []),
+  ))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+  let sectionFilter = $derived(sections.includes(section) ? section : '');
+
   let active = $state(0);
   let reader = $state<NoteSummary>();
   let excerpts = $state<ReturnType<typeof noteExcerpts>>([]);
@@ -44,16 +51,16 @@
       (!scoped || note.sourceId === scoped || note.path === selectedSource?.notePath)
       && `${note.title} ${note.name}`.toLowerCase().includes(query),
     ).map((note) => ({ key: note.path, text: note.title || note.name, detail: note.path, note }));
-    const pool = scoped ? sources.filter((candidate) => candidate.id === scoped) : sources;
     const sourceMatches = new Set(rankSources(pool, query).map(({ id }) => id));
     return pool.flatMap((candidate) => candidate.highlights.filter((highlight) =>
-      sourceMatches.has(candidate.id) || `${highlight.text} ${highlight.annotation ?? ''}`.toLowerCase().includes(query),
+      (!sectionFilter || highlight.section === sectionFilter) &&
+      (sourceMatches.has(candidate.id) || `${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`.toLowerCase().includes(query)),
     ).map((highlight) => ({
       key: highlight.id, text: highlight.text, detail: scoped ? undefined : candidate.title, source: candidate, highlight,
     })));
   });
 
-  $effect(() => { scoped = source?.id; });
+  $effect(() => { scoped = source?.id; section = ''; });
   $effect(() => { input?.focus(); });
   $effect(() => {
     const note = reader;
@@ -78,7 +85,7 @@
 
   function back() {
     if (reader) reader = undefined;
-    else if (scoped) scoped = undefined;
+    else if (scoped) { scoped = undefined; section = ''; }
     else { onClose(); return; }
     reset();
   }
@@ -97,7 +104,7 @@
       event.stopPropagation();
       event.preventDefault();
       back();
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !(event.target instanceof HTMLSelectElement)) {
       if (!options.length) return;
       event.preventDefault();
       active = (active + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
@@ -128,7 +135,19 @@
     {/each}
     <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" aria-label="Close inserter" title="Close inserter" onclick={onClose}><X size={14} /></button>
   </div>
-  <input type="search" class="h-7 w-full border-b bg-transparent px-2.5 text-xs outline-none" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+  <div class="flex items-center border-b">
+    <input type="search" class="h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs outline-none" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+    {#if !reader && tab === 'Highlights' && (scoped || sections.length >= 2)}
+      <select
+        class="mr-1 h-6 max-w-[45%] truncate rounded-sm bg-background px-1 text-xs text-muted-foreground focus-visible:ring-1"
+        aria-label="Filter by section"
+        bind:value={() => sectionFilter, (value) => { section = value; active = 0; list?.scrollTo({ top: 0 }); }}
+      >
+        <option value="">All sections</option>
+        {#each sections as title (title)}<option value={title}>{title}</option>{/each}
+      </select>
+    {/if}
+  </div>
   <div class="max-h-[min(240px,35vh)] overflow-auto p-1" bind:this={list}>
     {#each options as row, index (row.key)}
       <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent/60" class:bg-accent={active === index} data-selected={active === index ? '' : undefined} data-quote-row={index} onpointerenter={() => { active = index; }} onclick={(event) => choose(row, event.shiftKey)}>
@@ -141,7 +160,7 @@
           <span class="line-clamp-3 text-xs">{row.text}</span>
           {#if row.detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.detail}</span>{/if}
         </span>
-        {#if row.highlight}<span class="shrink-0 text-2xs tabular-nums text-muted-foreground">p. {row.highlight.page}</span>{/if}
+        {#if row.highlight}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>p. {row.highlight.page}{row.highlight.section ? ` · ${row.highlight.section}` : ''}</span>{/if}
       </button>
     {:else}
       <div class="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground" role="status">

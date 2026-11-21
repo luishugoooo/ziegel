@@ -1,11 +1,16 @@
 import type {
   Collection,
   ConnectorStatusResponse,
+  MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
   PdfHighlight,
+  PdfImportResult,
+  ProjectCitationGraph,
   ProjectData,
   ProjectRegistryEntry,
+  SemanticPdfIndex,
+  SemanticSearchHit,
   SourceItem,
   TypstCompileResult,
   TypstDiagnostic,
@@ -38,6 +43,7 @@ export type SourceFields = Omit<
   | 'createdAt'
   | 'updatedAt'
   | 'pdfPath'
+  | 'pdfSha256'
   | 'notePath'
   | 'highlights'
 >;
@@ -63,6 +69,53 @@ export interface TypstExportResult {
   diagnostics: TypstDiagnostic[];
 }
 
+export interface NoscoSettings {
+  noscoBinaryPath?: string;
+  noscoModelsPath?: string;
+}
+
+export interface NoscoAvailability {
+  available: boolean;
+  binaryFound: boolean;
+  modelsFound: boolean;
+  version?: string;
+  binaryPath?: string;
+  modelsPath?: string;
+  modelMode: 'full' | 'header' | 'none';
+  error?: string;
+}
+
+export interface SemanticIndexUpdatedEvent {
+  projectId: string;
+  sourceId: string;
+  index: SemanticPdfIndex | null;
+}
+
+export interface SourceUpgradedEvent {
+  projectId: string;
+  source: SourceItem;
+  provider: string;
+}
+
+export interface ImportPdfOptions {
+  collectionId?: string;
+  forceDuplicate?: boolean;
+  replaceSourceId?: string;
+}
+
+export interface ClipFigureInput {
+  sourceId: string;
+  pngBase64: string;
+  page: number;
+  label?: string;
+  caption?: string;
+}
+
+export interface ClipFigureResult {
+  imagePath: string;
+  notePath: string;
+}
+
 export interface MapleApi {
   projects: {
     create(name: string): Promise<ProjectSnapshot | null>;
@@ -86,12 +139,36 @@ export interface MapleApi {
     delete(id: string): Promise<void>;
     lookup(input: string): Promise<MetadataLookupResult | null>;
     importPdf(): Promise<SourceItem | null>;
+    importPdfs(collectionId?: string): Promise<PdfImportResult[]>;
+    importPdfPaths(
+      paths: string[],
+      options?: ImportPdfOptions,
+    ): Promise<PdfImportResult[]>;
+    consolidate(id: string): Promise<MetadataConsolidationResult | null>;
     attachPdf(id: string): Promise<SourceItem | null>;
     detachPdf(id: string): Promise<SourceItem>;
     ensureLinkedNote(
       sourceId: string,
     ): Promise<{ path: string; source: SourceItem }>;
     readPdf(id: string): Promise<Uint8Array | null>;
+  };
+  semantic: {
+    checkAvailability(): Promise<NoscoAvailability>;
+    getSettings(): Promise<NoscoSettings>;
+    configure(settings: NoscoSettings): Promise<NoscoAvailability>;
+    pickBinary(): Promise<string | null>;
+    pickModelsDir(): Promise<string | null>;
+    getIndex(sourceId: string): Promise<SemanticPdfIndex | null>;
+    reindex(sourceId: string): Promise<SemanticPdfIndex | null>;
+    getCitationGraph(): Promise<ProjectCitationGraph>;
+    search(
+      query: string,
+      zones?: SemanticSearchHit['zone'][],
+    ): Promise<SemanticSearchHit[]>;
+    clipFigure(input: ClipFigureInput): Promise<ClipFigureResult>;
+  };
+  files: {
+    getPath(file: File): string;
   };
   highlights: {
     add(sourceId: string, input: HighlightInput): Promise<PdfHighlight>;
@@ -130,6 +207,12 @@ export interface MapleApi {
     setWindowTheme(dark: boolean): Promise<void>;
   };
   events: {
+    onSemanticIndexUpdated(
+      listener: (event: SemanticIndexUpdatedEvent) => void,
+    ): () => void;
+    onSourceUpgraded(
+      listener: (event: SourceUpgradedEvent) => void,
+    ): () => void;
     onProjectUpdated(
       listener: (event: ProjectUpdatedEvent) => void,
     ): () => void;
@@ -137,9 +220,12 @@ export interface MapleApi {
   };
 }
 
-export type MapleRequests = Omit<MapleApi, 'events'>;
+export type MapleRequests = Omit<MapleApi, 'events' | 'files'>;
 export const PROJECT_UPDATED = 'maple:project-updated';
 export const NOTE_UPDATED = 'maple:note-updated';
+
+export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
+export const SOURCE_UPGRADED = 'maple:source-upgraded';
 
 declare global {
   interface Window {

@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 
@@ -15,8 +16,25 @@ export async function fileInfo(path: string) {
   }
 }
 
-export type ProjectFileKind = 'notes' | 'typst' | 'sources';
-const extensions = { notes: '.md', typst: '.typ', sources: '.pdf' };
+export type ProjectFileKind =
+  | 'notes'
+  | 'typst'
+  | 'sources'
+  | 'assets'
+  | 'cache';
+const fileKinds = {
+  notes: ['notes', '.md'],
+  typst: ['typst', '.typ'],
+  sources: ['sources', '.pdf'],
+  assets: ['notes/assets', '.png'],
+  cache: ['.maple/cache', '.json'],
+};
+
+export async function computeFileSha256(path: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
 
 export async function projectPath(
   root: string,
@@ -37,13 +55,15 @@ export async function projectPath(
         (kind !== undefined && part.startsWith('.maple-')),
     ) ||
     (kind &&
-      (parts.length < 2 ||
-        parts[0] !== kind ||
-        posix.extname(path).toLowerCase() !== extensions[kind]))
+      (!path.startsWith(`${fileKinds[kind][0]}/`) ||
+        posix.extname(path).toLowerCase() !== fileKinds[kind][1]))
   ) {
     throw new Error(`Invalid project path: ${path}`);
   }
 
+  const rootInfo = await fileInfo(root);
+  if (!rootInfo?.isDirectory())
+    throw new Error('The project directory is unavailable.');
   let absolute = root;
   for (const [index, part] of parts.entries()) {
     absolute = join(absolute, part);
@@ -64,7 +84,7 @@ export function sibling(path: string, suffix = '.tmp') {
   return join(dirname(path), `.maple-${randomUUID()}${suffix}`);
 }
 
-export async function atomicWrite(path: string, content: string) {
+export async function atomicWrite(path: string, content: string | Uint8Array) {
   const temporary = sibling(path);
   await mkdir(dirname(path), { recursive: true });
   try {
@@ -77,7 +97,7 @@ export async function atomicWrite(path: string, content: string) {
 
 export interface FileChange {
   path: string;
-  content?: string;
+  content?: string | Uint8Array;
   staged?: string;
 }
 

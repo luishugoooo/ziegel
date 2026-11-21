@@ -1,4 +1,9 @@
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron';
+import {
+  contextBridge,
+  type IpcRendererEvent,
+  ipcRenderer,
+  webUtils,
+} from 'electron';
 import {
   type MapleApi,
   type MapleRequests,
@@ -6,6 +11,10 @@ import {
   type NoteUpdatedEvent,
   PROJECT_UPDATED,
   type ProjectUpdatedEvent,
+  SEMANTIC_INDEX_UPDATED,
+  type SemanticIndexUpdatedEvent,
+  SOURCE_UPGRADED,
+  type SourceUpgradedEvent,
 } from '../shared/ipc';
 
 function request<
@@ -51,10 +60,26 @@ const maple: MapleApi = {
     delete: request('sources', 'delete'),
     lookup: request('sources', 'lookup'),
     importPdf: request('sources', 'importPdf'),
+    importPdfs: request('sources', 'importPdfs'),
+    importPdfPaths: request('sources', 'importPdfPaths'),
+    consolidate: request('sources', 'consolidate'),
     attachPdf: request('sources', 'attachPdf'),
     detachPdf: request('sources', 'detachPdf'),
     ensureLinkedNote: request('sources', 'ensureLinkedNote'),
     readPdf: request('sources', 'readPdf'),
+  },
+  files: { getPath: (file) => webUtils.getPathForFile(file) },
+  semantic: {
+    checkAvailability: request('semantic', 'checkAvailability'),
+    getSettings: request('semantic', 'getSettings'),
+    configure: request('semantic', 'configure'),
+    pickBinary: request('semantic', 'pickBinary'),
+    pickModelsDir: request('semantic', 'pickModelsDir'),
+    getIndex: request('semantic', 'getIndex'),
+    reindex: request('semantic', 'reindex'),
+    getCitationGraph: request('semantic', 'getCitationGraph'),
+    search: request('semantic', 'search'),
+    clipFigure: request('semantic', 'clipFigure'),
   },
   highlights: {
     add: request('highlights', 'add'),
@@ -87,6 +112,10 @@ const maple: MapleApi = {
     setWindowTheme: request('shell', 'setWindowTheme'),
   },
   events: {
+    onSemanticIndexUpdated: (listener) =>
+      subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
+    onSourceUpgraded: (listener) =>
+      subscribe<SourceUpgradedEvent>(SOURCE_UPGRADED, listener),
     onProjectUpdated: (listener) =>
       subscribe<ProjectUpdatedEvent>(PROJECT_UPDATED, listener),
     onNoteUpdated: (listener) =>

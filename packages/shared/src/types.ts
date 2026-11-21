@@ -55,6 +55,7 @@ export interface PdfHighlight {
   page: number;
   text: string;
   annotation?: string;
+  section?: string;
   color: HighlightColor;
   rects: HighlightRect[];
   createdAt: string;
@@ -82,6 +83,7 @@ export interface SourceItem {
   collectionIds: string[];
   /** Relative to the project root, e.g. sources/foo.pdf. */
   pdfPath?: string;
+  pdfSha256?: string;
   /** Relative to the project root, e.g. notes/smith2024.md. */
   notePath?: string;
   highlights: PdfHighlight[];
@@ -151,5 +153,39 @@ export interface ConnectorStatusResponse {
 export interface MetadataLookupResult {
   source: Partial<SourceItem> & { title: string };
   pdfUrl?: string;
-  resolvedFrom: 'doi' | 'arxiv' | 'isbn' | 'url' | 'bibtex';
+  resolvedFrom:
+    | 'doi'
+    | 'arxiv'
+    | 'isbn'
+    | 'url'
+    | 'bibtex'
+    | 'citation'
+    | 'pdf';
+}
+
+export type SemanticZone = 'abstract' | 'body' | 'caption' | 'reference';
+export type DuplicateKind = 'duplicate' | 'preprint-upgrade';
+
+export interface DuplicateMatch {
+  kind: DuplicateKind;
+  existingSourceId: string;
+  reason: string;
+}
+
+export type PdfImportResult =
+  | { status: 'imported'; source: SourceItem }
+  | { status: 'upgraded'; source: SourceItem }
+  | {
+      status: 'conflict';
+      match: DuplicateMatch;
+      existingSource: SourceItem;
+      candidate: Partial<SourceItem> & { title: string };
+      localPdfPath: string;
+    };
+
+export interface MetadataConsolidationResult {
+  source: Partial<SourceItem> & { title: string };
+  upgraded: boolean;
+  provider?: 'crossref' | 'datacite' | 'arxiv' | 'openlibrary' | 'openalex';
+  pdfUrl?: string;
 }

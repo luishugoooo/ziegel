@@ -1,0 +1,677 @@
+import { expect, test } from 'bun:test';
+import {
+  buildCitationGraph,
+  buildSemanticOutline,
+  consolidateMetadata,
+  dehyphenateText,
+  detectDuplicateOrPreprint,
+  findEnclosingSection,
+  firstAuthorMatches,
+  formatHighlightBlock,
+  formatTableAsMarkdown,
+  formatTableAsTypst,
+  matchBibItemToSources,
+  normalizeTitle,
+  noscoBibItemToSourceFields,
+  noscoHeaderToSourceFields,
+  noscoPersonToSourceAuthor,
+  reconcileSelectionText,
+  removeHighlightFromMarkdown,
+  resolveDataCite,
+  resolveDoi,
+  searchSemanticProject,
+  titleSimilarity,
+  upsertHighlightInMarkdown,
+} from '@maple/shared';
+
+function source(id, fields = {}) {
+  return {
+    id,
+    citekey: id,
+    type: 'article',
+    title: id,
+    authors: [],
+    tags: [],
+    collectionIds: [],
+    highlights: [],
+    createdAt: '',
+    updatedAt: '',
+    ...fields,
+  };
+}
+
+const box = (page, y) => ({ page, x: 10, y, width: 50, height: 10 });
+const paragraph = (text, page, y, callouts) => ({
+  Paragraph: { text, bboxes: [box(page, y)], callouts },
+});
+const index = (fields) => ({
+  version: 1,
+  sha256: 'hash',
+  extractedAt: '',
+  engine: 'nosco',
+  document: { header: {}, page_count: 6, ...fields },
+});
+
+test('Nosco header and bibliography fields map all publication data', () => {
+  expect(
+    noscoHeaderToSourceFields({
+      title: ' Paper ',
+      authors: [
+        { first_name: 'Jane', middle_name: 'Q.', last_name: 'Doe' },
+        {},
+      ],
+      publication_date: { month: 8 },
+      dates: [{}, { raw: 'August 2021' }],
+      doi: 'https://doi.org/10.1234/article.',
+      arxiv_id: 'arXiv:2108.12345v2',
+      meeting: 'Conference',
+      volume: '1',
+      issue: '2',
+      pages: '10–15',
+      publisher: 'Maple Press',
+      abstract_text: 'Summary',
+      keywords: ['notes'],
+      urls: ['https://example.com/paper'],
+    }),
+  ).toMatchObject({
+    title: 'Paper',
+    authors: [{ first: 'Jane Q.', last: 'Doe' }],
+    year: '2021',
+    doi: '10.1234/article',
+    arxivId: '2108.12345v2',
+    type: 'inproceedings',
+    venue: 'Conference',
+    volume: '1',
+    issue: '2',
+    pages: '10–15',
+    publisher: 'Maple Press',
+    abstract: 'Summary',
+    tags: ['notes'],
+    url: 'https://example.com/paper',
+  });
+  expect(
+    noscoHeaderToSourceFields({ arxiv_id: '2108.12345' }, 'Fallback'),
+  ).toMatchObject({
+    title: 'Fallback',
+    type: 'preprint',
+  });
+  expect(noscoPersonToSourceAuthor({ raw_name: 'Maple Group' })).toEqual({
+    last: 'Maple Group',
+    literal: 'Maple Group',
+  });
+  expect(
+    noscoPersonToSourceAuthor({ email: 'author@example.com' }),
+  ).toBeUndefined();
+  expect(
+    noscoBibItemToSourceFields({
+      title: 'Chapter',
+      book_title: 'Collected Works',
+      authors: [{ last_name: 'Doe' }],
+      date: { year: 2020 },
+      first_page: '7',
+      last_page: '9',
+      volume: '4',
+      issue: '5',
+      isbn: '978-0-14-032872-1',
+      doi: 'doi:10.1234/chapter',
+      arxiv_id: '2108.12345',
+      publisher: 'Press',
+      url: 'https://example.com/chapter',
+    }),
+  ).toMatchObject({
+    title: 'Chapter',
+    type: 'incollection',
+    venue: 'Collected Works',
+    authors: [{ last: 'Doe' }],
+    year: '2020',
+    pages: '7--9',
+    volume: '4',
+    issue: '5',
+    isbn: '9780140328721',
+    doi: '10.1234/chapter',
+    arxivId: '2108.12345',
+    publisher: 'Press',
+    url: 'https://example.com/chapter',
+  });
+  expect(
+    noscoBibItemToSourceFields({ page_range: 'a–b', first_page: 'c' }).pages,
+  ).toBe('a–b');
+});
+
+test('outline includes annexes and inherits the first positioned child', () => {
+  const { document } = index({
+    body: [
+      {
+        title: 'Methods',
+        number: '1',
+        elements: [{ List: [] }],
+        subsections: [
+          { title: 'Training', elements: [paragraph('Shared line', 2, 10)] },
+          { title: 'Evaluation', elements: [paragraph('Shared line', 2, 60)] },
+        ],
+      },
+    ],
+    annexes: [
+      {
+        title: 'Appendix',
+        number: 'A',
+        elements: [{ Formula: { bboxes: [box(5, 20)] } }],
+      },
+    ],
+  });
+  expect(buildSemanticOutline(document)).toMatchObject([
+    {
+      title: 'Methods',
+      number: '1',
+      depth: 0,
+      page: 2,
+      y: 10,
+      children: [
+        { title: 'Training', depth: 1, page: 2, y: 10, children: [] },
+        { title: 'Evaluation', depth: 1, page: 2, y: 60, children: [] },
+      ],
+    },
+    { title: 'Appendix', number: 'A', depth: 0, page: 5, y: 20, children: [] },
+  ]);
+  expect(findEnclosingSection(document, 1)).toBeUndefined();
+  expect(findEnclosingSection(document, 3)).toBe('Evaluation');
+  expect(findEnclosingSection(document, 6)).toBe('Appendix');
+  const rects = [{ x: 0.1, y: 0.05, width: 0.4, height: 0.05 }];
+  const pageSize = { width: 100, height: 200 };
+  expect(findEnclosingSection(document, 2, rects, pageSize)).toBe('Training');
+  expect(
+    reconcileSelectionText('Shared line', document, 2, rects, pageSize).section,
+  ).toBe('Training');
+  expect(buildSemanticOutline(index({}).document)).toEqual([]);
+});
+
+test('selection reconciliation restores punctuation and preserves contained UTF-8 callouts', () => {
+  expect(
+    dehyphenateText(
+      '  col-\n umn re- ordering\t of well-known, self-\ncontained co\u00ad alesced PDF-\nready text  ',
+    ),
+  ).toBe(
+    'column reordering of well-known, self-contained coalesced PDF-ready text',
+  );
+  const text = 'Éva said “column ordering [1]” and cited [2].';
+  const callout = (label) => {
+    const char_start = Buffer.byteLength(text.slice(0, text.indexOf(label)));
+    return {
+      kind: 'Bibr',
+      text: label,
+      char_start,
+      char_end: char_start + label.length,
+    };
+  };
+  const { document } = index({
+    body: [
+      {
+        title: 'Results',
+        elements: [paragraph(text, 3, 40, [callout('[1]'), callout('[2]')])],
+      },
+    ],
+  });
+  expect(
+    reconcileSelectionText('"col-\numn ordering [1]"', document, 3),
+  ).toEqual({
+    text: '“column ordering [1]”',
+    section: 'Results',
+    callouts: [callout('[1]')],
+  });
+  expect(reconcileSelectionText('ordering [1', document, 3).callouts).toEqual(
+    [],
+  );
+  expect(reconcileSelectionText(' un-\nmatched ', document, 3)).toEqual({
+    text: 'unmatched',
+    section: 'Results',
+    callouts: [],
+  });
+  expect(reconcileSelectionText(' re- ordering ', null, 1)).toEqual({
+    text: 'reordering',
+    callouts: [],
+  });
+});
+
+test('table formatters handle header cells, spans, escapes, and omitted rows', () => {
+  const table = {
+    rows: [
+      { cells: [{ text: 'A | B', cols: 2, rows: 1, is_header: true }] },
+      {
+        cells: [
+          { text: '#[Data] "quoted"', cols: 1, rows: 2 },
+          { text: 'value', cols: 1, rows: 1 },
+        ],
+      },
+      { cells: [{ text: 'next', cols: 1, rows: 1 }] },
+    ],
+  };
+  expect(formatTableAsMarkdown(table)).toBe(
+    '| A \\| B |  |\n| --- | --- |\n| #[Data] "quoted" | value |\n|  | next |',
+  );
+  expect(formatTableAsTypst(table)).toBe(String.raw`#table(columns: 2,
+  table.header(table.cell(colspan: 2, [#text("A | B")])),
+  table.cell(rowspan: 2, [#text("#[Data] \"quoted\"")]),
+  [#text("value")],
+  [#text("next")],
+)`);
+  expect(formatTableAsMarkdown({ content: 'raw' })).toBe('raw');
+  expect(formatTableAsTypst({ rows: [{}], content: '#raw[]' })).toBe(
+    '#text("#raw[]")',
+  );
+});
+
+test('duplicate detection prioritizes identifiers and gates fuzzy matches', () => {
+  const title = 'The Étude of Semantic PDF Extraction';
+  const paper = source('paper', {
+    title,
+    doi: '10.1234/paper',
+    authors: [{ first: 'Jane', last: 'García' }],
+    year: '2020',
+  });
+  const preprint = source('preprint', {
+    arxivId: '2108.12345v1',
+    type: 'preprint',
+  });
+  const book = source('book', { isbn: '978-0-14-032872-1' });
+  expect(normalizeTitle(title)).toBe('etude of semantic pdf extraction');
+  expect(titleSimilarity(title, 'Etude of Semantic PDF Extraction')).toBe(1);
+  expect(titleSimilarity('ab', 'xy')).toBe(0);
+  expect(
+    firstAuthorMatches(paper.authors, [{ first: 'J.', last: 'Garcia' }]),
+  ).toBe(true);
+  expect(
+    detectDuplicateOrPreprint(
+      { doi: 'https://doi.org/10.1234/PAPER', pdfPath: 'new.pdf' },
+      [paper],
+    ),
+  ).toMatchObject({
+    kind: 'duplicate',
+    existingSourceId: 'paper',
+  });
+  expect(
+    detectDuplicateOrPreprint(
+      { arxivId: '2108.12345v3', venue: 'Proceedings of Maple' },
+      [preprint],
+    ),
+  ).toMatchObject({
+    kind: 'preprint-upgrade',
+    existingSourceId: 'preprint',
+  });
+  expect(
+    detectDuplicateOrPreprint(
+      {
+        arxivId: '2108.12345v3',
+        venue: 'arXiv.org',
+        doi: '10.48550/arXiv.2108.12345',
+      },
+      [preprint],
+    ).kind,
+  ).toBe('duplicate');
+  expect(
+    detectDuplicateOrPreprint({ isbn: '9780140328721' }, [book])
+      .existingSourceId,
+  ).toBe('book');
+  expect(
+    detectDuplicateOrPreprint({ title, authors: [{ last: 'Garcia' }] }, [paper])
+      .kind,
+  ).toBe('duplicate');
+  expect(detectDuplicateOrPreprint({ title }, [paper]).kind).toBe('duplicate');
+  expect(
+    detectDuplicateOrPreprint(
+      { title, authors: [{ first: 'John', last: 'Garcia' }] },
+      [paper],
+    ),
+  ).toBeNull();
+  expect(
+    detectDuplicateOrPreprint({ title: 'Semantic coding' }, [paper]),
+  ).toBeNull();
+  expect(
+    matchBibItemToSources(
+      { title, authors: [{ last_name: 'Garcia' }], date: { year: 2021 } },
+      [paper],
+    ),
+  ).toBe(paper);
+  expect(
+    matchBibItemToSources(
+      { title, authors: [{ last_name: 'Garcia' }], date: { year: 2022 } },
+      [paper],
+    ),
+  ).toBeUndefined();
+});
+
+test('citation graph maps references and collects nested and annex contexts', () => {
+  const citing = source('citing', { doi: '10.1234/citing' });
+  const cited = source('cited', { doi: '10.1234/cited' });
+  const bib = { id: 'b1', label: '1.', doi: '10.1234/CITED' };
+  const self = { id: 'b2', doi: citing.doi };
+  const unknown = { label: '3' };
+  const indices = {
+    citing: index({
+      references: [bib, self, unknown],
+      body: [
+        {
+          title: 'Methods',
+          subsections: [
+            {
+              title: 'Design',
+              elements: [
+                paragraph('Prior work [1].', 2, 10, [
+                  {
+                    kind: 'Bibr',
+                    text: '[1]',
+                    target_id: 'b1',
+                    char_start: 11,
+                    char_end: 14,
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[1]',
+                    target_id: 'wrong',
+                    char_start: 11,
+                    char_end: 14,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+      annexes: [
+        {
+          title: 'Appendix',
+          elements: [
+            paragraph('More work (1).', 6, 20, [
+              { kind: 'Bibr', text: '(1)', char_start: 10, char_end: 13 },
+            ]),
+          ],
+        },
+      ],
+    }),
+    cited: index({}),
+  };
+  expect(buildCitationGraph([citing, cited], indices)).toEqual({
+    referencesBySource: {
+      citing: [
+        { bibItem: bib, matchedSourceId: 'cited' },
+        { bibItem: self, matchedSourceId: 'citing' },
+        { bibItem: unknown },
+      ],
+      cited: [],
+    },
+    citedBySource: {
+      cited: [
+        {
+          citingSourceId: 'citing',
+          bibItem: bib,
+          contexts: [
+            {
+              section: 'Design',
+              page: 2,
+              paragraphText: 'Prior work [1].',
+              calloutText: '[1]',
+            },
+            {
+              section: 'Appendix',
+              page: 6,
+              paragraphText: 'More work (1).',
+              calloutText: '(1)',
+            },
+          ],
+        },
+      ],
+    },
+  });
+});
+
+test('semantic search weights zones, filters, centers snippets and returns jump info', () => {
+  const highlight = {
+    id: 'h',
+    section: 'Design',
+    text: 'SEMANTIC PDF',
+    page: 2,
+  };
+  const paper = source('paper', { highlights: [highlight] });
+  const indices = {
+    paper: index({
+      header: { abstract_text: 'Semantic PDF' },
+      body: [
+        {
+          title: 'Design',
+          elements: [
+            paragraph(
+              `${'before '.repeat(30)}semantic PDF${' after'.repeat(30)}`,
+              2,
+              40,
+            ),
+          ],
+        },
+      ],
+      figures: [{ caption: 'Semantic PDF', bboxes: [box(3, 7)] }],
+      references: [{ title: 'Semantic PDF', bboxes: [box(5, 7)] }],
+    }),
+  };
+  const notes = [
+    { path: 'notes/paper.md', title: 'Note', content: 'Semantic PDF' },
+  ];
+  const hits = searchSemanticProject('Semantic pdf', [paper], indices, {
+    notes,
+  });
+  expect(hits.map(({ zone }) => zone)).toEqual([
+    'abstract',
+    'body',
+    'highlight',
+    'caption',
+    'note',
+    'reference',
+  ]);
+  expect(hits[1]).toMatchObject({
+    sourceId: 'paper',
+    section: 'Design',
+    page: 2,
+  });
+  expect(hits[1].snippet).toMatch(/^….{50,90}semantic PDF.{50,90}…$/);
+  expect(
+    searchSemanticProject('PDF', [paper], indices, {
+      zones: ['highlight', 'note'],
+      notes,
+      limit: 1,
+    }),
+  ).toMatchObject([{ zone: 'highlight', highlightId: 'h', page: 2 }]);
+  expect(searchSemanticProject('??', [paper], indices)).toEqual([]);
+});
+
+test('DOI lookup falls back to DataCite and records the provider in consolidation', async () => {
+  const payload = {
+    data: {
+      attributes: {
+        doi: '10.5281/zenodo.123',
+        titles: [{ title: 'DataCite title' }],
+        creators: [{ familyName: 'Doe', givenName: 'Jane' }],
+        publicationYear: 2024,
+        publisher: { name: 'Zenodo' },
+        types: { resourceTypeGeneral: 'Preprint' },
+        descriptions: [
+          { descriptionType: 'Abstract', description: 'Research summary' },
+        ],
+        subjects: [{ subject: 'PDF' }],
+        contentUrl: ['https://example.com/data.pdf?download=1'],
+      },
+    },
+  };
+  const lookup = async (url) => {
+    if (url === 'https://api.crossref.org/works/10.5281/zenodo.123')
+      return new Response(null, { status: 404 });
+    expect(url).toBe('https://api.datacite.org/dois/10.5281%2Fzenodo.123');
+    return Response.json(payload);
+  };
+  const direct = await resolveDataCite('10.5281/zenodo.123', lookup);
+  expect(await resolveDoi('10.5281/zenodo.123', lookup)).toEqual(direct);
+  expect(direct).toMatchObject({
+    resolvedFrom: 'doi',
+    source: {
+      title: 'DataCite title',
+      year: '2024',
+      type: 'preprint',
+      publisher: 'Zenodo',
+      authors: [{ first: 'Jane', last: 'Doe' }],
+      abstract: 'Research summary',
+      tags: ['PDF'],
+    },
+    pdfUrl: 'https://example.com/data.pdf?download=1',
+  });
+  expect(
+    await consolidateMetadata(
+      { title: 'Local', doi: '10.5281/zenodo.123' },
+      lookup,
+    ),
+  ).toMatchObject({
+    upgraded: true,
+    provider: 'datacite',
+    source: direct.source,
+  });
+});
+
+test('title consolidation rejects unrelated, wrong-author and wrong-year results', async () => {
+  const local = {
+    title: 'Robust Semantic PDF Extraction',
+    authors: [{ first: 'Jane', last: 'Doe' }],
+    year: '2024',
+    abstract: 'Local abstract',
+    tags: ['local'],
+  };
+  const canonical = {
+    title: ['Robust Semantic PDF Extraction'],
+    author: [{ given: 'Jane', family: 'Doe' }],
+    published: { 'date-parts': [[2025]] },
+    type: 'journal-article',
+    DOI: '10.1234/final',
+    'container-title': ['PDF Journal'],
+    volume: '7',
+    issue: '2',
+    page: '12–18',
+    publisher: 'Maple Press',
+  };
+  const outliers = [
+    { ...canonical, title: ['Semantic Retrieval for Biomedical Images'] },
+    { ...canonical, author: [{ given: 'John', family: 'Doe' }] },
+    { ...canonical, published: { 'date-parts': [[2015]] } },
+  ];
+  const fetchWith =
+    (items, works = []) =>
+    async (url) => {
+      const query = new URL(url);
+      if (query.hostname === 'api.crossref.org') {
+        expect(query.searchParams.get('query.title')).toBe(local.title);
+        expect(query.searchParams.get('query.author')).toBe('Doe');
+        return Response.json({ message: { items } });
+      }
+      expect(query.hostname).toBe('api.openalex.org');
+      expect(query.searchParams.get('search')).toBe(`${local.title} Doe`);
+      return Response.json({ results: works });
+    };
+
+  expect(await consolidateMetadata(local, fetchWith(outliers))).toEqual({
+    source: local,
+    upgraded: false,
+  });
+  expect(
+    await consolidateMetadata(local, fetchWith([...outliers, canonical])),
+  ).toMatchObject({
+    upgraded: true,
+    provider: 'crossref',
+    source: {
+      doi: '10.1234/final',
+      venue: 'PDF Journal',
+      volume: '7',
+      issue: '2',
+      pages: '12–18',
+      year: '2025',
+      publisher: 'Maple Press',
+      abstract: local.abstract,
+      tags: local.tags,
+    },
+  });
+  expect(
+    await consolidateMetadata(
+      local,
+      fetchWith(outliers, [
+        {
+          display_name: local.title,
+          authorships: [{ author: { display_name: 'Jane Doe' } }],
+          publication_year: 2024,
+          type: 'article',
+          doi: 'https://doi.org/10.1234/open',
+          best_oa_location: { pdf_url: 'https://example.com/open.pdf' },
+        },
+      ]),
+    ),
+  ).toMatchObject({
+    upgraded: true,
+    provider: 'openalex',
+    pdfUrl: 'https://example.com/open.pdf',
+  });
+  expect(
+    await consolidateMetadata(local, () => {
+      throw new Error('Offline');
+    }),
+  ).toEqual({ source: local, upgraded: false });
+});
+
+test('arXiv consolidation retains the arXiv ID and OA PDF after DOI resolution', async () => {
+  const local = { title: 'Local', arxivId: '2108.12345v3', tags: ['saved'] };
+  const lookup = async (url) => {
+    if (url.startsWith('https://export.arxiv.org/'))
+      return new Response(
+        '<feed><entry><title>Preprint</title><summary>Abstract</summary><doi>10.1234/final</doi></entry></feed>',
+      );
+    return Response.json({
+      message: { title: ['Journal title'], type: 'journal-article' },
+    });
+  };
+  expect(await consolidateMetadata(local, lookup)).toMatchObject({
+    upgraded: true,
+    provider: 'crossref',
+    source: {
+      arxivId: '2108.12345v3',
+      doi: '10.1234/final',
+      title: 'Journal title',
+      abstract: 'Abstract',
+      tags: ['saved'],
+    },
+    pdfUrl: 'https://arxiv.org/pdf/2108.12345v3.pdf',
+  });
+});
+
+test('section text extends the highlight link without changing Markdown updates', () => {
+  const highlight = {
+    id: 'h',
+    sourceId: 'paper',
+    page: 2,
+    text: 'A quotation',
+  };
+  const withSection = { ...highlight, section: ' Methods\n [Analysis] ' };
+  const link = '[p. 2](maple://source/paper?page=2&hl=h)';
+  expect(formatHighlightBlock(highlight)).toBe(
+    `<!-- maple:hl:h -->\n> A quotation\n\n${link}\n<!-- /maple:hl:h -->`,
+  );
+  expect(formatHighlightBlock({ ...highlight, section: ' ' })).toBe(
+    formatHighlightBlock(highlight),
+  );
+  expect(formatHighlightBlock(withSection)).toContain(
+    `${link} · Methods \\[Analysis\\]\n`,
+  );
+  const note = '# Note\n\n## Highlights\n\n## Discussion\n';
+  const original = upsertHighlightInMarkdown(note, source('paper'), highlight);
+  const updated = upsertHighlightInMarkdown(
+    original,
+    source('paper'),
+    withSection,
+  );
+  expect(updated).toBe(
+    original.replace(
+      formatHighlightBlock(highlight),
+      formatHighlightBlock(withSection),
+    ),
+  );
+  expect(removeHighlightFromMarkdown(updated, 'h')).toBe(note);
+});

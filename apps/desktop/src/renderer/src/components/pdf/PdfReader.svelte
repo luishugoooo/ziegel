@@ -1,28 +1,43 @@
+<script module lang="ts">
+  // The sibling may still be loading when the source-opening callback returns.
+  let citedPageRequest: { sourceId: string; page: number; expires: number } | undefined;
+</script>
+
 <script lang="ts">
-  import type { HighlightColor, HighlightRect, PdfHighlight, SourceItem } from '@maple/shared';
-  import { ArrowUpRight, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, LayoutGrid, ListTree, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Search, Trash2, X } from 'lucide-svelte';
+  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText } from '@maple/shared';
+  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
+  import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Search, Trash2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { tick, untrack } from 'svelte';
   import PdfPage from './PdfPage.svelte';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomSteps } from './pdf-model';
 
+  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItem, resolveFigureOrTable } from './semantic-overlay';
+
   interface Props {
     source: SourceItem;
-    jumpTarget?: { page: number; highlightId?: string; nonce: number } | null;
+    sources?: SourceItem[];
+    semanticIndex?: SemanticPdfIndex | null;
+    citationGraph?: ProjectCitationGraph | null;
+    jumpTarget?: { page: number; y?: number; highlightId?: string; nonce: number } | null;
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (sourceId: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
+    onOpenSourcePdf?: (sourceId: string) => void;
+    onAddReferenceSource?: (bibItem: NoscoBibItem) => Promise<SourceItem | null>;
     onHighlightCreated?: (highlight: PdfHighlight) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, jumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onHighlightCreated, onNotify }: Props = $props();
+  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourcePdf, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
   GlobalWorkerOptions.workerSrc = workerUrl;
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
-  type Passage = { page: number; text: string; rects: HighlightRect[] };
+  type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
   type Popup = { anchor: DOMRect; passage: Passage; highlight?: PdfHighlight };
+  type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
+  type Peek = { anchor: DOMRect } & ({ bib: NoscoBibItem } | { visual: Visual });
   type Zoom = 'width' | 'page' | number;
   const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40';
   const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent';
@@ -48,12 +63,13 @@
   let percent = $derived(typeof zoom === 'number' ? zoom : viewport ? Math.max(10, Math.floor(100 * Math.min((width - 32) / viewport.width, zoom === 'page' ? (height - 32) / viewport.height : Infinity))) : 100);
   let mode = $state<'paper' | 'sepia' | 'night'>('paper');
   let panel = $state(false);
-  let tab = $state<'annotations' | 'outline' | 'pages'>('annotations');
+  let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
   let overflow = $state<HTMLDetailsElement>();
   let color = $state<HighlightColor>('amber');
   let autoHighlight = $state(false);
   let popup = $state.raw<Popup>();
   let composer = $state(false);
+  let popupHeight = $state(0);
   let annotation = $state('');
   let commentInput = $state<HTMLTextAreaElement>();
   let busy = $state(false);
@@ -96,6 +112,124 @@
     return groups;
   });
 
+  let fetchedIndex = $state.raw<SemanticPdfIndex | null>(null);
+  let activeIndex = $derived(semanticIndex !== undefined ? semanticIndex : fetchedIndex);
+  let semanticOutline = $derived(!outline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
+  let visuals = $derived<Visual[]>([
+    ...(activeIndex?.document.figures ?? []).map((item) => ({ kind: 'Figure' as const, item })),
+    ...(activeIndex?.document.tables ?? []).map((item) => ({ kind: 'Table' as const, item })),
+  ]);
+  let references = $derived(activeIndex?.document.references ?? []);
+  let citedBy = $derived.by(() => {
+    const citing = new Map<string, { source: SourceItem; pages: Set<number> }>();
+    for (const entry of citationGraph?.citedBySource[source.id] ?? []) {
+      const paper = sources.find(({ id }) => id === entry.citingSourceId);
+      if (!paper) continue;
+      const item = citing.get(paper.id) ?? { source: paper, pages: new Set<number>() };
+      for (const context of entry.contexts) if (context.page) item.pages.add(context.page);
+      citing.set(paper.id, item);
+    }
+    return [...citing.values()];
+  });
+  let referencePages = $derived.by(() => {
+    const result = new Map<NoscoBibItem, Set<number>>();
+    const doc = activeIndex?.document;
+    if (!doc) return result;
+    for (const paragraph of calloutParagraphs(doc)) {
+      // Nosco locates paragraphs. A multi-page paragraph starts on its first box.
+      const page = paragraph.bboxes?.[0]?.page;
+      if (!page) continue;
+      for (const callout of paragraph.callouts ?? []) {
+        const bib = resolveBibItem(callout, doc);
+        if (!bib) continue;
+        const pages = result.get(bib) ?? new Set<number>();
+        pages.add(page);
+        result.set(bib, pages);
+      }
+    }
+    for (const [page, targets] of pageCallouts) {
+      for (const target of targets) {
+        const bib = resolveBibItem(target.callout, doc);
+        if (!bib) continue;
+        const pages = result.get(bib) ?? new Set<number>();
+        pages.add(page);
+        result.set(bib, pages);
+      }
+    }
+    return result;
+  });
+  let referenceTab = $state<'references' | 'citedBy'>('references');
+  let referenceView = $derived(!references.length ? 'citedBy' : !citedBy.length ? 'references' : referenceTab);
+  let referenceFilter = $state('');
+  let expanded = $state.raw<NoscoBibItem>();
+  let imported = $state.raw(new Map<NoscoBibItem, SourceItem>());
+  let importing = $state.raw(new Set<NoscoBibItem>());
+  let pageCallouts = $state.raw(new Map<number, CalloutTarget[]>());
+  let citedRefs = $derived(popup?.highlight && activeIndex
+    ? findCalloutsInHighlight(popup.highlight, activeIndex, pageCallouts.get(popup.highlight.page))
+    : []);
+  let showCitedRefs = $state(false);
+  let peek = $state.raw<Peek>();
+  let peekElement = $state<HTMLDivElement>();
+  let peekHeight = $state(0);
+  let windowWidth = $state(0);
+  let windowHeight = $state(0);
+  let peekTimer: ReturnType<typeof setTimeout>;
+  let peekBusy = $state(false);
+  let crop = $derived.by(() => {
+    if (!peek || !('visual' in peek)) return;
+    const bbox = peek.visual.item.bboxes?.[0];
+    const page = bbox && pages[bbox.page - 1];
+    if (!page || !bbox) return;
+    const { item, kind } = peek.visual;
+    const key = `${activeIndex?.sha256}:${kind}:${item.id ?? item.label}:${bbox.page}:${bbox.x}:${bbox.y}:${bbox.width}:${bbox.height}`;
+    return renderBBoxCropToPng(page, bbox, mode, 2, key);
+  });
+  let targetPulse = $state.raw<{ page: number; rect: HighlightRect }>();
+
+  $effect(() => {
+    const id = sourceId;
+    fetchedIndex = null;
+    if (!pdfPath || semanticIndex !== undefined) return;
+    let current = true;
+    let receivedUpdate = false;
+    const unsubscribe = window.maple.events.onSemanticIndexUpdated((event) => {
+      if (event.sourceId !== id) return;
+      receivedUpdate = true;
+      fetchedIndex = event.index;
+    });
+    void window.maple.semantic.getIndex(id).then((index) => {
+      if (current && !receivedUpdate) fetchedIndex = index;
+    }).catch(() => {});
+    return () => { current = false; unsubscribe(); };
+  });
+
+  $effect(() => {
+    const id = sourceId;
+    const loaded = pages;
+    function applyCitedPage() {
+      const request = citedPageRequest;
+      if (request?.sourceId !== id || !loaded.length || request.expires < Date.now()) return;
+      citedPageRequest = undefined;
+      void tick().then(() => {
+        if (pages === loaded && sourceId === id) goTo(request.page);
+      });
+    }
+    applyCitedPage();
+    window.addEventListener('maple:cited-page', applyCitedPage);
+    return () => window.removeEventListener('maple:cited-page', applyCitedPage);
+  });
+
+  $effect(() => {
+    void activeIndex;
+    untrack(() => {
+      pageCallouts = new Map();
+      imported = new Map();
+      expanded = undefined;
+      closePeek();
+    });
+  });
+
   $effect(() => {
     const id = sourceId;
     const path = pdfPath;
@@ -111,6 +245,9 @@
     pageInput = '1';
     rotation = 0;
     dismiss();
+    closePeek();
+    targetPulse = undefined;
+    referenceFilter = '';
     untrack(() => { if (scroll) scroll.scrollTop = 0; });
     if (!path) return;
     let stopped = false;
@@ -146,6 +283,7 @@
       stopped = true;
       clearTimeout(pulseTimer);
       clearTimeout(selectTimer);
+      clearTimeout(peekTimer);
       void task?.destroy().catch(() => {});
     };
   });
@@ -170,7 +308,9 @@
   $effect(() => {
     const target = jumpTarget;
     if (!target || !pages.length) return;
-    void tick().then(() => goTo(target.page, target.highlightId, true));
+    void tick().then(() => {
+      if (jumpTarget === target) goTo(target.page, target.highlightId, true, target.y);
+    });
   });
 
   $effect(() => {
@@ -221,7 +361,7 @@
     return scroll?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
   }
 
-  function goTo(page: number, highlightId?: string, animate = false) {
+  function goTo(page: number, highlightId?: string, animate = false, y?: number, rect?: HighlightRect) {
     if (!scroll || !pages.length) return;
     const number = Math.max(1, Math.min(pages.length, page));
     const element = pageElement(number);
@@ -229,16 +369,21 @@
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
     const top = highlight ? Math.min(...highlight.rects.map((rect) => rotateRect(rect, rotation).y)) : 0;
     const position = element.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
-      + (highlight ? top * element.offsetHeight - scroll.clientHeight * 0.3 : -16);
-    scroll.scrollTo({ top: position, behavior: animate && Math.abs(position - scroll.scrollTop) < scroll.clientHeight * 1.5 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
+      + (highlight ? top * element.offsetHeight - scroll.clientHeight * 0.3 : y !== undefined ? Math.max(0, Math.min(1, y)) * element.offsetHeight - 80 : -16);
+    scroll.scrollTo({ top: position, behavior: animate && (y !== undefined || Math.abs(position - scroll.scrollTop) < scroll.clientHeight * 1.5) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
     pageNumber = number;
     pageInput = String(number);
-    if (!highlight) return;
+    if (!highlight && y === undefined) return;
+    const nextRect = rect ?? (!highlight && y !== undefined
+      ? rotateRect({ x: 0.06, y: Math.max(0, Math.min(0.98, y)), width: 0.88, height: 0.018 }, -rotation)
+      : undefined);
+    targetPulse = undefined;
     pulse = undefined;
     clearTimeout(pulseTimer);
     void tick().then(() => {
-      pulse = highlight.id;
-      pulseTimer = setTimeout(() => { pulse = undefined; }, 1450);
+      pulse = highlight ? highlight.id : undefined;
+      targetPulse = nextRect ? { page: number, rect: nextRect } : undefined;
+      pulseTimer = setTimeout(() => { pulse = undefined; targetPulse = undefined; }, 1450);
     });
   }
 
@@ -289,18 +434,149 @@
     }
   }
 
+  function boxRect(page: PDFPageProxy, bbox: NoscoBBox, angle = page.rotate) {
+    const [x0, y0, x1, y1] = page.view;
+    return noscoBBoxToNormalizedRect(bbox, [x0, y0, x1, y1], angle);
+  }
+
+  function jumpToBox(bbox: NoscoBBox) {
+    const page = pages[bbox.page - 1];
+    if (!page) return;
+    const rect = boxRect(page, bbox);
+    closePeek();
+    goTo(bbox.page, undefined, true, rotateRect(rect, rotation).y, rect.width && rect.height ? rect : undefined);
+  }
+
+  function jumpToSection(item: SemanticOutlineItem) {
+    if (!item.page) return;
+    const page = pages[item.page - 1];
+    if (item.y !== undefined && page) {
+      jumpToBox({ page: item.page, x: page.view[0], y: item.y, width: page.view[2] - page.view[0], height: 0 });
+    } else goTo(item.page);
+  }
+
+  function rememberCallouts(page: number, targets: CalloutTarget[]) {
+    untrack(() => { pageCallouts = new Map(pageCallouts).set(page, targets); });
+  }
+
+  function matchedSource(bib: NoscoBibItem) {
+    const added = imported.get(bib);
+    return (added && (sources.find(({ id }) => id === added.id) ?? added)) ?? matchBibItemToSources(bib, sources);
+  }
+
+  function openSource(paper: SourceItem, page?: number) {
+    if (paper.id === source.id && page !== undefined) {
+      goTo(page);
+    } else if (paper.pdfPath && onOpenSourcePdf) {
+      if (page !== undefined) citedPageRequest = { sourceId: paper.id, page, expires: Date.now() + 30_000 };
+      onOpenSourcePdf(paper.id);
+      if (page !== undefined) window.dispatchEvent(new Event('maple:cited-page'));
+    } else onOpenSourceInspector(paper.id);
+    closePeek();
+  }
+
+  async function addReference(bib: NoscoBibItem) {
+    if (importing.has(bib) || !onAddReferenceSource) return;
+    const id = source.id;
+    importing = new Set(importing).add(bib);
+    try {
+      const added = await onAddReferenceSource(bib);
+      if (added && source.id === id) imported = new Map(imported).set(bib, added);
+    } catch {
+      onNotify?.('Could not add the reference.', 'error');
+    } finally {
+      const remaining = new Set(importing);
+      remaining.delete(bib);
+      importing = remaining;
+    }
+  }
+
+  function paperDetails(paper: Partial<SourceItem>) {
+    return [paper.authors?.map(({ first, last, literal }) => literal || [first, last].filter(Boolean).join(' ')).join(', '),
+      paper.year, paper.venue].filter(Boolean).join(' · ');
+  }
+
+  function matchesFilter(paper: Partial<SourceItem>, raw = '') {
+    return `${paper.title} ${paperDetails(paper)} ${raw}`.toLowerCase().includes(referenceFilter.trim().toLowerCase());
+  }
+
+  function visualLabel({ kind, item }: Visual) {
+    return item.label ? (/^\D/u.test(item.label) ? item.label : `${kind} ${item.label}`) : item.header || kind;
+  }
+
+  function cancelPeekClose() {
+    clearTimeout(peekTimer);
+  }
+
+  function closePeek() {
+    cancelPeekClose();
+    peek = undefined;
+  }
+
+  function schedulePeekClose() {
+    cancelPeekClose();
+    peekTimer = setTimeout(closePeek, 180);
+  }
+
+  function openVisual(visual: Visual, anchor: DOMRect) {
+    cancelPeekClose();
+    dismiss();
+    peek = { visual, anchor };
+  }
+
+  function openCallout(target: CalloutTarget, anchor: DOMRect) {
+    const doc = activeIndex?.document;
+    if (!doc) return;
+    const bib = resolveBibItem(target.callout, doc);
+    const visual = resolveFigureOrTable(target.callout, doc);
+    if (!bib && !visual) return;
+    clearTimeout(selectTimer);
+    if (bib) {
+      cancelPeekClose();
+      dismiss();
+      peek = { bib, anchor };
+    } else if (visual) openVisual(visual, anchor);
+  }
+
+  async function captureVisual(visual: Visual, image: Awaited<ReturnType<typeof renderBBoxCropToPng>>, clip: boolean) {
+    const bbox = visual.item.bboxes?.[0];
+    if (!bbox || peekBusy) return;
+    peekBusy = true;
+    try {
+      if (clip) {
+        await window.maple.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
+          page: bbox.page, label: visualLabel(visual), caption: visual.item.caption });
+      } else {
+        const blob = new Blob([Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      }
+      onNotify?.(clip ? 'Clipped figure to note' : 'Copied image', 'success');
+    } catch {
+      onNotify?.(clip ? 'Could not clip to the note.' : 'Could not copy the image.', 'error');
+    } finally {
+      peekBusy = false;
+    }
+  }
+
   function closeOutside(event: PointerEvent) {
-    if (event.target instanceof Node && overflow && !overflow.contains(event.target)) overflow.open = false;
+    if (!(event.target instanceof Node)) return;
+    if (overflow && !overflow.contains(event.target)) overflow.open = false;
+    if (peek && !peekElement?.contains(event.target)) closePeek();
+    if (showCitedRefs && !(event.target instanceof Element && event.target.closest('[data-highlight-popup]'))) {
+      showCitedRefs = false;
+    }
   }
 
   function dismiss() {
     popup = undefined;
     composer = false;
+    showCitedRefs = false;
   }
 
   function openHighlight(highlight: PdfHighlight, anchor: DOMRect) {
     getSelection()?.removeAllRanges();
     composer = false;
+    showCitedRefs = false;
     popup = { passage: highlight, highlight, anchor };
   }
 
@@ -333,7 +609,15 @@
       const anchor = clientRects[forward ? clientRects.length - 1 : 0];
       if (!rects.length || !anchor) return;
       composer = false;
-      popup = { anchor, passage: { page: Number(startPage.dataset.pdfPage), text, rects } };
+      const number = Number(startPage.dataset.pdfPage);
+      const page = pages[number - 1];
+      const size = page && { width: Math.max(1, page.view[2] - page.view[0]), height: Math.max(1, page.view[3] - page.view[1]) };
+      const absoluteRects = page && size ? rects.map((rect) => {
+        const unrotated = rotateRect(rect, -page.rotate);
+        return { ...unrotated, x: unrotated.x + page.view[0] / size.width, y: unrotated.y + page.view[1] / size.height };
+      }) : undefined;
+      const reconciled = reconcileSelectionText(text, activeIndex?.document, number, absoluteRects, size);
+      popup = { anchor, passage: { page: number, text: reconciled.text, rects, section: reconciled.section } };
       if (autoHighlight) void saveHighlight(color);
     }, 80);
   }
@@ -417,7 +701,7 @@
 
   function keydown(event: KeyboardEvent) {
     if (!(event.target instanceof Node) || !root?.contains(event.target)) {
-      if (event.target !== document.body || !popup) return;
+      if (event.target !== document.body || (!popup && !peek && !(event.key === 'Escape' && findOpen))) return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !event.shiftKey) {
       event.preventDefault();
@@ -426,7 +710,9 @@
       return;
     }
     if (event.key === 'Escape') {
-      if (popup) {
+      if (peek) closePeek();
+      else if (showCitedRefs) showCitedRefs = false;
+      else if (popup) {
         if (composer) composer = false;
         else {
           getSelection()?.removeAllRanges();
@@ -447,7 +733,7 @@
   }
 </script>
 
-<svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
+<svelte:window bind:innerWidth={windowWidth} bind:innerHeight={windowHeight} onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
 
 <div class="reader flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root}>
   {#if !pdfPath}
@@ -494,6 +780,12 @@
     </div>
 
     {#if findOpen}
+      {#if activeIndex?.isScanned && !textPages.some((text) => text.trim())}
+        <div class="flex min-h-8 shrink-0 items-center justify-between border-b px-2 text-xs text-muted-foreground">
+          <span>Scanned PDF — text search unavailable</span>
+          <button type="button" class={icon} aria-label="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
+        </div>
+      {:else}
       <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); findNext(1); }}>
         <input class="h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
         <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">{indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}</span>
@@ -501,6 +793,7 @@
         <button type="submit" class={icon} aria-label="Next match" title="Next match"><ChevronDown size={14} /></button>
         <button type="button" class={icon} aria-label="Close find" title="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
       </form>
+      {/if}
     {/if}
 
     <div class="flex min-h-0 flex-1">
@@ -510,6 +803,9 @@
             <button type="button" class={icon} aria-label="Annotations" title="Annotations" aria-pressed={tab === 'annotations'} class:bg-accent={tab === 'annotations'} onclick={() => { tab = 'annotations'; }}><Highlighter size={14} /></button>
             <button type="button" class={icon} aria-label="Outline" title="Outline" aria-pressed={tab === 'outline'} class:bg-accent={tab === 'outline'} onclick={() => { tab = 'outline'; }}><ListTree size={14} /></button>
             <button type="button" class={icon} aria-label="Page thumbnails" title="Page thumbnails" aria-pressed={tab === 'pages'} class:bg-accent={tab === 'pages'} onclick={() => { tab = 'pages'; }}><LayoutGrid size={14} /></button>
+            {#if references.length || citedBy.length}
+              <button type="button" class={icon} aria-label="References and cited by" title="References and cited by" aria-pressed={tab === 'references'} class:bg-accent={tab === 'references'} onclick={() => { tab = 'references'; }}><BookOpen size={14} /></button>
+            {/if}
           </div>
           <div class="min-h-0 flex-1 overflow-auto p-1" data-pdf-scroll>
             {#if tab === 'annotations'}
@@ -522,7 +818,7 @@
                         <span class="line-clamp-2 text-xs">{highlight.text}</span>
                         {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
                       </span>
-                      <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">p. {page}</span>
+                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={highlight.section}>p. {page}{highlight.section ? ` · ${highlight.section}` : ''}</span>
                     </button>
                   {/each}
                 </div>
@@ -531,7 +827,74 @@
               {/each}
             {:else if tab === 'outline'}
               {@render outlineRows(outline, 0)}
-              {#if !outline.length}<p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>{/if}
+              {#if !outline.length}{@render semanticRows(semanticOutline)}{/if}
+              {#if !outline.length && !semanticOutline.length}<p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>{/if}
+              {#if visuals.length}
+                <details class="mt-1 border-t pt-1">
+                  <summary class="cursor-pointer px-2 py-1 text-xs font-medium">Figures &amp; tables</summary>
+                  {#each visuals as visual}
+                    {@const bbox = visual.item.bboxes?.[0]}
+                    <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
+                      <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : openVisual(visual, event.currentTarget.getBoundingClientRect())}>
+                        <span>{visualLabel(visual)}</span>
+                        {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {bbox.page}</span>{/if}
+                        <span class="block truncate text-muted-foreground">{visual.item.caption ?? ''}</span>
+                      </button>
+                      <button type="button" class={icon} title="Peek" aria-label={`Peek at ${visualLabel(visual)}`} onclick={(event) => openVisual(visual, event.currentTarget.getBoundingClientRect())}><Image size={14} /></button>
+                    </div>
+                  {/each}
+                </details>
+              {/if}
+            {:else if tab === 'references' && (references.length || citedBy.length)}
+              <div class="flex justify-center gap-0.5 rounded-sm bg-muted p-0.5">
+                <button type="button" class={paneButton} class:bg-background={referenceView === 'references'} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
+                <button type="button" class={paneButton} class:bg-background={referenceView === 'citedBy'} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
+              </div>
+              <input type="search" class="my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
+              {#if referenceView === 'references'}
+                {#each references.filter((bib) => matchesFilter(noscoBibItemToSourceFields(bib, bib.raw_citation ?? ''), bib.raw_citation)) as bib}
+                  {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
+                  {@const matched = matchedSource(bib)}
+                  <div class="group rounded-sm hover:bg-sidebar-accent/60 focus-within:bg-sidebar-accent/60">
+                    <div class="flex items-center">
+                      <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" aria-expanded={expanded === bib} onclick={() => { expanded = expanded === bib ? undefined : bib; }}>
+                        <span class="block truncate" title={paper.title}>{paper.title}</span>
+                        <span class="block truncate text-2xs text-muted-foreground">{paperDetails(paper)}</span>
+                      </button>
+                      {#if matched || onAddReferenceSource}
+                        <button type="button" class="{icon} opacity-0 group-hover:opacity-100 focus-visible:opacity-100" disabled={importing.has(bib)} title={matched ? 'Open source' : 'Add to project'} aria-label={matched ? 'Open source' : 'Add to project'} onclick={() => matched ? openSource(matched) : void addReference(bib)}>
+                          {#if matched}<ArrowUpRight size={14} />{:else if importing.has(bib)}<LoaderCircle size={14} class="animate-spin" />{:else}<Plus size={14} />{/if}
+                        </button>
+                      {/if}
+                    </div>
+                    {#if expanded === bib}
+                      {@const citedPages = [...(referencePages.get(bib) ?? [])].sort((a, b) => a - b)}
+                      <div class="px-2 pb-1 text-2xs text-muted-foreground">
+                        {#if citedPages.length}
+                          Cited on
+                          {#each citedPages as page}<button type="button" class="mr-1 text-maple-link hover:underline" onclick={() => goTo(page)}>p. {page}</button>{/each}
+                        {:else}
+                          No citation pages available.
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                {:else}
+                  <p class="px-2 py-1 text-xs text-muted-foreground">No matching references.</p>
+                {/each}
+              {:else}
+                {#each citedBy.filter(({ source }) => matchesFilter(source)) as citing (citing.source.id)}
+                  <div class="rounded-sm px-2 py-1 text-xs hover:bg-sidebar-accent/60">
+                    <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
+                    <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
+                    {#each [...citing.pages].sort((a, b) => a - b) as page}
+                      <button type="button" class="mr-1 text-2xs text-maple-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {page}</button>
+                    {/each}
+                  </div>
+                {:else}
+                  <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
+                {/each}
+              {/if}
             {:else}
               {#each pages as page (page.pageNumber)}
                 <button type="button" class="flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60" class:bg-sidebar-accent={page.pageNumber === pageNumber} onclick={() => goTo(page.pageNumber)}>
@@ -544,7 +907,7 @@
         </aside>
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
-      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-maple-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} bind:clientWidth={width} bind:clientHeight={height} onscroll={() => { trackPage(); if (!composer) dismiss(); }}>
+      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-maple-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} bind:clientWidth={width} bind:clientHeight={height} onscroll={() => { trackPage(); closePeek(); if (!composer) dismiss(); }}>
         {#if loadError}
           <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
         {:else if !pages.length}
@@ -552,7 +915,10 @@
         {:else}
           <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
             {#each pages as page (page.pageNumber)}
-              <PdfPage {page} scale={percent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={openHighlight} onRendered={() => settleMatch(page.pageNumber)} />
+              <PdfPage {page} scale={percent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex}
+                targetRect={targetPulse?.page === page.pageNumber ? targetPulse.rect : undefined}
+                onCalloutHover={openCallout} onCalloutClick={openCallout} onCalloutLeave={schedulePeekClose} onCalloutTargets={rememberCallouts}
+                findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={openHighlight} onRendered={() => settleMatch(page.pageNumber)} />
             {/each}
           </div>
         {/if}
@@ -562,11 +928,17 @@
 
   {#if popup}
     <div
-      class="fixed z-30 rounded-lg border bg-popover p-1 shadow-popover"
-      class:w-72={composer}
-      style:left="{Math.max(8, Math.min(popup.anchor.right - 20, window.innerWidth - (composer ? 296 : 204)))}px"
-      style:top="{popup.anchor.top > (composer ? 155 : 45) ? popup.anchor.top - 8 : popup.anchor.bottom + 8}px"
-      style:transform={popup.anchor.top > (composer ? 155 : 45) ? 'translateY(-100%)' : 'none'}
+      class="fixed z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
+      class:w-72={composer || showCitedRefs}
+      bind:offsetHeight={popupHeight}
+      data-highlight-popup
+      style:max-height="{Math.max(0, windowHeight - 16)}px"
+      style:max-width="{Math.max(0, windowWidth - 16)}px"
+      style:left="{Math.max(8, Math.min(popup.anchor.right - 20, windowWidth - (composer || showCitedRefs ? 296 : 288)))}px"
+      style:top="{Math.max(8, Math.min(
+        popup.anchor.top >= popupHeight + 16 ? popup.anchor.top - popupHeight - 8 : popup.anchor.bottom + 8,
+        windowHeight - popupHeight - 8
+      ))}px"
     >
       {#if composer}
         <textarea
@@ -591,6 +963,11 @@
           {/each}
           <span class="mx-0.5 h-4 w-px bg-border"></span>
           {#if popup.highlight}
+            {#if citedRefs.length}
+              <button type="button" class={icon} title={`Cites ${citedRefs.length} references`} aria-label={`Cites ${citedRefs.length} references`} aria-expanded={showCitedRefs} onclick={() => { showCitedRefs = !showCitedRefs; }}><BookMarked size={14} /></button>
+            {/if}
+            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
+            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
             <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" onclick={editComment}><MessageSquare size={14} /></button>
             <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id); dismiss(); }}><ArrowUpRight size={14} /></button>
             <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={removeHighlight}><Trash2 size={14} /></button>
@@ -600,10 +977,105 @@
             <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
           {/if}
         </div>
+        {#if showCitedRefs && citedRefs.length}
+          <div class="max-h-64 divide-y overflow-auto">
+            {#each citedRefs as bib}
+              <div class="p-2">{@render citationCard(bib)}</div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
+  {#if peek}
+    <div
+      role="group"
+      aria-label={'bib' in peek ? 'Citation' : visualLabel(peek.visual)}
+      class="fixed z-40 w-80 overflow-auto rounded-lg border bg-popover p-2.5 shadow-popover"
+      bind:this={peekElement}
+      bind:offsetHeight={peekHeight}
+      style:max-width="{Math.max(0, windowWidth - 16)}px"
+      style:max-height="{Math.max(0, windowHeight - 16)}px"
+      style:left="{Math.max(8, Math.min(peek.anchor.left, windowWidth - 328))}px"
+      style:top="{Math.max(8, Math.min(
+        peek.anchor.bottom + 6 + peekHeight <= windowHeight - 8 ? peek.anchor.bottom + 6 : peek.anchor.top - peekHeight - 6,
+        windowHeight - peekHeight - 8
+      ))}px"
+      onpointerenter={cancelPeekClose}
+      onpointerleave={schedulePeekClose}
+    >
+      {#if 'bib' in peek}
+        {@render citationCard(peek.bib)}
+      {:else}
+        {@const visual = peek.visual}
+        {@const bbox = visual.item.bboxes?.[0]}
+        <p class="text-sm font-semibold">{visualLabel(visual)}</p>
+        {#if visual.item.caption}<p class="mt-1 text-xs text-muted-foreground">{visual.item.caption}</p>{/if}
+        {#if crop}
+          {#await crop}
+            <p class="py-2 text-xs text-muted-foreground" role="status">Loading preview…</p>
+          {:then image}
+            <img class="mt-2 max-h-60 max-w-full object-contain" src={image.dataUrl} alt={visualLabel(visual)} />
+            <div class="mt-1 flex flex-wrap gap-0.5">
+              {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => jumpToBox(bbox)}><ArrowUpRight size={12} />Jump to p. {bbox.page}</button>{/if}
+              <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}><Copy size={12} />Copy image</button>
+              <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Clip to note</button>
+            </div>
+          {:catch}
+            <p class="py-2 text-xs text-muted-foreground">Preview unavailable.</p>
+            {#if bbox}<button type="button" class={paneButton} onclick={() => jumpToBox(bbox)}>Jump to p. {bbox.page}</button>{/if}
+          {/await}
+        {/if}
+        {#if visual.kind === 'Table' && visual.item.rows?.length}
+          <div class="mt-1 flex flex-wrap gap-0.5">
+            <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsMarkdown(visual.item))}>Copy Markdown</button>
+            <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsTypst(visual.item))}>Copy Typst</button>
+          </div>
+        {/if}
       {/if}
     </div>
   {/if}
 </div>
+
+{#snippet citationCard(bib: NoscoBibItem)}
+  {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
+  {@const matched = matchedSource(bib)}
+  <p class="line-clamp-2 text-sm font-semibold" title={paper.title}>{paper.title}</p>
+  {#if paperDetails(paper)}<p class="mt-0.5 text-xs text-muted-foreground">{paperDetails(paper)}</p>{/if}
+  {#if bib.raw_citation && (!bib.title || !paperDetails(paper))}<p class="mt-1 text-xs text-muted-foreground">{bib.raw_citation}</p>{/if}
+  <div class="mt-1 flex flex-wrap items-center gap-2">
+    {#if paper.doi}
+      {@const doi = paper.doi}
+      <button type="button" class="text-xs text-maple-link hover:underline" title={paper.doi} onclick={() => window.maple.shell.openExternal(`https://doi.org/${encodeURI(doi)}`)}>DOI <span aria-hidden="true">↗</span></button>
+    {/if}
+    {#if paper.arxivId}
+      <button type="button" class="text-xs text-maple-link hover:underline" onclick={() => window.maple.shell.openExternal(`https://arxiv.org/abs/${paper.arxivId}`)}>arXiv <span aria-hidden="true">↗</span></button>
+    {/if}
+    {#if matched}
+      <span class="ml-auto text-2xs text-muted-foreground">In project</span>
+      <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{matched.pdfPath && onOpenSourcePdf ? 'Open PDF' : 'Open source'}</button>
+      {#if matched.pdfPath && onOpenSourcePdf}
+        <button type="button" class={icon} title="Inspect" aria-label="Inspect" onclick={() => { onOpenSourceInspector(matched.id); closePeek(); }}><ArrowUpRight size={14} /></button>
+      {/if}
+    {:else if onAddReferenceSource}
+      <button type="button" class="{paneButton} ml-auto flex items-center gap-1 bg-muted font-medium" disabled={importing.has(bib)} onclick={() => addReference(bib)}>
+        {#if importing.has(bib)}<LoaderCircle size={12} class="animate-spin" />{/if}
+        Add to project
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet semanticRows(items: SemanticOutlineItem[])}
+  {#each items as item}
+    {@const title = [item.number, item.title].filter(Boolean).join(' ')}
+    {#if title}
+      <button type="button" class="block w-full truncate rounded-sm py-1 pr-1 text-left text-xs hover:bg-sidebar-accent/60" style:padding-left="{8 + item.depth * 10}px" disabled={!item.page} {title} onclick={() => jumpToSection(item)}>{title}</button>
+    {/if}
+    {@render semanticRows(item.children)}
+  {/each}
+{/snippet}
 
 {#snippet outlineRows(items: Outline, depth: number)}
   {#each items as item}

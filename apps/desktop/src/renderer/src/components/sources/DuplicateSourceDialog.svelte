@@ -1,0 +1,43 @@
+<script lang="ts">
+  import type { ConflictAction, PdfConflict } from '../../lib/stores/workbench.svelte';
+  import Button from '../ui/Button.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+
+  let { conflict, busy = false, onResolve }: {
+    conflict: PdfConflict | null;
+    busy?: boolean;
+    onResolve: (action: ConflictAction) => void;
+  } = $props();
+
+  let exact = $derived(conflict?.match.reason === 'Identical PDF content');
+  let preprint = $derived(conflict?.match.kind === 'preprint-upgrade');
+  let title = $derived(exact ? 'Already in project' : preprint ? 'Update preprint?' : 'Possible duplicate');
+</script>
+
+{#if conflict}
+  {@const source = conflict.existingSource}
+  {@const byline = [
+    source.authors.map((author) => author.literal || [author.first, author.last].filter(Boolean).join(' ')).join(', '),
+    source.year,
+    source.venue,
+  ].filter(Boolean).join(' · ')}
+  <Dialog bind:open={() => Boolean(conflict), (open) => { if (!open && !busy) onResolve('skip'); }} {title} {busy}>
+    <div class="grid gap-2 wrap-break-word">
+      <p class="text-xs text-muted-foreground">{conflict.path.split(/[\\/]/).at(-1)} · {conflict.match.reason}</p>
+      <div>
+        <p class="font-medium">{source.title}</p>
+        {#if byline}<p class="text-xs text-muted-foreground">{byline}</p>{/if}
+      </div>
+    </div>
+    <div class="flex flex-wrap justify-end gap-2">
+      <Button variant="ghost" disabled={busy} onclick={() => onResolve('skip')}>Skip</Button>
+      <Button variant="outline" disabled={busy} onclick={() => onResolve('separate')}>Import separately</Button>
+      <Button variant={exact ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('open')}>Open existing</Button>
+      {#if !exact}
+        <Button variant={preprint ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
+          {preprint ? 'Upgrade preprint' : 'Replace PDF'}
+        </Button>
+      {/if}
+    </div>
+  </Dialog>
+{/if}

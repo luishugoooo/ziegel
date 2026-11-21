@@ -1,7 +1,13 @@
-import type {
-  ProjectRegistryEntry,
-  SourceItem,
-  TypstCompileResult,
+import {
+  type DuplicateMatch,
+  type NoscoBibItem,
+  noscoBibItemToSourceFields,
+  type PdfImportResult,
+  type ProjectCitationGraph,
+  type ProjectRegistryEntry,
+  type SemanticPdfIndex,
+  type SourceItem,
+  type TypstCompileResult,
 } from '@maple/shared';
 import type { NoteUpdatedEvent, ProjectSnapshot } from '../../../../shared/ipc';
 
@@ -47,6 +53,15 @@ export function errorMessage(error: unknown) {
     : String(error);
 }
 
+export interface PdfConflict {
+  path: string;
+  match: DuplicateMatch;
+  existingSource: SourceItem;
+  collectionId?: string;
+}
+
+export type ConflictAction = 'open' | 'upgrade' | 'separate' | 'skip';
+
 class Workbench {
   snapshot = $state.raw<ProjectSnapshot | null>(null);
   recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
@@ -60,13 +75,22 @@ class Workbench {
   splitRatio = $state(0.5);
   draggedTab = $state<string | null>(null);
   pdfJumpTargets = $state<
-    Record<string, { page: number; highlightId?: string; nonce: number }>
+    Record<
+      string,
+      { page: number; y?: number; highlightId?: string; nonce: number }
+    >
   >({});
   noteExternalUpdates = $state<
     Record<string, NoteUpdatedEvent & { nonce: number }>
   >({});
   typstBuilds = $state<Record<string, TypstBuild>>({});
   toasts = $state<Toast[]>([]);
+  semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
+  citationGraph = $state.raw<ProjectCitationGraph | null>(null);
+  pendingConflicts = $state<PdfConflict[]>([]);
+  resolvingConflict = $state(false);
+  private graphRequest = 0;
+  private indexRequests = new Map<string, Promise<void>>();
   private nonce = 0;
   private generation = 0;
   private compileRequests = new Map<
@@ -108,6 +132,16 @@ class Workbench {
         };
       }
     });
+    const offIndex = api.events.onSemanticIndexUpdated((event) => {
+      if (event.projectId !== this.snapshot?.project.meta.id) return;
+      this.indexRequests.delete(event.sourceId);
+      this.semanticIndices[event.sourceId] = event.index;
+      void this.refreshCitationGraph();
+    });
+    const offUpgraded = api.events.onSourceUpgraded((event) => {
+      if (event.projectId === this.snapshot?.project.meta.id)
+        this.notify(`Metadata upgraded via ${event.provider}`, 'info');
+    });
     void api.projects
       .getActive()
       .then((snapshot) => {
@@ -124,6 +158,10 @@ class Workbench {
       connected = false;
       offProject();
       offNote();
+      offIndex();
+      offUpgraded();
+      this.graphRequest++;
+      this.indexRequests.clear();
       this.clearCompiles();
     };
   }
@@ -142,12 +180,32 @@ class Workbench {
       this.splitRatio = 0.5;
       this.draggedTab = null;
       this.pdfJumpTargets = {};
+      this.semanticIndices = {};
+      this.indexRequests.clear();
+      this.citationGraph = null;
+      this.pendingConflicts = [];
+      this.resolvingConflict = false;
       this.noteExternalUpdates = {};
       this.typstBuilds = {};
     } else if (snapshot && previous) {
       this.closeRemovedTabs(previous, snapshot);
+      const sources = new Map(
+        snapshot.project.sources.map((source) => [source.id, source]),
+      );
+      for (const before of previous.project.sources) {
+        const after = sources.get(before.id);
+        if (
+          !after ||
+          before.pdfPath !== after.pdfPath ||
+          before.pdfSha256 !== after.pdfSha256
+        ) {
+          delete this.semanticIndices[before.id];
+          this.indexRequests.delete(before.id);
+        }
+      }
     }
     this.snapshot = snapshot;
+    if (snapshot) void this.refreshCitationGraph();
   }
 
   private closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
@@ -366,8 +424,146 @@ class Workbench {
   }
 
   jumpToHighlight(sourceId: string, page: number, highlightId?: string) {
+    this.jumpToLocation(sourceId, { page, highlightId });
+  }
+
+  jumpToLocation(
+    sourceId: string,
+    location: { page: number; y?: number; highlightId?: string },
+  ) {
     this.openTab({ kind: 'pdf', sourceId }, { target: 'sibling' });
-    this.pdfJumpTargets[sourceId] = { page, highlightId, nonce: ++this.nonce };
+    this.pdfJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
+  }
+
+  ensureSemanticIndex(sourceId: string) {
+    if (Object.hasOwn(this.semanticIndices, sourceId)) return;
+    if (this.indexRequests.has(sourceId))
+      return this.indexRequests.get(sourceId);
+    const request = window.maple.semantic
+      .getIndex(sourceId)
+      .then((index) => {
+        if (this.indexRequests.get(sourceId) === request)
+          this.semanticIndices[sourceId] = index;
+      })
+      .catch(() => {
+        // Reading the PDF remains available while the index is unavailable.
+      })
+      .finally(() => {
+        if (this.indexRequests.get(sourceId) === request)
+          this.indexRequests.delete(sourceId);
+      });
+    this.indexRequests.set(sourceId, request);
+    return request;
+  }
+
+  async refreshCitationGraph() {
+    const request = ++this.graphRequest;
+    const generation = this.generation;
+    try {
+      const graph = await window.maple.semantic.getCitationGraph();
+      if (request === this.graphRequest && generation === this.generation)
+        this.citationGraph = graph;
+    } catch {
+      // Keep the last graph while the semantic service is unavailable.
+    }
+  }
+
+  private acceptPdfImports(
+    results: PdfImportResult[],
+    collectionId?: string,
+    openSingle = true,
+  ) {
+    let imported = 0;
+    for (const result of results) {
+      if (result.status === 'conflict') {
+        this.pendingConflicts.push({
+          path: result.localPdfPath,
+          match: result.match,
+          existingSource: result.existingSource,
+          collectionId,
+        });
+      } else {
+        if (result.status === 'imported') imported++;
+        else this.notify('PDF upgraded in place', 'success');
+        if (openSingle && results.length === 1) this.openSource(result.source);
+      }
+    }
+    if (imported > 1) this.notify(`Imported ${imported} PDFs`, 'success');
+  }
+
+  async importPdfPaths(
+    paths: string[],
+    options?: { collectionId?: string; openSingle?: boolean },
+  ) {
+    if (!paths.length || !this.snapshot || this.loading) return;
+    const generation = this.generation;
+    await this.run(async () => {
+      const results = await window.maple.sources.importPdfPaths(paths, {
+        collectionId: options?.collectionId,
+      });
+      if (generation === this.generation)
+        this.acceptPdfImports(
+          results,
+          options?.collectionId,
+          paths.length === 1 && options?.openSingle !== false,
+        );
+    });
+  }
+
+  async importPdfsDialog(collectionId?: string) {
+    if (!this.snapshot || this.loading) return;
+    const generation = this.generation;
+    await this.run(async () => {
+      const results = await window.maple.sources.importPdfs(collectionId);
+      if (generation === this.generation)
+        this.acceptPdfImports(results, collectionId);
+    });
+  }
+
+  async resolveConflict(action: ConflictAction) {
+    const conflict = this.pendingConflicts[0];
+    if (!conflict || this.resolvingConflict) return;
+    if (action === 'skip' || action === 'open') {
+      if (action === 'open')
+        this.openSource(
+          this.snapshot?.project.sources.find(
+            ({ id }) => id === conflict.existingSource.id,
+          ) ?? conflict.existingSource,
+        );
+      this.pendingConflicts.shift();
+      return;
+    }
+    const generation = this.generation;
+    this.resolvingConflict = true;
+    try {
+      const results = await this.run(() =>
+        window.maple.sources.importPdfPaths(
+          [conflict.path],
+          action === 'upgrade'
+            ? { replaceSourceId: conflict.existingSource.id }
+            : { collectionId: conflict.collectionId, forceDuplicate: true },
+        ),
+      );
+      if (results && generation === this.generation) {
+        this.pendingConflicts.shift();
+        this.acceptPdfImports(results, conflict.collectionId);
+      }
+    } finally {
+      if (generation === this.generation) this.resolvingConflict = false;
+    }
+  }
+
+  async addReferenceSource(bib: NoscoBibItem): Promise<SourceItem | null> {
+    const generation = this.generation;
+    const fields = noscoBibItemToSourceFields(
+      bib,
+      bib.raw_citation?.trim() || 'Untitled reference',
+    );
+    const added = await this.run(() => window.maple.sources.add(fields));
+    if (!added || generation !== this.generation) return null;
+    void window.maple.sources.consolidate(added.id).catch(() => {});
+    this.notify('Added reference to project', 'success');
+    return added;
   }
 
   async openLinkedNote(sourceId: string) {

@@ -6,7 +6,13 @@ import {
   defaultTreeAdapter as tree,
 } from 'parse5';
 import { parseBibtex } from './bibtex.js';
+import {
+  firstAuthorMatches,
+  normalizeTitle,
+  titleSimilarity,
+} from './title-matching.js';
 import type {
+  MetadataConsolidationResult,
   MetadataLookupResult,
   SourceAuthor,
   SourceItem,
@@ -188,20 +194,44 @@ export async function resolveDoi(
   doi: string,
   fetchImpl: Fetch = globalThis.fetch,
 ): Promise<MetadataLookupResult> {
+  const { metadata, provider } = await lookupDoi(doi, fetchImpl);
+  if (provider === 'crossref') metadata.source.type ??= 'misc';
+  return metadata;
+}
+
+async function lookupDoi(doi: string, fetchImpl: Fetch) {
   const id = extractDoi(doi);
   if (!id) throw new Error('Invalid DOI');
-  const response = await request(
+  const url =
     'https://api.crossref.org/works/' +
-      id.split('/').map(encodeURIComponent).join('/'),
-    fetchImpl,
-    'application/json',
+    id.split('/').map(encodeURIComponent).join('/');
+  const response = await fetchImpl(url, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    return {
+      metadata: await resolveDataCite(id, fetchImpl),
+      provider: 'datacite' as const,
+    };
+  }
+  const metadata = crossrefMetadata(
+    record(record(await response.json()).message),
+    id,
   );
-  const message = record(record(await response.json()).message);
+  if (!metadata) throw new Error(`Crossref returned no title for ${id}`);
+  return { metadata, provider: 'crossref' as const };
+}
+
+function crossrefMetadata(
+  message: Data,
+  id?: string,
+): MetadataLookupResult | undefined {
   const title = clean(list(message.title)[0]);
-  if (!title) throw new Error(`Crossref returned no title for ${id}`);
+  if (!title) return;
   const doiValue = clean(message.DOI) ?? id;
   const url =
-    httpUrl(clean(message.URL))?.href ?? `https://doi.org/${doiValue}`;
+    httpUrl(clean(message.URL))?.href ??
+    (doiValue ? `https://doi.org/${doiValue}` : undefined);
   const published = [
     'published',
     'issued',
@@ -234,7 +264,9 @@ export async function resolveDoi(
   return result(
     {
       title,
-      type: Object.hasOwn(crossrefTypes, type) ? crossrefTypes[type] : 'misc',
+      type: Object.hasOwn(crossrefTypes, type)
+        ? crossrefTypes[type]
+        : undefined,
       doi: doiValue,
       url,
       authors: authors.length ? authors : undefined,
@@ -662,4 +694,296 @@ export async function resolveIdentifierOrUrl(
   const isbn = extractIsbn(text);
   if (isbn) return resolveIsbn(isbn, fetchImpl);
   throw new Error('Enter a DOI, arXiv ID, ISBN, HTTP(S) URL, or BibTeX entry');
+}
+
+const dataCiteTypes: Record<string, SourceType> = {
+  journalarticle: 'article',
+  conferencepaper: 'inproceedings',
+  book: 'book',
+  bookchapter: 'incollection',
+  dissertation: 'phdthesis',
+  preprint: 'preprint',
+  report: 'techreport',
+};
+
+export async function resolveDataCite(
+  doi: string,
+  fetchImpl: Fetch = globalThis.fetch,
+): Promise<MetadataLookupResult> {
+  const id = extractDoi(doi);
+  if (!id) throw new Error('Invalid DOI');
+  const response = await request(
+    `https://api.datacite.org/dois/${encodeURIComponent(id)}`,
+    fetchImpl,
+    'application/json',
+  );
+  const work = record(record(record(await response.json()).data).attributes);
+  const title = list(work.titles)
+    .map((entry) => clean(record(entry).title))
+    .find(Boolean);
+  if (!title) throw new Error(`DataCite returned no title for ${id}`);
+  const authors = list(work.creators)
+    .map((entry) => {
+      const creator = record(entry);
+      const last = clean(creator.familyName);
+      const first = clean(creator.givenName);
+      const name = clean(creator.name);
+      if (last) return first ? { first, last } : { last };
+      if (creator.nameType === 'Organizational' && name)
+        return { last: name, literal: name };
+      return personName(name ?? first);
+    })
+    .filter(isAuthor);
+  const tags = list(work.subjects)
+    .map((entry) => clean(record(entry).subject))
+    .filter((subject) => subject !== undefined);
+  const abstract = list(work.descriptions)
+    .map(record)
+    .find((entry) => entry.descriptionType === 'Abstract');
+  const container = record(work.container);
+  const doiValue = extractDoi(clean(work.doi) ?? '') ?? id;
+  const arxivDoi = doiValue.match(/^10\.48550\/arxiv\.(.+)$/i)?.[1];
+  const arxivId =
+    extractArxivId(arxivDoi ?? clean(work.url) ?? '') ?? undefined;
+  const type =
+    clean(record(work.types).resourceTypeGeneral)?.toLowerCase() ?? '';
+  const url = httpUrl(clean(work.url))?.href ?? `https://doi.org/${doiValue}`;
+  const pdf = list(work.contentUrl)
+    .map((entry) => httpUrl(clean(entry), url))
+    .find((entry) => entry && /\.pdf$/i.test(entry.pathname));
+  return result(
+    {
+      title,
+      doi: doiValue,
+      arxivId,
+      url,
+      type: arxivId
+        ? 'preprint'
+        : Object.hasOwn(dataCiteTypes, type)
+          ? dataCiteTypes[type]
+          : undefined,
+      authors: authors.length ? authors : undefined,
+      tags: tags.length ? tags : undefined,
+      year: yearFrom(work.publicationYear),
+      publisher: clean(work.publisher) ?? clean(record(work.publisher).name),
+      abstract: clean(abstract?.description),
+      venue: clean(container.title),
+      volume: clean(container.volume),
+      issue: clean(container.issue),
+      pages:
+        [clean(container.firstPage), clean(container.lastPage)]
+          .filter(Boolean)
+          .join('--') || undefined,
+    },
+    'doi',
+    pdf?.href ?? (arxivId ? `https://arxiv.org/pdf/${arxivId}.pdf` : undefined),
+  );
+}
+
+export async function searchCrossrefByTitle(
+  title: string,
+  firstAuthorLast?: string,
+  fetchImpl: Fetch = globalThis.fetch,
+): Promise<MetadataLookupResult[]> {
+  const query = new URLSearchParams({ 'query.title': title, rows: '5' });
+  if (firstAuthorLast) query.set('query.author', firstAuthorLast);
+  const response = await request(
+    `https://api.crossref.org/works?${query}`,
+    fetchImpl,
+    'application/json',
+  );
+  return list(record(record(await response.json()).message).items)
+    .map((entry) => crossrefMetadata(record(entry)))
+    .filter((entry) => entry !== undefined);
+}
+
+function openAlexAbstract(value: unknown): string | undefined {
+  const words: Array<{ index: number; word: string }> = [];
+  for (const [word, indices] of Object.entries(record(value))) {
+    for (const index of list(indices)) {
+      if (typeof index === 'number') words.push({ index, word });
+    }
+  }
+  return clean(
+    words
+      .sort((a, b) => a.index - b.index)
+      .map(({ word }) => word)
+      .join(' '),
+  );
+}
+
+const openAlexTypes: Record<string, SourceType> = {
+  ...crossrefTypes,
+  article: 'article',
+  'conference-paper': 'inproceedings',
+  preprint: 'preprint',
+};
+
+function openAlexMetadata(work: Data): MetadataLookupResult | undefined {
+  const title = clean(work.title) ?? clean(work.display_name);
+  if (!title) return;
+  const location = record(work.primary_location);
+  const venue = record(location.source);
+  const biblio = record(work.biblio);
+  const authors = list(work.authorships)
+    .map((entry) => personName(record(record(entry).author).display_name))
+    .filter(isAuthor);
+  const doi = extractDoi(clean(work.doi) ?? '') ?? undefined;
+  const type = clean(work.type) ?? '';
+  return result(
+    {
+      title,
+      doi,
+      type: Object.hasOwn(openAlexTypes, type)
+        ? openAlexTypes[type]
+        : undefined,
+      authors: authors.length ? authors : undefined,
+      year: yearFrom(work.publication_year),
+      venue: clean(venue.display_name),
+      publisher: clean(venue.host_organization_name),
+      volume: clean(biblio.volume),
+      issue: clean(biblio.issue),
+      pages:
+        [clean(biblio.first_page), clean(biblio.last_page)]
+          .filter(Boolean)
+          .join('--') || undefined,
+      abstract: openAlexAbstract(work.abstract_inverted_index),
+      url:
+        httpUrl(clean(location.landing_page_url))?.href ??
+        (doi ? `https://doi.org/${doi}` : undefined),
+    },
+    'citation',
+    httpUrl(clean(record(work.best_oa_location).pdf_url))?.href ??
+      httpUrl(clean(location.pdf_url))?.href,
+  );
+}
+
+export async function searchOpenAlexByTitle(
+  title: string,
+  firstAuthorLast?: string,
+  fetchImpl: Fetch = globalThis.fetch,
+): Promise<MetadataLookupResult[]> {
+  const query = new URLSearchParams({
+    search: [title, firstAuthorLast].filter(Boolean).join(' '),
+    'per-page': '5',
+  });
+  const response = await request(
+    `https://api.openalex.org/works?${query}`,
+    fetchImpl,
+    'application/json',
+  );
+  return list(record(await response.json()).results)
+    .map((entry) => openAlexMetadata(record(entry)))
+    .filter((entry) => entry !== undefined);
+}
+
+function consolidateResult(
+  local: MetadataLookupResult['source'],
+  metadata: MetadataLookupResult,
+  provider: NonNullable<MetadataConsolidationResult['provider']>,
+): MetadataConsolidationResult {
+  return {
+    source: { ...local, ...metadata.source },
+    upgraded: true,
+    provider,
+    ...(metadata.pdfUrl ? { pdfUrl: metadata.pdfUrl } : {}),
+  };
+}
+
+function compatibleTitle(
+  local: MetadataLookupResult['source'],
+  candidate: MetadataLookupResult['source'],
+): number {
+  if (
+    local.authors?.length &&
+    candidate.authors?.length &&
+    !firstAuthorMatches(local.authors, candidate.authors)
+  )
+    return 0;
+  if (
+    local.year &&
+    candidate.year &&
+    !(Math.abs(Number(local.year) - Number(candidate.year)) <= 2)
+  )
+    return 0;
+  return titleSimilarity(local.title, candidate.title);
+}
+
+export async function consolidateMetadata(
+  local: MetadataLookupResult['source'],
+  fetchImpl: Fetch = globalThis.fetch,
+): Promise<MetadataConsolidationResult> {
+  try {
+    if (local.doi) {
+      const { metadata, provider } = await lookupDoi(local.doi, fetchImpl);
+      return consolidateResult(local, metadata, provider);
+    }
+    if (local.arxivId) {
+      const metadata = await resolveArxiv(local.arxivId, fetchImpl);
+      const preprint = consolidateResult(local, metadata, 'arxiv');
+      if (!metadata.source.doi) return preprint;
+      try {
+        const published = await lookupDoi(metadata.source.doi, fetchImpl);
+        return consolidateResult(
+          preprint.source,
+          {
+            ...published.metadata,
+            source: {
+              ...published.metadata.source,
+              arxivId: preprint.source.arxivId,
+            },
+            pdfUrl: preprint.pdfUrl ?? published.metadata.pdfUrl,
+          },
+          published.provider,
+        );
+      } catch {
+        return preprint;
+      }
+    }
+    if (local.isbn)
+      return consolidateResult(
+        local,
+        await resolveIsbn(local.isbn, fetchImpl),
+        'openlibrary',
+      );
+    const meaningful = normalizeTitle(local.title)
+      .split(' ')
+      .filter(
+        (word) =>
+          word.length > 1 &&
+          !/^(?:and|or|of|in|on|for|to|by|with|from|at|as|is|be)$/.test(word),
+      );
+    if (meaningful.length >= 3) {
+      const last = local.authors?.[0]?.last;
+      const [crossref, openalex] = await Promise.allSettled([
+        searchCrossrefByTitle(local.title, last, fetchImpl),
+        searchOpenAlexByTitle(local.title, last, fetchImpl),
+      ]);
+      const candidates = [
+        ...(crossref.status === 'fulfilled'
+          ? crossref.value.map((metadata) => ({
+              metadata,
+              provider: 'crossref' as const,
+            }))
+          : []),
+        ...(openalex.status === 'fulfilled'
+          ? openalex.value.map((metadata) => ({
+              metadata,
+              provider: 'openalex' as const,
+            }))
+          : []),
+      ];
+      const best = candidates
+        .map((candidate) => ({
+          ...candidate,
+          score: compatibleTitle(local, candidate.metadata.source),
+        }))
+        .filter(({ score }) => score >= 0.85)
+        .sort((a, b) => b.score - a.score)[0];
+      if (best) return consolidateResult(local, best.metadata, best.provider);
+    }
+  } catch {
+    // Keep the locally extracted record when a provider is unavailable.
+  }
+  return { source: local, upgraded: false };
 }

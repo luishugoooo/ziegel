@@ -44,14 +44,19 @@ export function parseMapleLink(
 }
 
 export function formatHighlightBlock(highlight: PdfHighlight): string {
-  const { id, sourceId, page, text, annotation } = highlight;
+  const { id, sourceId, page, text, annotation, section } = highlight;
   const quote = text
     .trim()
     .split(/\r\n?|\n/)
     .map((line) => (line ? `> ${line}` : '>'))
     .join('\n');
   const link = `[p. ${page}](${buildHighlightLink(sourceId, page, id)})`;
-  const lines = [`<!-- maple:hl:${id} -->`, quote, '', link];
+  const lines = [
+    `<!-- maple:hl:${id} -->`,
+    quote,
+    '',
+    section?.trim() ? `${link} · ${inlineText(section)}` : link,
+  ];
   if (annotation?.trim()) {
     const safeAnnotation = annotation
       .trim()

@@ -1,10 +1,18 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, nativeTheme } from 'electron';
-import { NOTE_UPDATED, PROJECT_UPDATED } from '../shared/ipc';
+import {
+  NOTE_UPDATED,
+  PROJECT_UPDATED,
+  SEMANTIC_INDEX_UPDATED,
+  SOURCE_UPGRADED,
+} from '../shared/ipc';
 import { ConnectorServer } from './connector-server';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
+import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
+import { SemanticIndexService } from './semantic-index-service';
+import { SettingsStore } from './settings-store';
 import { TypstService } from './typst-service';
 
 let mainWindow: BrowserWindow | undefined;
@@ -64,19 +72,44 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
+      const registryDir = app.getPath('userData');
+      const settings = new SettingsStore(registryDir);
+      const nosco = new NoscoService({
+        getSettings: () => settings.get(),
+        resourcesPath: process.resourcesPath,
+      });
       const projects = new ProjectManager({
-        registryDir: app.getPath('userData'),
+        registryDir,
+        nosco,
+        onPdfAttached: (projectId, sourceId) => {
+          void semanticIndex
+            .indexSource(sourceId, { projectId })
+            .catch(console.warn);
+        },
+        onSourceUpgraded: (event) =>
+          mainWindow?.webContents.send(SOURCE_UPGRADED, event),
         onProjectUpdated: (event) =>
           mainWindow?.webContents.send(PROJECT_UPDATED, event),
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
       });
+      const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
+        mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event),
+      );
       const typst = new TypstService(() => projects.getActivePath());
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
         onError: (error) => console.warn('Maple connector:', error.message),
       });
-      registerIpcHandlers(() => mainWindow, projects, typst, connector);
+      registerIpcHandlers(
+        () => mainWindow,
+        projects,
+        typst,
+        connector,
+        settings,
+        nosco,
+        semanticIndex,
+      );
       await connector.start();
       if (!quitting) createWindow();
     })

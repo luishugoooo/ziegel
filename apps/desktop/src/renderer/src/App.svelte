@@ -13,6 +13,7 @@
   import NoteEditor from './components/notes/NoteEditor.svelte';
   import PdfReader from './components/pdf/PdfReader.svelte';
   import AddSourceDialog, { type AddMode } from './components/sources/AddSourceDialog.svelte';
+  import DuplicateSourceDialog from './components/sources/DuplicateSourceDialog.svelte';
   import LibraryTable from './components/sources/LibraryTable.svelte';
   import SourceInspector from './components/sources/SourceInspector.svelte';
   import TypstEditor from './components/typst/TypstEditor.svelte';
@@ -21,6 +22,7 @@
   import Button from './components/ui/Button.svelte';
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
+  import { extractPdfPaths, hasPdfFiles } from './lib/pdf-drop';
   import { theme } from './lib/stores/theme.svelte';
   import { errorMessage, workbench } from './lib/stores/workbench.svelte';
 
@@ -85,12 +87,23 @@
   }
 
   function importPdf() {
-    const projectId = workbench.snapshot?.project.meta.id;
-    void workbench.run(async () => {
-      const source = await window.maple.sources.importPdf();
-      if (source && projectId === workbench.snapshot?.project.meta.id) workbench.openSource(source);
-    });
+    void workbench.importPdfsDialog();
   }
+
+  function dropFiles(event: DragEvent) {
+    if (!hasPdfFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    if (workbench.snapshot && !workbench.loading)
+      void workbench.importPdfPaths(extractPdfPaths(event.dataTransfer));
+  }
+
+  $effect(() => {
+    if (!workbench.snapshot) return;
+    for (const pane of [workbench.left, workbench.right]) {
+      const tab = pane?.tabs.find(({ id }) => id === pane.activeId);
+      if (tab?.kind === 'pdf') void workbench.ensureSemanticIndex(tab.sourceId);
+    }
+  });
 
   function requestName(title: string, label: string, actionLabel: string, initial: string, action: (value: string) => Promise<boolean>) {
     nameTitle = title;
@@ -226,7 +239,11 @@
   }
 </script>
 
-<svelte:window onkeydown={handleShortcut} />
+<svelte:window
+  onkeydown={handleShortcut}
+  ondragover={(event) => { if (hasPdfFiles(event.dataTransfer)) event.preventDefault(); }}
+  ondrop={dropFiles}
+/>
 
 <Tooltip.Provider delayDuration={500}>
   <div class="flex h-full min-h-0 flex-col">
@@ -243,10 +260,15 @@
               {#if source}
                 <PdfReader
                   {source}
+                  sources={workbench.snapshot?.project.sources ?? []}
+                  semanticIndex={workbench.semanticIndices[sourceId]}
+                  citationGraph={workbench.citationGraph}
                   jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
                   linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
                   onOpenLinkedNote={(id) => void workbench.openLinkedNote(id)}
                   onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}
+                  onOpenSourcePdf={(id) => workbench.openTab({ kind: 'pdf', sourceId: id }, { target: 'sibling' })}
+                  onAddReferenceSource={(bib) => workbench.addReferenceSource(bib)}
                   onNotify={(message, kind) => workbench.notify(message, kind)}
                 />
               {/if}
@@ -309,6 +331,11 @@
 
   <CommandPalette bind:open={paletteOpen} {quickOpen} {commands} />
   <AddSourceDialog bind:open={sourceOpen} initialMode={addMode} initialCollection={sourceCollection} />
+  <DuplicateSourceDialog
+    conflict={workbench.pendingConflicts[0] ?? null}
+    busy={workbench.resolvingConflict}
+    onResolve={(action) => void workbench.resolveConflict(action)}
+  />
   <SettingsDialog bind:open={settingsOpen} {connectorReady} {checkConnector} />
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
     <form class="grid gap-3" onsubmit={submitName}>

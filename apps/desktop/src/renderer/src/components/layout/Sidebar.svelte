@@ -12,6 +12,7 @@
   import { ChevronRight, FileCode2, Folder, FolderOpen, Link2, NotebookText, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
+  import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
   import { collectionPath, matchesSource } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import type { AddMode } from '../sources/AddSourceDialog.svelte';
@@ -34,6 +35,8 @@
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
   const expanded = $state({ sources: true, notes: true, typst: true });
   let collapsed = $state<Record<string, boolean>>({});
+  let pdfDropTarget = $state<string | null>(null);
+  const pdfDropClass = 'bg-accent/60 ring-1 ring-inset ring-ring/40';
   let draggedOver = $state<string | null>(null);
   let filterOpen = $state(false);
   let query = $state('');
@@ -70,9 +73,35 @@
     }
   }
 
+  function dragPdf(event: DragEvent, target: string) {
+    if (!hasPdfFiles(event.dataTransfer)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    pdfDropTarget = target;
+    return true;
+  }
+
+  function leavePdf(event: DragEvent, target: string) {
+    if (pdfDropTarget === target &&
+      !(event.relatedTarget instanceof Node && event.currentTarget instanceof Node &&
+        event.currentTarget.contains(event.relatedTarget)))
+      pdfDropTarget = null;
+  }
+
+  function dropPdf(event: DragEvent, collectionId?: string) {
+    pdfDropTarget = null;
+    if (!hasPdfFiles(event.dataTransfer)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    void workbench.importPdfPaths(extractPdfPaths(event.dataTransfer), { collectionId });
+    return true;
+  }
+
   function dropSource(event: DragEvent, collectionId: string) {
     event.preventDefault();
     draggedOver = null;
+    if (dropPdf(event, collectionId)) return;
     const source = sources.find(({ id }) => id === event.dataTransfer?.getData('application/x-maple-source'));
     if (source && !source.collectionIds.includes(collectionId)) {
       void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
@@ -80,6 +109,7 @@
   }
 
   function dragSource(event: DragEvent, collectionId: string) {
+    if (dragPdf(event, collectionId)) return;
     if (!event.dataTransfer?.types.includes('application/x-maple-source')) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
@@ -103,11 +133,11 @@
           type="button"
           title={collection.name}
           aria-expanded={open}
-          class={cn('maple-sidebar-row', draggedOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+          class={cn('maple-sidebar-row', draggedOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
           style:padding-left={`${8 + level * 12}px`}
           onclick={() => { collapsed[collection.id] = open; }}
           ondragover={(event) => dragSource(event, collection.id)}
-          ondragleave={() => { draggedOver = null; }}
+          ondragleave={(event) => { draggedOver = null; leavePdf(event, collection.id); }}
           ondrop={(event) => dropSource(event, collection.id)}
         >
           <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
@@ -145,7 +175,13 @@
 <div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.sidebarWidth}px`}>
   <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full overflow-auto pb-2 text-sidebar-foreground">
     {#each sections as section (section.id)}
-      <section aria-label={section.label}>
+      <section
+        aria-label={section.label}
+        class={cn(section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass)}
+        ondragover={section.id === 'sources' ? (event) => dragPdf(event, 'sources') : undefined}
+        ondragleave={section.id === 'sources' ? (event) => leavePdf(event, 'sources') : undefined}
+        ondrop={section.id === 'sources' ? (event) => dropPdf(event) : undefined}
+      >
         <div class="group sticky top-0 z-10 flex h-7 items-center gap-1 bg-sidebar px-2">
           <button class={sectionControl} aria-expanded={expanded[section.id]} aria-controls={`sidebar-${section.id}`} onclick={() => { expanded[section.id] = !expanded[section.id]; }}>
             <ChevronRight size={12} strokeWidth={1.75} class={cn('transition-transform duration-200 ease-snappy motion-reduce:transition-none', expanded[section.id] && 'rotate-90')} />
@@ -156,7 +192,7 @@
               <Button size="compact" title="Filter sources (/)" aria-label="Filter sources" onclick={() => void showFilter()}><Search size={12} strokeWidth={1.75} /></Button>
               <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
-                { label: 'Import PDF…', action: importPdf },
+                { label: 'Import PDFs…', action: importPdf },
                 { label: 'Import BibTeX…', action: () => addSource('bibtex') },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({}) },

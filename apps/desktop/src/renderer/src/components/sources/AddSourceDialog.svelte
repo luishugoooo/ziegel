@@ -6,18 +6,19 @@
   import { parseBibtex, type SourceItem } from '@maple/shared';
   import { Tabs } from 'bits-ui';
   import { FileUp } from 'lucide-svelte';
+  import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
   import { collectionOptions } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
-  import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
   import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
 
   let { open = $bindable(false), initialMode = 'identifier', initialCollection = '' }:
     { open?: boolean; initialMode?: AddMode; initialCollection?: string } = $props();
   let mode = $state('identifier');
+  const identifierLabel = 'DOI, arXiv ID, ISBN, URL, or citation';
   let identifier = $state('');
   let bibtex = $state('');
   let imported = $state(0);
@@ -31,7 +32,7 @@
   let session = 0;
   let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'Unfiled'));
   const modes = [
-    { value: 'identifier', label: 'Identifier / URL' },
+    { value: 'identifier', label: 'Look up' },
     { value: 'bibtex', label: 'BibTeX' },
     { value: 'manual', label: 'Manual' },
   ];
@@ -71,7 +72,7 @@
     pdfUrl = undefined;
     const result = await window.maple.sources.lookup(input);
     if (current !== session || !open || input !== identifier.trim()) return;
-    if (!result) throw new Error('No metadata found. Check the identifier or enter the source manually.');
+    if (!result) throw new Error('No metadata found. Check the identifier or citation, or enter the source manually.');
     metadata = result.source;
     draft = sourceDraft(result.source);
     pdfUrl = result.pdfUrl;
@@ -105,18 +106,34 @@
     if (current === session) open = false;
   }
 
-  async function importPdf() {
-    const current = session;
-    const projectId = workbench.snapshot?.project.meta.id;
-    const source = await window.maple.sources.importPdf();
-    if (!source || workbench.snapshot?.project.meta.id !== projectId || current !== session || !open) return;
-    if (collection) await window.maple.sources.update(source.id, { collectionIds: [collection] });
-    workbench.openSource(source);
+  function submitIdentifier(event: KeyboardEvent) {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+    if (!event.ctrlKey && !event.metaKey && identifier.includes('\n')) return;
+    event.preventDefault();
+    if (!busy && identifier.trim()) void perform(lookup);
+  }
+
+  function importPdfs(paths?: string[]) {
+    const collectionId = collection || undefined;
     open = false;
+    if (paths) void workbench.importPdfPaths(paths, { collectionId });
+    else void workbench.importPdfsDialog(collectionId);
+  }
+
+  function handleFileDrag(event: DragEvent) {
+    if (!open || !hasPdfFiles(event.dataTransfer) ||
+      !(event.target instanceof Element && event.target.closest('.maple-add-source'))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type !== 'drop' || busy) return;
+    const paths = extractPdfPaths(event.dataTransfer);
+    if (paths.length) importPdfs(paths);
   }
 </script>
 
-<Dialog bind:open title="Add source" {busy}>
+<svelte:window ondragovercapture={handleFileDrag} ondropcapture={handleFileDrag} />
+
+<Dialog bind:open title="Add source" {busy} class="maple-add-source">
   <Tabs.Root bind:value={mode} onValueChange={() => { error = ''; }} class="grid gap-4">
     <Tabs.List aria-label="Source entry method" class="flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
       {#each modes as item (item.value)}
@@ -129,9 +146,19 @@
       <Tabs.Content value="identifier" class="grid gap-3 outline-none">
         {#if mode === 'identifier'}
           <div class="grid gap-1">
-            <label for="source-identifier" class="text-xs text-muted-foreground">DOI, arXiv ID, ISBN, or URL</label>
-            <div class="flex gap-2">
-              <Input id="source-identifier" bind:value={identifier} required disabled={busy} oninput={() => { metadata = null; pdfUrl = undefined; }} />
+            <label for="source-identifier" class="text-xs text-muted-foreground">{identifierLabel}</label>
+            <div class="flex items-start gap-2">
+              <textarea
+                id="source-identifier"
+                bind:value={identifier}
+                placeholder={identifierLabel}
+                rows={1}
+                required
+                disabled={busy}
+                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                oninput={() => { metadata = null; pdfUrl = undefined; }}
+                onkeydown={submitIdentifier}
+              ></textarea>
               <Button type={metadata ? 'button' : 'submit'} variant={metadata ? 'outline' : 'default'} disabled={busy || !identifier.trim()} onclick={metadata ? () => void perform(lookup) : undefined}>Look up</Button>
             </div>
           </div>
@@ -157,8 +184,8 @@
       </div>
       {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
       <div class="flex items-center justify-between gap-2">
-        <Button disabled={busy} onclick={() => void perform(importPdf)}>
-          <FileUp size={14} strokeWidth={1.75} /> Import PDF file…
+        <Button disabled={busy} onclick={() => importPdfs()}>
+          <FileUp size={14} strokeWidth={1.75} /> Import PDFs…
         </Button>
         {#if mode !== 'identifier' || metadata}
           <Button type="submit" variant="default" disabled={busy || (mode !== 'bibtex' && !draft.title.trim())}>

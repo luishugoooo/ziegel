@@ -1,8 +1,11 @@
 import { basename, extname } from 'node:path';
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import type { MapleRequests } from '../shared/ipc';
+import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
 import type { ConnectorServer } from './connector-server';
+import type { NoscoService } from './nosco-service';
 import type { ProjectManager } from './project-manager';
+import type { SemanticIndexService } from './semantic-index-service';
+import type { SettingsStore } from './settings-store';
 import type { TypstService } from './typst-service';
 
 const pdfFilters = [{ name: 'PDF documents', extensions: ['pdf'] }];
@@ -20,6 +23,9 @@ export function registerIpcHandlers(
   projects: ProjectManager,
   typst: TypstService,
   connector: ConnectorServer,
+  settings: SettingsStore,
+  nosco: NoscoService,
+  semanticIndex: SemanticIndexService,
 ) {
   const window = () => {
     const owner = getWindow();
@@ -36,6 +42,30 @@ export function registerIpcHandlers(
       })
     ).filePaths[0];
 
+  let pickedBinary: string | undefined;
+  const requireProjectId = async () => {
+    const project = await projects.getActiveProjectContext();
+    if (!project) throw new Error('Open a project first.');
+    return project.projectId;
+  };
+  const importPaths = async (
+    paths: string[],
+    options: ImportPdfOptions | undefined,
+    projectId: string,
+  ) => {
+    const results = [];
+    if (
+      !Array.isArray(paths) ||
+      (options?.replaceSourceId && paths.length !== 1)
+    )
+      throw new Error('Choose a single PDF when replacing a source.');
+    for (const path of paths)
+      results.push(await projects.importPdfFromPath(path, options, projectId));
+    return results;
+  };
+  const startIndexing = () =>
+    void semanticIndex.indexProjectInBackground().catch(console.warn);
+
   const handlers: MapleRequests = {
     projects: {
       async create(name) {
@@ -43,20 +73,26 @@ export function registerIpcHandlers(
           title: 'Choose a folder for your project',
           properties: ['openDirectory', 'createDirectory'],
         });
-        return result.canceled
-          ? null
-          : projects.createProject(result.filePaths[0], name);
+        if (result.canceled) return null;
+        const project = await projects.createProject(result.filePaths[0], name);
+        startIndexing();
+        return project;
       },
       async open() {
         const result = await dialog.showOpenDialog(window(), {
           title: 'Open a Maple project folder',
           properties: ['openDirectory'],
         });
-        return result.canceled
-          ? null
-          : projects.openProject(result.filePaths[0]);
+        if (result.canceled) return null;
+        const project = await projects.openProject(result.filePaths[0]);
+        startIndexing();
+        return project;
       },
-      openRecent: (id) => projects.openRecent(id),
+      async openRecent(id) {
+        const project = await projects.openRecent(id);
+        startIndexing();
+        return project;
+      },
       getActive: () => projects.getActiveProject(),
       listRecent: () => projects.listRecentProjects(),
       rename: (name) => projects.renameProject(name),
@@ -92,16 +128,29 @@ export function registerIpcHandlers(
       delete: (id) => projects.deleteSource(id),
       lookup: (input) => projects.lookupMetadata(input),
       async importPdf() {
-        const active = await projects.getActiveProject();
-        if (!active) throw new Error('Open a project first.');
+        const projectId = await requireProjectId();
         const path = await selectPdf();
-        return path
-          ? projects.addSource(
-              { title: basename(path, extname(path)), localPdfPath: path },
-              active.project.meta.id,
-            )
-          : null;
+        if (!path) return null;
+        const result = await projects.importPdfFromPath(
+          path,
+          undefined,
+          projectId,
+        );
+        return result.status === 'conflict' ? null : result.source;
       },
+      async importPdfs(collectionId) {
+        const projectId = await requireProjectId();
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Choose PDFs',
+          properties: ['openFile', 'multiSelections'],
+          filters: pdfFilters,
+        });
+        return importPaths(filePaths, { collectionId }, projectId);
+      },
+      async importPdfPaths(paths, options) {
+        return importPaths(paths, options, await requireProjectId());
+      },
+      consolidate: (id) => projects.consolidateSource(id),
       async attachPdf(id) {
         const path = await selectPdf();
         return path ? projects.attachPdf(id, path) : null;
@@ -109,6 +158,46 @@ export function registerIpcHandlers(
       detachPdf: (id) => projects.detachPdf(id),
       ensureLinkedNote: (id) => projects.ensureLinkedNote(id),
       readPdf: (id) => projects.readPdf(id),
+    },
+    semantic: {
+      checkAvailability: () => nosco.checkAvailability(),
+      getSettings: () => settings.get(),
+      async configure(changes) {
+        const binary = changes.noscoBinaryPath?.trim();
+        const current = await settings.get();
+        // A renderer-supplied path must never grant permission to run an executable.
+        if (
+          binary &&
+          binary !== pickedBinary &&
+          binary !== current.noscoBinaryPath
+        )
+          throw new Error(
+            'Use the Settings file picker to choose the Nosco executable.',
+          );
+        await settings.update(changes);
+        pickedBinary = undefined;
+        return nosco.checkAvailability();
+      },
+      async pickBinary() {
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Choose the Nosco executable',
+          properties: ['openFile'],
+        });
+        pickedBinary = filePaths[0];
+        return pickedBinary ?? null;
+      },
+      async pickModelsDir() {
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Choose the Nosco models folder',
+          properties: ['openDirectory'],
+        });
+        return filePaths[0] ?? null;
+      },
+      getIndex: (sourceId) => semanticIndex.getIndex(sourceId),
+      reindex: (sourceId) => semanticIndex.reindex(sourceId),
+      getCitationGraph: () => semanticIndex.getCitationGraph(),
+      search: (query, zones) => semanticIndex.search(query, zones),
+      clipFigure: (input) => semanticIndex.clipFigure(input),
     },
     highlights: {
       add: (sourceId, input) => projects.addHighlight(sourceId, input),
