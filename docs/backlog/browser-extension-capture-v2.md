@@ -1,5 +1,7 @@
 # Browser Extension Capture v2
 
+**Status:** Planned
+
 **Goal:** Bring Maple Connector (Chromium & Firefox) up to full parity with `docs/design-spec.md` §4.8 for multi-result academic pages, non-PDF webpages, and deep-linking back into the desktop app.
 
 ## Scope

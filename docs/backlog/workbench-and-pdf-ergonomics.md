@@ -1,5 +1,7 @@
 # Workbench & PDF Ergonomics
 
+**Status:** Partial (drag-and-drop PDF import and project-wide search implemented; external PDF open and modifier-click pane routing remaining)
+
 **Goal:** Close the small day-to-day friction gaps across the sidebar, PDF reader, notes, and project search.
 
 ## Scope

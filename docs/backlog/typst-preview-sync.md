@@ -1,5 +1,7 @@
 # Typst Source ↔ Preview Sync
 
+**Status:** Planned
+
 **Goal:** Keep the Typst editor and live SVG preview tightly coupled so navigating long manuscripts feels instantaneous.
 
 ## Scope

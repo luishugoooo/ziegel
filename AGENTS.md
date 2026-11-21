@@ -1,2 +1,3 @@
 - For major (extensive only!) design changes/extension, consult Opus 5.5
-- For computer-use testing, use a Sol 6.2 Medium subagent on my mac
+- For big implementation work, use sol 6.2 medium subagents
+- For computer-use testing, use Sol 6.2 medium subagents on my mac

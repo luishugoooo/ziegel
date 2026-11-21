@@ -1,5 +1,7 @@
 # Local Semantic PDF Engine (`grobid-rust`)
 
+**Status:** Implemented (Phases 1–3 via `nosco` CLI; installer bundling & asset license audit pending)
+
 **Goal:** Turn every PDF dropped into Maple from a flat page image into a structured, coordinate-mapped research object—locally, offline, in milliseconds, with zero cloud dependency.
 
 By bundling a pure-Rust GROBID sidecar (`grobid-cli` + compacted `.gcrf`/`.glex` assets; ~25–50 ms cold start, ~50–100 MB RSS, ~10 MB compressed installer footprint) alongside Maple's existing `pdfjs-dist` renderer and metadata resolvers, Maple can own the entire document lifecycle from ingestion to citation authoring.

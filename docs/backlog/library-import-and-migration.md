@@ -1,5 +1,7 @@
 # Library Import & Migration
 
+**Status:** Planned
+
 **Goal:** Make migrating existing libraries from Zotero, JabRef, or reference exports into a Maple project painless and lossless.
 
 ## Scope

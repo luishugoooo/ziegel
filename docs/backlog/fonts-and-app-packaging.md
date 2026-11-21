@@ -1,5 +1,7 @@
 # Bundled Typography & Desktop Packaging
 
+**Status:** Planned
+
 **Goal:** Deliver consistent offline typography matching `docs/design-spec.md` §3.1 and standalone desktop installers with zero manual toolchain setup.
 
 ## Scope
