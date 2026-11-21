@@ -21,9 +21,12 @@
   let dropTarget = $state<PaneId | null>(null);
   let leftWidth = $derived(Math.max(320, Math.min(width - 321, (width - 1) * workbench.splitRatio)));
   let tabs = $derived([
-    ...workbench.left.tabs.map((tab) => ({ tab, pane: 'left' as const })),
-    ...(workbench.right?.tabs.map((tab) => ({ tab, pane: 'right' as const })) ?? []),
+    ...workbench.left.tabs,
+    ...(workbench.right?.tabs ?? []),
   ]);
+  let rightTabs = $derived(
+    new Set(workbench.right?.tabs.map((tab) => tab.id) ?? []),
+  );
 
   function updateSplit(offset: number) {
     const available = width - 1;
@@ -98,7 +101,8 @@
       }}
     ></div>
   {/if}
-  {#each tabs as { tab, pane } (tab.id)}
+  {#each tabs as tab (tab.id)}
+    {@const pane: PaneId = rightTabs.has(tab.id) ? 'right' : 'left'}
     <div
       id={`panel-${tab.id}`}
       role="tabpanel"
@@ -109,12 +113,23 @@
       onpointerdown={() => { workbench.focusPane(pane); }}
       class={cn(column(pane), 'row-start-2 min-h-0 min-w-0 overflow-hidden')}
     >
-      {#if tab.kind === 'pdf'}{@render renderPdf(tab.sourceId)}
-      {:else if tab.kind === 'note'}{@render renderNote(tab.notePath)}
-      {:else if tab.kind === 'typst'}{@render renderTypst(tab.filePath)}
-      {:else if tab.kind === 'typst-preview'}{@render renderTypstPreview(tab.filePath)}
-      {:else if tab.kind === 'source'}{@render renderSource(tab.sourceId)}
-      {:else if tab.kind === 'library'}{@render renderLibrary()}
+      {#if tab.kind === 'pdf'}
+        {@const sourceId = tab.sourceId}
+        {@render renderPdf(sourceId)}
+      {:else if tab.kind === 'note'}
+        {@const notePath = tab.notePath}
+        {@render renderNote(notePath)}
+      {:else if tab.kind === 'typst'}
+        {@const filePath = tab.filePath}
+        {@render renderTypst(filePath)}
+      {:else if tab.kind === 'typst-preview'}
+        {@const filePath = tab.filePath}
+        {@render renderTypstPreview(filePath)}
+      {:else if tab.kind === 'source'}
+        {@const sourceId = tab.sourceId}
+        {@render renderSource(sourceId)}
+      {:else if tab.kind === 'library'}
+        {@render renderLibrary()}
       {/if}
     </div>
   {/each}

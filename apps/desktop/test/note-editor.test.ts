@@ -271,6 +271,70 @@ describe('documentSave concurrency', () => {
     expect(statuses.at(-1)).toBe('saved');
     controller.close();
   });
+
+  it('starts persisting synchronously on close() so an immediate read sees the flushed edit', async () => {
+    const events: string[] = [];
+    let disk = '@chen2024maple';
+    let queue: Promise<unknown> = Promise.resolve();
+    const serialize = <T>(task: () => Promise<T>): Promise<T> => {
+      const next = queue.then(task);
+      queue = next.catch(() => {});
+      return next;
+    };
+
+    const controller = documentSave(
+      (content) =>
+        serialize(async () => {
+          events.push(`write:${content}`);
+          await Promise.resolve();
+          disk = content;
+        }),
+      () => {},
+      () => {},
+    );
+
+    controller.accept(disk, (_base, _draft, incoming) => incoming);
+    controller.edit('@chen2024maplex');
+    controller.close();
+    const readAfterClose = await serialize(async () => {
+      events.push(`read:${disk}`);
+      return disk;
+    });
+
+    expect(readAfterClose).toBe('@chen2024maplex');
+    expect(events).toEqual(['write:@chen2024maplex', 'read:@chen2024maplex']);
+  });
+
+  it('handles re-entrant flush() calls from onStatus without duplicate writes or deadlocks', async () => {
+    const writes: string[] = [];
+    let reentered = false;
+    let reentrantPromise: Promise<boolean> | undefined;
+    const controller = documentSave(
+      async (content) => {
+        await Promise.resolve();
+        writes.push(content);
+      },
+      (status) => {
+        if (status === 'saving' && !reentered) {
+          reentered = true;
+          reentrantPromise = controller.flush();
+        }
+      },
+      () => {},
+    );
+
+    controller.accept('v0', (_base, _draft, incoming) => incoming);
+    controller.edit('v1');
+    const [first, second] = await Promise.all([
+      controller.flush(),
+      Promise.resolve().then(() => reentrantPromise ?? true),
+    ]);
+
+    expect(first).toBe(true);
+    expect(second).toBe(true);
+    expect(writes).toEqual(['v1']);
+    controller.close();
+  });
 });
 
 describe('Obsidian-style Live Preview decorations', () => {

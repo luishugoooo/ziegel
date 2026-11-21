@@ -686,6 +686,7 @@ class Workbench {
   }
 
   compileTypst(filePath: string, content?: string) {
+    if (content !== undefined) this.typstBuffers.set(filePath, content);
     this.scheduleCompile(
       filePath,
       content ?? this.typstBuffers.get(filePath),

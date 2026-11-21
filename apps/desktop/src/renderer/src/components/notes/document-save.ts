@@ -31,35 +31,41 @@ export function documentSave(
     if (draft !== (writing ?? saved)) timer = setTimeout(flush, 600);
   }
 
-  async function persist(content: string) {
-    const previous = saved;
-    writeVersion = acceptVersion;
-    writing = content;
-    status();
-    try {
-      const persisted = (await write(content, previous)) ?? content;
-      if (acceptVersion === writeVersion) saved = persisted;
-      writing = undefined;
-      status();
-      return true;
-    } catch (error) {
-      writing = undefined;
-      if (!closed) onStatus('error');
-      onError(error);
-      return false;
-    }
-  }
-
   async function flush(): Promise<boolean> {
     clearTimeout(timer);
     timer = undefined;
     if (pending) return (await pending) && flush();
     if (draft === saved) return true;
     const current = draft;
-    // Install the promise before callbacks can schedule another flush.
-    pending = Promise.resolve().then(() => persist(current));
-    const result = await pending;
-    pending = undefined;
+    const previous = saved;
+    writeVersion = acceptVersion;
+    writing = current;
+    let finish!: (value: boolean) => void;
+    // Install the promise before callbacks can schedule another flush,
+    // and invoke write() synchronously so close() writes precede any immediate read().
+    const currentPending = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    pending = currentPending;
+    status();
+    void (async () => {
+      let ok = false;
+      try {
+        const persisted = (await write(current, previous)) ?? current;
+        if (acceptVersion === writeVersion) saved = persisted;
+        writing = undefined;
+        ok = true;
+        status();
+      } catch (error) {
+        writing = undefined;
+        if (!closed) onStatus('error');
+        onError(error);
+      } finally {
+        if (pending === currentPending) pending = undefined;
+        finish(ok);
+      }
+    })();
+    const result = await currentPending;
     if (result && !closed && timer === undefined) schedule();
     return result;
   }
