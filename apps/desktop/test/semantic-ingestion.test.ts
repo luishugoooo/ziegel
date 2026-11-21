@@ -271,23 +271,14 @@ test('clips a PNG into a linked note and rejects invalid PNGs and symlink escape
   });
 });
 
-test('extracts real PDF metadata, first-page identifiers and text, and tolerates a malformed file', async () => {
-  const malformed = await extractPdfFallback(pdf);
-  expect(malformed).toMatchObject({
-    header: { title: 'Paper' },
-    document: { page_count: 0 },
-    isScanned: false,
-  });
-
-  const text =
-    'BT /F1 12 Tf 40 100 Td (Reading Maple with arXiv: 2401.12345) Tj ET';
+async function writeMetadataPdf(text: string, metadata: string) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-    '<< /Title (Maple Metadata) /Author (Ada Smith; Jane Jones) /Subject (DOI: 10.1234/test) /CreationDate (D:20240101) >>',
+    `<< ${metadata} >>`,
   ];
   let data = '%PDF-1.4\n';
   const offsets = objects.map((object, index) => {
@@ -301,13 +292,26 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
     data += `${String(offset).padStart(10, '0')} 00000 n \n`;
   data += `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${startxref}\n%%EOF\n`;
   await writeFile(pdf, data);
+}
+
+test('extracts real PDF metadata, first-page identifiers and text, and tolerates a malformed file', async () => {
+  const malformed = await extractPdfFallback(pdf);
+  expect(malformed).toMatchObject({
+    header: { title: 'Paper' },
+    document: { page_count: 0 },
+    isScanned: false,
+  });
+
+  await writeMetadataPdf(
+    'BT /F1 12 Tf 40 100 Td (Reading Maple with arXiv: 2401.12345) Tj ET',
+    '/Title (Maple Metadata) /Author (Ada Smith; Jane Jones) /Subject (DOI: 10.1234/test)',
+  );
   expect(await extractPdfFallback(pdf)).toMatchObject({
     header: {
       title: 'Maple Metadata',
       authors: [{ raw_name: 'Ada Smith' }, { raw_name: 'Jane Jones' }],
       doi: '10.1234/test',
       arxiv_id: '2401.12345',
-      dates: [{ year: 2024 }],
     },
     document: {
       page_count: 1,
@@ -320,6 +324,54 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
       ],
     },
     isScanned: false,
+  });
+});
+
+test('upgrades a fresh PDF import with a creation year later than publication', async () => {
+  const title = 'A Maple Reading Study';
+  await writeMetadataPdf(
+    'BT /F1 12 Tf 40 100 Td (A Maple Reading Study) Tj ET',
+    '/Title (A Maple Reading Study) /Author (Ada Smith) /CreationDate (D:20160809)',
+  );
+  class CoverPageNosco extends TestNosco {
+    async processHeader() {
+      return {
+        title: `${title} Author(s): Ada Smith`,
+        authors: [{ first_name: 'Ada', last_name: 'Smith' }],
+      };
+    }
+  }
+  const projects = new ProjectManager({
+    nosco: new CoverPageNosco(),
+    registryDir: join(dir, 'registry'),
+    onSourceUpgraded: upgraded.resolve,
+    fetchImpl: Object.assign(
+      async (input: Parameters<typeof fetch>[0]) =>
+        String(input).startsWith('https://api.crossref.org/works?')
+          ? Response.json({
+              message: {
+                items: [
+                  {
+                    DOI: '10.1234/maple',
+                    title: [title],
+                    author: [{ given: 'Ada', family: 'Smith' }],
+                    published: { 'date-parts': [[1996]] },
+                    type: 'journal-article',
+                  },
+                ],
+              },
+            })
+          : new Response(null, { status: 404 }),
+      { preconnect: fetch.preconnect },
+    ),
+  });
+  await projects.createProject(root, 'Research');
+  const result = await projects.importPdfFromPath(pdf);
+  expect(result.status).toBe('imported');
+  expect(result.source.year).toBeUndefined();
+  expect(await upgraded.promise).toMatchObject({
+    provider: 'crossref',
+    source: { id: result.source.id, doi: '10.1234/maple', year: '1996' },
   });
 });
 

@@ -90,8 +90,6 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
       const keywords =
         field('Keywords', 'pdf:keywords') ??
         metadataText(xmp?.get('dc:subject'));
-      const creationDate = field('CreationDate', 'xmp:createdate');
-      const year = /^(?:D:)?(\d{4})/.exec(creationDate ?? '')?.[1];
       const identifiers = [
         ...Object.values(info ?? {}).map(metadataText),
         ...Array.from((xmp ?? []) as Iterable<[string, unknown]>, ([, value]) =>
@@ -115,7 +113,6 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         .map((raw_name) => ({ raw_name }));
       header.abstract_text = subject;
       header.keywords = keywords?.split(/\s*[,;]\s*/).filter(Boolean);
-      header.dates = year ? [{ year: Number(year) }] : undefined;
       header.doi = extractDoi(identifiers) ?? undefined;
       header.arxiv_id =
         identifiers.split('\n').map(extractArxivId).find(Boolean) ??
