@@ -1,12 +1,21 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
+import type {
+  ImportPdfOptions,
+  MapleRequests,
+  ToolchainId,
+} from '../shared/ipc';
 import type { ConnectorServer } from './connector-server';
-import type { NoscoService } from './nosco-service';
+import {
+  detectNoscoModels,
+  type NoscoService,
+  probeNoscoBinary,
+} from './nosco-service';
 import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
+import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
 
 const pdfFilters = [{ name: 'PDF documents', extensions: ['pdf'] }];
@@ -27,6 +36,7 @@ export function registerIpcHandlers(
   settings: SettingsStore,
   nosco: NoscoService,
   semanticIndex: SemanticIndexService,
+  toolchains: ToolchainManager,
   defaultProjectsDir: string,
 ) {
   const window = () => {
@@ -278,6 +288,73 @@ export function registerIpcHandlers(
         return target.canceled || !target.filePath
           ? null
           : typst.exportPdf(projectPath, path, target.filePath);
+      },
+    },
+    toolchains: {
+      install: (async (tool: ToolchainId) => {
+        if (tool === 'typst') {
+          await toolchains.install('typst');
+          return typst.checkAvailability();
+        }
+        if (tool === 'nosco') {
+          await toolchains.install('nosco');
+          const current = await settings.get();
+          const updates: {
+            noscoBinaryPath?: string;
+            noscoModelsPath?: string;
+          } = {};
+          let needsUpdate = false;
+          if (
+            current.noscoBinaryPath &&
+            (await probeNoscoBinary(current.noscoBinaryPath)) === undefined
+          ) {
+            updates.noscoBinaryPath = undefined;
+            needsUpdate = true;
+          }
+          if (
+            current.noscoModelsPath &&
+            (await detectNoscoModels(current.noscoModelsPath)) !== 'full'
+          ) {
+            updates.noscoModelsPath = undefined;
+            needsUpdate = true;
+          }
+          if (needsUpdate) await settings.update(updates);
+          const availability = await nosco.checkAvailability();
+          if (availability.available && availability.modelMode === 'full') {
+            void semanticIndex
+              .indexProjectInBackground({ upgradeFallback: true })
+              .catch(console.warn);
+          }
+          return availability;
+        }
+        throw new Error(`Unknown toolchain: ${String(tool)}`);
+      }) as MapleRequests['toolchains']['install'],
+      async uninstall(tool) {
+        if (tool !== 'typst' && tool !== 'nosco') {
+          throw new Error(`Unknown toolchain: ${String(tool)}`);
+        }
+        await toolchains.uninstall(tool);
+        if (tool === 'nosco') {
+          const current = await settings.get();
+          const managedRoot = `${resolve(toolchains.getToolsDir(), 'nosco')}`;
+          const isManagedPath = (candidate?: string) => {
+            if (!candidate) return false;
+            const resolved = resolve(candidate);
+            return (
+              resolved === managedRoot ||
+              resolved.startsWith(`${managedRoot}/`) ||
+              resolved.startsWith(`${managedRoot}\\`)
+            );
+          };
+          const clearBinary = isManagedPath(current.noscoBinaryPath);
+          const clearModels = isManagedPath(current.noscoModelsPath);
+          if (clearBinary || clearModels) {
+            await settings.update({
+              ...(clearBinary ? { noscoBinaryPath: undefined } : {}),
+              ...(clearModels ? { noscoModelsPath: undefined } : {}),
+            });
+          }
+        }
       },
     },
     connector: { status: () => connector.status() },

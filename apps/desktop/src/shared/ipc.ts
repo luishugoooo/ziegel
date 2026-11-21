@@ -62,6 +62,8 @@ export type CollectionInput = Pick<Collection, 'name' | 'parentId'>;
 export interface TypstAvailability {
   available: boolean;
   version?: string;
+  binaryPath?: string;
+  managed?: boolean;
   error?: string;
 }
 
@@ -118,7 +120,27 @@ export interface NoscoAvailability {
   binaryPath?: string;
   modelsPath?: string;
   modelMode: 'full' | 'header' | 'none';
+  managed?: boolean;
+  managedBinary?: boolean;
+  managedModels?: boolean;
   error?: string;
+}
+
+export type ToolchainId = 'typst' | 'nosco';
+
+export type ToolchainInstallStage =
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'done'
+  | 'error';
+
+export interface ToolchainProgressEvent {
+  tool: ToolchainId;
+  stage: ToolchainInstallStage;
+  receivedBytes?: number;
+  totalBytes?: number;
+  message?: string;
 }
 
 export interface SemanticIndexUpdatedEvent {
@@ -244,6 +266,13 @@ export interface MapleApi {
     compile(path: string, content?: string): Promise<TypstCompileResult>;
     exportPdf(path: string): Promise<TypstExportResult | null>;
   };
+  toolchains: {
+    install(tool: 'typst'): Promise<TypstAvailability>;
+    install(tool: 'nosco'): Promise<NoscoAvailability>;
+    install(tool: ToolchainId): Promise<TypstAvailability | NoscoAvailability>;
+    uninstall(tool: ToolchainId): Promise<void>;
+    onProgress(listener: (event: ToolchainProgressEvent) => void): () => void;
+  };
   connector: {
     status(): Promise<ConnectorStatusResponse>;
   };
@@ -266,12 +295,18 @@ export interface MapleApi {
   };
 }
 
-export type MapleRequests = Omit<MapleApi, 'events' | 'files'>;
+export type MapleRequests = Omit<
+  MapleApi,
+  'events' | 'files' | 'toolchains'
+> & {
+  toolchains: Omit<MapleApi['toolchains'], 'onProgress'>;
+};
 export const PROJECT_UPDATED = 'maple:project-updated';
 export const NOTE_UPDATED = 'maple:note-updated';
 
 export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
 export const SOURCE_UPGRADED = 'maple:source-upgraded';
+export const TOOLCHAIN_PROGRESS = 'maple:toolchain-progress';
 
 declare global {
   interface Window {

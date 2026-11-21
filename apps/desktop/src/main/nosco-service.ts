@@ -1,31 +1,38 @@
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { NoscoBibItem, NoscoDocument, NoscoHeader } from '@maple/shared';
 import type { NoscoAvailability, NoscoSettings } from '../shared/ipc';
 
 const exec = promisify(execFile);
-const headerModels = [
+export const NOSCO_HEADER_MODELS = [
   'header',
   'segmentation',
   'name-header',
   'date',
   'affiliation-address',
-];
-const fulltextModels = [
+] as const;
+export const NOSCO_FULLTEXT_MODELS = [
   'name-citation',
   'citation',
   'reference-segmenter',
   'fulltext',
   'figure',
   'table',
-];
+] as const;
+export const NOSCO_ALL_MODELS = [
+  ...NOSCO_HEADER_MODELS,
+  ...NOSCO_FULLTEXT_MODELS,
+] as const;
 
 interface NoscoOptions {
   getSettings?: () => Promise<NoscoSettings> | NoscoSettings;
+  getManagedBinary?: () => Promise<string | undefined> | string | undefined;
+  getManagedModelsDir?: () => Promise<string | undefined> | string | undefined;
   resourcesPath?: string;
+  homeDir?: string;
   env?: NodeJS.ProcessEnv;
   binary?: string;
   modelsDir?: string;
@@ -40,7 +47,21 @@ async function firstExisting(paths: string[], directory = false) {
   for (const path of paths) if (await exists(path, directory)) return path;
 }
 
-async function detectModels(
+export async function probeNoscoBinary(
+  binaryPath: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
+  return exec(binaryPath, ['--version'], {
+    env,
+    timeout: 5000,
+    windowsHide: true,
+  }).then(
+    ({ stdout }) => stdout.trim(),
+    () => undefined,
+  );
+}
+
+export async function detectNoscoModels(
   dir?: string,
 ): Promise<NoscoAvailability['modelMode']> {
   if (!dir) return 'none';
@@ -56,73 +77,146 @@ async function detectModels(
           ? join(dir, `${slug}.gcrf`)
           : join(dir, 'models', slug, 'model.wapiti'),
       );
-    if (!(await Promise.all(headerModels.map(hasModel))).every(Boolean))
+    if (!(await Promise.all(NOSCO_HEADER_MODELS.map(hasModel))).every(Boolean))
       continue;
-    if ((await Promise.all(fulltextModels.map(hasModel))).every(Boolean))
+    if ((await Promise.all(NOSCO_FULLTEXT_MODELS.map(hasModel))).every(Boolean))
       return 'full';
     mode = 'header';
   }
   return mode;
 }
 
+function samePath(left?: string, right?: string) {
+  return Boolean(left && right && resolve(left) === resolve(right));
+}
+
 export class NoscoService {
   constructor(private readonly options: NoscoOptions = {}) {}
 
   private async discover() {
-    const { getSettings, resourcesPath, env = process.env } = this.options;
-    const settings = await getSettings?.();
+    const {
+      getSettings,
+      getManagedBinary,
+      getManagedModelsDir,
+      resourcesPath,
+      homeDir = homedir(),
+      env = process.env,
+    } = this.options;
+    const [settings, managedBinaryCandidate, managedModelsCandidate] =
+      await Promise.all([
+        getSettings?.(),
+        getManagedBinary?.(),
+        getManagedModelsDir?.(),
+      ]);
     const executable = process.platform === 'win32' ? 'nosco.exe' : 'nosco';
     const bundled = resourcesPath ? [join(resourcesPath, 'nosco')] : [];
-    const binaryPath =
+    const managedBinary =
+      managedBinaryCandidate && (await exists(managedBinaryCandidate))
+        ? managedBinaryCandidate
+        : undefined;
+    const managedModels =
+      managedModelsCandidate && (await exists(managedModelsCandidate, true))
+        ? managedModelsCandidate
+        : undefined;
+
+    const preferredBinary =
       this.options.binary ||
       settings?.noscoBinaryPath ||
       env.NOSCO_BIN ||
       (await firstExisting([
         ...bundled.map((path) => join(path, executable)),
-        join(homedir(), '.cargo', 'bin', executable),
-      ])) ||
-      'nosco';
-    const modelsPath =
-      this.options.modelsDir ||
-      settings?.noscoModelsPath ||
-      env.NOSCO_MODELS ||
-      (await firstExisting(
-        [
-          ...bundled.map((path) => join(path, 'models')),
-          join(homedir(), '.local', 'share', 'nosco', 'models'),
-          join(homedir(), '.cache', 'nosco', 'models'),
-        ],
-        true,
-      ));
-    return { binaryPath, modelsPath };
+        join(homeDir, '.cargo', 'bin', executable),
+      ]));
+
+    let binaryPath: string;
+    let probedVersion: string | undefined;
+    if (preferredBinary) {
+      binaryPath = preferredBinary;
+    } else if (managedBinary) {
+      const pathVersion = await probeNoscoBinary('nosco', env);
+      if (pathVersion !== undefined) {
+        binaryPath = 'nosco';
+        probedVersion = pathVersion;
+      } else {
+        binaryPath = managedBinary;
+      }
+    } else {
+      binaryPath = 'nosco';
+    }
+
+    const explicitModels =
+      this.options.modelsDir || settings?.noscoModelsPath || env.NOSCO_MODELS;
+    let modelsPath: string | undefined;
+    let detectedModelMode: NoscoAvailability['modelMode'] | undefined;
+    if (explicitModels) {
+      modelsPath = explicitModels;
+    } else {
+      const candidates = [
+        ...bundled.map((path) => join(path, 'models')),
+        join(homeDir, '.local', 'share', 'nosco', 'models'),
+        join(homeDir, '.cache', 'nosco', 'models'),
+        ...(managedModels ? [managedModels] : []),
+      ];
+      let firstDir: string | undefined;
+      let firstHeader: string | undefined;
+      for (const candidate of candidates) {
+        if (!(await exists(candidate, true))) continue;
+        firstDir ??= candidate;
+        const mode = await detectNoscoModels(candidate);
+        if (mode === 'full') {
+          modelsPath = candidate;
+          detectedModelMode = 'full';
+          break;
+        }
+        if (mode === 'header' && !firstHeader) firstHeader = candidate;
+      }
+      if (!modelsPath) {
+        modelsPath = firstHeader ?? firstDir;
+        detectedModelMode = firstHeader ? 'header' : 'none';
+      }
+    }
+
+    const isManagedBinary = samePath(binaryPath, managedBinary);
+    const isManagedModels = samePath(modelsPath, managedModels);
+    return {
+      binaryPath,
+      modelsPath,
+      probedVersion,
+      detectedModelMode,
+      managedBinary: isManagedBinary,
+      managedModels: isManagedModels,
+    };
   }
 
   async checkAvailability(): Promise<NoscoAvailability> {
     const paths = await this.discover();
     const [version, modelMode] = await Promise.all([
-      exec(paths.binaryPath, ['--version'], {
-        env: this.options.env,
-        timeout: 5000,
-        windowsHide: true,
-      }).then(
-        ({ stdout }) => stdout.trim(),
-        () => undefined,
-      ),
-      detectModels(paths.modelsPath),
+      paths.probedVersion !== undefined
+        ? Promise.resolve(paths.probedVersion)
+        : probeNoscoBinary(paths.binaryPath, this.options.env),
+      paths.detectedModelMode !== undefined
+        ? Promise.resolve(paths.detectedModelMode)
+        : detectNoscoModels(paths.modelsPath),
     ]);
     const binaryFound = version !== undefined;
     const modelsFound = modelMode !== 'none';
+    const managedBinary = binaryFound && paths.managedBinary;
+    const managedModels = modelsFound && paths.managedModels;
     return {
-      ...paths,
+      binaryPath: paths.binaryPath,
+      modelsPath: paths.modelsPath,
       available: binaryFound && modelsFound,
       binaryFound,
       modelsFound,
       modelMode,
       version,
+      managed: managedBinary || managedModels,
+      managedBinary,
+      managedModels,
       error: !binaryFound
-        ? 'Nosco could not run. Choose the Nosco executable in Settings.'
+        ? 'Nosco could not run. Install Nosco or choose the Nosco executable in Settings.'
         : !modelsFound
-          ? 'Nosco models were not found. Run nosco setup or choose a models folder in Settings.'
+          ? 'Nosco models were not found. Install Nosco in Settings, run nosco setup, or choose a models folder.'
           : undefined,
     };
   }

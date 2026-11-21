@@ -15,6 +15,8 @@ import {
   type SemanticIndexUpdatedEvent,
   SOURCE_UPGRADED,
   type SourceUpgradedEvent,
+  TOOLCHAIN_PROGRESS,
+  type ToolchainProgressEvent,
 } from '../shared/ipc';
 
 function request<
@@ -109,6 +111,12 @@ const maple: MapleApi = {
     checkAvailability: request('typst', 'checkAvailability'),
     compile: request('typst', 'compile'),
     exportPdf: request('typst', 'exportPdf'),
+  },
+  toolchains: {
+    install: request('toolchains', 'install'),
+    uninstall: request('toolchains', 'uninstall'),
+    onProgress: (listener) =>
+      subscribe<ToolchainProgressEvent>(TOOLCHAIN_PROGRESS, listener),
   },
   connector: { status: request('connector', 'status') },
   shell: {

@@ -1,8 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { NoscoAvailability, NoscoSettings, ProjectsDirInfo, TypstAvailability } from '../../../../shared/ipc';
+  import type {
+    NoscoAvailability,
+    NoscoSettings,
+    ProjectsDirInfo,
+    ToolchainProgressEvent,
+    TypstAvailability,
+  } from '../../../../shared/ipc';
   import { type NoteFont, theme, type ThemeMode } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
+  import { formatToolchainProgress } from '../../lib/toolchain-progress';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -12,6 +19,9 @@
     { open?: boolean; connectorReady: boolean | null; checkConnector: () => void } = $props();
   let typst = $state<TypstAvailability | null>(null);
   let checking = $state(false);
+  let installingTypst = $state(false);
+  let typstProgress = $state<ToolchainProgressEvent | null>(null);
+  let typstError = $state('');
 
   let projectsDir = $state<ProjectsDirInfo | null>(null);
   let projectsDirBusy = $state(false);
@@ -42,17 +52,27 @@
   let noscoSettings = $state.raw<NoscoSettings>({});
   let locationsOpen = $state(false);
   let checkingPdf = $state(false);
+  let installingNosco = $state(false);
+  let noscoProgress = $state<ToolchainProgressEvent | null>(null);
   let pdfError = $state('');
+  let needsNoscoInstall = $derived(
+    availability !== null && (!availability.available || availability.modelMode !== 'full'),
+  );
 
   async function updatePdfEngine(action: 'check' | 'binary' | 'models' | 'reset') {
-    if (checkingPdf) return;
+    if (checkingPdf || installingNosco) return;
     checkingPdf = true;
     pdfError = '';
     const api = window.maple.semantic;
     try {
       if (action === 'check') {
         [noscoSettings, availability] = await Promise.all([api.getSettings(), api.checkAvailability()]);
-        locationsOpen = !availability.available;
+        if (
+          !availability.available &&
+          (noscoSettings.noscoBinaryPath || noscoSettings.noscoModelsPath)
+        ) {
+          locationsOpen = true;
+        }
       } else {
         let settings: NoscoSettings;
         if (action === 'reset') {
@@ -74,8 +94,44 @@
     }
   }
 
+  async function installNosco() {
+    if (installingNosco || checkingPdf) return;
+    installingNosco = true;
+    noscoProgress = null;
+    pdfError = '';
+    try {
+      availability = await window.maple.toolchains.install('nosco');
+      noscoSettings = await window.maple.semantic.getSettings();
+      if (availability.available) locationsOpen = false;
+    } catch (error) {
+      pdfError = errorMessage(error);
+    } finally {
+      installingNosco = false;
+      noscoProgress = null;
+    }
+  }
+
+  async function uninstallNosco() {
+    if (installingNosco || checkingPdf) return;
+    checkingPdf = true;
+    pdfError = '';
+    try {
+      await window.maple.toolchains.uninstall('nosco');
+      [noscoSettings, availability] = await Promise.all([
+        window.maple.semantic.getSettings(),
+        window.maple.semantic.checkAvailability(),
+      ]);
+    } catch (error) {
+      pdfError = errorMessage(error);
+    } finally {
+      checkingPdf = false;
+    }
+  }
+
   async function check() {
+    if (checking || installingTypst) return;
     checking = true;
+    typstError = '';
     try {
       typst = await window.maple.typst.checkAvailability();
     } catch (error) {
@@ -85,15 +141,48 @@
     }
   }
 
-  $effect(() => {
-    if (open) {
-      void check();
-      untrack(() => {
-        void updatePdfEngine('check');
-        void updateProjectsDir('load');
-      });
-      checkConnector();
+  async function installTypst() {
+    if (installingTypst || checking) return;
+    installingTypst = true;
+    typstProgress = null;
+    typstError = '';
+    try {
+      typst = await window.maple.toolchains.install('typst');
+    } catch (error) {
+      typstError = errorMessage(error);
+    } finally {
+      installingTypst = false;
+      typstProgress = null;
     }
+  }
+
+  async function uninstallTypst() {
+    if (installingTypst || checking) return;
+    checking = true;
+    typstError = '';
+    try {
+      await window.maple.toolchains.uninstall('typst');
+      typst = await window.maple.typst.checkAvailability();
+    } catch (error) {
+      typstError = errorMessage(error);
+    } finally {
+      checking = false;
+    }
+  }
+
+  $effect(() => {
+    if (!open) return;
+    const stopProgress = window.maple?.toolchains.onProgress((event) => {
+      if (event.tool === 'typst') typstProgress = event;
+      else if (event.tool === 'nosco') noscoProgress = event;
+    });
+    void check();
+    untrack(() => {
+      void updatePdfEngine('check');
+      void updateProjectsDir('load');
+    });
+    checkConnector();
+    return () => stopProgress?.();
   });
 </script>
 
@@ -132,20 +221,44 @@
     <div class="flex items-center justify-between gap-2">
       <span>Typst CLI</span>
       <div class="flex items-center gap-1.5">
-        <span class="text-xs text-muted-foreground" role="status">{checking ? 'Checking…' : typst?.available ? (typst.version ?? 'Available') : 'Unavailable'}</span>
-        <Button size="sm" disabled={checking} onclick={() => void check()}>Check again</Button>
+        <span class="text-xs tabular-nums text-muted-foreground" role="status">
+          {installingTypst
+            ? formatToolchainProgress(typstProgress, 'Installing Typst…')
+            : checking
+              ? 'Checking…'
+              : typst?.available
+                ? (typst.version ?? 'Available')
+                : 'Unavailable'}
+        </span>
+        {#if !installingTypst && typst && !typst.available}
+          <Button size="sm" variant="outline" disabled={checking} onclick={() => void installTypst()}>Install Typst</Button>
+        {:else if !installingTypst && typst?.available && typst.managed}
+          <Button size="sm" disabled={checking} onclick={() => void uninstallTypst()}>Remove</Button>
+        {/if}
+        <Button size="sm" disabled={checking || installingTypst} onclick={() => void check()}>Check again</Button>
       </div>
     </div>
-    {#if !checking && typst?.error}<p class="text-xs wrap-break-word text-muted-foreground">{typst.error}</p>{/if}
+    {#if typstError}
+      <p role="alert" class="wrap-break-word text-xs text-destructive">{typstError}</p>
+    {:else if !checking && !installingTypst && typst?.error}
+      <p class="text-xs wrap-break-word text-muted-foreground">{typst.error}</p>
+    {/if}
     <div class="flex items-center justify-between gap-2">
       <span>PDF engine</span>
       <div class="flex items-center gap-1.5">
-        <span class="text-xs text-muted-foreground" role="status">
-          {checkingPdf ? 'Checking…' : availability?.available
-            ? ['Nosco', availability.version].filter(Boolean).join(' ') + (availability.modelMode === 'header' ? ' · Header only' : '')
-            : 'Not found · Fallback active'}
+        <span class="text-xs tabular-nums text-muted-foreground" role="status">
+          {installingNosco
+            ? formatToolchainProgress(noscoProgress, 'Installing Nosco…')
+            : checkingPdf
+              ? 'Checking…'
+              : availability?.available
+                ? ['Nosco', availability.version].filter(Boolean).join(' ') + (availability.modelMode === 'header' ? ' · Header only' : '')
+                : 'Not found · Fallback active'}
         </span>
-        <Button size="sm" disabled={checkingPdf} onclick={() => void updatePdfEngine('check')}>Check again</Button>
+        {#if !installingNosco && needsNoscoInstall}
+          <Button size="sm" variant="outline" disabled={checkingPdf} onclick={() => void installNosco()}>Install Nosco</Button>
+        {/if}
+        <Button size="sm" disabled={checkingPdf || installingNosco} onclick={() => void updatePdfEngine('check')}>Check again</Button>
       </div>
     </div>
     <details bind:open={locationsOpen} class="text-xs text-muted-foreground">
@@ -160,10 +273,15 @@
               <div>{location.label}</div>
               <div class="wrap-break-word font-mono text-2xs">{location.path ?? 'Automatic'}</div>
             </div>
-            <Button size="sm" disabled={checkingPdf} aria-label={`Browse for ${location.label.toLowerCase()}`} onclick={() => void updatePdfEngine(location.key)}>Browse…</Button>
+            <Button size="sm" disabled={checkingPdf || installingNosco} aria-label={`Browse for ${location.label.toLowerCase()}`} onclick={() => void updatePdfEngine(location.key)}>Browse…</Button>
           </div>
         {/each}
-        <Button size="sm" class="justify-self-end" disabled={checkingPdf} onclick={() => void updatePdfEngine('reset')}>Reset</Button>
+        <div class="flex items-center justify-end gap-1.5">
+          {#if availability?.managed}
+            <Button size="sm" disabled={checkingPdf || installingNosco} aria-label="Remove managed Nosco" onclick={() => void uninstallNosco()}>Remove</Button>
+          {/if}
+          <Button size="sm" disabled={checkingPdf || installingNosco} onclick={() => void updatePdfEngine('reset')}>Reset</Button>
+        </div>
       </div>
     </details>
     {#if pdfError}<p role="alert" class="wrap-break-word text-xs text-destructive">{pdfError}</p>{/if}

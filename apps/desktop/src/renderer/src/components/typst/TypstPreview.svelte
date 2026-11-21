@@ -2,7 +2,11 @@
   import type { TypstCompileResult } from '@maple/shared';
   import { CircleX, Download, Minus, Plus, RotateCw } from 'lucide-svelte';
   import { tick } from 'svelte';
+  import type { ToolchainProgressEvent } from '../../../../shared/ipc';
+  import { errorMessage } from '../../lib/stores/workbench.svelte';
+  import { formatToolchainProgress } from '../../lib/toolchain-progress';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
+  import Button from '../ui/Button.svelte';
 
   interface Props {
     filePath: string;
@@ -24,9 +28,61 @@
   let scroll = $state<HTMLDivElement>();
   let width = $state(0);
   let zoom = $state<'width' | number>('width');
+  let typstMissing = $state(false);
+  let installingTypst = $state(false);
+  let installProgress = $state<ToolchainProgressEvent | null>(null);
+  let installError = $state('');
   let fit = $derived(pages.length ? Math.max(10, Math.floor((width - 48) / Math.max(...pages.map((page) => page.width)) * 100)) : 100);
   let percent = $derived(zoom === 'width' ? fit : zoom);
   let failed = $derived(compileResult?.success === false);
+
+  $effect(() => {
+    const result = compileResult;
+    if (!result || result.success) {
+      typstMissing = false;
+      installError = '';
+      return;
+    }
+    let cancelled = false;
+    void window.maple?.typst
+      .checkAvailability()
+      .then((status) => {
+        if (!cancelled) typstMissing = !status.available;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  $effect(() => {
+    if (!installingTypst) return;
+    return window.maple?.toolchains.onProgress((event) => {
+      if (event.tool === 'typst') installProgress = event;
+    });
+  });
+
+  async function installTypst() {
+    if (installingTypst) return;
+    installingTypst = true;
+    installProgress = null;
+    installError = '';
+    try {
+      const status = await window.maple.toolchains.install('typst');
+      if (status.available) {
+        typstMissing = false;
+        onRecompile?.(filePath);
+      } else {
+        typstMissing = true;
+        installError = status.error ?? 'Typst could not be started after installation.';
+      }
+    } catch (error) {
+      installError = errorMessage(error);
+    } finally {
+      installingTypst = false;
+      installProgress = null;
+    }
+  }
 
   $effect(() => {
     const path = filePath;
@@ -122,7 +178,7 @@
     </div>
     <div class="flex items-center gap-0.5">
       <button type="button" class="flex h-6 items-center gap-1 rounded-sm px-1.5 text-xs hover:bg-accent disabled:opacity-50" title="Export PDF" aria-label="Export PDF" disabled={compiling || !pages.length || failed} onclick={() => onExportPdf(filePath)}><Download size={14} /><span class="hidden sm:inline">Export PDF</span></button>
-      <button type="button" class={icon} title="Recompile" aria-label="Recompile" disabled={compiling || !onRecompile} onclick={() => onRecompile?.(filePath)}><RotateCw size={14} /></button>
+      <button type="button" class={icon} title="Recompile" aria-label="Recompile" disabled={compiling || installingTypst || !onRecompile} onclick={() => onRecompile?.(filePath)}><RotateCw size={14} /></button>
     </div>
   </div>
 
@@ -133,9 +189,19 @@
       </div>
     {/if}
     {#if failed && pages.length}
-      <button type="button" class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover hover:bg-accent" onclick={() => onOpenDiagnostics?.()}>
-        <CircleX size={12} class="text-destructive" />Showing last successful build
-      </button>
+      {#if typstMissing}
+        <div class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-2 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover">
+          <CircleX size={12} class="text-destructive" />
+          <span class="tabular-nums">{installingTypst ? formatToolchainProgress(installProgress, 'Installing Typst…') : 'Typst CLI unavailable'}</span>
+          {#if !installingTypst}
+            <button type="button" class="rounded-sm px-1 text-maple-link hover:bg-accent" onclick={() => void installTypst()}>Install Typst</button>
+          {/if}
+        </div>
+      {:else}
+        <button type="button" class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover hover:bg-accent" onclick={() => onOpenDiagnostics?.()}>
+          <CircleX size={12} class="text-destructive" />Showing last successful build
+        </button>
+      {/if}
     {/if}
     <div class="h-full overflow-auto bg-maple-canvas" bind:this={scroll} bind:clientWidth={width} onscroll={trackPage}>
       {#if pages.length}
@@ -146,8 +212,20 @@
         </div>
       {:else}
         <div class="grid h-full place-content-center justify-items-center gap-2 p-6 text-center text-xs text-muted-foreground" role="status">
-          {compiling ? 'Compiling Typst…' : failed ? 'The Typst file could not compile.' : 'No preview yet.'}
-          {#if failed && onOpenDiagnostics}<button type="button" class="rounded-sm px-2 py-1 text-maple-link hover:bg-accent" onclick={onOpenDiagnostics}>Open diagnostics</button>{/if}
+          {#if installingTypst}
+            <span class="tabular-nums">{formatToolchainProgress(installProgress, 'Installing Typst…')}</span>
+          {:else if compiling}
+            Compiling Typst…
+          {:else if failed && typstMissing}
+            <span>Typst CLI is not installed.</span>
+            <Button size="sm" variant="outline" onclick={() => void installTypst()}>Install Typst</Button>
+            {#if installError}<p role="alert" class="max-w-xs wrap-break-word text-xs text-destructive">{installError}</p>{/if}
+          {:else if failed}
+            The Typst file could not compile.
+            {#if onOpenDiagnostics}<button type="button" class="rounded-sm px-2 py-1 text-maple-link hover:bg-accent" onclick={onOpenDiagnostics}>Open diagnostics</button>{/if}
+          {:else}
+            No preview yet.
+          {/if}
         </div>
       {/if}
     </div>

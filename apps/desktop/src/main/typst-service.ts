@@ -73,27 +73,82 @@ export function parseTypstDiagnostics(stderr: string): TypstDiagnostic[] {
   return diagnostics;
 }
 
+export interface TypstServiceOptions {
+  getManagedBinary?: () => Promise<string | undefined> | string | undefined;
+  env?: NodeJS.ProcessEnv;
+}
+
 export class TypstService {
   constructor(
     private readonly getProjectPath: () => string | Promise<string>,
     private readonly binary = 'typst',
+    private readonly options: TypstServiceOptions = {},
   ) {}
 
   async checkAvailability(): Promise<TypstAvailability> {
+    const execOptions = {
+      env: this.options.env,
+      timeout: 5000,
+      windowsHide: true,
+    };
+    if (this.binary !== 'typst') {
+      try {
+        const { stdout } = await exec(this.binary, ['--version'], execOptions);
+        return {
+          available: true,
+          version: stdout.trim(),
+          binaryPath: this.binary,
+          managed: false,
+        };
+      } catch (error) {
+        return {
+          available: false,
+          binaryPath: this.binary,
+          managed: false,
+          error: this.failure(error),
+        };
+      }
+    }
+
     try {
-      const { stdout } = await exec(this.binary, ['--version'], {
-        timeout: 5000,
-        windowsHide: true,
-      });
-      return { available: true, version: stdout.trim() };
-    } catch (error) {
-      return { available: false, error: this.failure(error) };
+      const { stdout } = await exec('typst', ['--version'], execOptions);
+      return {
+        available: true,
+        version: stdout.trim(),
+        binaryPath: 'typst',
+        managed: false,
+      };
+    } catch (pathError) {
+      const managed = await this.options.getManagedBinary?.();
+      if (managed) {
+        try {
+          const { stdout } = await exec(managed, ['--version'], execOptions);
+          return {
+            available: true,
+            version: stdout.trim(),
+            binaryPath: managed,
+            managed: true,
+          };
+        } catch (managedError) {
+          return {
+            available: false,
+            binaryPath: managed,
+            managed: false,
+            error: this.failure(managedError),
+          };
+        }
+      }
+      return {
+        available: false,
+        managed: false,
+        error: this.failure(pathError),
+      };
     }
   }
 
   private failure(error: unknown): string {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return 'The Typst CLI was not found. Install typst and make it available on PATH.';
+      return 'The Typst CLI was not found. Install Typst in Settings or make typst available on PATH.';
     }
     return error instanceof Error ? error.message : String(error);
   }
@@ -108,6 +163,7 @@ export class TypstService {
     const args = ['compile', '--root', root, '--format', format, input, output];
     const options = {
       cwd: root,
+      env: this.options.env,
       timeout: 60_000,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
@@ -121,7 +177,21 @@ export class TypstService {
       return diagnostics;
     };
     try {
-      const { stderr } = await exec(this.binary, args, options);
+      let stderr: string;
+      try {
+        ({ stderr } = await exec(this.binary, args, options));
+      } catch (error) {
+        if (
+          this.binary === 'typst' &&
+          (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+        ) {
+          const managed = await this.options.getManagedBinary?.();
+          if (managed) ({ stderr } = await exec(managed, args, options));
+          else throw error;
+        } else {
+          throw error;
+        }
+      }
       return { success: true, diagnostics: parse(stderr) };
     } catch (error) {
       const stderr = (error as { stderr?: string })?.stderr ?? '';

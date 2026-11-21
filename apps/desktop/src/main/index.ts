@@ -6,6 +6,7 @@ import {
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
+  TOOLCHAIN_PROGRESS,
 } from '../shared/ipc';
 import { ConnectorServer } from './connector-server';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
@@ -13,6 +14,7 @@ import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
+import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 
 let mainWindow: BrowserWindow | undefined;
@@ -75,8 +77,14 @@ if (!app.requestSingleInstanceLock()) {
       const registryDir = app.getPath('userData');
       const defaultProjectsDir = join(app.getPath('documents'), 'Maple');
       const settings = new SettingsStore(registryDir);
+      const toolchains = new ToolchainManager(registryDir, {
+        onProgress: (event) =>
+          mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event),
+      });
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
+        getManagedBinary: () => toolchains.getInstalledNoscoBinary(),
+        getManagedModelsDir: () => toolchains.getInstalledNoscoModelsDir(),
         resourcesPath: process.resourcesPath,
       });
       const projects = new ProjectManager({
@@ -99,7 +107,9 @@ if (!app.requestSingleInstanceLock()) {
       const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
         mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event),
       );
-      const typst = new TypstService(() => projects.getActivePath());
+      const typst = new TypstService(() => projects.getActivePath(), 'typst', {
+        getManagedBinary: () => toolchains.getInstalledTypstBinary(),
+      });
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
         onError: (error) => console.warn('Maple connector:', error.message),
@@ -112,6 +122,7 @@ if (!app.requestSingleInstanceLock()) {
         settings,
         nosco,
         semanticIndex,
+        toolchains,
         defaultProjectsDir,
       );
       await connector.start();

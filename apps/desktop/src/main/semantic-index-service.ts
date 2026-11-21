@@ -439,7 +439,9 @@ export class SemanticIndexService {
     }
   }
 
-  async indexProjectInBackground(): Promise<void> {
+  async indexProjectInBackground(options?: {
+    upgradeFallback?: boolean;
+  }): Promise<void> {
     const project = await this.projects.getActiveProjectContext();
     if (!project) return;
     const active = this.useProject(project);
@@ -447,7 +449,12 @@ export class SemanticIndexService {
       project.sources
         .map(async (source) => {
           const pdf = await this.resolvePdf(project, source);
-          if (pdf && !(await this.readCachedIndex(active, pdf.sha256)))
+          if (!pdf) return;
+          const cached = await this.readCachedIndex(active, pdf.sha256);
+          if (
+            !cached ||
+            (options?.upgradeFallback && cached.engine !== 'nosco')
+          )
             await this.index(project, source, false, active);
         })
         .map((task) => task.catch(console.warn)),

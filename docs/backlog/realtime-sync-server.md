@@ -71,6 +71,13 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
   - Keep the server **CRDT-blind for business logic** and tag wire frames with `{ encryption: 'none' | 'e2ee-v1', epoch, seq, payload }` (and project-scoped `blobId`s). In `'none'` mode, an optional background Loro compaction worker periodically merges tail updates into shallow snapshots for fast joins; in a future opt-in `'e2ee-v1'` mode, clients encrypt payloads and upload compacted snapshots without changing the wire protocol.
 - **Server-configurable limits & GC:** Configurable per-server max blob size, per-project/user storage quotas, and unreferenced blob garbage-collection grace period (protecting offline clients that reconnect later).
 
+### 6. Server Tech Stack
+
+- **Runtime & HTTP/WS:** **Bun** + **Elysia** (leveraging `Bun.serve` native WebSocket pub/sub `ws.subscribe`/`publish`, `bun:sqlite`, `Bun.s3`, and optional `bun build --compile` single-binary distribution). Keep the sync WebSocket route raw binary (`Uint8Array`) and stream `PUT /blobs/:blobId` directly to storage without JSON buffering.
+- **Auth:** **Better Auth** with Drizzle adapter (`provider: 'sqlite'` for self-hosted, `'pg'` for managed) and the **`bearer()` plugin** (plus short-lived WS upgrade tickets) so Electron (`safeStorage` OS keychain) and future mobile clients authenticate cleanly without relying on browser cookies. Store project-level roles (`owner` / `editor` / `viewer`) in a dedicated `project_members` table rather than the SaaS `organization` plugin.
+- **Database & Storage:** **Drizzle ORM** + **`bun:sqlite`** (initialized with `WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`) behind a narrow `MetadataStore` repository interface (~15–20 methods), since Drizzle schemas differ between `sqlite-core` and `pg-core`. Local filesystem `BlobStore` for self-hosted; swap to Drizzle Postgres + S3/R2 (`Bun.s3` / presigned URLs) for the managed service.
+- **Concurrency & error handling:** Plain idiomatic TypeScript (`async/await`, `AbortController`, discriminated result unions, explicit reconnect/upload state machines) matching the rest of the monorepo—avoiding `Effect.ts` to prevent Promise-wrapping friction with Elysia, Better Auth, and Drizzle.
+
 ---
 
 ## Phased Implementation Plan
@@ -87,10 +94,10 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 - Validate with deterministic in-memory multi-client sync + conflict tests in `bun test`.
 
 ### Phase 2 — `apps/sync-server` (Self-Hosted First)
-- Build `apps/sync-server` in Bun/TypeScript with pluggable `MetadataStore` (SQLite WAL default) and `BlobStore` (local filesystem default).
-- Implement user accounts, sessions, project RBAC (`owner` / `editor` / `viewer`), invites, instant revocation, configurable quotas, and blob GC grace period.
-- Implement multiplexed WebSocket room relay (`/v1/projects/:projectId/ws`) with monotonic `seq` catch-up, ephemeral presence broadcast, background Loro shallow-snapshot compaction, and CAS blob endpoints (`/v1/projects/:projectId/blobs/:blobId`).
-- Package as a single-command Docker image for zero-friction self-hosting.
+- Build `apps/sync-server` with **Bun + Elysia + Better Auth + Drizzle** behind pluggable `MetadataStore` (`bun:sqlite` WAL default) and `BlobStore` (local filesystem default).
+- Implement user accounts, bearer/ticket auth, `project_members` RBAC (`owner` / `editor` / `viewer`), invites, instant revocation, configurable quotas, and blob GC grace period.
+- Implement multiplexed binary WebSocket room relay (`/v1/projects/:projectId/ws`) using `Bun.serve` pub/sub with monotonic `seq` catch-up, ephemeral presence broadcast, background Loro shallow-snapshot compaction, and streaming CAS blob endpoints (`/v1/projects/:projectId/blobs/:blobId`).
+- Package as a single-command Docker image (and optional compiled Bun binary) for zero-friction self-hosting.
 
 ### Phase 3 — Desktop Realtime Collaboration & Quiet UX
 - Wire `loro-codemirror` + `EphemeralStore` into `NoteEditor.svelte` and `TypstEditor.svelte` over Electron binary IPC, styled quietly per `docs/design-spec.md`.
@@ -99,7 +106,7 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 - Add *Share / Sync project…* in the project menu & Command Palette, `maple://join/...` deep-link onboarding into managed or custom folders, and quiet connection/sync indicators (no global status bar).
 
 ### Phase 4 — Managed Service & Optional Future Extensions
-- Implement Postgres `MetadataStore` and S3/R2 presigned-URL `BlobStore` adapters in `apps/sync-server`.
+- Implement Drizzle Postgres `MetadataStore` (flipping Better Auth to `provider: 'pg'`) and S3/R2 presigned-URL `BlobStore` adapters in `apps/sync-server`.
 - Add optional v2 opt-in per-project E2EE (`encryption: 'e2ee-v1'`) using the existing frame envelope and client-side compaction if user demand warrants it.
 
 ---
