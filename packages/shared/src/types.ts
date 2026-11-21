@@ -92,9 +92,15 @@ export interface SourceItem {
   updatedAt: string;
 }
 
-export interface ProjectData {
+export interface ProjectFileData {
   meta: ProjectMeta;
   collections: Collection[];
+  noteCollections: Collection[];
+  /** Relative note path (e.g. notes/ideas.md) -> explicit collection IDs. */
+  noteCollectionIds: Record<string, string[]>;
+}
+
+export interface ProjectData extends ProjectFileData {
   sources: SourceItem[];
 }
 
@@ -104,6 +110,10 @@ export interface NoteSummary {
   name: string;
   title: string;
   sourceId?: string;
+  /** Explicit collection IDs assigned directly to this note (note collections or citation collections). */
+  collectionIds: string[];
+  /** Mirrored citation collection IDs derived from the linked source's collectionIds. */
+  mirroredCollectionIds: string[];
   updatedAt: string;
 }
 

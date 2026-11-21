@@ -42,6 +42,7 @@ import {
   type PdfHighlight,
   type PdfImportResult,
   type ProjectData,
+  type ProjectFileData,
   type ProjectRegistryEntry,
   parseMapleLink,
   removeHighlightFromMarkdown,
@@ -71,6 +72,7 @@ import type { NoscoService } from './nosco-service';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import {
   atomicWrite,
+  canonicalJson,
   commitFiles,
   computeFileSha256,
   type FileChange,
@@ -234,6 +236,53 @@ async function listFiles(
   return files.sort((left, right) => left.localeCompare(right));
 }
 
+function sortedUniqueIds(ids: string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+function normalizeNoteCollectionIds(
+  map: Record<string, string[]>,
+): Record<string, string[]> {
+  const normalized: Record<string, string[]> = {};
+  for (const path of Object.keys(map).sort()) {
+    const ids = sortedUniqueIds(map[path] ?? []);
+    if (ids.length) normalized[path] = ids;
+  }
+  return normalized;
+}
+
+function projectFileData(data: ProjectData): ProjectFileData {
+  return {
+    meta: data.meta,
+    collections: data.collections,
+    noteCollections: data.noteCollections,
+    noteCollectionIds: normalizeNoteCollectionIds(data.noteCollectionIds),
+  };
+}
+
+function sourceDataPath(id: string): string {
+  return `.maple/sources/${id}.json`;
+}
+
+function validateNoteCollectionId(project: ProjectData, id: string) {
+  if (
+    !project.noteCollections.some((entry) => entry.id === id) &&
+    !project.collections.some((entry) => entry.id === id)
+  ) {
+    throw new Error('Collection not found.');
+  }
+}
+
+function validateNoteCollectionIds(
+  project: ProjectData,
+  collectionIds: string[],
+): string[] {
+  if (!Array.isArray(collectionIds))
+    throw new Error('Collections must be an array.');
+  for (const id of collectionIds) validateNoteCollectionId(project, id);
+  return sortedUniqueIds(collectionIds);
+}
+
 function validateSource(project: ProjectData, source: SourceItem) {
   if (
     !Array.isArray(source.authors) ||
@@ -244,7 +293,7 @@ function validateSource(project: ProjectData, source: SourceItem) {
   }
   for (const id of source.collectionIds)
     findById(project.collections, id, 'Collection');
-  source.collectionIds = [...new Set(source.collectionIds)];
+  source.collectionIds = sortedUniqueIds(source.collectionIds);
 }
 
 function validateHighlight(highlight: PdfHighlight) {
@@ -442,22 +491,96 @@ export class ProjectManager {
     return stored === undefined ? [] : JSON.parse(stored);
   }
 
-  private async load(path: string): Promise<OpenProject> {
+  private async load(
+    path: string,
+    includeSources = true,
+  ): Promise<OpenProject> {
     const root = await realpath(path);
-    const data: ProjectData = JSON.parse(
+    const file = JSON.parse(
       await readFile(await projectPath(root, projectFile), 'utf8'),
-    );
+    ) as Partial<ProjectFileData>;
     if (
-      typeof data.meta?.id !== 'string' ||
-      !data.meta.id ||
-      typeof data.meta.name !== 'string' ||
-      typeof data.meta.createdAt !== 'string' ||
-      !Array.isArray(data.collections) ||
-      !Array.isArray(data.sources)
+      typeof file.meta?.id !== 'string' ||
+      !file.meta.id ||
+      typeof file.meta.name !== 'string' ||
+      typeof file.meta.createdAt !== 'string' ||
+      !Array.isArray(file.collections) ||
+      !Array.isArray(file.noteCollections) ||
+      !file.noteCollectionIds ||
+      typeof file.noteCollectionIds !== 'object' ||
+      Array.isArray(file.noteCollectionIds) ||
+      Object.values(file.noteCollectionIds).some(
+        (ids) =>
+          !Array.isArray(ids) || ids.some((id) => typeof id !== 'string'),
+      )
     ) {
       throw new Error('Invalid Maple project.');
     }
-    return { path: root, data };
+    const sources: SourceItem[] = [];
+    if (includeSources) {
+      const sourcesDir = join(root, '.maple/sources');
+      const dirInfo = await fileInfo(sourcesDir);
+      if (dirInfo?.isSymbolicLink())
+        throw new Error('Symbolic links are unsupported: .maple/sources');
+      if (dirInfo?.isDirectory()) {
+        const entries = await readdir(sourcesDir, { withFileTypes: true });
+        const loaded = await Promise.all(
+          entries
+            .filter(
+              (entry) =>
+                !entry.name.startsWith('.maple-') &&
+                extname(entry.name).toLowerCase() === '.json',
+            )
+            .map(async (entry) => {
+              const absolute = await projectPath(
+                root,
+                `.maple/sources/${entry.name}`,
+                'sourceData',
+              );
+              const source = JSON.parse(
+                await readFile(absolute, 'utf8'),
+              ) as Partial<SourceItem>;
+              if (
+                typeof source.id !== 'string' ||
+                source.id !== basename(entry.name, '.json') ||
+                typeof source.title !== 'string' ||
+                !Array.isArray(source.authors) ||
+                !Array.isArray(source.tags) ||
+                !Array.isArray(source.collectionIds) ||
+                !Array.isArray(source.highlights)
+              ) {
+                throw new Error(`Invalid source metadata: ${entry.name}`);
+              }
+              return {
+                ...(source as SourceItem),
+                collectionIds: sortedUniqueIds(source.collectionIds),
+              };
+            }),
+        );
+        loaded.sort((left, right) =>
+          left.createdAt < right.createdAt
+            ? -1
+            : left.createdAt > right.createdAt
+              ? 1
+              : left.id < right.id
+                ? -1
+                : left.id > right.id
+                  ? 1
+                  : 0,
+        );
+        sources.push(...loaded);
+      }
+    }
+    return {
+      path: root,
+      data: {
+        meta: file.meta,
+        collections: file.collections,
+        noteCollections: file.noteCollections,
+        noteCollectionIds: normalizeNoteCollectionIds(file.noteCollectionIds),
+        sources,
+      },
+    };
   }
 
   private async registryWithProject(
@@ -475,7 +598,8 @@ export class ProjectManager {
     project: OpenProject,
     path: string,
     content?: string,
-    sourceIds?: Map<string, string>,
+    sourcesByNotePath?: Map<string, SourceItem>,
+    validIds?: { citation: Set<string>; all: Set<string> },
   ): Promise<NoteSummary> {
     const absolute = await projectPath(project.path, path, 'notes');
     const info = await fileInfo(absolute);
@@ -492,14 +616,36 @@ export class ProjectManager {
       };
       if (project === this.active) this.noteSummaryCache.set(path, cached);
     }
+    const citationIds =
+      validIds?.citation ??
+      new Set(project.data.collections.map(({ id }) => id));
+    const allIds =
+      validIds?.all ??
+      new Set([
+        ...citationIds,
+        ...project.data.noteCollections.map(({ id }) => id),
+      ]);
+    const linkedSource = sourcesByNotePath
+      ? sourcesByNotePath.get(path)
+      : project.data.sources.find((source) => source.notePath === path);
+    const mirroredCollectionIds = linkedSource
+      ? sortedUniqueIds(
+          linkedSource.collectionIds.filter((id) => citationIds.has(id)),
+        )
+      : [];
+    const collectionIds = sortedUniqueIds(
+      (project.data.noteCollectionIds[path] ?? []).filter((id) =>
+        allIds.has(id),
+      ),
+    );
     return {
       path,
       name,
       title: cached.title,
       updatedAt: cached.updatedAt,
-      sourceId: sourceIds
-        ? sourceIds.get(path)
-        : project.data.sources.find((source) => source.notePath === path)?.id,
+      sourceId: linkedSource?.id,
+      collectionIds,
+      mirroredCollectionIds,
     };
   }
 
@@ -511,14 +657,22 @@ export class ProjectManager {
         if (!existing.has(path)) this.noteSummaryCache.delete(path);
       }
     }
-    const sourceIds = new Map<string, string>();
+    const sourcesByNotePath = new Map<string, SourceItem>();
     for (const source of project.data.sources) {
-      if (source.notePath && !sourceIds.has(source.notePath))
-        sourceIds.set(source.notePath, source.id);
+      if (source.notePath && !sourcesByNotePath.has(source.notePath))
+        sourcesByNotePath.set(source.notePath, source);
     }
+    const citation = new Set(project.data.collections.map(({ id }) => id));
+    const all = new Set([
+      ...citation,
+      ...project.data.noteCollections.map(({ id }) => id),
+    ]);
     return Promise.all(
       paths.map((path) =>
-        this.noteSummary(project, path, undefined, sourceIds),
+        this.noteSummary(project, path, undefined, sourcesByNotePath, {
+          citation,
+          all,
+        }),
       ),
     );
   }
@@ -590,14 +744,60 @@ export class ProjectManager {
       updatedPdfHashes?: ReadonlySet<string>;
     },
   ) {
-    data.meta.updatedAt = now();
-    const metadata = await projectPath(project.path, projectFile);
+    data.noteCollectionIds = normalizeNoteCollectionIds(data.noteCollectionIds);
+    for (const source of data.sources)
+      source.collectionIds = sortedUniqueIds(source.collectionIds);
+
+    const previousFile = projectFileData(project.data);
+    const nextFile = projectFileData(data);
+    const projectFileChanged = !isDeepStrictEqual(
+      { ...previousFile, meta: { ...previousFile.meta, updatedAt: '' } },
+      { ...nextFile, meta: { ...nextFile.meta, updatedAt: '' } },
+    );
+    const pending: FileChange[] = [...files];
+    if (projectFileChanged) {
+      data.meta.updatedAt = now();
+      pending.push({
+        path: await projectPath(project.path, projectFile),
+        content: canonicalJson(projectFileData(data)),
+      });
+    }
+
+    const previousSources = new Map(
+      project.data.sources.map((source) => [source.id, source]),
+    );
+    const nextSources = new Map(
+      data.sources.map((source) => [source.id, source]),
+    );
+    for (const [id, source] of nextSources) {
+      if (!isDeepStrictEqual(previousSources.get(id), source)) {
+        pending.push({
+          path: await projectPath(
+            project.path,
+            sourceDataPath(id),
+            'sourceData',
+          ),
+          content: canonicalJson(source),
+        });
+      }
+    }
+    for (const id of previousSources.keys()) {
+      if (!nextSources.has(id)) {
+        pending.push({
+          path: await projectPath(
+            project.path,
+            sourceDataPath(id),
+            'sourceData',
+          ),
+        });
+      }
+    }
     if (sourcesChanged)
-      files.push({
+      pending.push({
         path: await projectPath(project.path, 'references.bib'),
         content: generateBibtex(data.sources),
       });
-    await commitFiles([...files, { path: metadata, content: json(data) }]);
+    if (pending.length) await commitFiles(pending);
     project.data = data;
     if (changes?.note)
       await this.noteSummary(project, changes.note.path, changes.note.content);
@@ -641,7 +841,7 @@ export class ProjectManager {
     if (await fileInfo(await projectPath(root, projectFile)))
       throw new Error('A Maple project already exists in this folder.');
     const createdAt = now();
-    const project = {
+    const project: OpenProject = {
       path: root,
       data: {
         meta: {
@@ -652,6 +852,8 @@ export class ProjectManager {
           version: 1,
         },
         collections: [],
+        noteCollections: [],
+        noteCollectionIds: {},
         sources: [],
       },
     };
@@ -659,23 +861,28 @@ export class ProjectManager {
       projectPath(root, 'references.bib'),
       projectPath(root, 'typst/main.typ', 'typst'),
       projectPath(root, projectFile),
+      projectPath(root, '.maple/sources/.maple-init'),
       projectPath(root, 'sources/.maple-init'),
       projectPath(root, 'notes/.maple-init'),
     ]);
-    const [bib, starter, metadata, sources, notes] = paths;
+    const [bib, starter, metadata, sourceDataDir, sources, notes] = paths;
     if ((await fileInfo(bib)) || (await fileInfo(starter))) {
       throw new Error(
         'The folder already contains references.bib or typst/main.typ.',
       );
     }
     await Promise.all([
+      mkdir(dirname(sourceDataDir), { recursive: true }),
       mkdir(dirname(sources), { recursive: true }),
       mkdir(dirname(notes), { recursive: true }),
     ]);
     await commitFiles([
       { path: bib, content: generateBibtex([]) },
       { path: starter, content: starterTypst },
-      { path: metadata, content: json(project.data) },
+      {
+        path: metadata,
+        content: canonicalJson(projectFileData(project.data)),
+      },
       {
         path: this.registryPath,
         content: await this.registryWithProject(root, project.data.meta),
@@ -733,7 +940,7 @@ export class ProjectManager {
     const discovered = (await this.discoverManagedProjects()).find(
       ({ data }) => data.meta.id === projectId,
     );
-    if (discovered) return discovered;
+    if (discovered) return this.load(discovered.path);
     if (project) throw new Error('The project in this folder has changed.');
     if (loadError && !isMissing(loadError)) throw loadError;
     throw new Error('Recent project not found.');
@@ -753,7 +960,7 @@ export class ProjectManager {
     const projects: OpenProject[] = [];
     for (const child of children) {
       if (!child.isDirectory()) continue;
-      const project = await this.load(join(root, child.name)).catch(
+      const project = await this.load(join(root, child.name), false).catch(
         () => undefined,
       );
       if (project && isInsideDir(project.path, root)) projects.push(project);
@@ -883,7 +1090,9 @@ export class ProjectManager {
       }
       for (const entry of entries) {
         if (entry.id === this.active?.data.meta.id) continue;
-        const project = await this.load(entry.path).catch(() => undefined);
+        const project = await this.load(entry.path, false).catch(
+          () => undefined,
+        );
         if (project?.data.meta.id !== entry.id) continue;
         projects.push({
           id: entry.id,
@@ -906,7 +1115,7 @@ export class ProjectManager {
   }
 
   private validateParent(
-    data: ProjectData,
+    collections: Collection[],
     parentId?: string | null,
     childId?: string,
   ) {
@@ -915,11 +1124,16 @@ export class ProjectManager {
       if (visited.has(parentId))
         throw new Error('A collection cannot contain itself.');
       visited.add(parentId);
-      parentId = findById(
-        data.collections,
-        parentId,
-        'Parent collection',
-      ).parentId;
+      parentId = findById(collections, parentId, 'Parent collection').parentId;
+    }
+  }
+
+  private removeNoteCollectionRefs(data: ProjectData, id: string) {
+    for (const [notePath, ids] of Object.entries(data.noteCollectionIds)) {
+      if (!ids.includes(id)) continue;
+      const next = ids.filter((collectionId) => collectionId !== id);
+      if (next.length) data.noteCollectionIds[notePath] = next;
+      else delete data.noteCollectionIds[notePath];
     }
   }
 
@@ -927,7 +1141,7 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       const data = structuredClone(project.data);
-      this.validateParent(data, input.parentId);
+      this.validateParent(data.collections, input.parentId);
       const collection = {
         id: randomUUID(),
         name: requiredName(input.name),
@@ -951,7 +1165,7 @@ export class ProjectManager {
       if (changes.name !== undefined)
         collection.name = requiredName(changes.name);
       if (changes.parentId !== undefined) {
-        this.validateParent(data, changes.parentId, id);
+        this.validateParent(data.collections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
       await this.save(project, data);
@@ -975,7 +1189,59 @@ export class ProjectManager {
           source.updatedAt = now();
         }
       }
-      await this.save(project, data, [], true);
+      this.removeNoteCollectionRefs(data, id);
+      await this.save(project, data);
+    });
+  }
+
+  addNoteCollection(input: CollectionInput): Promise<Collection> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const data = structuredClone(project.data);
+      this.validateParent(data.noteCollections, input.parentId);
+      const collection = {
+        id: randomUUID(),
+        name: requiredName(input.name),
+        parentId: input.parentId,
+        createdAt: now(),
+      };
+      data.noteCollections.push(collection);
+      await this.save(project, data);
+      return structuredClone(collection);
+    });
+  }
+
+  updateNoteCollection(
+    id: string,
+    changes: Partial<CollectionInput>,
+  ): Promise<Collection> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const data = structuredClone(project.data);
+      const collection = findById(data.noteCollections, id, 'Note collection');
+      if (changes.name !== undefined)
+        collection.name = requiredName(changes.name);
+      if (changes.parentId !== undefined) {
+        this.validateParent(data.noteCollections, changes.parentId, id);
+        collection.parentId = changes.parentId;
+      }
+      await this.save(project, data);
+      return structuredClone(collection);
+    });
+  }
+
+  deleteNoteCollection(id: string): Promise<void> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const data = structuredClone(project.data);
+      const collection = findById(data.noteCollections, id, 'Note collection');
+      data.noteCollections = data.noteCollections.filter(
+        (entry) => entry.id !== id,
+      );
+      for (const child of data.noteCollections)
+        if (child.parentId === id) child.parentId = collection.parentId;
+      this.removeNoteCollectionRefs(data, id);
+      await this.save(project, data);
     });
   }
 
@@ -1883,6 +2149,7 @@ export class ProjectManager {
     path: string,
     content: string,
     create: boolean,
+    collectionId?: string,
   ) {
     const absolute = await projectPath(project.path, path, kind);
     const exists = Boolean(await fileInfo(absolute));
@@ -1890,6 +2157,8 @@ export class ProjectManager {
       throw new Error(
         create ? `File already exists: ${path}` : `File not found: ${path}`,
       );
+    if (create && kind === 'notes' && collectionId)
+      validateNoteCollectionId(project.data, collectionId);
     const sourceIndex =
       kind === 'notes'
         ? project.data.sources.findIndex(
@@ -1897,9 +2166,26 @@ export class ProjectManager {
           )
         : -1;
     const files = [{ path: absolute, content }];
-    if (sourceIndex >= 0) {
+    if (sourceIndex >= 0 || (create && kind === 'notes' && collectionId)) {
       const data = structuredClone(project.data);
-      data.sources[sourceIndex].notePath = path;
+      if (sourceIndex >= 0) data.sources[sourceIndex].notePath = path;
+      if (create && kind === 'notes' && collectionId) {
+        const isCitationCollection = data.collections.some(
+          (entry) => entry.id === collectionId,
+        );
+        if (sourceIndex >= 0 && isCitationCollection) {
+          data.sources[sourceIndex].collectionIds = sortedUniqueIds([
+            ...data.sources[sourceIndex].collectionIds,
+            collectionId,
+          ]);
+          data.sources[sourceIndex].updatedAt = now();
+        } else {
+          data.noteCollectionIds[path] = sortedUniqueIds([
+            ...(data.noteCollectionIds[path] ?? []),
+            collectionId,
+          ]);
+        }
+      }
       await this.save(project, data, files, false, { note: { path, content } });
     } else {
       await commitFiles(files);
@@ -1914,20 +2200,46 @@ export class ProjectManager {
     path: string,
     content: string,
     create: boolean,
+    collectionId?: string,
   ): Promise<NoteSummary> {
     return this.run(async () => {
       const project = this.requireActive();
-      await this.writeDocument(project, 'notes', path, content, create);
+      await this.writeDocument(
+        project,
+        'notes',
+        path,
+        content,
+        create,
+        collectionId,
+      );
       return this.noteSummary(project, path, content);
     });
   }
 
-  createNote(path: string, content = '') {
-    return this.writeNoteFile(path, content, true);
+  createNote(path: string, content = '', collectionId?: string) {
+    return this.writeNoteFile(path, content, true, collectionId);
   }
 
   writeNote(path: string, content: string) {
     return this.writeNoteFile(path, content, false);
+  }
+
+  updateNoteCollections(
+    path: string,
+    collectionIds: string[],
+  ): Promise<NoteSummary> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const absolute = await projectPath(project.path, path, 'notes');
+      if (!(await fileInfo(absolute)))
+        throw new Error(`Note not found: ${path}`);
+      const data = structuredClone(project.data);
+      const validIds = validateNoteCollectionIds(data, collectionIds);
+      if (validIds.length) data.noteCollectionIds[path] = validIds;
+      else delete data.noteCollectionIds[path];
+      await this.save(project, data);
+      return this.noteSummary(project, path);
+    });
   }
 
   private writeTypst(
@@ -1970,7 +2282,16 @@ export class ProjectManager {
     const data = structuredClone(project.data);
     if (kind === 'notes') {
       for (const source of data.sources) {
-        if (source.notePath === path) source.notePath = newPath;
+        if (source.notePath === path) {
+          if (newPath === undefined) delete source.notePath;
+          else source.notePath = newPath;
+        }
+      }
+      if (Object.hasOwn(data.noteCollectionIds, path)) {
+        const existingIds = data.noteCollectionIds[path];
+        delete data.noteCollectionIds[path];
+        if (newPath !== undefined && existingIds.length)
+          data.noteCollectionIds[newPath] = existingIds;
       }
     }
     await this.save(project, data, files);

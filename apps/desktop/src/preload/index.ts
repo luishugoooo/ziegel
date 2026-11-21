@@ -60,6 +60,11 @@ const maple: MapleApi = {
     update: request('collections', 'update'),
     delete: request('collections', 'delete'),
   },
+  noteCollections: {
+    create: request('noteCollections', 'create'),
+    update: request('noteCollections', 'update'),
+    delete: request('noteCollections', 'delete'),
+  },
   sources: {
     copyFromProject: request('sources', 'copyFromProject'),
     add: request('sources', 'add'),
@@ -98,6 +103,7 @@ const maple: MapleApi = {
     read: request('notes', 'read'),
     create: request('notes', 'create'),
     write: request('notes', 'write'),
+    updateCollections: request('notes', 'updateCollections'),
     rename: request('notes', 'rename'),
     delete: request('notes', 'delete'),
   },

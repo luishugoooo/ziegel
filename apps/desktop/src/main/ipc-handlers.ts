@@ -167,6 +167,11 @@ export function registerIpcHandlers(
       update: (id, changes) => projects.updateCollection(id, changes),
       delete: (id) => projects.deleteCollection(id),
     },
+    noteCollections: {
+      create: (input) => projects.addNoteCollection(input),
+      update: (id, changes) => projects.updateNoteCollection(id, changes),
+      delete: (id) => projects.deleteNoteCollection(id),
+    },
     sources: {
       copyFromProject: (input) => projects.copySourcesFromProject(input),
       add: (input) => projects.addSource({ ...input, localPdfPath: undefined }),
@@ -264,8 +269,11 @@ export function registerIpcHandlers(
     notes: {
       list: () => projects.listNotes(),
       read: (path) => projects.readNote(path),
-      create: (path, content) => projects.createNote(path, content),
+      create: (path, content, collectionId) =>
+        projects.createNote(path, content, collectionId),
       write: (path, content) => projects.writeNote(path, content),
+      updateCollections: (path, collectionIds) =>
+        projects.updateNoteCollections(path, collectionIds),
       rename: (path, newPath) => projects.renameNote(path, newPath),
       delete: (path) => projects.deleteNote(path),
     },

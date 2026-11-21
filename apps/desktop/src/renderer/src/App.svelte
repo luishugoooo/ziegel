@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Collection } from '@maple/shared';
+  import type { Collection, NoteSummary } from '@maple/shared';
   import { Tooltip } from 'bits-ui';
   import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
   import { onMount } from 'svelte';
@@ -43,9 +43,12 @@
   let nameBusy = $state(false);
   let customNameAction = $state<((name: string) => Promise<boolean>) | undefined>();
   let saveName: (name: string) => Promise<boolean>;
-  let collectionToDelete = $state<Collection | null>(null);
+  let collectionToDelete = $state<{ collection: Collection; kind: 'sources' | 'notes' } | null>(null);
   let confirmCollectionDelete = $state(false);
   let deletingCollection = $state(false);
+  let noteToDelete = $state<NoteSummary | null>(null);
+  let confirmNoteDelete = $state(false);
+  let deletingNote = $state(false);
 
   function checkConnector() {
     void window.maple?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
@@ -135,12 +138,13 @@
     }
   }
 
-  function newDocument(kind: 'notes' | 'typst') {
+  function newDocument(kind: 'notes' | 'typst', collectionId?: string) {
     const isNote = kind === 'notes';
     requestName(isNote ? 'New note' : 'New Typst file', isNote ? 'Note name' : 'File name', 'Create', '', async (value) => {
       if (isNote) {
-        const title = value.replace(/\.md$/i, '').split('/').at(-1);
-        const note = await window.maple.notes.create(`notes/${value.replace(/\.md$/i, '')}.md`, `# ${title}\n`);
+        const clean = value.replace(/\.md$/i, '');
+        const title = clean.split('/').at(-1);
+        const note = await window.maple.notes.create(`notes/${clean}.md`, `# ${title}\n`, collectionId);
         workbench.openTab({ kind: 'note', notePath: note.path });
       } else {
         const file = await window.maple.typst.create(`typst/${value.replace(/\.typ$/i, '')}.typ`);
@@ -150,29 +154,60 @@
     });
   }
 
-  function newCollection({ id, name = '', parentId }: CollectionDialogRequest) {
+  function newCollection({ kind, id, name = '', parentId }: CollectionDialogRequest) {
+    const api = kind === 'notes' ? window.maple.noteCollections : window.maple.collections;
     requestName(id ? 'Rename collection' : 'New collection', 'Collection name', id ? 'Rename' : 'Create', name, async (value) => {
-      if (id) await window.maple.collections.update(id, { name: value });
-      else await window.maple.collections.create({ name: value, parentId });
+      if (id) await api.update(id, { name: value });
+      else await api.create({ name: value, parentId });
       return true;
     });
   }
 
-  function deleteCollection(collection: Collection) {
-    collectionToDelete = collection;
+  function deleteCollection(collection: Collection, kind: 'sources' | 'notes') {
+    collectionToDelete = { collection, kind };
     confirmCollectionDelete = true;
   }
 
   async function removeCollection() {
-    const collection = collectionToDelete;
-    if (!collection) return;
+    const target = collectionToDelete;
+    if (!target) return;
     deletingCollection = true;
+    const api = target.kind === 'notes' ? window.maple.noteCollections : window.maple.collections;
     await workbench.run(async () => {
-      await window.maple.collections.delete(collection.id);
+      await api.delete(target.collection.id);
       confirmCollectionDelete = false;
       workbench.notify('Collection deleted', 'success');
     });
     deletingCollection = false;
+  }
+
+  function renameNote(note: NoteSummary) {
+    const initial = note.path.slice('notes/'.length).replace(/\.md$/i, '');
+    requestName('Rename note', 'Note name', 'Rename', initial, async (value) => {
+      const nextPath = `notes/${value.replace(/\.md$/i, '')}.md`;
+      if (nextPath === note.path) return true;
+      const wasOpen = workbench.isTabVisible({ kind: 'note', notePath: note.path });
+      const renamed = await window.maple.notes.rename(note.path, nextPath);
+      if (wasOpen) workbench.openTab({ kind: 'note', notePath: renamed.path });
+      return true;
+    });
+  }
+
+  function deleteNote(note: NoteSummary) {
+    noteToDelete = note;
+    confirmNoteDelete = true;
+  }
+
+  async function removeNote() {
+    const target = noteToDelete;
+    if (!target) return;
+    deletingNote = true;
+    await workbench.run(async () => {
+      await window.maple.notes.delete(target.path);
+      confirmNoteDelete = false;
+      workbench.notify('Note deleted', 'success');
+    });
+    deletingNote = false;
   }
 
   function exportTypst(filePath?: string) {
@@ -225,7 +260,7 @@
       paletteOpen = false;
       return;
     }
-    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
+    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
     let action: (() => void) | undefined;
     if (!event.shiftKey && (key === 'k' || key === 'p')) action = () => openPalette(key === 'p');
     else if (!event.shiftKey && key === ',') action = () => { settingsOpen = true; };
@@ -259,7 +294,7 @@
       {#key workbench.snapshot.project.meta.id}
         <main class="flex min-h-0 flex-1">
           {#if workbench.sidebarOpen}
-            <Sidebar addSource={openAddSource} {importPdf} {newCollection} {deleteCollection} {newDocument} />
+            <Sidebar addSource={openAddSource} {importPdf} {newCollection} {deleteCollection} {newDocument} {renameNote} {deleteNote} />
           {/if}
           <SplitWorkbench>
             {#snippet renderPdf(sourceId)}
@@ -358,10 +393,17 @@
     </form>
   </Dialog>
   <Dialog bind:open={confirmCollectionDelete} title="Delete collection?" busy={deletingCollection}>
-    <p>Delete “{collectionToDelete?.name}”? Its sources will stay in the project.</p>
+    <p>Delete “{collectionToDelete?.collection.name}”? Its {collectionToDelete?.kind === 'notes' ? 'notes' : 'sources'} will stay in the project.</p>
     <div class="flex justify-end gap-2">
       <Button variant="outline" disabled={deletingCollection} onclick={() => { confirmCollectionDelete = false; }}>Cancel</Button>
       <Button variant="destructive" disabled={deletingCollection} onclick={() => void removeCollection()}>Delete collection</Button>
+    </div>
+  </Dialog>
+  <Dialog bind:open={confirmNoteDelete} title="Delete note?" busy={deletingNote}>
+    <p>Delete “{noteToDelete?.title}”? This removes the Markdown file from the project.</p>
+    <div class="flex justify-end gap-2">
+      <Button variant="outline" disabled={deletingNote} onclick={() => { confirmNoteDelete = false; }}>Cancel</Button>
+      <Button variant="destructive" disabled={deletingNote} onclick={() => void removeNote()}>Delete note</Button>
     </div>
   </Dialog>
   <ToastStack />

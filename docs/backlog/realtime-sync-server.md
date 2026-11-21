@@ -15,7 +15,7 @@ Synced and unsynced projects remain 100% identical in user-visible files on disk
 ```text
 <project>/
 ├── .maple/
-│   ├── project.json          # Project meta + collections (canonical JSON)
+│   ├── project.json          # Project meta, collections, noteCollections, noteCollectionIds (canonical JSON)
 │   ├── sources/<id>.json     # One canonical JSON file per SourceItem (incl. highlights)
 │   ├── cache/<sha256>.json   # Nosco semantic index cache (.gitignore: *)
 │   └── sync/                 # Sync config, Loro snapshots/log, projected-hashes.json (.gitignore: *)
@@ -41,8 +41,9 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 ### 3. CRDT & Binary Sync Model (Loro)
 
 - **Metadata CRDT (Channel `0`):**
-  - `LoroTree` for nested `collections` and the project file manifest (each file has an immutable `docId` so concurrent moves/renames are cycle-free and never disconnect active editors).
+  - Separate `LoroTree`s for nested `collections` (sources), `noteCollections` (notes), and the project file manifest (each file has an immutable `docId` so concurrent moves/renames are cycle-free and never disconnect active editors, and citation collections can never be nested under note-only collections).
   - `LoroMap` for `meta`, `sources` (keyed by `source.id`), and `highlights` (keyed by `highlight.id`, adding optional `author` / `createdBy` attribution).
+  - Model both `source.collectionIds` and per-note explicit collection memberships (stored on the note's immutable `docId` manifest node rather than keyed by `path`) as `LoroMap<collectionId, true>` add-wins sets so concurrent additions union cleanly and concurrent note renames never orphan memberships; project to sorted `noteCollectionIds[path]` in `.maple/project.json`.
 - **Collaborative Text Documents (Channels `1..N`, lazily subscribed):**
   - Per-`docId` `LoroText` for `notes/*.md` and `typst/*.typ`, integrated into CodeMirror 6 via `loro-codemirror` (with custom cursor/selection styling matching `docs/design-spec.md`).
 - **Presence (`EphemeralStore`, never persisted to disk):**
@@ -56,7 +57,7 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 
 - **Bidirectional highlight ↔ linked note sync:** Only the **originating client** splices `<!-- maple:hl:<id> -->` spans into the linked note's `LoroText` (targeted range edit, never whole-file replace). Remote clients apply incoming `PdfHighlight` and `LoroText` updates independently without re-running `upsertHighlightInMarkdown`. If a highlight block is removed/unlinked in the note while edited on the PDF, the PDF highlight remains unlinked.
 - **Offline duplicate & citekey collisions:**
-  - True duplicates added offline (matching DOI, arXiv ID, `pdfSha256`, or normalized title) auto-merge into one `SourceItem` (unioning highlights, tags, collections, and preserving note blocks).
+  - True duplicates added offline (matching DOI, arXiv ID, `pdfSha256`, or normalized title) auto-merge into one `SourceItem` (unioning highlights, tags, collections, and preserving note blocks plus any explicit `noteCollectionIds` on merged linked notes; dangling `collectionIds` from concurrently deleted collections are ignored on projection).
   - Distinct papers colliding on the same `citekey` auto-rename deterministically (`smith2024b` for the higher `source.id`) and show a quiet one-time toast so the author can verify any offline `@citekey` references.
 - **Continuous external / Git change ingestion:**
   - `chokidar` watches the project tree continuously, ignoring self-writes that match `.maple/sync/projected-hashes.json`.
@@ -83,7 +84,7 @@ Keep sync logic strictly decoupled from Node/Electron from day 1 so a future mob
 ## Phased Implementation Plan
 
 ### Phase 0 — Pre-Prod Storage & Model Prep
-- Split `.maple/project.json` into `.maple/project.json` (`meta`, `collections`) + `.maple/sources/<id>.json` with deterministic canonical JSON serialization.
+- Split `.maple/project.json` into `.maple/project.json` (`meta`, `collections`, `noteCollections`, `noteCollectionIds`) + `.maple/sources/<id>.json` with deterministic canonical JSON serialization. *(Done alongside note collections.)*
 - Generalize `project-files.ts` and `ProjectManager` to recognize arbitrary assets under `typst/**` alongside `.typ` files.
 - Add optional `author?: { id: string; name: string }` to `PdfHighlight` in `@maple/shared`.
 - Route all `ProjectManager` mutations through a clean internal command/event boundary so disk and CRDT stay cleanly separated.

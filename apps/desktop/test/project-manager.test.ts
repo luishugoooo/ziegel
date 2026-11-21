@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
@@ -202,10 +203,13 @@ test('autosaves documents without touching metadata and caches note summaries by
   const source = await manager.addSource({ title: 'Paper' });
   const path = `notes/${source.citekey}.md`;
   const metadata = join(root, '.maple/project.json');
+  const sourceMetadata = join(root, `.maple/sources/${source.id}.json`);
   const metadataBefore = await readFile(metadata, 'utf8');
+  const sourceBefore = await readFile(sourceMetadata, 'utf8');
   await manager.createNote(path, '# Original');
-  const linkedMetadata = await readFile(metadata, 'utf8');
-  expect(linkedMetadata).not.toBe(metadataBefore);
+  expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
+  const linkedSourceMetadata = await readFile(sourceMetadata, 'utf8');
+  expect(linkedSourceMetadata).not.toBe(sourceBefore);
   expect((await manager.getActiveProject())?.project.sources[0].notePath).toBe(
     path,
   );
@@ -216,10 +220,13 @@ test('autosaves documents without touching metadata and caches note summaries by
   });
   const sentinel = new Date('2020-01-01');
   await utimes(metadata, sentinel, sentinel);
+  await utimes(sourceMetadata, sentinel, sentinel);
   await manager.writeTypstFile('typst/main.typ', '= Autosaved');
   await manager.writeNote(path, '# Autosaved');
-  expect(await readFile(metadata, 'utf8')).toBe(linkedMetadata);
+  expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
   expect((await stat(metadata)).mtimeMs).toBe(sentinel.getTime());
+  expect(await readFile(sourceMetadata, 'utf8')).toBe(linkedSourceMetadata);
+  expect((await stat(sourceMetadata)).mtimeMs).toBe(sentinel.getTime());
   expect(updates).toHaveLength(2);
   expect(updates[1].snapshot?.notes[0].title).toBe('Autosaved');
 
@@ -317,11 +324,12 @@ test('reconciles a managed move with the recent timestamp through a symlinked ro
   const destination = join(projectsDir, 'moved');
   await rename(created.path, destination);
   const metadata = join(destination, '.maple/project.json');
+  const { sources: _sources, ...projectFile } = created.project;
   await writeFile(
     metadata,
     JSON.stringify({
-      ...created.project,
-      meta: { ...created.project.meta, name: 'Moved' },
+      ...projectFile,
+      meta: { ...projectFile.meta, name: 'Moved' },
     }),
   );
   expect(await projects.listRecentProjects()).toEqual([
@@ -403,4 +411,264 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
   expect(bib).toContain('{ada:paper.v2,');
   expect(bib).toContain('keywords = {methods, reading}');
   expect(bib).not.toContain(`{${source.citekey},`);
+});
+
+test('stores sources in canonical per-source JSON files with minimal writes', async () => {
+  await manager.createProject(root, 'Split');
+  const projectJsonPath = join(root, '.maple/project.json');
+  const initialProjectRaw = await readFile(projectJsonPath, 'utf8');
+  const initialProject = JSON.parse(initialProjectRaw) as Record<
+    string,
+    unknown
+  >;
+  expect(Object.keys(initialProject)).toEqual([
+    'collections',
+    'meta',
+    'noteCollectionIds',
+    'noteCollections',
+  ]);
+  expect('sources' in initialProject).toBe(false);
+
+  const sentinel = new Date('2020-01-01');
+  await utimes(projectJsonPath, sentinel, sentinel);
+
+  const first = await manager.addSource({ title: 'First paper' });
+  const second = await manager.addSource({ title: 'Second paper' });
+  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect(await readFile(projectJsonPath, 'utf8')).toBe(initialProjectRaw);
+
+  const firstPath = join(root, `.maple/sources/${first.id}.json`);
+  const secondPath = join(root, `.maple/sources/${second.id}.json`);
+  const firstParsed = JSON.parse(await readFile(firstPath, 'utf8')) as Record<
+    string,
+    unknown
+  >;
+  expect(Object.keys(firstParsed)).toEqual(Object.keys(firstParsed).sort());
+  expect((await readdir(join(root, '.maple/sources'))).sort()).toEqual(
+    [`${first.id}.json`, `${second.id}.json`].sort(),
+  );
+
+  // Updating one source does not touch project.json or the sibling source file.
+  await utimes(secondPath, sentinel, sentinel);
+  await manager.updateSource(first.id, { title: 'Revised first' });
+  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect((await stat(secondPath)).mtimeMs).toBe(sentinel.getTime());
+
+  // Adding a collection updates project.json without touching existing source files.
+  await utimes(firstPath, sentinel, sentinel);
+  await manager.addCollection({ name: 'Background' });
+  expect((await stat(firstPath)).mtimeMs).toBe(sentinel.getTime());
+  expect((await stat(secondPath)).mtimeMs).toBe(sentinel.getTime());
+
+  // Deleting a source removes its per-source file and leaves project.json untouched.
+  await utimes(projectJsonPath, sentinel, sentinel);
+  await manager.deleteSource(second.id);
+  expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
+  expect(await readdir(join(root, '.maple/sources'))).toEqual([
+    `${first.id}.json`,
+  ]);
+});
+
+test('mirrors citation collections onto linked notes and tracks source collection edits', async () => {
+  const created = await manager.createProject(root, 'Mirrored');
+  const rootCol = await manager.addCollection({ name: 'Foundations' });
+  const childCol = await manager.addCollection({
+    name: 'Proofs',
+    parentId: rootCol.id,
+  });
+  const source = await manager.addSource({
+    title: 'Key Theorem',
+    collectionIds: [childCol.id],
+  });
+  const { path } = await manager.ensureLinkedNote(source.id);
+
+  expect(await manager.listNotes()).toMatchObject([
+    {
+      path,
+      sourceId: source.id,
+      collectionIds: [],
+      mirroredCollectionIds: [childCol.id],
+    },
+  ]);
+
+  // Two-way Option B flow: changing source.collectionIds updates mirroredCollectionIds immediately.
+  await manager.updateSource(source.id, {
+    collectionIds: [rootCol.id, childCol.id],
+  });
+  expect((await manager.listNotes())[0].mirroredCollectionIds).toEqual(
+    [rootCol.id, childCol.id].sort(),
+  );
+
+  // Removing a citation collection strips it from both source and mirrored note summary.
+  await manager.deleteCollection(childCol.id);
+  expect((await manager.listNotes())[0].mirroredCollectionIds).toEqual([
+    rootCol.id,
+  ]);
+
+  // Deleting the source unlinks the note and clears its mirrored collections.
+  await manager.deleteSource(source.id);
+  expect((await manager.listNotes())[0]).toMatchObject({
+    path,
+    sourceId: undefined,
+    mirroredCollectionIds: [],
+  });
+
+  // Reopening preserves clean state.
+  const reopened = new ProjectManager({ registryDir });
+  expect((await reopened.openRecent(created.project.meta.id)).notes).toEqual(
+    await manager.listNotes(),
+  );
+});
+
+test('manages custom note collections, standalone notes in mirrored collections, and note lifecycle', async () => {
+  const created = await manager.createProject(root, 'NoteCollections');
+  const citationCol = await manager.addCollection({ name: 'Citations' });
+  const ideas = await manager.addNoteCollection({ name: 'Ideas' });
+  const drafts = await manager.addNoteCollection({
+    name: 'Drafts',
+    parentId: ideas.id,
+  });
+
+  // Rejects cycles and cross-tree parenting.
+  await expect(
+    manager.updateNoteCollection(ideas.id, { parentId: drafts.id }),
+  ).rejects.toThrow('A collection cannot contain itself.');
+  await expect(
+    manager.addNoteCollection({ name: 'Bad', parentId: citationCol.id }),
+  ).rejects.toThrow('Parent collection not found.');
+
+  // Standalone notes can be created directly inside either a custom or mirrored citation collection.
+  const standaloneInMirrored = await manager.createNote(
+    'notes/synthesis.md',
+    '# Synthesis\n',
+    citationCol.id,
+  );
+  expect(standaloneInMirrored).toMatchObject({
+    path: 'notes/synthesis.md',
+    sourceId: undefined,
+    collectionIds: [citationCol.id],
+    mirroredCollectionIds: [],
+  });
+
+  const standaloneInCustom = await manager.createNote(
+    'notes/draft.md',
+    '# Draft\n',
+    drafts.id,
+  );
+  expect(standaloneInCustom).toMatchObject({
+    path: 'notes/draft.md',
+    collectionIds: [drafts.id],
+    mirroredCollectionIds: [],
+  });
+
+  // Auto-linking a note created with a citation collection assigns source.collectionIds (Option B) instead of duplicating in noteCollectionIds.
+  const source = await manager.addSource({ title: 'Auto Linked' });
+  const autoLinkedPath = `notes/${source.citekey}.md`;
+  const autoLinked = await manager.createNote(
+    autoLinkedPath,
+    '# Auto Linked\n',
+    citationCol.id,
+  );
+  expect(autoLinked).toMatchObject({
+    path: autoLinkedPath,
+    sourceId: source.id,
+    collectionIds: [],
+    mirroredCollectionIds: [citationCol.id],
+  });
+
+  // Linked notes can also be explicitly assigned to custom note collections without affecting source.collectionIds.
+  const updatedLinked = await manager.updateNoteCollections(autoLinkedPath, [
+    drafts.id,
+  ]);
+  expect(updatedLinked).toMatchObject({
+    collectionIds: [drafts.id],
+    mirroredCollectionIds: [citationCol.id],
+  });
+
+  // Renaming a note preserves its noteCollectionIds mapping.
+  await manager.renameNote('notes/draft.md', 'notes/draft-v2.md');
+  expect(
+    (await manager.listNotes()).find((n) => n.path === 'notes/draft-v2.md'),
+  ).toMatchObject({ collectionIds: [drafts.id] });
+  expect(
+    (await manager.getActiveProject())?.project.noteCollectionIds[
+      'notes/draft.md'
+    ],
+  ).toBeUndefined();
+
+  // Deleting a parent note collection reparents children and cleans up references.
+  await manager.updateNoteCollections('notes/draft-v2.md', [
+    ideas.id,
+    drafts.id,
+  ]);
+  await manager.deleteNoteCollection(ideas.id);
+  const afterDeleteIdeas = await manager.getActiveProject();
+  expect(afterDeleteIdeas?.project.noteCollections).toEqual([
+    expect.objectContaining({ id: drafts.id, parentId: undefined }),
+  ]);
+  expect(
+    afterDeleteIdeas?.notes.find((n) => n.path === 'notes/draft-v2.md')
+      ?.collectionIds,
+  ).toEqual([drafts.id]);
+
+  // Deleting a citation collection strips standalone note references to it too.
+  await manager.deleteCollection(citationCol.id);
+  expect(
+    (await manager.listNotes()).find((n) => n.path === 'notes/synthesis.md')
+      ?.collectionIds,
+  ).toEqual([]);
+
+  // Deleting a note clears its noteCollectionIds entry and clears source.notePath.
+  await manager.deleteNote(autoLinkedPath);
+  const afterDeleteNote = await manager.getActiveProject();
+  expect(
+    afterDeleteNote?.project.noteCollectionIds[autoLinkedPath],
+  ).toBeUndefined();
+  expect(
+    afterDeleteNote?.project.sources.find((s) => s.id === source.id)?.notePath,
+  ).toBeUndefined();
+
+  // Persists across reopen.
+  const reopened = new ProjectManager({ registryDir });
+  const reloaded = await reopened.openRecent(created.project.meta.id);
+  expect(reloaded.project.noteCollections).toEqual([
+    expect.objectContaining({ id: drafts.id, name: 'Drafts' }),
+  ]);
+  expect(
+    reloaded.notes.find((n) => n.path === 'notes/draft-v2.md')?.collectionIds,
+  ).toEqual([drafts.id]);
+});
+
+test('ignores dangling collection IDs on load while preserving valid assignments', async () => {
+  const created = await manager.createProject(root, 'Dangling');
+  const validCit = await manager.addCollection({ name: 'Valid Cit' });
+  const validNoteCol = await manager.addNoteCollection({ name: 'Valid Note' });
+  const source = await manager.addSource({
+    title: 'Paper',
+    collectionIds: [validCit.id],
+  });
+  const { path } = await manager.ensureLinkedNote(source.id);
+  await manager.updateNoteCollections(path, [validNoteCol.id]);
+  await manager.closeProject();
+
+  // Simulate an external Git merge leaving dangling IDs in both project.json and per-source JSON.
+  const projectJsonPath = join(root, '.maple/project.json');
+  const projectFile = JSON.parse(await readFile(projectJsonPath, 'utf8'));
+  projectFile.noteCollectionIds[path] = ['ghost-col', validNoteCol.id];
+  await writeFile(projectJsonPath, JSON.stringify(projectFile));
+
+  const sourceJsonPath = join(root, `.maple/sources/${source.id}.json`);
+  const sourceFile = JSON.parse(await readFile(sourceJsonPath, 'utf8'));
+  sourceFile.collectionIds = ['ghost-cit', validCit.id];
+  await writeFile(sourceJsonPath, JSON.stringify(sourceFile));
+
+  const reopened = new ProjectManager({ registryDir });
+  const snapshot = await reopened.openRecent(created.project.meta.id);
+  expect(snapshot.notes).toMatchObject([
+    {
+      path,
+      collectionIds: [validNoteCol.id],
+      mirroredCollectionIds: [validCit.id],
+    },
+  ]);
 });

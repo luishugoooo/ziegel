@@ -20,15 +20,34 @@ export type ProjectFileKind =
   | 'notes'
   | 'typst'
   | 'sources'
+  | 'sourceData'
   | 'assets'
   | 'cache';
 const fileKinds = {
   notes: ['notes', '.md'],
   typst: ['typst', '.typ'],
   sources: ['sources', '.pdf'],
+  sourceData: ['.maple/sources', '.json'],
   assets: ['notes/assets', '.png'],
   cache: ['.maple/cache', '.json'],
 };
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (entry !== undefined) sorted[key] = canonicalize(entry);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function canonicalJson(value: unknown): string {
+  return `${JSON.stringify(canonicalize(value), null, 2)}\n`;
+}
 
 export async function computeFileSha256(path: string): Promise<string> {
   const hash = createHash('sha256');

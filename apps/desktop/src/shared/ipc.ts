@@ -198,6 +198,11 @@ export interface MapleApi {
     update(id: string, changes: Partial<CollectionInput>): Promise<Collection>;
     delete(id: string): Promise<void>;
   };
+  noteCollections: {
+    create(input: CollectionInput): Promise<Collection>;
+    update(id: string, changes: Partial<CollectionInput>): Promise<Collection>;
+    delete(id: string): Promise<void>;
+  };
   sources: {
     copyFromProject(
       input: CopySourcesFromProjectInput,
@@ -250,8 +255,16 @@ export interface MapleApi {
   notes: {
     list(): Promise<NoteSummary[]>;
     read(path: string): Promise<string>;
-    create(path: string, content?: string): Promise<NoteSummary>;
+    create(
+      path: string,
+      content?: string,
+      collectionId?: string,
+    ): Promise<NoteSummary>;
     write(path: string, content: string): Promise<NoteSummary>;
+    updateCollections(
+      path: string,
+      collectionIds: string[],
+    ): Promise<NoteSummary>;
     rename(path: string, newPath: string): Promise<NoteSummary>;
     delete(path: string): Promise<void>;
   };

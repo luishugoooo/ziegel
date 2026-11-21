@@ -1,5 +1,6 @@
 <script lang="ts" module>
   export interface CollectionDialogRequest {
+    kind: 'sources' | 'notes';
     id?: string;
     parentId?: string;
     name?: string;
@@ -7,11 +8,16 @@
 </script>
 
 <script lang="ts">
-  import type { Collection } from '@maple/shared';
+  import type { Collection, NoteSummary } from '@maple/shared';
   import { ContextMenu } from 'bits-ui';
-  import { ChevronRight, FileCode2, Folder, FolderOpen, Link2, NotebookText, Plus, Search } from 'lucide-svelte';
+  import { ChevronRight, FileCode2, Folder, FolderOpen, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
+  import {
+    notesInCollection,
+    unfiledNotes,
+    visibleMirroredCollectionIds,
+  } from '../../lib/note-collections';
   import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
   import { collectionPath, matchesSource } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -19,18 +25,27 @@
   import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Input from '../ui/Input.svelte';
-  import Tooltip from '../ui/Tooltip.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
+  import SidebarNoteRow from './SidebarNoteRow.svelte';
   import SidebarSourceRow from './SidebarSourceRow.svelte';
 
-  let { addSource, importPdf, newCollection, deleteCollection, newDocument }:
-    {
-      addSource: (mode: AddMode, collectionId?: string) => void;
-      importPdf: () => void;
-      newCollection: (request: CollectionDialogRequest) => void;
-      deleteCollection: (collection: Collection) => void;
-      newDocument: (kind: 'notes' | 'typst') => void;
-    } = $props();
+  let {
+    addSource,
+    importPdf,
+    newCollection,
+    deleteCollection,
+    newDocument,
+    renameNote,
+    deleteNote,
+  }: {
+    addSource: (mode: AddMode, collectionId?: string) => void;
+    importPdf: () => void;
+    newCollection: (request: CollectionDialogRequest) => void;
+    deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
+    newDocument: (kind: 'notes' | 'typst', collectionId?: string) => void;
+    renameNote: (note: NoteSummary) => void;
+    deleteNote: (note: NoteSummary) => void;
+  } = $props();
 
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
   const expanded = $state({ sources: true, notes: true, typst: true });
@@ -38,6 +53,7 @@
   let pdfDropTarget = $state<string | null>(null);
   const pdfDropClass = 'bg-accent/60 ring-1 ring-inset ring-ring/40';
   let draggedOver = $state<string | null>(null);
+  let draggedNoteOver = $state<string | null>(null);
   let filterOpen = $state(false);
   let query = $state('');
   let filterInput = $state<HTMLInputElement | null>(null);
@@ -46,8 +62,24 @@
   let startWidth = 0;
   let startX = 0;
   let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let noteCollections = $derived(workbench.snapshot?.project.noteCollections ?? []);
   let sources = $derived(workbench.snapshot?.project.sources ?? []);
   let notes = $derived(workbench.snapshot?.notes ?? []);
+  let visibleMirrored = $derived(visibleMirroredCollectionIds(collections, notes));
+  let rootMirroredCollections = $derived(
+    collections.filter(
+      (collection) =>
+        visibleMirrored.has(collection.id) &&
+        !collections.some(({ id }) => id === collection.parentId),
+    ),
+  );
+  let rootNoteCollections = $derived(
+    noteCollections.filter(
+      (collection) =>
+        !noteCollections.some(({ id }) => id === collection.parentId),
+    ),
+  );
+  let looseNotes = $derived(unfiledNotes(notes, collections, noteCollections));
   let typst = $derived([...workbench.snapshot?.typstFiles ?? []].sort((a, b) =>
     Number(b.path === 'typst/main.typ') - Number(a.path === 'typst/main.typ') || a.path.localeCompare(b.path)));
   let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
@@ -116,6 +148,30 @@
     draggedOver = collectionId;
   }
 
+  function dragNote(event: DragEvent, collectionId: string) {
+    if (!event.dataTransfer?.types.includes('application/x-maple-note')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    draggedNoteOver = collectionId;
+  }
+
+  function dropNote(event: DragEvent, collectionId: string, mirrored: boolean) {
+    event.preventDefault();
+    draggedNoteOver = null;
+    const note = notes.find(({ path }) => path === event.dataTransfer?.getData('application/x-maple-note'));
+    if (!note) return;
+    if (mirrored && note.sourceId) {
+      const source = sources.find(({ id }) => id === note.sourceId);
+      if (source && !source.collectionIds.includes(collectionId)) {
+        void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+      }
+      return;
+    }
+    if (!note.collectionIds.includes(collectionId)) {
+      void workbench.run(() => window.maple.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
+    }
+  }
+
   function openLibrary() { workbench.openTab({ kind: 'library' }); }
   const collapseDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
 </script>
@@ -149,10 +205,11 @@
     <ContextMenu.Portal>
       <ContextMenu.Content class={menuSurface}>
         <ContextMenu.Item class={menuItem} onSelect={() => addSource('identifier', collection.id)}>Add source…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ parentId: collection.id })}>New subcollection…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
         <ContextMenu.Separator class="my-1 h-px bg-border" />
-        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection)}>Delete collection…</ContextMenu.Item>
+        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'sources')}>Delete collection…</ContextMenu.Item>
       </ContextMenu.Content>
     </ContextMenu.Portal>
   </ContextMenu.Root>
@@ -162,6 +219,59 @@
     {/each}
     {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
       <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
+    {/each}
+  {/if}
+{/snippet}
+
+{#snippet noteCollectionRow(collection: Collection, level: number, ancestors: string[], mirrored: boolean)}
+  {@const key = `note:${collection.id}`}
+  {@const open = !collapsed[key]}
+  {@const Icon = open ? FolderOpen : Folder}
+  <ContextMenu.Root>
+    <ContextMenu.Trigger>
+      {#snippet child({ props })}
+        <button
+          {...props}
+          type="button"
+          title={mirrored ? `${collection.name} (mirrored from Sources)` : collection.name}
+          aria-expanded={open}
+          class={cn('maple-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+          style:padding-left={`${8 + level * 12}px`}
+          onclick={() => { collapsed[key] = open; }}
+          ondragover={(event) => dragNote(event, collection.id)}
+          ondragleave={() => { draggedNoteOver = null; }}
+          ondrop={(event) => dropNote(event, collection.id, mirrored)}
+        >
+          <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+          <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+          <span class="truncate">{collection.name}</span>
+        </button>
+      {/snippet}
+    </ContextMenu.Trigger>
+    <ContextMenu.Portal>
+      <ContextMenu.Content class={menuSurface}>
+        <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
+        {#if !mirrored}
+          <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'notes')}>Delete collection…</ContextMenu.Item>
+        {/if}
+      </ContextMenu.Content>
+    </ContextMenu.Portal>
+  </ContextMenu.Root>
+  {#if open}
+    {#if mirrored}
+      {#each collections.filter((child) => child.parentId === collection.id && visibleMirrored.has(child.id) && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], true)}
+      {/each}
+    {:else}
+      {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], false)}
+      {/each}
+    {/if}
+    {#each notesInCollection(notes, collection.id) as note (note.path)}
+      <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {mirrored} {renameNote} {deleteNote} />
     {/each}
   {/if}
 {/snippet}
@@ -195,14 +305,20 @@
                 { label: 'Import PDFs…', action: importPdf },
                 { label: 'Import BibTeX…', action: () => addSource('bibtex') },
                 { separator: true },
-                { label: 'New collection…', action: () => newCollection({}) },
+                { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
                 { label: 'Open library table', action: openLibrary },
               ]}>
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
+            {:else if section.id === 'notes'}
+              <DropdownMenu label="Note actions" title="Add note" class="size-5" align="end" items={[
+                { label: 'New note…', action: () => newDocument('notes') },
+                { label: 'New collection…', action: () => newCollection({ kind: 'notes' }) },
+              ]}>
+                {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
+              </DropdownMenu>
             {:else}
-              {@const kind = section.id}
-              <Button size="compact" title={kind === 'notes' ? 'New note' : 'New Typst file'} aria-label={kind === 'notes' ? 'New note' : 'New Typst file'} onclick={() => newDocument(kind)}><Plus size={12} strokeWidth={1.75} /></Button>
+              <Button size="compact" title="New Typst file" aria-label="New Typst file" onclick={() => newDocument('typst')}><Plus size={12} strokeWidth={1.75} /></Button>
             {/if}
           </div>
         </div>
@@ -237,17 +353,18 @@
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}
             {:else if section.id === 'notes'}
-              {#each notes as note (note.path)}
-                {@const tab = { kind: 'note' as const, notePath: note.path }}
-                {@const selected = workbench.activeTab?.kind === 'note' && workbench.activeTab.notePath === note.path}
-                <button class={cn('maple-sidebar-row', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')} onclick={() => workbench.openTab(tab, { preview: true })} ondblclick={() => workbench.openTab(tab)} title={note.title}>
-                  <NotebookText size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-                  <span class="flex-1 truncate">{note.title}</span>
-                  {#if note.sourceId}<span title="Linked to a source"><Link2 size={12} strokeWidth={1.75} class="text-muted-foreground" /><span class="sr-only">Linked to a source</span></span>{/if}
-                </button>
-              {:else}
-                {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+              {#each rootMirroredCollections as collection (collection.id)}
+                {@render noteCollectionRow(collection, 0, [], true)}
               {/each}
+              {#each rootNoteCollections as collection (collection.id)}
+                {@render noteCollectionRow(collection, 0, [], false)}
+              {/each}
+              {#each looseNotes as note (note.path)}
+                <SidebarNoteRow {note} level={0} {renameNote} {deleteNote} />
+              {/each}
+              {#if !notes.length && !noteCollections.length}
+                {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+              {/if}
             {:else}
               {#each typst as file (file.path)}
                 {@const tab = { kind: 'typst' as const, filePath: file.path }}
