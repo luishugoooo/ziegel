@@ -176,12 +176,12 @@
       if (event.tool === 'typst') typstProgress = event;
       else if (event.tool === 'nosco') noscoProgress = event;
     });
-    void check();
     untrack(() => {
+      void check();
       void updatePdfEngine('check');
       void updateProjectsDir('load');
+      checkConnector();
     });
-    checkConnector();
     return () => stopProgress?.();
   });
 </script>

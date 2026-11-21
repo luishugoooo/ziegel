@@ -34,8 +34,10 @@
         class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground', focused && 'font-medium')}
         style:padding-left={`${8 + level * 12}px`}
         draggable="true"
-        onclick={() => workbench.openSource(source, true)}
-        ondblclick={() => workbench.openSource(source)}
+        onclick={(event) => {
+          if (event.detail <= 1) workbench.openSource(source, true);
+        }}
+        ondblclick={() => workbench.openTab({ kind: 'source', sourceId: source.id })}
         ondragstart={(event) => {
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';

@@ -6,10 +6,16 @@ import {
   readFile,
   rm,
   symlink,
+  writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectManager } from '../src/main/project-manager';
+import {
+  buildAugmentedEnv,
+  extractSentinelPath,
+  mergePaths,
+} from '../src/main/shell-env';
 import { parseTypstDiagnostics, TypstService } from '../src/main/typst-service';
 
 let scratch: string;
@@ -130,4 +136,79 @@ test('parses short diagnostics with warnings, hints, and Windows paths', () => {
     },
     { severity: 'error', message: 'compilation stopped' },
   ]);
+});
+
+test('shell-env merges login shell and platform paths while preserving precedence and Windows Path key', () => {
+  expect(
+    extractSentinelPath(
+      'welcome banner\n__MAPLE_PATH_START__/opt/custom/bin:/usr/bin__MAPLE_PATH_END__\n',
+    ),
+  ).toBe('/opt/custom/bin:/usr/bin');
+
+  expect(
+    mergePaths(['/usr/bin:~/bin', '/opt/homebrew/bin:/usr/bin'], {
+      platform: 'darwin',
+      homeDir: '/Users/ada',
+    }),
+  ).toBe('/usr/bin:/Users/ada/bin:/opt/homebrew/bin');
+
+  const darwinEnv = buildAugmentedEnv(
+    { PATH: '/usr/bin:/bin' },
+    {
+      platform: 'darwin',
+      homeDir: '/Users/ada',
+      shellPath: '/Users/ada/.local/bin:/usr/bin',
+    },
+  );
+  expect(darwinEnv.PATH?.split(':')).toEqual([
+    '/usr/bin',
+    '/bin',
+    '/Users/ada/.local/bin',
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    '/opt/local/bin',
+    '/Users/ada/.cargo/bin',
+    '/Users/ada/.nix-profile/bin',
+    '/nix/var/nix/profiles/default/bin',
+  ]);
+
+  const winEnv = buildAugmentedEnv(
+    { Path: 'C:\\Windows\\System32' },
+    { platform: 'win32', homeDir: 'C:\\Users\\ada' },
+  );
+  expect(winEnv.Path).toContain('C:\\Windows\\System32');
+  expect(winEnv.Path).toContain('C:\\Users\\ada\\.cargo\\bin');
+  expect(winEnv.PATH).toBeUndefined();
+});
+
+test('TypstService refreshes runtime env on ENOENT to detect on-PATH typst before falling back', async () => {
+  const binDir = join(scratch, 'path-typst');
+  await mkdir(binDir, { recursive: true });
+  const fakeTypst = join(binDir, 'typst');
+  await writeFile(
+    fakeTypst,
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "typst 0.15.1 (on-path)"; exit 0; fi\nexit 0\n',
+    { mode: 0o755 },
+  );
+
+  let refreshes = 0;
+  const service = new TypstService(() => projects.getActivePath(), 'typst', {
+    resolveEnv: async (refresh) => {
+      if (refresh) {
+        refreshes += 1;
+        return { ...process.env, PATH: `${binDir}:/usr/bin:/bin` };
+      }
+      return { ...process.env, PATH: '' };
+    },
+  });
+
+  expect(await service.checkAvailability()).toMatchObject({
+    available: true,
+    version: 'typst 0.15.1 (on-path)',
+    binaryPath: 'typst',
+    managed: false,
+  });
+  expect(refreshes).toBe(1);
 });

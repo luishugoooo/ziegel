@@ -9,10 +9,10 @@
   import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Search, Trash2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-  import { tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import { formatShortcut } from '../../lib/platform';
   import PdfPage from './PdfPage.svelte';
-  import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomSteps } from './pdf-model';
+  import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItem, resolveFigureOrTable } from './semantic-overlay';
 
@@ -61,8 +61,13 @@
   let rotation = $state(0);
   let zoom = $state<Zoom>('width');
   let fitPage = $state(1);
+  let pinchBasePercent = $state<number | null>(null);
+  let pinchTimer: ReturnType<typeof setTimeout> | undefined;
   let viewport = $derived(pages[fitPage - 1]?.getViewport({ scale: 1, rotation: (pages[fitPage - 1].rotate + rotation) % 360 }));
   let percent = $derived(typeof zoom === 'number' ? zoom : viewport ? Math.max(10, Math.floor(100 * Math.min((width - 32) / viewport.width, zoom === 'page' ? (height - 32) / viewport.height : Infinity))) : 100);
+  let renderPercent = $derived(pinchBasePercent ?? percent);
+  let displayPercent = $derived(Math.round(percent));
+  let customZoom = $derived(typeof zoom === 'number' && !zoomSteps.includes(displayPercent) ? displayPercent : null);
   let mode = $state<'paper' | 'sepia' | 'night'>('paper');
   let panel = $state(false);
   let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
@@ -248,6 +253,7 @@
     fitPage = 1;
     pageInput = '1';
     rotation = 0;
+    clearPinch();
     dismiss();
     closePeek();
     targetPulse = undefined;
@@ -407,21 +413,67 @@
     }
   }
 
-  function changeZoom(value: Zoom) {
-    const number = pageNumber;
-    const element = pageElement(number);
+  function clearPinch() {
+    clearTimeout(pinchTimer);
+    pinchTimer = undefined;
+    pinchBasePercent = null;
+  }
+
+  $effect(() => {
     const container = scroll;
-    const offset = element && container
-      ? (container.getBoundingClientRect().top - element.getBoundingClientRect().top) / element.offsetHeight
-      : 0;
-    fitPage = number;
-    zoom = value;
-    dismiss();
-    void tick().then(() => {
-      const updated = pageElement(number);
-      if (!updated || !container || !scroll || container !== scroll) return;
-      container.scrollTop += updated.getBoundingClientRect().top - container.getBoundingClientRect().top + offset * updated.offsetHeight;
+    if (!container) return;
+    function wheel(event: WheelEvent) {
+      if (!event.ctrlKey || !pages.length) return;
+      event.preventDefault();
+      if (!event.deltaY) return;
+      const next = zoomFromWheel(percent, event.deltaY, event.deltaMode);
+      if (next === percent && typeof zoom === 'number') return;
+      if (pinchBasePercent === null) pinchBasePercent = percent;
+      changeZoom(next, event);
+      clearTimeout(pinchTimer);
+      pinchTimer = setTimeout(() => {
+        pinchTimer = undefined;
+        pinchBasePercent = null;
+        if (typeof zoom === 'number') {
+          const rounded = Math.round(zoom);
+          if (rounded !== zoom) changeZoom(rounded);
+        }
+      }, 140);
+    }
+    container.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', wheel);
+      clearPinch();
+    };
+  });
+
+  function changeZoom(value: Zoom, event?: WheelEvent) {
+    if (!event) clearPinch();
+    const number = pageNumber;
+    const container = scroll;
+    const current = pageElement(number);
+    const target = event?.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-pdf-page]') ?? current
+      : current;
+    const bounds = target?.getBoundingClientRect();
+    const view = container?.getBoundingClientRect();
+    const point = view
+      ? { x: event?.clientX ?? view.left + view.width / 2, y: event?.clientY ?? view.top + view.height / 3 }
+      : undefined;
+    const ratio = bounds && point && bounds.width > 0 && bounds.height > 0
+      ? { x: (point.x - bounds.left) / bounds.width, y: (point.y - bounds.top) / bounds.height }
+      : undefined;
+    flushSync(() => {
+      fitPage = number;
+      zoom = value;
+      dismiss();
+      closePeek();
     });
+    if (!target || !container || !scroll || container !== scroll || !target.isConnected || !point || !ratio) return;
+    const next = target.getBoundingClientRect();
+    container.scrollLeft += next.left + next.width * ratio.x - point.x;
+    container.scrollTop += next.top + next.height * ratio.y - point.y;
+    trackPage();
   }
 
   async function goToOutline(destination: Outline[number]['dest']) {
@@ -768,10 +820,11 @@
           <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
-        <select aria-label="Zoom" class="h-6 w-auto shrink-0 rounded-sm px-1.5 hover:bg-accent" onchange={(event) => { const value = event.currentTarget.value; changeZoom(value === 'width' || value === 'page' ? value : Number(value)); }}>
-          <option value="width" selected={zoom === 'width'}>{zoom === 'width' ? `${percent}% · Fit width` : 'Fit width'}</option>
-          <option value="page" selected={zoom === 'page'}>{zoom === 'page' ? `${percent}% · Fit page` : 'Fit page'}</option>
-          {#each zoomSteps as step (step)}<option value={step} selected={zoom === step}>{step}%</option>{/each}
+        <select aria-label="Zoom" class="h-6 w-auto shrink-0 rounded-sm px-1.5 hover:bg-accent" value={zoom === 'width' || zoom === 'page' ? zoom : String(displayPercent)} onchange={(event) => { const value = event.currentTarget.value; changeZoom(value === 'width' || value === 'page' ? value : Number(value)); }}>
+          <option value="width">{zoom === 'width' ? `${displayPercent}% · Fit width` : 'Fit width'}</option>
+          <option value="page">{zoom === 'page' ? `${displayPercent}% · Fit page` : 'Fit page'}</option>
+          {#if customZoom !== null}<option value={String(customZoom)}>{customZoom}%</option>{/if}
+          {#each zoomSteps as step (step)}<option value={String(step)}>{step}%</option>{/each}
         </select>
         <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
       </div>
@@ -933,7 +986,7 @@
         {:else}
           <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
             {#each pages as page (page.pageNumber)}
-              <PdfPage {page} scale={percent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex}
+              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex}
                 targetRect={targetPulse?.page === page.pageNumber ? targetPulse.rect : undefined}
                 onCalloutHover={openCallout} onCalloutClick={openCallout} onCalloutLeave={schedulePeekClose} onCalloutTargets={rememberCallouts}
                 findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={(highlight, anchor) => openHighlight(highlight, readerAnchor(anchor))} onRendered={() => settleMatch(page.pageNumber)} />

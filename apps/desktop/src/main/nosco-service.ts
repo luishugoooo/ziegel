@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { NoscoBibItem, NoscoDocument, NoscoHeader } from '@maple/shared';
 import type { NoscoAvailability, NoscoSettings } from '../shared/ipc';
+import { getRuntimeEnv } from './shell-env';
 
 const exec = promisify(execFile);
 export const NOSCO_HEADER_MODELS = [
@@ -100,8 +101,9 @@ export class NoscoService {
       getManagedModelsDir,
       resourcesPath,
       homeDir = homedir(),
-      env = process.env,
     } = this.options;
+    const env =
+      this.options.env !== undefined ? this.options.env : await getRuntimeEnv();
     const [settings, managedBinaryCandidate, managedModelsCandidate] =
       await Promise.all([
         getSettings?.(),
@@ -179,6 +181,7 @@ export class NoscoService {
     const isManagedBinary = samePath(binaryPath, managedBinary);
     const isManagedModels = samePath(modelsPath, managedModels);
     return {
+      env,
       binaryPath,
       modelsPath,
       probedVersion,
@@ -193,7 +196,7 @@ export class NoscoService {
     const [version, modelMode] = await Promise.all([
       paths.probedVersion !== undefined
         ? Promise.resolve(paths.probedVersion)
-        : probeNoscoBinary(paths.binaryPath, this.options.env),
+        : probeNoscoBinary(paths.binaryPath, paths.env),
       paths.detectedModelMode !== undefined
         ? Promise.resolve(paths.detectedModelMode)
         : detectNoscoModels(paths.modelsPath),
@@ -226,13 +229,13 @@ export class NoscoService {
     timeout: number,
     bufferMiB: number,
   ): Promise<T> {
-    const { binaryPath, modelsPath } = await this.discover();
+    const { env, binaryPath, modelsPath } = await this.discover();
     if (!modelsPath)
       throw new Error(
         'Choose a Nosco models folder in Settings or run nosco setup.',
       );
     const { stdout } = await exec(binaryPath, args(modelsPath), {
-      env: this.options.env,
+      env,
       timeout,
       maxBuffer: bufferMiB * 1024 * 1024,
       windowsHide: true,

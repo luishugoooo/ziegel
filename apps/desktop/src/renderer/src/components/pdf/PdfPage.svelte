@@ -10,6 +10,7 @@
   interface Props {
     page: PDFPageProxy;
     scale: number;
+    renderScale?: number;
     rotation: number;
     highlights?: PdfHighlight[];
     pulse?: string;
@@ -25,8 +26,9 @@
     onCalloutTargets?: (page: number, targets: CalloutTarget[]) => void;
   }
 
-  let { page, scale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetRect, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
+  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetRect, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
+  let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
   let visible = $state(false);
   let canvas = $state<HTMLCanvasElement>();
   let text = $state<HTMLDivElement>();
@@ -116,21 +118,35 @@
   $effect(() => {
     if (!canvas) return;
     const target = canvas;
-    const layout = viewport;
+    const layout = renderViewport;
     const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(16_000_000 / (layout.width * layout.height)));
-    target.width = Math.max(1, Math.floor(layout.width * ratio));
-    target.height = Math.max(1, Math.floor(layout.height * ratio));
+    const buffer = document.createElement('canvas');
+    buffer.width = Math.max(1, Math.floor(layout.width * ratio));
+    buffer.height = Math.max(1, Math.floor(layout.height * ratio));
     renderError = false;
     let active = true;
-    const task = page.render({ canvas: target, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
-    void task.promise.catch(() => {
+    const task = page.render({ canvas: buffer, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
+    void task.promise.then(() => {
+      if (!active) return;
+      target.width = buffer.width;
+      target.height = buffer.height;
+      target.getContext('2d')?.drawImage(buffer, 0, 0);
+      buffer.width = 0;
+      buffer.height = 0;
+    }).catch(() => {
+      buffer.width = 0;
+      buffer.height = 0;
       if (active) renderError = true;
     });
     return () => {
       active = false;
       task.cancel();
-      target.width = 0;
-      target.height = 0;
+      buffer.width = 0;
+      buffer.height = 0;
+      if (!visible || !target.isConnected) {
+        target.width = 0;
+        target.height = 0;
+      }
     };
   });
 
@@ -139,7 +155,7 @@
     const container = text;
     container.replaceChildren();
     rendered = undefined;
-    const layer = new TextLayer({ textContentSource: page.streamTextContent(), container, viewport });
+    const layer = new TextLayer({ textContentSource: page.streamTextContent(), container, viewport: renderViewport });
     let active = true;
     void layer.render().then(() => {
       if (active) rendered = layer;

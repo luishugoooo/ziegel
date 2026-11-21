@@ -84,14 +84,26 @@
           <tr aria-hidden="true" style:height={`${startIndex * rowHeight}px`}><td colspan="4"></td></tr>
         {/if}
         {#each rows.slice(startIndex, endIndex) as row (row.source.id)}
-          <tr class="h-6.5 border-b hover:bg-accent/60">
+          <tr
+            class="h-6.5 border-b hover:bg-accent/60"
+            ondblclick={(event) => {
+              if ((event.target as HTMLElement | null)?.closest('[data-row-actions]')) return;
+              workbench.openTab({ kind: 'source', sourceId: row.source.id });
+            }}
+          >
             <td class="px-2">
-              <button class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" title={row.title} onclick={() => workbench.openSource(row.source)}>{row.title}</button>
+              <button
+                class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
+                title={row.title}
+                onclick={(event) => {
+                  if (event.detail <= 1) workbench.openSource(row.source);
+                }}
+              >{row.title}</button>
             </td>
             <td class="truncate px-2 text-xs text-muted-foreground" title={row.author}>{row.author}</td>
             <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
             <td>
-              <div class="flex items-center gap-0.5">
+              <div class="flex items-center gap-0.5" data-row-actions>
                 <Button size="compact" title="Open PDF" aria-label="Open PDF" disabled={!row.source.pdfPath} onclick={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}><BookOpen size={12} strokeWidth={1.75} /></Button>
                 <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
                 <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>

@@ -3,7 +3,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import type { DecorationSet, EditorView } from '@codemirror/view';
-import type { SourceItem } from '@maple/shared';
+import { formatHighlightBlock, type SourceItem } from '@maple/shared';
 import { documentSave } from '../src/renderer/src/components/notes/document-save';
 import {
   configureNote,
@@ -171,6 +171,71 @@ describe('note-markdown helpers', () => {
     );
     expect(md.slice(block.metaEnd - 1, block.metaEnd)).toBe(')');
     expect(md.slice(block.bodyEnd, block.end)).toBe('<!-- /maple:hl:hl-1 -->');
+  });
+
+  it('keeps PDF section headers inside highlight metadata and never duplicates them across edits', () => {
+    const highlight = {
+      id: 'hl-sec',
+      sourceId: 'src-1',
+      page: 4,
+      section: '3.2 Evaluation & Results',
+      text: 'Latency drops by 40%.',
+      color: 'amber' as const,
+      rects: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+
+    const initialDoc = formatHighlightBlock(highlight);
+    const [initialBlock] = highlightBlocks(initialDoc);
+    expect(initialBlock).toBeDefined();
+    expect(initialBlock.annotation).toBe('');
+    expect(
+      initialDoc.slice(initialBlock.quoteEnd, initialBlock.metaEnd),
+    ).toContain('· 3.2 Evaluation & Results');
+
+    // Protect the section header suffix from accidental edits
+    const state = createNoteState(initialDoc, 0, true);
+    const sectionPos = initialDoc.indexOf('Evaluation');
+    const blocked = state.update({
+      changes: { from: sectionPos, to: sectionPos, insert: 'X' },
+    }).state;
+    expect(blocked.doc.toString()).toBe(initialDoc);
+
+    // Simulate "Add a note…" + typing + repeated formatHighlightBlock round-trips
+    const existingBetween = state.sliceDoc(
+      initialBlock.metaEnd,
+      initialBlock.bodyEnd,
+    );
+    const leadingNewlines = existingBetween.match(/^\n*/)?.[0].length ?? 0;
+    const withLine = state.update({
+      changes: {
+        from: initialBlock.metaEnd,
+        to: initialBlock.metaEnd,
+        insert: '\n'.repeat(3 - leadingNewlines),
+      },
+      selection: { anchor: initialBlock.metaEnd + 2 },
+      annotations: noteInternalEdit.of(true),
+    }).state;
+    const edited = withLine.update({
+      changes: {
+        from: withLine.selection.main.head,
+        to: withLine.selection.main.head,
+        insert: 'Verify sample size',
+      },
+    }).state;
+
+    const [afterFirstEdit] = highlightBlocks(edited.doc.toString());
+    expect(afterFirstEdit.annotation).toBe('Verify sample size');
+
+    // Re-syncing highlight metadata back to markdown must not duplicate the section header
+    const resyncedDoc = formatHighlightBlock({
+      ...highlight,
+      annotation: afterFirstEdit.annotation,
+    });
+    expect(resyncedDoc.match(/· 3\.2 Evaluation & Results/g)).toHaveLength(1);
+    const [afterResync] = highlightBlocks(resyncedDoc);
+    expect(afterResync.annotation).toBe('Verify sample size');
   });
 
   it('parses GFM tables with alignments, escaped pipes, and cell offsets', () => {

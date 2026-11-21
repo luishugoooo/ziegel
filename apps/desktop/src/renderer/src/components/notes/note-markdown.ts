@@ -49,7 +49,7 @@ export function highlightBlocks(markdown: string): HighlightBlock[] {
       const quoteEnd = block.bodyStart + quote.replace(/\r?\n$/, '').length;
       const afterQuote = body.slice(quote.length);
       const pageLinkMatch =
-        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(maple:\/\/source\/[^)\s]+\)[ \t]*/i.exec(
+        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(maple:\/\/source\/[^)\s]+\)(?:[ \t]*·[^\r\n]*)?[ \t]*/i.exec(
           afterQuote,
         );
       const metaEnd = pageLinkMatch

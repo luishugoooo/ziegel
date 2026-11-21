@@ -1,14 +1,27 @@
 import type { HighlightColor, HighlightRect } from '@maple/shared';
 
 export const colors: HighlightColor[] = ['amber', 'maple', 'sage', 'slate'];
+export const MIN_ZOOM = 50;
+export const MAX_ZOOM = 400;
 export const zoomSteps = [
   50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
 ];
 
+export function clampZoom(percent: number) {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, percent));
+}
+
 export function stepZoom(percent: number, direction: number) {
   return direction > 0
-    ? (zoomSteps.find((step) => step > percent + 0.5) ?? 400)
-    : (zoomSteps.filter((step) => step < percent - 0.5).at(-1) ?? 50);
+    ? (zoomSteps.find((step) => step > percent + 0.5) ?? MAX_ZOOM)
+    : (zoomSteps.filter((step) => step < percent - 0.5).at(-1) ?? MIN_ZOOM);
+}
+
+export function zoomFromWheel(percent: number, deltaY: number, deltaMode = 0) {
+  const pixels =
+    deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 100 : deltaY;
+  const clampedDelta = Math.max(-25, Math.min(25, pixels));
+  return clampZoom(percent * Math.exp(-clampedDelta * 0.01));
 }
 
 export function normalizedRects(
