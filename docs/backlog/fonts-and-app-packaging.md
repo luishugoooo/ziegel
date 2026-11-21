@@ -10,4 +10,4 @@
 ## Remaining Scope
 - **Bundled variable fonts:** Install and import `@fontsource-variable/inter`, `@fontsource-variable/source-serif-4`, and `@fontsource-variable/jetbrains-mono` in `apps/desktop` (and UI font in `apps/extension`) so UI, notes, and Typst code render identically across macOS, Linux, and Windows.
 - **Desktop packaging (`electron-builder`):** Produce distributable macOS (`.app`/`.dmg`, arm64 + x64), Linux (AppImage / `.deb`), and Windows (NSIS) builds with Maple app icons generated from the §5 brand mark.
-- **Optional offline-bundled `typst` binary:** Optionally bundle a platform `typst` binary inside standalone offline installers as an additional fallback layer alongside system `PATH` and Maple-managed `<userData>/tools/` installs.
+- **Bundled `tinymist` binary (bundle-only):** Ship a pinned platform `tinymist` binary (Apache-2.0, including `LICENSE` & `NOTICE`) in `extraResources` (code-signed/notarized on macOS) as Maple's sole Typst engine for LSP, live preview, and PDF export—removing Typst from `ToolchainManager` so the one-click installer is dedicated to `nosco` + GROBID models (see `docs/backlog/typst-preview-sync.md`).
