@@ -27,6 +27,7 @@ function metadataText(value: unknown): string | undefined {
 
 export async function extractPdfFallback(pdfPath: string): Promise<{
   header: NoscoHeader & { isbn?: string };
+  embeddedTitle?: string;
   document: NoscoDocument;
   isScanned: boolean;
 }> {
@@ -101,9 +102,11 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
       const titleLines = firstLines.filter(
         ({ text }) => text.length <= 250 && /\p{L}/u.test(text),
       );
-      header.title =
+      const embeddedTitle =
         usablePdfTitle(metadataText(info?.Title), fileStem) ??
-        usablePdfTitle(metadataText(xmp?.get('dc:title')), fileStem) ??
+        usablePdfTitle(metadataText(xmp?.get('dc:title')), fileStem);
+      header.title =
+        embeddedTitle ??
         titleLines.sort((a, b) => b.size - a.size)[0]?.text ??
         fileStem;
       header.authors = author
@@ -130,6 +133,7 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         ];
       return {
         header,
+        embeddedTitle,
         document,
         isScanned: sampleCount > 0 && letters / sampleCount < 30,
       };

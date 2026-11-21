@@ -12,6 +12,7 @@
   import { flushSync, tick, untrack } from 'svelte';
   import { formatShortcut } from '../../lib/platform';
   import PdfPage from './PdfPage.svelte';
+  import { PdfImageDecoder } from './pdf-image-decoder';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItem, resolveFigureOrTable } from './semantic-overlay';
@@ -267,7 +268,7 @@
         const bytes = await window.maple.sources.readPdf(id);
         if (stopped) return;
         if (!bytes) throw new Error('The attached PDF could not be read.');
-        task = getDocument({ data: bytes, disableWorkerRendering: true });
+        task = getDocument({ data: bytes, disableWorkerRendering: true, BinaryDataFactory: PdfImageDecoder });
         const document = await task.promise;
         if (stopped) return;
         const result: PDFPageProxy[] = [];

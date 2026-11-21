@@ -237,7 +237,10 @@ export function registerIpcHandlers(
             : {}),
         });
         pickedBinary = undefined;
-        return nosco.checkAvailability();
+        const availability = await nosco.checkAvailability();
+        if (availability.available && availability.modelMode === 'full')
+          startIndexing();
+        return availability;
       },
       async pickBinary() {
         const { filePaths } = await dialog.showOpenDialog(window(), {
@@ -328,11 +331,8 @@ export function registerIpcHandlers(
           }
           if (needsUpdate) await settings.update(updates);
           const availability = await nosco.checkAvailability();
-          if (availability.available && availability.modelMode === 'full') {
-            void semanticIndex
-              .indexProjectInBackground({ upgradeFallback: true })
-              .catch(console.warn);
-          }
+          if (availability.available && availability.modelMode === 'full')
+            startIndexing();
           return availability;
         }
         throw new Error(`Unknown toolchain: ${String(tool)}`);

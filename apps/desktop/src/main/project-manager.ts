@@ -1291,15 +1291,27 @@ export class ProjectManager {
     const title = usablePdfTitle(header?.title, stem);
     const doi = extractDoi(header?.doi ?? '');
     const arxivId = extractArxivId(header?.arxiv_id ?? '');
-    const fallback =
-      !title || !doi || !arxivId
-        ? (await extractPdfFallback(localPdfPath)).header
+    const coverFields = / (?:Author\(s\)|Source|Published by|Stable URL):/i;
+    const normalizeTitle = (value: string) =>
+      value.replace(/\s+/g, ' ').toLowerCase();
+    const normalizedTitle = normalizeTitle(title ?? '');
+    const pdf =
+      !title || !doi || !arxivId || coverFields.test(normalizedTitle)
+        ? await extractPdfFallback(localPdfPath)
         : undefined;
+    const fallback = pdf?.header;
+    const embeddedTitle = pdf?.embeddedTitle;
+    const normalizedEmbedded = normalizeTitle(embeddedTitle ?? '');
+    const hasCoverSuffix =
+      normalizedEmbedded &&
+      normalizedTitle.startsWith(normalizedEmbedded) &&
+      normalizedTitle.slice(normalizedEmbedded.length).search(coverFields) ===
+        0;
     const fields = noscoHeaderToSourceFields(
       {
         ...fallback,
         ...header,
-        title: title ?? fallback?.title,
+        title: (hasCoverSuffix ? embeddedTitle : title) ?? fallback?.title,
         doi: doi ?? fallback?.doi,
         arxiv_id: arxivId ?? fallback?.arxiv_id,
       },

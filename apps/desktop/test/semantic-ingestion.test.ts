@@ -368,6 +368,29 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
   );
 });
 
+test('upgrades a cached fallback when Nosco becomes available', async () => {
+  const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
+  await projects.createProject(root, 'Research');
+  const source = await projects.addSource({
+    title: 'Paper',
+    localPdfPath: pdf,
+  });
+  const withoutNosco = new SemanticIndexService(
+    projects,
+    new NoscoService({ binary: join(dir, 'missing-nosco'), env: {} }),
+  );
+  expect(await withoutNosco.indexSource(source.id)).toMatchObject({
+    engine: 'fallback',
+  });
+
+  const withNosco = new SemanticIndexService(projects, new TestNosco());
+  await withNosco.indexProjectInBackground();
+  expect(await withNosco.getIndex(source.id)).toMatchObject({
+    engine: 'nosco',
+    document,
+  });
+});
+
 test('reuses disk-parsed PDFs and citation graphs, then updates search incrementally', async () => {
   const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
   const project = await projects.createProject(root, 'Research');
