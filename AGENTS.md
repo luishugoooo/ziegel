@@ -7,7 +7,7 @@
 - Do not run full builds for verification unless it is absolutely necessary
 
 ## Subagent Policy
-- Make small changes directly yourself, especially when they do not benefit from parallel implementation work
+- Make small changes directly yourself.
 
 ### Consultanting (Big and expensive models that should be consulted before making very complex, extensive and codebase-wide changes -> sparingly!)
 - Opus 5.5 High
@@ -17,5 +17,5 @@
 - Sol 6.2 Medium
 - Gemini Neon Medium
 
-### Workhorses (Efficient models that can do clearly defined implementation work and chores, also good for computer use)
+### Workhorses (Efficient models that can do clearly defined implementation work and chores, also good for computer use/live testing)
 - Terra 6.1 Medium
