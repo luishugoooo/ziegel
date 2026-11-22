@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
+import { needsNoscoInstall } from '../shared/setup';
 import type { ConnectorServer } from './connector-server';
 import {
   detectNoscoModels,
@@ -11,6 +12,7 @@ import {
 import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
+import { resolveFirstRunSetupState } from './setup-state';
 import type { TinymistLspService } from './tinymist-lsp';
 import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
@@ -236,8 +238,11 @@ export function registerIpcHandlers(
         });
         pickedBinary = undefined;
         const availability = await nosco.checkAvailability();
-        if (availability.available && availability.modelMode === 'full')
+        if (!needsNoscoInstall(availability)) {
+          if (!current.setupCompleted)
+            await settings.update({ setupCompleted: true });
           startIndexing();
+        }
         return availability;
       },
       async pickBinary() {
@@ -340,8 +345,11 @@ export function registerIpcHandlers(
         }
         if (needsUpdate) await settings.update(updates);
         const availability = await nosco.checkAvailability();
-        if (availability.available && availability.modelMode === 'full')
+        if (!needsNoscoInstall(availability)) {
+          if (!current.setupCompleted)
+            await settings.update({ setupCompleted: true });
           startIndexing();
+        }
         return availability;
       },
       async uninstall(tool) {
@@ -368,6 +376,13 @@ export function registerIpcHandlers(
             ...(clearModels ? { noscoModelsPath: undefined } : {}),
           });
         }
+      },
+    },
+    setup: {
+      getState: () =>
+        resolveFirstRunSetupState(settings, () => nosco.checkAvailability()),
+      async complete() {
+        await settings.update({ setupCompleted: true });
       },
     },
     connector: { status: () => connector.status() },

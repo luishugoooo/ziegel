@@ -18,6 +18,7 @@ export class SettingsStore {
         noscoBinaryPath: settings?.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: settings?.noscoModelsPath?.trim() || undefined,
         projectsDir: settings?.projectsDir?.trim() || undefined,
+        setupCompleted: settings?.setupCompleted === true ? true : undefined,
       };
     } catch (error) {
       if (isMissing(error)) return {};
@@ -32,6 +33,7 @@ export class SettingsStore {
         noscoBinaryPath: merged.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: merged.noscoModelsPath?.trim() || undefined,
         projectsDir: merged.projectsDir?.trim() || undefined,
+        setupCompleted: merged.setupCompleted === true ? true : undefined,
       };
       await atomicWrite(this.path, `${JSON.stringify(settings, null, 2)}\n`);
       return settings;

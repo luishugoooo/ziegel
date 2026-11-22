@@ -140,6 +140,10 @@ const maple: MapleApi = {
     onProgress: (listener) =>
       subscribe<ToolchainProgressEvent>(TOOLCHAIN_PROGRESS, listener),
   },
+  setup: {
+    getState: request('setup', 'getState'),
+    complete: request('setup', 'complete'),
+  },
   connector: { status: request('connector', 'status') },
   shell: {
     openExternal: request('shell', 'openExternal'),
