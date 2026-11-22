@@ -36,13 +36,14 @@ describe('typst-template generator', () => {
     );
     expect(code).toContain('#set text(lang: "en", size: 11pt)');
     expect(code).toContain('#set par(justify: true, leading: 1em)');
-    expect(code).toContain('#bibliography("../references.bib", style: "apa")');
+    expect(code).toContain(
+      '= Conclusion\n\n#pagebreak(weak: true)\n#bibliography("../references.bib", style: "apa")',
+    );
     // Minimal: omit unused rules when defaults/disabled
     expect(code).not.toContain('#set document(');
     expect(code).not.toContain('#set heading(');
     expect(code).not.toContain('#set cite(');
     expect(code).not.toContain('#outline(');
-    expect(code).not.toContain('#pagebreak()');
     expect(code).not.toContain('font:');
   });
 
@@ -86,10 +87,8 @@ describe('typst-template generator', () => {
     expect(code).toContain('[*Datum*], [Fall 2026],');
     expect(code).toContain('#counter(page).update(1)');
     expect(code).toContain(
-      '#heading(outlined: false, numbering: none)[Zusammenfassung]',
+      '#outline(indent: auto)\n#pagebreak()\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n\n= Einleitung',
     );
-    expect(code).toContain('#outline(indent: auto)');
-    expect(code).toContain('= Einleitung');
     expect(code).toContain(
       '#bibliography("../references.bib", style: "chicago-author-date")',
     );
@@ -114,6 +113,7 @@ describe('typst-template generator', () => {
       }),
     );
     expect(withoutBib).not.toContain('#bibliography(');
+    expect(withoutBib).not.toContain('#pagebreak(');
     expect(withoutBib).toContain('#set cite(style: "ieee")');
   });
 
@@ -301,15 +301,15 @@ describe('typst-template compilation with bundled Tinymist', () => {
       });
 
       for (const { value: style } of CITATION_STYLE_OPTIONS) {
-        const code = `${generateTypstTemplate(
+        const code = generateTypstTemplate(
           createDefaultTemplateOptions({
             citationStyle: style,
             starterSections: 'minimal',
           }),
-        )}\n// Cite check: @smith2024\n`;
+        );
         const cited = code.replace(
-          '// Cite check: @smith2024',
-          'See @smith2024.',
+          '= Introduction',
+          '= Introduction\n\nSee @smith2024.',
         );
         const result = await compileTemplate(cited, sampleBib);
         expect(result).toEqual({ success: true, diagnostics: [] });

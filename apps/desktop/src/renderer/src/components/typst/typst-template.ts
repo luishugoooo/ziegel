@@ -805,6 +805,21 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
       : formatInlineTitle(options, displayTitle, locale),
   ];
 
+  if (options.toc) {
+    blocks.push(
+      [
+        '#outline(indent: auto)',
+        ...(options.titleLayout === 'page'
+          ? ['#pagebreak()']
+          : options.abstract ||
+              options.starterSections !== 'none' ||
+              options.bibliography
+            ? ['', '#v(1.5em)']
+            : []),
+      ].join('\n'),
+    );
+  }
+
   if (options.abstract) {
     const headingArgs =
       options.headingNumbering !== 'none'
@@ -814,20 +829,6 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
       [
         `#heading(${headingArgs})[${locale.abstract}]`,
         `// ${locale.abstractComment}`,
-        ...(options.titleLayout === 'page' ? ['', '#pagebreak()'] : []),
-      ].join('\n'),
-    );
-  }
-
-  if (options.toc) {
-    blocks.push(
-      [
-        '#outline(indent: auto)',
-        ...(options.titleLayout === 'page'
-          ? ['#pagebreak()']
-          : options.starterSections !== 'none' || options.bibliography
-            ? ['', '#v(1.5em)']
-            : []),
       ].join('\n'),
     );
   }
@@ -840,7 +841,7 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
   if (options.bibliography) {
     const bibPath = options.bibliographyPath ?? '../references.bib';
     blocks.push(
-      `#bibliography("${escapeTypstString(bibPath)}", style: "${options.citationStyle}")`,
+      `#pagebreak(weak: true)\n#bibliography("${escapeTypstString(bibPath)}", style: "${options.citationStyle}")`,
     );
   }
 
