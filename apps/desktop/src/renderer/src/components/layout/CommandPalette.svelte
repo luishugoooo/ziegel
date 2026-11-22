@@ -91,6 +91,7 @@
   let hitsPrefix = $state<ZonePrefix | undefined>(undefined);
   let searching = $state(false);
   let showSearching = $state(false);
+  let settledSearch = $state("");
   let userNavigated = false;
   let lastSearch = "";
   let lastPointer: { x: number; y: number } | null = null;
@@ -199,7 +200,7 @@
     }
   });
 
-  $effect(() => {
+  $effect.pre(() => {
     const raw = trimmed;
     const currentPrefix = prefix;
     if (!open || quickOpen || actionsOnly || !projectId || raw.length < 2) {
@@ -255,6 +256,16 @@
       clearTimeout(timer);
       clearTimeout(indicatorTimer);
     };
+  });
+
+  $effect.pre(() => {
+    settledSearch = "";
+    if (!open || !emptyQuery) return;
+    const currentSearch = search;
+    const timer = setTimeout(() => {
+      settledSearch = currentSearch;
+    }, 150);
+    return () => clearTimeout(timer);
   });
 
   function hitLocation(hit: SemanticSearchHit) {
@@ -410,7 +421,7 @@
             {/if}
           {:else if prefix && !prefixQuery}
             <span>Type to search in {zonePrompts[prefix]}…</span>
-          {:else if emptyQuery}
+          {:else if emptyQuery && settledSearch === search}
             <span class="max-w-full truncate"
               >No matches for “{emptyQuery}”</span
             >
@@ -425,7 +436,7 @@
                 Search all zones
               </button>
             {/if}
-          {:else}
+          {:else if !emptyQuery}
             <span
               >{quickOpen ? "No files in this project yet" : "No matches"}</span
             >
