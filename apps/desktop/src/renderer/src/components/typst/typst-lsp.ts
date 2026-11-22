@@ -282,6 +282,7 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
 
   return [
     autocompletion({
+      icons: false,
       override: [
         async (context) => {
           if (suppressLspCompletion(context.state)) return null;
@@ -347,7 +348,7 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
                 },
               };
             });
-            return { from, options };
+            return { from, options, validFor: /^[\w-]*$/ };
           } catch (error) {
             console.error(error);
             return null;

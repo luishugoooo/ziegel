@@ -18,10 +18,11 @@ const previewStyle = `<style id="maple-preview-style">
   box-sizing: border-box;
   padding: 24px;
   overflow: auto !important;
+  scrollbar-gutter: stable;
   scrollbar-color: var(--maple-scrollbar, #a99688) transparent;
   scrollbar-width: thin;
 }
-#typst-container { cursor: auto; }
+#typst-container { cursor: auto !important; }
 .typst-doc[data-render-mode="canvas"] {
   display: flex;
   flex-direction: column;
@@ -41,7 +42,11 @@ const previewStyle = `<style id="maple-preview-style">
 svg.typst-doc g.typst-page :has(> .tsel) > :not(foreignObject, .tsel, :has(foreignObject, .tsel)) {
   filter: var(--maple-page-filter, none);
 }
-.tsel::selection, .tsel ::selection { background: var(--maple-pdf-selection, #d99c7c70); }
+#typst-app .tsel, #typst-app .tsel span { cursor: text; }
+#typst-app .tsel::selection, #typst-app .tsel ::selection, #typst-app .tsel span::selection {
+  color: transparent !important;
+  background: var(--maple-pdf-selection, #d99c7c70) !important;
+}
 .hover .typst-text, .typst-text:hover {
   --glyph_fill: inherit !important;
   --glyph_stroke: inherit !important;
@@ -67,37 +72,89 @@ const previewBridge = `<script id="maple-preview-bridge">
 (() => {
   const source = ${JSON.stringify(MAPLE_PREVIEW_SOURCE)};
   const send = (type, data = {}) => parent.postMessage({ source, type, ...data }, '*');
-  const steps = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+  const MIN_ZOOM = 50, MAX_ZOOM = 400;
+  const clampZoom = value => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
   const theme = { canvas:'canvas', paper:'paper', shadowPaper:'shadow-paper', pageFilter:'page-filter',
     scrollbar:'scrollbar', pdfSelection:'pdf-selection', primary:'primary' };
   let mode = 'width', percent = 100, requested = 100, sync = true, frame = 0, previous = '', rendered;
+  let pinchTimer, clickTimer, lastPointer, down = null, dragged = false, replayClick = false;
   const configured = new WeakSet();
   const byId = (id) => document.getElementById(id);
   const pages = () => [...document.querySelectorAll(
     '#typst-app .typst-page-inner, #typst-app .typst-doc[data-render-mode="canvas"] > .typst-page')];
-  function update() {
-    frame = 0;
+  function metrics() {
     const main = byId('typst-container-main'), container = byId('typst-container');
-    if (!main || !container) return;
+    if (!main || !container) return null;
     const doc = container.documents?.at(-1), renderer = doc?.impl ?? doc, visiblePages = pages();
     const info = doc?.kModule?.retrievePagesInfo() ?? [];
     const width = Math.max(...info.map(page => page.width), ...visiblePages.map(page =>
       Number((page.firstElementChild ?? page).getAttribute('data-page-width'))), 0);
     const availableWidth = Math.max(1, main.clientWidth - 48);
     const fit = width ? 100 * availableWidth / (width * 4 / 3) : 100;
-    percent = mode === 'width' ? Math.round(fit) : requested;
-    if (renderer && width) {
-      if (!configured.has(doc)) {
-        const retrieve = renderer.retrieveDOMState.bind(renderer);
-        renderer.retrieveDOMState = () => { const state = retrieve(); return { ...state, width: Math.max(1, state.width - 48) }; };
-        configured.add(doc);
-      }
-      const ratio = mode === 'width' ? 1 : requested / fit;
-      if (Math.abs(renderer.currentScaleRatio - ratio) > 0.00001 || renderer.cachedDOMState?.width !== availableWidth) {
-        renderer.currentScaleRatio = ratio;
-        doc.addViewportChange();
-      }
+    if (renderer && width && !configured.has(doc)) {
+      const retrieve = renderer.retrieveDOMState.bind(renderer);
+      renderer.retrieveDOMState = () => { const state = retrieve(); return { ...state, width: Math.max(1, state.width - 48) }; };
+      configured.add(doc);
     }
+    return { main, container, doc, renderer, visiblePages, info, width, availableWidth, fit };
+  }
+  function applyScale(m, syncOnly) {
+    const { doc, renderer, width, availableWidth, fit } = m;
+    if (!renderer || !width) return false;
+    const ratio = mode === 'width' ? 1 : requested / fit;
+    if (Math.abs(renderer.currentScaleRatio - ratio) <= 0.00001 && renderer.cachedDOMState?.width === availableWidth) {
+      return false;
+    }
+    renderer.currentScaleRatio = ratio;
+    if (syncOnly && typeof renderer.r?.rescale === 'function') {
+      renderer.cachedDOMState = renderer.retrieveDOMState();
+      renderer.r.rescale();
+      return true;
+    }
+    doc.addViewportChange();
+    return true;
+  }
+  function anchorZoom(m, point, syncOnly) {
+    const { main } = m;
+    const target = byId('typst-app')?.firstElementChild;
+    const before = target?.getBoundingClientRect?.();
+    const view = main.getBoundingClientRect();
+    const px = point?.x ?? view.left + view.width / 2;
+    const py = point?.y ?? view.top + view.height / 3;
+    const rx = before && before.width > 0 ? (px - before.left) / before.width : null;
+    const ry = before && before.height > 0 ? (py - before.top) / before.height : null;
+    const synced = syncOnly && typeof m.renderer?.r?.rescale === 'function';
+    applyScale(m, syncOnly);
+    if (!target || rx === null || ry === null) return;
+    const applyScroll = () => {
+      const after = target.getBoundingClientRect();
+      if (after.width > 0 && after.height > 0) {
+        main.scrollLeft += after.left + after.width * rx - px;
+        main.scrollTop += after.top + after.height * ry - py;
+      }
+    };
+    if (synced) applyScroll();
+    else requestAnimationFrame(applyScroll);
+  }
+  function clearPinch() {
+    if (pinchTimer !== undefined) {
+      clearTimeout(pinchTimer);
+      pinchTimer = undefined;
+    }
+  }
+  function clearClick() {
+    if (clickTimer !== undefined) {
+      clearTimeout(clickTimer);
+      clickTimer = undefined;
+    }
+  }
+  function update() {
+    frame = 0;
+    const m = metrics();
+    if (!m) return;
+    const { main, visiblePages, info, fit } = m;
+    percent = mode === 'width' ? Math.round(fit) : Math.round(requested);
+    if (!pinchTimer) applyScale(m, false);
     const anchor = main.getBoundingClientRect().top + main.clientHeight * 0.35;
     let index = visiblePages.findIndex(page => page.getBoundingClientRect().bottom > anchor);
     if (index < 0) index = Math.max(0, visiblePages.length - 1);
@@ -120,7 +177,15 @@ const previewBridge = `<script id="maple-preview-bridge">
       if (!data.tokens.dark || !data.tokens.dimPagesInDark) style.setProperty('--maple-page-filter', 'none');
       style.colorScheme = data.tokens.dark ? 'dark' : 'light';
     } else if (data.type === 'zoom') {
-      mode = data.mode; requested = data.value > 0 ? data.value : percent; schedule();
+      clearPinch();
+      mode = data.mode;
+      requested = data.value > 0 ? clampZoom(data.value) : percent;
+      const m = metrics();
+      if (m) {
+        anchorZoom(m, null, true);
+        if (typeof m.renderer?.r?.rescale === 'function') m.doc?.addViewportChange?.();
+      }
+      schedule();
     } else if (data.type === 'scroll-sync') sync = data.enabled;
     else if (data.type === 'jump-page') pages()[data.page - 1]?.scrollIntoView({ block: 'start' });
   });
@@ -134,25 +199,82 @@ const previewBridge = `<script id="maple-preview-bridge">
       event.stopImmediatePropagation();
     }
   }, true);
-  let wheelDelta = 0;
+  addEventListener('mousedown', event => {
+    clearClick();
+    if (event.button !== 0) return;
+    down = { x: event.clientX, y: event.clientY };
+    dragged = false;
+  }, true);
+  addEventListener('mousemove', event => {
+    if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) dragged = true;
+  }, true);
+  addEventListener('mouseup', () => { down = null; }, true);
+  addEventListener('blur', () => { clearClick(); down = null; dragged = false; });
+  addEventListener('click', event => {
+    if (replayClick) {
+      replayClick = false;
+      return;
+    }
+    clearClick();
+    const selection = typeof getSelection === 'function' ? getSelection() : null;
+    const hasSelection = Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+    if (dragged || hasSelection || event.detail > 1) {
+      dragged = false;
+      event.stopPropagation();
+      return;
+    }
+    const target = event.target;
+    if (!target || typeof MouseEvent !== 'function' || typeof setTimeout !== 'function' ||
+        (typeof target.closest === 'function' && !target.closest('#typst-app'))) return;
+    event.stopPropagation();
+    const { clientX, clientY, button } = event;
+    clickTimer = setTimeout(() => {
+      clickTimer = undefined;
+      const current = typeof getSelection === 'function' ? getSelection() : null;
+      if (current && !current.isCollapsed && current.toString().length > 0) return;
+      if (target.isConnected === false) return;
+      replayClick = true;
+      try {
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX, clientY, button, detail: 1 }));
+      } finally {
+        replayClick = false;
+      }
+    }, 240);
+  }, true);
   addEventListener('wheel', event => {
     if (!event.ctrlKey || !event.deltaY) return;
     event.preventDefault(); event.stopImmediatePropagation();
-    wheelDelta += event.deltaY * (event.deltaMode ? 20 : 1);
-    if (Math.abs(wheelDelta) < 20) return;
-    const main = byId('typst-container-main');
-    if (!main) return;
-    const rect = main.getBoundingClientRect();
-    const next = wheelDelta < 0 ? steps.find(step => step > percent) : steps.findLast(step => step < percent);
-    wheelDelta = 0;
-    if (!next) return;
-    const x = event.clientX - rect.left, y = event.clientY - rect.top, ratio = next / percent;
-    const left = (main.scrollLeft + x) * ratio - x, top = (main.scrollTop + y) * ratio - y;
-    mode = 'percent'; requested = next; update();
-    requestAnimationFrame(() => main.scrollTo(left, top));
+    const m = metrics();
+    if (!m) return;
+    const current = mode === 'width' ? m.fit : requested;
+    const pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaMode === 2 ? event.deltaY * 100 : event.deltaY;
+    const clamped = Math.max(-25, Math.min(25, pixels));
+    const next = clampZoom(current * Math.exp(-clamped * 0.01));
+    if (Math.abs(next - current) < 0.001 && mode === 'percent') return;
+    mode = 'percent';
+    requested = next;
+    lastPointer = { x: event.clientX, y: event.clientY };
+    anchorZoom(m, lastPointer, true);
+    schedule();
+    clearTimeout(pinchTimer);
+    pinchTimer = setTimeout(() => {
+      pinchTimer = undefined;
+      const settled = metrics();
+      if (!settled) return;
+      const rounded = Math.round(requested);
+      if (Math.abs(rounded - requested) > 0.001) {
+        requested = rounded;
+        anchorZoom(settled, lastPointer, true);
+      }
+      settled.doc?.addViewportChange?.();
+      schedule();
+    }, 140);
   }, { capture: true, passive: false });
   document.addEventListener('DOMContentLoaded', () => {
     const container = byId('typst-container'), main = byId('typst-container-main'), app = byId('typst-app');
+    container?.addEventListener?.('mousedown', event => {
+      if (event.button === 0) event.stopImmediatePropagation();
+    });
     if (container && typeof container.handleTypstLocation === 'function') {
       const jump = container.handleTypstLocation;
       container.handleTypstLocation = function (...args) { if (sync) return jump.apply(this, args); };

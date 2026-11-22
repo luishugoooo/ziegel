@@ -6,6 +6,7 @@
     ProjectsDirInfo,
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
+  import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
   import { type NoteFont, theme, type ThemeMode } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { formatToolchainProgress } from '../../lib/toolchain-progress';
@@ -48,9 +49,7 @@
   let installingNosco = $state(false);
   let noscoProgress = $state<ToolchainProgressEvent | null>(null);
   let pdfError = $state('');
-  let needsNoscoInstall = $derived(
-    availability !== null && (!availability.available || availability.modelMode !== 'full'),
-  );
+  let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
 
   async function updatePdfEngine(action: 'check' | 'binary' | 'models' | 'reset') {
     if (checkingPdf || installingNosco) return;

@@ -1,0 +1,181 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SettingsStore } from '../src/main/settings-store';
+import { resolveFirstRunSetupState } from '../src/main/setup-state';
+import {
+  formatToolchainProgress,
+  toolchainProgressPercent,
+} from '../src/renderer/src/lib/toolchain-progress';
+import type { NoscoAvailability } from '../src/shared/ipc';
+import {
+  needsNoscoInstall,
+  shouldShowFirstRunSetup,
+} from '../src/shared/setup';
+
+const fullNosco: NoscoAvailability = {
+  available: true,
+  binaryFound: true,
+  modelsFound: true,
+  version: '0.2.0',
+  modelMode: 'full',
+};
+
+const headerOnlyNosco: NoscoAvailability = {
+  available: true,
+  binaryFound: true,
+  modelsFound: true,
+  version: '0.2.0',
+  modelMode: 'header',
+};
+
+const missingNosco: NoscoAvailability = {
+  available: false,
+  binaryFound: false,
+  modelsFound: false,
+  modelMode: 'none',
+  error: 'Nosco could not run.',
+};
+
+describe('first-run setup helpers', () => {
+  test('detects when Nosco installation is needed', () => {
+    expect(needsNoscoInstall(null)).toBe(false);
+    expect(needsNoscoInstall(undefined)).toBe(false);
+    expect(needsNoscoInstall(fullNosco)).toBe(false);
+    expect(needsNoscoInstall(headerOnlyNosco)).toBe(true);
+    expect(needsNoscoInstall(missingNosco)).toBe(true);
+    expect(
+      needsNoscoInstall({
+        available: false,
+        modelMode: 'full',
+      }),
+    ).toBe(true);
+  });
+
+  test('decides whether to show the first-run setup screen', () => {
+    expect(
+      shouldShowFirstRunSetup({ completed: false, nosco: missingNosco }),
+    ).toBe(true);
+    expect(
+      shouldShowFirstRunSetup({ completed: false, nosco: headerOnlyNosco }),
+    ).toBe(true);
+    expect(
+      shouldShowFirstRunSetup({ completed: false, nosco: fullNosco }),
+    ).toBe(false);
+    expect(
+      shouldShowFirstRunSetup({ completed: true, nosco: missingNosco }),
+    ).toBe(false);
+    expect(shouldShowFirstRunSetup({ completed: true })).toBe(false);
+  });
+
+  test('computes and formats toolchain install progress percentages', () => {
+    expect(toolchainProgressPercent(null)).toBeNull();
+    expect(
+      toolchainProgressPercent({
+        tool: 'nosco',
+        stage: 'downloading',
+        receivedBytes: 25,
+        totalBytes: 100,
+        message: 'Downloading PDF models…',
+      }),
+    ).toBe(25);
+    expect(
+      formatToolchainProgress({
+        tool: 'nosco',
+        stage: 'downloading',
+        receivedBytes: 25,
+        totalBytes: 100,
+        message: 'Downloading PDF models…',
+      }),
+    ).toBe('Downloading PDF models… 25%');
+    expect(
+      toolchainProgressPercent({
+        tool: 'nosco',
+        stage: 'downloading',
+        receivedBytes: 150,
+        totalBytes: 100,
+      }),
+    ).toBe(100);
+    expect(
+      toolchainProgressPercent({
+        tool: 'nosco',
+        stage: 'verifying',
+        message: 'Verifying…',
+      }),
+    ).toBeNull();
+    expect(
+      toolchainProgressPercent({
+        tool: 'nosco',
+        stage: 'done',
+      }),
+    ).toBe(100);
+  });
+});
+
+describe('SettingsStore & resolveFirstRunSetupState', () => {
+  let dir: string;
+  let store: SettingsStore;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'maple-setup-test-'));
+    store = new SettingsStore(dir);
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test('persists setupCompleted alongside other app settings', async () => {
+    expect(await store.get()).toEqual({});
+
+    await store.update({ setupCompleted: true, projectsDir: '/tmp/maple' });
+    expect(await store.get()).toEqual({
+      noscoBinaryPath: undefined,
+      noscoModelsPath: undefined,
+      projectsDir: '/tmp/maple',
+      setupCompleted: true,
+    });
+
+    await store.update({ noscoModelsPath: '/tmp/models' });
+    expect((await store.get()).setupCompleted).toBe(true);
+
+    await store.update({ setupCompleted: false });
+    expect((await store.get()).setupCompleted).toBeUndefined();
+  });
+
+  test('skips probing Nosco once setupCompleted is persisted', async () => {
+    await store.update({ setupCompleted: true });
+    let probed = false;
+    const state = await resolveFirstRunSetupState(store, async () => {
+      probed = true;
+      return missingNosco;
+    });
+
+    expect(state).toEqual({ completed: true });
+    expect(probed).toBe(false);
+  });
+
+  test('auto-completes setup when full Nosco is already available on first run', async () => {
+    const state = await resolveFirstRunSetupState(store, async () => fullNosco);
+
+    expect(state).toEqual({ completed: true, nosco: fullNosco });
+    expect((await store.get()).setupCompleted).toBe(true);
+  });
+
+  test('prompts for setup when Nosco is missing or header-only', async () => {
+    const missingState = await resolveFirstRunSetupState(
+      store,
+      async () => missingNosco,
+    );
+    expect(missingState).toEqual({ completed: false, nosco: missingNosco });
+    expect((await store.get()).setupCompleted).toBeUndefined();
+
+    const headerState = await resolveFirstRunSetupState(
+      store,
+      async () => headerOnlyNosco,
+    );
+    expect(headerState).toEqual({ completed: false, nosco: headerOnlyNosco });
+    expect((await store.get()).setupCompleted).toBeUndefined();
+  });
+});

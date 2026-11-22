@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
+  import SetupScreen from './components/layout/SetupScreen.svelte';
   import Sidebar, { type CollectionDialogRequest } from './components/layout/Sidebar.svelte';
   import SplitWorkbench from './components/layout/SplitWorkbench.svelte';
   import Titlebar from './components/layout/Titlebar.svelte';
@@ -19,6 +20,8 @@
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import { inCurrentFile } from './components/typst/typst-language';
+  import type { NoscoAvailability } from '../../shared/ipc';
+  import { shouldShowFirstRunSetup } from '../../shared/setup';
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import Button from './components/ui/Button.svelte';
   import Dialog from './components/ui/Dialog.svelte';
@@ -35,6 +38,10 @@
   let addMode = $state<AddMode>('identifier');
   let sourceCollection = $state('');
   let connectorReady = $state<boolean | null>(null);
+  let setupPhase = $state<'checking' | 'setup' | 'done'>('checking');
+  let setupNosco = $state<NoscoAvailability | null>(null);
+  let setupRequest = 0;
+  let wasSettingsOpen = false;
   let nameOpen = $state(false);
   let name = $state('');
   let nameTitle = $state('');
@@ -55,14 +62,45 @@
     void window.maple?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
   }
 
+  function refreshSetupState() {
+    const id = ++setupRequest;
+    void window.maple?.setup
+      .getState()
+      .then((state) => {
+        if (id !== setupRequest) return;
+        setupNosco = state.nosco ?? null;
+        setupPhase = shouldShowFirstRunSetup(state) ? 'setup' : 'done';
+      })
+      .catch(() => {
+        if (id !== setupRequest) return;
+        setupPhase = 'done';
+      });
+  }
+
+  function completeSetup(installed: boolean) {
+    setupRequest += 1;
+    setupPhase = 'done';
+    if (installed) workbench.notify('Nosco installed', 'success');
+  }
+
+  $effect(() => {
+    const open = settingsOpen;
+    if (wasSettingsOpen && !open && setupPhase === 'setup') {
+      refreshSetupState();
+    }
+    wasSettingsOpen = open;
+  });
+
   onMount(() => {
     const stopTheme = theme.connect();
     if (!window.maple) {
+      setupPhase = 'done';
       workbench.loading = false;
       workbench.error = 'The desktop project service is unavailable.';
       return stopTheme;
     }
     const stopWorkbench = workbench.connect();
+    refreshSetupState();
     checkConnector();
     return () => {
       stopTheme();
@@ -101,7 +139,7 @@
   function dropFiles(event: DragEvent) {
     if (!hasPdfFiles(event.dataTransfer)) return;
     event.preventDefault();
-    if (workbench.snapshot && !workbench.loading)
+    if (setupPhase === 'done' && workbench.snapshot && !workbench.loading)
       void workbench.importPdfPaths(extractPdfPaths(event.dataTransfer));
   }
 
@@ -255,8 +293,9 @@
     if (paletteOpen && (key === 'k' || key === 'p') && !shiftKey)
       return () => { paletteOpen = false; };
     if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
-    if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
     if (!shiftKey && key === ',') return () => { settingsOpen = true; };
+    if (setupPhase !== 'done') return;
+    if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
     if (!workbench.snapshot || workbench.loading) return;
     const active = workbench.activeTab;
     if (shiftKey && key === 'v') {
@@ -300,8 +339,23 @@
 
 <Tooltip.Provider delayDuration={500}>
   <div class="flex h-full min-h-0 flex-col">
-    <Titlebar {newProject} {openProject} openSettings={() => { settingsOpen = true; }} openPalette={() => openPalette()} {connectorReady} />
-    {#if workbench.snapshot}
+    <Titlebar
+      {newProject}
+      {openProject}
+      openSettings={() => { settingsOpen = true; }}
+      openPalette={() => openPalette()}
+      {connectorReady}
+      setupActive={setupPhase !== 'done'}
+    />
+    {#if setupPhase === 'checking'}
+      <main class="min-h-0 flex-1" aria-busy="true"></main>
+    {:else if setupPhase === 'setup'}
+      <SetupScreen
+        availability={setupNosco}
+        openSettings={() => { settingsOpen = true; }}
+        onComplete={completeSetup}
+      />
+    {:else if workbench.snapshot}
       {#key JSON.stringify([workbench.snapshot.project.meta.id, workbench.snapshot.path])}
         <main class="flex min-h-0 flex-1">
           {#if workbench.sidebarOpen}
