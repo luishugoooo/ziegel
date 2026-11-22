@@ -90,8 +90,7 @@
   let hits = $state.raw<Array<SemanticSearchHit & { y?: number }>>([]);
   let hitsPrefix = $state<ZonePrefix | undefined>(undefined);
   let searching = $state(false);
-  let showSearching = $state(false);
-  let settledSearch = $state("");
+  let inputSettled = $state(false);
   let userNavigated = false;
   let lastSearch = "";
   let lastPointer: { x: number; y: number } | null = null;
@@ -173,7 +172,6 @@
       hits = [];
       hitsPrefix = undefined;
       searching = false;
-      showSearching = false;
       userNavigated = false;
       lastSearch = "";
       pointerSelectionDisabled = true;
@@ -207,7 +205,6 @@
       hits = [];
       hitsPrefix = undefined;
       searching = false;
-      showSearching = false;
       return;
     }
     const query = currentPrefix
@@ -217,7 +214,6 @@
       hits = [];
       hitsPrefix = currentPrefix;
       searching = false;
-      showSearching = false;
       return;
     }
     if (untrack(() => hitsPrefix) !== currentPrefix) {
@@ -227,10 +223,6 @@
     const selectedZones = currentPrefix ? [zones[currentPrefix]] : undefined;
     let live = true;
     searching = true;
-    showSearching = false;
-    const indicatorTimer = setTimeout(() => {
-      if (live) showSearching = true;
-    }, 150);
     const timer = setTimeout(() => {
       void window.maple.semantic
         .search(query, selectedZones)
@@ -244,27 +236,21 @@
           if (live) hits = [];
         })
         .finally(() => {
-          if (live) {
-            searching = false;
-            showSearching = false;
-            clearTimeout(indicatorTimer);
-          }
+          if (live) searching = false;
         });
     }, 50);
     return () => {
       live = false;
       clearTimeout(timer);
-      clearTimeout(indicatorTimer);
     };
   });
 
   $effect.pre(() => {
-    settledSearch = "";
-    if (!open || !emptyQuery) return;
-    const currentSearch = search;
+    inputSettled = false;
+    if (!open || !search) return;
     const timer = setTimeout(() => {
-      settledSearch = currentSearch;
-    }, 150);
+      inputSettled = true;
+    }, 400);
     return () => clearTimeout(timer);
   });
 
@@ -415,13 +401,11 @@
           class="flex min-h-20 flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-muted-foreground"
           role="status"
         >
-          {#if searching}
-            {#if showSearching}
-              <span>Searching…</span>
-            {/if}
-          {:else if prefix && !prefixQuery}
+          {#if prefix && !prefixQuery}
             <span>Type to search in {zonePrompts[prefix]}…</span>
-          {:else if emptyQuery && settledSearch === search}
+          {:else if inputSettled && searching}
+            <span>Searching…</span>
+          {:else if inputSettled && emptyQuery}
             <span class="max-w-full truncate"
               >No matches for “{emptyQuery}”</span
             >
