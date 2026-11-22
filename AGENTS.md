@@ -13,9 +13,9 @@
 - Opus 5.5 High
 - Astra 6.2 High
 
-### Complex Implementation (Smart models that can do large implementation and investigation tasks)
+### Complex Implementation (Smart models that do large implementation and investigation tasks)
 - Sol 6.2 Medium
 - Gemini Neon Medium
 
-### Workhorses (Efficient models that can do clearly defined implementation work and chores, also good for computer use/live testing)
+### Workhorses (Efficient models that do clearly defined implementation work and chores, also good for computer use/live testing)
 - Terra 6.1 Medium
