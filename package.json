@@ -12,6 +12,7 @@
     "test": "bun run build:shared && bun test",
     "typecheck": "bun run build:shared && bun --filter '*' --filter '!maple' --if-present typecheck",
     "dev:desktop": "bun run build:shared && bun run --cwd apps/desktop dev",
+    "dev:ui": "bun run build:shared && bun run --cwd apps/desktop dev:ui",
     "build:desktop": "bun run build:shared && bun run --cwd apps/desktop build",
     "dev:extension": "bun run build:shared && bun run --cwd apps/extension dev",
     "dev:extension:chromium": "bun run build:shared && bun run --cwd apps/extension dev:chromium",

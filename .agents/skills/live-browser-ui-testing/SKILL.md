@@ -5,11 +5,25 @@ description: Visually and interactively test the desktop app's renderer UI in th
 
 # Live Browser UI Testing
 
-Use this for non-native desktop UI (layout, light/dark themes, responsive viewports, interactions, focus, overlays, and renderer state). Skip launching Electron unless the task specifically requires verifying native Electron, preload, or main-process behavior.
+Use Maple's built-in dev-only UI harness for non-native desktop UI (layout, light/dark themes, responsive viewports, interactions, focus, overlays, Notes, Typst + mock preview, PDF reader, and renderer state). Skip launching Electron unless verifying native Electron, preload, or main-process behavior.
 
-1. **Serve the renderer**: Reuse a running harness or start a temporary Vite project outside the repo on a fixed port (`--strictPort`, run in the background with `IsDaemon: true`).
-   - Symlink the workspace `node_modules` (and framework config such as `svelte.config.js` if needed), allow repo imports via `server.fs.allow`, and add `@source "<repo-renderer-src>"` when the app uses Tailwind v4.
-   - Attach stubbed preload APIs (`window.<api>`) and a small `window.__harness` hook (for push events and state assertions) *before* dynamically importing the real renderer entry and styles.
-2. **Inspect & exercise**: Call `preview_status` first, then `preview_open` with `target: { kind: 'environment-port', port }` if there is no usable tab. Use `preview_snapshot` (`includeImage: true` for visual checks) to inspect and find locators, `preview_act` for real input, `preview_resize` / `preview_set_appearance` to verify narrow/wide viewports and light/dark themes (including popovers, tooltips, and dialogs), and `preview_evaluate` for DOM/state assertions.
-3. **Iterate via HMR**: After UI edits, wait for HMR and repeat the affected visual and interactive checks.
-4. **Clean up**: Close the tab you opened (`t3_preview_close`) unless the user wants it kept open or is using it, stop any server you started, and remove the temporary harness.
+1. **Start the UI harness**:
+   - Run `bun run dev:ui` in the background (`IsDaemon: true`, `WaitMsBeforeAsync: 5000`).
+   - Serves `apps/desktop/src/renderer` with full HMR on port `4179` (`--strictPort`, override with `PORT=4180 bun run dev:ui` or `bun run dev:ui -- --port 4180`).
+   - Automatically injects a typed in-memory `window.maple` mock, `window.__mapleHarness`, and a mock Typst preview bridge at `/__harness/preview.html`.
+2. **Pick a seeded scenario** via query string (or switch at runtime with `window.__mapleHarness.loadScenario(name)`):
+   - `?scenario=default` — rich project with Library, linked/unlinked Notes, multi-file Typst, and PDFs.
+   - `?scenario=empty` — active project with no sources, collections, notes, or Typst files.
+   - `?scenario=typst` — split pane with `typst/main.typ` (`chapter.typ`, `empty.typ`) and live mock Typst preview.
+   - `?scenario=notes` — linked highlight-backed note + long-form standalone Markdown note.
+   - `?scenario=pdf` — PDF reader with rendered 2-page fixture, colored highlights, semantic index, and linked note.
+   - `?scenario=welcome` / `?scenario=setup` — Welcome screen or first-run Nosco setup screen.
+   - Optional params: `&theme=light|dark|system`, `&latency=0` (default `20` ms), `&reset=1`.
+3. **Inspect & exercise in `preview_*`**:
+   - Call `preview_status`, then `preview_open` with `target: { kind: 'environment-port', port: 4179, path: '/?scenario=...' }` if no usable tab exists.
+   - Use `preview_snapshot` (`includeImage: true` for visual checks), `preview_act` for real interactions, `preview_resize` and `preview_set_appearance` for narrow/wide viewports and light/dark themes, and `preview_evaluate` for assertions or `window.__mapleHarness` hooks:
+     - Push events: `window.__mapleHarness.emit.diagnostics(path, [...])`, `.previewStatus(path, 'compiling'|'ready'|'error', msg)`, `.showDocument(path, line, col)`, `.projectUpdated()`, `.noteUpdated(path, content)`, `.toolchainProgress(...)`, `.semanticIndexUpdated(sourceId, index)`.
+     - Fault injection & logs: `window.__mapleHarness.fail('notes.write', 'Disk full', { once: true })`, `window.__mapleHarness.logs.{savedLog, externalLinks, lspCalls}`.
+4. **Iterate via HMR & clean up**:
+   - Edit renderer components and verify live HMR updates.
+   - Close the tab you opened (`t3_preview_close`) unless the user wants it kept open, and kill the background `bun run dev:ui` server when done.

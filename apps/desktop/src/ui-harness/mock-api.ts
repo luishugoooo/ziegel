@@ -1,0 +1,1558 @@
+import {
+  buildCitationGraph,
+  type Collection,
+  createSourceNoteTemplate,
+  generateCitekey,
+  type PdfHighlight,
+  type ProjectRegistryEntry,
+  removeHighlightFromMarkdown,
+  type SemanticPdfIndex,
+  SemanticSearchIndex,
+  type SourceItem,
+  syncSourceNoteMetadata,
+  type TypstDiagnostic,
+  type TypstFileSummary,
+  upsertHighlightInMarkdown,
+} from '@maple/shared';
+import type {
+  MapleApi,
+  NoscoAvailability,
+  NoscoSettings,
+  NoteUpdatedEvent,
+  ProjectSnapshot,
+  ProjectUpdatedEvent,
+  SemanticIndexUpdatedEvent,
+  SourceUpgradedEvent,
+  ToolchainProgressEvent,
+  TypstDiagnosticsEvent,
+  TypstPreviewStatusEvent,
+  TypstShowDocumentEvent,
+} from '../shared/ipc';
+import {
+  buildNoteSummaries,
+  buildProjectSnapshot,
+  buildTypstSummaries,
+  createScenarioSeed,
+  type HarnessScenarioName,
+  isHarnessScenarioName,
+  type ScenarioLayoutSeed,
+  type ScenarioProjectState,
+} from './fixtures';
+import { SAMPLE_PDF_PRIMARY } from './sample-pdf';
+
+export interface SavedLogEntry {
+  kind: 'note' | 'typst';
+  path: string;
+  content: string;
+  at: number;
+}
+
+export interface ExternalLinkEntry {
+  url: string;
+  at: number;
+}
+
+export interface LspCallEntry {
+  method: string;
+  path: string;
+  args?: unknown;
+  at: number;
+}
+
+export interface FailureRule {
+  message: string;
+  once: boolean;
+}
+
+export interface MapleHarnessController {
+  readonly scenario: HarnessScenarioName;
+  loadScenario(name: HarnessScenarioName): void;
+  setLatency(ms: number): void;
+  fail(
+    operation: string,
+    messageOrDisable: string | false,
+    options?: { once?: boolean },
+  ): void;
+  clearFailures(): void;
+  emit: {
+    diagnostics(path: string, diagnostics: TypstDiagnostic[]): void;
+    previewStatus(
+      path: string,
+      status: TypstPreviewStatusEvent['status'],
+      message?: string,
+    ): void;
+    showDocument(path: string, line: number, column?: number): void;
+    projectUpdated(snapshot?: ProjectSnapshot | null): void;
+    noteUpdated(path: string, content: string | null): void;
+    toolchainProgress(event: ToolchainProgressEvent): void;
+    semanticIndexUpdated(
+      sourceId: string,
+      index: SemanticPdfIndex | null,
+    ): void;
+    sourceUpgraded(source: SourceItem, provider?: string): void;
+  };
+  logs: {
+    savedLog: SavedLogEntry[];
+    externalLinks: ExternalLinkEntry[];
+    lspCalls: LspCallEntry[];
+    clear(): void;
+  };
+  getState(): {
+    scenario: HarnessScenarioName;
+    latencyMs: number;
+    activeProjectId: string | null;
+    snapshot: ProjectSnapshot | null;
+    notes: Record<string, string>;
+    typst: Record<string, string>;
+    failures: Record<string, FailureRule>;
+  };
+}
+
+declare global {
+  interface Window {
+    __mapleHarness?: MapleHarnessController;
+  }
+}
+
+interface ListenerRegistry {
+  projectUpdated: Set<(event: ProjectUpdatedEvent) => void>;
+  noteUpdated: Set<(event: NoteUpdatedEvent) => void>;
+  semanticIndexUpdated: Set<(event: SemanticIndexUpdatedEvent) => void>;
+  sourceUpgraded: Set<(event: SourceUpgradedEvent) => void>;
+  toolchainProgress: Set<(event: ToolchainProgressEvent) => void>;
+  typstDiagnostics: Set<(event: TypstDiagnosticsEvent) => void>;
+  typstShowDocument: Set<(event: TypstShowDocumentEvent) => void>;
+  typstPreviewStatus: Set<(event: TypstPreviewStatusEvent) => void>;
+}
+
+function subscribeTo<T>(
+  set: Set<(event: T) => void>,
+  listener: (event: T) => void,
+): () => void {
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+  };
+}
+
+function seedLayoutStorage(
+  projectId: string | null,
+  layout: ScenarioLayoutSeed | undefined,
+  force: boolean,
+): void {
+  if (!projectId || !layout) return;
+  try {
+    const key = `maple:workspace:v1:${projectId}`;
+    if (!force && localStorage.getItem(key)) return;
+    localStorage.setItem(key, JSON.stringify(layout));
+  } catch {
+    // Ignore storage errors in restricted browser contexts.
+  }
+}
+
+export interface InstallHarnessOptions {
+  scenario?: HarnessScenarioName;
+  latencyMs?: number;
+  forceLayout?: boolean;
+}
+
+export function createMapleHarness(options: InstallHarnessOptions = {}): {
+  api: MapleApi;
+  controller: MapleHarnessController;
+} {
+  let scenarioName: HarnessScenarioName = options.scenario ?? 'default';
+  let seed = createScenarioSeed(scenarioName);
+  let latencyMs = options.latencyMs ?? 20;
+  let idCounter = 1;
+  let previewTaskCounter = 1;
+
+  let projectsDirCustom: string | undefined;
+  const projectsDirDefault = '/harness/projects';
+  let noscoSettings: NoscoSettings = {
+    noscoBinaryPath: '/harness/bin/nosco',
+    noscoModelsPath: '/harness/models/nosco',
+  };
+  let noscoAvailability: NoscoAvailability = seed.setupState.nosco ?? {
+    available: true,
+    binaryFound: true,
+    modelsFound: true,
+    version: '0.4.0-harness',
+    binaryPath: '/harness/bin/nosco',
+    modelsPath: '/harness/models/nosco',
+    modelMode: 'full',
+    managed: true,
+    managedBinary: true,
+    managedModels: true,
+  };
+  let setupCompleted = seed.setupState.completed;
+
+  const savedLog: SavedLogEntry[] = [];
+  const externalLinks: ExternalLinkEntry[] = [];
+  const lspCalls: LspCallEntry[] = [];
+  const failures = new Map<string, FailureRule>();
+
+  const listeners: ListenerRegistry = {
+    projectUpdated: new Set(),
+    noteUpdated: new Set(),
+    semanticIndexUpdated: new Set(),
+    sourceUpgraded: new Set(),
+    toolchainProgress: new Set(),
+    typstDiagnostics: new Set(),
+    typstShowDocument: new Set(),
+    typstPreviewStatus: new Set(),
+  };
+
+  seedLayoutStorage(
+    seed.activeProjectId,
+    seed.initialLayout,
+    Boolean(options.forceLayout),
+  );
+
+  const nextId = (prefix: string) => `${prefix}-harness-${idCounter++}`;
+  const nowIso = () => new Date().toISOString();
+
+  async function withLatency<T>(operation: string, work: () => T): Promise<T> {
+    if (latencyMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, latencyMs));
+    }
+    const rule = failures.get(operation);
+    if (rule) {
+      if (rule.once) failures.delete(operation);
+      throw new Error(rule.message);
+    }
+    return work();
+  }
+
+  function activeProject(): ScenarioProjectState | null {
+    return seed.activeProjectId
+      ? (seed.projects[seed.activeProjectId] ?? null)
+      : null;
+  }
+
+  function requireProject(): ScenarioProjectState {
+    const current = activeProject();
+    if (!current) throw new Error('No active project.');
+    return current;
+  }
+
+  function emitProjectUpdated(override?: ProjectSnapshot | null): void {
+    const current = activeProject();
+    const snapshot =
+      override !== undefined
+        ? override
+        : current
+          ? buildProjectSnapshot(current)
+          : null;
+    const projectId = snapshot?.project.meta.id ?? null;
+    const payload: ProjectUpdatedEvent = {
+      projectId,
+      activeProjectId: projectId,
+      snapshot,
+    };
+    for (const listener of listeners.projectUpdated) listener(payload);
+  }
+
+  function emitNoteUpdated(path: string, content: string | null): void {
+    const projectId = seed.activeProjectId;
+    if (!projectId) return;
+    const payload: NoteUpdatedEvent = { projectId, path, content };
+    for (const listener of listeners.noteUpdated) listener(payload);
+  }
+
+  function buildSearchIndex(
+    project: ScenarioProjectState,
+  ): SemanticSearchIndex {
+    const index = new SemanticSearchIndex();
+    for (const source of project.project.sources) {
+      index.setSource(source, project.semanticIndices[source.id] ?? null);
+    }
+    for (const summary of buildNoteSummaries(project)) {
+      index.setNote({
+        path: summary.path,
+        title: summary.title,
+        content: project.noteContents[summary.path] ?? '',
+      });
+    }
+    return index;
+  }
+
+  function updateRecentEntry(project: ScenarioProjectState): void {
+    const existing = seed.recentProjects.find(
+      (entry) => entry.id === project.id,
+    );
+    const entry: ProjectRegistryEntry = {
+      id: project.id,
+      name: project.project.meta.name,
+      path: project.path,
+      lastOpenedAt: nowIso(),
+      managed: existing?.managed ?? true,
+    };
+    seed.recentProjects = [
+      entry,
+      ...seed.recentProjects.filter((item) => item.id !== project.id),
+    ];
+  }
+
+  const api: MapleApi = {
+    projects: {
+      create: (name) =>
+        withLatency('projects.create', () => {
+          const id = nextId('proj');
+          const slug =
+            name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, '') || id;
+          const createdAt = nowIso();
+          const state: ScenarioProjectState = {
+            id,
+            path: `${projectsDirCustom ?? projectsDirDefault}/${slug}`,
+            project: {
+              meta: { id, name, createdAt, updatedAt: createdAt, version: 1 },
+              collections: [],
+              noteCollections: [],
+              noteCollectionIds: {},
+              sources: [],
+            },
+            noteContents: {},
+            typstContents: {},
+            pdfs: {},
+            semanticIndices: {},
+            updatedAtByNote: {},
+            updatedAtByTypst: {},
+          };
+          seed.projects[id] = state;
+          seed.activeProjectId = id;
+          updateRecentEntry(state);
+          const snapshot = buildProjectSnapshot(state);
+          emitProjectUpdated(snapshot);
+          return snapshot;
+        }),
+
+      listSources: (projectId) =>
+        withLatency('projects.listSources', () =>
+          structuredClone(seed.projects[projectId]?.project.sources ?? []),
+        ),
+
+      getProjectsDir: () =>
+        withLatency('projects.getProjectsDir', () => ({
+          current: projectsDirCustom ?? projectsDirDefault,
+          custom: projectsDirCustom,
+          defaultDir: projectsDirDefault,
+        })),
+
+      pickProjectsDir: () =>
+        withLatency('projects.pickProjectsDir', () => '/harness/custom-dir'),
+
+      setProjectsDir: (dir) =>
+        withLatency('projects.setProjectsDir', () => {
+          projectsDirCustom = dir ?? undefined;
+          return {
+            current: projectsDirCustom ?? projectsDirDefault,
+            custom: projectsDirCustom,
+            defaultDir: projectsDirDefault,
+          };
+        }),
+
+      open: () =>
+        withLatency('projects.open', () => {
+          const first = Object.values(seed.projects)[0];
+          if (!first) return null;
+          seed.activeProjectId = first.id;
+          updateRecentEntry(first);
+          const snapshot = buildProjectSnapshot(first);
+          emitProjectUpdated(snapshot);
+          return snapshot;
+        }),
+
+      openRecent: (projectId) =>
+        withLatency('projects.openRecent', () => {
+          const target = seed.projects[projectId];
+          if (!target) throw new Error(`Project not found: ${projectId}`);
+          seed.activeProjectId = target.id;
+          updateRecentEntry(target);
+          const snapshot = buildProjectSnapshot(target);
+          emitProjectUpdated(snapshot);
+          return snapshot;
+        }),
+
+      getActive: () =>
+        withLatency('projects.getActive', () => {
+          const current = activeProject();
+          return current ? buildProjectSnapshot(current) : null;
+        }),
+
+      listRecent: () =>
+        withLatency('projects.listRecent', () =>
+          structuredClone(seed.recentProjects),
+        ),
+
+      rename: (name) =>
+        withLatency('projects.rename', () => {
+          const current = requireProject();
+          current.project.meta.name = name;
+          current.project.meta.updatedAt = nowIso();
+          updateRecentEntry(current);
+          const snapshot = buildProjectSnapshot(current);
+          emitProjectUpdated(snapshot);
+          return snapshot;
+        }),
+
+      close: () =>
+        withLatency('projects.close', () => {
+          seed.activeProjectId = null;
+          emitProjectUpdated(null);
+        }),
+
+      forget: (projectId) =>
+        withLatency('projects.forget', () => {
+          seed.recentProjects = seed.recentProjects.filter(
+            (entry) => entry.id !== projectId,
+          );
+        }),
+
+      delete: (projectId) =>
+        withLatency('projects.delete', () => {
+          delete seed.projects[projectId];
+          seed.recentProjects = seed.recentProjects.filter(
+            (entry) => entry.id !== projectId,
+          );
+          if (seed.activeProjectId === projectId) {
+            seed.activeProjectId = null;
+            emitProjectUpdated(null);
+          }
+          return true;
+        }),
+    },
+
+    collections: {
+      create: (input) =>
+        withLatency('collections.create', () => {
+          const current = requireProject();
+          const collection: Collection = {
+            id: nextId('col'),
+            name: input.name,
+            parentId: input.parentId ?? null,
+            createdAt: nowIso(),
+          };
+          current.project.collections.push(collection);
+          emitProjectUpdated();
+          return structuredClone(collection);
+        }),
+
+      update: (id, changes) =>
+        withLatency('collections.update', () => {
+          const current = requireProject();
+          const collection = current.project.collections.find(
+            (entry) => entry.id === id,
+          );
+          if (!collection) throw new Error(`Collection not found: ${id}`);
+          Object.assign(collection, changes);
+          emitProjectUpdated();
+          return structuredClone(collection);
+        }),
+
+      delete: (id) =>
+        withLatency('collections.delete', () => {
+          const current = requireProject();
+          current.project.collections = current.project.collections.filter(
+            (entry) => entry.id !== id,
+          );
+          for (const source of current.project.sources) {
+            source.collectionIds = source.collectionIds.filter(
+              (cid) => cid !== id,
+            );
+          }
+          for (const [notePath, ids] of Object.entries(
+            current.project.noteCollectionIds,
+          )) {
+            current.project.noteCollectionIds[notePath] = ids.filter(
+              (cid) => cid !== id,
+            );
+          }
+          emitProjectUpdated();
+        }),
+    },
+
+    noteCollections: {
+      create: (input) =>
+        withLatency('noteCollections.create', () => {
+          const current = requireProject();
+          const collection: Collection = {
+            id: nextId('ncol'),
+            name: input.name,
+            parentId: input.parentId ?? null,
+            createdAt: nowIso(),
+          };
+          current.project.noteCollections.push(collection);
+          emitProjectUpdated();
+          return structuredClone(collection);
+        }),
+
+      update: (id, changes) =>
+        withLatency('noteCollections.update', () => {
+          const current = requireProject();
+          const collection = current.project.noteCollections.find(
+            (entry) => entry.id === id,
+          );
+          if (!collection) throw new Error(`Note collection not found: ${id}`);
+          Object.assign(collection, changes);
+          emitProjectUpdated();
+          return structuredClone(collection);
+        }),
+
+      delete: (id) =>
+        withLatency('noteCollections.delete', () => {
+          const current = requireProject();
+          current.project.noteCollections =
+            current.project.noteCollections.filter((entry) => entry.id !== id);
+          for (const [notePath, ids] of Object.entries(
+            current.project.noteCollectionIds,
+          )) {
+            current.project.noteCollectionIds[notePath] = ids.filter(
+              (cid) => cid !== id,
+            );
+          }
+          emitProjectUpdated();
+        }),
+    },
+
+    sources: {
+      copyFromProject: (input) =>
+        withLatency('sources.copyFromProject', () => {
+          const current = requireProject();
+          const origin = seed.projects[input.fromProjectId];
+          if (!origin) return { copied: [], skipped: [] };
+          const copied: SourceItem[] = [];
+          for (const sourceId of input.sourceIds) {
+            const found = origin.project.sources.find(
+              (item) => item.id === sourceId,
+            );
+            if (!found) continue;
+            const clone: SourceItem = {
+              ...structuredClone(found),
+              id: nextId('src'),
+              collectionIds: input.targetCollectionId
+                ? [input.targetCollectionId]
+                : [],
+              highlights: input.includeHighlights
+                ? structuredClone(found.highlights)
+                : [],
+              notePath: undefined,
+              updatedAt: nowIso(),
+            };
+            current.project.sources.push(clone);
+            if (origin.pdfs[found.id]) {
+              current.pdfs[clone.id] = origin.pdfs[found.id];
+            }
+            copied.push(structuredClone(clone));
+          }
+          emitProjectUpdated();
+          return { copied, skipped: [] };
+        }),
+
+      add: (input) =>
+        withLatency('sources.add', () => {
+          const current = requireProject();
+          const usedKeys = new Set(
+            current.project.sources.map((source) => source.citekey),
+          );
+          const timestamp = nowIso();
+          const source: SourceItem = {
+            id: nextId('src'),
+            citekey: generateCitekey(
+              {
+                authors: input.authors ?? [],
+                year: input.year,
+                title: input.title,
+              },
+              usedKeys,
+            ),
+            type: input.type ?? 'article',
+            title: input.title,
+            authors: input.authors ?? [],
+            year: input.year,
+            venue: input.venue,
+            volume: input.volume,
+            issue: input.issue,
+            pages: input.pages,
+            publisher: input.publisher,
+            doi: input.doi,
+            arxivId: input.arxivId,
+            pmid: input.pmid,
+            pmcid: input.pmcid,
+            isbn: input.isbn,
+            url: input.url,
+            abstract: input.abstract,
+            tags: input.tags ?? [],
+            collectionIds: input.collectionIds ?? [],
+            highlights: [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          current.project.sources.push(source);
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
+      update: (id, changes) =>
+        withLatency('sources.update', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          const previous = structuredClone(source);
+          Object.assign(source, changes, { updatedAt: nowIso() });
+          if (source.notePath && current.noteContents[source.notePath]) {
+            const updatedNote = syncSourceNoteMetadata(
+              current.noteContents[source.notePath],
+              previous,
+              source,
+            );
+            if (updatedNote !== current.noteContents[source.notePath]) {
+              current.noteContents[source.notePath] = updatedNote;
+              current.updatedAtByNote[source.notePath] = nowIso();
+              emitNoteUpdated(source.notePath, updatedNote);
+            }
+          }
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
+      delete: (id) =>
+        withLatency('sources.delete', () => {
+          const current = requireProject();
+          current.project.sources = current.project.sources.filter(
+            (item) => item.id !== id,
+          );
+          delete current.pdfs[id];
+          delete current.semanticIndices[id];
+          emitProjectUpdated();
+        }),
+
+      lookup: (query) =>
+        withLatency('sources.lookup', () => ({
+          resolvedFrom: query.includes('10.') ? 'doi' : 'citation',
+          source: {
+            title: `Resolved Reference for ${query.trim()}`,
+            type: 'article',
+            authors: [{ first: 'Ada', last: 'Lovelace' }],
+            year: '2026',
+            venue: 'Journal of Mock Metadata',
+            doi: query.includes('10.') ? query.trim() : undefined,
+          },
+        })),
+
+      importPdf: () =>
+        withLatency('sources.importPdf', () => {
+          const current = requireProject();
+          const id = nextId('src');
+          const timestamp = nowIso();
+          const source: SourceItem = {
+            id,
+            citekey: `imported${idCounter}`,
+            type: 'article',
+            title: 'Imported Mock Manuscript',
+            authors: [{ first: 'Sam', last: 'Researcher' }],
+            year: '2026',
+            tags: [],
+            collectionIds: [],
+            pdfPath: `sources/${id}.pdf`,
+            pdfSha256: `sha-${id}`,
+            highlights: [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          current.project.sources.push(source);
+          current.pdfs[id] = SAMPLE_PDF_PRIMARY;
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
+      importPdfs: (collectionId) =>
+        withLatency('sources.importPdfs', () => {
+          const current = requireProject();
+          const id = nextId('src');
+          const timestamp = nowIso();
+          const source: SourceItem = {
+            id,
+            citekey: `imported${idCounter}`,
+            type: 'article',
+            title: 'Imported Mock PDF Paper',
+            authors: [{ first: 'Sam', last: 'Researcher' }],
+            year: '2026',
+            tags: [],
+            collectionIds: collectionId ? [collectionId] : [],
+            pdfPath: `sources/${id}.pdf`,
+            pdfSha256: `sha-${id}`,
+            highlights: [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          current.project.sources.push(source);
+          current.pdfs[id] = SAMPLE_PDF_PRIMARY;
+          emitProjectUpdated();
+          return [
+            { status: 'imported' as const, source: structuredClone(source) },
+          ];
+        }),
+
+      importPdfPaths: (paths, importOptions) =>
+        withLatency('sources.importPdfPaths', () => {
+          const current = requireProject();
+          const results = paths.map((filePath) => {
+            const base =
+              filePath
+                .split(/[/\\]/)
+                .at(-1)
+                ?.replace(/\.pdf$/i, '') || 'Imported PDF';
+            const id = nextId('src');
+            const timestamp = nowIso();
+            const source: SourceItem = {
+              id,
+              citekey: `pdf${idCounter}`,
+              type: 'article',
+              title: base,
+              authors: [{ first: 'Mock', last: 'Author' }],
+              year: '2026',
+              tags: [],
+              collectionIds: importOptions?.collectionId
+                ? [importOptions.collectionId]
+                : [],
+              pdfPath: `sources/${id}.pdf`,
+              pdfSha256: `sha-${id}`,
+              highlights: [],
+              createdAt: timestamp,
+              updatedAt: timestamp,
+            };
+            current.project.sources.push(source);
+            current.pdfs[id] = SAMPLE_PDF_PRIMARY;
+            return {
+              status: 'imported' as const,
+              source: structuredClone(source),
+            };
+          });
+          emitProjectUpdated();
+          return results;
+        }),
+
+      consolidate: (id) =>
+        withLatency('sources.consolidate', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) return null;
+          return {
+            source: { title: source.title },
+            upgraded: false,
+            provider: 'crossref' as const,
+          };
+        }),
+
+      attachPdf: (id) =>
+        withLatency('sources.attachPdf', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) return null;
+          source.pdfPath = `sources/${source.citekey}.pdf`;
+          source.pdfSha256 = `sha-${source.id}`;
+          source.updatedAt = nowIso();
+          current.pdfs[source.id] = SAMPLE_PDF_PRIMARY;
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
+      detachPdf: (id) =>
+        withLatency('sources.detachPdf', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          source.pdfPath = undefined;
+          source.pdfSha256 = undefined;
+          source.updatedAt = nowIso();
+          delete current.pdfs[source.id];
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
+      ensureLinkedNote: (sourceId) =>
+        withLatency('sources.ensureLinkedNote', () => {
+          const current = requireProject();
+          const source = current.project.sources.find(
+            (item) => item.id === sourceId,
+          );
+          if (!source) throw new Error(`Source not found: ${sourceId}`);
+          if (!source.notePath) {
+            source.notePath = `notes/${source.citekey}.md`;
+            source.updatedAt = nowIso();
+          }
+          if (!(source.notePath in current.noteContents)) {
+            current.noteContents[source.notePath] =
+              createSourceNoteTemplate(source);
+            current.updatedAtByNote[source.notePath] = nowIso();
+          }
+          emitProjectUpdated();
+          return { path: source.notePath, source: structuredClone(source) };
+        }),
+
+      readPdf: (id) =>
+        withLatency('sources.readPdf', () => {
+          const current = requireProject();
+          const bytes = current.pdfs[id];
+          // Always return a fresh copy so PDF.js worker transfer cannot detach stored bytes.
+          return bytes ? new Uint8Array(bytes) : null;
+        }),
+    },
+
+    semantic: {
+      checkAvailability: () =>
+        withLatency('semantic.checkAvailability', () =>
+          structuredClone(noscoAvailability),
+        ),
+      getSettings: () =>
+        withLatency('semantic.getSettings', () =>
+          structuredClone(noscoSettings),
+        ),
+      configure: (settings) =>
+        withLatency('semantic.configure', () => {
+          noscoSettings = { ...noscoSettings, ...settings };
+          return structuredClone(noscoAvailability);
+        }),
+      pickBinary: () =>
+        withLatency('semantic.pickBinary', () => '/harness/bin/nosco'),
+      pickModelsDir: () =>
+        withLatency('semantic.pickModelsDir', () => '/harness/models/nosco'),
+      getIndex: (sourceId) =>
+        withLatency('semantic.getIndex', () => {
+          const current = activeProject();
+          const index = current?.semanticIndices[sourceId] ?? null;
+          return index ? structuredClone(index) : null;
+        }),
+      reindex: (sourceId) =>
+        withLatency('semantic.reindex', () => {
+          const current = requireProject();
+          const index = current.semanticIndices[sourceId] ?? null;
+          for (const listener of listeners.semanticIndexUpdated) {
+            listener({ projectId: current.id, sourceId, index });
+          }
+          return index ? structuredClone(index) : null;
+        }),
+      getCitationGraph: () =>
+        withLatency('semantic.getCitationGraph', () => {
+          const current = activeProject();
+          if (!current) return { referencesBySource: {}, citedBySource: {} };
+          return buildCitationGraph(
+            current.project.sources,
+            current.semanticIndices,
+          );
+        }),
+      search: (query, zones) =>
+        withLatency('semantic.search', () => {
+          const current = activeProject();
+          if (!current || !query.trim()) return [];
+          return buildSearchIndex(current).search(query, { zones });
+        }),
+      clipFigure: (input) =>
+        withLatency('semantic.clipFigure', () => {
+          const current = requireProject();
+          const source = current.project.sources.find(
+            (item) => item.id === input.sourceId,
+          );
+          if (!source) throw new Error(`Source not found: ${input.sourceId}`);
+          const notePath = source.notePath ?? `notes/${source.citekey}.md`;
+          source.notePath = notePath;
+          const imagePath = `notes/assets/${source.citekey}-p${input.page}.png`;
+          const existing =
+            current.noteContents[notePath] ?? createSourceNoteTemplate(source);
+          const caption =
+            input.caption || input.label || `Figure p.${input.page}`;
+          const updated = `${existing}\n![${caption}](${imagePath})\n`;
+          current.noteContents[notePath] = updated;
+          current.updatedAtByNote[notePath] = nowIso();
+          emitNoteUpdated(notePath, updated);
+          emitProjectUpdated();
+          return { imagePath, notePath };
+        }),
+    },
+
+    files: {
+      getPath: (file) => `/harness/dropped/${file.name}`,
+    },
+
+    highlights: {
+      add: (sourceId, input) =>
+        withLatency('highlights.add', () => {
+          const current = requireProject();
+          const source = current.project.sources.find(
+            (item) => item.id === sourceId,
+          );
+          if (!source) throw new Error(`Source not found: ${sourceId}`);
+          const timestamp = nowIso();
+          const highlight: PdfHighlight = {
+            ...input,
+            id: nextId('hl'),
+            sourceId,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          source.highlights.push(highlight);
+          const notePath = source.notePath ?? `notes/${source.citekey}.md`;
+          source.notePath = notePath;
+          const updated = upsertHighlightInMarkdown(
+            current.noteContents[notePath] ?? '',
+            source,
+            highlight,
+          );
+          current.noteContents[notePath] = updated;
+          current.updatedAtByNote[notePath] = timestamp;
+          emitNoteUpdated(notePath, updated);
+          emitProjectUpdated();
+          return structuredClone(highlight);
+        }),
+
+      update: (sourceId, id, changes) =>
+        withLatency('highlights.update', () => {
+          const current = requireProject();
+          const source = current.project.sources.find(
+            (item) => item.id === sourceId,
+          );
+          if (!source) throw new Error(`Source not found: ${sourceId}`);
+          const highlight = source.highlights.find((item) => item.id === id);
+          if (!highlight) throw new Error(`Highlight not found: ${id}`);
+          const timestamp = nowIso();
+          Object.assign(highlight, changes, { updatedAt: timestamp });
+          if (source.notePath && source.notePath in current.noteContents) {
+            const updated = upsertHighlightInMarkdown(
+              current.noteContents[source.notePath],
+              source,
+              highlight,
+            );
+            current.noteContents[source.notePath] = updated;
+            current.updatedAtByNote[source.notePath] = timestamp;
+            emitNoteUpdated(source.notePath, updated);
+          }
+          emitProjectUpdated();
+          return structuredClone(highlight);
+        }),
+
+      delete: (sourceId, id) =>
+        withLatency('highlights.delete', () => {
+          const current = requireProject();
+          const source = current.project.sources.find(
+            (item) => item.id === sourceId,
+          );
+          if (!source) throw new Error(`Source not found: ${sourceId}`);
+          source.highlights = source.highlights.filter(
+            (item) => item.id !== id,
+          );
+          if (source.notePath && source.notePath in current.noteContents) {
+            const updated = removeHighlightFromMarkdown(
+              current.noteContents[source.notePath],
+              id,
+            );
+            current.noteContents[source.notePath] = updated;
+            current.updatedAtByNote[source.notePath] = nowIso();
+            emitNoteUpdated(source.notePath, updated);
+          }
+          emitProjectUpdated();
+        }),
+    },
+
+    notes: {
+      list: () =>
+        withLatency('notes.list', () => buildNoteSummaries(requireProject())),
+
+      read: (path) =>
+        withLatency('notes.read', () => {
+          const current = requireProject();
+          if (!(path in current.noteContents)) {
+            throw new Error(`Note not found: ${path}`);
+          }
+          return current.noteContents[path];
+        }),
+
+      create: (path, content = '', collectionId) =>
+        withLatency('notes.create', () => {
+          const current = requireProject();
+          if (path in current.noteContents) {
+            throw new Error(`Note already exists: ${path}`);
+          }
+          current.noteContents[path] = content;
+          current.updatedAtByNote[path] = nowIso();
+          if (collectionId) {
+            current.project.noteCollectionIds[path] = [collectionId];
+          }
+          emitProjectUpdated();
+          const summary = buildNoteSummaries(current).find(
+            (item) => item.path === path,
+          );
+          if (!summary) throw new Error(`Failed to create note: ${path}`);
+          return summary;
+        }),
+
+      write: (path, content) =>
+        withLatency('notes.write', () => {
+          const current = requireProject();
+          current.noteContents[path] = content;
+          current.updatedAtByNote[path] = nowIso();
+          savedLog.push({ kind: 'note', path, content, at: Date.now() });
+          emitProjectUpdated();
+          const summary = buildNoteSummaries(current).find(
+            (item) => item.path === path,
+          );
+          if (!summary) throw new Error(`Note not found: ${path}`);
+          return summary;
+        }),
+
+      updateCollections: (path, collectionIds) =>
+        withLatency('notes.updateCollections', () => {
+          const current = requireProject();
+          current.project.noteCollectionIds[path] = [...new Set(collectionIds)];
+          emitProjectUpdated();
+          const summary = buildNoteSummaries(current).find(
+            (item) => item.path === path,
+          );
+          if (!summary) throw new Error(`Note not found: ${path}`);
+          return summary;
+        }),
+
+      rename: (path, newPath) =>
+        withLatency('notes.rename', () => {
+          const current = requireProject();
+          if (!(path in current.noteContents)) {
+            throw new Error(`Note not found: ${path}`);
+          }
+          if (newPath in current.noteContents && newPath !== path) {
+            throw new Error(`Note already exists: ${newPath}`);
+          }
+          current.noteContents[newPath] = current.noteContents[path];
+          delete current.noteContents[path];
+          current.updatedAtByNote[newPath] = nowIso();
+          delete current.updatedAtByNote[path];
+          if (current.project.noteCollectionIds[path]) {
+            current.project.noteCollectionIds[newPath] =
+              current.project.noteCollectionIds[path];
+            delete current.project.noteCollectionIds[path];
+          }
+          for (const source of current.project.sources) {
+            if (source.notePath === path) source.notePath = newPath;
+          }
+          emitProjectUpdated();
+          const summary = buildNoteSummaries(current).find(
+            (item) => item.path === newPath,
+          );
+          if (!summary) throw new Error(`Failed to rename note: ${newPath}`);
+          return summary;
+        }),
+
+      delete: (path) =>
+        withLatency('notes.delete', () => {
+          const current = requireProject();
+          delete current.noteContents[path];
+          delete current.updatedAtByNote[path];
+          delete current.project.noteCollectionIds[path];
+          for (const source of current.project.sources) {
+            if (source.notePath === path) source.notePath = undefined;
+          }
+          emitProjectUpdated();
+        }),
+    },
+
+    typst: {
+      list: () =>
+        withLatency('typst.list', () => buildTypstSummaries(requireProject())),
+
+      read: (path) =>
+        withLatency('typst.read', () => {
+          const current = requireProject();
+          if (!(path in current.typstContents)) {
+            throw new Error(`Typst file not found: ${path}`);
+          }
+          return current.typstContents[path];
+        }),
+
+      create: (path, content = '') =>
+        withLatency('typst.create', () => {
+          const current = requireProject();
+          if (path in current.typstContents) {
+            throw new Error(`Typst file already exists: ${path}`);
+          }
+          current.typstContents[path] = content;
+          current.updatedAtByTypst[path] = nowIso();
+          emitProjectUpdated();
+          const summary: TypstFileSummary | undefined = buildTypstSummaries(
+            current,
+          ).find((item) => item.path === path);
+          if (!summary) throw new Error(`Failed to create Typst file: ${path}`);
+          return summary;
+        }),
+
+      write: (path, content) =>
+        withLatency('typst.write', () => {
+          const current = requireProject();
+          current.typstContents[path] = content;
+          current.updatedAtByTypst[path] = nowIso();
+          savedLog.push({ kind: 'typst', path, content, at: Date.now() });
+          window.dispatchEvent(
+            new CustomEvent('maple-harness:typst-saved', {
+              detail: { path, content },
+            }),
+          );
+          emitProjectUpdated();
+          const summary = buildTypstSummaries(current).find(
+            (item) => item.path === path,
+          );
+          if (!summary) throw new Error(`Typst file not found: ${path}`);
+          return summary;
+        }),
+
+      rename: (path, newPath) =>
+        withLatency('typst.rename', () => {
+          const current = requireProject();
+          if (!(path in current.typstContents)) {
+            throw new Error(`Typst file not found: ${path}`);
+          }
+          current.typstContents[newPath] = current.typstContents[path];
+          delete current.typstContents[path];
+          current.updatedAtByTypst[newPath] = nowIso();
+          delete current.updatedAtByTypst[path];
+          emitProjectUpdated();
+          const summary = buildTypstSummaries(current).find(
+            (item) => item.path === newPath,
+          );
+          if (!summary) throw new Error(`Typst file not found: ${newPath}`);
+          return summary;
+        }),
+
+      delete: (path) =>
+        withLatency('typst.delete', () => {
+          const current = requireProject();
+          delete current.typstContents[path];
+          delete current.updatedAtByTypst[path];
+          emitProjectUpdated();
+        }),
+
+      exportPdf: (path) =>
+        withLatency('typst.exportPdf', () => {
+          lspCalls.push({ method: 'exportPdf', path, at: Date.now() });
+          return { success: true, diagnostics: [] };
+        }),
+
+      lspOpen: (path, text, version) =>
+        withLatency('typst.lspOpen', () => {
+          lspCalls.push({
+            method: 'lspOpen',
+            path,
+            args: { version, length: text.length },
+            at: Date.now(),
+          });
+        }),
+
+      lspChange: (path, text, version) =>
+        withLatency('typst.lspChange', () => {
+          lspCalls.push({
+            method: 'lspChange',
+            path,
+            args: { version, length: text.length },
+            at: Date.now(),
+          });
+        }),
+
+      lspSave: (path, text) =>
+        withLatency('typst.lspSave', () => {
+          lspCalls.push({
+            method: 'lspSave',
+            path,
+            args: { length: text?.length },
+            at: Date.now(),
+          });
+        }),
+
+      lspClose: (path) =>
+        withLatency('typst.lspClose', () => {
+          lspCalls.push({ method: 'lspClose', path, at: Date.now() });
+        }),
+
+      lspComplete: (path, position, triggerCharacter) =>
+        withLatency('typst.lspComplete', () => {
+          lspCalls.push({
+            method: 'lspComplete',
+            path,
+            args: { position, triggerCharacter },
+            at: Date.now(),
+          });
+          return [
+            {
+              label: 'heading',
+              kind: 3,
+              detail: 'fn heading(level: int, body)',
+              documentation: 'A section heading.',
+              insertText: `heading(\${1:body})`,
+              insertTextFormat: 2,
+            },
+            {
+              label: 'figure',
+              kind: 3,
+              detail: 'fn figure(body, caption: content)',
+              documentation: 'A figure with optional caption.',
+              insertText: `figure(\${1:body}, caption: [\${2:Caption}])`,
+              insertTextFormat: 2,
+            },
+          ];
+        }),
+
+      lspHover: (path, position) =>
+        withLatency('typst.lspHover', () => {
+          lspCalls.push({
+            method: 'lspHover',
+            path,
+            args: { position },
+            at: Date.now(),
+          });
+          return {
+            contents:
+              '**Typst symbol** (mock LSP hover)\n\nHover info provided by Maple UI harness.',
+          };
+        }),
+
+      lspSignatureHelp: (path, position, triggerCharacter) =>
+        withLatency('typst.lspSignatureHelp', () => {
+          lspCalls.push({
+            method: 'lspSignatureHelp',
+            path,
+            args: { position, triggerCharacter },
+            at: Date.now(),
+          });
+          return null;
+        }),
+
+      lspDefinition: (path, position) =>
+        withLatency('typst.lspDefinition', () => {
+          lspCalls.push({
+            method: 'lspDefinition',
+            path,
+            args: { position },
+            at: Date.now(),
+          });
+          const current = activeProject();
+          const line =
+            current?.typstContents[path]?.split('\n')[position.line] ?? '';
+          const citeMatch = /@([a-zA-Z0-9_-]+)/.exec(line);
+          if (citeMatch) {
+            return {
+              kind: 'bib' as const,
+              citekey: citeMatch[1],
+              line: 1,
+              column: 1,
+            };
+          }
+          if (line.includes('chapter.typ')) {
+            return {
+              kind: 'typst' as const,
+              path: 'typst/chapter.typ',
+              line: 3,
+              column: 1,
+            };
+          }
+          return null;
+        }),
+
+      lspFormat: (path) =>
+        withLatency('typst.lspFormat', () => {
+          lspCalls.push({ method: 'lspFormat', path, at: Date.now() });
+          return [];
+        }),
+
+      previewStart: (path) =>
+        withLatency('typst.previewStart', () => {
+          const taskId = `preview-${previewTaskCounter++}`;
+          lspCalls.push({
+            method: 'previewStart',
+            path,
+            args: { taskId },
+            at: Date.now(),
+          });
+          const url = `${window.location.origin}/__harness/preview.html?path=${encodeURIComponent(path)}&taskId=${encodeURIComponent(taskId)}`;
+          const projectId = seed.activeProjectId;
+          if (projectId) {
+            queueMicrotask(() => {
+              for (const listener of listeners.typstPreviewStatus) {
+                listener({ projectId, path, status: 'ready' });
+              }
+            });
+          }
+          return { url, taskId };
+        }),
+
+      previewKill: (path) =>
+        withLatency('typst.previewKill', () => {
+          lspCalls.push({ method: 'previewKill', path, at: Date.now() });
+        }),
+
+      previewScroll: (sourcePath, position, previewPath) =>
+        withLatency('typst.previewScroll', () => {
+          lspCalls.push({
+            method: 'previewScroll',
+            path: sourcePath,
+            args: { position, previewPath },
+            at: Date.now(),
+          });
+        }),
+    },
+
+    toolchains: {
+      install: (tool) =>
+        withLatency('toolchains.install', () => {
+          for (const listener of listeners.toolchainProgress) {
+            listener({
+              tool,
+              stage: 'downloading',
+              receivedBytes: 500_000,
+              totalBytes: 1_000_000,
+              message: 'Downloading mock toolchain...',
+            });
+          }
+          noscoAvailability = {
+            available: true,
+            binaryFound: true,
+            modelsFound: true,
+            version: '0.4.0-harness',
+            binaryPath: '/harness/bin/nosco',
+            modelsPath: '/harness/models/nosco',
+            modelMode: 'full',
+            managed: true,
+            managedBinary: true,
+            managedModels: true,
+          };
+          for (const listener of listeners.toolchainProgress) {
+            listener({ tool, stage: 'done', message: 'Installed' });
+          }
+          return structuredClone(noscoAvailability);
+        }),
+
+      uninstall: () =>
+        withLatency('toolchains.uninstall', () => {
+          noscoAvailability = {
+            available: false,
+            binaryFound: false,
+            modelsFound: false,
+            modelMode: 'none',
+            managed: true,
+          };
+        }),
+
+      onProgress: (listener) =>
+        subscribeTo(listeners.toolchainProgress, listener),
+    },
+
+    setup: {
+      getState: () =>
+        withLatency('setup.getState', () => ({
+          completed: setupCompleted,
+          nosco: structuredClone(noscoAvailability),
+        })),
+      complete: () =>
+        withLatency('setup.complete', () => {
+          setupCompleted = true;
+        }),
+    },
+
+    connector: {
+      status: () =>
+        withLatency('connector.status', () => ({
+          ok: true,
+          app: 'maple' as const,
+          version: '0.1.0-harness',
+          activeProjectId: seed.activeProjectId ?? undefined,
+          projects: Object.values(seed.projects).map((item) => ({
+            id: item.id,
+            name: item.project.meta.name,
+            path: item.path,
+            collections: item.project.collections.map(({ id, name }) => ({
+              id,
+              name,
+            })),
+          })),
+        })),
+    },
+
+    shell: {
+      openExternal: (url) =>
+        withLatency('shell.openExternal', () => {
+          externalLinks.push({ url, at: Date.now() });
+        }),
+      revealProject: () => withLatency('shell.revealProject', () => undefined),
+      setWindowTheme: () =>
+        withLatency('shell.setWindowTheme', () => undefined),
+    },
+
+    events: {
+      onSemanticIndexUpdated: (listener) =>
+        subscribeTo(listeners.semanticIndexUpdated, listener),
+      onSourceUpgraded: (listener) =>
+        subscribeTo(listeners.sourceUpgraded, listener),
+      onProjectUpdated: (listener) =>
+        subscribeTo(listeners.projectUpdated, listener),
+      onNoteUpdated: (listener) => subscribeTo(listeners.noteUpdated, listener),
+      onTypstDiagnostics: (listener) =>
+        subscribeTo(listeners.typstDiagnostics, listener),
+      onTypstShowDocument: (listener) =>
+        subscribeTo(listeners.typstShowDocument, listener),
+      onTypstPreviewStatus: (listener) =>
+        subscribeTo(listeners.typstPreviewStatus, listener),
+    },
+  };
+
+  const controller: MapleHarnessController = {
+    get scenario() {
+      return scenarioName;
+    },
+    loadScenario(name) {
+      if (!isHarnessScenarioName(name)) {
+        throw new Error(`Unknown harness scenario: ${String(name)}`);
+      }
+      scenarioName = name;
+      seed = createScenarioSeed(name);
+      setupCompleted = seed.setupState.completed;
+      if (seed.setupState.nosco) {
+        noscoAvailability = structuredClone(seed.setupState.nosco);
+      }
+      seedLayoutStorage(seed.activeProjectId, seed.initialLayout, true);
+      emitProjectUpdated();
+    },
+    setLatency(ms) {
+      latencyMs = Math.max(0, Number(ms) || 0);
+    },
+    fail(operation, messageOrDisable, failOptions) {
+      if (messageOrDisable === false) {
+        failures.delete(operation);
+        return;
+      }
+      failures.set(operation, {
+        message: messageOrDisable,
+        once: failOptions?.once ?? false,
+      });
+    },
+    clearFailures() {
+      failures.clear();
+    },
+    emit: {
+      diagnostics(path, diagnostics) {
+        const projectId = seed.activeProjectId;
+        if (!projectId) return;
+        const payload: TypstDiagnosticsEvent = { projectId, path, diagnostics };
+        for (const listener of listeners.typstDiagnostics) listener(payload);
+      },
+      previewStatus(path, status, message) {
+        const projectId = seed.activeProjectId;
+        if (!projectId) return;
+        const payload: TypstPreviewStatusEvent = {
+          projectId,
+          path,
+          status,
+          message,
+        };
+        for (const listener of listeners.typstPreviewStatus) listener(payload);
+      },
+      showDocument(path, line, column = 1) {
+        const projectId = seed.activeProjectId;
+        if (!projectId) return;
+        const payload: TypstShowDocumentEvent = {
+          projectId,
+          path,
+          line,
+          column,
+        };
+        for (const listener of listeners.typstShowDocument) listener(payload);
+      },
+      projectUpdated(snapshot) {
+        emitProjectUpdated(snapshot);
+      },
+      noteUpdated(path, content) {
+        const current = activeProject();
+        if (current && content !== null) {
+          current.noteContents[path] = content;
+          current.updatedAtByNote[path] = nowIso();
+        }
+        emitNoteUpdated(path, content);
+      },
+      toolchainProgress(event) {
+        for (const listener of listeners.toolchainProgress) listener(event);
+      },
+      semanticIndexUpdated(sourceId, index) {
+        const current = activeProject();
+        if (!current) return;
+        if (index) current.semanticIndices[sourceId] = index;
+        else delete current.semanticIndices[sourceId];
+        for (const listener of listeners.semanticIndexUpdated) {
+          listener({ projectId: current.id, sourceId, index });
+        }
+      },
+      sourceUpgraded(source, provider = 'crossref') {
+        const projectId = seed.activeProjectId;
+        if (!projectId) return;
+        for (const listener of listeners.sourceUpgraded) {
+          listener({ projectId, source, provider });
+        }
+      },
+    },
+    logs: {
+      savedLog,
+      externalLinks,
+      lspCalls,
+      clear() {
+        savedLog.length = 0;
+        externalLinks.length = 0;
+        lspCalls.length = 0;
+      },
+    },
+    getState() {
+      const current = activeProject();
+      return {
+        scenario: scenarioName,
+        latencyMs,
+        activeProjectId: seed.activeProjectId,
+        snapshot: current ? buildProjectSnapshot(current) : null,
+        notes: current ? { ...current.noteContents } : {},
+        typst: current ? { ...current.typstContents } : {},
+        failures: Object.fromEntries(failures.entries()),
+      };
+    },
+  };
+
+  return { api, controller };
+}
+
+export function installMapleHarness(): MapleHarnessController {
+  const params = new URLSearchParams(window.location.search);
+  const rawScenario = params.get('scenario');
+  const scenario: HarnessScenarioName = isHarnessScenarioName(rawScenario)
+    ? rawScenario
+    : 'default';
+  const rawLatency = params.get('latency');
+  const parsedLatency =
+    rawLatency !== null && Number.isFinite(Number(rawLatency))
+      ? Number(rawLatency)
+      : 20;
+
+  const requestedTheme = params.get('theme');
+  if (
+    requestedTheme === 'light' ||
+    requestedTheme === 'dark' ||
+    requestedTheme === 'system'
+  ) {
+    try {
+      localStorage.setItem('maple.theme', requestedTheme);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  const { api, controller } = createMapleHarness({
+    scenario,
+    latencyMs: parsedLatency,
+    forceLayout: rawScenario !== null || params.get('reset') === '1',
+  });
+
+  window.maple = api;
+  window.__mapleHarness = controller;
+  return controller;
+}

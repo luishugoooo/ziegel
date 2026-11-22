@@ -9,6 +9,8 @@
   },
   "include": [
     "electron.vite.config.ts",
+    "vite.ui.config.ts",
+    "scripts/dev-ui.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "src/shared/**/*.ts"

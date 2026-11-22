@@ -1,0 +1,760 @@
+import {
+  type Collection,
+  createSourceNoteTemplate,
+  type NoteSummary,
+  type PdfHighlight,
+  type ProjectData,
+  type ProjectRegistryEntry,
+  type SemanticPdfIndex,
+  type SourceItem,
+  type TypstFileSummary,
+  upsertHighlightInMarkdown,
+} from '@maple/shared';
+import type { ProjectSnapshot, SetupState } from '../shared/ipc';
+import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
+
+export type HarnessScenarioName =
+  | 'default'
+  | 'empty'
+  | 'typst'
+  | 'notes'
+  | 'pdf'
+  | 'welcome'
+  | 'setup';
+
+export interface ScenarioTabSeed {
+  kind: 'library' | 'pdf' | 'source' | 'note' | 'typst' | 'typst-preview';
+  sourceId?: string;
+  notePath?: string;
+  filePath?: string;
+  preview?: boolean;
+}
+
+export interface ScenarioLayoutSeed {
+  left: { tabs: ScenarioTabSeed[]; activeId: string | null };
+  right: { tabs: ScenarioTabSeed[]; activeId: string | null } | null;
+  focusedPane: 'left' | 'right';
+  splitRatio: number;
+}
+
+export interface ScenarioProjectState {
+  id: string;
+  path: string;
+  project: ProjectData;
+  noteContents: Record<string, string>;
+  typstContents: Record<string, string>;
+  pdfs: Record<string, Uint8Array>;
+  semanticIndices: Record<string, SemanticPdfIndex>;
+  updatedAtByNote: Record<string, string>;
+  updatedAtByTypst: Record<string, string>;
+}
+
+export interface ScenarioSeed {
+  name: HarnessScenarioName;
+  activeProjectId: string | null;
+  projects: Record<string, ScenarioProjectState>;
+  recentProjects: ProjectRegistryEntry[];
+  setupState: SetupState;
+  initialLayout?: ScenarioLayoutSeed;
+}
+
+const NOW = '2026-11-22T18:30:00.000Z';
+const EARLIER = '2026-11-20T14:10:00.000Z';
+const OLDER = '2026-11-15T09:45:00.000Z';
+
+function buildRichProject(): ScenarioProjectState {
+  const collections: Collection[] = [
+    {
+      id: 'col-methods',
+      name: 'Core Methods',
+      parentId: null,
+      createdAt: OLDER,
+    },
+    {
+      id: 'col-typst',
+      name: 'Typst & Typesetting',
+      parentId: 'col-methods',
+      createdAt: OLDER,
+    },
+    {
+      id: 'col-reading',
+      name: 'Background Reading',
+      parentId: null,
+      createdAt: EARLIER,
+    },
+  ];
+
+  const noteCollections: Collection[] = [
+    {
+      id: 'ncol-drafts',
+      name: 'Draft Outlines',
+      parentId: null,
+      createdAt: EARLIER,
+    },
+  ];
+
+  const highlightsVance: PdfHighlight[] = [
+    {
+      id: 'hl-vance-1',
+      sourceId: 'src-vance-2025',
+      page: 1,
+      text: 'linking PDF highlights directly to editable Markdown notes and Typst manuscripts eliminates transcription drift while preserving sub-50ms local interaction latency.',
+      annotation: 'Strong motivation sentence for our introduction section.',
+      section: 'Abstract',
+      color: 'amber',
+      rects: [
+        { x: 0.104, y: 0.21, width: 0.78, height: 0.022 },
+        { x: 0.104, y: 0.232, width: 0.72, height: 0.022 },
+      ],
+      createdAt: EARLIER,
+      updatedAt: EARLIER,
+    },
+    {
+      id: 'hl-vance-2',
+      sourceId: 'src-vance-2025',
+      page: 1,
+      text: 'Each highlight carries normalized page coordinates, color semantics, and an anchored Markdown block so annotations stay synchronized with source passages.',
+      annotation:
+        'Compare this marker design with our highlight reconciliation notes.',
+      section: '2. Bidirectional Highlight Synchronization',
+      color: 'maple',
+      rects: [
+        { x: 0.104, y: 0.455, width: 0.76, height: 0.022 },
+        { x: 0.104, y: 0.476, width: 0.74, height: 0.022 },
+      ],
+      createdAt: EARLIER,
+      updatedAt: NOW,
+    },
+    {
+      id: 'hl-vance-3',
+      sourceId: 'src-vance-2025',
+      page: 2,
+      text: 'Across 42 graduate writers, integrated citation insertion cut context-switching overhead by 61 percent compared with external bibliography managers.',
+      section: '3. Evaluation and Latency Measurements',
+      color: 'sage',
+      rects: [
+        { x: 0.104, y: 0.108, width: 0.78, height: 0.022 },
+        { x: 0.104, y: 0.129, width: 0.66, height: 0.022 },
+      ],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+
+  const highlightsKnuth: PdfHighlight[] = [
+    {
+      id: 'hl-knuth-1',
+      sourceId: 'src-knuth-1984',
+      page: 1,
+      text: 'Instead of imagining that our main task is to instruct a computer what to do, let us concentrate rather on explaining to human beings what we want a computer to do.',
+      annotation: 'Classic framing — cite alongside @vance2025.',
+      section: 'Opening',
+      color: 'slate',
+      rects: [
+        { x: 0.104, y: 0.17, width: 0.76, height: 0.022 },
+        { x: 0.104, y: 0.19, width: 0.78, height: 0.022 },
+      ],
+      createdAt: OLDER,
+      updatedAt: OLDER,
+    },
+  ];
+
+  const sources: SourceItem[] = [
+    {
+      id: 'src-vance-2025',
+      citekey: 'vance2025',
+      type: 'article',
+      title: 'Literate Academic Workflows in Unified Local-First Workspaces',
+      authors: [
+        { first: 'Elena', last: 'Vance' },
+        { first: 'Marcus', last: 'Chen' },
+        { first: 'Priya', last: 'Subramanian' },
+      ],
+      year: '2025',
+      venue: 'Proceedings of the Symposium on Scholarly Systems',
+      volume: '14',
+      issue: '2',
+      pages: '41-58',
+      doi: '10.1145/3613904.3642101',
+      url: 'https://example.org/papers/vance-2025',
+      abstract:
+        'Modern scholarship fragments reading, annotation, citation management, and typesetting across disconnected applications. We evaluate unified local-first workspaces.',
+      tags: ['workflows', 'local-first', 'typst'],
+      collectionIds: ['col-methods', 'col-typst'],
+      pdfPath: 'sources/vance2025.pdf',
+      pdfSha256: 'harness-sha-vance-2025',
+      notePath: 'notes/vance2025.md',
+      highlights: highlightsVance,
+      createdAt: EARLIER,
+      updatedAt: NOW,
+    },
+    {
+      id: 'src-knuth-1984',
+      citekey: 'knuth1984',
+      type: 'article',
+      title: 'Literate Programming',
+      authors: [{ first: 'Donald E.', last: 'Knuth' }],
+      year: '1984',
+      venue: 'The Computer Journal',
+      volume: '27',
+      issue: '2',
+      pages: '97-111',
+      doi: '10.1093/comjnl/27.2.97',
+      abstract:
+        'The author and his associates have been experimenting for the past several years with a programming language and documentation system called WEB.',
+      tags: ['classic', 'literate-programming'],
+      collectionIds: ['col-reading'],
+      pdfPath: 'sources/knuth1984.pdf',
+      pdfSha256: 'harness-sha-knuth-1984',
+      notePath: 'notes/knuth1984.md',
+      highlights: highlightsKnuth,
+      createdAt: OLDER,
+      updatedAt: EARLIER,
+    },
+    {
+      id: 'src-hauge-2024',
+      citekey: 'hauge2024',
+      type: 'inproceedings',
+      title:
+        'Incremental Layout and Live Semantic Preview Architectures for High-Density Multilingual Scientific Typesetting Systems',
+      authors: [
+        { first: 'Lukas M.', last: 'Hauge' },
+        { first: 'Sora', last: 'Takahashi' },
+        { first: 'Amina', last: 'El-Mansouri' },
+        { first: 'Johannes', last: 'Lindqvist-Bergstrom' },
+      ],
+      year: '2024',
+      venue: 'International Conference on Document Engineering (DocEng)',
+      pages: '112-126',
+      arxivId: '2409.10482',
+      abstract:
+        'We analyze incremental compilation pipelines that maintain responsive live previews during continuous editing of complex multilingual documents.',
+      tags: ['typesetting', 'incremental', 'long-title-wrapping-check'],
+      collectionIds: ['col-typst'],
+      highlights: [],
+      createdAt: EARLIER,
+      updatedAt: EARLIER,
+    },
+  ];
+
+  let vanceNote = createSourceNoteTemplate(sources[0]);
+  for (const hl of highlightsVance) {
+    vanceNote = upsertHighlightInMarkdown(vanceNote, sources[0], hl);
+  }
+  vanceNote +=
+    '\n## Synthesis\n\nKey takeaway: keeping citations, linked notes, and Typst source under one local project folder avoids synchronization friction. Cross-check with @knuth1984 and @hauge2024.\n';
+
+  let knuthNote = createSourceNoteTemplate(sources[1]);
+  for (const hl of highlightsKnuth) {
+    knuthNote = upsertHighlightInMarkdown(knuthNote, sources[1], hl);
+  }
+
+  const draftOutlineNote = `# Literature Review Outline and Long-Form Wrapping Stress Test
+
+This standalone note is filed under **Draft Outlines** and deliberately includes longer paragraphs, inline formatting, lists, and a fenced code block so layout wrapping and narrow viewports are easy to inspect.
+
+## Research Questions
+
+1. How does keeping highlights synchronized with Markdown notes affect synthesis speed compared with manual copy-paste workflows?
+2. What visual hierarchy keeps a multi-pane academic workspace calm and scannable even at 900px viewport widths?
+
+## Working Notes
+
+- Cite @vance2025 for the 61% reduction in context-switching overhead across 42 graduate writers.
+- Contrast with @knuth1984 on writing prose for human comprehension alongside formal artifacts.
+- Mention @hauge2024 regarding incremental layout performance during continuous Typst editing.
+
+\`\`\`typst
+#set page(paper: "a4", margin: 2.2cm)
+#show heading: set text(weight: "semibold")
+\`\`\`
+`;
+
+  const scratchpadNote = `# Unfiled Reading Scratchpad
+
+Quick questions to verify before submitting the camera-ready draft:
+
+- Verify bibliography formatting in \`typst/main.typ\`.
+- Check dark-mode page dimming contrast on PDF figures and Typst preview pages.
+- Confirm long filenames and wrapped diagnostic messages stay readable in split panes.
+`;
+
+  const mainTypst = `#set document(title: "Unified Academic Workspaces", author: "Maple Field Study")
+#set page(paper: "a4", margin: 2.5cm, numbering: "1")
+#set text(font: "New Computer Modern", size: 11pt)
+
+#import "chapter.typ": methodology-summary
+
+= Unified Local-First Academic Workspaces
+
+Local computers are fast enough that navigating citations, reading annotated PDFs, and compiling structured manuscripts should feel instantaneous @vance2025.
+
+== Background
+
+Building on Knuth's framing of literate documentation @knuth1984 and recent advances in incremental layout pipelines @hauge2024, we examine how tightly coupled editing panes reduce friction.
+
+#methodology-summary()
+
+== Mathematical Model
+
+Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latency of a single revision cycle. When each stage stays below $50 "ms"$, writers preserve flow.
+
+#bibliography("references.bib", style: "ieee")
+`;
+
+  const chapterTypst = `// Reusable chapter section imported by typst/main.typ
+
+#let methodology-summary() = [
+  == Methodology
+
+  We evaluated 42 graduate researchers across literature synthesis, citation management, and live manuscript editing tasks @vance2025. Each participant completed a structured writing benchmark with both separated tools and a unified local workspace.
+
+  - *Highlight linking*: every passage retained page coordinates and color tags.
+  - *Incremental preview*: sub-second preview updates preserved visual feedback during long paragraphs and wrapped equations.
+]
+`;
+
+  const semanticVance: SemanticPdfIndex = {
+    version: 1,
+    sha256: 'harness-sha-vance-2025',
+    extractedAt: NOW,
+    engine: 'nosco',
+    noscoVersion: '0.4.0-harness',
+    document: {
+      page_count: 2,
+      header: {
+        title: sources[0].title,
+        abstract_text: sources[0].abstract,
+        doi: sources[0].doi,
+        journal: sources[0].venue,
+        publication_date: { year: 2025 },
+      },
+      body: [
+        {
+          number: '1',
+          title: 'Introduction',
+          elements: [
+            {
+              Paragraph: {
+                text: 'Local computers are fast enough that navigating citations, opening linked notes, and recompiling structured manuscripts should feel instantaneous. Prior studies on structured typesetting [1] show that tight feedback loops improve revision quality.',
+                bboxes: [{ page: 1, x: 64, y: 245, width: 470, height: 64 }],
+                callouts: [
+                  {
+                    kind: 'Bibr',
+                    text: '[1]',
+                    char_start: 179,
+                    char_end: 182,
+                    target_id: 'b0',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          number: '2',
+          title: 'Bidirectional Highlight Synchronization',
+          elements: [
+            {
+              Paragraph: {
+                text: 'Each highlight carries normalized page coordinates, color semantics, and an anchored Markdown block so annotations stay synchronized with source passages.',
+                bboxes: [{ page: 1, x: 64, y: 356, width: 470, height: 42 }],
+              },
+            },
+          ],
+        },
+        {
+          number: '3',
+          title: 'Evaluation and Latency Measurements',
+          elements: [
+            {
+              Paragraph: {
+                text: 'Across 42 graduate writers, integrated citation insertion cut context-switching overhead by 61 percent compared with external bibliography managers.',
+                bboxes: [{ page: 2, x: 64, y: 80, width: 470, height: 40 }],
+              },
+            },
+          ],
+        },
+      ],
+      tables: [
+        {
+          id: 'tab-1',
+          label: 'Table 1',
+          caption:
+            'Median task completion latency across workspace configurations.',
+          bboxes: [{ page: 2, x: 64, y: 145, width: 420, height: 68 }],
+          rows: [
+            {
+              cells: [
+                { text: 'Action', cols: 1, rows: 1, is_header: true },
+                { text: 'Separate Tools', cols: 1, rows: 1, is_header: true },
+                {
+                  text: 'Unified Workspace',
+                  cols: 1,
+                  rows: 1,
+                  is_header: true,
+                },
+              ],
+            },
+            {
+              cells: [
+                { text: 'Highlight to note quote', cols: 1, rows: 1 },
+                { text: '14.2 s', cols: 1, rows: 1 },
+                { text: '0.4 s', cols: 1, rows: 1 },
+              ],
+            },
+            {
+              cells: [
+                { text: 'Insert verified citation', cols: 1, rows: 1 },
+                { text: '11.8 s', cols: 1, rows: 1 },
+                { text: '0.9 s', cols: 1, rows: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+      references: [
+        {
+          id: 'b0',
+          label: '[1]',
+          title: 'Literate Programming',
+          authors: [{ first_name: 'Donald E.', last_name: 'Knuth' }],
+          journal: 'The Computer Journal',
+          volume: '27',
+          issue: '2',
+          page_range: '97-111',
+          date: { year: 1984 },
+          doi: '10.1093/comjnl/27.2.97',
+          raw_citation:
+            'D. E. Knuth, Literate Programming, The Computer Journal, 27(2):97-111, 1984.',
+          bboxes: [{ page: 2, x: 64, y: 262, width: 460, height: 16 }],
+        },
+        {
+          id: 'b1',
+          label: '[2]',
+          title:
+            'Incremental Layout and Live Semantic Preview Architectures for High-Density Multilingual Scientific Typesetting Systems',
+          authors: [{ first_name: 'Lukas M.', last_name: 'Hauge' }],
+          date: { year: 2024 },
+          arxiv_id: '2409.10482',
+          raw_citation:
+            'L. M. Hauge, Incremental Typesetting for Scientific Documents, 2024.',
+          bboxes: [{ page: 2, x: 64, y: 280, width: 440, height: 16 }],
+        },
+      ],
+    },
+  };
+
+  return {
+    id: 'proj-maple-study',
+    path: '/harness/projects/maple-field-study',
+    project: {
+      meta: {
+        id: 'proj-maple-study',
+        name: 'Maple Field Study',
+        createdAt: OLDER,
+        updatedAt: NOW,
+        version: 1,
+      },
+      collections,
+      noteCollections,
+      noteCollectionIds: {
+        'notes/draft-outline.md': ['ncol-drafts'],
+      },
+      sources,
+    },
+    noteContents: {
+      'notes/vance2025.md': vanceNote,
+      'notes/knuth1984.md': knuthNote,
+      'notes/draft-outline.md': draftOutlineNote,
+      'notes/scratchpad.md': scratchpadNote,
+    },
+    typstContents: {
+      'typst/main.typ': mainTypst,
+      'typst/chapter.typ': chapterTypst,
+      'typst/empty.typ': '',
+    },
+    pdfs: {
+      'src-vance-2025': SAMPLE_PDF_PRIMARY,
+      'src-knuth-1984': SAMPLE_PDF_SECONDARY,
+    },
+    semanticIndices: {
+      'src-vance-2025': semanticVance,
+    },
+    updatedAtByNote: {
+      'notes/vance2025.md': NOW,
+      'notes/knuth1984.md': EARLIER,
+      'notes/draft-outline.md': NOW,
+      'notes/scratchpad.md': EARLIER,
+    },
+    updatedAtByTypst: {
+      'typst/main.typ': NOW,
+      'typst/chapter.typ': EARLIER,
+      'typst/empty.typ': OLDER,
+    },
+  };
+}
+
+function buildEmptyProject(): ScenarioProjectState {
+  return {
+    id: 'proj-empty-workspace',
+    path: '/harness/projects/empty-workspace',
+    project: {
+      meta: {
+        id: 'proj-empty-workspace',
+        name: 'Empty Workspace',
+        createdAt: NOW,
+        updatedAt: NOW,
+        version: 1,
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [],
+    },
+    noteContents: {},
+    typstContents: {},
+    pdfs: {},
+    semanticIndices: {},
+    updatedAtByNote: {},
+    updatedAtByTypst: {},
+  };
+}
+
+export function buildNoteSummaries(state: ScenarioProjectState): NoteSummary[] {
+  const sourceByNotePath = new Map(
+    state.project.sources
+      .filter((source) => Boolean(source.notePath))
+      .map((source) => [source.notePath as string, source]),
+  );
+
+  return Object.entries(state.noteContents)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, content]) => {
+      const name = path.split('/').at(-1) ?? path;
+      const heading = /^#\s+(.+)$/m.exec(content)?.[1]?.trim();
+      const linkedSource = sourceByNotePath.get(path);
+      return {
+        path,
+        name,
+        title: heading || linkedSource?.title || name.replace(/\.md$/i, ''),
+        sourceId: linkedSource?.id,
+        collectionIds: [...(state.project.noteCollectionIds[path] ?? [])],
+        mirroredCollectionIds: [...(linkedSource?.collectionIds ?? [])],
+        updatedAt: state.updatedAtByNote[path] ?? NOW,
+      };
+    });
+}
+
+export function buildTypstSummaries(
+  state: ScenarioProjectState,
+): TypstFileSummary[] {
+  return Object.keys(state.typstContents)
+    .sort((a, b) => a.localeCompare(b))
+    .map((path) => ({
+      path,
+      name: path.split('/').at(-1) ?? path,
+      updatedAt: state.updatedAtByTypst[path] ?? NOW,
+    }));
+}
+
+export function buildProjectSnapshot(
+  state: ScenarioProjectState,
+): ProjectSnapshot {
+  return {
+    project: structuredClone(state.project),
+    path: state.path,
+    notes: buildNoteSummaries(state),
+    typstFiles: buildTypstSummaries(state),
+  };
+}
+
+export function isHarnessScenarioName(
+  value: string | null | undefined,
+): value is HarnessScenarioName {
+  return (
+    value === 'default' ||
+    value === 'empty' ||
+    value === 'typst' ||
+    value === 'notes' ||
+    value === 'pdf' ||
+    value === 'welcome' ||
+    value === 'setup'
+  );
+}
+
+export function createScenarioSeed(
+  name: HarnessScenarioName = 'default',
+): ScenarioSeed {
+  const rich = buildRichProject();
+  const empty = buildEmptyProject();
+  const projects: Record<string, ScenarioProjectState> = {
+    [rich.id]: rich,
+    [empty.id]: empty,
+  };
+  const recentProjects: ProjectRegistryEntry[] = [
+    {
+      id: rich.id,
+      name: rich.project.meta.name,
+      path: rich.path,
+      lastOpenedAt: NOW,
+      managed: true,
+    },
+    {
+      id: empty.id,
+      name: empty.project.meta.name,
+      path: empty.path,
+      lastOpenedAt: EARLIER,
+      managed: true,
+    },
+  ];
+
+  const completedSetup: SetupState = {
+    completed: true,
+    nosco: {
+      available: true,
+      binaryFound: true,
+      modelsFound: true,
+      version: '0.4.0-harness',
+      binaryPath: '/harness/bin/nosco',
+      modelsPath: '/harness/models/nosco',
+      modelMode: 'full',
+      managed: true,
+      managedBinary: true,
+      managedModels: true,
+    },
+  };
+
+  switch (name) {
+    case 'empty':
+      return {
+        name,
+        activeProjectId: empty.id,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+        initialLayout: {
+          left: { tabs: [{ kind: 'library' }], activeId: 'library' },
+          right: null,
+          focusedPane: 'left',
+          splitRatio: 0.5,
+        },
+      };
+
+    case 'typst':
+      return {
+        name,
+        activeProjectId: rich.id,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+        initialLayout: {
+          left: {
+            tabs: [
+              { kind: 'typst', filePath: 'typst/main.typ' },
+              { kind: 'typst', filePath: 'typst/chapter.typ' },
+              { kind: 'typst', filePath: 'typst/empty.typ' },
+            ],
+            activeId: 'typst:typst/main.typ',
+          },
+          right: {
+            tabs: [{ kind: 'typst-preview', filePath: 'typst/main.typ' }],
+            activeId: 'typst-preview:typst/main.typ',
+          },
+          focusedPane: 'left',
+          splitRatio: 0.52,
+        },
+      };
+
+    case 'notes':
+      return {
+        name,
+        activeProjectId: rich.id,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+        initialLayout: {
+          left: {
+            tabs: [
+              { kind: 'note', notePath: 'notes/vance2025.md' },
+              { kind: 'note', notePath: 'notes/draft-outline.md' },
+            ],
+            activeId: 'note:notes/vance2025.md',
+          },
+          right: null,
+          focusedPane: 'left',
+          splitRatio: 0.5,
+        },
+      };
+
+    case 'pdf':
+      return {
+        name,
+        activeProjectId: rich.id,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+        initialLayout: {
+          left: {
+            tabs: [{ kind: 'pdf', sourceId: 'src-vance-2025' }],
+            activeId: 'pdf:src-vance-2025',
+          },
+          right: {
+            tabs: [{ kind: 'note', notePath: 'notes/vance2025.md' }],
+            activeId: 'note:notes/vance2025.md',
+          },
+          focusedPane: 'left',
+          splitRatio: 0.56,
+        },
+      };
+
+    case 'welcome':
+      return {
+        name,
+        activeProjectId: null,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+      };
+
+    case 'setup':
+      return {
+        name,
+        activeProjectId: rich.id,
+        projects,
+        recentProjects,
+        setupState: {
+          completed: false,
+          nosco: {
+            available: false,
+            binaryFound: false,
+            modelsFound: false,
+            modelMode: 'none',
+            managed: true,
+          },
+        },
+      };
+
+    default:
+      return {
+        name: 'default',
+        activeProjectId: rich.id,
+        projects,
+        recentProjects,
+        setupState: completedSetup,
+        initialLayout: {
+          left: {
+            tabs: [
+              { kind: 'library' },
+              { kind: 'note', notePath: 'notes/vance2025.md' },
+              { kind: 'typst', filePath: 'typst/main.typ' },
+            ],
+            activeId: 'library',
+          },
+          right: null,
+          focusedPane: 'left',
+          splitRatio: 0.5,
+        },
+      };
+  }
+}
