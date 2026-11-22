@@ -44,9 +44,21 @@
     '.cm-activeLineGutter': { background: 'var(--maple-active-line)', color: 'var(--foreground)' },
     '.cm-activeLine': { background: 'var(--maple-active-line)' },
     '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
-    '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', outline: '1px solid var(--border)' },
-    '.cm-tooltip': { borderColor: 'var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--maple-shadow-popover)' },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
+    '.cm-selectionMatch': { background: 'color-mix(in oklab, var(--primary) 12%, transparent)', borderRadius: '2px' },
+    '.cm-searchMatch': { backgroundColor: 'color-mix(in oklab, var(--hl-amber) 35%, transparent)', borderRadius: '2px' },
+    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in oklab, var(--primary) 28%, transparent)' },
+    '.cm-snippetField': { backgroundColor: 'var(--maple-selection)', borderRadius: '2px' },
+    '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', borderRadius: '2px', outline: '1px solid var(--border)' },
+    '.cm-tooltip': { border: '1px solid var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--maple-shadow-popover)', font: '12px var(--font-sans)' },
+    '.cm-tooltip.cm-tooltip-autocomplete': { padding: '4px', minWidth: '220px', maxWidth: '400px' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': { maxHeight: '240px', fontFamily: 'var(--font-sans)' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', borderRadius: '4px', fontSize: '12.5px', lineHeight: '1.35' },
+    '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--accent-foreground)' },
+    '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete-disabled ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--muted-foreground)' },
+    '.cm-completionMatchedText': { color: 'var(--maple-link)', fontWeight: '600', textDecoration: 'none' },
+    '.cm-completionDetail': { marginLeft: 'auto', fontSize: '11px', fontStyle: 'normal', color: 'var(--muted-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' },
+    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--maple-shadow-popover)' },
   });
 
   let root: HTMLDivElement;
@@ -198,7 +210,8 @@
               queue(() => api.lspChange(path, content, ++documentVersion));
             }
             clearTimeout(scrollTimer);
-            if (workbench.typstSyncScroll && workbench.hasTypstPreview) {
+            if (workbench.typstSyncScroll && workbench.hasTypstPreview &&
+              !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'maple.jump')) {
               scrollTimer = setTimeout(async () => {
                 if (!(await pending) || !active || !isCurrentProject() ||
                   !workbench.typstSyncScroll || view.state.doc !== state.doc ||
@@ -275,7 +288,7 @@
     if (!ready || !editor || !destination) return;
     const view = editor;
     void tick().then(() => {
-      if (editor === view) jump(destination.line, destination.column);
+      if (editor === view) jump(destination.line, destination.column, false);
     });
   });
 
@@ -375,12 +388,13 @@
     insert(from, to, content);
   }
 
-  function jump(row: number, col?: number) {
+  function jump(row: number, col?: number, echo = true) {
     if (!editor) return;
     const position = linePosition(editor.state, row, col);
     editor.dispatch({
       selection: { anchor: position },
       effects: EditorView.scrollIntoView(position, { y: 'center' }),
+      annotations: echo ? undefined : Transaction.userEvent.of('maple.jump'),
     });
     cite = null;
     editor.focus();

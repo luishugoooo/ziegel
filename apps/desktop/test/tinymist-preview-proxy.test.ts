@@ -319,3 +319,237 @@ test('drives the pinned preview document, theme and scroll sync through the brid
   expect(sourceJumps).toBe(1);
   expect(explicitJumps).toBe(1);
 });
+
+test('handles continuous pinch zoom smoothly and protects preview text selection', () => {
+  const html = rewritePreviewHtml('<head></head>', '/token/session/');
+  expect(html).toContain('scrollbar-gutter: stable;');
+  expect(html).toContain('#typst-container { cursor: auto !important; }');
+  expect(html).toContain('#typst-app .tsel span::selection');
+  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+    html,
+  )?.[1];
+  if (!script) throw new Error('Missing preview bridge');
+
+  const windowHandlers = new Map<string, (event?: object) => void>();
+  const docHandlers = new Map<string, (event?: object) => void>();
+  const containerHandlers = new Map<string, (event?: object) => void>();
+  const queued: Array<() => void> = [];
+  const timers = new Map<number, () => void>();
+  let nextTimer = 1;
+  const messages: object[] = [];
+  let rescales = 0;
+  let viewportChanges = 0;
+  let selectedText = '';
+
+  const main = {
+    clientWidth: 848,
+    clientHeight: 600,
+    scrollLeft: 0,
+    scrollTop: 0,
+    addEventListener() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 848, height: 600 }),
+  };
+  const page = {
+    firstElementChild: null,
+    getAttribute: (name: string) => (name === 'data-page-width' ? '600' : '0'),
+    getBoundingClientRect: () => ({ bottom: 800 }),
+  };
+  const impl = {
+    currentScaleRatio: 1,
+    cachedDOMState: { width: 800 },
+    retrieveDOMState: () => ({ width: 848 }),
+    r: {
+      rescale() {
+        rescales++;
+      },
+    },
+  };
+  const svg = {
+    getBoundingClientRect: () => ({
+      left: 24 - main.scrollLeft,
+      top: 24 - main.scrollTop,
+      width: 800 * impl.currentScaleRatio,
+      height: 1000 * impl.currentScaleRatio,
+    }),
+  };
+  const container = {
+    documents: [
+      {
+        impl,
+        kModule: { retrievePagesInfo: () => [{ width: 600 }] },
+        addViewportChange() {
+          viewportChanges++;
+          impl.cachedDOMState = impl.retrieveDOMState();
+        },
+      },
+    ],
+    addEventListener: (type: string, callback: (event?: object) => void) => {
+      containerHandlers.set(type, callback);
+    },
+  };
+  const elements: Record<string, object> = {
+    'typst-container-main': main,
+    'typst-container': container,
+    'typst-app': { firstElementChild: svg },
+  };
+  const parent = { postMessage: (message: object) => messages.push(message) };
+  runInNewContext(script, {
+    addEventListener: (type: string, callback: (event?: object) => void) => {
+      windowHandlers.set(type, callback);
+    },
+    document: {
+      documentElement: { style: { setProperty() {}, colorScheme: '' } },
+      getElementById: (id: string) => elements[id],
+      querySelectorAll: () => [page],
+      addEventListener: (type: string, callback: (event?: object) => void) => {
+        docHandlers.set(type, callback);
+      },
+    },
+    getSelection: () => ({
+      isCollapsed: selectedText.length === 0,
+      toString: () => selectedText,
+    }),
+    parent,
+    MutationObserver: class {
+      observe() {}
+    },
+    requestAnimationFrame: (callback: () => void) => queued.push(callback),
+    setTimeout: (callback: () => void) => {
+      const id = nextTimer++;
+      timers.set(id, callback);
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      timers.delete(id);
+    },
+    MouseEvent: class {
+      type: string;
+      init: Record<string, unknown>;
+      constructor(type: string, init: Record<string, unknown> = {}) {
+        this.type = type;
+        this.init = init;
+      }
+    },
+  });
+
+  docHandlers.get('DOMContentLoaded')?.();
+  queued.shift()?.();
+  viewportChanges = 0;
+
+  // Continuous small pinch deltas rescale synchronously without triggering WASM viewportChange.
+  for (let i = 0; i < 3; i++) {
+    let prevented = false;
+    let stopped = false;
+    windowHandlers.get('wheel')?.({
+      ctrlKey: true,
+      deltaMode: 0,
+      deltaY: -4,
+      clientX: 424,
+      clientY: 324,
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopImmediatePropagation: () => {
+        stopped = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(stopped).toBe(true);
+  }
+  queued.shift()?.();
+  expect(rescales).toBe(3);
+  expect(viewportChanges).toBe(0);
+  expect(impl.currentScaleRatio).toBeGreaterThan(1.1);
+  expect(main.scrollLeft).toBeGreaterThan(0);
+  expect(main.scrollTop).toBeGreaterThan(0);
+
+  // After the pinch settles, zoom rounds to an integer and reconciles once.
+  const settle = [...timers.values()].at(-1);
+  expect(settle).toBeDefined();
+  timers.clear();
+  settle?.();
+  queued.shift()?.();
+  expect(viewportChanges).toBe(1);
+  expect(messages.at(-1)).toMatchObject({
+    type: 'state',
+    zoomMode: 'percent',
+    zoomPercent: Math.round(impl.currentScaleRatio * 100),
+  });
+
+  // Left-button mousedown on #typst-container blocks Tinymist's drag-pan hijack.
+  let leftStopped = false;
+  let middleStopped = false;
+  containerHandlers.get('mousedown')?.({
+    button: 0,
+    stopImmediatePropagation: () => {
+      leftStopped = true;
+    },
+  });
+  containerHandlers.get('mousedown')?.({
+    button: 1,
+    stopImmediatePropagation: () => {
+      middleStopped = true;
+    },
+  });
+  expect(leftStopped).toBe(true);
+  expect(middleStopped).toBe(false);
+
+  // Dragging, active selection, or multi-click suppresses source-jump click propagation.
+  let replayedClicks = 0;
+  const clickTarget = {
+    isConnected: true,
+    closest: (selector: string) => (selector === '#typst-app' ? {} : null),
+    dispatchEvent: (event: object) => {
+      let stopped = false;
+      windowHandlers.get('click')?.({
+        ...event,
+        target: clickTarget,
+        detail: 1,
+        stopPropagation: () => {
+          stopped = true;
+        },
+      });
+      if (!stopped) replayedClicks++;
+    },
+  };
+  const fireClick = (detail = 1) => {
+    let stopped = false;
+    windowHandlers.get('click')?.({
+      target: clickTarget,
+      clientX: 40,
+      clientY: 50,
+      button: 0,
+      detail,
+      stopPropagation: () => {
+        stopped = true;
+      },
+    });
+    return stopped;
+  };
+  windowHandlers.get('mousedown')?.({ button: 0, clientX: 10, clientY: 10 });
+  windowHandlers.get('mousemove')?.({ clientX: 30, clientY: 10 });
+  windowHandlers.get('mouseup')?.({});
+  expect(fireClick(1)).toBe(true);
+  expect(timers.size).toBe(0);
+
+  selectedText = 'Typst';
+  expect(fireClick(1)).toBe(true);
+  expect(timers.size).toBe(0);
+  selectedText = '';
+
+  // Double-click cancels click 1's pending jump before click 2 selects the word.
+  expect(fireClick(1)).toBe(true);
+  expect(timers.size).toBe(1);
+  windowHandlers.get('mousedown')?.({ button: 0, clientX: 40, clientY: 50 });
+  expect(timers.size).toBe(0);
+  expect(fireClick(2)).toBe(true);
+  expect(replayedClicks).toBe(0);
+
+  // Clean single-click replays to Tinymist's sourceMappingHandler after the double-click window.
+  expect(fireClick(1)).toBe(true);
+  expect(timers.size).toBe(1);
+  const replay = [...timers.values()][0];
+  timers.clear();
+  replay?.();
+  expect(replayedClicks).toBe(1);
+});

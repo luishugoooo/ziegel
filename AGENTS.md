@@ -7,7 +7,7 @@
 - Do not run full builds for verification unless it is absolutely necessary
 
 ## Subagent Policy
-- Make small to medium changes directly yourself, especially when they do not benefit from parallel implementation work
+- Make small changes directly yourself, especially when they do not benefit from parallel implementation work
 
 ### Consultanting (Big and expensive models that should be consulted before making very complex, extensive and codebase-wide changes -> sparingly!)
 - Opus 5.5 High
