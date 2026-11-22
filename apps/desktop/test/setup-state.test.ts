@@ -62,7 +62,7 @@ describe('first-run setup helpers', () => {
     ).toBe(true);
     expect(
       shouldShowFirstRunSetup({ completed: false, nosco: fullNosco }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldShowFirstRunSetup({ completed: true, nosco: missingNosco }),
     ).toBe(false);
@@ -156,11 +156,11 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
     expect(probed).toBe(false);
   });
 
-  test('auto-completes setup when full Nosco is already available on first run', async () => {
+  test('shows setup when full Nosco is already available on first run', async () => {
     const state = await resolveFirstRunSetupState(store, async () => fullNosco);
 
-    expect(state).toEqual({ completed: true, nosco: fullNosco });
-    expect((await store.get()).setupCompleted).toBe(true);
+    expect(state).toEqual({ completed: false, nosco: fullNosco });
+    expect((await store.get()).setupCompleted).toBeUndefined();
   });
 
   test('prompts for setup when Nosco is missing or header-only', async () => {

@@ -239,8 +239,6 @@ export function registerIpcHandlers(
         pickedBinary = undefined;
         const availability = await nosco.checkAvailability();
         if (!needsNoscoInstall(availability)) {
-          if (!current.setupCompleted)
-            await settings.update({ setupCompleted: true });
           startIndexing();
         }
         return availability;
@@ -346,8 +344,6 @@ export function registerIpcHandlers(
         if (needsUpdate) await settings.update(updates);
         const availability = await nosco.checkAvailability();
         if (!needsNoscoInstall(availability)) {
-          if (!current.setupCompleted)
-            await settings.update({ setupCompleted: true });
           startIndexing();
         }
         return availability;

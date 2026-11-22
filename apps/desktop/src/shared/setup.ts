@@ -14,5 +14,5 @@ export function needsNoscoInstall(
 }
 
 export function shouldShowFirstRunSetup(state: SetupState): boolean {
-  return !state.completed && needsNoscoInstall(state.nosco);
+  return !state.completed;
 }
