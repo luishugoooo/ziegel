@@ -13,7 +13,7 @@
 - Opus 5.5 High
 - Astra 6.2 High
 
-### Complex Implementation (Smart models that can do large implementation tasks)
+### Complex Implementation (Smart models that can do large implementation and investigation tasks)
 - Sol 6.2 Medium
 - Gemini Neon Medium
 
