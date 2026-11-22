@@ -35,6 +35,7 @@
     newCollection,
     deleteCollection,
     newDocument,
+    newTypstTemplate,
     renameNote,
     deleteNote,
   }: {
@@ -43,6 +44,7 @@
     newCollection: (request: CollectionDialogRequest) => void;
     deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
     newDocument: (kind: 'notes' | 'typst', collectionId?: string) => void;
+    newTypstTemplate: () => void;
     renameNote: (note: NoteSummary) => void;
     deleteNote: (note: NoteSummary) => void;
   } = $props();
@@ -318,7 +320,12 @@
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
             {:else}
-              <Button size="compact" title="New Typst file" aria-label="New Typst file" onclick={() => newDocument('typst')}><Plus size={12} strokeWidth={1.75} /></Button>
+              <DropdownMenu label="Typst actions" title="New Typst file" class="size-5" align="end" items={[
+                { label: 'Blank file…', action: () => newDocument('typst') },
+                { label: 'From template…', action: newTypstTemplate },
+              ]}>
+                {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
+              </DropdownMenu>
             {/if}
           </div>
         </div>
@@ -375,7 +382,9 @@
                   <span class="truncate">{file.path.slice('typst/'.length)}</span>
                 </button>
               {:else}
-                {@render empty('No Typst files yet', 'New Typst file', () => newDocument('typst'))}
+                <p class="px-3 py-1 text-xs text-muted-foreground">
+                  No Typst files yet · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newDocument('typst')}>Blank</button> · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={newTypstTemplate}>Template</button>
+                </p>
               {/each}
             {/if}
           </div>

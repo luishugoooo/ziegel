@@ -90,29 +90,6 @@ import {
 } from './project-files';
 
 const projectFile = '.maple/project.json';
-const starterTypst = `#set page(paper: "a4", margin: 2.5cm)
-#set text(size: 11pt)
-#set par(justify: true)
-#set heading(numbering: "1.")
-
-#align(center)[
-  #text(size: 20pt, weight: "bold")[Paper Title] \\
-  Author Name
-]
-
-= Abstract
-Summarize the research question, method, and main findings.
-
-= Introduction
-
-= Methods
-
-= Results
-
-= Discussion
-
-#bibliography("../references.bib")
-`;
 
 interface OpenProject {
   path: string;
@@ -874,26 +851,24 @@ export class ProjectManager {
     };
     const paths = await Promise.all([
       projectPath(root, 'references.bib'),
-      projectPath(root, 'typst/main.typ', 'typst'),
+      projectPath(root, 'typst/.maple-init'),
       projectPath(root, projectFile),
       projectPath(root, '.maple/sources/.maple-init'),
       projectPath(root, 'sources/.maple-init'),
       projectPath(root, 'notes/.maple-init'),
     ]);
-    const [bib, starter, metadata, sourceDataDir, sources, notes] = paths;
-    if ((await fileInfo(bib)) || (await fileInfo(starter))) {
-      throw new Error(
-        'The folder already contains references.bib or typst/main.typ.',
-      );
+    const [bib, typstDir, metadata, sourceDataDir, sources, notes] = paths;
+    if (await fileInfo(bib)) {
+      throw new Error('The folder already contains references.bib.');
     }
     await Promise.all([
       mkdir(dirname(sourceDataDir), { recursive: true }),
       mkdir(dirname(sources), { recursive: true }),
       mkdir(dirname(notes), { recursive: true }),
+      mkdir(dirname(typstDir), { recursive: true }),
     ]);
     await commitFiles([
       { path: bib, content: generateBibtex([]) },
-      { path: starter, content: starterTypst },
       {
         path: metadata,
         content: canonicalJson(projectFileData(project.data)),

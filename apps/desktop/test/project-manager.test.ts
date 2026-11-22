@@ -43,12 +43,8 @@ afterEach(async () => {
 test('creates and reopens a portable project with collections, unique citekeys, and current BibTeX', async () => {
   const snapshot = await manager.createProject(root, 'Research');
   expect(snapshot.project.meta.name).toBe('Research');
-  expect(snapshot.typstFiles.map(({ path }) => path)).toEqual([
-    'typst/main.typ',
-  ]);
-  expect(await manager.readTypstFile('typst/main.typ')).toContain(
-    '#bibliography("../references.bib")',
-  );
+  expect(snapshot.typstFiles).toEqual([]);
+  expect((await stat(join(root, 'typst'))).isDirectory()).toBe(true);
 
   const collection = await manager.addCollection({ name: 'Methods' });
   const localPdfPath = join(scratch, 'original.pdf');
@@ -207,6 +203,7 @@ test('autosaves documents without touching metadata and caches note summaries by
   const metadataBefore = await readFile(metadata, 'utf8');
   const sourceBefore = await readFile(sourceMetadata, 'utf8');
   await manager.createNote(path, '# Original');
+  await manager.createTypstFile('typst/main.typ', '= Original');
   expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
   const linkedSourceMetadata = await readFile(sourceMetadata, 'utf8');
   expect(linkedSourceMetadata).not.toBe(sourceBefore);
@@ -263,9 +260,8 @@ test('creates, discovers and resolves managed projects independently of recents'
   expect(slugifyProjectName('a'.repeat(100))).toHaveLength(64);
   expect((await stat(join(first.path, 'sources'))).isDirectory()).toBe(true);
   expect((await stat(join(first.path, 'notes'))).isDirectory()).toBe(true);
-  expect(await readFile(join(first.path, 'typst/main.typ'), 'utf8')).toContain(
-    'bibliography',
-  );
+  expect((await stat(join(first.path, 'typst'))).isDirectory()).toBe(true);
+  expect(first.typstFiles).toEqual([]);
   expect(await readFile(join(first.path, 'references.bib'), 'utf8')).toContain(
     source.citekey,
   );

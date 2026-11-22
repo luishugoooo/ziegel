@@ -19,7 +19,9 @@
   import SourceInspector from './components/sources/SourceInspector.svelte';
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
+  import TypstTemplateDialog from './components/typst/TypstTemplateDialog.svelte';
   import { inCurrentFile } from './components/typst/typst-language';
+  import { normalizeTypstFilePath } from './components/typst/typst-template';
   import type { NoscoAvailability } from '../../shared/ipc';
   import { shouldShowFirstRunSetup } from '../../shared/setup';
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
@@ -35,6 +37,7 @@
   let quickOpen = $state(false);
   let settingsOpen = $state(false);
   let sourceOpen = $state(false);
+  let typstTemplateOpen = $state(false);
   let addMode = $state<AddMode>('identifier');
   let sourceCollection = $state('');
   let connectorReady = $state<boolean | null>(null);
@@ -177,14 +180,14 @@
 
   function newDocument(kind: 'notes' | 'typst', collectionId?: string) {
     const isNote = kind === 'notes';
-    requestName(isNote ? 'New note' : 'New Typst file', isNote ? 'Note name' : 'File name', 'Create', '', async (value) => {
+    requestName(isNote ? 'New note' : 'New blank Typst file', isNote ? 'Note name' : 'File name', 'Create', '', async (value) => {
       if (isNote) {
         const clean = value.replace(/\.md$/i, '');
         const title = clean.split('/').at(-1);
         const note = await window.maple.notes.create(`notes/${clean}.md`, `# ${title}\n`, collectionId);
         workbench.openTab({ kind: 'note', notePath: note.path });
       } else {
-        const file = await window.maple.typst.create(`typst/${value.replace(/\.typ$/i, '')}.typ`);
+        const file = await window.maple.typst.create(normalizeTypstFilePath(value));
         workbench.openTab({ kind: 'typst', filePath: file.path });
       }
       return true;
@@ -272,7 +275,8 @@
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
-      { label: 'New Typst file', icon: FileCode2, action: () => newDocument('typst') },
+      { label: 'New blank Typst file', icon: FileCode2, action: () => newDocument('typst') },
+      { label: 'New Typst file from template', icon: FileCode2, action: () => { typstTemplateOpen = true; } },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
       { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
       { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
@@ -292,7 +296,7 @@
   function shortcutAction(key: string, shiftKey: boolean, previewPath?: string): (() => void) | undefined {
     if (paletteOpen && (key === 'k' || key === 'p') && !shiftKey)
       return () => { paletteOpen = false; };
-    if (paletteOpen || settingsOpen || sourceOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
+    if (paletteOpen || settingsOpen || sourceOpen || typstTemplateOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
     if (!shiftKey && key === ',') return () => { settingsOpen = true; };
     if (setupPhase !== 'done') return;
     if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
@@ -359,7 +363,16 @@
       {#key JSON.stringify([workbench.snapshot.project.meta.id, workbench.snapshot.path])}
         <main class="flex min-h-0 flex-1">
           {#if workbench.sidebarOpen}
-            <Sidebar addSource={openAddSource} {importPdf} {newCollection} {deleteCollection} {newDocument} {renameNote} {deleteNote} />
+            <Sidebar
+              addSource={openAddSource}
+              {importPdf}
+              {newCollection}
+              {deleteCollection}
+              {newDocument}
+              newTypstTemplate={() => { typstTemplateOpen = true; }}
+              {renameNote}
+              {deleteNote}
+            />
           {/if}
           <SplitWorkbench>
             {#snippet renderPdf(sourceId)}
@@ -430,6 +443,7 @@
 
   <CommandPalette bind:open={paletteOpen} {quickOpen} {commands} />
   <AddSourceDialog bind:open={sourceOpen} initialMode={addMode} initialCollection={sourceCollection} />
+  <TypstTemplateDialog bind:open={typstTemplateOpen} />
   <DuplicateSourceDialog
     conflict={workbench.pendingConflicts[0] ?? null}
     busy={workbench.resolvingConflict}
