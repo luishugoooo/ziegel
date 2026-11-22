@@ -136,7 +136,7 @@
     <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" aria-label="Close inserter" title="Close inserter" onclick={onClose}><X size={14} /></button>
   </div>
   <div class="flex items-center border-b">
-    <input type="search" class="h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs outline-none" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+    <input type="search" class="maple-field-focus h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
     {#if !reader && tab === 'Highlights' && (scoped || sections.length >= 2)}
       <select
         class="mr-1 h-6 max-w-[45%] truncate rounded-sm bg-background px-1 text-xs text-muted-foreground focus-visible:ring-1"

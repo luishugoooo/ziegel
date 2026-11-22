@@ -836,7 +836,7 @@
       <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
       <div class="flex items-center gap-0.5 text-xs tabular-nums">
         <form class="flex items-center gap-1" onsubmit={(event) => { event.preventDefault(); if (/^\d+$/.test(pageInput)) goTo(Number(pageInput)); pageInput = String(pageNumber); }}>
-          <input aria-label="Page number" inputmode="numeric" class="page-input h-6 w-8 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = String(pageNumber); }} disabled={!pages.length} />
+          <input aria-label="Page number" inputmode="numeric" class="maple-field-focus page-input h-6 w-8 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = String(pageNumber); }} disabled={!pages.length} />
           <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
@@ -878,7 +878,7 @@
         </div>
       {:else}
       <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); findNext(1); }}>
-        <input class="h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
+        <input class="maple-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
         <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">{indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}</span>
         <button type="button" class={icon} aria-label="Previous match" title="Previous match" onclick={() => findNext(-1)}><ChevronUp size={14} /></button>
         <button type="submit" class={icon} aria-label="Next match" title="Next match"><ChevronDown size={14} /></button>
@@ -941,7 +941,7 @@
                 <button type="button" class={paneButton} class:bg-background={referenceView === 'references'} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
                 <button type="button" class={paneButton} class:bg-background={referenceView === 'citedBy'} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
               </div>
-              <input type="search" class="my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
+              <input type="search" class="maple-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
               {#if referenceView === 'references'}
                 {#each references.filter((bib) => matchesFilter(noscoBibItemToSourceFields(bib, bib.raw_citation ?? ''), bib.raw_citation)) as bib}
                   {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
