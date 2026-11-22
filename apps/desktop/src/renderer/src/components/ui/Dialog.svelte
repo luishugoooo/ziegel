@@ -14,13 +14,13 @@
     <Dialog.Content
       onEscapeKeydown={(event) => { if (busy) event.preventDefault(); }}
       onInteractOutside={(event) => { if (busy) event.preventDefault(); }}
-      class={cn('maple-pop-in fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border bg-popover text-popover-foreground shadow-dialog outline-none', compact ? 'gap-4 overflow-auto p-5' : 'overflow-visible', classes)}
+      class={cn('maple-pop-in fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 grid-cols-1 rounded-lg border bg-popover text-popover-foreground shadow-dialog outline-none', compact ? 'gap-4 overflow-auto p-5' : 'overflow-visible', classes)}
     >
       {#if compact}
         <Dialog.Title class="sr-only">{title}</Dialog.Title>
         {@render children()}
       {:else}
-        <div class="grid max-h-[calc(100dvh-2rem)] gap-4 overflow-auto p-5">
+        <div class="grid max-h-[calc(100dvh-2rem)] grid-cols-1 gap-4 overflow-auto p-5">
           <Dialog.Title class="pr-6 text-base font-semibold">{title}</Dialog.Title>
           {@render children()}
         </div>
