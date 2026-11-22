@@ -263,7 +263,7 @@
                 rows={1}
                 required
                 disabled={busy}
-                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 maple-field-focus"
                 oninput={() => { metadata = null; pdfUrl = undefined; }}
                 onkeydown={submitIdentifier}
               ></textarea>
@@ -278,7 +278,7 @@
         {#if mode === 'bibtex'}
         <label class="grid gap-1">
           <span class="text-xs text-muted-foreground">BibTeX entries</span>
-          <textarea rows={7} bind:value={bibtex} disabled={busy} oninput={() => { imported = 0; }} required spellcheck="false" class="rounded-md border border-input bg-background p-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25" placeholder={"@article{…}"}></textarea>
+          <textarea rows={7} bind:value={bibtex} disabled={busy} oninput={() => { imported = 0; }} required spellcheck="false" class="rounded-md border border-input bg-background p-2 font-mono text-xs maple-field-focus" placeholder={"@article{…}"}></textarea>
         </label>
         {#if imported}<p class="text-xs text-muted-foreground">{imported} imported. Submit again to continue.</p>{/if}
         {/if}

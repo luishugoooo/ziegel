@@ -216,7 +216,7 @@
     </div>
 
     <div class="grid h-[min(560px,calc(100dvh-13rem))] min-h-0 grid-cols-1 gap-4 md:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]">
-      <div class="min-h-0 space-y-4 overflow-y-auto pr-1">
+      <div class="min-h-0 space-y-4 overflow-y-auto scroll-p-0.5 p-0.5 pr-1">
         <section aria-label="Document information" class="grid gap-2.5">
           <h3 class={sectionTitle}>Document & info</h3>
           <div class="grid gap-2">

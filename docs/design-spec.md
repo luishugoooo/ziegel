@@ -409,7 +409,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | 2 | Popovers, menus, autocomplete, selection toolbar, hover cards, tooltips | `bg-popover border shadow-popover rounded-md` |
 | 3 | Dialogs, command palette | `bg-popover border shadow-dialog rounded-lg`; overlay `bg-black/25 dark:bg-black/50`, no blur |
 
-- **Focus:** shadcn's 3px ring is too heavy. Use `focus-visible:ring-2 focus-visible:ring-ring/40` on controls. Rows and tabs use `focus-visible:ring-1 ring-inset ring-sidebar-ring/60`.
+- **Focus:** shadcn's 3px ring is too heavy. Use `focus-visible:ring-2 focus-visible:ring-ring/40` on controls. Rows and tabs use `focus-visible:ring-1 ring-inset ring-sidebar-ring/60`. Inset field rings and leave clearance for outer rings at scroll edges.
 - **Motion:** 100ms for color/hover, 150ms for popover in (fade + `scale-[.98]`), 200ms for collapse/expand. Easing `--ease-snappy`. No bounce. Respect `prefers-reduced-motion`.
 
 ### 3.5 shadcn-svelte overrides (apply once in `components/ui`)
@@ -419,7 +419,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | Button | sizes per §3.3. `ghost` is the default in chrome/toolbars. `default` (primary) at most once per surface |
 | Tooltip | `bg-foreground text-background text-xs px-2 py-1 rounded-sm`, 500ms delay. Shortcut shown as `opacity-60 ml-2` (shadcn's `bg-primary` tooltip is too loud) |
 | Dropdown / context menu | item `h-7 px-2 gap-2 text-sm rounded-sm`, shortcut `ml-auto text-2xs text-muted-foreground`, `min-w-44`, separator `my-1` |
-| Input | `h-7 px-2 text-sm`, focus `border-ring ring-2 ring-ring/25` |
+| Input | `h-7 px-2 text-sm`, focus `border-ring ring-2 ring-inset ring-ring/25` |
 | Dialog | `max-w-md p-5 gap-4`. Title `text-base font-semibold`. Omit Description unless it carries required info |
 | Checkbox / Switch | checked fill `bg-primary`. Checkbox 14px, `rounded-[3px]` |
 

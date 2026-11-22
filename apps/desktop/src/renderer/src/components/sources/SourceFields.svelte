@@ -107,7 +107,7 @@
     </label>
     <label class="grid gap-1">
       <span class="text-xs text-muted-foreground">Abstract</span>
-      <textarea rows={4} bind:value={draft.abstract} class="w-full rounded-md border border-input bg-background px-2 py-1 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"></textarea>
+      <textarea rows={4} bind:value={draft.abstract} class="w-full rounded-md border border-input bg-background px-2 py-1 maple-field-focus"></textarea>
     </label>
   {/if}
 </div>

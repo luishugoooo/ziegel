@@ -14,5 +14,5 @@
   {...rest}
   bind:this={ref}
   bind:value
-  class={cn('h-7 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50', classes)}
+  class={cn('h-7 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm placeholder:text-muted-foreground maple-field-focus disabled:opacity-50', classes)}
 />
