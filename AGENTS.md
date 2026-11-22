@@ -17,5 +17,5 @@
 - Sol 6.2 Medium
 - Gemini Neon Medium
 
-### Smart workhorses (Efficient models that can do clearly defined implementation work and chores, also good for computer use)
-- Terra 6.1 Medium/High
+### Workhorses (Efficient models that can do clearly defined implementation work and chores, also good for computer use)
+- Terra 6.1 Medium
