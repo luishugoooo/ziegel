@@ -415,8 +415,9 @@
 
 .note-prose .hl-block {
   --hl: var(--hl-amber); /* set per data-color */
+  display: flow-root;
   margin: 12px 0;
-  padding: 8px 12px 8px 14px;
+  padding: 8px 32px 8px 14px;
   border-left: 3px solid var(--hl);
   border-radius: 0 6px 6px 0;
   background: color-mix(
@@ -468,8 +469,8 @@
   opacity: 0.85;
 }
 .note-prose .hl-block .page-link {
-  float: right;
-  margin-left: 12px;
+  font-size: 12px;
+  margin-left: -3px;
 }
 
 @layer base {
