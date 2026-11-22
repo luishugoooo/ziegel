@@ -1,0 +1,66 @@
+import { resolve } from 'node:path';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { defineConfig, type Plugin } from 'vite';
+
+const desktopDir = import.meta.dirname;
+const bootstrapPath = resolve(desktopDir, 'src/ui-harness/bootstrap.ts');
+const previewPagePath = resolve(desktopDir, 'src/ui-harness/preview-page.ts');
+const VIRTUAL_BOOTSTRAP_URL = '/@maple-harness/bootstrap';
+const DEFAULT_PORT = 4179;
+
+function mapleUiHarnessPlugin(): Plugin {
+  return {
+    name: 'maple-ui-harness',
+    apply: 'serve',
+    resolveId(id) {
+      if (id === VIRTUAL_BOOTSTRAP_URL) return bootstrapPath;
+      return null;
+    },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        return html
+          .replace(
+            /frame-src\s+[^;"]+/,
+            "frame-src 'self' http://127.0.0.1:* http://localhost:*",
+          )
+          .replace(
+            /<script\s+type="module"\s+src="\/src\/main\.ts(?:\?[^"]*)?"><\/script>/,
+            `<script type="module" src="${VIRTUAL_BOOTSTRAP_URL}"></script>`,
+          );
+      },
+    },
+    configureServer(server) {
+      server.middlewares.use('/__harness/preview.html', (_req, res, next) => {
+        void server
+          .ssrLoadModule(previewPagePath)
+          .then((mod) => {
+            const html = (
+              mod as { renderMockPreviewHtml: () => string }
+            ).renderMockPreviewHtml();
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.end(html);
+          })
+          .catch(next);
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  root: resolve(desktopDir, 'src/renderer'),
+  plugins: [
+    tailwindcss(),
+    svelte({ configFile: resolve(desktopDir, 'svelte.config.js') }),
+    mapleUiHarnessPlugin(),
+  ],
+  server: {
+    port: Number(process.env.PORT) || DEFAULT_PORT,
+    strictPort: true,
+    fs: {
+      allow: [resolve(desktopDir, '../..')],
+    },
+  },
+});

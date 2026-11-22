@@ -17,5 +17,5 @@
 - Sol 6.2 Medium
 - Gemini Neon Medium
 
-### Workhorses (Efficient models that do clearly defined implementation work and chores, also good for computer use/live testing)
+### Workhorses (Efficient models that do clearly defined implementation work and chores, also good for small-scale computer use/live testing)
 - Terra 6.1 Medium
