@@ -90,6 +90,7 @@ export interface TypstCompletionItem {
   insertTextFormat?: number;
   filterText?: string;
   sortText?: string;
+  preselect?: boolean;
   textEdit?: TypstTextEdit;
 }
 
@@ -135,11 +136,16 @@ export interface TypstPreviewStartResult {
   taskId: string;
 }
 
+export type TypstProjectDiagnostic = TypstDiagnostic & {
+  /** Project-relative paths in the compiler diagnostic trace. */
+  relatedPaths?: string[];
+};
+
 export interface TypstDiagnosticsEvent {
   projectId: string;
   /** Project-relative POSIX path (e.g. 'typst/main.typ'). */
   path: string;
-  diagnostics: TypstDiagnostic[];
+  diagnostics: TypstProjectDiagnostic[];
 }
 
 export interface TypstShowDocumentEvent {
@@ -157,6 +163,8 @@ export interface TypstPreviewStatusEvent {
   path: string;
   status: 'ready' | 'compiling' | 'disposed' | 'error';
   message?: string;
+  durationMs?: number;
+  url?: string;
 }
 
 export interface NoscoSettings {

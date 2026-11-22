@@ -208,47 +208,35 @@ export interface TemplatePreset {
   settings: PresetSettings;
 }
 
+const BASE_PRESET: PresetSettings = {
+  titleLayout: 'inline',
+  abstract: false,
+  toc: false,
+  bibliography: true,
+  runningHeader: false,
+  starterSections: 'essay',
+  citationStyle: 'apa',
+  paperSize: 'a4',
+  margin: '2.5cm',
+  font: 'default',
+  fontSize: '11pt',
+  lineSpacing: '1.5',
+  justify: true,
+  firstLineIndent: false,
+  pageNumbering: 'bottom-center',
+  headingNumbering: 'none',
+};
+
 export const TEMPLATE_PRESETS: TemplatePreset[] = [
-  {
-    id: 'essay',
-    label: 'Essay',
-    settings: {
-      titleLayout: 'inline',
-      abstract: false,
-      toc: false,
-      bibliography: true,
-      runningHeader: false,
-      starterSections: 'essay',
-      citationStyle: 'apa',
-      paperSize: 'a4',
-      margin: '2.5cm',
-      font: 'default',
-      fontSize: '11pt',
-      lineSpacing: '1.5',
-      justify: true,
-      firstLineIndent: false,
-      pageNumbering: 'bottom-center',
-      headingNumbering: 'none',
-    },
-  },
+  { id: 'essay', label: 'Essay', settings: BASE_PRESET },
   {
     id: 'term-paper',
     label: 'Term paper',
     settings: {
+      ...BASE_PRESET,
       titleLayout: 'page',
-      abstract: false,
       toc: true,
-      bibliography: true,
       runningHeader: true,
-      starterSections: 'essay',
-      citationStyle: 'apa',
-      paperSize: 'a4',
-      margin: '2.5cm',
-      font: 'default',
-      fontSize: '11pt',
-      lineSpacing: '1.5',
-      justify: true,
-      firstLineIndent: false,
       pageNumbering: 'bottom-right',
       headingNumbering: '1.1',
     },
@@ -257,21 +245,10 @@ export const TEMPLATE_PRESETS: TemplatePreset[] = [
     id: 'research-paper',
     label: 'Research paper',
     settings: {
-      titleLayout: 'inline',
+      ...BASE_PRESET,
       abstract: true,
-      toc: false,
-      bibliography: true,
-      runningHeader: false,
       starterSections: 'research',
-      citationStyle: 'apa',
-      paperSize: 'a4',
-      margin: '2.5cm',
-      font: 'default',
-      fontSize: '11pt',
       lineSpacing: 'single',
-      justify: true,
-      firstLineIndent: false,
-      pageNumbering: 'bottom-center',
       headingNumbering: '1.1',
     },
   },
@@ -279,22 +256,18 @@ export const TEMPLATE_PRESETS: TemplatePreset[] = [
     id: 'apa',
     label: 'APA 7',
     settings: {
+      ...BASE_PRESET,
       titleLayout: 'page',
       abstract: true,
-      toc: false,
-      bibliography: true,
       runningHeader: true,
       starterSections: 'minimal',
-      citationStyle: 'apa',
       paperSize: 'us-letter',
       margin: '1in',
-      font: 'default',
       fontSize: '12pt',
       lineSpacing: 'double',
       justify: false,
       firstLineIndent: true,
       pageNumbering: 'top-right',
-      headingNumbering: 'none',
     },
   },
 ];
@@ -616,9 +589,23 @@ export function escapeTypstContent(value: string): string {
     .replace(/^([=+-])(?=\s|$)/, '\\$1');
 }
 
-function clean(value: string): string {
-  return value.trim();
-}
+const PAGE_NUMBERING_ARGS: Record<PageNumbering, string[]> = {
+  none: [],
+  'bottom-center': ['numbering: "1"'],
+  'bottom-right': ['numbering: "1"', 'number-align: bottom + right'],
+  'top-right': ['numbering: "1"', 'number-align: top + right'],
+  'x-of-y': ['numbering: "1 / 1"'],
+};
+
+const STARTER_SECTION_KEYS: Record<
+  StarterSections,
+  (keyof LocaleStrings['sections'])[]
+> = {
+  none: [],
+  minimal: ['intro'],
+  essay: ['intro', 'body', 'conclusion'],
+  research: ['intro', 'methods', 'results', 'discussion'],
+};
 
 function dateExpression(
   options: TypstTemplateOptions,
@@ -626,7 +613,7 @@ function dateExpression(
 ): string | null {
   if (options.dateMode === 'none') return null;
   if (options.dateMode === 'custom') {
-    const value = clean(options.customDate);
+    const value = options.customDate.trim();
     return value ? escapeTypstContent(value) : null;
   }
   return `#datetime.today().display("${locale.dateFormat}")`;
@@ -636,46 +623,39 @@ function formatPageRule(
   options: TypstTemplateOptions,
   displayTitle: string,
 ): string {
-  const args: string[] = [
+  const args = [
     `paper: "${options.paperSize}"`,
     `margin: ${options.margin}`,
+    ...PAGE_NUMBERING_ARGS[options.pageNumbering],
   ];
-
-  if (options.pageNumbering === 'bottom-center') {
-    args.push('numbering: "1"');
-  } else if (options.pageNumbering === 'bottom-right') {
-    args.push('numbering: "1"', 'number-align: bottom + right');
-  } else if (options.pageNumbering === 'top-right') {
-    args.push('numbering: "1"', 'number-align: top + right');
-  } else if (options.pageNumbering === 'x-of-y') {
-    args.push('numbering: "1 / 1"');
-  }
 
   if (options.runningHeader) {
     const headerTitle = `text(size: 9pt, fill: luma(120))[${escapeTypstContent(displayTitle)}]`;
+    const isPage = options.titleLayout === 'page';
     if (options.pageNumbering === 'top-right') {
-      if (options.titleLayout === 'page') {
-        args.push(
-          `header: context grid(\n    columns: (1fr, auto),\n    ${headerTitle},\n    counter(page).display(),\n  )`,
-        );
-      } else {
-        args.push(
-          `header: context grid(\n    columns: (1fr, auto),\n    if counter(page).get().first() > 1 { ${headerTitle} },\n    counter(page).display(),\n  )`,
-        );
-      }
-    } else if (options.titleLayout === 'page') {
-      args.push(`header: align(right, ${headerTitle})`);
+      const titleSlot = isPage
+        ? headerTitle
+        : `if counter(page).get().first() > 1 { ${headerTitle} }`;
+      args.push(
+        `header: context grid(\n    columns: (1fr, auto),\n    ${titleSlot},\n    counter(page).display(),\n  )`,
+      );
     } else {
       args.push(
-        `header: context if counter(page).get().first() > 1 {\n    align(right, ${headerTitle})\n  }`,
+        isPage
+          ? `header: align(right, ${headerTitle})`
+          : `header: context if counter(page).get().first() > 1 {\n    align(right, ${headerTitle})\n  }`,
       );
     }
   }
 
-  if (args.length <= 3 && !options.runningHeader) {
-    return `#set page(${args.join(', ')})`;
-  }
-  return `#set page(\n  ${args.join(',\n  ')},\n)`;
+  return args.length <= 3 && !options.runningHeader
+    ? `#set page(${args.join(', ')})`
+    : `#set page(\n  ${args.join(',\n  ')},\n)`;
+}
+
+function escapedField(value: string) {
+  const trimmed = value.trim();
+  return trimmed ? escapeTypstContent(trimmed) : '';
 }
 
 function formatTitlePage(
@@ -683,48 +663,40 @@ function formatTitlePage(
   displayTitle: string,
   locale: LocaleStrings,
 ): string {
-  const pageArgs: string[] = [];
-  if (options.pageNumbering !== 'none') pageArgs.push('numbering: none');
-  if (options.runningHeader) pageArgs.push('header: none');
+  const pageArgs = [
+    options.pageNumbering !== 'none' && 'numbering: none',
+    options.runningHeader && 'header: none',
+  ].filter(Boolean);
   const pageHeader = pageArgs.length
     ? `#page(${pageArgs.join(', ')})[`
     : '#page[';
 
-  const institution = clean(options.institution);
-  const subtitle = clean(options.subtitle);
-  const course = clean(options.course);
-  const lecturer = clean(options.lecturer);
-  const author = clean(options.author);
-  const studentId = clean(options.studentId);
-  const email = clean(options.email);
+  const institution = escapedField(options.institution);
+  const subtitle = escapedField(options.subtitle);
   const date = dateExpression(options, locale);
 
-  const centerLines: string[] = [];
-  if (institution) {
-    centerLines.push(`    ${escapeTypstContent(institution)}`, '');
-  }
-  centerLines.push('    #v(1fr)');
-  centerLines.push(
+  const centerLines = [
+    ...(institution ? [`    ${institution}`, ''] : []),
+    '    #v(1fr)',
     `    #text(size: 22pt, weight: "bold")[${escapeTypstContent(displayTitle)}]`,
-  );
-  if (subtitle) {
-    centerLines.push('    #v(0.4em)');
-    centerLines.push(
-      `    #text(size: 13pt, fill: luma(80))[${escapeTypstContent(subtitle)}]`,
-    );
-  }
-  centerLines.push('    #v(1.5fr)');
+    ...(subtitle
+      ? ['    #v(0.4em)', `    #text(size: 13pt, fill: luma(80))[${subtitle}]`]
+      : []),
+    '    #v(1.5fr)',
+  ];
 
-  const metaRows: [string, string][] = [];
-  if (course) metaRows.push([locale.course, escapeTypstContent(course)]);
-  if (lecturer) metaRows.push([locale.lecturer, escapeTypstContent(lecturer)]);
-  if (author) metaRows.push([locale.author, escapeTypstContent(author)]);
-  if (studentId)
-    metaRows.push([locale.studentId, escapeTypstContent(studentId)]);
-  if (email) metaRows.push([locale.email, escapeTypstContent(email)]);
-  if (date) metaRows.push([locale.date, date]);
+  const metaRows: [string, string][] = (
+    [
+      [locale.course, escapedField(options.course)],
+      [locale.lecturer, escapedField(options.lecturer)],
+      [locale.author, escapedField(options.author)],
+      [locale.studentId, escapedField(options.studentId)],
+      [locale.email, escapedField(options.email)],
+      [locale.date, date ?? ''],
+    ] as [string, string][]
+  ).filter(([, value]) => Boolean(value));
 
-  const inner: string[] = [`  #align(center)[\n${centerLines.join('\n')}\n  ]`];
+  const inner = [`  #align(center)[\n${centerLines.join('\n')}\n  ]`];
   if (metaRows.length) {
     const gridRows = metaRows
       .map(([label, value]) => `    [*${label}*], [${value}],`)
@@ -734,11 +706,10 @@ function formatTitlePage(
     );
   }
 
-  const lines = [`${pageHeader}\n${inner.join('\n\n')}\n]`];
-  if (options.pageNumbering !== 'none') {
-    lines.push('#counter(page).update(1)');
-  }
-  return lines.join('\n');
+  return [
+    `${pageHeader}\n${inner.join('\n\n')}\n]`,
+    ...(options.pageNumbering !== 'none' ? ['#counter(page).update(1)'] : []),
+  ].join('\n');
 }
 
 function formatInlineTitle(
@@ -746,152 +717,125 @@ function formatInlineTitle(
   displayTitle: string,
   locale: LocaleStrings,
 ): string {
-  const subtitle = clean(options.subtitle);
-  const author = clean(options.author);
-  const studentId = clean(options.studentId);
-  const email = clean(options.email);
-  const institution = clean(options.institution);
-  const course = clean(options.course);
-  const lecturer = clean(options.lecturer);
-  const date = dateExpression(options, locale);
+  const subtitle = escapedField(options.subtitle);
+  const author = escapedField(options.author);
+  const studentId = escapedField(options.studentId);
+  const lecturer = escapedField(options.lecturer);
 
-  const authorPart = [
-    author ? escapeTypstContent(author) : '',
-    studentId ? `(${escapeTypstContent(studentId)})` : '',
-  ]
+  const authorPart = [author, studentId && `(${studentId})`]
     .filter(Boolean)
     .join(' ');
-  const studentLine = [authorPart, email ? escapeTypstContent(email) : '']
+  const studentLine = [authorPart, escapedField(options.email)]
     .filter(Boolean)
     .join(' · ');
-
   const courseLine = [
-    institution ? escapeTypstContent(institution) : '',
-    course ? escapeTypstContent(course) : '',
-    lecturer ? `${locale.lecturer}: ${escapeTypstContent(lecturer)}` : '',
+    escapedField(options.institution),
+    escapedField(options.course),
+    lecturer && `${locale.lecturer}: ${lecturer}`,
   ]
     .filter(Boolean)
     .join(' · ');
-
-  const metaLines = [studentLine, courseLine, date].filter(
-    (entry): entry is string => Boolean(entry),
-  );
+  const metaLines = [
+    studentLine,
+    courseLine,
+    dateExpression(options, locale),
+  ].filter((entry): entry is string => Boolean(entry));
 
   const lines = [
     '#align(center)[',
     `  #text(size: 18pt, weight: "bold")[${escapeTypstContent(displayTitle)}]`,
+    ...(subtitle
+      ? ['  #v(0.2em)', `  #text(size: 12pt, fill: luma(80))[${subtitle}]`]
+      : []),
+    ...(metaLines.length
+      ? [
+          '',
+          '  #v(0.5em)',
+          ...metaLines.map(
+            (line, index) =>
+              `  ${line}${index < metaLines.length - 1 ? ' \\' : ''}`,
+          ),
+        ]
+      : []),
+    ']',
+    '',
+    '#v(1.5em)',
   ];
-  if (subtitle) {
-    lines.push('  #v(0.2em)');
-    lines.push(
-      `  #text(size: 12pt, fill: luma(80))[${escapeTypstContent(subtitle)}]`,
-    );
-  }
-  if (metaLines.length) {
-    lines.push('', '  #v(0.5em)');
-    for (let index = 0; index < metaLines.length; index++) {
-      const suffix = index < metaLines.length - 1 ? ' \\' : '';
-      lines.push(`  ${metaLines[index]}${suffix}`);
-    }
-  }
-  lines.push(']', '', '#v(1.5em)');
   return lines.join('\n');
 }
 
 export function generateTypstTemplate(options: TypstTemplateOptions): string {
   const locale = LOCALES[options.language] ?? LOCALES.en;
-  const title = clean(options.title);
-  const author = clean(options.author);
+  const title = options.title.trim();
+  const author = options.author.trim();
   const displayTitle = title || locale.untitled;
 
-  const preamble: string[] = [];
-
-  const docArgs: string[] = [];
-  if (title) docArgs.push(`title: "${escapeTypstString(title)}"`);
-  if (author) docArgs.push(`author: "${escapeTypstString(author)}"`);
-  if (docArgs.length) preamble.push(`#set document(${docArgs.join(', ')})`);
-
-  preamble.push(formatPageRule(options, displayTitle));
-
-  const textArgs: string[] = [];
-  if (options.font === 'new-computer-modern') {
-    textArgs.push('font: "New Computer Modern"');
-  }
-  textArgs.push(`lang: "${options.language}"`, `size: ${options.fontSize}`);
-  preamble.push(`#set text(${textArgs.join(', ')})`);
-
-  const parArgs: string[] = [];
-  if (options.justify) parArgs.push('justify: true');
-  if (options.lineSpacing === '1.5') parArgs.push('leading: 1em');
-  else if (options.lineSpacing === 'double') parArgs.push('leading: 1.5em');
-  if (options.firstLineIndent) {
-    parArgs.push(
+  const docArgs = [
+    title && `title: "${escapeTypstString(title)}"`,
+    author && `author: "${escapeTypstString(author)}"`,
+  ].filter(Boolean);
+  const textArgs = [
+    options.font === 'new-computer-modern' && 'font: "New Computer Modern"',
+    `lang: "${options.language}"`,
+    `size: ${options.fontSize}`,
+  ].filter(Boolean);
+  const parArgs = [
+    options.justify && 'justify: true',
+    options.lineSpacing === '1.5' && 'leading: 1em',
+    options.lineSpacing === 'double' && 'leading: 1.5em',
+    options.firstLineIndent &&
       `first-line-indent: ${options.margin === '1in' ? '0.5in' : '1.2em'}`,
-    );
-  }
-  if (parArgs.length) preamble.push(`#set par(${parArgs.join(', ')})`);
+  ].filter(Boolean);
 
-  if (options.headingNumbering !== 'none') {
-    preamble.push(`#set heading(numbering: "${options.headingNumbering}")`);
-  }
+  const preamble = [
+    docArgs.length ? `#set document(${docArgs.join(', ')})` : '',
+    formatPageRule(options, displayTitle),
+    `#set text(${textArgs.join(', ')})`,
+    parArgs.length ? `#set par(${parArgs.join(', ')})` : '',
+    options.headingNumbering !== 'none'
+      ? `#set heading(numbering: "${options.headingNumbering}")`
+      : '',
+    !options.bibliography ? `#set cite(style: "${options.citationStyle}")` : '',
+  ].filter(Boolean);
 
-  if (!options.bibliography) {
-    preamble.push(`#set cite(style: "${options.citationStyle}")`);
-  }
-
-  const blocks: string[] = [preamble.join('\n')];
-
-  blocks.push(
+  const blocks = [
+    preamble.join('\n'),
     options.titleLayout === 'page'
       ? formatTitlePage(options, displayTitle, locale)
       : formatInlineTitle(options, displayTitle, locale),
-  );
+  ];
 
   if (options.abstract) {
     const headingArgs =
       options.headingNumbering !== 'none'
         ? 'outlined: false, numbering: none'
         : 'outlined: false';
-    const abstractLines = [
-      `#heading(${headingArgs})[${locale.abstract}]`,
-      `// ${locale.abstractComment}`,
-    ];
-    if (options.titleLayout === 'page') {
-      abstractLines.push('', '#pagebreak()');
-    }
-    blocks.push(abstractLines.join('\n'));
+    blocks.push(
+      [
+        `#heading(${headingArgs})[${locale.abstract}]`,
+        `// ${locale.abstractComment}`,
+        ...(options.titleLayout === 'page' ? ['', '#pagebreak()'] : []),
+      ].join('\n'),
+    );
   }
 
   if (options.toc) {
-    const tocLines = ['#outline(indent: auto)'];
-    if (options.titleLayout === 'page') {
-      tocLines.push('#pagebreak()');
-    } else if (options.starterSections !== 'none' || options.bibliography) {
-      tocLines.push('', '#v(1.5em)');
-    }
-    blocks.push(tocLines.join('\n'));
+    blocks.push(
+      [
+        '#outline(indent: auto)',
+        ...(options.titleLayout === 'page'
+          ? ['#pagebreak()']
+          : options.starterSections !== 'none' || options.bibliography
+            ? ['', '#v(1.5em)']
+            : []),
+      ].join('\n'),
+    );
   }
 
-  const sectionList: string[] = [];
-  if (options.starterSections === 'minimal') {
-    sectionList.push(locale.sections.intro);
-  } else if (options.starterSections === 'essay') {
-    sectionList.push(
-      locale.sections.intro,
-      locale.sections.body,
-      locale.sections.conclusion,
-    );
-  } else if (options.starterSections === 'research') {
-    sectionList.push(
-      locale.sections.intro,
-      locale.sections.methods,
-      locale.sections.results,
-      locale.sections.discussion,
-    );
-  }
-  if (sectionList.length) {
-    blocks.push(sectionList.map((heading) => `= ${heading}`).join('\n\n'));
-  }
+  const sections = STARTER_SECTION_KEYS[options.starterSections].map(
+    (key) => `= ${locale.sections[key]}`,
+  );
+  if (sections.length) blocks.push(sections.join('\n\n'));
 
   if (options.bibliography) {
     const bibPath = options.bibliographyPath ?? '../references.bib';
@@ -904,52 +848,32 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
 }
 
 const STORAGE_KEY = 'maple.typstTemplateDefaults.v1';
-
-interface SavedTemplateDefaults {
-  author?: string;
-  studentId?: string;
-  email?: string;
-  institution?: string;
-  language?: TypstLanguage;
-  citationStyle?: CitationStyle;
-  paperSize?: PaperSize;
-}
-
-const validLanguages = new Set<string>(LANGUAGE_OPTIONS.map((o) => o.value));
-const validCitationStyles = new Set<string>(
-  CITATION_STYLE_OPTIONS.map((o) => o.value),
-);
-const validPaperSizes = new Set<string>(PAPER_SIZE_OPTIONS.map((o) => o.value));
+const SAVED_TEXT_KEYS = [
+  'author',
+  'studentId',
+  'email',
+  'institution',
+] as const;
+const SAVED_ENUM_VALIDATORS = {
+  language: new Set<string>(LANGUAGE_OPTIONS.map((o) => o.value)),
+  citationStyle: new Set<string>(CITATION_STYLE_OPTIONS.map((o) => o.value)),
+  paperSize: new Set<string>(PAPER_SIZE_OPTIONS.map((o) => o.value)),
+} as const;
 
 export function loadSavedTemplateDefaults(): Partial<TypstTemplateOptions> {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as SavedTemplateDefaults;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
     const result: Partial<TypstTemplateOptions> = {};
-    if (typeof parsed.author === 'string') result.author = parsed.author;
-    if (typeof parsed.studentId === 'string')
-      result.studentId = parsed.studentId;
-    if (typeof parsed.email === 'string') result.email = parsed.email;
-    if (typeof parsed.institution === 'string')
-      result.institution = parsed.institution;
-    if (
-      typeof parsed.language === 'string' &&
-      validLanguages.has(parsed.language)
-    ) {
-      result.language = parsed.language as TypstLanguage;
+    for (const key of SAVED_TEXT_KEYS) {
+      if (typeof parsed[key] === 'string') result[key] = parsed[key];
     }
-    if (
-      typeof parsed.citationStyle === 'string' &&
-      validCitationStyles.has(parsed.citationStyle)
-    ) {
-      result.citationStyle = parsed.citationStyle as CitationStyle;
-    }
-    if (
-      typeof parsed.paperSize === 'string' &&
-      validPaperSizes.has(parsed.paperSize)
-    ) {
-      result.paperSize = parsed.paperSize as PaperSize;
+    for (const [key, valid] of Object.entries(SAVED_ENUM_VALIDATORS)) {
+      const value = parsed[key];
+      if (typeof value === 'string' && valid.has(value)) {
+        (result as Record<string, string>)[key] = value;
+      }
     }
     return result;
   } catch {
@@ -959,7 +883,7 @@ export function loadSavedTemplateDefaults(): Partial<TypstTemplateOptions> {
 
 export function saveTemplateDefaults(options: TypstTemplateOptions): void {
   try {
-    const payload: SavedTemplateDefaults = {
+    const payload = {
       author: options.author,
       studentId: options.studentId,
       email: options.email,

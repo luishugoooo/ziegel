@@ -7,11 +7,11 @@ import {
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceItem,
-  type TypstDiagnostic,
 } from '@maple/shared';
 import type {
   NoteUpdatedEvent,
   ProjectSnapshot,
+  TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
 } from '../../../../shared/ipc';
 
@@ -103,17 +103,20 @@ class Workbench {
   noteExternalUpdates = $state<
     Record<string, NoteUpdatedEvent & { nonce: number }>
   >({});
-  typstDiagnostics = $state<Record<string, TypstDiagnostic[]>>({});
+  typstDiagnostics = $state<
+    Record<string, TypstDiagnosticsEvent['diagnostics']>
+  >({});
   typstPreviewStatus = $state<Record<string, TypstPreviewStatusEvent>>({});
   typstSyncScroll = $state(true);
   typstJumpTargets = $state<
     Record<string, { line: number; column?: number; nonce: number }>
   >({});
   typstDiagnosticsOpenNonce = $state<Record<string, number>>({});
-  typstFormatNonce = $state<Record<string, number>>({});
-  typstSaveNonce = $state<Record<string, number>>({});
   typstExporting = $state<Record<string, boolean>>({});
-  private typstSavers = new Map<string, () => Promise<boolean>>();
+  private typstEditors = new Map<
+    string,
+    { flush: () => Promise<boolean>; format: (save: boolean) => Promise<void> }
+  >();
   toasts = $state<Toast[]>([]);
   semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
@@ -124,6 +127,12 @@ class Workbench {
   private nonce = 0;
   private generation = 0;
   private recentRequest = 0;
+
+  get projectKey() {
+    return this.snapshot
+      ? `${this.snapshot.project.meta.id}\0${this.snapshot.path}`
+      : '';
+  }
 
   isTabVisible(tab: Tab) {
     const id = tabId(tab);
@@ -237,10 +246,8 @@ class Workbench {
       this.typstPreviewStatus = {};
       this.typstJumpTargets = {};
       this.typstDiagnosticsOpenNonce = {};
-      this.typstFormatNonce = {};
-      this.typstSaveNonce = {};
       this.typstExporting = {};
-      this.typstSavers.clear();
+      this.typstEditors.clear();
     } else if (snapshot && previous) {
       this.closeRemovedTabs(previous, snapshot);
       const sources = new Map(
@@ -685,28 +692,27 @@ class Workbench {
     this.openTab({ kind: 'typst-preview', filePath }, { target: 'sibling' });
   }
 
-  jumpToTypst(
-    filePath: string,
-    line: number,
-    column?: number,
-    target?: PaneId,
-  ) {
+  private openTypstSource(filePath: string, target?: 'sibling' | PaneId) {
     const tab = { kind: 'typst', filePath } as const;
     const id = tabId(tab);
     const existing =
       this.left.tabs.some((entry) => entry.id === id) ||
       this.right?.tabs.some((entry) => entry.id === id);
     this.openTab(tab, existing ? {} : { target });
+  }
+
+  jumpToTypst(
+    filePath: string,
+    line: number,
+    column?: number,
+    target?: PaneId,
+  ) {
+    this.openTypstSource(filePath, target);
     this.typstJumpTargets[filePath] = { line, column, nonce: ++this.nonce };
   }
 
   revealTypstSource(filePath: string) {
-    const tab = { kind: 'typst', filePath } as const;
-    const id = tabId(tab);
-    const existing =
-      this.left.tabs.some((entry) => entry.id === id) ||
-      this.right?.tabs.some((entry) => entry.id === id);
-    this.openTab(tab, existing ? {} : { target: 'sibling' });
+    this.openTypstSource(filePath, 'sibling');
   }
 
   openTypstDiagnostics(
@@ -720,19 +726,42 @@ class Workbench {
   }
 
   requestTypstFormat(path: string) {
-    this.typstFormatNonce[path] = ++this.nonce;
+    void this.typstEditors.get(path)?.format(false);
   }
 
   requestTypstSave(path: string) {
-    if (!this.typstSavers.has(path)) this.revealTypstSource(path);
-    this.typstSaveNonce[path] = ++this.nonce;
+    const editor = this.typstEditors.get(path);
+    if (editor) void editor.format(true);
+    else this.revealTypstSource(path);
   }
 
-  registerTypstSaver(path: string, flush: () => Promise<boolean>) {
-    this.typstSavers.set(path, flush);
+  registerTypstEditor(
+    path: string,
+    handles: {
+      flush: () => Promise<boolean>;
+      format: (save: boolean) => Promise<void>;
+    },
+  ) {
+    this.typstEditors.set(path, handles);
     return () => {
-      if (this.typstSavers.get(path) === flush) this.typstSavers.delete(path);
+      if (this.typstEditors.get(path) === handles)
+        this.typstEditors.delete(path);
     };
+  }
+
+  typstErrorFor(filePath: string) {
+    const ownError = this.typstDiagnostics[filePath]?.find(
+      (entry) => entry.severity === 'error',
+    );
+    if (ownError) return { filePath, diagnostic: ownError };
+    for (const [path, diagnostics] of Object.entries(this.typstDiagnostics)) {
+      const diagnostic = diagnostics.find(
+        (entry) =>
+          entry.severity === 'error' && entry.relatedPaths?.includes(filePath),
+      );
+      if (diagnostic) return { filePath: path, diagnostic };
+    }
+    return undefined;
   }
 
   async exportTypst(path: string) {
@@ -746,18 +775,37 @@ class Workbench {
     const generation = this.generation;
     this.typstExporting[path] = true;
     try {
-      const flush = this.typstSavers.get(path);
-      if (flush && !(await flush())) return;
+      const saved = await Promise.all(
+        [...this.typstEditors.values()].map(async ({ flush }) => flush()),
+      );
       if (generation !== this.generation) return;
+      if (saved.includes(false)) {
+        this.notify(
+          'Could not save all Typst files before exporting.',
+          'error',
+        );
+        return;
+      }
       const result = await window.maple.typst.exportPdf(path);
       if (!result || generation !== this.generation) return;
       if (result.success) this.notify('Typst PDF exported', 'success');
-      else
-        this.notify(
-          result.diagnostics.find((entry) => entry.severity === 'error')
-            ?.message ?? 'Typst export failed.',
-          'error',
+      else {
+        const errors = result.diagnostics.filter(
+          (entry) => entry.severity === 'error',
         );
+        const located = errors.find(({ file }) =>
+          this.snapshot?.typstFiles.some((entry) => entry.path === file),
+        );
+        if (located?.file) {
+          this.openTypstDiagnostics(
+            located.file,
+            located.line === undefined
+              ? undefined
+              : { line: located.line, column: located.column },
+          );
+        }
+        this.notify(errors[0]?.message ?? 'Typst export failed.', 'error');
+      }
     } catch (error) {
       if (generation === this.generation)
         this.notify(errorMessage(error), 'error');

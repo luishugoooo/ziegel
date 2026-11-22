@@ -111,7 +111,7 @@
       hidden={workbench[pane]?.activeId !== tab.id}
       onfocusin={() => { workbench.focusPane(pane); }}
       onpointerdown={() => { workbench.focusPane(pane); }}
-      class={cn(column(pane), 'row-start-2 min-h-0 min-w-0 overflow-hidden')}
+      class={cn(column(pane), 'row-start-2 min-h-0 min-w-0 overflow-hidden', resizing && 'pointer-events-none select-none [&_iframe]:pointer-events-none')}
     >
       {#if tab.kind === 'pdf'}
         {@const sourceId = tab.sourceId}

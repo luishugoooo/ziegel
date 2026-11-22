@@ -1,7 +1,6 @@
 import {
-  HighlightStyle,
+  ensureSyntaxTree,
   StreamLanguage,
-  syntaxHighlighting,
   syntaxTree,
 } from '@codemirror/language';
 import { type EditorState, StateEffect, StateField } from '@codemirror/state';
@@ -14,11 +13,106 @@ import {
 } from '@codemirror/view';
 import type { SourceItem, TypstDiagnostic } from '@maple/shared';
 
-export const referencePattern = /[\p{L}\p{N}_:.+/-]/u;
+const referenceKey = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u;
+const wordCharacter = /[\p{L}\p{N}_]/u;
+const blockedTokens = new Set([
+  'lineComment',
+  'blockComment',
+  'string',
+  'string.special',
+  'monospace',
+  'url',
+  'escape',
+]);
+const keywords = new Set(
+  'let set show import include if else for in while return break continue as context and or not none auto true false'.split(
+    ' ',
+  ),
+);
+const statements = new Set(
+  'let set show import include if else for while return break continue context'.split(
+    ' ',
+  ),
+);
+
+interface Mode {
+  kind: 'markup' | 'code';
+  close?: string;
+  statement?: boolean;
+}
 
 export const typstLanguage = StreamLanguage.define({
-  startState: () => ({ commentDepth: 0, math: false }),
+  startState: () => ({
+    modes: [{ kind: 'markup' }] as Mode[],
+    commentDepth: 0,
+    math: false,
+    string: false,
+    raw: 0,
+    emphasis: [] as string[],
+  }),
+  copyState: (state) => ({
+    ...state,
+    modes: state.modes.slice(),
+    emphasis: state.emphasis.slice(),
+  }),
+  mergeTokens: false,
   token(stream, state) {
+    const plainState =
+      !state.string && !state.raw && !state.math && !state.commentDepth;
+    if (stream.sol()) {
+      state.emphasis = [];
+      if (
+        plainState &&
+        state.modes.at(-1)?.kind === 'code' &&
+        !state.modes.at(-1)?.close
+      )
+        state.modes.pop();
+    }
+    const next = stream.peek() ?? '';
+    const current = state.modes.at(-1);
+    if (
+      plainState &&
+      current?.kind === 'code' &&
+      !current.close &&
+      state.modes.at(-2)?.close === next
+    )
+      state.modes.pop();
+    const mode = state.modes.at(-1);
+    const markup = mode?.kind === 'markup';
+    const preceding = () =>
+      Array.from(
+        stream.string.slice(Math.max(0, stream.pos - 2), stream.pos),
+      ).at(-1) ?? '';
+    function backticks() {
+      const run = stream.match(/^`+/);
+      return Array.isArray(run) ? run[0].length : 0;
+    }
+    if (state.raw || (!state.string && !state.commentDepth && next === '`')) {
+      if (!state.raw) state.raw = backticks();
+      while (!stream.eol()) {
+        if (stream.peek() === '`') {
+          if (backticks() === state.raw) {
+            state.raw = 0;
+            break;
+          }
+        } else stream.next();
+      }
+      return 'monospace';
+    }
+    if (
+      state.string ||
+      ((!markup || state.math) && !state.commentDepth && stream.eat('"'))
+    ) {
+      state.string = true;
+      while (!stream.eol()) {
+        if (stream.eat('\\')) stream.next();
+        else if (stream.eat('"')) {
+          state.string = false;
+          break;
+        } else stream.next();
+      }
+      return 'string';
+    }
     if (state.commentDepth || stream.match('/*')) {
       if (!state.commentDepth) state.commentDepth = 1;
       while (!stream.eol() && state.commentDepth) {
@@ -28,48 +122,142 @@ export const typstLanguage = StreamLanguage.define({
       }
       return 'blockComment';
     }
-    if (state.math || stream.eat('$')) {
-      state.math = true;
-      while (!stream.eol()) {
-        if (stream.eat('\\')) stream.next();
-        else if (stream.eat('$')) {
-          state.math = false;
-          break;
-        } else stream.next();
-      }
-      return 'string.special';
-    }
-    if (stream.eatSpace()) return null;
+    if (stream.match(/^\\./u)) return 'escape';
+    if (stream.match(/^(?:https?|ftp):\/\/[^\s[\]<>"]*/i)) return 'url';
     if (stream.match('//')) {
       stream.skipToEnd();
       return 'lineComment';
     }
-    if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return 'string';
-    if (
-      stream.match(
-        /^#?(?:let|set|show|import|include|if|else|for|in|while|return|as)\b/,
+    if (stream.eat('$')) {
+      state.math = !state.math;
+      return 'string.special';
+    }
+    if (state.math) {
+      if (!stream.match(/^[^\\$`"/]+/)) stream.next();
+      return 'string.special';
+    }
+
+    if (stream.eatSpace()) {
+      if (
+        !markup &&
+        !mode?.close &&
+        !mode?.statement &&
+        !/^\s*[.([]/.test(stream.string.slice(stream.pos))
       )
-    )
-      return 'keyword';
-    if (stream.match(/^#?[\w-]+(?=\s*[([])/)) return 'variableName.function';
+        state.modes.pop();
+      return null;
+    }
+    if (mode?.close === next) {
+      stream.next();
+      state.modes.pop();
+      const parent = state.modes.at(-1);
+      if (
+        parent?.kind === 'code' &&
+        !parent.close &&
+        !parent.statement &&
+        !stream.match(/^[.([]/, false)
+      )
+        state.modes.pop();
+      return 'punctuation bracket';
+    }
+    if (next === '#' && stream.eat('#')) {
+      const identifier = stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u);
+      const name = Array.isArray(identifier) ? identifier[0] : '';
+      if (
+        markup &&
+        (name || /^(?:[([{<"\d]|\.\d)/.test(stream.string.slice(stream.pos)))
+      ) {
+        state.modes.push({ kind: 'code', statement: statements.has(name) });
+      }
+      if (keywords.has(name)) return 'keyword';
+      if (name && stream.match(/^\s*[([]/, false))
+        return 'variableName.function';
+      return 'punctuation';
+    }
+    if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u))
+      return markup ? 'tagName' : 'tagName atom';
     if (
-      stream.match(/^(?:\d+(?:\.\d+)?|\.\d+)(?:pt|mm|cm|in|em|deg|rad|fr|%)?/)
-    )
-      return 'number';
-    if (stream.match(/^@[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u))
-      return 'labelName';
-    if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u)) return 'label';
+      markup &&
+      next === '@' &&
+      !wordCharacter.test(preceding()) &&
+      preceding() !== '@'
+    ) {
+      stream.next();
+      return stream.match(referenceKey) ? 'labelName' : null;
+    }
+
+    if (!markup) {
+      if (next === '(' || next === '{' || next === '[') {
+        stream.next();
+        state.modes.push({
+          kind: next === '[' ? 'markup' : 'code',
+          close: next === '(' ? ')' : next === '{' ? '}' : ']',
+        });
+        return next === '(' &&
+          /[\p{L}\p{N}_-]\s*$/u.test(stream.string.slice(0, stream.start))
+          ? 'punctuation operator'
+          : 'punctuation bracket';
+      }
+      if (
+        stream.match(
+          /^(?:0x[\da-fA-F]+|0o[0-7]+|0b[01]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:pt|mm|cm|in|em|deg|rad|fr|%)?)/,
+        )
+      )
+        return 'number';
+      const identifier = stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u);
+      if (Array.isArray(identifier)) {
+        if (keywords.has(identifier[0])) return 'keyword';
+        if (stream.match(/^\s*[([]/, false)) return 'variableName.function';
+        return null;
+      }
+      if (next === ';' && !mode?.close) state.modes.pop();
+    } else {
+      if (next === '[' && mode?.close === ']') {
+        stream.next();
+        state.modes.push({ kind: 'markup', close: ']' });
+        return 'punctuation bracket';
+      }
+      if (
+        next === '=' &&
+        /^\s*$/.test(stream.string.slice(0, stream.pos)) &&
+        stream.match(/^=+(?=\s)/)
+      )
+        return 'heading';
+      if (next === '*' || next === '_') {
+        const before = preceding();
+        const after = stream.string.charAt(stream.pos + 1);
+        const closing =
+          state.emphasis.at(-1) === next &&
+          /\S/.test(before) &&
+          (next === '*' || !wordCharacter.test(after));
+        if (closing) {
+          stream.next();
+          return state.emphasis.pop() === '*' ? 'strong' : 'emphasis';
+        }
+        const end = next === '*' ? /\S\*/u : /\S_(?![\p{L}\p{N}_])/u;
+        if (
+          /\S/.test(after) &&
+          after !== next &&
+          (next === '*' || !wordCharacter.test(before)) &&
+          end.test(stream.string.slice(stream.pos + 1))
+        ) {
+          state.emphasis.push(next);
+          stream.next();
+          return next === '*' ? 'strong' : 'emphasis';
+        }
+      }
+    }
     if (
-      /^\s*$/.test(stream.string.slice(0, stream.pos)) &&
-      stream.match(/^=+(?=\s)\s.*$/)
+      !stream.match(/^[{}()[\],:;=<>+*/-]/) &&
+      !stream.match(/^[\p{L}\p{N}]+/u)
     )
-      return 'heading';
-    if (stream.match(/^\*[^*\n]+\*/)) return 'strong';
-    if (stream.match(/^_[^_\n]+_/)) return 'emphasis';
-    if (stream.match(/^[#{}()[\],:;=<>+*/-]+/)) return 'punctuation';
-    if (stream.match(/^\\./) || stream.match(/^[\p{L}\p{N}_]+/u)) return null;
-    stream.next();
-    return null;
+      stream.next();
+    return (
+      state.emphasis
+        .map((marker) => (marker === '*' ? 'strong' : 'emphasis'))
+        .join(' ') ||
+      (/^[{}()[\],:;=<>+*/-]$/.test(stream.current()) ? 'punctuation' : null)
+    );
   },
   languageData: {
     commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
@@ -109,7 +297,8 @@ const classes: Record<string, string> = {
   number: 'number',
   'string.special': 'math',
   labelName: 'ref',
-  label: 'ref',
+  tagName: 'ref',
+  monospace: 'raw',
   heading: 'heading',
   strong: 'strong',
   emphasis: 'emphasis',
@@ -118,11 +307,50 @@ const classes: Record<string, string> = {
   punctuation: 'punct',
 };
 
-function knownReferences(state: EditorState, keys: Set<string>) {
-  const result = new Set(keys);
-  syntaxTree(state).iterate({
+function tokenClass(name: string) {
+  const names = (
+    classes[name]
+      ? [classes[name]]
+      : name.split('_').map((part) => classes[part])
+  ).filter(Boolean);
+  return names.map((part) => `typst-syn-${part}`).join(' ');
+}
+
+export function tokenizeTypst(code: string) {
+  const spans: { text: string; className?: string }[] = [];
+  let cursor = 0;
+  typstLanguage.parser.parse(code).iterate({
     enter(node) {
-      if (node.name !== 'label') return;
+      if (node.from < cursor || node.from === node.to) return;
+      if (node.name === 'heading') {
+        const lineEnd = code.indexOf('\n', node.from);
+        const to = lineEnd < 0 ? code.length : lineEnd;
+        if (node.from > cursor)
+          spans.push({ text: code.slice(cursor, node.from) });
+        spans.push({
+          text: code.slice(node.from, to),
+          className: 'typst-syn-heading',
+        });
+        cursor = to;
+        return;
+      }
+      const className = tokenClass(node.name);
+      if (!className) return;
+      if (node.from > cursor)
+        spans.push({ text: code.slice(cursor, node.from) });
+      spans.push({ text: code.slice(node.from, node.to), className });
+      cursor = node.to;
+    },
+  });
+  if (cursor < code.length) spans.push({ text: code.slice(cursor) });
+  return spans;
+}
+
+export function knownReferences(state: EditorState, keys: Set<string>) {
+  const result = new Set(keys);
+  (ensureSyntaxTree(state, state.doc.length) ?? syntaxTree(state)).iterate({
+    enter(node) {
+      if (node.name !== 'tagName') return;
       const line = state.doc.lineAt(node.from);
       if (!/\bcite\(\s*$/.test(state.sliceDoc(line.from, node.from))) {
         result.add(state.sliceDoc(node.from + 1, node.to - 1));
@@ -141,14 +369,19 @@ function decorate(view: EditorView): DecorationSet {
       from,
       to,
       enter(node) {
-        const name = classes[node.name];
-        if (!name) return;
-        result.push(
-          Decoration.mark({ class: `typst-syn-${name}` }).range(
-            node.from,
-            node.to,
-          ),
-        );
+        if (node.name === 'heading') {
+          result.push(
+            Decoration.line({ class: 'typst-syn-heading' }).range(
+              view.state.doc.lineAt(node.from).from,
+            ),
+          );
+          return;
+        }
+        const className = tokenClass(node.name);
+        if (className)
+          result.push(
+            Decoration.mark({ class: className }).range(node.from, node.to),
+          );
       },
     });
   }
@@ -197,13 +430,7 @@ const decorations = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-export const typstExtensions = [
-  typstLanguage,
-  // Maple's decorations style Typst tokens, including headings.
-  syntaxHighlighting(HighlightStyle.define([], { scope: typstLanguage })),
-  typstContext,
-  decorations,
-];
+export const typstExtensions = [typstLanguage, typstContext, decorations];
 
 export function unresolvedReference(
   state: EditorState,
@@ -246,24 +473,30 @@ export function citationContext(state: EditorState) {
   const { head, empty } = state.selection.main;
   if (!empty) return null;
   const line = state.doc.lineAt(head);
-  const prefix = state.sliceDoc(Math.max(line.from, head - 180), head);
+  const prefix = state.sliceDoc(line.from, head);
   const label = /(^|[^\p{L}\p{N}_])(#?cite\(\s*<)([\p{L}\p{N}_:.+/-]*)$/u.exec(
     prefix,
   );
-  const cite = /(^|[\s\p{P}\p{S}])@([\p{L}\p{N}_:.+/-]*)$/u.exec(prefix);
-  if (!label && (!cite || cite[1] === '@' || cite[1] === '\\')) return null;
-  const query = label?.[3] ?? cite?.[2] ?? '';
+  const cite = /@([\p{L}\p{N}_:.+/-]*)$/u.exec(prefix);
+  if (!label && !cite) return null;
+  const query = label?.[3] ?? cite?.[1] ?? '';
   const marker = head - query.length - 1;
-  const node = syntaxTree(state).resolveInner(marker + 1, -1);
+  const before = prefix.slice(
+    0,
+    label ? marker - line.from - label[2].length + 1 : marker - line.from,
+  );
+  const escapes = /\\+$/.exec(before)?.[0].length ?? 0;
+  const previous =
+    Array.from(before.slice(0, before.length - escapes)).at(-1) ?? '';
   if (
-    ['lineComment', 'blockComment', 'string', 'string.special'].includes(
-      node.name,
-    )
+    escapes % 2 ||
+    (!label && (previous === '@' || (!escapes && wordCharacter.test(previous))))
   )
     return null;
-  let end = head;
-  while (end < line.to && referencePattern.test(state.sliceDoc(end, end + 1)))
-    end++;
+  if (isTypstOpaque(state, marker, 1)) return null;
+  const key = referenceKey.exec(state.sliceDoc(marker + 1, line.to))?.[0] ?? '';
+  if (query.length > key.length) return null;
+  const end = marker + 1 + key.length;
   const tail = state.sliceDoc(end, line.to);
   return {
     from: marker,
@@ -276,6 +509,32 @@ export function citationContext(state: EditorState) {
         (tail.match(/^>?\s*\)/)?.[0].length ?? (tail.startsWith('>') ? 1 : 0))
       : end,
   };
+}
+
+export function isTypstOpaque(state: EditorState, pos: number, side: -1 | 1) {
+  const tree =
+    ensureSyntaxTree(state, pos + (side === 1 ? 1 : 0), 10) ??
+    syntaxTree(state);
+  return blockedTokens.has(tree.resolveInner(pos, side).name);
+}
+
+export function matchRanges(term: string, text: string) {
+  const query = term.toLowerCase().trim();
+  if (!query) return [];
+  const field = text.toLowerCase();
+  const start = field.indexOf(query);
+  if (start >= 0) return [{ from: start, to: start + query.length }];
+  const matches: { from: number; to: number }[] = [];
+  let offset = 0;
+  for (const character of query) {
+    const at = field.indexOf(character, offset);
+    if (at < 0) return [];
+    offset = at + character.length;
+    const previous = matches.at(-1);
+    if (previous?.to === at) previous.to = offset;
+    else matches.push({ from: at, to: offset });
+  }
+  return matches;
 }
 
 function fuzzy(query: string, field: string) {

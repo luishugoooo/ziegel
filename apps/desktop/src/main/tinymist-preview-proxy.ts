@@ -77,7 +77,7 @@ const previewBridge = `<script id="maple-preview-bridge">
   const theme = { canvas:'canvas', paper:'paper', shadowPaper:'shadow-paper', pageFilter:'page-filter',
     scrollbar:'scrollbar', pdfSelection:'pdf-selection', primary:'primary' };
   let mode = 'width', percent = 100, requested = 100, sync = true, frame = 0, previous = '', rendered;
-  let pinchTimer, clickTimer, lastPointer, down = null, dragged = false, replayClick = false;
+  let pinchTimer, clickTimer, lastPointer, down = null, dragged = false;
   const configured = new WeakSet();
   const byId = (id) => document.getElementById(id);
   const pages = () => [...document.querySelectorAll(
@@ -98,6 +98,11 @@ const previewBridge = `<script id="maple-preview-bridge">
     }
     return { main, container, doc, renderer, visiblePages, info, width, availableWidth, fit };
   }
+  const canRescale = (renderer) => typeof renderer?.r?.rescale === 'function';
+  const hasSelection = () => {
+    const selection = typeof getSelection === 'function' ? getSelection() : null;
+    return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+  };
   function applyScale(m, syncOnly) {
     const { doc, renderer, width, availableWidth, fit } = m;
     if (!renderer || !width) return false;
@@ -106,7 +111,7 @@ const previewBridge = `<script id="maple-preview-bridge">
       return false;
     }
     renderer.currentScaleRatio = ratio;
-    if (syncOnly && typeof renderer.r?.rescale === 'function') {
+    if (syncOnly && canRescale(renderer)) {
       renderer.cachedDOMState = renderer.retrieveDOMState();
       renderer.r.rescale();
       return true;
@@ -123,7 +128,7 @@ const previewBridge = `<script id="maple-preview-bridge">
     const py = point?.y ?? view.top + view.height / 3;
     const rx = before && before.width > 0 ? (px - before.left) / before.width : null;
     const ry = before && before.height > 0 ? (py - before.top) / before.height : null;
-    const synced = syncOnly && typeof m.renderer?.r?.rescale === 'function';
+    const synced = syncOnly && canRescale(m.renderer);
     applyScale(m, syncOnly);
     if (!target || rx === null || ry === null) return;
     const applyScroll = () => {
@@ -136,18 +141,8 @@ const previewBridge = `<script id="maple-preview-bridge">
     if (synced) applyScroll();
     else requestAnimationFrame(applyScroll);
   }
-  function clearPinch() {
-    if (pinchTimer !== undefined) {
-      clearTimeout(pinchTimer);
-      pinchTimer = undefined;
-    }
-  }
-  function clearClick() {
-    if (clickTimer !== undefined) {
-      clearTimeout(clickTimer);
-      clickTimer = undefined;
-    }
-  }
+  const clearPinch = () => { if (pinchTimer !== undefined) { clearTimeout(pinchTimer); pinchTimer = undefined; } };
+  const clearClick = () => { if (clickTimer !== undefined) { clearTimeout(clickTimer); clickTimer = undefined; } };
   function update() {
     frame = 0;
     const m = metrics();
@@ -183,16 +178,15 @@ const previewBridge = `<script id="maple-preview-bridge">
       const m = metrics();
       if (m) {
         anchorZoom(m, null, true);
-        if (typeof m.renderer?.r?.rescale === 'function') m.doc?.addViewportChange?.();
+        if (canRescale(m.renderer)) m.doc?.addViewportChange?.();
       }
       schedule();
     } else if (data.type === 'scroll-sync') sync = data.enabled;
-    else if (data.type === 'jump-page') pages()[data.page - 1]?.scrollIntoView({ block: 'start' });
   });
   addEventListener('keydown', event => {
     const key = event.key.toLowerCase(), mod = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey;
     if (mod && !event.altKey && ((!event.shiftKey && ['s','k','p','b','n','w',',','\\\\'].includes(key))
-        || (event.shiftKey && key === 'v'))) {
+        || ['=', '+', '-', '0'].includes(key) || (event.shiftKey && key === 'v'))) {
       event.preventDefault(); event.stopImmediatePropagation();
       send('shortcut', { key, shiftKey: event.shiftKey, altKey: event.altKey });
     } else if (key.startsWith('arrow') || key === ' ' || ['?', 'o', 'g', 'h', 'j', 'k', 'l', 't'].includes(key)) {
@@ -210,35 +204,38 @@ const previewBridge = `<script id="maple-preview-bridge">
   }, true);
   addEventListener('mouseup', () => { down = null; }, true);
   addEventListener('blur', () => { clearClick(); down = null; dragged = false; });
+  function handleLink(event, allowNavigation) {
+    const anchor = event.target?.closest?.('a');
+    if (!anchor) return false;
+    const href = (anchor.getAttribute('href') ?? anchor.getAttribute('xlink:href'))?.trim();
+    if (href == null) return false;
+    if (allowNavigation && href.startsWith('#')) return true;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (allowNavigation && /^(https?:|mailto:)/i.test(href)) send('open-external', { url: href });
+    return true;
+  }
+  addEventListener('auxclick', event => {
+    handleLink(event, event.button === 1);
+  }, true);
   addEventListener('click', event => {
-    if (replayClick) {
-      replayClick = false;
-      return;
-    }
     clearClick();
-    const selection = typeof getSelection === 'function' ? getSelection() : null;
-    const hasSelection = Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
-    if (dragged || hasSelection || event.detail > 1) {
-      dragged = false;
-      event.stopPropagation();
-      return;
-    }
+    const suppress = dragged || hasSelection() || event.detail > 1;
+    dragged = false;
+    if (handleLink(event, !suppress)) return;
     const target = event.target;
-    if (!target || typeof MouseEvent !== 'function' || typeof setTimeout !== 'function' ||
-        (typeof target.closest === 'function' && !target.closest('#typst-app'))) return;
+    const app = target?.closest?.('#typst-app');
+    if (!app) return;
     event.stopPropagation();
-    const { clientX, clientY, button } = event;
+    if (suppress) return;
+    // Delay only Tinymist's source jump so a double-click can select text.
+    let root = target;
+    while (root && !root.sourceMappingHandler) root = root.parentElement;
+    if (!root) return;
     clickTimer = setTimeout(() => {
       clickTimer = undefined;
-      const current = typeof getSelection === 'function' ? getSelection() : null;
-      if (current && !current.isCollapsed && current.toString().length > 0) return;
-      if (target.isConnected === false) return;
-      replayClick = true;
-      try {
-        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX, clientY, button, detail: 1 }));
-      } finally {
-        replayClick = false;
-      }
+      if (hasSelection() || target.isConnected === false) return;
+      root.sourceMappingHandler?.(event);
     }, 240);
   }, true);
   addEventListener('wheel', event => {
@@ -256,7 +253,7 @@ const previewBridge = `<script id="maple-preview-bridge">
     lastPointer = { x: event.clientX, y: event.clientY };
     anchorZoom(m, lastPointer, true);
     schedule();
-    clearTimeout(pinchTimer);
+    clearPinch();
     pinchTimer = setTimeout(() => {
       pinchTimer = undefined;
       const settled = metrics();

@@ -13,6 +13,13 @@
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
+
+  type HostMessagePayload = HostToPreviewMessage extends infer M
+    ? M extends { source: typeof MAPLE_PREVIEW_SOURCE }
+      ? Omit<M, 'source'>
+      : never
+    : never;
 
   interface Props {
     filePath: string;
@@ -34,28 +41,31 @@
   let percent = $state(100);
   let revision = $state(0);
   let startFailed = $state(false);
-  let menuOpen = $state(false);
-  let overflowButton: HTMLButtonElement;
-  let restartButton = $state<HTMLButtonElement>();
-  let failed = $derived(workbench.typstDiagnostics[filePath]?.some((entry) => entry.severity === 'error') ?? false);
+  let failed = $derived(Boolean(workbench.typstErrorFor(filePath)));
+  let iframeRevision = $state(0);
   let status = $derived(workbench.typstPreviewStatus[filePath]);
+  let needsReload = false;
 
-  $effect(() => {
-    const path = filePath;
-    void revision;
-    const project = untrack(() => workbench.snapshot);
-    const session = JSON.stringify([project?.project.meta.id, project?.path, path]);
-    const isCurrentProject = () => workbench.snapshot?.project.meta.id === project?.project.meta.id &&
-      workbench.snapshot?.path === project?.path;
-    let active = true;
-    let started = false;
-    const api = window.maple.typst;
-    previewUrl = '';
+  function resetView(url = '') {
+    previewUrl = url;
     ready = false;
     renderReady = false;
     startFailed = false;
     pageNumber = 1;
     totalPages = 0;
+  }
+
+  $effect(() => {
+    const path = filePath;
+    void revision;
+    const projectKey = untrack(() => workbench.projectKey);
+    const session = `${projectKey}\0${path}`;
+    const isCurrentProject = () => workbench.projectKey === projectKey;
+    let active = true;
+    let started = false;
+    const api = window.maple.typst;
+    needsReload = false;
+    resetView();
     const previousClose = closingPreviews.get(session);
     const start = (async () => {
       await previousClose;
@@ -64,7 +74,7 @@
       const result = await api.previewStart(path);
       if (active && isCurrentProject()) previewUrl = result.url;
     })().catch(() => {
-      if (active && isCurrentProject()) startFailed = true;
+      if (active && isCurrentProject() && workbench.typstPreviewStatus[path]?.status !== 'ready') startFailed = true;
     });
     return () => {
       active = false;
@@ -79,14 +89,28 @@
   });
 
   $effect(() => {
+    if (status?.status === 'error' && untrack(() => previewUrl)) {
+      needsReload = true;
+      return;
+    }
+    if (status?.status !== 'ready' || !status.url) return;
+    const currentUrl = untrack(() => previewUrl);
+    if (currentUrl === status.url && !needsReload) return;
+    if (currentUrl === status.url) iframeRevision = untrack(() => iframeRevision + 1);
+    needsReload = false;
+    resetView(status.url);
+  });
+
+  $effect(() => {
     progress = false;
     if (status?.status !== 'compiling') return;
     const timer = setTimeout(() => { progress = true; }, 300);
     return () => clearTimeout(timer);
   });
 
-  function post(message: HostToPreviewMessage) {
-    if (previewOrigin) iframe?.contentWindow?.postMessage(message, previewOrigin);
+  function post(message: HostMessagePayload) {
+    if (previewOrigin)
+      iframe?.contentWindow?.postMessage({ source: MAPLE_PREVIEW_SOURCE, ...message }, previewOrigin);
   }
 
   $effect(() => {
@@ -97,7 +121,7 @@
       if (!ready) return;
       const styles = getComputedStyle(document.documentElement);
       const token = (name: string) => styles.getPropertyValue(name).trim();
-      post({ source: MAPLE_PREVIEW_SOURCE, type: 'theme', tokens: {
+      post({ type: 'theme', tokens: {
         dark, dimPagesInDark,
         canvas: token('--maple-canvas'),
         paper: token('--maple-paper'),
@@ -112,13 +136,13 @@
 
   $effect(() => {
     if (!ready) return;
-    post({ source: MAPLE_PREVIEW_SOURCE, type: 'scroll-sync', enabled: workbench.typstSyncScroll });
+    post({ type: 'scroll-sync', enabled: workbench.typstSyncScroll });
   });
 
   function sendZoom(value: 'width' | number) {
     post(value === 'width'
-      ? { source: MAPLE_PREVIEW_SOURCE, type: 'zoom', mode: 'width' }
-      : { source: MAPLE_PREVIEW_SOURCE, type: 'zoom', mode: 'percent', value });
+      ? { type: 'zoom', mode: 'width' }
+      : { type: 'zoom', mode: 'percent', value });
   }
 
   function changeZoom(value: 'width' | number) {
@@ -141,32 +165,24 @@
         percent = message.zoomPercent;
         zoom = message.zoomMode === 'width' ? 'width' : message.zoomPercent;
         break;
+      case 'open-external':
+        if (typeof message.url === 'string' && /^(https?:|mailto:)/i.test(message.url))
+          void window.maple.shell.openExternal(message.url).catch(console.error);
+        break;
       case 'shortcut':
-        onShortcut(message);
+        if (message.key === '=' || message.key === '+') changeZoom(stepZoom(percent, 1));
+        else if (message.key === '-') changeZoom(stepZoom(percent, -1));
+        else if (message.key === '0') changeZoom(100);
+        else onShortcut(message);
         break;
       case 'render-status':
         renderReady = renderReady || message.ready;
         break;
     }
   }
-
-  function dismissMenu(event: PointerEvent) {
-    if (event.target instanceof Element && !event.target.closest('[data-preview-overflow]')) menuOpen = false;
-  }
-
-  function toggleMenu() {
-    menuOpen = !menuOpen;
-    if (menuOpen) void tick().then(() => restartButton?.focus());
-  }
-
-  function restart() {
-    menuOpen = false;
-    revision++;
-    overflowButton.focus();
-  }
 </script>
 
-<svelte:window onmessage={receive} onpointerdown={dismissMenu} />
+<svelte:window onmessage={receive} />
 
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
   <div class="chrome grid min-h-8 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-1 border-b px-1.5 py-0.5">
@@ -185,23 +201,18 @@
     </div>
     <div class="flex items-center justify-self-end gap-0.5">
       <button type="button" class={icon} class:bg-accent={workbench.typstSyncScroll} class:text-primary={workbench.typstSyncScroll} aria-pressed={workbench.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typstSyncScroll = !workbench.typstSyncScroll; }}><Link2 size={14} /></button>
-      <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={failed || workbench.typstExporting[filePath]} onclick={() => void workbench.exportTypst(filePath)}><Download size={14} /></button>
-      <div class="relative" data-preview-overflow>
-        <button bind:this={overflowButton} type="button" class={icon} title="Preview actions" aria-label="Preview actions" aria-expanded={menuOpen} onclick={toggleMenu}><Ellipsis size={14} /></button>
-        {#if menuOpen}
-          <div class="absolute top-full right-0 z-20 mt-1 w-max rounded-md border bg-popover p-1 shadow-popover">
-            <button bind:this={restartButton} type="button" class="rounded-sm px-2 py-1 text-xs hover:bg-accent" onclick={restart} onkeydown={(event) => {
-              if (event.key === 'Escape') { menuOpen = false; overflowButton.focus(); }
-            }}>Restart preview</button>
-          </div>
-        {/if}
-      </div>
+      <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={workbench.typstExporting[filePath]} onclick={() => void workbench.exportTypst(filePath)}><Download size={14} /></button>
+      <DropdownMenu label="Preview actions" title="Preview actions" align="end" items={[{ label: 'Restart preview', action: () => { revision++; } }]}>
+        {#snippet trigger()}<Ellipsis size={14} />{/snippet}
+      </DropdownMenu>
     </div>
   </div>
 
   <div class="relative min-h-0 flex-1 bg-maple-canvas">
     {#if previewUrl}
-      <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>
+      {#key iframeRevision}
+        <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>
+      {/key}
     {/if}
     {#if startFailed || status?.status === 'error' && !failed && !renderReady}
       <div class="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-xs text-muted-foreground" role="status">

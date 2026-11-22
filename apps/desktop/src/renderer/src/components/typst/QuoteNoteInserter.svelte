@@ -63,6 +63,9 @@
   $effect(() => { scoped = source?.id; section = ''; });
   $effect(() => { input?.focus(); });
   $effect(() => {
+    active = Math.min(active, Math.max(0, options.length - 1));
+  });
+  $effect(() => {
     const note = reader;
     excerpts = [];
     failed = false;
@@ -128,8 +131,8 @@
     <span class="min-w-0 flex-1 truncate font-medium" title={reader?.title ?? selectedSource?.title}>
       {reader?.title || (selectedSource ? byline(selectedSource) || selectedSource.title : 'All sources')}
     </span>
-    {#each ['Highlights', 'Notes'] as choice (choice)}
-      <button type="button" class="h-6 rounded-sm px-1.5 hover:bg-accent" class:bg-accent={tab === choice} aria-pressed={tab === choice} onclick={() => { tab = choice === 'Notes' ? 'Notes' : 'Highlights'; reader = undefined; reset(); }}>
+    {#each (['Highlights', 'Notes'] as const) as choice (choice)}
+      <button type="button" class="h-6 rounded-sm px-1.5 hover:bg-accent" class:bg-accent={tab === choice} aria-pressed={tab === choice} onclick={() => { tab = choice; reader = undefined; reset(); }}>
         {choice}
       </button>
     {/each}
@@ -158,6 +161,7 @@
         {/if}
         <span class="min-w-0 flex-1">
           <span class="line-clamp-3 text-xs">{row.text}</span>
+          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.highlight.annotation}</span>{/if}
           {#if row.detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.detail}</span>{/if}
         </span>
         {#if row.highlight}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>p. {row.highlight.page}{row.highlight.section ? ` · ${row.highlight.section}` : ''}</span>{/if}
@@ -169,5 +173,5 @@
       </div>
     {/each}
   </div>
-  <div class="flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">{tab === 'Notes' && !reader ? '↵ browse note · esc back' : '↵ inline · ⇧↵ block · esc back'}</div>
+  <div class="flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">{reader ? '↵ insert · esc back' : tab === 'Notes' ? '↵ browse note · esc back' : '↵ inline · ⇧↵ block · esc back'}</div>
 </div>

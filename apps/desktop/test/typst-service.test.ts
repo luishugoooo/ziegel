@@ -68,12 +68,15 @@ test.skipIf(process.platform === 'win32')(
       binary,
       `#!${process.execPath}
 import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 const [command, rootFlag, root, formatFlag, format, input, output] = process.argv.slice(2);
 if (command !== 'compile' || rootFlag !== '--root' || process.cwd() !== root ||
     formatFlag !== '--format' || format !== 'pdf' || !output.endsWith('.pdf')) process.exit(2);
 if (readFileSync(input, 'utf8') === 'invalid') {
   writeFileSync(output, 'partial output');
   console.error(input + ':1:1: error: invalid document');
+  console.error(join(root, 'typst', 'chapter.typ') + ':3:2: error: broken chapter');
+  console.error(join(root, '..', 'external.typ') + ':2:1: warning: external file');
   process.exit(1);
 }
 writeFileSync(output, '%PDF-1.7');
@@ -96,6 +99,20 @@ writeFileSync(output, '%PDF-1.7');
           message: 'invalid document',
           file: source,
           line: 1,
+          column: 1,
+        },
+        {
+          severity: 'error',
+          message: 'broken chapter',
+          file: 'typst/chapter.typ',
+          line: 3,
+          column: 2,
+        },
+        {
+          severity: 'warning',
+          message: 'external file',
+          file: resolve(root, '..', 'external.typ'),
+          line: 2,
           column: 1,
         },
       ],
@@ -133,5 +150,13 @@ test.skipIf(!existsSync(bundled))(
       await new TypstService().exportPdf(root, source, output),
     ).toMatchObject({ success: true });
     expect((await readFile(output)).subarray(0, 5).toString()).toBe('%PDF-');
+    await writeFile(join(root, source), '#include "chapter.typ"');
+    await writeFile(join(root, 'typst', 'chapter.typ'), '#undefined_variable');
+    expect(
+      await new TypstService().exportPdf(root, source, output),
+    ).toMatchObject({
+      success: false,
+      diagnostics: [{ severity: 'error', file: 'typst/chapter.typ', line: 1 }],
+    });
   },
 );

@@ -2,7 +2,7 @@ import {
   type CompletionSource,
   snippetCompletion,
 } from '@codemirror/autocomplete';
-import { syntaxTree } from '@codemirror/language';
+import { isTypstOpaque } from './typst-language';
 
 const section = { name: 'Snippets' };
 const snippets = [
@@ -49,11 +49,7 @@ export const typstSnippetSource: CompletionSource = (context) => {
     return null;
 
   const from = prefix.from + 1;
-  const { name } = syntaxTree(context.state).resolveInner(from, -1);
-  if (
-    ['lineComment', 'blockComment', 'string', 'string.special'].includes(name)
-  )
-    return null;
+  if (isTypstOpaque(context.state, from, -1)) return null;
 
   return { from, options: snippets, validFor: /^[\w-]*$/ };
 };
