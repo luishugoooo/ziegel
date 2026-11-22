@@ -53,6 +53,7 @@ export interface NoteContext {
 export const configureNote = StateEffect.define<NoteContext>();
 export const remoteNote = Annotation.define<boolean>();
 export const noteInternalEdit = Annotation.define<boolean>();
+export const noteEphemeralEdit = Annotation.define<boolean>();
 
 class PageLinkWidget extends WidgetType {
   constructor(
@@ -175,6 +176,59 @@ function activeCommentFor(
     : null;
 }
 
+export function activeHighlightCommentBlockId(
+  state: EditorState,
+): string | null {
+  const { blocks } = state.field(noteState);
+  if (!blocks.length) return null;
+  for (const block of blocks) {
+    const layout = highlightLayout(state.doc, block);
+    if (!layout.comment) continue;
+    if (selectionTouchesRange(state, layout.comment.from, layout.comment.to)) {
+      return block.id;
+    }
+  }
+  return null;
+}
+
+export function clampSelectionOutOfProtected(
+  state: EditorState,
+): number | null {
+  const { context, blocks } = state.field(noteState);
+  if (!context.livePreview || !blocks.length) return null;
+  if (state.selection.ranges.length !== 1 || !state.selection.main.empty) {
+    return null;
+  }
+  const head = state.selection.main.head;
+  const layouts = highlightLayouts(state.doc, blocks);
+  const landed = layouts.find((candidate) =>
+    isProtectedPos(state, candidate, head),
+  );
+  if (!landed) return null;
+  return (
+    findEditableFromLine(state.doc, layouts, landed.closeLine.number + 1, 1) ??
+    findEditableFromLine(state.doc, layouts, landed.openLine.number - 1, -1)
+  );
+}
+
+function emptyCommentCollapseChanges(
+  blocks: HighlightBlock[],
+  excludeId?: string,
+) {
+  return blocks
+    .filter(
+      (block) =>
+        block.id !== excludeId &&
+        block.annotation.length === 0 &&
+        block.bodyEnd > block.metaEnd + 1,
+    )
+    .map((block) => ({
+      from: block.metaEnd,
+      to: block.bodyEnd,
+      insert: '\n',
+    }));
+}
+
 function isProtectedPos(
   state: EditorState,
   layout: HighlightLayout,
@@ -235,36 +289,36 @@ function findEditableFromLine(
   return null;
 }
 
-function focusBeforeHighlight(view: EditorView, blockId: string) {
+function lineInsideLayout(
+  layouts: HighlightLayout[],
+  lineNumber: number,
+): boolean {
+  return layouts.some(
+    (candidate) =>
+      lineNumber >= candidate.openLine.number &&
+      lineNumber <= candidate.closeLine.number,
+  );
+}
+
+export function focusBeforeHighlight(view: EditorView, blockId: string) {
   const { blocks } = view.state.field(noteState);
   const layouts = highlightLayouts(view.state.doc, blocks);
   const layout = layouts.find((candidate) => candidate.block.id === blockId);
   if (!layout) return;
-  const target = findEditableFromLine(
-    view.state.doc,
-    layouts,
-    layout.openLine.number - 1,
-    -1,
-  );
-  if (target !== null) {
+  const prevLineNum = layout.openLine.number - 1;
+  if (prevLineNum >= 1 && !lineInsideLayout(layouts, prevLineNum)) {
+    const target = view.state.doc.line(prevLineNum).to;
     dispatchMoveOutOfHighlight(view, layout, target);
   } else {
-    const collapseEmpty =
-      layout.block.annotation.length === 0 &&
-      layout.block.bodyEnd > layout.block.metaEnd + 1;
-    const changes = collapseEmpty
-      ? [
-          { from: 0, to: 0, insert: '\n' },
-          {
-            from: layout.block.metaEnd,
-            to: layout.block.bodyEnd,
-            insert: '\n',
-          },
-        ]
-      : [{ from: 0, to: 0, insert: '\n' }];
+    const collapses = emptyCommentCollapseChanges(blocks);
+    const changes = [
+      ...collapses,
+      { from: layout.block.start, to: layout.block.start, insert: '\n' },
+    ];
+    const anchor = view.state.changes(changes).mapPos(layout.block.start, -1);
     view.dispatch({
       changes,
-      selection: { anchor: 0 },
+      selection: { anchor },
       annotations: noteInternalEdit.of(true),
       scrollIntoView: true,
     });
@@ -272,37 +326,28 @@ function focusBeforeHighlight(view: EditorView, blockId: string) {
   view.focus();
 }
 
-function focusAfterHighlight(view: EditorView, blockId: string) {
+export function focusAfterHighlight(view: EditorView, blockId: string) {
   const { blocks } = view.state.field(noteState);
   const layouts = highlightLayouts(view.state.doc, blocks);
   const layout = layouts.find((candidate) => candidate.block.id === blockId);
   if (!layout) return;
-  const target = findEditableFromLine(
-    view.state.doc,
-    layouts,
-    layout.closeLine.number + 1,
-    1,
-  );
-  if (target !== null) {
+  const nextLineNum = layout.closeLine.number + 1;
+  if (
+    nextLineNum <= view.state.doc.lines &&
+    !lineInsideLayout(layouts, nextLineNum)
+  ) {
+    const target = view.state.doc.line(nextLineNum).from;
     dispatchMoveOutOfHighlight(view, layout, target);
   } else {
-    const collapseEmpty =
-      layout.block.annotation.length === 0 &&
-      layout.block.bodyEnd > layout.block.metaEnd + 1;
-    const changes = collapseEmpty
-      ? [
-          {
-            from: layout.block.metaEnd,
-            to: layout.block.bodyEnd,
-            insert: '\n',
-          },
-          { from: layout.block.end, to: layout.block.end, insert: '\n' },
-        ]
-      : [{ from: layout.block.end, to: layout.block.end, insert: '\n' }];
-    const endPos = view.state.changes(changes).newLength;
+    const collapses = emptyCommentCollapseChanges(blocks);
+    const changes = [
+      ...collapses,
+      { from: layout.block.end, to: layout.block.end, insert: '\n' },
+    ];
+    const anchor = view.state.changes(changes).mapPos(layout.block.end, 1);
     view.dispatch({
       changes,
-      selection: { anchor: endPos },
+      selection: { anchor },
       annotations: noteInternalEdit.of(true),
       scrollIntoView: true,
     });
@@ -310,17 +355,35 @@ function focusAfterHighlight(view: EditorView, blockId: string) {
   view.focus();
 }
 
-function openHighlightComment(view: EditorView, blockId: string) {
-  const block = view.state
-    .field(noteState)
-    .blocks.find((candidate) => candidate.id === blockId);
+export function openHighlightComment(view: EditorView, blockId: string) {
+  const blocks = view.state.field(noteState).blocks;
+  const block = blocks.find((candidate) => candidate.id === blockId);
   if (!block) return;
   const layout = highlightLayout(view.state.doc, block);
+  const otherCollapses = emptyCommentCollapseChanges(blocks, blockId);
+  const ephemeralAnnotations = [
+    noteInternalEdit.of(true),
+    noteEphemeralEdit.of(true),
+    Transaction.addToHistory.of(false),
+  ];
+
   if (layout.comment) {
-    view.dispatch({
-      selection: { anchor: layout.comment.to },
-      scrollIntoView: true,
-    });
+    if (otherCollapses.length) {
+      const anchor = view.state
+        .changes(otherCollapses)
+        .mapPos(layout.comment.to);
+      view.dispatch({
+        changes: otherCollapses,
+        selection: { anchor },
+        annotations: ephemeralAnnotations,
+        scrollIntoView: true,
+      });
+    } else {
+      view.dispatch({
+        selection: { anchor: layout.comment.to },
+        scrollIntoView: true,
+      });
+    }
     view.focus();
     return;
   }
@@ -332,18 +395,33 @@ function openHighlightComment(view: EditorView, blockId: string) {
       insertAt + 2,
       Math.max(insertAt, block.bodyEnd - 1),
     );
-    view.dispatch({
-      selection: { anchor: target },
-      scrollIntoView: true,
-    });
+    if (otherCollapses.length) {
+      const anchor = view.state.changes(otherCollapses).mapPos(target);
+      view.dispatch({
+        changes: otherCollapses,
+        selection: { anchor },
+        annotations: ephemeralAnnotations,
+        scrollIntoView: true,
+      });
+    } else {
+      view.dispatch({
+        selection: { anchor: target },
+        scrollIntoView: true,
+      });
+    }
     view.focus();
     return;
   }
   const needed = '\n'.repeat(3 - leadingNewlines);
+  const changes = [
+    ...otherCollapses,
+    { from: insertAt, to: insertAt, insert: needed },
+  ];
+  const mappedMetaEnd = view.state.changes(changes).mapPos(insertAt, -1);
   view.dispatch({
-    changes: { from: insertAt, to: insertAt, insert: needed },
-    selection: { anchor: insertAt + 2 },
-    annotations: noteInternalEdit.of(true),
+    changes,
+    selection: { anchor: mappedMetaEnd + 2 },
+    annotations: ephemeralAnnotations,
     scrollIntoView: true,
   });
   view.focus();
@@ -353,12 +431,17 @@ class HighlightCapWidget extends WidgetType {
   constructor(
     readonly id: string,
     readonly color: HighlightColor | undefined,
+    readonly showOrphanBadge: boolean,
   ) {
     super();
   }
 
   eq(widget: HighlightCapWidget) {
-    return widget.id === this.id && widget.color === this.color;
+    return (
+      widget.id === this.id &&
+      widget.color === this.color &&
+      widget.showOrphanBadge === this.showOrphanBadge
+    );
   }
 
   ignoreEvent() {
@@ -372,14 +455,16 @@ class HighlightCapWidget extends WidgetType {
     cap.className = 'hl-cap';
     if (this.color) {
       cap.dataset.color = this.color;
-      cap.innerHTML = highlightActions(this.id);
     } else {
       cap.setAttribute('data-orphan', '');
-      const badge = document.createElement('span');
-      badge.className = 'note-orphan-label';
-      badge.textContent = 'Highlight removed';
-      cap.append(badge);
+      if (this.showOrphanBadge) {
+        const badge = document.createElement('span');
+        badge.className = 'note-orphan-label';
+        badge.textContent = 'Highlight removed';
+        cap.append(badge);
+      }
     }
+    cap.insertAdjacentHTML('beforeend', highlightActions(this.id, this.color));
     wrap.append(cap);
     wrap.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
@@ -770,7 +855,11 @@ function decorate(state: EditorState, context: NoteContext) {
         openLine.from,
         openLine.to,
         {
-          widget: new HighlightCapWidget(block.id, color),
+          widget: new HighlightCapWidget(
+            block.id,
+            color,
+            !color && block.metaEnd <= block.quoteEnd,
+          ),
           block: true,
         },
         true,
@@ -1724,6 +1813,25 @@ function dispatchMoveOutOfHighlight(
   currentLayout: HighlightLayout | null,
   target: number,
 ) {
+  const { blocks } = view.state.field(noteState);
+  const collapses = emptyCommentCollapseChanges(blocks).filter((change) => {
+    const owner = blocks.find((b) => b.metaEnd === change.from);
+    return owner ? target < owner.start || target > owner.end : true;
+  });
+  if (collapses.length) {
+    const mapped = view.state.changes(collapses).mapPos(target);
+    view.dispatch({
+      changes: collapses,
+      selection: { anchor: mapped },
+      annotations: [
+        noteInternalEdit.of(true),
+        noteEphemeralEdit.of(true),
+        Transaction.addToHistory.of(false),
+      ],
+      scrollIntoView: true,
+    });
+    return;
+  }
   if (
     currentLayout &&
     currentLayout.block.annotation.length === 0 &&
@@ -1739,7 +1847,11 @@ function dispatchMoveOutOfHighlight(
     view.dispatch({
       changes: changeSpec,
       selection: { anchor: mapped },
-      annotations: noteInternalEdit.of(true),
+      annotations: [
+        noteInternalEdit.of(true),
+        noteEphemeralEdit.of(true),
+        Transaction.addToHistory.of(false),
+      ],
       scrollIntoView: true,
     });
     return;
@@ -1814,7 +1926,15 @@ export function moveHighlightVertically(forward: boolean) {
     }
 
     const direction: 1 | -1 = forward ? 1 : -1;
-    const goalColumn = head - currentLine.from;
+    let visualCol = head - currentLine.from;
+    if (typeof view.moveToLineBoundary === 'function') {
+      try {
+        const visualStart = view.moveToLineBoundary(range, false).head;
+        visualCol = Math.max(0, head - visualStart);
+      } catch {
+        visualCol = head - currentLine.from;
+      }
+    }
     const startLineNum = currentProtected
       ? currentLine.number
       : leavingComment && currentLayout
@@ -1823,14 +1943,30 @@ export function moveHighlightVertically(forward: boolean) {
           : currentLayout.openLine.number - 1
         : doc.lineAt(nextHead).number;
 
-    const target = findEditableFromLine(
+    let target = findEditableFromLine(
       doc,
       layouts,
       startLineNum,
       direction,
-      goalColumn,
+      visualCol,
     );
     if (target === null) return true;
+
+    // When entering a wrapped line from below with ArrowUp, land on its last visual line.
+    if (!forward && typeof view.moveToLineBoundary === 'function') {
+      try {
+        const targetLine = doc.lineAt(target);
+        const lastVisualStart = view.moveToLineBoundary(
+          EditorSelection.cursor(targetLine.to),
+          false,
+        ).head;
+        if (lastVisualStart > targetLine.from) {
+          target = Math.min(targetLine.to, lastVisualStart + visualCol);
+        }
+      } catch {
+        // Fallback to logical line offset when layout measurement is unavailable.
+      }
+    }
 
     dispatchMoveOutOfHighlight(view, currentLayout ?? null, target);
     return true;
@@ -1970,7 +2106,11 @@ export function backspaceInHighlight(view: EditorView): boolean {
               insert: '\n',
             },
             selection: { anchor: layout.block.metaEnd + 1 },
-            annotations: noteInternalEdit.of(true),
+            annotations: [
+              noteInternalEdit.of(true),
+              noteEphemeralEdit.of(true),
+              Transaction.addToHistory.of(false),
+            ],
           });
         }
       }
@@ -1981,6 +2121,42 @@ export function backspaceInHighlight(view: EditorView): boolean {
       const nextLine = doc.line(layout.closeLine.number + 1);
       // Allow deleting an extra blank line when another line follows, but never merge into <!-- /maple:hl:... -->.
       if (!nextLine.text && nextLine.number < doc.lines) return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+export function deleteWordBackwardInHighlight(view: EditorView): boolean {
+  const { state } = view;
+  const { context, blocks } = state.field(noteState);
+  if (!context.livePreview || !blocks.length) return false;
+  if (state.selection.ranges.length !== 1 || !state.selection.main.empty) {
+    return false;
+  }
+
+  const head = state.selection.main.head;
+  const doc = state.doc;
+  const layouts = highlightLayouts(doc, blocks);
+
+  for (const layout of layouts) {
+    const active = activeCommentFor(state, layout);
+    if (active) {
+      if (head === active.from) return backspaceInHighlight(view);
+      if (
+        head > active.from &&
+        head <= active.startLine.to &&
+        !state.sliceDoc(active.from, head).trim()
+      ) {
+        view.dispatch({
+          changes: { from: active.from, to: head, insert: '' },
+          selection: { anchor: active.from },
+          userEvent: 'delete.backward',
+        });
+        return true;
+      }
+    }
+    if (head === layout.closeLine.to + 1) {
       return true;
     }
   }
@@ -2008,6 +2184,64 @@ export function deleteInHighlight(view: EditorView): boolean {
       const prevLine = doc.line(layout.openLine.number - 1);
       // Allow deleting an empty blank line above the block, but never merge text into <!-- maple:hl:... -->.
       if (!prevLine.text) return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+export function deleteWordForwardInHighlight(view: EditorView): boolean {
+  const { state } = view;
+  const { context, blocks } = state.field(noteState);
+  if (!context.livePreview || !blocks.length) return false;
+  if (state.selection.ranges.length !== 1 || !state.selection.main.empty) {
+    return false;
+  }
+
+  const head = state.selection.main.head;
+  const doc = state.doc;
+  const layouts = highlightLayouts(doc, blocks);
+
+  for (const layout of layouts) {
+    const active = activeCommentFor(state, layout);
+    if (active) {
+      if (head === active.to) return true;
+      if (
+        head >= active.endLine.from &&
+        head < active.to &&
+        !state.sliceDoc(head, active.to).trim()
+      ) {
+        view.dispatch({
+          changes: { from: head, to: active.to, insert: '' },
+          selection: { anchor: head },
+          userEvent: 'delete.forward',
+        });
+        return true;
+      }
+    }
+    if (layout.openLine.number > 1 && head === layout.openLine.from - 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function selectAllInHighlight(view: EditorView): boolean {
+  const { state } = view;
+  const { context, blocks } = state.field(noteState);
+  if (!context.livePreview || !blocks.length) return false;
+  if (state.selection.ranges.length !== 1) return false;
+  const sel = state.selection.main;
+  const layouts = highlightLayouts(state.doc, blocks);
+  for (const layout of layouts) {
+    const active = activeCommentFor(state, layout);
+    if (!active || active.from >= active.to) continue;
+    if (sel.from >= active.from && sel.to <= active.to) {
+      if (sel.from === active.from && sel.to === active.to) return false;
+      view.dispatch({
+        selection: EditorSelection.range(active.from, active.to),
+        userEvent: 'select',
+      });
       return true;
     }
   }
@@ -2140,7 +2374,14 @@ export const noteFormattingKeymap: KeyBinding[] = [
   { key: 'ArrowRight', run: moveHighlightHorizontally(true) },
   { key: 'ArrowLeft', run: moveHighlightHorizontally(false) },
   { key: 'Backspace', run: backspaceInHighlight },
+  { key: 'Mod-Backspace', run: deleteWordBackwardInHighlight },
+  { key: 'Ctrl-Backspace', run: deleteWordBackwardInHighlight },
+  { key: 'Alt-Backspace', run: deleteWordBackwardInHighlight },
   { key: 'Delete', run: deleteInHighlight },
+  { key: 'Mod-Delete', run: deleteWordForwardInHighlight },
+  { key: 'Ctrl-Delete', run: deleteWordForwardInHighlight },
+  { key: 'Alt-Delete', run: deleteWordForwardInHighlight },
+  { key: 'Mod-a', run: selectAllInHighlight },
   { key: 'Enter', run: enterInHighlight },
   { key: 'Mod-Enter', run: exitHighlightBlock },
   { key: 'Escape', run: escapeHighlightBlock },
@@ -2199,6 +2440,8 @@ function flashHighlightBlock(view: EditorView, pos: number) {
   );
 }
 
+const highlightMarkerPattern = /<!-- \/?maple:hl:.*? -->/;
+
 function isProtectedChange(
   doc: EditorState['doc'],
   blocks: HighlightBlock[],
@@ -2207,13 +2450,34 @@ function isProtectedChange(
   inserted: string,
 ): boolean {
   for (const block of blocks) {
-    // 1. Opening marker, quote, spacer, and page link [block.start, block.metaEnd]
+    // 0. Prevent pasting/inserting highlight markers inside a highlight block
+    if (
+      fromA >= block.start &&
+      toA <= block.end &&
+      highlightMarkerPattern.test(inserted)
+    ) {
+      return true;
+    }
+
+    const layout = highlightLayout(doc, block);
+    const protectedHeaderEnd = layout.comment
+      ? layout.comment.from
+      : block.metaEnd;
+
+    // 1. Opening marker, quote, spacer, page link, and structural comment separator [block.start, protectedHeaderEnd)
     if (fromA === toA) {
       if (fromA === block.start && !inserted.endsWith('\n')) return true;
       if (fromA > block.start && fromA < block.metaEnd) return true;
       if (fromA === block.metaEnd && !inserted.startsWith('\n')) return true;
+      if (
+        layout.comment &&
+        fromA > block.metaEnd &&
+        fromA < layout.comment.from
+      ) {
+        return true;
+      }
     } else {
-      if (fromA < block.metaEnd && toA > block.start) return true;
+      if (fromA < protectedHeaderEnd && toA > block.start) return true;
       // Prevent merging preceding line text onto <!-- maple:hl:... -->
       if (
         toA === block.start &&
@@ -2304,19 +2568,54 @@ function guardHighlightSelection() {
     }
     const { context, blocks } = transaction.startState.field(noteState);
     if (!context.livePreview || !blocks.length) return transaction;
-    if (
-      transaction.selection.ranges.length !== 1 ||
-      !transaction.selection.main.empty
-    ) {
+    if (transaction.selection.ranges.length !== 1) {
       return transaction;
     }
 
-    const oldHead = transaction.startState.selection.main.head;
-    const newHead = transaction.selection.main.head;
-    if (newHead === oldHead) return transaction;
-
     const doc = transaction.startState.doc;
     const layouts = highlightLayouts(doc, blocks);
+    const oldRange = transaction.startState.selection.main;
+    const newRange = transaction.selection.main;
+
+    if (!newRange.empty) {
+      // Clamp keyboard Shift-selections that start inside an active comment so they stay editable.
+      const anchorLayout = layouts.find(
+        (candidate) =>
+          oldRange.anchor >= candidate.block.start &&
+          oldRange.anchor <= candidate.block.end,
+      );
+      const active = anchorLayout
+        ? activeCommentFor(transaction.startState, anchorLayout)
+        : null;
+      if (
+        active &&
+        oldRange.anchor >= active.from &&
+        oldRange.anchor <= active.to &&
+        (newRange.head < active.from || newRange.head > active.to)
+      ) {
+        const clampedHead = Math.max(
+          active.from,
+          Math.min(active.to, newRange.head),
+        );
+        if (
+          clampedHead === oldRange.head &&
+          newRange.anchor === oldRange.anchor
+        ) {
+          return [];
+        }
+        return {
+          selection: EditorSelection.range(newRange.anchor, clampedHead),
+          scrollIntoView: true,
+          userEvent: 'select',
+        };
+      }
+      return transaction;
+    }
+
+    const oldHead = oldRange.head;
+    const newHead = newRange.head;
+    if (newHead === oldHead) return transaction;
+
     const landed = layouts.find((candidate) =>
       isProtectedPos(transaction.startState, candidate, newHead),
     );
@@ -2348,37 +2647,28 @@ function collapseEmptyHighlightOnLeave() {
     const prevBlocks = prevState.field(noteState).blocks;
     if (!prevBlocks.length) return;
 
+    const changes: { from: number; to: number; insert: string }[] = [];
     for (const block of prevBlocks) {
       if (block.annotation.length > 0) continue;
       if (block.bodyEnd <= block.metaEnd + 1) continue;
-      const prevLayout = highlightLayout(prevState.doc, block);
-      if (!prevLayout.comment) continue;
-      const wasInComment = selectionTouchesRange(
-        prevState,
-        prevLayout.comment.from,
-        prevLayout.comment.to,
-      );
-      if (!wasInComment) continue;
       if (selectionTouchesRange(nextState, block.start, block.end)) continue;
-
-      const changeSpec = {
+      changes.push({
         from: block.metaEnd,
         to: block.bodyEnd,
         insert: '\n',
-      };
-      const mappedSelection = nextState.selection.map(
-        nextState.changes(changeSpec),
-      );
-      update.view.dispatch({
-        changes: changeSpec,
-        selection: mappedSelection,
-        annotations: [
-          noteInternalEdit.of(true),
-          Transaction.addToHistory.of(false),
-        ],
       });
-      break;
     }
+    if (!changes.length) return;
+    const mappedSelection = nextState.selection.map(nextState.changes(changes));
+    update.view.dispatch({
+      changes,
+      selection: mappedSelection,
+      annotations: [
+        noteInternalEdit.of(true),
+        noteEphemeralEdit.of(true),
+        Transaction.addToHistory.of(false),
+      ],
+    });
   });
 }
 
@@ -2471,10 +2761,12 @@ export const noteExtensions = [
           -1,
         );
         if (above !== null) {
-          view.dispatch({ selection: { anchor: above }, scrollIntoView: true });
+          dispatchMoveOutOfHighlight(view, layout, above);
         } else {
+          const collapses = emptyCommentCollapseChanges(blocks);
+          const changes = [...collapses, { from: 0, to: 0, insert: '\n' }];
           view.dispatch({
-            changes: { from: 0, to: 0, insert: '\n' },
+            changes,
             selection: { anchor: 0 },
             annotations: noteInternalEdit.of(true),
             scrollIntoView: true,
@@ -2498,15 +2790,21 @@ export const noteExtensions = [
           1,
         );
         if (below !== null) {
-          view.dispatch({ selection: { anchor: below }, scrollIntoView: true });
+          dispatchMoveOutOfHighlight(view, layout, below);
         } else {
-          view.dispatch({
-            changes: {
+          const collapses = emptyCommentCollapseChanges(blocks);
+          const changes = [
+            ...collapses,
+            {
               from: layout.block.end,
               to: layout.block.end,
               insert: '\n',
             },
-            selection: { anchor: layout.block.end + 1 },
+          ];
+          const anchor = state.changes(changes).mapPos(layout.block.end, 1);
+          view.dispatch({
+            changes,
+            selection: { anchor },
             annotations: noteInternalEdit.of(true),
             scrollIntoView: true,
           });

@@ -6,26 +6,38 @@ import type { DecorationSet, EditorView } from '@codemirror/view';
 import { formatHighlightBlock, type SourceItem } from '@maple/shared';
 import { documentSave } from '../src/renderer/src/components/notes/document-save';
 import {
+  activeHighlightCommentBlockId,
   backspaceInHighlight,
+  clampSelectionOutOfProtected,
   configureNote,
   deleteInHighlight,
+  deleteWordBackwardInHighlight,
+  deleteWordForwardInHighlight,
   enterInHighlight,
   escapeHighlightBlock,
   exitHighlightBlock,
+  focusAfterHighlight,
+  focusBeforeHighlight,
   indentListItem,
   insertMarkdownLink,
   moveHighlightHorizontally,
   moveHighlightVertically,
+  noteEphemeralEdit,
   noteExtensions,
   noteInternalEdit,
   noteState,
+  openHighlightComment,
   outdentListItem,
+  selectAllInHighlight,
   toggleWrap,
 } from '../src/renderer/src/components/notes/note-extensions';
 import {
+  canonicalizeHighlightComments,
+  highlightActions,
   highlightBlocks,
   mergeNote,
   parseMarkdownTable,
+  preserveActiveHighlight,
   renderNote,
   toggleTaskInMarkdown,
 } from '../src/renderer/src/components/notes/note-markdown';
@@ -1083,5 +1095,272 @@ describe('highlight quote protection & formatting commands', () => {
         }
       }
     }
+  });
+
+  it('canonicalizes highlight comments for disk writes while preserving active editor drafts', () => {
+    const withTrailingSpace = [
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      'Hello   ',
+      '<!-- /maple:hl:hl-1 -->',
+    ].join('\n');
+
+    const canonical = canonicalizeHighlightComments(withTrailingSpace);
+    expect(canonical).toContain('\n\nHello\n<!-- /maple:hl:hl-1 -->');
+
+    // Empty open comment padding is stripped before persisting
+    const withOpenEmpty = [
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      '',
+      '<!-- /maple:hl:hl-1 -->',
+    ].join('\n');
+    expect(canonicalizeHighlightComments(withOpenEmpty)).toBe(
+      [
+        '<!-- maple:hl:hl-1 -->',
+        '> Quoted text',
+        '',
+        '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+        '<!-- /maple:hl:hl-1 -->',
+      ].join('\n'),
+    );
+
+    // Preserves trailing whitespace on active highlight when canonical round-trip returns
+    expect(preserveActiveHighlight(withTrailingSpace, 'hl-1', canonical)).toBe(
+      withTrailingSpace,
+    );
+
+    // Preserves open empty comment line while user is editing it
+    const collapsed = canonicalizeHighlightComments(withOpenEmpty);
+    expect(preserveActiveHighlight(withOpenEmpty, 'hl-1', collapsed)).toBe(
+      withOpenEmpty,
+    );
+
+    // Accepts genuine remote annotation changes on the active highlight
+    const remoteChanged = canonical.replace('Hello', 'Updated in PDF');
+    expect(
+      preserveActiveHighlight(withTrailingSpace, 'hl-1', remoteChanged),
+    ).toBe(remoteChanged);
+
+    // Preserves active draft while still applying external edits outside the active block
+    const externalProse = `${canonical}\n\nExternal paragraph`;
+    expect(
+      preserveActiveHighlight(withTrailingSpace, 'hl-1', externalProse),
+    ).toBe(`${withTrailingSpace}\n\nExternal paragraph`);
+  });
+
+  it('renders active color swatches, destructive actions, and single inline orphan labels with actions', () => {
+    const activeMenu = highlightActions('hl-1', 'amber');
+    expect(activeMenu).toContain(
+      'data-action="amber" data-block="hl-1" aria-label="Change to amber" aria-pressed="true" data-active',
+    );
+    expect(activeMenu).toContain(
+      'class="note-block-action-destructive" data-action="delete"',
+    );
+
+    const orphanMenu = highlightActions('hl-missing');
+    expect(orphanMenu).not.toContain('Change color');
+    expect(orphanMenu).toContain(
+      'data-action="unlink" data-block="hl-missing"',
+    );
+    expect(orphanMenu).toContain(
+      'class="note-block-action-destructive" data-action="remove" data-block="hl-missing"',
+    );
+
+    const orphanDoc = [
+      '<!-- maple:hl:hl-missing -->',
+      '> Removed quote',
+      '',
+      '[p. 14](maple://source/src-1?page=14&hl=hl-missing) · 2.3 Discussion',
+      '',
+      'Still editable comment',
+      '<!-- /maple:hl:hl-missing -->',
+    ].join('\n');
+
+    const html = renderNote(orphanDoc, sampleSources, 'src-1');
+    expect(html.match(/Highlight removed/g)).toHaveLength(1);
+    expect(html).toContain(
+      '<span class="note-orphan-label">Highlight removed</span> · 2.3 Discussion',
+    );
+    expect(html).toContain('data-action="remove" data-block="hl-missing"');
+    expect(html).toContain('data-action="unlink" data-block="hl-missing"');
+  });
+
+  it('opens highlight comments ephemerally, collapses other empty comments, and inserts lines between adjacent highlights', () => {
+    const adjacentDoc = [
+      '<!-- maple:hl:hl-1 -->',
+      '> First quote',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '<!-- /maple:hl:hl-1 -->',
+      '<!-- maple:hl:hl-2 -->',
+      '> Second quote',
+      '',
+      '[p. 14](maple://source/src-1?page=14&hl=hl-2)',
+      '<!-- /maple:hl:hl-2 -->',
+    ].join('\n');
+
+    let state = createNoteState(adjacentDoc, 0, true);
+    let lastEphemeral = false;
+    const view = {
+      get state() {
+        return state;
+      },
+      dispatch(spec: Parameters<EditorState['update']>[0]) {
+        const tr = state.update(spec);
+        lastEphemeral = Boolean(tr.annotation(noteEphemeralEdit));
+        state = tr.state;
+      },
+      focus() {},
+    } as unknown as EditorView;
+
+    // Opening hl-1 comment is ephemeral and marks hl-1 as active comment block
+    openHighlightComment(view, 'hl-1');
+    expect(lastEphemeral).toBe(true);
+    expect(activeHighlightCommentBlockId(state)).toBe('hl-1');
+
+    // Opening hl-2 comment atomically collapses hl-1's empty open comment ephemerally
+    openHighlightComment(view, 'hl-2');
+    expect(lastEphemeral).toBe(true);
+    expect(activeHighlightCommentBlockId(state)).toBe('hl-2');
+    expect(state.doc.toString()).toContain(
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+    );
+
+    // Clicking gap before hl-2 (or after hl-1) inserts an editable blank line between the adjacent blocks
+    focusBeforeHighlight(view, 'hl-2');
+    const afterBefore = state.doc.toString();
+    expect(afterBefore).toContain(
+      '<!-- /maple:hl:hl-1 -->\n\n<!-- maple:hl:hl-2 -->',
+    );
+    expect(state.doc.lineAt(state.selection.main.head).text).toBe('');
+
+    // focusAfterHighlight on a fresh adjacent doc also inserts a line between blocks
+    state = createNoteState(adjacentDoc, 0, true);
+    focusAfterHighlight(view, 'hl-1');
+    expect(state.doc.toString()).toContain(
+      '<!-- /maple:hl:hl-1 -->\n\n<!-- maple:hl:hl-2 -->',
+    );
+    expect(state.doc.lineAt(state.selection.main.head).text).toBe('');
+  });
+
+  it('protects structural separators, blocks pasted highlight markers, clamps Shift-selections, and supports comment-scoped Mod-a and word deletes', () => {
+    const doc = [
+      'Before',
+      '<!-- maple:hl:hl-1 -->',
+      '> Quoted text',
+      '',
+      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '',
+      '  First line',
+      'Second line  ',
+      '<!-- /maple:hl:hl-1 -->',
+      'After',
+    ].join('\n');
+
+    const runOnState = (
+      initial: EditorState,
+      command: (view: EditorView) => boolean,
+    ) => {
+      let current = initial;
+      const fakeView = {
+        get state() {
+          return current;
+        },
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          current = current.update(spec).state;
+        },
+        focus() {},
+      } as unknown as EditorView;
+      const handled = command(fakeView);
+      return { handled, state: current };
+    };
+
+    const firstStart = doc.indexOf('  First line');
+    const secondEnd = doc.indexOf('Second line  ') + 'Second line  '.length;
+    const sepLineStart = doc.indexOf('[p. 12]');
+
+    // Blocked: deleting across structural separator (e.g. Alt+ArrowUp / Ctrl+Backspace / range delete)
+    const state = createNoteState(doc, firstStart, true);
+    const blockedSeparatorDelete = state.update({
+      changes: { from: firstStart - 1, to: firstStart, insert: '' },
+    }).state;
+    expect(blockedSeparatorDelete.doc.toString()).toBe(doc);
+
+    // Blocked: pasting highlight marker inside comment
+    const blockedPaste = state.update({
+      changes: {
+        from: firstStart,
+        to: firstStart,
+        insert: 'bad <!-- /maple:hl:hl-1 --> paste',
+      },
+    }).state;
+    expect(blockedPaste.doc.toString()).toBe(doc);
+
+    // deleteWordBackwardInHighlight trims leading whitespace to active.from without crossing into separator
+    const wordBack = runOnState(
+      createNoteState(doc, firstStart + 2, true),
+      deleteWordBackwardInHighlight,
+    );
+    expect(wordBack.handled).toBe(true);
+    expect(wordBack.state.doc.toString()).toContain('\n\nFirst line\n');
+    expect(wordBack.state.selection.main.head).toBe(firstStart);
+
+    // deleteWordForwardInHighlight trims trailing whitespace to active.to without crossing into closing marker
+    const wordFwd = runOnState(
+      createNoteState(doc, secondEnd - 2, true),
+      deleteWordForwardInHighlight,
+    );
+    expect(wordFwd.handled).toBe(true);
+    expect(wordFwd.state.doc.toString()).toContain(
+      '\nSecond line\n<!-- /maple:hl:hl-1 -->',
+    );
+
+    // Keyboard Shift-selection starting inside comment clamps strictly to [active.from, active.to]
+    const shiftUp = createNoteState(doc, firstStart + 5, true).update({
+      selection: EditorSelection.range(firstStart + 5, sepLineStart),
+      userEvent: 'select',
+    }).state;
+    expect(shiftUp.selection.main.anchor).toBe(firstStart + 5);
+    expect(shiftUp.selection.main.head).toBe(firstStart);
+
+    // Mouse drag selection on quote text remains allowed
+    const quoteStart = doc.indexOf('Quoted');
+    const mouseDrag = createNoteState(doc, 0, true).update({
+      selection: EditorSelection.range(quoteStart, quoteStart + 6),
+      userEvent: 'select.pointer',
+    }).state;
+    expect(mouseDrag.selection.main.from).toBe(quoteStart);
+    expect(mouseDrag.selection.main.to).toBe(quoteStart + 6);
+
+    // selectAllInHighlight selects active comment first, then returns false on second press
+    const firstSelectAll = runOnState(
+      createNoteState(doc, firstStart + 3, true),
+      selectAllInHighlight,
+    );
+    expect(firstSelectAll.handled).toBe(true);
+    expect(
+      firstSelectAll.state.sliceDoc(
+        firstSelectAll.state.selection.main.from,
+        firstSelectAll.state.selection.main.to,
+      ),
+    ).toBe('  First line\nSecond line  ');
+    const secondSelectAll = runOnState(
+      firstSelectAll.state,
+      selectAllInHighlight,
+    );
+    expect(secondSelectAll.handled).toBe(false);
+
+    // clampSelectionOutOfProtected rescues a cursor trapped on a closing marker
+    const closingPos = doc.indexOf('<!-- /maple:hl:hl-1 -->');
+    const trapped = createNoteState(doc, closingPos, true);
+    const rescued = clampSelectionOutOfProtected(trapped);
+    expect(rescued).toBe(doc.indexOf('After'));
   });
 });

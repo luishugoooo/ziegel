@@ -26,6 +26,9 @@
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
   import {
+    activeHighlightCommentBlockId,
+    clampSelectionOutOfProtected,
+    noteEphemeralEdit,
     noteExtensions,
     noteFormattingKeymap,
     noteInternalEdit,
@@ -34,8 +37,10 @@
   } from './note-extensions';
   import {
     byline,
+    canonicalizeHighlightComments,
     highlightBlocks,
     mergeNote,
+    preserveActiveHighlight,
     renderNote,
     toggleTaskInMarkdown,
   } from './note-markdown';
@@ -81,6 +86,7 @@
   let error = $state('');
   let revision = $state(0);
   let consumedUpdate: number | undefined;
+  let lastPersisted = '';
 
   let html = $derived(
     mode === 'Edit' || mode === 'Source'
@@ -231,6 +237,13 @@
       annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)],
       effects: view.scrollSnapshot(),
     });
+    const safePos = clampSelectionOutOfProtected(view.state);
+    if (safePos !== null) {
+      view.dispatch({
+        selection: { anchor: safePos },
+        annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)],
+      });
+    }
     content = next;
   }
 
@@ -258,14 +271,23 @@
     let active = true;
     const initialUpdate = untrack(() => externalUpdate?.nonce);
     consumedUpdate = initialUpdate;
+    lastPersisted = '';
     ready = false;
     status = 'saved';
     error = '';
     content = '';
 
     function accept(next: string) {
-      if (active)
-        applyContent(view, controller.accept(next.replace(/\r\n?/g, '\n'), mergeNote));
+      if (!active) return;
+      const incoming = next.replace(/\r\n?/g, '\n');
+      const activeId = activeHighlightCommentBlockId(view.state);
+      const merged = controller.accept(incoming, (base, draft, inc) =>
+        preserveActiveHighlight(draft, activeId, mergeNote(base, draft, inc)),
+      );
+      applyContent(
+        view,
+        preserveActiveHighlight(view.state.doc.toString(), activeId, merged),
+      );
     }
 
     const controller = documentSave(
@@ -297,10 +319,15 @@
             source.highlights.map((highlight) => [highlight.id, source.id] as const),
           ),
         );
-        if (latest !== previous) accept(latest);
-        if (next !== latest) {
-          controller.markWriting(next);
-          await window.maple.notes.write(path, next);
+        const diskNext = canonicalizeHighlightComments(
+          next,
+          new Set(changed.map((block) => block.id)),
+        );
+        if (latest !== previous && latest !== lastPersisted) accept(latest);
+        if (diskNext !== latest) {
+          controller.markWriting(diskNext);
+          lastPersisted = diskNext;
+          await window.maple.notes.write(path, diskNext);
         }
         for (const block of changed) {
           const sourceId = index.get(block.id);
@@ -371,6 +398,13 @@
             )
               return;
             content = update.state.doc.toString();
+            if (
+              update.transactions.every((transaction) =>
+                transaction.annotation(noteEphemeralEdit),
+              )
+            )
+              return;
+            lastPersisted = '';
             controller.edit(content);
           }),
         ],
@@ -445,12 +479,19 @@
     )
       return;
     consumedUpdate = update.nonce;
-    untrack(() =>
+    untrack(() => {
+      const incoming = update.content.replace(/\r\n?/g, '\n');
+      if (lastPersisted && incoming === lastPersisted) return;
+      lastPersisted = '';
+      const activeId = activeHighlightCommentBlockId(view.state);
+      const merged = controller.accept(incoming, (base, draft, inc) =>
+        preserveActiveHighlight(draft, activeId, mergeNote(base, draft, inc)),
+      );
       applyContent(
         view,
-        controller.accept(update.content.replace(/\r\n?/g, '\n'), mergeNote),
-      ),
-    );
+        preserveActiveHighlight(view.state.doc.toString(), activeId, merged),
+      );
+    });
   });
 
   function setMode(choice: Mode) {
@@ -462,10 +503,6 @@
 
   async function blockAction(id: string, action: string) {
     closeOpenMenus();
-    const source = sources.find((candidate) =>
-      candidate.highlights.some((highlight) => highlight.id === id),
-    );
-    if (!source) return;
     try {
       if (action === 'unlink' && editor && save) {
         const block = highlightBlocks(content).find(
@@ -479,7 +516,32 @@
           userEvent: 'delete',
         });
         await save.flush();
-      } else if (action === 'delete') {
+        return;
+      }
+      if (action === 'remove' && editor && save) {
+        const block = highlightBlocks(content).find(
+          (candidate) => candidate.id === id,
+        );
+        if (!block) return;
+        let from = block.start;
+        let to = block.end;
+        if (content.slice(to, to + 2) === '\n\n') to += 2;
+        else if (content.slice(to, to + 1) === '\n') to += 1;
+        else if (from >= 2 && content.slice(from - 2, from) === '\n\n') from -= 2;
+        else if (from >= 1 && content.slice(from - 1, from) === '\n') from -= 1;
+        editor.dispatch({
+          changes: { from, to, insert: '' },
+          annotations: noteInternalEdit.of(true),
+          userEvent: 'delete',
+        });
+        await save.flush();
+        return;
+      }
+      const source = sources.find((candidate) =>
+        candidate.highlights.some((highlight) => highlight.id === id),
+      );
+      if (!source) return;
+      if (action === 'delete') {
         if (save && !(await save.flush())) return;
         await window.maple.highlights.delete(source.id, id);
       } else {
@@ -1021,7 +1083,12 @@
   .note-editor :global(.cm-line.hl-block.hl-meta) {
     padding-top: 2px;
     padding-bottom: 2px;
-    line-height: 1.3;
+    font: 12px/1.35 var(--font-sans, sans-serif);
+    color: var(--muted-foreground);
+  }
+  .note-editor :global(.cm-line.hl-block.hl-meta .page-link) {
+    font-size: 12px;
+    margin-left: -3px;
   }
   .note-editor :global(.cm-line.hl-block.hl-comment) {
     font: 400 13px/1.55 var(--font-sans, sans-serif);
@@ -1096,11 +1163,14 @@
   .note-editor :global(.note-block-actions button:hover) {
     background: var(--accent);
   }
+  .note-editor :global(.note-block-actions button.note-block-action-destructive) {
+    color: var(--destructive);
+  }
   .note-editor :global(.note-block-actions span) {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 0;
+    gap: 8px;
+    padding: 3px 2px;
   }
   .note-editor :global(.note-block-actions span button) {
     width: 14px;
@@ -1109,11 +1179,18 @@
     border-radius: 50%;
     box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.14);
   }
+  :global(.dark) .note-editor :global(.note-block-actions span button) {
+    box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.16);
+  }
+  .note-editor :global(.note-block-actions span button[data-active]) {
+    outline: 2px solid var(--dot, var(--foreground));
+    outline-offset: 2px;
+  }
 
   /* Citations, orphan labels & hover cards */
   .note-editor :global(.note-orphan-label) {
     color: var(--muted-foreground);
-    font: 11px var(--font-sans, sans-serif);
+    font: 500 12px/1.35 var(--font-sans, sans-serif);
   }
   .note-editor :global(.note-citation) {
     color: var(--maple-link);
@@ -1292,8 +1369,16 @@
     padding: 0;
     color: var(--foreground);
   }
-  .note-prose :global(.hl-block blockquote ~ p) {
+  .note-prose :global(.hl-block blockquote ~ :is(p, ul, ol)) {
     font: 13px/1.55 var(--font-sans, sans-serif);
     color: color-mix(in oklab, var(--foreground) 86%, transparent);
+  }
+  .note-prose :global(.hl-block p:has(> .page-link, > .note-orphan-label)) {
+    margin-top: 4px;
+    font: 12px/1.35 var(--font-sans, sans-serif);
+    color: var(--muted-foreground);
+  }
+  .note-prose :global(.hl-block p:has(> .page-link, > .note-orphan-label) + *) {
+    margin-top: 8px;
   }
 </style>

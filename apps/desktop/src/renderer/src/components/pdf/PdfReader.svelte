@@ -633,8 +633,15 @@
     if (!(event.target instanceof Node)) return;
     if (overflow && !overflow.contains(event.target)) overflow.open = false;
     if (peek && !peekElement?.contains(event.target)) closePeek();
-    if (showCitedRefs && !(event.target instanceof Element && event.target.closest('[data-highlight-popup]'))) {
+    const inPopup =
+      event.target instanceof Element &&
+      Boolean(event.target.closest('[data-highlight-popup]'));
+    if (showCitedRefs && !inPopup) {
       showCitedRefs = false;
+    }
+    if (popup && !inPopup && !scroll?.contains(event.target)) {
+      if (composer) saveComment();
+      dismiss();
     }
   }
 
@@ -748,8 +755,20 @@
   }
 
   function saveComment() {
-    if (!composer || busy) return;
-    void saveHighlight(popup?.highlight?.color ?? color, annotation);
+    if (!composer || busy || !popup) return;
+    const trimmed = annotation.trim();
+    if (!popup.highlight && !trimmed) {
+      composer = false;
+      return;
+    }
+    if (
+      popup.highlight &&
+      trimmed === (popup.highlight.annotation ?? '').trim()
+    ) {
+      composer = false;
+      return;
+    }
+    void saveHighlight(popup.highlight?.color ?? color, annotation);
   }
 
   function toggleFind(open = !findOpen) {

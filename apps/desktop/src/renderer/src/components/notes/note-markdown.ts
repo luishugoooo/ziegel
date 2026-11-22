@@ -220,15 +220,63 @@ const escapeHtml = (value: string) =>
       })[char] ?? char,
   );
 
-export function highlightActions(id: string) {
+export function canonicalizeHighlightComments(
+  markdown: string,
+  blockIds?: ReadonlySet<string>,
+): string {
+  const blocks = highlightBlocks(markdown);
+  if (!blocks.length) return markdown;
+  let result = markdown;
+  for (const block of [...blocks].reverse()) {
+    const hasEmptyPadding =
+      block.annotation.length === 0 && block.bodyEnd > block.metaEnd + 1;
+    const shouldNormalize =
+      hasEmptyPadding || (blockIds ? blockIds.has(block.id) : true);
+    if (!shouldNormalize) continue;
+    const canonical = block.annotation ? `\n\n${block.annotation}\n` : '\n';
+    if (result.slice(block.metaEnd, block.bodyEnd) === canonical) continue;
+    result =
+      result.slice(0, block.metaEnd) + canonical + result.slice(block.bodyEnd);
+  }
+  return result;
+}
+
+export function preserveActiveHighlight(
+  draft: string,
+  activeBlockId: string | null,
+  incoming: string,
+): string {
+  if (!activeBlockId || draft === incoming) return incoming;
+  const local = highlightBlocks(draft).find((b) => b.id === activeBlockId);
+  if (!local) return incoming;
+  const remote = highlightBlocks(incoming).find((b) => b.id === activeBlockId);
+  if (!remote) return incoming;
+  if (
+    draft.slice(local.start, local.metaEnd) !==
+      incoming.slice(remote.start, remote.metaEnd) ||
+    local.annotation !== remote.annotation
+  ) {
+    return incoming;
+  }
+  const localText = draft.slice(local.start, local.end);
+  if (incoming.slice(remote.start, remote.end) === localText) return incoming;
+  return (
+    incoming.slice(0, remote.start) + localText + incoming.slice(remote.end)
+  );
+}
+
+export function highlightActions(id: string, color?: HighlightColor) {
   const block = escapeHtml(id);
+  if (!color) {
+    return `<details class="note-block-actions"><summary aria-label="Highlight options">⋯</summary><div><button type="button" data-action="unlink" data-block="${block}">Unlink</button><button type="button" class="note-block-action-destructive" data-action="remove" data-block="${block}">Remove block</button></div></details>`;
+  }
   const swatchButtons = swatches
     .map(
       (name) =>
-        `<button type="button" data-action="${name}" data-block="${block}" aria-label="Change to ${name}" style="background:var(--hl-${name})"></button>`,
+        `<button type="button" data-action="${name}" data-block="${block}" aria-label="Change to ${name}" aria-pressed="${color === name}"${color === name ? ' data-active' : ''} style="--dot:var(--hl-${name});background:var(--hl-${name})"></button>`,
     )
     .join('');
-  return `<details class="note-block-actions"><summary aria-label="Highlight options">⋯</summary><div>Change color<span>${swatchButtons}</span><button type="button" data-action="unlink" data-block="${block}">Unlink</button><button type="button" data-action="delete" data-block="${block}">Delete highlight</button></div></details>`;
+  return `<details class="note-block-actions"><summary aria-label="Highlight options">⋯</summary><div>Change color<span>${swatchButtons}</span><button type="button" data-action="unlink" data-block="${block}">Unlink</button><button type="button" class="note-block-action-destructive" data-action="delete" data-block="${block}">Delete highlight</button></div></details>`;
 }
 
 function sourceChip(source: SourceItem) {
@@ -376,13 +424,16 @@ function createNoteParser(
   sources: SourceItem[],
   linkedSourceId?: string,
   nextTaskIndex?: () => number,
+  onOrphanLink?: () => boolean,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
     const link = parseMapleLink(url);
-    return link
-      ? `<button type="button" class="page-link" data-maple="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`
-      : '';
+    if (!link) return '';
+    if (onOrphanLink?.()) {
+      return '<span class="note-orphan-label">Highlight removed</span>';
+    }
+    return `<button type="button" class="page-link" data-maple="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`;
   }
   return new Marked({
     gfm: true,
@@ -478,17 +529,35 @@ export function renderNote(
   linkedSourceId?: string,
 ) {
   let taskCounter = 0;
-  const parser = createNoteParser(sources, linkedSourceId, () => taskCounter++);
+  let inOrphan = false;
+  let orphanLinkRendered = false;
+  const parser = createNoteParser(
+    sources,
+    linkedSourceId,
+    () => taskCounter++,
+    () => {
+      if (!inOrphan) return false;
+      orphanLinkRendered = true;
+      return true;
+    },
+  );
   const colors = highlightColors(sources);
   const parse = (text: string) => parser.parse(text, { async: false });
   let html = '';
   let offset = 0;
   for (const block of highlightBlocks(markdown)) {
     const color = colors.get(block.id);
-    let body = markdown.slice(block.bodyStart, block.bodyEnd);
-    if (!color) body = body.replace(pageLinks, '<!-- removed -->');
+    const body = markdown.slice(block.bodyStart, block.bodyEnd);
     html += parse(markdown.slice(offset, block.start));
-    html += `<section class="hl-block" ${color ? `data-color="${escapeHtml(color)}"` : 'data-orphan'}>${color ? highlightActions(block.id) : ''}${parse(body)}${color ? '' : '<span class="note-orphan-label">Highlight removed</span>'}</section>`;
+    inOrphan = !color;
+    orphanLinkRendered = false;
+    const renderedBody = parse(body);
+    inOrphan = false;
+    const fallbackLabel =
+      !color && !orphanLinkRendered
+        ? '<span class="note-orphan-label">Highlight removed</span>'
+        : '';
+    html += `<section class="hl-block" ${color ? `data-color="${escapeHtml(color)}"` : 'data-orphan'}>${highlightActions(block.id, color)}${renderedBody}${fallbackLabel}</section>`;
     offset = block.end;
   }
   return html + parse(markdown.slice(offset));
