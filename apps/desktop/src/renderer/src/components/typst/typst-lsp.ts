@@ -4,6 +4,7 @@ import {
   closeCompletion,
   completionStatus,
   snippet,
+  startCompletion,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import {
@@ -29,6 +30,7 @@ import type {
 } from '../../../../shared/ipc';
 import { isMac } from '../../lib/platform';
 import { citationContext, unresolvedReference } from './typst-language';
+import { typstSnippetSource } from './typst-snippets';
 
 export function lspPosition(state: EditorState, offset: number): TypstPosition {
   const line = state.doc.lineAt(offset);
@@ -284,6 +286,7 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
     autocompletion({
       icons: false,
       override: [
+        typstSnippetSource,
         async (context) => {
           if (suppressLspCompletion(context.state)) return null;
           const word = context.matchBefore(/[\w-]+/);
@@ -417,6 +420,18 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
       ]),
     ),
     EditorView.domEventHandlers({
+      keydown(event, view) {
+        // Match the physical Space key even when the layout reports a different character.
+        if (
+          event.code !== 'Space' ||
+          !event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.shiftKey
+        )
+          return false;
+        return startCompletion(view);
+      },
       mousedown(event, view) {
         if (event.button !== 0 || !(isMac ? event.metaKey : event.ctrlKey))
           return false;

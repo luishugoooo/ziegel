@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorState } from '@codemirror/state';
 import {
   diagnosticRange,
@@ -12,6 +13,7 @@ import {
   lspPosition,
   suppressLspCompletion,
 } from '../src/renderer/src/components/typst/typst-lsp';
+import { typstSnippetSource } from '../src/renderer/src/components/typst/typst-snippets';
 
 describe('Typst editor LSP helpers', () => {
   test('round trips UTF-16 offsets across lines, including surrogate pairs', () => {
@@ -70,6 +72,35 @@ describe('Typst editor LSP helpers', () => {
     expect(suppressed('#str')).toBe(false);
     expect(suppressed('// @brown')).toBe(false);
     expect(suppressed('"@brown')).toBe(false);
+  });
+
+  test('offers Typst snippets after a markup hash and preserves the hash', async () => {
+    const doc = '#ta';
+    const state = EditorState.create({ doc, extensions: typstLanguage });
+    const result = await typstSnippetSource(
+      new CompletionContext(state, doc.length, false),
+    );
+    expect(result?.from).toBe(1);
+    expect(result?.options.map(({ label }) => label)).toContain('table');
+  });
+
+  test('omits snippets in prose, citations, comments, strings, and math', async () => {
+    for (const doc of [
+      'table',
+      '@table',
+      '// #ta',
+      '/* #ta',
+      '"#ta',
+      '$#ta',
+      '\\#ta',
+    ]) {
+      const state = EditorState.create({ doc, extensions: typstLanguage });
+      expect(
+        await typstSnippetSource(
+          new CompletionContext(state, doc.length, true),
+        ),
+      ).toBeNull();
+    }
   });
 
   test('maps full multi-line diagnostics and excludes other files', () => {
