@@ -166,6 +166,12 @@ export interface NoscoSettings {
 
 export interface AppSettings extends NoscoSettings {
   projectsDir?: string;
+  setupCompleted?: boolean;
+}
+
+export interface SetupState {
+  completed: boolean;
+  nosco?: NoscoAvailability;
 }
 
 export interface ProjectsDirInfo {
@@ -398,6 +404,10 @@ export interface MapleApi {
     install(tool: ToolchainId): Promise<NoscoAvailability>;
     uninstall(tool: ToolchainId): Promise<void>;
     onProgress(listener: (event: ToolchainProgressEvent) => void): () => void;
+  };
+  setup: {
+    getState(): Promise<SetupState>;
+    complete(): Promise<void>;
   };
   connector: {
     status(): Promise<ConnectorStatusResponse>;

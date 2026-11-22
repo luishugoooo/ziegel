@@ -1,5 +1,24 @@
 import type { ToolchainProgressEvent } from '../../../shared/ipc';
 
+export function toolchainProgressPercent(
+  event: ToolchainProgressEvent | null,
+): number | null {
+  if (!event) return null;
+  if (event.stage === 'done') return 100;
+  if (
+    event.stage === 'downloading' &&
+    event.totalBytes &&
+    event.totalBytes > 0 &&
+    event.receivedBytes !== undefined
+  ) {
+    return Math.min(
+      100,
+      Math.max(0, Math.round((event.receivedBytes / event.totalBytes) * 100)),
+    );
+  }
+  return null;
+}
+
 export function formatToolchainProgress(
   event: ToolchainProgressEvent | null,
   fallback = 'Installing…',
@@ -7,18 +26,8 @@ export function formatToolchainProgress(
   if (!event) return fallback;
   if (event.stage === 'downloading') {
     const label = event.message ?? 'Downloading…';
-    if (
-      event.totalBytes &&
-      event.totalBytes > 0 &&
-      event.receivedBytes !== undefined
-    ) {
-      const percent = Math.min(
-        100,
-        Math.round((event.receivedBytes / event.totalBytes) * 100),
-      );
-      return `${label} ${percent}%`;
-    }
-    return label;
+    const percent = toolchainProgressPercent(event);
+    return percent !== null ? `${label} ${percent}%` : label;
   }
   if (event.stage === 'verifying') return event.message ?? 'Verifying…';
   if (event.stage === 'extracting') return event.message ?? 'Extracting…';

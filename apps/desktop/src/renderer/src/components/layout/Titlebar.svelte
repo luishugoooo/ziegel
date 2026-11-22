@@ -8,25 +8,32 @@
   import MapleMark from '../ui/MapleMark.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
 
-  let { newProject, openProject, openSettings, openPalette, connectorReady }:
-    { newProject: () => void; openProject: () => void; openSettings: () => void; openPalette: () => void; connectorReady: boolean | null } = $props();
-  let project = $derived(workbench.snapshot?.project.meta);
-  let items = $derived<MenuEntry[]>([
-    ...workbench.recentProjects.map((entry): MenuEntry => ({
-      label: entry.name,
-      icon: entry.id === project?.id ? Check : undefined,
-      disabled: workbench.loading,
-      action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.maple.projects.openRecent(entry.id)); },
-    })),
-    ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
-    { label: 'New project…', action: newProject, disabled: workbench.loading },
-    { label: 'Open project…', action: openProject, disabled: workbench.loading },
-    { label: 'Reveal folder', action: () => void workbench.run(() => window.maple.shell.revealProject()), disabled: !project },
-    ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
-    { separator: true },
-    { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
-    { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
-  ]);
+  let { newProject, openProject, openSettings, openPalette, connectorReady, setupActive = false }:
+    { newProject: () => void; openProject: () => void; openSettings: () => void; openPalette: () => void; connectorReady: boolean | null; setupActive?: boolean } = $props();
+  let project = $derived(setupActive ? undefined : workbench.snapshot?.project.meta);
+  let items = $derived<MenuEntry[]>(
+    setupActive
+      ? [
+          { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
+          { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
+        ]
+      : [
+          ...workbench.recentProjects.map((entry): MenuEntry => ({
+            label: entry.name,
+            icon: entry.id === project?.id ? Check : undefined,
+            disabled: workbench.loading,
+            action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.maple.projects.openRecent(entry.id)); },
+          })),
+          ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
+          { label: 'New project…', action: newProject, disabled: workbench.loading },
+          { label: 'Open project…', action: openProject, disabled: workbench.loading },
+          { label: 'Reveal folder', action: () => void workbench.run(() => window.maple.shell.revealProject()), disabled: !project },
+          ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
+          { separator: true },
+          { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
+          { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
+        ],
+  );
 </script>
 
 <header class="chrome window-drag flex h-9 shrink-0 items-stretch border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
@@ -35,7 +42,7 @@
     class:pl-[70px]={isMac}
     style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label="Switch project" title={project?.name ?? 'Maple'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
+    <DropdownMenu label={setupActive ? 'Maple menu' : 'Switch project'} title={project?.name ?? 'Maple'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
       {#snippet trigger()}
         <MapleMark class="shrink-0" />
         <span class="truncate font-medium">{project?.name ?? 'Maple'}</span>
@@ -53,11 +60,13 @@
     {/if}
   </div>
   <div class="flex min-w-0 flex-1 items-center justify-center px-4">
-    <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border bg-background/60 px-2 text-xs font-normal text-muted-foreground" onclick={openPalette}>
-      <Search size={14} strokeWidth={1.75} class="shrink-0" />
-      <span class="truncate">Search or run a command</span>
-      <kbd class="ml-auto text-2xs">{formatShortcut('K')}</kbd>
-    </Button>
+    {#if !setupActive}
+      <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border bg-background/60 px-2 text-xs font-normal text-muted-foreground" onclick={openPalette}>
+        <Search size={14} strokeWidth={1.75} class="shrink-0" />
+        <span class="truncate">Search or run a command</span>
+        <kbd class="ml-auto text-2xs">{formatShortcut('K')}</kbd>
+      </Button>
+    {/if}
   </div>
   <div class="flex shrink-0 items-center px-2">
     <Tooltip label={connectorReady === null ? 'Checking Browser Connector' : connectorReady ? 'Browser Connector listening on 127.0.0.1:24816' : 'Browser Connector unavailable'}>
