@@ -24,7 +24,6 @@
     "format": "biome format --write .",
     "check": "biome check . --error-on-warnings",
     "setup:tinymist": "bun run --cwd apps/desktop setup:tinymist",
-    "setup:worktree": "sh scripts/setup-worktree.sh",
     "package:desktop": "bun run build:shared && bun run --cwd apps/desktop package",
     "postinstall": "bun run --cwd apps/desktop install-electron"
   },
