@@ -425,7 +425,7 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row', node.isMain && 'font-medium', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')}
+            class={cn('maple-sidebar-row', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:padding-left={`${8 + level * 12}px`}
             onclick={() => workbench.openTab(tab, { preview: true })}
             ondblclick={() => workbench.openTab(tab)}
@@ -455,8 +455,7 @@
       </ContextMenu.Portal>
     </ContextMenu.Root>
   {:else}
-    {@const tab = node.isImage ? { kind: 'typst-asset' as const, filePath: node.path } : null}
-    {@const selected = Boolean(tab && workbench.activeTab?.kind === 'typst-asset' && workbench.activeTab.filePath === node.path)}
+    {@const selected = node.isImage && workbench.activeTab?.kind === 'typst-asset' && workbench.activeTab.filePath === node.path}
     {@const Icon = node.isImage ? Image : FileText}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
@@ -465,7 +464,7 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row', tab && workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')}
+            class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:padding-left={`${8 + level * 12}px`}
             onclick={() => workbench.openTypstAsset(node.path, true)}
             ondblclick={() => workbench.openTypstAsset(node.path, false)}

@@ -8,8 +8,11 @@
 
   let { source, level, collectionId, trail }:
     { source: SourceItem; level: number; collectionId?: string; trail?: string } = $props();
-  let focused = $derived(workbench.activeTab && 'sourceId' in workbench.activeTab && workbench.activeTab.sourceId === source.id);
-  let selected = $derived(workbench.isTabVisible({ kind: 'pdf', sourceId: source.id }) || workbench.isTabVisible({ kind: 'source', sourceId: source.id }));
+  let selected = $derived(
+    workbench.activeTab &&
+      'sourceId' in workbench.activeTab &&
+      workbench.activeTab.sourceId === source.id,
+  );
   let Icon = $derived(source.pdfPath ? FileText : source.type === 'webpage' ? Globe : source.type === 'book' ? Book : File);
   const actions = $derived([
     { label: 'Open PDF', disabled: !source.pdfPath, action: () => workbench.openTab({ kind: 'pdf', sourceId: source.id }) },
@@ -31,7 +34,7 @@
         {...props}
         type="button"
         title={source.title}
-        class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground', focused && 'font-medium')}
+        class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
         style:padding-left={`${8 + level * 12}px`}
         draggable="true"
         onclick={(event) => {

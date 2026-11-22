@@ -28,7 +28,6 @@
     workbench.activeTab?.kind === 'note' &&
       workbench.activeTab.notePath === note.path,
   );
-  let visible = $derived(workbench.isTabVisible(tab));
   let linkedSource = $derived(
     note.sourceId
       ? workbench.snapshot?.project.sources.find(
@@ -120,8 +119,7 @@
         title={note.title}
         class={cn(
           'maple-sidebar-row',
-          visible && 'bg-sidebar-accent text-sidebar-accent-foreground',
-          selected && 'font-medium',
+          selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
         style:padding-left={`${8 + level * 12}px`}
         draggable="true"
