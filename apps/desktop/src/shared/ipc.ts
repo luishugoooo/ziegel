@@ -12,8 +12,11 @@ import type {
   SemanticPdfIndex,
   SemanticSearchHit,
   SourceItem,
+  TypstAssetSummary,
   TypstDiagnostic,
+  TypstEntryKind,
   TypstFileSummary,
+  TypstFolderSummary,
 } from '@maple/shared';
 
 export interface ProjectSnapshot {
@@ -21,6 +24,18 @@ export interface ProjectSnapshot {
   path: string;
   notes: NoteSummary[];
   typstFiles: TypstFileSummary[];
+  typstAssets: TypstAssetSummary[];
+  typstFolders: TypstFolderSummary[];
+}
+
+export interface TypstImportItem {
+  path: string;
+  kind: 'typst' | 'asset';
+}
+
+export interface TypstMoveResult {
+  path: string;
+  kind: TypstEntryKind;
 }
 
 export interface ProjectUpdatedEvent {
@@ -325,6 +340,7 @@ export interface MapleApi {
       sourceId: string,
     ): Promise<{ path: string; source: SourceItem }>;
     readPdf(id: string): Promise<Uint8Array | null>;
+    openPdfExternal(id: string): Promise<void>;
   };
   semantic: {
     checkAvailability(): Promise<NoscoAvailability>;
@@ -372,10 +388,20 @@ export interface MapleApi {
   typst: {
     list(): Promise<TypstFileSummary[]>;
     read(path: string): Promise<string>;
+    readAsset(path: string): Promise<Uint8Array>;
     create(path: string, content?: string): Promise<TypstFileSummary>;
+    createFolder(path: string): Promise<TypstFolderSummary>;
     write(path: string, content: string): Promise<TypstFileSummary>;
     rename(path: string, newPath: string): Promise<TypstFileSummary>;
+    move(path: string, newPath: string): Promise<TypstMoveResult>;
     delete(path: string): Promise<void>;
+    importFiles(targetFolder?: string): Promise<TypstImportItem[]>;
+    importPaths(
+      paths: string[],
+      targetFolder?: string,
+    ): Promise<TypstImportItem[]>;
+    openExternal(path: string): Promise<void>;
+    reveal(path: string): Promise<void>;
     exportPdf(path: string): Promise<TypstExportResult | null>;
     lspOpen(path: string, text: string, version: number): Promise<void>;
     lspChange(path: string, text: string, version: number): Promise<void>;

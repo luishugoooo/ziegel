@@ -6,12 +6,13 @@
   import MapleMark from '../ui/MapleMark.svelte';
   import TabBar from './TabBar.svelte';
 
-  let { renderPdf, renderNote, renderTypst, renderTypstPreview, renderSource, renderLibrary }:
+  let { renderPdf, renderNote, renderTypst, renderTypstPreview, renderTypstAsset, renderSource, renderLibrary }:
     {
       renderPdf: Snippet<[string]>;
       renderNote: Snippet<[string]>;
       renderTypst: Snippet<[string]>;
       renderTypstPreview: Snippet<[string]>;
+      renderTypstAsset: Snippet<[string]>;
       renderSource: Snippet<[string]>;
       renderLibrary: Snippet;
     } = $props();
@@ -125,6 +126,9 @@
       {:else if tab.kind === 'typst-preview'}
         {@const filePath = tab.filePath}
         {@render renderTypstPreview(filePath)}
+      {:else if tab.kind === 'typst-asset'}
+        {@const filePath = tab.filePath}
+        {@render renderTypstAsset(filePath)}
       {:else if tab.kind === 'source'}
         {@const sourceId = tab.sourceId}
         {@render renderSource(sourceId)}

@@ -43,6 +43,9 @@ export interface ScenarioProjectState {
   project: ProjectData;
   noteContents: Record<string, string>;
   typstContents: Record<string, string>;
+  typstAssets: Record<string, Uint8Array>;
+  typstFolders: string[];
+  updatedAtByAsset: Record<string, string>;
   pdfs: Record<string, Uint8Array>;
   semanticIndices: Record<string, SemanticPdfIndex>;
   updatedAtByNote: Record<string, string>;
@@ -473,7 +476,23 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
       'typst/main.typ': mainTypst,
       'typst/chapter.typ': chapterTypst,
       'typst/empty.typ': '',
+      'typst/chapters/intro.typ': '= Introduction',
     },
+    typstAssets: {
+      'typst/figures/diagram.svg': new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect x="10" y="10" width="100" height="60" rx="8" fill="#ad543a"/></svg>',
+      ),
+      'typst/styles/custom.csl': new TextEncoder().encode(
+        '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0"><info><title>Maple Author</title><id>https://example.org/maple-author</id></info><citation><layout><text variable="title"/></layout></citation></style>',
+      ),
+    },
+    updatedAtByAsset: {},
+    typstFolders: [
+      'typst/appendix',
+      'typst/chapters',
+      'typst/figures',
+      'typst/styles',
+    ],
     pdfs: {
       'src-vance-2025': SAMPLE_PDF_PRIMARY,
       'src-knuth-1984': SAMPLE_PDF_SECONDARY,
@@ -514,6 +533,9 @@ function buildEmptyProject(): ScenarioProjectState {
     },
     noteContents: {},
     typstContents: {},
+    typstAssets: {},
+    typstFolders: [],
+    updatedAtByAsset: {},
     pdfs: {},
     semanticIndices: {},
     updatedAtByNote: {},
@@ -558,6 +580,11 @@ export function buildTypstSummaries(
     }));
 }
 
+export function typstExtension(name: string) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot) : '';
+}
+
 export function buildProjectSnapshot(
   state: ScenarioProjectState,
 ): ProjectSnapshot {
@@ -566,6 +593,21 @@ export function buildProjectSnapshot(
     path: state.path,
     notes: buildNoteSummaries(state),
     typstFiles: buildTypstSummaries(state),
+    typstAssets: Object.keys(state.typstAssets)
+      .sort((a, b) => a.localeCompare(b))
+      .map((path) => {
+        const name = path.split('/').at(-1) ?? path;
+        return {
+          path,
+          name,
+          extension: typstExtension(name).toLowerCase(),
+          sizeBytes: state.typstAssets[path].byteLength,
+          updatedAt: state.updatedAtByAsset[path] ?? NOW,
+        };
+      }),
+    typstFolders: [...state.typstFolders]
+      .sort((a, b) => a.localeCompare(b))
+      .map((path) => ({ path, name: path.split('/').at(-1) ?? path })),
   };
 }
 

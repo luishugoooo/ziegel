@@ -126,6 +126,26 @@ export interface TypstFileSummary {
   updatedAt: string;
 }
 
+export type TypstEntryKind = 'typst' | 'asset' | 'folder';
+
+export interface TypstAssetSummary {
+  /** Relative to the project root, e.g. typst/figures/plot.png. */
+  path: string;
+  /** Basename including extension, e.g. plot.png. */
+  name: string;
+  /** Lowercase extension including dot (e.g. '.png'), or '' if none. */
+  extension: string;
+  sizeBytes: number;
+  updatedAt: string;
+}
+
+export interface TypstFolderSummary {
+  /** Relative to the project root, e.g. typst/chapters. */
+  path: string;
+  /** Folder basename, e.g. chapters. */
+  name: string;
+}
+
 export interface TypstDiagnostic {
   severity: 'error' | 'warning';
   message: string;

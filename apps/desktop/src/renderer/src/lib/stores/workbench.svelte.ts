@@ -17,6 +17,11 @@ import type {
 
 import { isMac } from '../platform';
 import {
+  isTypstImageAsset,
+  isTypstPathInside,
+  remapTypstPath,
+} from '../typst-tree';
+import {
   clampSplitRatio,
   loadWorkspaceLayout,
   saveWorkspaceLayout,
@@ -48,9 +53,20 @@ export type PaneId = 'left' | 'right';
 export type Tab =
   | { kind: 'pdf' | 'source'; sourceId: string }
   | { kind: 'note'; notePath: string }
-  | { kind: 'typst' | 'typst-preview'; filePath: string }
+  | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
   | { kind: 'library' };
 export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
+export interface TypstDraftSnapshot {
+  content: string;
+  dirty: boolean;
+  selection: { anchor: number; head: number };
+}
+export interface TypstEditorHandle {
+  flush: () => Promise<boolean>;
+  format: (save: boolean) => Promise<void>;
+  snapshotDraft: () => TypstDraftSnapshot | null;
+  setSaveSuppressed: (suppressed: boolean) => void;
+}
 export interface Pane {
   tabs: OpenTab[];
   activeId: string | null;
@@ -113,10 +129,9 @@ class Workbench {
   >({});
   typstDiagnosticsOpenNonce = $state<Record<string, number>>({});
   typstExporting = $state<Record<string, boolean>>({});
-  private typstEditors = new Map<
-    string,
-    { flush: () => Promise<boolean>; format: (save: boolean) => Promise<void> }
-  >();
+  private typstEditors = new Map<string, TypstEditorHandle>();
+  private pendingTypstDrafts = new Map<string, TypstDraftSnapshot>();
+  private pendingTypstRemaps: Array<{ from: string; to: string }> = [];
   toasts = $state<Toast[]>([]);
   semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
@@ -248,7 +263,10 @@ class Workbench {
       this.typstDiagnosticsOpenNonce = {};
       this.typstExporting = {};
       this.typstEditors.clear();
+      this.pendingTypstDrafts.clear();
+      this.pendingTypstRemaps = [];
     } else if (snapshot && previous) {
+      this.applyMatchingTypstRemaps(previous, snapshot);
       this.closeRemovedTabs(previous, snapshot);
       const sources = new Map(
         snapshot.project.sources.map((source) => [source.id, source]),
@@ -272,6 +290,100 @@ class Workbench {
     if (snapshot && sourcesChanged) void this.refreshCitationGraph();
   }
 
+  private applyMatchingTypstRemaps(
+    previous: ProjectSnapshot,
+    next: ProjectSnapshot,
+  ) {
+    if (!this.pendingTypstRemaps.length) return;
+    const prevPaths = new Set([
+      ...previous.typstFiles.map(({ path }) => path),
+      ...(previous.typstAssets ?? []).map(({ path }) => path),
+      ...(previous.typstFolders ?? []).map(({ path }) => path),
+    ]);
+    const nextPaths = new Set([
+      ...next.typstFiles.map(({ path }) => path),
+      ...(next.typstAssets ?? []).map(({ path }) => path),
+      ...(next.typstFolders ?? []).map(({ path }) => path),
+    ]);
+    const remaining: Array<{ from: string; to: string }> = [];
+    for (const remap of this.pendingTypstRemaps) {
+      const moved =
+        (prevPaths.has(remap.from) ||
+          [...prevPaths].some((path) => path.startsWith(`${remap.from}/`))) &&
+        !nextPaths.has(remap.from) &&
+        (nextPaths.has(remap.to) ||
+          [...nextPaths].some((path) => path.startsWith(`${remap.to}/`)));
+      if (moved) this.remapTypstPaths(remap.from, remap.to);
+      else remaining.push(remap);
+    }
+    this.pendingTypstRemaps = remaining;
+  }
+
+  private remapRecord<T>(
+    record: Record<string, T>,
+    from: string,
+    to: string,
+    transform?: (value: T) => T,
+  ): Record<string, T> {
+    const next: Record<string, T> = {};
+    for (const [key, value] of Object.entries(record)) {
+      const mapped = remapTypstPath(key, from, to) ?? key;
+      next[mapped] = transform ? transform(value) : value;
+    }
+    return next;
+  }
+
+  remapTypstPaths(from: string, to: string) {
+    let changed = false;
+    for (const pane of [this.left, this.right]) {
+      if (!pane) continue;
+      for (const tab of pane.tabs) {
+        if (!('filePath' in tab)) continue;
+        const mapped = remapTypstPath(tab.filePath, from, to);
+        if (!mapped) continue;
+        const oldId = tab.id;
+        tab.filePath = mapped;
+        const newId = tabId(tab);
+        tab.id = newId;
+        if (pane.activeId === oldId) pane.activeId = newId;
+        if (this.draggedTab === oldId) this.draggedTab = newId;
+        changed = true;
+      }
+    }
+    this.typstDiagnostics = this.remapRecord(
+      this.typstDiagnostics,
+      from,
+      to,
+      (diagnostics) =>
+        diagnostics.map((diagnostic) => ({
+          ...diagnostic,
+          file: diagnostic.file
+            ? (remapTypstPath(diagnostic.file, from, to) ?? diagnostic.file)
+            : diagnostic.file,
+          relatedPaths: diagnostic.relatedPaths?.map(
+            (path) => remapTypstPath(path, from, to) ?? path,
+          ),
+        })),
+    );
+    this.typstPreviewStatus = this.remapRecord(
+      this.typstPreviewStatus,
+      from,
+      to,
+      (event) => ({
+        ...event,
+        path: remapTypstPath(event.path, from, to) ?? event.path,
+      }),
+    );
+    this.typstJumpTargets = this.remapRecord(this.typstJumpTargets, from, to);
+    this.typstDiagnosticsOpenNonce = this.remapRecord(
+      this.typstDiagnosticsOpenNonce,
+      from,
+      to,
+    );
+    this.typstExporting = this.remapRecord(this.typstExporting, from, to);
+    if (changed) this.persistLayout();
+  }
+
   private closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
     const knownTabs = (snapshot: ProjectSnapshot) =>
       new Set([
@@ -284,6 +396,9 @@ class Workbench {
           `typst:${path}`,
           `typst-preview:${path}`,
         ]),
+        ...(snapshot.typstAssets ?? [])
+          .filter(({ path }) => isTypstImageAsset(path))
+          .map(({ path }) => `typst-asset:${path}`),
       ]);
     const before = knownTabs(previous);
     const after = knownTabs(next);
@@ -295,6 +410,16 @@ class Workbench {
           this.detachTab(pane, tab.id);
           removed = true;
         }
+      }
+    }
+    const nextTypstPaths = new Set(next.typstFiles.map(({ path }) => path));
+    for (const prev of previous.typstFiles) {
+      if (!nextTypstPaths.has(prev.path)) {
+        delete this.typstDiagnostics[prev.path];
+        delete this.typstPreviewStatus[prev.path];
+        delete this.typstJumpTargets[prev.path];
+        delete this.typstDiagnosticsOpenNonce[prev.path];
+        delete this.typstExporting[prev.path];
       }
     }
     if (removed) this.persistLayout();
@@ -528,15 +653,21 @@ class Workbench {
     );
   }
 
-  jumpToHighlight(sourceId: string, page: number, highlightId?: string) {
-    this.jumpToLocation(sourceId, { page, highlightId });
+  jumpToHighlight(
+    sourceId: string,
+    page: number,
+    highlightId?: string,
+    target: 'sibling' | 'focused' = 'sibling',
+  ) {
+    this.jumpToLocation(sourceId, { page, highlightId }, target);
   }
 
   jumpToLocation(
     sourceId: string,
     location: { page: number; y?: number; highlightId?: string },
+    target: 'sibling' | 'focused' = 'sibling',
   ) {
-    this.openTab({ kind: 'pdf', sourceId }, { target: 'sibling' });
+    this.openTab({ kind: 'pdf', sourceId }, { target });
     this.pdfJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
   }
 
@@ -735,18 +866,132 @@ class Workbench {
     else this.revealTypstSource(path);
   }
 
-  registerTypstEditor(
-    path: string,
-    handles: {
-      flush: () => Promise<boolean>;
-      format: (save: boolean) => Promise<void>;
-    },
-  ) {
+  registerTypstEditor(path: string, handles: TypstEditorHandle) {
     this.typstEditors.set(path, handles);
     return () => {
       if (this.typstEditors.get(path) === handles)
         this.typstEditors.delete(path);
     };
+  }
+
+  takePendingTypstDraft(path: string): TypstDraftSnapshot | undefined {
+    const draft = this.pendingTypstDrafts.get(path);
+    if (draft) this.pendingTypstDrafts.delete(path);
+    return draft;
+  }
+
+  dirtyTypstTabsUnder(targetPath: string): OpenTab[] {
+    return [...this.left.tabs, ...(this.right?.tabs ?? [])].filter(
+      (tab) =>
+        tab.kind === 'typst' &&
+        tab.dirty &&
+        isTypstPathInside(tab.filePath, targetPath),
+    );
+  }
+
+  openTypstAsset(filePath: string, preview = false) {
+    if (isTypstImageAsset(filePath)) {
+      this.openTab({ kind: 'typst-asset', filePath }, { preview });
+    } else {
+      void this.run(() => window.maple.typst.openExternal(filePath));
+    }
+  }
+
+  async moveTypstEntry(from: string, to: string): Promise<boolean> {
+    if (from === to || !this.snapshot || this.loading) return false;
+    const generation = this.generation;
+    const affected: Array<{
+      oldPath: string;
+      newPath: string;
+      handle: TypstEditorHandle;
+    }> = [];
+    for (const [path, handle] of this.typstEditors) {
+      const mapped = remapTypstPath(path, from, to);
+      if (!mapped) continue;
+      const draft = handle.snapshotDraft();
+      if (draft?.dirty) this.pendingTypstDrafts.set(mapped, draft);
+      handle.setSaveSuppressed(true);
+      affected.push({ oldPath: path, newPath: mapped, handle });
+    }
+    const remap = { from, to };
+    this.pendingTypstRemaps.push(remap);
+    try {
+      await window.maple.typst.move(from, to);
+      if (generation !== this.generation) return false;
+      const idx = this.pendingTypstRemaps.indexOf(remap);
+      if (idx >= 0) {
+        this.pendingTypstRemaps.splice(idx, 1);
+        this.remapTypstPaths(from, to);
+      }
+      return true;
+    } catch (error) {
+      const idx = this.pendingTypstRemaps.indexOf(remap);
+      if (idx >= 0) this.pendingTypstRemaps.splice(idx, 1);
+      for (const { newPath, handle } of affected) {
+        this.pendingTypstDrafts.delete(newPath);
+        handle.setSaveSuppressed(false);
+      }
+      throw error;
+    }
+  }
+
+  async deleteTypstEntry(targetPath: string): Promise<boolean> {
+    if (!this.snapshot || this.loading) return false;
+    const suppressed: TypstEditorHandle[] = [];
+    for (const [path, handle] of this.typstEditors) {
+      if (isTypstPathInside(path, targetPath)) {
+        handle.setSaveSuppressed(true);
+        suppressed.push(handle);
+      }
+    }
+    try {
+      await window.maple.typst.delete(targetPath);
+      return true;
+    } catch (error) {
+      for (const handle of suppressed) handle.setSaveSuppressed(false);
+      throw error;
+    }
+  }
+
+  async importTypstPaths(paths: string[], targetFolder = 'typst') {
+    if (!paths.length || !this.snapshot || this.loading) return;
+    const generation = this.generation;
+    await this.run(async () => {
+      const imported = await window.maple.typst.importPaths(
+        paths,
+        targetFolder,
+      );
+      if (generation !== this.generation || !imported.length) return;
+      if (imported.length === 1) {
+        const item = imported[0];
+        if (item.kind === 'typst')
+          this.openTab({ kind: 'typst', filePath: item.path });
+        else if (isTypstImageAsset(item.path))
+          this.openTab({ kind: 'typst-asset', filePath: item.path });
+        this.notify(`Imported ${item.path.slice('typst/'.length)}`, 'success');
+      } else {
+        this.notify(`Imported ${imported.length} files`, 'success');
+      }
+    });
+  }
+
+  async importTypstDialog(targetFolder = 'typst') {
+    if (!this.snapshot || this.loading) return;
+    const generation = this.generation;
+    await this.run(async () => {
+      const imported = await window.maple.typst.importFiles(targetFolder);
+      if (generation !== this.generation || !imported.length) return;
+      if (imported.length === 1) {
+        const item = imported[0];
+        if (item.kind === 'typst')
+          this.openTab({ kind: 'typst', filePath: item.path });
+        else if (isTypstImageAsset(item.path))
+          this.openTab({ kind: 'typst-asset', filePath: item.path });
+        this.notify(`Imported ${item.path.slice('typst/'.length)}`, 'success');
+      } else {
+        this.notify(`Imported ${imported.length} files`, 'success');
+      }
+    });
   }
 
   typstErrorFor(filePath: string) {

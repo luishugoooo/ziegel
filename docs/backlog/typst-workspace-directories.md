@@ -1,6 +1,6 @@
 # Typst Workspace Directories & Assets
 
-**Status:** Planned
+**Status:** Implemented
 
 **Goal:** Support nested folders and arbitrary project assets (`.png`, `.svg`, `.pdf`, `.csl`, data files, etc.) under `typst/**` with full tree management in the sidebar, while staying compatible with `realtime-sync-server.md` and `typst-preview-sync.md`.
 

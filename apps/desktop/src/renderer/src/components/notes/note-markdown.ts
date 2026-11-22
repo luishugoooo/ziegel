@@ -280,7 +280,7 @@ export function highlightActions(id: string, color?: HighlightColor) {
 }
 
 function sourceChip(source: SourceItem) {
-  return `<span class="note-citation-wrap"><button type="button" class="note-citation" aria-label="Citation: ${escapeHtml(source.citekey)}">@${escapeHtml(source.citekey)}</button><span class="note-citation-card"><strong>${escapeHtml(source.title)}</strong><span>${escapeHtml(byline(source))}</span><button type="button" data-source="${escapeHtml(source.id)}">Open PDF</button></span></span>`;
+  return `<span class="note-citation-wrap"><button type="button" class="note-citation" data-source="${escapeHtml(source.id)}" aria-label="Citation: ${escapeHtml(source.citekey)}">@${escapeHtml(source.citekey)}</button><span class="note-citation-card"><strong>${escapeHtml(source.title)}</strong><span>${escapeHtml(byline(source))}</span><button type="button" data-source="${escapeHtml(source.id)}">Open PDF</button></span></span>`;
 }
 
 export type TableAlign = 'left' | 'center' | 'right' | null;

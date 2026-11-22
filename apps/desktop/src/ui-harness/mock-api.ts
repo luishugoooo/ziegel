@@ -11,6 +11,7 @@ import {
   type SourceItem,
   syncSourceNoteMetadata,
   type TypstDiagnostic,
+  type TypstEntryKind,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
@@ -25,6 +26,8 @@ import type {
   SourceUpgradedEvent,
   ToolchainProgressEvent,
   TypstDiagnosticsEvent,
+  TypstImportItem,
+  TypstMoveResult,
   TypstPreviewStatusEvent,
   TypstShowDocumentEvent,
 } from '../shared/ipc';
@@ -37,6 +40,7 @@ import {
   isHarnessScenarioName,
   type ScenarioLayoutSeed,
   type ScenarioProjectState,
+  typstExtension,
 } from './fixtures';
 import { SAMPLE_PDF_PRIMARY } from './sample-pdf';
 
@@ -235,6 +239,162 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     return current;
   }
 
+  function typstKind(
+    current: ScenarioProjectState,
+    path: string,
+  ): TypstEntryKind | undefined {
+    if (Object.hasOwn(current.typstContents, path)) return 'typst';
+    if (Object.hasOwn(current.typstAssets, path)) return 'asset';
+    if (path === 'typst' || current.typstFolders.includes(path))
+      return 'folder';
+  }
+
+  function validateTypstPath(path: string, allowRoot = false) {
+    if (allowRoot && path === 'typst') return;
+    if (
+      !path.startsWith('typst/') ||
+      path
+        .split('/')
+        .some(
+          (part) =>
+            !part ||
+            /[. ]$/.test(part) ||
+            part.startsWith('.maple-') ||
+            /[\\:<>"|?*]/.test(part) ||
+            /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(
+              part,
+            ) ||
+            Array.from(part).some((char) => char.charCodeAt(0) < 32),
+        )
+    )
+      throw new Error(`Invalid project path: ${path}`);
+  }
+
+  function ensureTypstFolders(current: ScenarioProjectState, folder: string) {
+    validateTypstPath(folder, true);
+    const parts = folder.split('/');
+    const paths = parts
+      .slice(1)
+      .map((_, index) => parts.slice(0, index + 2).join('/'));
+    for (const path of paths) {
+      const kind = typstKind(current, path);
+      if (kind && kind !== 'folder')
+        throw new Error(`Unexpected file type: ${path}`);
+    }
+    for (const path of paths)
+      if (!current.typstFolders.includes(path)) current.typstFolders.push(path);
+  }
+
+  function rewriteTypstPaths<T>(
+    entries: Record<string, T>,
+    path: string,
+    newPath?: string,
+  ) {
+    for (const entry of Object.keys(entries)) {
+      if (entry !== path && !entry.startsWith(`${path}/`)) continue;
+      const value = entries[entry];
+      delete entries[entry];
+      if (newPath !== undefined)
+        entries[newPath + entry.slice(path.length)] = value;
+    }
+  }
+
+  function moveTypst(path: string, newPath: string): TypstMoveResult {
+    validateTypstPath(path);
+    validateTypstPath(newPath);
+    const current = requireProject();
+    const kind = typstKind(current, path);
+    if (!kind) throw new Error(`File not found: ${path}`);
+    if (path === newPath) return { path, kind };
+    if (kind === 'folder' && newPath.startsWith(`${path}/`))
+      throw new Error('Cannot move a folder into itself or a subfolder.');
+    if (typstKind(current, newPath))
+      throw new Error(
+        `${kind === 'folder' ? 'Folder' : 'File'} already exists: ${newPath}`,
+      );
+    ensureTypstFolders(current, newPath.slice(0, newPath.lastIndexOf('/')));
+
+    const resultKind =
+      kind === 'folder'
+        ? 'folder'
+        : typstExtension(newPath.split('/').at(-1) ?? '').toLowerCase() ===
+            '.typ'
+          ? 'typst'
+          : 'asset';
+    if (kind === resultKind) {
+      rewriteTypstPaths(current.typstContents, path, newPath);
+      rewriteTypstPaths(current.typstAssets, path, newPath);
+      rewriteTypstPaths(current.updatedAtByTypst, path, newPath);
+      rewriteTypstPaths(current.updatedAtByAsset, path, newPath);
+      current.typstFolders = current.typstFolders.map((folder) =>
+        folder === path || folder.startsWith(`${path}/`)
+          ? newPath + folder.slice(path.length)
+          : folder,
+      );
+    } else if (kind === 'typst') {
+      current.typstAssets[newPath] = new TextEncoder().encode(
+        current.typstContents[path],
+      );
+      current.updatedAtByAsset[newPath] =
+        current.updatedAtByTypst[path] ?? nowIso();
+      delete current.typstContents[path];
+      delete current.updatedAtByTypst[path];
+    } else {
+      current.typstContents[newPath] = new TextDecoder().decode(
+        current.typstAssets[path],
+      );
+      current.updatedAtByTypst[newPath] =
+        current.updatedAtByAsset[path] ?? nowIso();
+      delete current.typstAssets[path];
+      delete current.updatedAtByAsset[path];
+    }
+    emitProjectUpdated();
+    return { path: newPath, kind: resultKind };
+  }
+
+  function importTypstPaths(
+    paths: string[],
+    targetFolder = 'typst',
+  ): TypstImportItem[] {
+    const current = requireProject();
+    validateTypstPath(targetFolder, true);
+    if (!paths.length) return [];
+    const names = paths.map((source) => {
+      const name = source.split(/[\\/]/).at(-1) ?? '';
+      validateTypstPath(`${targetFolder}/${name}`);
+      return name;
+    });
+    ensureTypstFolders(current, targetFolder);
+    const imported = names.map((name): TypstImportItem => {
+      const extension = typstExtension(name);
+      const stem = name.slice(0, name.length - extension.length);
+      let path = `${targetFolder}/${name}`;
+      let suffix = 2;
+      while (typstKind(current, path))
+        path = `${targetFolder}/${stem}-${suffix++}${extension}`;
+      if (extension.toLowerCase() === '.typ') {
+        current.typstContents[path] = `// Imported ${name} in the UI harness`;
+        current.updatedAtByTypst[path] = nowIso();
+        return { path, kind: 'typst' };
+      }
+      current.typstAssets[path] =
+        extension.toLowerCase() === '.pdf'
+          ? new Uint8Array(SAMPLE_PDF_PRIMARY)
+          : new Uint8Array();
+      current.updatedAtByAsset[path] = nowIso();
+      return { path, kind: 'asset' };
+    });
+    emitProjectUpdated();
+    return imported;
+  }
+
+  function resolveMockTypstPath(path: string) {
+    validateTypstPath(path, true);
+    const current = requireProject();
+    if (!typstKind(current, path)) throw new Error(`File not found: ${path}`);
+    return `${current.path}/${path}`;
+  }
+
   function emitProjectUpdated(override?: ProjectSnapshot | null): void {
     const current = activeProject();
     const snapshot =
@@ -316,6 +476,9 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             },
             noteContents: {},
             typstContents: {},
+            typstAssets: {},
+            typstFolders: [],
+            updatedAtByAsset: {},
             pdfs: {},
             semanticIndices: {},
             updatedAtByNote: {},
@@ -800,6 +963,20 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           // Always return a fresh copy so PDF.js worker transfer cannot detach stored bytes.
           return bytes ? new Uint8Array(bytes) : null;
         }),
+      openPdfExternal: (id) =>
+        withLatency('sources.openPdfExternal', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          if (!source.pdfPath)
+            throw new Error('No PDF attached to this source.');
+          if (!current.pdfs[id])
+            throw new Error('The attached PDF could not be found.');
+          externalLinks.push({
+            url: `${current.path}/${source.pdfPath}`,
+            at: Date.now(),
+          });
+        }),
     },
 
     semantic: {
@@ -1069,12 +1246,35 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           return current.typstContents[path];
         }),
 
+      readAsset: (path) =>
+        withLatency('typst.readAsset', () => {
+          validateTypstPath(path);
+          const current = requireProject();
+          if (Object.hasOwn(current.typstContents, path))
+            return new TextEncoder().encode(current.typstContents[path]);
+          const bytes = current.typstAssets[path];
+          if (!bytes) throw new Error(`File not found: ${path}`);
+          return new Uint8Array(bytes);
+        }),
+
+      createFolder: (path) =>
+        withLatency('typst.createFolder', () => {
+          validateTypstPath(path);
+          const current = requireProject();
+          if (current.typstFolders.includes(path))
+            throw new Error(`Folder already exists: ${path}`);
+          ensureTypstFolders(current, path);
+          emitProjectUpdated();
+          return { path, name: path.split('/').at(-1) ?? path };
+        }),
+
       create: (path, content = '') =>
         withLatency('typst.create', () => {
           const current = requireProject();
-          if (path in current.typstContents) {
+          validateTypstPath(path);
+          if (typstKind(current, path))
             throw new Error(`Typst file already exists: ${path}`);
-          }
+          ensureTypstFolders(current, path.slice(0, path.lastIndexOf('/')));
           current.typstContents[path] = content;
           current.updatedAtByTypst[path] = nowIso();
           emitProjectUpdated();
@@ -1107,14 +1307,12 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
       rename: (path, newPath) =>
         withLatency('typst.rename', () => {
           const current = requireProject();
-          if (!(path in current.typstContents)) {
-            throw new Error(`Typst file not found: ${path}`);
-          }
-          current.typstContents[newPath] = current.typstContents[path];
-          delete current.typstContents[path];
-          current.updatedAtByTypst[newPath] = nowIso();
-          delete current.updatedAtByTypst[path];
-          emitProjectUpdated();
+          if (
+            typstKind(current, path) !== 'typst' ||
+            !newPath.toLowerCase().endsWith('.typ')
+          )
+            throw new Error(`Invalid Typst file rename: ${path} to ${newPath}`);
+          moveTypst(path, newPath);
           const summary = buildTypstSummaries(current).find(
             (item) => item.path === newPath,
           );
@@ -1122,12 +1320,43 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           return summary;
         }),
 
+      move: (path, newPath) =>
+        withLatency('typst.move', () => moveTypst(path, newPath)),
+
       delete: (path) =>
         withLatency('typst.delete', () => {
+          validateTypstPath(path);
           const current = requireProject();
-          delete current.typstContents[path];
-          delete current.updatedAtByTypst[path];
+          if (!typstKind(current, path))
+            throw new Error(`File not found: ${path}`);
+          rewriteTypstPaths(current.typstContents, path);
+          rewriteTypstPaths(current.typstAssets, path);
+          rewriteTypstPaths(current.updatedAtByTypst, path);
+          rewriteTypstPaths(current.updatedAtByAsset, path);
+          current.typstFolders = current.typstFolders.filter(
+            (folder) => folder !== path && !folder.startsWith(`${path}/`),
+          );
           emitProjectUpdated();
+        }),
+
+      importFiles: () => withLatency('typst.importFiles', () => []),
+
+      importPaths: (paths, targetFolder) =>
+        withLatency('typst.importPaths', () =>
+          importTypstPaths(paths, targetFolder),
+        ),
+
+      openExternal: (path) =>
+        withLatency('typst.openExternal', () => {
+          externalLinks.push({
+            url: resolveMockTypstPath(path),
+            at: Date.now(),
+          });
+        }),
+
+      reveal: (path) =>
+        withLatency('typst.reveal', () => {
+          resolveMockTypstPath(path);
         }),
 
       exportPdf: (path) =>

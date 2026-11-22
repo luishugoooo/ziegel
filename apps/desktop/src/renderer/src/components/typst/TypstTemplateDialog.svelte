@@ -35,7 +35,10 @@
     type TypstTemplateOptions,
   } from './typst-template';
 
-  let { open = $bindable(false) }: { open?: boolean } = $props();
+  let {
+    open = $bindable(false),
+    initialFolder = '',
+  }: { open?: boolean; initialFolder?: string } = $props();
 
   let fileName = $state('main');
   let options = $state<TypstTemplateOptions>(createDefaultTemplateOptions());
@@ -70,9 +73,25 @@
     if (isOpen && !wasOpen) {
       untrack(() => {
         session++;
-        fileName = suggestTypstFileName(
-          workbench.snapshot?.typstFiles.map(({ path }) => path) ?? [],
-        );
+        const existingPaths =
+          workbench.snapshot?.typstFiles.map(({ path }) => path) ?? [];
+        const folderPrefix = initialFolder.replace(/^typst\/?/, '').replace(/\/+$/, '');
+        if (folderPrefix) {
+          const used = new Set(existingPaths.map((path) => path.toLowerCase()));
+          let suggested = `${folderPrefix}/section`;
+          if (used.has(`typst/${suggested}.typ`)) {
+            for (let index = 2; ; index++) {
+              const candidate = `${folderPrefix}/section-${index}`;
+              if (!used.has(`typst/${candidate}.typ`)) {
+                suggested = candidate;
+                break;
+              }
+            }
+          }
+          fileName = suggested;
+        } else {
+          fileName = suggestTypstFileName(existingPaths);
+        }
         options = createDefaultTemplateOptions(loadSavedTemplateDefaults());
         busy = false;
         error = '';

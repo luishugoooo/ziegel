@@ -1,7 +1,8 @@
 <script lang="ts">
   import { formatShortcut } from '../../lib/platform';
-  import { BookOpen, Columns2, Ellipsis, Eye, FileCode2, Library, NotebookText, Pencil, X } from 'lucide-svelte';
+  import { BookOpen, Columns2, Ellipsis, Eye, FileCode2, Image, Library, NotebookText, Pencil, X } from 'lucide-svelte';
   import { type OpenTab, type Pane, type PaneId, siblingPane, workbench } from '../../lib/stores/workbench.svelte';
+  import { disambiguateTabPaths } from '../../lib/typst-tree';
   import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
@@ -13,17 +14,55 @@
   let tabsWidth = $state(0);
   let scrollLeft = $state(0);
   let mask = $derived(`linear-gradient(to right, ${scrollLeft > 0 ? 'transparent, black 16px' : 'black'}, black calc(100% - 16px), ${Math.ceil(scrollLeft + stripWidth) < tabsWidth ? 'transparent' : 'black'})`);
-  const icons = { pdf: BookOpen, note: NotebookText, typst: FileCode2, 'typst-preview': Eye, library: Library, source: Pencil };
+  const icons = { pdf: BookOpen, note: NotebookText, typst: FileCode2, 'typst-preview': Eye, 'typst-asset': Image, library: Library, source: Pencil };
+
+  let openFilePaths = $derived(
+    [...workbench.left.tabs, ...(workbench.right?.tabs ?? [])]
+      .filter((tab): tab is Extract<OpenTab, { filePath: string }> => 'filePath' in tab)
+      .map((tab) => tab.filePath),
+  );
+  let disambiguated = $derived(disambiguateTabPaths(openFilePaths));
+
+  function labelParts(tab: OpenTab): { dir: string; text: string } {
+    const snapshot = workbench.snapshot;
+    if ('sourceId' in tab) {
+      return {
+        dir: '',
+        text: snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.title ?? 'Source removed',
+      };
+    }
+    if ('notePath' in tab) {
+      return {
+        dir: '',
+        text: snapshot?.notes.find(({ path }) => path === tab.notePath)?.title ?? tab.notePath.split('/').at(-1) ?? tab.notePath,
+      };
+    }
+    if ('filePath' in tab) {
+      const entry = disambiguated.get(tab.filePath) ?? {
+        dir: '',
+        name: tab.filePath.split('/').at(-1) ?? tab.filePath,
+      };
+      return {
+        dir: entry.dir,
+        text: tab.kind === 'typst-preview' ? `${entry.name} — Preview` : entry.name,
+      };
+    }
+    return { dir: '', text: 'Library' };
+  }
 
   function label(tab: OpenTab) {
-    const snapshot = workbench.snapshot;
-    if ('sourceId' in tab) return snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.title ?? 'Source removed';
-    if ('notePath' in tab) return snapshot?.notes.find(({ path }) => path === tab.notePath)?.title ?? tab.notePath.split('/').at(-1);
+    const parts = labelParts(tab);
+    return parts.dir ? `${parts.dir}/${parts.text}` : parts.text;
+  }
+
+  function titleFor(tab: OpenTab) {
     if ('filePath' in tab) {
-      const name = tab.filePath.split('/').at(-1);
-      return tab.kind === 'typst-preview' ? `${name} — Preview` : name;
+      const relative = tab.filePath.startsWith('typst/')
+        ? tab.filePath.slice('typst/'.length)
+        : tab.filePath;
+      return tab.kind === 'typst-preview' ? `${relative} — Preview` : relative;
     }
-    return 'Library';
+    return label(tab);
   }
 
   function navigate(event: KeyboardEvent, index: number) {
@@ -58,6 +97,7 @@
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
         {@const Icon = icons[tab.kind]}
+        {@const parts = labelParts(tab)}
         <div
           role="presentation"
           draggable="true"
@@ -80,14 +120,14 @@
             aria-selected={active}
             aria-label={tab.dirty ? `${label(tab)} (unsaved changes)` : undefined}
             tabindex={active ? 0 : -1}
-            title={label(tab)}
+            title={titleFor(tab)}
             class="flex h-full min-w-0 items-center gap-1.5 rounded-sm pr-1.5 pl-2.5 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
             onclick={() => workbench.activate(paneId, tab.id)}
             ondblclick={() => workbench.activate(paneId, tab.id, true)}
             onkeydown={(event) => navigate(event, index)}
           >
             <Icon size={14} strokeWidth={1.75} class="shrink-0" />
-            <span class="truncate" class:italic={tab.preview}>{label(tab)}</span>
+            <span class="truncate" class:italic={tab.preview}>{#if parts.dir}<span class="text-muted-foreground">{parts.dir}/</span>{/if}{parts.text}</span>
           </button>
           <button
             aria-label={`Close ${label(tab)}`}

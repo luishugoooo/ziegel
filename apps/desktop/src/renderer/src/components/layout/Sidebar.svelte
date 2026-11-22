@@ -10,7 +10,7 @@
 <script lang="ts">
   import type { Collection, NoteSummary } from '@maple/shared';
   import { ContextMenu } from 'bits-ui';
-  import { ChevronRight, FileCode2, Folder, FolderOpen, Plus, Search } from 'lucide-svelte';
+  import { ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import {
@@ -18,9 +18,20 @@
     unfiledNotes,
     visibleMirroredCollectionIds,
   } from '../../lib/note-collections';
-  import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
+  import {
+    extractFilePaths,
+    extractPdfPaths,
+    hasOsFiles,
+    hasPdfFiles,
+  } from '../../lib/pdf-drop';
   import { collectionPath, matchesSource } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import {
+    buildTypstTree,
+    canDropTypstEntry,
+    type TypstTreeNode,
+    typstMoveDestination,
+  } from '../../lib/typst-tree';
   import type { AddMode } from '../sources/AddSourceDialog.svelte';
   import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
@@ -35,18 +46,26 @@
     newCollection,
     deleteCollection,
     newDocument,
+    newTypstFile,
+    newTypstFolder,
     newTypstTemplate,
     renameNote,
     deleteNote,
+    renameTypstEntry,
+    deleteTypstEntry,
   }: {
     addSource: (mode: AddMode, collectionId?: string) => void;
     importPdf: () => void;
     newCollection: (request: CollectionDialogRequest) => void;
     deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
     newDocument: (kind: 'notes' | 'typst', collectionId?: string) => void;
-    newTypstTemplate: () => void;
+    newTypstFile: (parentFolder?: string) => void;
+    newTypstFolder: (parentFolder?: string) => void;
+    newTypstTemplate: (parentFolder?: string) => void;
     renameNote: (note: NoteSummary) => void;
     deleteNote: (note: NoteSummary) => void;
+    renameTypstEntry: (node: TypstTreeNode) => void;
+    deleteTypstEntry: (node: TypstTreeNode) => void;
   } = $props();
 
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
@@ -56,6 +75,8 @@
   const pdfDropClass = 'bg-accent/60 ring-1 ring-inset ring-ring/40';
   let draggedOver = $state<string | null>(null);
   let draggedNoteOver = $state<string | null>(null);
+  let draggedTypstPath = $state<string | null>(null);
+  let typstDropTarget = $state<string | null>(null);
   let filterOpen = $state(false);
   let query = $state('');
   let filterInput = $state<HTMLInputElement | null>(null);
@@ -82,8 +103,13 @@
     ),
   );
   let looseNotes = $derived(unfiledNotes(notes, collections, noteCollections));
-  let typst = $derived([...workbench.snapshot?.typstFiles ?? []].sort((a, b) =>
-    Number(b.path === 'typst/main.typ') - Number(a.path === 'typst/main.typ') || a.path.localeCompare(b.path)));
+  let typstTree = $derived(
+    buildTypstTree(
+      workbench.snapshot?.typstFiles ?? [],
+      workbench.snapshot?.typstAssets ?? [],
+      workbench.snapshot?.typstFolders ?? [],
+    ),
+  );
   let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
   const sectionControl = 'flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-semibold text-sidebar-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60';
   const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100';
@@ -172,6 +198,64 @@
     if (!note.collectionIds.includes(collectionId)) {
       void workbench.run(() => window.maple.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
     }
+  }
+
+  function dragTypst(event: DragEvent, targetFolder: string) {
+    if (hasOsFiles(event.dataTransfer)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      typstDropTarget = targetFolder;
+      return;
+    }
+    if (
+      event.dataTransfer?.types.includes('application/x-maple-typst') &&
+      draggedTypstPath &&
+      canDropTypstEntry(draggedTypstPath, targetFolder)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'move';
+      typstDropTarget = targetFolder;
+    }
+  }
+
+  function leaveTypst(event: DragEvent, targetFolder: string) {
+    if (
+      typstDropTarget === targetFolder &&
+      !(
+        event.relatedTarget instanceof Node &&
+        event.currentTarget instanceof Node &&
+        event.currentTarget.contains(event.relatedTarget)
+      )
+    ) {
+      typstDropTarget = null;
+    }
+  }
+
+  function dropTypst(event: DragEvent, targetFolder: string) {
+    typstDropTarget = null;
+    if (hasOsFiles(event.dataTransfer)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const paths = extractFilePaths(event.dataTransfer);
+      if (paths.length) {
+        if (targetFolder !== 'typst') collapsed[`typst:${targetFolder}`] = false;
+        void workbench.importTypstPaths(paths, targetFolder);
+      }
+      return;
+    }
+    const sourcePath =
+      event.dataTransfer?.getData('application/x-maple-typst') ||
+      draggedTypstPath ||
+      '';
+    draggedTypstPath = null;
+    if (!sourcePath || !canDropTypstEntry(sourcePath, targetFolder)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (targetFolder !== 'typst') collapsed[`typst:${targetFolder}`] = false;
+    const destination = typstMoveDestination(sourcePath, targetFolder);
+    void workbench.run(() => workbench.moveTypstEntry(sourcePath, destination));
   }
 
   function openLibrary() { workbench.openTab({ kind: 'library' }); }
@@ -278,6 +362,144 @@
   {/if}
 {/snippet}
 
+{#snippet typstNodeRow(node: TypstTreeNode, level: number)}
+  {#if node.kind === 'folder'}
+    {@const key = `typst:${node.path}`}
+    {@const open = !collapsed[key]}
+    {@const Icon = open ? FolderOpen : Folder}
+    <ContextMenu.Root>
+      <ContextMenu.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            title={node.path}
+            aria-expanded={open}
+            draggable="true"
+            class={cn('maple-sidebar-row', typstDropTarget === node.path && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+            style:padding-left={`${8 + level * 12}px`}
+            onclick={() => { collapsed[key] = open; }}
+            ondragstart={(event) => {
+              if (!event.dataTransfer) return;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('application/x-maple-typst', node.path);
+              draggedTypstPath = node.path;
+            }}
+            ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
+            ondragover={(event) => dragTypst(event, node.path)}
+            ondragleave={(event) => leaveTypst(event, node.path)}
+            ondrop={(event) => dropTypst(event, node.path)}
+          >
+            <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
+            <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+            <span class="truncate">{node.name}</span>
+          </button>
+        {/snippet}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content class={menuSurface}>
+          <ContextMenu.Item class={menuItem} onSelect={() => newTypstFile(node.path)}>New file here…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => newTypstTemplate(node.path)}>From template here…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => newTypstFolder(node.path)}>New subfolder…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete folder…</ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+    {#if open}
+      {#each node.children as child (child.path)}
+        {@render typstNodeRow(child, level + 1)}
+      {/each}
+    {/if}
+  {:else if node.kind === 'typst'}
+    {@const tab = { kind: 'typst' as const, filePath: node.path }}
+    {@const selected = workbench.activeTab?.kind === 'typst' && workbench.activeTab.filePath === node.path}
+    <ContextMenu.Root>
+      <ContextMenu.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            draggable="true"
+            class={cn('maple-sidebar-row', node.isMain && 'font-medium', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')}
+            style:padding-left={`${8 + level * 12}px`}
+            onclick={() => workbench.openTab(tab, { preview: true })}
+            ondblclick={() => workbench.openTab(tab)}
+            ondragstart={(event) => {
+              if (!event.dataTransfer) return;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('application/x-maple-typst', node.path);
+              draggedTypstPath = node.path;
+            }}
+            ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
+            title={node.isMain ? 'Main file' : node.path}
+          >
+            <FileCode2 size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+            <span class="truncate">{node.name}</span>
+          </button>
+        {/snippet}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content class={menuSurface}>
+          <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab(tab)}>Open</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  {:else}
+    {@const tab = node.isImage ? { kind: 'typst-asset' as const, filePath: node.path } : null}
+    {@const selected = Boolean(tab && workbench.activeTab?.kind === 'typst-asset' && workbench.activeTab.filePath === node.path)}
+    {@const Icon = node.isImage ? Image : FileText}
+    <ContextMenu.Root>
+      <ContextMenu.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            draggable="true"
+            class={cn('maple-sidebar-row', tab && workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')}
+            style:padding-left={`${8 + level * 12}px`}
+            onclick={() => workbench.openTypstAsset(node.path, true)}
+            ondblclick={() => workbench.openTypstAsset(node.path, false)}
+            ondragstart={(event) => {
+              if (!event.dataTransfer) return;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('application/x-maple-typst', node.path);
+              draggedTypstPath = node.path;
+            }}
+            ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
+            title={node.path}
+          >
+            <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+            <span class="truncate">{node.name}</span>
+          </button>
+        {/snippet}
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content class={menuSurface}>
+          {#if node.isImage}
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstAsset(node.path, false)}>Open preview</ContextMenu.Item>
+          {/if}
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
+          <ContextMenu.Separator class="my-1 h-px bg-border" />
+          <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  {/if}
+{/snippet}
+
 {#snippet empty(label: string, action: string, callback: () => void)}
   <p class="px-3 py-1 text-xs text-muted-foreground">
     {label} · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={callback}>{action}</button>
@@ -289,10 +511,25 @@
     {#each sections as section (section.id)}
       <section
         aria-label={section.label}
-        class={cn(section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass)}
-        ondragover={section.id === 'sources' ? (event) => dragPdf(event, 'sources') : undefined}
-        ondragleave={section.id === 'sources' ? (event) => leavePdf(event, 'sources') : undefined}
-        ondrop={section.id === 'sources' ? (event) => dropPdf(event) : undefined}
+        class={cn(
+          section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass,
+          section.id === 'typst' && typstDropTarget === 'typst' && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40',
+        )}
+        ondragover={section.id === 'sources'
+          ? (event) => dragPdf(event, 'sources')
+          : section.id === 'typst'
+            ? (event) => dragTypst(event, 'typst')
+            : undefined}
+        ondragleave={section.id === 'sources'
+          ? (event) => leavePdf(event, 'sources')
+          : section.id === 'typst'
+            ? (event) => leaveTypst(event, 'typst')
+            : undefined}
+        ondrop={section.id === 'sources'
+          ? (event) => dropPdf(event)
+          : section.id === 'typst'
+            ? (event) => dropTypst(event, 'typst')
+            : undefined}
       >
         <div class="group sticky top-0 z-10 flex h-7 items-center gap-1 bg-sidebar px-2">
           <button class={sectionControl} aria-expanded={expanded[section.id]} aria-controls={`sidebar-${section.id}`} onclick={() => { expanded[section.id] = !expanded[section.id]; }}>
@@ -320,9 +557,12 @@
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
             {:else}
-              <DropdownMenu label="Typst actions" title="New Typst file" class="size-5" align="end" items={[
-                { label: 'Blank file…', action: () => newDocument('typst') },
-                { label: 'From template…', action: newTypstTemplate },
+              <DropdownMenu label="Typst actions" title="Typst actions" class="size-5" align="end" items={[
+                { label: 'New Typst file…', action: () => newTypstFile('typst') },
+                { label: 'From template…', action: () => newTypstTemplate('typst') },
+                { label: 'New folder…', action: () => newTypstFolder('typst') },
+                { separator: true },
+                { label: 'Import files…', action: () => void workbench.importTypstDialog('typst') },
               ]}>
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
@@ -373,17 +613,11 @@
                 {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
               {/if}
             {:else}
-              {#each typst as file (file.path)}
-                {@const tab = { kind: 'typst' as const, filePath: file.path }}
-                {@const main = file.path === 'typst/main.typ'}
-                {@const selected = workbench.activeTab?.kind === 'typst' && workbench.activeTab.filePath === file.path}
-                <button class={cn('maple-sidebar-row', main && 'font-medium', workbench.isTabVisible(tab) && 'bg-sidebar-accent text-sidebar-accent-foreground', selected && 'font-medium')} onclick={() => workbench.openTab(tab, { preview: true })} ondblclick={() => workbench.openTab(tab)} title={main ? 'Main file' : file.path}>
-                  <FileCode2 size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-                  <span class="truncate">{file.path.slice('typst/'.length)}</span>
-                </button>
+              {#each typstTree as node (node.path)}
+                {@render typstNodeRow(node, 0)}
               {:else}
                 <p class="px-3 py-1 text-xs text-muted-foreground">
-                  No Typst files yet · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newDocument('typst')}>Blank</button> · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={newTypstTemplate}>Template</button>
+                  No Typst files yet · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
                 </p>
               {/each}
             {/if}

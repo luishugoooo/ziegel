@@ -135,17 +135,26 @@
     const api = window.maple.typst;
     let active = true;
     let opened = false;
+    let dirty = false;
+    let saveSuppressed = false;
     let pending: Promise<boolean> = Promise.resolve(false);
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     let formatting: Promise<void> | undefined;
     const controller = documentSave(
       async (content) => {
-        if (!isCurrentProject()) throw new Error('The project has closed.');
+        if (!isCurrentProject() || saveSuppressed)
+          throw new Error('The project has closed.');
         await api.write(path, content);
         if (await pending && isCurrentProject()) await api.lspSave(path, content).catch(console.error);
       },
-      (status) => { if (active) onDirtyChange?.(status !== 'saved'); },
-      () => { if (active) onNotify?.('Could not save the Typst file.', 'error'); },
+      (status) => {
+        dirty = status !== 'saved';
+        if (active) onDirtyChange?.(dirty);
+      },
+      () => {
+        if (active && !saveSuppressed)
+          onNotify?.('Could not save the Typst file.', 'error');
+      },
     );
     async function flushCurrent() {
       let doc = view.state.doc;
@@ -185,7 +194,28 @@
       });
     }
 
-    const unregister = untrack(() => workbench.registerTypstEditor(path, { flush: flushCurrent, format: formatBuffer }));
+    const unregister = untrack(() =>
+      workbench.registerTypstEditor(path, {
+        flush: flushCurrent,
+        format: formatBuffer,
+        snapshotDraft: () =>
+          ready
+            ? {
+                content: view.state.doc.toString(),
+                dirty,
+                selection: {
+                  anchor: view.state.selection.main.anchor,
+                  head: view.state.selection.main.head,
+                },
+              }
+            : null,
+        setSaveSuppressed: (suppressed: boolean) => {
+          saveSuppressed = suppressed;
+          if (suppressed) controller.cancel();
+          else if (dirty && active) controller.edit(view.state.doc.toString());
+        },
+      }),
+    );
 
     function onDefinition(result: TypstDefinitionTarget) {
       if (!active || !isCurrentProject()) return;
@@ -284,20 +314,32 @@
     untrack(() => onDirtyChange?.(false));
     const session = `${projectKey}\0${path}`;
     const previousClose = closingEditors.get(session);
+    const stagedDraft = untrack(() => workbench.takePendingTypstDraft(path));
     void (async () => {
       await previousClose;
       if (!active || !isCurrentProject()) return;
       const contents = await api.read(path);
       if (!active || !isCurrentProject()) return;
-      const content = contents.replace(/\r\n?/g, '\n');
-      controller.accept(content, (_base, _draft, incoming) => incoming);
+      const diskContent = contents.replace(/\r\n?/g, '\n');
+      controller.accept(diskContent, (_base, _draft, incoming) => incoming);
+      const initialContent = stagedDraft ? stagedDraft.content : diskContent;
+      const selection = stagedDraft
+        ? {
+            anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
+            head: Math.min(stagedDraft.selection.head, initialContent.length),
+          }
+        : undefined;
       view.dispatch({
-        changes: { from: 0, insert: content },
+        changes: { from: 0, insert: initialContent },
+        ...(selection ? { selection } : {}),
         annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('maple.load')],
       });
+      if (stagedDraft && initialContent !== diskContent) {
+        controller.edit(initialContent);
+      }
       queue(async () => {
         if (!active || !isCurrentProject()) return;
-        await api.lspOpen(path, content, ++documentVersion);
+        await api.lspOpen(path, initialContent, ++documentVersion);
         opened = true;
       });
       ready = true;
@@ -307,17 +349,31 @@
       clearTimeout(scrollTimer);
       unregister();
       if (isCurrentProject()) {
-        const flushed = controller.flush();
-        controller.close();
-        const closing = flushed.then(async () => {
-          await pending;
-          if (opened && isCurrentProject()) await api.lspClose(path);
-        }).catch(console.error);
-        closingEditors.set(session, closing);
-        void closing.then(() => {
-          if (closingEditors.get(session) === closing) closingEditors.delete(session);
-        });
-      } else controller.close();
+        if (saveSuppressed) {
+          controller.discard();
+          const closing = pending
+            .then(async () => {
+              if (opened && isCurrentProject()) await api.lspClose(path);
+            })
+            .catch(console.error);
+          closingEditors.set(session, closing);
+          void closing.then(() => {
+            if (closingEditors.get(session) === closing)
+              closingEditors.delete(session);
+          });
+        } else {
+          const flushed = controller.flush();
+          controller.close();
+          const closing = flushed.then(async () => {
+            await pending;
+            if (opened && isCurrentProject()) await api.lspClose(path);
+          }).catch(console.error);
+          closingEditors.set(session, closing);
+          void closing.then(() => {
+            if (closingEditors.get(session) === closing) closingEditors.delete(session);
+          });
+        }
+      } else controller.discard();
       view.destroy();
     };
   });

@@ -99,3 +99,71 @@ describe('ui-harness fixtures and mock API', () => {
     expect(html).toContain("send('render-status'");
   });
 });
+
+test('Typst harness supports nested folders, asset reads, imports, moves, and external actions', async () => {
+  const { api, controller } = createMapleHarness({
+    scenario: 'typst',
+    latencyMs: 0,
+  });
+  const active = await api.projects.getActive();
+  expect(active?.typstFolders).toContainEqual({
+    path: 'typst/appendix',
+    name: 'appendix',
+  });
+  expect(active?.typstAssets).toContainEqual(
+    expect.objectContaining({
+      path: 'typst/figures/diagram.svg',
+      extension: '.svg',
+    }),
+  );
+  const diagram = await api.typst.readAsset('typst/figures/diagram.svg');
+  expect(new TextDecoder().decode(diagram)).toContain('<svg');
+  expect(await api.typst.readAsset('typst/figures/diagram.svg')).not.toBe(
+    diagram,
+  );
+
+  await api.sources.openPdfExternal('src-vance-2025');
+  await api.typst.openExternal('typst/figures/diagram.svg');
+  expect(controller.logs.externalLinks.map(({ url }) => url)).toEqual([
+    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.pdfPath}`,
+    `${active?.path}/typst/figures/diagram.svg`,
+  ]);
+  await expect(api.typst.reveal('typst')).resolves.toBeUndefined();
+  await expect(api.typst.importFiles('typst/appendix')).resolves.toEqual([]);
+  expect(await api.typst.createFolder('typst/appendix/imported')).toEqual({
+    path: 'typst/appendix/imported',
+    name: 'imported',
+  });
+  expect(
+    await api.typst.importPaths(
+      ['/tmp/report.pdf', '/tmp/report.pdf', '/tmp/intro.typ'],
+      'typst/appendix/imported',
+    ),
+  ).toEqual([
+    { path: 'typst/appendix/imported/report.pdf', kind: 'asset' },
+    { path: 'typst/appendix/imported/report-2.pdf', kind: 'asset' },
+    { path: 'typst/appendix/imported/intro.typ', kind: 'typst' },
+  ]);
+  expect(await api.typst.move('typst/appendix', 'typst/backmatter')).toEqual({
+    path: 'typst/backmatter',
+    kind: 'folder',
+  });
+  expect(
+    await api.typst.readAsset('typst/backmatter/imported/report.pdf'),
+  ).toEqual(SAMPLE_PDF_PRIMARY);
+  await api.typst.delete('typst/backmatter');
+  const updated = await api.projects.getActive();
+  expect(
+    updated?.typstAssets.some(({ path }) =>
+      path.startsWith('typst/backmatter/'),
+    ),
+  ).toBe(false);
+  expect(
+    updated?.typstFiles.some(({ path }) =>
+      path.startsWith('typst/backmatter/'),
+    ),
+  ).toBe(false);
+  await expect(api.typst.reveal('typst/backmatter')).rejects.toThrow(
+    'File not found',
+  );
+});

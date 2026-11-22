@@ -1363,4 +1363,18 @@ describe('highlight quote protection & formatting commands', () => {
     const rescued = clampSelectionOutOfProtected(trapped);
     expect(rescued).toBe(doc.indexOf('After'));
   });
+
+  it('renders data-source on preview @citekey buttons for click and modifier-click routing', () => {
+    const html = renderNote(
+      'See @smith2021 and [p. 12](maple://source/src-1?page=12&hl=hl-1).',
+      sampleSources,
+      'src-1',
+    );
+    expect(html).toContain(
+      'class="note-citation" data-source="src-1" aria-label="Citation: smith2021"',
+    );
+    expect(html).toContain(
+      'data-maple="maple://source/src-1?page=12&amp;hl=hl-1"',
+    );
+  });
 });

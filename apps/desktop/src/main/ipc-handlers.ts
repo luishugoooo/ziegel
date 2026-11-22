@@ -209,6 +209,11 @@ export function registerIpcHandlers(
       detachPdf: (id) => projects.detachPdf(id),
       ensureLinkedNote: (id) => projects.ensureLinkedNote(id),
       readPdf: (id) => projects.readPdf(id),
+      async openPdfExternal(id) {
+        const filePath = await projects.resolvePdfPath(id);
+        const error = await shell.openPath(filePath);
+        if (error) throw new Error(error);
+      },
     },
     semantic: {
       checkAvailability: () => nosco.checkAvailability(),
@@ -284,10 +289,32 @@ export function registerIpcHandlers(
     typst: {
       list: () => projects.listTypstFiles(),
       read: (path) => projects.readTypstFile(path),
+      readAsset: (path) => projects.readTypstAsset(path),
+      createFolder: (path) => projects.createTypstFolder(path),
       create: (path, content) => projects.createTypstFile(path, content),
       write: (path, content) => projects.writeTypstFile(path, content),
       rename: (path, newPath) => projects.renameTypstFile(path, newPath),
+      move: (path, newPath) => projects.moveTypstEntry(path, newPath),
       delete: (path) => projects.deleteTypstFile(path),
+      async importFiles(targetFolder) {
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Import files into Typst',
+          properties: ['openFile', 'multiSelections'],
+        });
+        return filePaths.length
+          ? projects.importTypstFiles(filePaths, targetFolder)
+          : [];
+      },
+      importPaths: (paths, targetFolder) =>
+        projects.importTypstFiles(paths, targetFolder),
+      async openExternal(path) {
+        const filePath = await projects.resolveTypstPath(path);
+        const error = await shell.openPath(filePath);
+        if (error) throw new Error(error);
+      },
+      async reveal(path) {
+        shell.showItemInFolder(await projects.resolveTypstPath(path));
+      },
       lspOpen: (path, text, version) => lsp.openDocument(path, text, version),
       lspChange: (path, text, version) =>
         lsp.changeDocument(path, text, version),

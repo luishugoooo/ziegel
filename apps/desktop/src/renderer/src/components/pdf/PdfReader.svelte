@@ -864,6 +864,12 @@
               <button type="button" class="{paneButton} text-left capitalize" class:bg-accent={mode === theme} onclick={() => { if (theme === 'paper' || theme === 'sepia' || theme === 'night') mode = theme; if (overflow) overflow.open = false; }}>{theme}</button>
             {/each}
             <button type="button" class="{paneButton} text-left" onclick={() => { rotation = (rotation + 90) % 360; if (overflow) overflow.open = false; changeZoom(zoom); }}>Rotate clockwise</button>
+            <button type="button" class="{paneButton} text-left" onclick={() => {
+              if (overflow) overflow.open = false;
+              void window.maple.sources.openPdfExternal(source.id).catch(() => {
+                onNotify?.('Could not open the PDF externally.', 'error');
+              });
+            }}>Open externally</button>
             <button type="button" class="{paneButton} text-left" onclick={() => { if (overflow) overflow.open = false; onOpenSourceInspector(source.id); }}>Edit metadata</button>
           </div>
         </details>

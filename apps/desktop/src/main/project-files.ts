@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 
 export function isMissing(error: unknown): boolean {
@@ -19,13 +19,21 @@ export async function fileInfo(path: string) {
 export type ProjectFileKind =
   | 'notes'
   | 'typst'
+  | 'typstFile'
+  | 'typstFolder'
+  | 'typstRootOrFolder'
+  | 'typstPath'
   | 'sources'
   | 'sourceData'
   | 'assets'
   | 'cache';
-const fileKinds = {
+const fileKinds: Record<ProjectFileKind, [string, string?]> = {
   notes: ['notes', '.md'],
   typst: ['typst', '.typ'],
+  typstFile: ['typst'],
+  typstFolder: ['typst'],
+  typstRootOrFolder: ['typst'],
+  typstPath: ['typst'],
   sources: ['sources', '.pdf'],
   sourceData: ['.maple/sources', '.json'],
   assets: ['notes/assets', '.png'],
@@ -61,6 +69,7 @@ export async function projectPath(
   kind?: ProjectFileKind,
 ) {
   const parts = path.split('/');
+  const [directory, extension] = kind ? fileKinds[kind] : [];
   if (
     isAbsolute(path) ||
     win32.isAbsolute(path) ||
@@ -73,9 +82,10 @@ export async function projectPath(
         /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part) ||
         (kind !== undefined && part.startsWith('.maple-')),
     ) ||
-    (kind &&
-      (!path.startsWith(`${fileKinds[kind][0]}/`) ||
-        posix.extname(path).toLowerCase() !== fileKinds[kind][1]))
+    (directory &&
+      !path.startsWith(`${directory}/`) &&
+      !(kind === 'typstRootOrFolder' && path === directory)) ||
+    (extension && posix.extname(path).toLowerCase() !== extension)
   ) {
     throw new Error(`Invalid project path: ${path}`);
   }
@@ -89,14 +99,33 @@ export async function projectPath(
     const info = await fileInfo(absolute);
     if (info?.isSymbolicLink())
       throw new Error(`Symbolic links are unsupported: ${path}`);
+    const directoryRequired =
+      index < parts.length - 1 ||
+      kind === 'typstFolder' ||
+      kind === 'typstRootOrFolder';
     if (
       info &&
-      (index === parts.length - 1 ? !info.isFile() : !info.isDirectory())
+      !(directoryRequired
+        ? info.isDirectory()
+        : info.isFile() || (kind === 'typstPath' && info.isDirectory()))
     ) {
       throw new Error(`Unexpected file type: ${path}`);
     }
   }
   return absolute;
+}
+
+export async function assertNoSymlinksInTree(
+  dirPath: string,
+  displayPrefix: string,
+): Promise<void> {
+  for (const entry of await readdir(dirPath, { withFileTypes: true })) {
+    const path = `${displayPrefix}/${entry.name}`;
+    if (entry.isSymbolicLink())
+      throw new Error(`Symbolic links are unsupported: ${path}`);
+    if (entry.isDirectory())
+      await assertNoSymlinksInTree(join(dirPath, entry.name), path);
+  }
 }
 
 export function sibling(path: string, suffix = '.tmp') {

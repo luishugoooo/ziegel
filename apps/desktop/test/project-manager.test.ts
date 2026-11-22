@@ -668,3 +668,208 @@ test('ignores dangling collection IDs on load while preserving valid assignments
     },
   ]);
 });
+
+test('resolves attached PDFs and rejects missing attachments and unsafe paths', async () => {
+  await manager.createProject(root, 'Research');
+  const localPdfPath = join(scratch, 'original.pdf');
+  await writeFile(localPdfPath, '%PDF-1.7\n');
+  const source = await manager.addSource({ title: 'Attached', localPdfPath });
+  const unattached = await manager.addSource({ title: 'Unattached' });
+  const absolute = join(root, source.pdfPath ?? '');
+  expect(await manager.resolvePdfPath(source.id)).toBe(absolute);
+  await expect(manager.resolvePdfPath(unattached.id)).rejects.toThrow(
+    'No PDF attached',
+  );
+  await rm(absolute);
+  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
+    'The attached PDF could not be found.',
+  );
+  await symlink(localPdfPath, absolute);
+  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
+    'Symbolic links are unsupported',
+  );
+
+  await writeFile(
+    join(root, '.maple', 'sources', `${source.id}.json`),
+    JSON.stringify({ ...source, pdfPath: 'sources/../../original.pdf' }),
+  );
+  await manager.openProject(root);
+  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
+    'Invalid project path',
+  );
+});
+
+test('creates nested and empty Typst folders and validates all path segments', async () => {
+  await manager.createProject(root, 'Research');
+  const path = 'typst/chapters/appendix';
+  expect(await manager.createTypstFolder(path)).toEqual({
+    path,
+    name: 'appendix',
+  });
+  const active = await manager.getActiveProject();
+  expect(active?.typstFolders).toEqual([
+    { path: 'typst/chapters', name: 'chapters' },
+    { path, name: 'appendix' },
+  ]);
+  expect(await manager.resolveTypstPath('typst')).toBe(join(root, 'typst'));
+  expect(await manager.resolveTypstPath(path)).toBe(join(root, path));
+  await expect(manager.createTypstFolder(path)).rejects.toThrow(
+    'Folder already exists',
+  );
+  await manager.createTypstFile('typst/chapter.typ');
+  await expect(manager.createTypstFolder('typst/chapter.typ')).rejects.toThrow(
+    'Unexpected file type',
+  );
+  for (const invalid of [
+    'typst',
+    'typst/../escape',
+    'notes/appendix',
+    'typst/.maple-temp',
+    'typst/CON.txt',
+    'typst/trailing.',
+  ]) {
+    await expect(manager.createTypstFolder(invalid)).rejects.toThrow(
+      'Invalid project path',
+    );
+  }
+  await symlink(scratch, join(root, 'typst', 'linked'), 'dir');
+  for (const linked of ['typst/linked', 'typst/linked/child']) {
+    await expect(manager.createTypstFolder(linked)).rejects.toThrow(
+      'Symbolic links are unsupported',
+    );
+  }
+  expect((await manager.getActiveProject())?.typstFolders).toEqual(
+    active?.typstFolders,
+  );
+});
+
+test('imports binary and text Typst entries with collision suffixes and preserves bytes', async () => {
+  await manager.createProject(root, 'Research');
+  const inputs = [
+    ['diagram.PNG', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 255, 0])],
+    ['paper.pdf', new TextEncoder().encode('%PDF-1.7\n% sample')],
+    ['custom.csl', new TextEncoder().encode('<style/>')],
+    ['intro.typ', new TextEncoder().encode('= Introduction')],
+    ['.gitignore', new TextEncoder().encode('*.tmp\n')],
+  ] as const;
+  const paths = await Promise.all(
+    inputs.map(async ([name, bytes]) => {
+      const path = join(scratch, name);
+      await writeFile(path, bytes);
+      return path;
+    }),
+  );
+  const expected = (folder: string) =>
+    inputs.map(([name]) => ({
+      path: `${folder}/${name}`,
+      kind: name.endsWith('.typ') ? 'typst' : 'asset',
+    }));
+  expect(await manager.importTypstFiles(paths)).toEqual(expected('typst'));
+  expect(
+    await manager.importTypstFiles(paths, 'typst/chapters/assets'),
+  ).toEqual(expected('typst/chapters/assets'));
+  for (const folder of ['typst', 'typst/chapters/assets']) {
+    for (const [name, bytes] of inputs)
+      expect(await manager.readTypstAsset(`${folder}/${name}`)).toEqual(bytes);
+  }
+  expect(
+    await manager.importTypstFiles([paths[0], paths[0], paths[4]]),
+  ).toEqual([
+    { path: 'typst/diagram-2.PNG', kind: 'asset' },
+    { path: 'typst/diagram-3.PNG', kind: 'asset' },
+    { path: 'typst/.gitignore-2', kind: 'asset' },
+  ]);
+  await expect(manager.importTypstFiles([scratch])).rejects.toThrow(
+    'Only files can be imported',
+  );
+  await expect(manager.readTypstAsset('typst/../original.pdf')).rejects.toThrow(
+    'Invalid project path',
+  );
+  await symlink(paths[0], join(root, 'typst', 'linked.png'));
+  await writeFile(join(root, 'typst', '.maple-stage.typ'), 'ignored');
+  await expect(manager.readTypstAsset('typst/linked.png')).rejects.toThrow(
+    'Symbolic links are unsupported',
+  );
+  const snapshot = await manager.getActiveProject();
+  expect(snapshot?.typstFiles.map(({ path }) => path)).toEqual([
+    'typst/chapters/assets/intro.typ',
+    'typst/intro.typ',
+  ]);
+  expect(
+    snapshot?.typstAssets.find(({ path }) => path === 'typst/diagram.PNG'),
+  ).toMatchObject({
+    name: 'diagram.PNG',
+    extension: '.png',
+    sizeBytes: inputs[0][1].byteLength,
+    updatedAt: expect.any(String),
+  });
+  expect(
+    snapshot?.typstAssets.some(({ path }) => path === 'typst/linked.png'),
+  ).toBe(false);
+});
+
+test('moves and deletes Typst files, assets and folder trees without rewriting bytes', async () => {
+  await manager.createProject(root, 'Research');
+  await manager.createTypstFolder('typst/draft/empty');
+  await manager.createTypstFile('typst/draft/text.typ', '= Draft');
+  const bytes = new Uint8Array([0, 255, 128, 10]);
+  await writeFile(join(root, 'typst/draft/figure.png'), bytes);
+  expect(await manager.moveTypstEntry('typst/draft', 'typst/draft')).toEqual({
+    path: 'typst/draft',
+    kind: 'folder',
+  });
+  await expect(
+    manager.moveTypstEntry('typst/draft', 'typst/draft/empty/cycle'),
+  ).rejects.toThrow('Cannot move a folder into itself or a subfolder.');
+  await expect(
+    manager.moveTypstEntry('typst/draft/figure.png', 'typst/draft/text.typ'),
+  ).rejects.toThrow('File already exists');
+  const link = join(root, 'typst/draft/empty/link');
+  await symlink(scratch, link, 'dir');
+  await expect(
+    manager.moveTypstEntry('typst/draft', 'typst/moved'),
+  ).rejects.toThrow('Symbolic links are unsupported');
+  await expect(manager.deleteTypstFile('typst/draft')).rejects.toThrow(
+    'Symbolic links are unsupported',
+  );
+  await rm(link);
+  expect(
+    await manager.moveTypstEntry(
+      'typst/draft/figure.png',
+      'typst/draft/Figure.png',
+    ),
+  ).toEqual({ path: 'typst/draft/Figure.png', kind: 'asset' });
+  expect(
+    await manager.moveTypstEntry('typst/draft', 'typst/papers/draft'),
+  ).toEqual({ path: 'typst/papers/draft', kind: 'folder' });
+  expect(await manager.readTypstAsset('typst/papers/draft/Figure.png')).toEqual(
+    bytes,
+  );
+  expect(await manager.readTypstFile('typst/papers/draft/text.typ')).toBe(
+    '= Draft',
+  );
+  expect(await manager.resolveTypstPath('typst/papers/draft/empty')).toBe(
+    join(root, 'typst/papers/draft/empty'),
+  );
+  expect(
+    await manager.renameTypstFile(
+      'typst/papers/draft/text.typ',
+      'typst/papers/text.typ',
+    ),
+  ).toMatchObject({ path: 'typst/papers/text.typ' });
+  await manager.deleteTypstFile('typst/papers/text.typ');
+  await manager.deleteTypstFile('typst/papers/draft/Figure.png');
+  await manager.createTypstFile('typst/papers/draft/empty/extra.typ');
+  await manager.deleteTypstFile('typst/papers/draft');
+  await expect(manager.resolveTypstPath('typst/papers/draft')).rejects.toThrow(
+    'File not found',
+  );
+  await expect(manager.deleteTypstFile('typst')).rejects.toThrow(
+    'Invalid project path',
+  );
+  expect(await manager.getActiveProject()).toMatchObject({
+    typstAssets: [],
+    typstFiles: [],
+    typstFolders: [{ path: 'typst/papers', name: 'papers' }],
+  });
+});

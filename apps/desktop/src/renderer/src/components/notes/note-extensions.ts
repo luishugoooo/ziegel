@@ -45,8 +45,13 @@ export interface NoteContext {
   sources: SourceItem[];
   linkedSourceId?: string;
   livePreview: boolean;
-  jump: (sourceId: string, page: number, highlightId?: string) => void;
-  openPdf: (sourceId: string) => void;
+  jump: (
+    sourceId: string,
+    page: number,
+    highlightId?: string,
+    inCurrentPane?: boolean,
+  ) => void;
+  openPdf: (sourceId: string, inCurrentPane?: boolean) => void;
   openExternal: (url: string) => void;
 }
 
@@ -94,7 +99,13 @@ class PageLinkWidget extends WidgetType {
       event.preventDefault();
       event.stopPropagation();
       const link = parseMapleLink(this.url);
-      if (link) this.jump(link.sourceId, link.page, link.highlightId);
+      if (link)
+        this.jump(
+          link.sourceId,
+          link.page,
+          link.highlightId,
+          event.metaKey || event.ctrlKey,
+        );
     });
     return button;
   }
@@ -2703,7 +2714,7 @@ export const noteExtensions = [
         const link = parseMapleLink(mapleEl.dataset.maple);
         if (link) {
           event.preventDefault();
-          context.jump(link.sourceId, link.page, link.highlightId);
+          context.jump(link.sourceId, link.page, link.highlightId, true);
           return true;
         }
       }
@@ -2715,7 +2726,7 @@ export const noteExtensions = [
         );
         if (source) {
           event.preventDefault();
-          context.openPdf(source.id);
+          context.openPdf(source.id, true);
           return true;
         }
       }
@@ -2885,7 +2896,9 @@ export const noteExtensions = [
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = 'Open PDF';
-            button.addEventListener('click', () => context.openPdf(source.id));
+            button.addEventListener('click', (event) =>
+              context.openPdf(source.id, event.metaKey || event.ctrlKey),
+            );
             dom.append(title, metadata, button);
             return { dom };
           },

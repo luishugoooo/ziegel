@@ -6,7 +6,9 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
+  stat,
 } from 'node:fs/promises';
 import {
   basename,
@@ -55,7 +57,9 @@ import {
   sanitizeNoscoTitle,
   subtitleAwareTitleSimilarity,
   syncSourceNoteMetadata,
+  type TypstEntryKind,
   type TypstFileSummary,
+  type TypstFolderSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
 import type {
@@ -73,11 +77,14 @@ import type {
   SourceInput,
   SourceUpdateFields,
   SourceUpgradedEvent,
+  TypstImportItem,
+  TypstMoveResult,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import { validatePdfStream, verifyPdfHeader } from './pdf-header';
 import {
+  assertNoSymlinksInTree,
   atomicWrite,
   canonicalJson,
   commitFiles,
@@ -197,25 +204,17 @@ function applySourceFields(source: SourceItem, changes: Partial<SourceFields>) {
   source.updatedAt = now();
 }
 
-async function listFiles(
-  root: string,
-  directory: 'notes' | 'typst',
-  prefix: string = directory,
-): Promise<string[]> {
+async function listFiles(root: string, prefix = 'notes'): Promise<string[]> {
   const info = await fileInfo(join(root, prefix));
   if (!info?.isDirectory()) return [];
   const entries = await readdir(join(root, prefix), { withFileTypes: true });
-  const extension = directory === 'notes' ? '.md' : '.typ';
   const files: string[] = [];
   for (const entry of entries) {
     if (entry.name.startsWith('.maple-')) continue;
     const path = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      files.push(...(await listFiles(root, directory, path)));
-    } else if (
-      entry.isFile() &&
-      extname(entry.name).toLowerCase() === extension
-    ) {
+      files.push(...(await listFiles(root, path)));
+    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md') {
       files.push(path);
     }
   }
@@ -642,7 +641,7 @@ export class ProjectManager {
   }
 
   private async noteSummaries(project: OpenProject) {
-    const paths = await listFiles(project.path, 'notes');
+    const paths = await listFiles(project.path);
     if (project === this.active) {
       const existing = new Set(paths);
       for (const path of this.noteSummaryCache.keys()) {
@@ -682,18 +681,61 @@ export class ProjectManager {
     };
   }
 
+  private async typstEntries(project: OpenProject) {
+    const typstFiles: ProjectSnapshot['typstFiles'] = [];
+    const typstAssets: ProjectSnapshot['typstAssets'] = [];
+    const typstFolders: ProjectSnapshot['typstFolders'] = [];
+
+    async function walk(prefix: string) {
+      const absolute = join(project.path, prefix);
+      for (const entry of await readdir(absolute, { withFileTypes: true })) {
+        const { name } = entry;
+        if (name.startsWith('.maple-')) continue;
+        const path = `${prefix}/${name}`;
+        if (entry.isDirectory()) {
+          typstFolders.push({ path, name });
+          await walk(path);
+        } else if (entry.isFile()) {
+          const info = await fileInfo(join(absolute, name));
+          if (!info?.isFile()) continue;
+          const extension = extname(name).toLowerCase();
+          const updatedAt = info.mtime.toISOString();
+          if (extension === '.typ') {
+            typstFiles.push({
+              path,
+              name: basename(name, extname(name)),
+              updatedAt,
+            });
+          } else {
+            typstAssets.push({
+              path,
+              name,
+              extension,
+              sizeBytes: info.size,
+              updatedAt,
+            });
+          }
+        }
+      }
+    }
+
+    if ((await fileInfo(join(project.path, 'typst')))?.isDirectory())
+      await walk('typst');
+    for (const entries of [typstFiles, typstAssets, typstFolders])
+      entries.sort((left, right) => left.path.localeCompare(right.path));
+    return { typstFiles, typstAssets, typstFolders };
+  }
+
   private async snapshot(project: OpenProject): Promise<ProjectSnapshot> {
-    const [notes, typstFiles] = await Promise.all([
+    const [notes, typst] = await Promise.all([
       this.noteSummaries(project),
-      listFiles(project.path, 'typst').then((paths) =>
-        Promise.all(paths.map((path) => this.typstSummary(project, path))),
-      ),
+      this.typstEntries(project),
     ]);
     return {
       project: structuredClone(project.data),
       path: project.path,
       notes,
-      typstFiles,
+      ...typst,
     };
   }
 
@@ -2154,6 +2196,22 @@ export class ProjectManager {
     });
   }
 
+  resolvePdfPath(sourceId: string): Promise<string> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const source = findById(project.data.sources, sourceId, 'Source');
+      if (!source.pdfPath) throw new Error('No PDF attached to this source.');
+      const absolute = await projectPath(
+        project.path,
+        source.pdfPath,
+        'sources',
+      );
+      if (!(await fileInfo(absolute))?.isFile())
+        throw new Error('The attached PDF could not be found.');
+      return absolute;
+    });
+  }
+
   ensureLinkedNote(
     sourceId: string,
   ): Promise<{ path: string; source: SourceItem }> {
@@ -2309,14 +2367,9 @@ export class ProjectManager {
   }
 
   listTypstFiles(): Promise<TypstFileSummary[]> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      return Promise.all(
-        (await listFiles(project.path, 'typst')).map((path) =>
-          this.typstSummary(project, path),
-        ),
-      );
-    });
+    return this.run(
+      async () => (await this.typstEntries(this.requireActive())).typstFiles,
+    );
   }
 
   private readDocument(path: string, kind: 'notes' | 'typst'): Promise<string> {
@@ -2455,71 +2508,237 @@ export class ProjectManager {
     return this.writeTypst(path, content, false);
   }
 
-  private async moveDocument(
-    project: OpenProject,
-    kind: 'notes' | 'typst',
-    path: string,
-    newPath?: string,
-  ) {
-    const absolute = await projectPath(project.path, path, kind);
+  private async moveNote(project: OpenProject, path: string, newPath?: string) {
+    const absolute = await projectPath(project.path, path, 'notes');
     if (!(await fileInfo(absolute))) throw new Error(`File not found: ${path}`);
     const files: FileChange[] = [{ path: absolute }];
     let content: string | undefined;
     if (newPath !== undefined) {
-      const destination = await projectPath(project.path, newPath, kind);
+      const destination = await projectPath(project.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
       content = await readFile(absolute, 'utf8');
       files.push({ path: destination, content });
     }
     const data = structuredClone(project.data);
-    if (kind === 'notes') {
-      for (const source of data.sources) {
-        if (source.notePath === path) {
-          if (newPath === undefined) delete source.notePath;
-          else source.notePath = newPath;
-        }
+    for (const source of data.sources) {
+      if (source.notePath === path) {
+        if (newPath === undefined) delete source.notePath;
+        else source.notePath = newPath;
       }
-      if (Object.hasOwn(data.noteCollectionIds, path)) {
-        const existingIds = data.noteCollectionIds[path];
-        delete data.noteCollectionIds[path];
-        if (newPath !== undefined && existingIds.length)
-          data.noteCollectionIds[newPath] = existingIds;
-      }
+    }
+    if (Object.hasOwn(data.noteCollectionIds, path)) {
+      const existingIds = data.noteCollectionIds[path];
+      delete data.noteCollectionIds[path];
+      if (newPath !== undefined && existingIds.length)
+        data.noteCollectionIds[newPath] = existingIds;
     }
     await this.save(project, data, files);
-    if (kind === 'notes') {
-      this.notifyNote(project, path, null);
-      if (newPath !== undefined && content !== undefined)
-        this.notifyNote(project, newPath, content);
-    }
+    this.notifyNote(project, path, null);
+    if (newPath !== undefined && content !== undefined)
+      this.notifyNote(project, newPath, content);
   }
 
   renameNote(path: string, newPath: string): Promise<NoteSummary> {
     return this.run(async () => {
       const project = this.requireActive();
-      await this.moveDocument(project, 'notes', path, newPath);
+      await this.moveNote(project, path, newPath);
       return this.noteSummary(project, newPath);
     });
   }
 
   deleteNote(path: string): Promise<void> {
+    return this.run(() => this.moveNote(this.requireActive(), path));
+  }
+
+  private async notifyTypstUpdated(project: OpenProject) {
+    if (this.wantsProjectUpdates)
+      this.notifyProject(project, await this.snapshot(project));
+  }
+
+  createTypstFolder(path: string): Promise<TypstFolderSummary> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const absolute = await projectPath(project.path, path, 'typstFolder');
+      if (await fileInfo(absolute))
+        throw new Error(`Folder already exists: ${path}`);
+      await mkdir(absolute, { recursive: true });
+      await this.notifyTypstUpdated(project);
+      return { path, name: basename(path) };
+    });
+  }
+
+  readTypstAsset(path: string): Promise<Uint8Array> {
+    return this.run(async () => {
+      const absolute = await projectPath(
+        this.requireActive().path,
+        path,
+        'typstFile',
+      );
+      if (!(await fileInfo(absolute)))
+        throw new Error(`File not found: ${path}`);
+      return new Uint8Array(await readFile(absolute));
+    });
+  }
+
+  resolveTypstPath(path: string): Promise<string> {
+    return this.run(async () => {
+      const absolute = await projectPath(
+        this.requireActive().path,
+        path,
+        path === 'typst' ? 'typstRootOrFolder' : 'typstPath',
+      );
+      if (!(await fileInfo(absolute)))
+        throw new Error(`File not found: ${path}`);
+      return absolute;
+    });
+  }
+
+  private async moveTypst(
+    project: OpenProject,
+    path: string,
+    newPath: string,
+    kind: 'typst' | 'typstPath',
+  ): Promise<TypstMoveResult> {
+    const source = await projectPath(project.path, path, kind);
+    const info = await fileInfo(source);
+    if (!info) throw new Error(`File not found: ${path}`);
+    const isDir = info.isDirectory();
+    const destination = await projectPath(project.path, newPath, kind);
+    if (isDir && newPath.toLowerCase().startsWith(`${path.toLowerCase()}/`)) {
+      const ancestor = await fileInfo(
+        join(project.path, newPath.slice(0, path.length)),
+      );
+      if (ancestor?.dev === info.dev && ancestor.ino === info.ino)
+        throw new Error('Cannot move a folder into itself or a subfolder.');
+    }
+    const entryKind: TypstEntryKind = isDir
+      ? 'folder'
+      : extname(newPath).toLowerCase() === '.typ'
+        ? 'typst'
+        : 'asset';
+    if (path === newPath) return { path, kind: entryKind };
+    if (isDir) await assertNoSymlinksInTree(source, path);
+
+    const caseOnly = path.toLowerCase() === newPath.toLowerCase();
+    const existing = await fileInfo(destination);
+    if (existing) {
+      const aliasesSource =
+        caseOnly &&
+        existing.dev === info.dev &&
+        existing.ino === info.ino &&
+        (basename(source) === basename(destination) ||
+          !(await readdir(dirname(destination))).includes(
+            basename(destination),
+          ));
+      if (!aliasesSource)
+        throw new Error(
+          `${isDir ? 'Folder' : 'File'} already exists: ${newPath}`,
+        );
+    }
+    await mkdir(dirname(destination), { recursive: true });
+    if (caseOnly) {
+      const temporary = sibling(source);
+      await rename(source, temporary);
+      try {
+        await rename(temporary, destination);
+      } catch (error) {
+        await rename(temporary, source);
+        throw error;
+      }
+    } else {
+      await rename(source, destination);
+    }
+    await this.notifyTypstUpdated(project);
+    return { path: newPath, kind: entryKind };
+  }
+
+  moveTypstEntry(path: string, newPath: string): Promise<TypstMoveResult> {
     return this.run(() =>
-      this.moveDocument(this.requireActive(), 'notes', path),
+      this.moveTypst(this.requireActive(), path, newPath, 'typstPath'),
     );
   }
 
   renameTypstFile(path: string, newPath: string): Promise<TypstFileSummary> {
     return this.run(async () => {
       const project = this.requireActive();
-      await this.moveDocument(project, 'typst', path, newPath);
+      await this.moveTypst(project, path, newPath, 'typst');
       return this.typstSummary(project, newPath);
     });
   }
 
   deleteTypstFile(path: string): Promise<void> {
-    return this.run(() =>
-      this.moveDocument(this.requireActive(), 'typst', path),
-    );
+    return this.run(async () => {
+      const project = this.requireActive();
+      const absolute = await projectPath(project.path, path, 'typstPath');
+      const info = await fileInfo(absolute);
+      if (!info) throw new Error(`File not found: ${path}`);
+      if (info.isDirectory()) await assertNoSymlinksInTree(absolute, path);
+      await rm(absolute, { recursive: info.isDirectory() });
+      await this.notifyTypstUpdated(project);
+    });
+  }
+
+  importTypstFiles(
+    sourcePaths: string[],
+    targetFolder = 'typst',
+  ): Promise<TypstImportItem[]> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      const folder = await projectPath(
+        project.path,
+        targetFolder,
+        'typstRootOrFolder',
+      );
+      for (const source of sourcePaths) {
+        if (!(await stat(source)).isFile())
+          throw new Error('Only files can be imported into Typst folders.');
+      }
+      const imported: TypstImportItem[] = [];
+      if (sourcePaths.length === 0) return imported;
+      await mkdir(folder, { recursive: true });
+      try {
+        for (const source of sourcePaths) {
+          let name = basename(source).replace(/[\\:<>"|?*]/g, '_');
+          name =
+            Array.from(name, (char) => (char.charCodeAt(0) < 32 ? '_' : char))
+              .join('')
+              .replace(/[. ]+$/, '') || '_';
+          if (
+            name.startsWith('.maple-') ||
+            /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
+          )
+            name = `_${name}`;
+          const extension = extname(name);
+          const stem = basename(name, extension);
+          let path = `${targetFolder}/${name}`;
+          let suffix = 2;
+          while (
+            await fileInfo(await projectPath(project.path, path, 'typstPath'))
+          ) {
+            path = `${targetFolder}/${stem}-${suffix++}${extension}`;
+          }
+          const destination = await projectPath(
+            project.path,
+            path,
+            'typstFile',
+          );
+          const temporary = sibling(destination);
+          try {
+            await copyFile(source, temporary);
+            await rename(temporary, destination);
+          } finally {
+            await rm(temporary, { force: true });
+          }
+          imported.push({
+            path,
+            kind: extension.toLowerCase() === '.typ' ? 'typst' : 'asset',
+          });
+        }
+      } finally {
+        if (imported.length) await this.notifyTypstUpdated(project);
+      }
+      return imported;
+    });
   }
 }

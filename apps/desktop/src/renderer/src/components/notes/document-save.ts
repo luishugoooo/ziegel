@@ -95,6 +95,15 @@ export function documentSave(
       }
     },
     flush,
+    cancel() {
+      clearTimeout(timer);
+      timer = undefined;
+    },
+    discard() {
+      clearTimeout(timer);
+      timer = undefined;
+      closed = true;
+    },
     close() {
       closed = true;
       void flush();

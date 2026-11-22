@@ -17,6 +17,7 @@
   import DuplicateSourceDialog from './components/sources/DuplicateSourceDialog.svelte';
   import LibraryTable from './components/sources/LibraryTable.svelte';
   import SourceInspector from './components/sources/SourceInspector.svelte';
+  import TypstAssetPreview from './components/typst/TypstAssetPreview.svelte';
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import TypstTemplateDialog from './components/typst/TypstTemplateDialog.svelte';
@@ -31,12 +32,18 @@
   import { formatShortcut } from './lib/platform';
   import { theme } from './lib/stores/theme.svelte';
   import { errorMessage, workbench } from './lib/stores/workbench.svelte';
+  import {
+    normalizeTypstChildPath,
+    type TypstTreeNode,
+    typstParentFolder,
+  } from './lib/typst-tree';
 
   let paletteOpen = $state(false);
   let quickOpen = $state(false);
   let settingsOpen = $state(false);
   let sourceOpen = $state(false);
   let typstTemplateOpen = $state(false);
+  let typstTemplateFolder = $state('');
   let addMode = $state<AddMode>('identifier');
   let sourceCollection = $state('');
   let connectorReady = $state<boolean | null>(null);
@@ -59,6 +66,14 @@
   let noteToDelete = $state<NoteSummary | null>(null);
   let confirmNoteDelete = $state(false);
   let deletingNote = $state(false);
+  let typstEntryToDelete = $state<TypstTreeNode | null>(null);
+  let confirmTypstDelete = $state(false);
+  let deletingTypst = $state(false);
+  let dirtyTypstTabsToDelete = $derived(
+    typstEntryToDelete
+      ? workbench.dirtyTypstTabsUnder(typstEntryToDelete.path)
+      : [],
+  );
 
   function checkConnector() {
     void window.maple?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
@@ -249,10 +264,89 @@
     deletingNote = false;
   }
 
+  function newTypstFile(parentFolder = 'typst') {
+    requestName(
+      parentFolder === 'typst' ? 'New Typst file' : 'New Typst file in folder',
+      'File name',
+      'Create',
+      '',
+      async (value) => {
+        const target =
+          parentFolder === 'typst'
+            ? normalizeTypstFilePath(value)
+            : normalizeTypstChildPath(parentFolder, value, 'typst');
+        const file = await window.maple.typst.create(target);
+        workbench.openTab({ kind: 'typst', filePath: file.path });
+        return true;
+      },
+    );
+  }
+
+  function newTypstFolder(parentFolder = 'typst') {
+    requestName(
+      parentFolder === 'typst' ? 'New Typst folder' : 'New subfolder',
+      'Folder name',
+      'Create',
+      '',
+      async (value) => {
+        const target = normalizeTypstChildPath(parentFolder, value, 'folder');
+        await window.maple.typst.createFolder(target);
+        return true;
+      },
+    );
+  }
+
+  function openTypstTemplate(parentFolder = '') {
+    typstTemplateFolder = parentFolder;
+    typstTemplateOpen = true;
+  }
+
+  function renameTypstEntry(node: TypstTreeNode) {
+    const parent = typstParentFolder(node.path);
+    const initial =
+      node.kind === 'typst' ? node.name.replace(/\.typ$/i, '') : node.name;
+    requestName(
+      node.kind === 'folder' ? 'Rename folder' : 'Rename file',
+      node.kind === 'folder' ? 'Folder name' : 'File name',
+      'Rename',
+      initial,
+      async (value) => {
+        const nextPath = normalizeTypstChildPath(parent, value, node.kind);
+        if (nextPath === node.path) return true;
+        await workbench.moveTypstEntry(node.path, nextPath);
+        return true;
+      },
+    );
+  }
+
+  function deleteTypstEntry(node: TypstTreeNode) {
+    typstEntryToDelete = node;
+    confirmTypstDelete = true;
+  }
+
+  async function removeTypstEntry() {
+    const target = typstEntryToDelete;
+    if (!target) return;
+    deletingTypst = true;
+    await workbench.run(async () => {
+      await workbench.deleteTypstEntry(target.path);
+      confirmTypstDelete = false;
+      workbench.notify(
+        target.kind === 'folder' ? 'Folder deleted' : 'File deleted',
+        'success',
+      );
+    });
+    deletingTypst = false;
+  }
+
   function exportTypst(filePath?: string) {
     const active = workbench.activeTab;
     const files = workbench.snapshot?.typstFiles ?? [];
-    const path = filePath ?? (active && 'filePath' in active ? active.filePath :
+    const activeTypstPath =
+      active && (active.kind === 'typst' || active.kind === 'typst-preview')
+        ? active.filePath
+        : undefined;
+    const path = filePath ?? (activeTypstPath ??
       files.find((file) => file.path === 'typst/main.typ')?.path ?? files[0]?.path);
     if (!path) {
       workbench.notify('Create a Typst file before exporting.', 'error');
@@ -294,7 +388,7 @@
   function shortcutAction(key: string, shiftKey: boolean, previewPath?: string): (() => void) | undefined {
     if (paletteOpen && (key === 'k' || key === 'p') && !shiftKey)
       return () => { paletteOpen = false; };
-    if (paletteOpen || settingsOpen || sourceOpen || typstTemplateOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
+    if (paletteOpen || settingsOpen || sourceOpen || typstTemplateOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || confirmTypstDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
     if (!shiftKey && key === ',') return () => { settingsOpen = true; };
     if (setupPhase !== 'done') return;
     if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
@@ -306,7 +400,11 @@
     }
     if (shiftKey) return;
     if (key === 's') {
-      const path = previewPath ?? (active && 'filePath' in active ? active.filePath : undefined);
+      const path =
+        previewPath ??
+        (active && (active.kind === 'typst' || active.kind === 'typst-preview')
+          ? active.filePath
+          : undefined);
       if (path) return () => workbench.requestTypstSave(path);
     }
     if (key === 'b') return toggleSidebar;
@@ -367,9 +465,13 @@
               {newCollection}
               {deleteCollection}
               {newDocument}
-              newTypstTemplate={() => { typstTemplateOpen = true; }}
+              {newTypstFile}
+              {newTypstFolder}
+              newTypstTemplate={openTypstTemplate}
               {renameNote}
               {deleteNote}
+              {renameTypstEntry}
+              {deleteTypstEntry}
             />
           {/if}
           <SplitWorkbench>
@@ -399,8 +501,8 @@
                 {sources}
                 linkedSource={sources.find((source) => source.notePath === notePath) ?? null}
                 externalUpdate={update && update.content !== null ? { path: update.path, content: update.content, nonce: update.nonce } : null}
-                onJumpToHighlight={(sourceId, page, highlightId) => workbench.jumpToHighlight(sourceId, page, highlightId)}
-                onOpenSourcePdf={(sourceId) => workbench.openTab({ kind: 'pdf', sourceId }, { target: 'sibling' })}
+                onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
+                onOpenSourcePdf={(sourceId, inCurrentPane) => workbench.openTab({ kind: 'pdf', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`note:${notePath}`, dirty)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}
               />
@@ -426,6 +528,9 @@
                 onShortcut={(event) => handlePreviewShortcut(filePath, event)}
               />
             {/snippet}
+            {#snippet renderTypstAsset(filePath)}
+              <TypstAssetPreview {filePath} />
+            {/snippet}
             {#snippet renderSource(sourceId)}
               {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
               {#if source}<SourceInspector {source} />{/if}
@@ -441,7 +546,7 @@
 
   <CommandPalette bind:open={paletteOpen} {quickOpen} {commands} />
   <AddSourceDialog bind:open={sourceOpen} initialMode={addMode} initialCollection={sourceCollection} />
-  <TypstTemplateDialog bind:open={typstTemplateOpen} />
+  <TypstTemplateDialog bind:open={typstTemplateOpen} initialFolder={typstTemplateFolder} />
   <DuplicateSourceDialog
     conflict={workbench.pendingConflicts[0] ?? null}
     busy={workbench.resolvingConflict}
@@ -473,6 +578,37 @@
     <div class="flex justify-end gap-2">
       <Button variant="outline" disabled={deletingNote} onclick={() => { confirmNoteDelete = false; }}>Cancel</Button>
       <Button variant="destructive" disabled={deletingNote} onclick={() => void removeNote()}>Delete note</Button>
+    </div>
+  </Dialog>
+  <Dialog
+    bind:open={confirmTypstDelete}
+    title={typstEntryToDelete?.kind === 'folder' ? 'Delete folder?' : 'Delete file?'}
+    busy={deletingTypst}
+  >
+    <div class="grid gap-2">
+      <p class="break-words">
+        Delete “{typstEntryToDelete?.path.slice('typst/'.length)}”?
+        {typstEntryToDelete?.kind === 'folder'
+          ? ' This permanently removes the folder and all files inside it.'
+          : ' This removes the file from the project.'}
+      </p>
+      {#if dirtyTypstTabsToDelete.length}
+        <p role="alert" class="text-xs text-destructive">
+          {dirtyTypstTabsToDelete.length === 1
+            ? 'An open tab has unsaved changes that will be lost:'
+            : `${dirtyTypstTabsToDelete.length} open tabs have unsaved changes that will be lost:`}
+          {dirtyTypstTabsToDelete
+            .map((tab) => ('filePath' in tab ? tab.filePath.slice('typst/'.length) : ''))
+            .filter(Boolean)
+            .join(', ')}
+        </p>
+      {/if}
+    </div>
+    <div class="flex justify-end gap-2">
+      <Button variant="outline" disabled={deletingTypst} onclick={() => { confirmTypstDelete = false; }}>Cancel</Button>
+      <Button variant="destructive" disabled={deletingTypst} onclick={() => void removeTypstEntry()}>
+        {typstEntryToDelete?.kind === 'folder' ? 'Delete folder' : 'Delete file'}
+      </Button>
     </div>
   </Dialog>
   <ToastStack />

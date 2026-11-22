@@ -1,5 +1,6 @@
 import type { ProjectSnapshot } from '../../../shared/ipc';
 import type { Pane, PaneId, Tab } from './stores/workbench.svelte';
+import { isTypstImageAsset } from './typst-tree';
 
 export function tabId(tab: Tab) {
   if ('sourceId' in tab) return `${tab.kind}:${tab.sourceId}`;
@@ -76,6 +77,9 @@ export function loadWorkspaceLayout(snapshot: ProjectSnapshot) {
         { kind: 'typst', filePath: path },
         { kind: 'typst-preview', filePath: path },
       ]),
+      ...(snapshot.typstAssets ?? [])
+        .filter(({ path }) => isTypstImageAsset(path))
+        .map<Tab>(({ path }) => ({ kind: 'typst-asset', filePath: path })),
     ];
     const tabsById = new Map(available.map((tab) => [tabId(tab), tab]));
     const seen = new Set<string>();
