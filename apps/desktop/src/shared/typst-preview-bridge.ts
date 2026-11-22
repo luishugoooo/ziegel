@@ -29,11 +29,6 @@ export type HostToPreviewMessage =
       source: typeof MAPLE_PREVIEW_SOURCE;
       type: 'scroll-sync';
       enabled: boolean;
-    }
-  | {
-      source: typeof MAPLE_PREVIEW_SOURCE;
-      type: 'jump-page';
-      page: number;
     };
 
 /** Messages sent from injected iframe bridge -> TypstPreview.svelte. */
@@ -49,6 +44,11 @@ export type PreviewToHostMessage =
       totalPages: number;
       zoomPercent: number;
       zoomMode: 'width' | 'percent';
+    }
+  | {
+      source: typeof MAPLE_PREVIEW_SOURCE;
+      type: 'open-external';
+      url: string;
     }
   | {
       source: typeof MAPLE_PREVIEW_SOURCE;

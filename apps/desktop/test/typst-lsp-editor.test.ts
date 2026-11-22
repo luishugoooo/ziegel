@@ -71,7 +71,7 @@ describe('Typst editor LSP helpers', () => {
     expect(suppressed('#cite(<bro')).toBe(true);
     expect(suppressed('#str')).toBe(false);
     expect(suppressed('// @brown')).toBe(false);
-    expect(suppressed('"@brown')).toBe(false);
+    expect(suppressed('"@brown')).toBe(true);
   });
 
   test('offers Typst snippets after a markup hash and preserves the hash', async () => {
@@ -84,13 +84,14 @@ describe('Typst editor LSP helpers', () => {
     expect(result?.options.map(({ label }) => label)).toContain('table');
   });
 
-  test('omits snippets in prose, citations, comments, strings, and math', async () => {
+  test('omits snippets in prose, citations, comments, code strings, raw text, and math', async () => {
     for (const doc of [
       'table',
       '@table',
       '// #ta',
       '/* #ta',
-      '"#ta',
+      '#text("#ta',
+      '`#ta',
       '$#ta',
       '\\#ta',
     ]) {

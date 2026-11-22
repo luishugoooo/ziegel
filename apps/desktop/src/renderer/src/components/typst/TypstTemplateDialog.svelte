@@ -7,6 +7,7 @@
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
   import { cn } from '../ui/utils';
+  import { tokenizeTypst } from './typst-language';
   import {
     applyTemplatePreset,
     bibliographyPathForTypstFile,
@@ -24,6 +25,7 @@
     normalizeTypstFilePath,
     PAGE_NUMBERING_OPTIONS,
     PAPER_SIZE_OPTIONS,
+    type SelectOption,
     STARTER_SECTION_OPTIONS,
     saveTemplateDefaults,
     suggestTypstFileName,
@@ -52,18 +54,15 @@
     }),
   );
   let lineCount = $derived(generatedCode.trimEnd().split('\n').length);
+  let highlightedTokens = $derived(tokenizeTypst(generatedCode.trimEnd()));
 
   let activePreset = $derived.by<TemplatePresetId | null>(() => {
-    for (const preset of TEMPLATE_PRESETS) {
-      const entries = Object.entries(preset.settings) as [
-        keyof typeof preset.settings,
-        unknown,
-      ][];
-      if (entries.every(([key, value]) => options[key] === value)) {
-        return preset.id;
-      }
-    }
-    return null;
+    const match = TEMPLATE_PRESETS.find((preset) =>
+      (Object.entries(preset.settings) as [keyof typeof preset.settings, unknown][]).every(
+        ([key, value]) => options[key] === value,
+      ),
+    );
+    return match?.id ?? null;
   });
 
   $effect(() => {
@@ -71,9 +70,9 @@
     if (isOpen && !wasOpen) {
       untrack(() => {
         session++;
-        const existing =
-          workbench.snapshot?.typstFiles.map(({ path }) => path) ?? [];
-        fileName = suggestTypstFileName(existing);
+        fileName = suggestTypstFileName(
+          workbench.snapshot?.typstFiles.map(({ path }) => path) ?? [],
+        );
         options = createDefaultTemplateOptions(loadSavedTemplateDefaults());
         busy = false;
         error = '';
@@ -81,14 +80,6 @@
     }
     wasOpen = isOpen;
   });
-
-  function selectPreset(id: TemplatePresetId) {
-    options = applyTemplatePreset(options, id);
-  }
-
-  function setTitleLayout(layout: TitleLayout) {
-    options.titleLayout = layout;
-  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -115,61 +106,70 @@
     }
   }
 
-  interface CodeToken {
-    text: string;
-    color?: string;
-    italic?: boolean;
-    bold?: boolean;
-  }
-
-  function tokenizeTypstLine(line: string): CodeToken[] {
-    if (/^\s*\/\//.test(line)) {
-      return [{ text: line, color: 'var(--syn-comment)', italic: true }];
-    }
-    if (/^\s*=+\s/.test(line)) {
-      return [{ text: line, bold: true }];
-    }
-    const tokens: CodeToken[] = [];
-    const pattern =
-      /(\/\/.*$)|("(?:[^"\\]|\\.)*")|(#(?:set|let|show|import|include|if|else|context)\b|\b(?:context|if|else|none|auto|true|false)\b)|(#?[\w-]+(?=[([]))|(\b\d+(?:\.\d+)?(?:pt|cm|mm|in|em|fr|%)\b)/g;
-    let last = 0;
-    for (const match of line.matchAll(pattern)) {
-      const index = match.index ?? 0;
-      if (index > last) {
-        tokens.push({ text: line.slice(last, index) });
-      }
-      const [full, comment, str, kw, fn, num] = match;
-      if (comment) {
-        tokens.push({
-          text: full,
-          color: 'var(--syn-comment)',
-          italic: true,
-        });
-      } else if (str) {
-        tokens.push({ text: full, color: 'var(--syn-string)' });
-      } else if (kw) {
-        tokens.push({ text: full, color: 'var(--syn-keyword)' });
-      } else if (fn) {
-        tokens.push({ text: full, color: 'var(--syn-function)' });
-      } else if (num) {
-        tokens.push({ text: full, color: 'var(--syn-number)' });
-      } else {
-        tokens.push({ text: full });
-      }
-      last = index + full.length;
-    }
-    if (last < line.length) {
-      tokens.push({ text: line.slice(last) });
-    }
-    return tokens;
-  }
-
-  let highlightedLines = $derived(
-    generatedCode.trimEnd().split('\n').map(tokenizeTypstLine),
-  );
-
   const labelClass = 'text-xs text-muted-foreground';
   const sectionTitle = 'text-xs font-semibold text-foreground/85';
+  const segmentClass = (active: boolean, px = 'px-2.5') =>
+    cn(
+      'h-6 rounded-sm text-xs outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40',
+      px,
+      active
+        ? 'bg-background font-medium text-foreground'
+        : 'text-muted-foreground hover:text-foreground',
+    );
+
+  const metaFields: {
+    key: 'author' | 'studentId' | 'course' | 'lecturer' | 'institution' | 'email';
+    label: string;
+    placeholder: string;
+    type?: 'text' | 'email';
+  }[] = [
+    { key: 'author', label: 'Author / Student', placeholder: 'Full name' },
+    { key: 'studentId', label: 'Student ID', placeholder: 'e.g. 123456' },
+    { key: 'course', label: 'Course / Code', placeholder: 'e.g. CS-101' },
+    { key: 'lecturer', label: 'Lecturer', placeholder: 'e.g. Prof. Smith' },
+    { key: 'institution', label: 'Institution', placeholder: 'University / Dept.' },
+    { key: 'email', label: 'Email', placeholder: 'name@university.edu', type: 'email' },
+  ];
+
+  const titleLayouts: { value: TitleLayout; label: string }[] = [
+    { value: 'inline', label: 'First page' },
+    { value: 'page', label: 'Title page' },
+  ];
+
+  const structureChecks: {
+    key: 'abstract' | 'toc' | 'bibliography' | 'runningHeader';
+    label: string;
+  }[] = [
+    { key: 'abstract', label: 'Abstract' },
+    { key: 'toc', label: 'Table of contents' },
+    { key: 'bibliography', label: 'Bibliography' },
+    { key: 'runningHeader', label: 'Running header' },
+  ];
+
+  const formatSelects: {
+    key:
+      | 'language'
+      | 'citationStyle'
+      | 'pageNumbering'
+      | 'headingNumbering'
+      | 'paperSize'
+      | 'margin'
+      | 'font'
+      | 'fontSize'
+      | 'lineSpacing';
+    label: string;
+    items: SelectOption[];
+  }[] = [
+    { key: 'language', label: 'Language', items: LANGUAGE_OPTIONS },
+    { key: 'citationStyle', label: 'Citation style', items: CITATION_STYLE_OPTIONS },
+    { key: 'pageNumbering', label: 'Page numbering', items: PAGE_NUMBERING_OPTIONS },
+    { key: 'headingNumbering', label: 'Heading numbering', items: HEADING_NUMBERING_OPTIONS },
+    { key: 'paperSize', label: 'Paper size', items: PAPER_SIZE_OPTIONS },
+    { key: 'margin', label: 'Margins', items: MARGIN_OPTIONS },
+    { key: 'font', label: 'Font', items: FONT_OPTIONS },
+    { key: 'fontSize', label: 'Font size', items: FONT_SIZE_OPTIONS },
+    { key: 'lineSpacing', label: 'Line spacing', items: LINE_SPACING_OPTIONS },
+  ];
 </script>
 
 <Dialog bind:open title="New Typst template" {busy} class="max-w-4xl">
@@ -185,13 +185,8 @@
             type="button"
             disabled={busy}
             aria-pressed={activePreset === preset.id}
-            onclick={() => selectPreset(preset.id)}
-            class={cn(
-              'h-6 rounded-sm px-2.5 text-xs outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40',
-              activePreset === preset.id
-                ? 'bg-background font-medium text-foreground'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
+            onclick={() => { options = applyTemplatePreset(options, preset.id); }}
+            class={segmentClass(activePreset === preset.id)}
           >
             {preset.label}
           </button>
@@ -222,88 +217,34 @@
           <div class="grid gap-2">
             <label class="grid gap-1">
               <span class={labelClass}>Title</span>
-              <Input
-                placeholder="Paper title"
-                bind:value={options.title}
-                disabled={busy}
-              />
+              <Input placeholder="Paper title" bind:value={options.title} disabled={busy} />
             </label>
             <label class="grid gap-1">
               <span class={labelClass}>Subtitle</span>
-              <Input
-                placeholder="Optional subtitle"
-                bind:value={options.subtitle}
-                disabled={busy}
-              />
+              <Input placeholder="Optional subtitle" bind:value={options.subtitle} disabled={busy} />
             </label>
             <div class="grid grid-cols-2 gap-2">
-              <label class="grid gap-1">
-                <span class={labelClass}>Author / Student</span>
-                <Input
-                  placeholder="Full name"
-                  bind:value={options.author}
-                  disabled={busy}
-                />
-              </label>
-              <label class="grid gap-1">
-                <span class={labelClass}>Student ID</span>
-                <Input
-                  placeholder="e.g. 123456"
-                  bind:value={options.studentId}
-                  disabled={busy}
-                />
-              </label>
-              <label class="grid gap-1">
-                <span class={labelClass}>Course / Code</span>
-                <Input
-                  placeholder="e.g. CS-101"
-                  bind:value={options.course}
-                  disabled={busy}
-                />
-              </label>
-              <label class="grid gap-1">
-                <span class={labelClass}>Lecturer</span>
-                <Input
-                  placeholder="e.g. Prof. Smith"
-                  bind:value={options.lecturer}
-                  disabled={busy}
-                />
-              </label>
-              <label class="grid gap-1">
-                <span class={labelClass}>Institution</span>
-                <Input
-                  placeholder="University / Dept."
-                  bind:value={options.institution}
-                  disabled={busy}
-                />
-              </label>
-              <label class="grid gap-1">
-                <span class={labelClass}>Email</span>
-                <Input
-                  type="email"
-                  placeholder="name@university.edu"
-                  bind:value={options.email}
-                  disabled={busy}
-                />
-              </label>
+              {#each metaFields as field (field.key)}
+                <label class="grid gap-1">
+                  <span class={labelClass}>{field.label}</span>
+                  <Input
+                    type={field.type ?? 'text'}
+                    placeholder={field.placeholder}
+                    bind:value={options[field.key]}
+                    disabled={busy}
+                  />
+                </label>
+              {/each}
             </div>
             <div class="grid grid-cols-2 gap-2">
               <div class="grid gap-1">
                 <span class={labelClass}>Date</span>
-                <Select
-                  label="Date"
-                  bind:value={options.dateMode}
-                  options={DATE_MODE_OPTIONS}
-                />
+                <Select label="Date" bind:value={options.dateMode} options={DATE_MODE_OPTIONS} />
               </div>
               {#if options.dateMode === 'custom'}
                 <label class="grid gap-1">
                   <span class={labelClass}>Custom date</span>
-                  <Input
-                    placeholder="e.g. November 2026"
-                    bind:value={options.customDate}
-                    disabled={busy}
-                  />
+                  <Input placeholder="e.g. November 2026" bind:value={options.customDate} disabled={busy} />
                 </label>
               {/if}
             </div>
@@ -314,160 +255,44 @@
           <h3 class={sectionTitle}>Structure</h3>
           <div class="flex items-center justify-between gap-2">
             <span class={labelClass}>Title placement</span>
-            <div
-              role="group"
-              aria-label="Title placement"
-              class="flex gap-0.5 rounded-md bg-muted p-0.5"
-            >
-              <button
-                type="button"
-                disabled={busy}
-                aria-pressed={options.titleLayout === 'inline'}
-                onclick={() => setTitleLayout('inline')}
-                class={cn(
-                  'h-6 rounded-sm px-2 text-xs outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40',
-                  options.titleLayout === 'inline'
-                    ? 'bg-background font-medium text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                First page
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                aria-pressed={options.titleLayout === 'page'}
-                onclick={() => setTitleLayout('page')}
-                class={cn(
-                  'h-6 rounded-sm px-2 text-xs outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/40',
-                  options.titleLayout === 'page'
-                    ? 'bg-background font-medium text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                Title page
-              </button>
+            <div role="group" aria-label="Title placement" class="flex gap-0.5 rounded-md bg-muted p-0.5">
+              {#each titleLayouts as layout (layout.value)}
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={options.titleLayout === layout.value}
+                  onclick={() => { options.titleLayout = layout.value; }}
+                  class={segmentClass(options.titleLayout === layout.value, 'px-2')}
+                >
+                  {layout.label}
+                </button>
+              {/each}
             </div>
           </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-            <Checkbox
-              label="Abstract"
-              bind:checked={options.abstract}
-              disabled={busy}
-            />
-            <Checkbox
-              label="Table of contents"
-              bind:checked={options.toc}
-              disabled={busy}
-            />
-            <Checkbox
-              label="Bibliography"
-              bind:checked={options.bibliography}
-              disabled={busy}
-            />
-            <Checkbox
-              label="Running header"
-              bind:checked={options.runningHeader}
-              disabled={busy}
-            />
+            {#each structureChecks as check (check.key)}
+              <Checkbox label={check.label} bind:checked={options[check.key]} disabled={busy} />
+            {/each}
           </div>
           <div class="grid gap-1">
             <span class={labelClass}>Starter sections</span>
-            <Select
-              label="Starter sections"
-              bind:value={options.starterSections}
-              options={STARTER_SECTION_OPTIONS}
-            />
+            <Select label="Starter sections" bind:value={options.starterSections} options={STARTER_SECTION_OPTIONS} />
           </div>
         </section>
 
         <section aria-label="Formatting and citations" class="grid gap-2.5 border-t pt-3 pb-1">
           <h3 class={sectionTitle}>Formatting & citations</h3>
           <div class="grid grid-cols-2 gap-2">
-            <div class="grid gap-1">
-              <span class={labelClass}>Language</span>
-              <Select
-                label="Language"
-                bind:value={options.language}
-                options={LANGUAGE_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Citation style</span>
-              <Select
-                label="Citation style"
-                bind:value={options.citationStyle}
-                options={CITATION_STYLE_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Page numbering</span>
-              <Select
-                label="Page numbering"
-                bind:value={options.pageNumbering}
-                options={PAGE_NUMBERING_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Heading numbering</span>
-              <Select
-                label="Heading numbering"
-                bind:value={options.headingNumbering}
-                options={HEADING_NUMBERING_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Paper size</span>
-              <Select
-                label="Paper size"
-                bind:value={options.paperSize}
-                options={PAPER_SIZE_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Margins</span>
-              <Select
-                label="Margins"
-                bind:value={options.margin}
-                options={MARGIN_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Font</span>
-              <Select
-                label="Font"
-                bind:value={options.font}
-                options={FONT_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Font size</span>
-              <Select
-                label="Font size"
-                bind:value={options.fontSize}
-                options={FONT_SIZE_OPTIONS}
-              />
-            </div>
-            <div class="grid gap-1">
-              <span class={labelClass}>Line spacing</span>
-              <Select
-                label="Line spacing"
-                bind:value={options.lineSpacing}
-                options={LINE_SPACING_OPTIONS}
-              />
-            </div>
+            {#each formatSelects as field (field.key)}
+              <div class="grid gap-1">
+                <span class={labelClass}>{field.label}</span>
+                <Select label={field.label} bind:value={options[field.key]} options={field.items} />
+              </div>
+            {/each}
           </div>
           <div class="flex flex-wrap gap-x-4 gap-y-2 pt-0.5 text-xs">
-            <Checkbox
-              label="Justify text"
-              bind:checked={options.justify}
-              disabled={busy}
-            />
-            <Checkbox
-              label="First-line indent"
-              bind:checked={options.firstLineIndent}
-              disabled={busy}
-            />
+            <Checkbox label="Justify text" bind:checked={options.justify} disabled={busy} />
+            <Checkbox label="First-line indent" bind:checked={options.firstLineIndent} disabled={busy} />
           </div>
         </section>
       </div>
@@ -480,7 +305,7 @@
           <span class="truncate font-mono">{resolvedPath}</span>
           <span class="shrink-0 text-2xs tabular-nums">{lineCount} lines</span>
         </div>
-        <pre class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-[1.6] select-text"><code>{#each highlightedLines as tokens, i (i)}{#if i > 0}{'\n'}{/if}{#each tokens as token, j (j)}{#if token.color || token.italic || token.bold}<span style:color={token.color} class:italic={token.italic} class:font-semibold={token.bold}>{token.text}</span>{:else}{token.text}{/if}{/each}{/each}</code></pre>
+        <pre class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-[1.6] select-text"><code>{#each highlightedTokens as token, i (i)}{#if token.className}<span class={token.className}>{token.text}</span>{:else}{token.text}{/if}{/each}</code></pre>
       </section>
     </div>
 
@@ -491,18 +316,10 @@
         {/if}
       </div>
       <div class="flex shrink-0 items-center gap-2">
-        <Button
-          variant="outline"
-          disabled={busy}
-          onclick={() => { open = false; }}
-        >
+        <Button variant="outline" disabled={busy} onclick={() => { open = false; }}>
           Cancel
         </Button>
-        <Button
-          type="submit"
-          variant="default"
-          disabled={busy || !fileName.trim()}
-        >
+        <Button type="submit" variant="default" disabled={busy || !fileName.trim()}>
           {busy ? 'Creating…' : 'Create file'}
         </Button>
       </div>

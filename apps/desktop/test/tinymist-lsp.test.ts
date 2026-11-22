@@ -270,6 +270,18 @@ test.skipIf(process.platform === 'win32')(
       2,
     );
     expect(await lsp.startPreview(main)).toEqual(preview);
+    const events = statuses.filter(({ path }) => path === main);
+    expect(events.map(({ status }) => status)).toEqual([
+      'compiling',
+      'ready',
+      'error',
+      'compiling',
+      'ready',
+    ]);
+    for (const event of events.filter(({ status }) => status === 'ready')) {
+      expect(event.url).toBe(preview.url);
+      expect(event.durationMs).toBeGreaterThanOrEqual(0);
+    }
     await lsp.scrollPreview('typst/include.typ', { line: 2, character: 3 });
     const log = await messages();
     const opens = log.filter(
@@ -341,6 +353,37 @@ test.skipIf(!existsSync(bundled))(
       await lsp.killPreview(main);
     }
     expect((await fetch(preview.url)).status).toBe(404);
+  },
+  15_000,
+);
+
+test.skipIf(!existsSync(bundled))(
+  'preserves the include trace on an error published for a different file',
+  async () => {
+    const chapter = 'typst/chapter.typ';
+    const unrelated = 'typst/unrelated.typ';
+    const source = '#include "chapter.typ"';
+    await writeFile(join(root, main), source);
+    await writeFile(join(root, chapter), '#undefined_variable');
+    await writeFile(join(root, unrelated), '= Independent');
+    await lsp.ensureProject('real', root);
+    await lsp.openDocument(main, source, 1);
+    await lsp.startPreview(main);
+    await lsp.startPreview(unrelated);
+    await waitForCount(
+      () => Number(diagnostics.some(({ path }) => path === chapter)),
+      1,
+    );
+    expect(
+      diagnostics.find(({ path }) => path === chapter)?.diagnostics,
+    ).toEqual([
+      expect.objectContaining({
+        severity: 'error',
+        file: chapter,
+        relatedPaths: [main],
+        line: 1,
+      }),
+    ]);
   },
   15_000,
 );

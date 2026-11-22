@@ -20,7 +20,6 @@
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import TypstTemplateDialog from './components/typst/TypstTemplateDialog.svelte';
-  import { inCurrentFile } from './components/typst/typst-language';
   import { normalizeTypstFilePath } from './components/typst/typst-template';
   import type { NoscoAvailability } from '../../shared/ipc';
   import { shouldShowFirstRunSetup } from '../../shared/setup';
@@ -263,10 +262,9 @@
   }
 
   function openTypstDiagnostics(filePath: string) {
-    const diagnostic = workbench.typstDiagnostics[filePath]?.find(
-      (entry) => entry.line !== undefined && inCurrentFile(entry, filePath),
-    );
-    workbench.openTypstDiagnostics(filePath, diagnostic?.line !== undefined
+    const error = workbench.typstErrorFor(filePath);
+    const diagnostic = error?.diagnostic;
+    workbench.openTypstDiagnostics(error?.filePath ?? filePath, diagnostic?.line !== undefined
       ? { line: diagnostic.line, column: diagnostic.column }
       : undefined);
   }
@@ -360,7 +358,7 @@
         onComplete={completeSetup}
       />
     {:else if workbench.snapshot}
-      {#key JSON.stringify([workbench.snapshot.project.meta.id, workbench.snapshot.path])}
+      {#key workbench.projectKey}
         <main class="flex min-h-0 flex-1">
           {#if workbench.sidebarOpen}
             <Sidebar

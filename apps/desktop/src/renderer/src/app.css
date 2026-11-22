@@ -4,6 +4,7 @@
 
 /* ───────────── LIGHT · warm parchment ───────────── */
 :root {
+  color-scheme: light;
   --radius: 0.5rem; /* → sm 4px · md 6px · lg 8px · xl 12px */
 
   --background: oklch(0.982 0.006 82); /* editor / content surface  #fbf9f5 */
@@ -88,6 +89,7 @@
 
 /* ───────────── DARK · roasted walnut ───────────── */
 .dark {
+  color-scheme: dark;
   --background: oklch(0.205 0.012 55); /* #1c1612 */
   --foreground: oklch(0.91 0.016 78); /* warm cream #e7e0d6 */
   --card: oklch(0.232 0.013 55);
@@ -223,12 +225,6 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
-  }
-  :root {
-    color-scheme: light;
-  }
-  .dark {
-    color-scheme: dark;
   }
   html {
     font-size: 16px;
@@ -542,4 +538,42 @@
   .maple-sidebar-row {
     @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
   }
+}
+
+.typst-syn-keyword {
+  color: var(--syn-keyword);
+}
+.typst-syn-function {
+  color: var(--syn-function);
+}
+.typst-syn-string {
+  color: var(--syn-string);
+}
+.typst-syn-number {
+  color: var(--syn-number);
+}
+.typst-syn-math {
+  color: var(--syn-math);
+}
+.typst-syn-raw {
+  color: color-mix(in oklab, var(--syn-string) 70%, var(--foreground));
+}
+.typst-syn-ref {
+  color: var(--syn-ref);
+}
+.typst-syn-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.typst-syn-punct {
+  color: var(--syn-punct);
+}
+.typst-syn-heading {
+  font-weight: 600;
+}
+.typst-syn-strong {
+  font-weight: 700;
+}
+.typst-syn-emphasis {
+  font-style: italic;
 }

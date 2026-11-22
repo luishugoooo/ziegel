@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { realpath, rename, rm } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import type { TypstDiagnostic } from '@maple/shared';
 import type { TypstExportResult } from '../shared/ipc';
@@ -79,8 +79,15 @@ export class TypstService {
     const parse = (stderr: string) => {
       const diagnostics = parseTypstDiagnostics(stderr);
       for (const diagnostic of diagnostics) {
-        if (diagnostic.file && resolve(root, diagnostic.file) === input)
-          diagnostic.file = relativePath;
+        if (!diagnostic.file) continue;
+        const path = relative(root, resolve(root, diagnostic.file));
+        if (
+          path &&
+          path !== '..' &&
+          !path.startsWith(`..${sep}`) &&
+          !isAbsolute(path)
+        )
+          diagnostic.file = path.split(sep).join('/');
       }
       return diagnostics;
     };

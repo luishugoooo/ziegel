@@ -6,9 +6,15 @@
 <script lang="ts">
   import { formatShortcut } from '../../lib/platform';
   import { EditorState, Transaction } from '@codemirror/state';
-  import { EditorView, keymap } from '@codemirror/view';
+  import {
+    crosshairCursor, drawSelection, dropCursor, EditorView, highlightActiveLine,
+    highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection,
+  } from '@codemirror/view';
+  import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
+  import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@maple/shared';
-  import { basicSetup } from 'codemirror';
   import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
@@ -17,7 +23,7 @@
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave } from '../notes/document-save';
   import QuoteNoteInserter from './QuoteNoteInserter.svelte';
-  import { citationContext, inCurrentFile, linePosition, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
+  import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
 
   interface Props {
     filePath: string;
@@ -42,12 +48,40 @@
     '.cm-gutters': { background: 'var(--background)', border: 0, color: 'var(--muted-foreground)' },
     '.cm-lineNumbers .cm-gutterElement': { minWidth: '32px', paddingRight: '12px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
     '.cm-activeLineGutter': { background: 'var(--maple-active-line)', color: 'var(--foreground)' },
+    '.cm-panels': { background: 'var(--popover)', color: 'var(--popover-foreground)', borderColor: 'var(--border)' },
+    '.cm-panel.cm-search': { padding: '6px 26px 6px 8px', font: '12px/1.4 var(--font-sans, sans-serif)' },
+    '.cm-panel.cm-search .cm-textfield': { width: '152px', maxWidth: '100%' },
+    '.cm-search .cm-textfield, .cm-search .cm-button': {
+      height: '24px', border: '1px solid var(--border)', borderRadius: '4px',
+      background: 'var(--background)', color: 'var(--foreground)', padding: '0 6px', font: 'inherit',
+    },
+    '.cm-search .cm-button:hover, .cm-search button[name=close]:hover': { background: 'var(--accent)' },
+    '.cm-search :is(input, button):focus-visible': { outline: '1px solid var(--primary)', outlineOffset: '1px' },
+    '.cm-panel.cm-search label': {
+      display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--muted-foreground)',
+      whiteSpace: 'nowrap', verticalAlign: 'middle', fontSize: '12px', cursor: 'pointer',
+    },
+    '.cm-panel.cm-search input[type=checkbox]': {
+      appearance: 'auto', accentColor: 'var(--primary)', margin: '0', width: '13px', height: '13px', cursor: 'pointer',
+    },
+    '.cm-panel.cm-search button[name=close]': {
+      top: '6px', right: '4px', width: '20px', height: '24px', borderRadius: '4px', color: 'var(--muted-foreground)',
+    },
+    '.cm-foldGutter .cm-gutterElement': { paddingInline: '2px', color: 'var(--muted-foreground)', cursor: 'pointer' },
+    '.cm-foldGutter .cm-gutterElement:hover': { color: 'var(--foreground)' },
+    '.cm-foldPlaceholder': {
+      background: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '4px',
+      color: 'var(--muted-foreground)', paddingInline: '4px',
+    },
     '.cm-activeLine': { background: 'var(--maple-active-line)' },
     '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
     '.cm-selectionMatch': { background: 'color-mix(in oklab, var(--primary) 12%, transparent)', borderRadius: '2px' },
-    '.cm-searchMatch': { backgroundColor: 'color-mix(in oklab, var(--hl-amber) 35%, transparent)', borderRadius: '2px' },
-    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'color-mix(in oklab, var(--primary) 28%, transparent)' },
+    '.cm-searchMatch': { backgroundColor: 'color-mix(in oklab, var(--hl-amber) 42%, transparent)', borderRadius: '2px' },
+    '.cm-searchMatch.cm-searchMatch-selected': {
+      backgroundColor: 'color-mix(in oklab, var(--primary) 30%, transparent)',
+      outline: '1px solid color-mix(in oklab, var(--primary) 50%, transparent)',
+    },
     '.cm-snippetField': { backgroundColor: 'var(--maple-selection)', borderRadius: '2px' },
     '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', borderRadius: '2px', outline: '1px solid var(--border)' },
     '.cm-tooltip': { border: '1px solid var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--maple-shadow-popover)', font: '12px var(--font-sans)' },
@@ -58,14 +92,14 @@
     '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete-disabled ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--muted-foreground)' },
     '.cm-completionMatchedText': { color: 'var(--maple-link)', fontWeight: '600', textDecoration: 'none' },
     '.cm-completionDetail': { marginLeft: 'auto', fontSize: '11px', fontStyle: 'normal', color: 'var(--muted-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' },
-    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--maple-shadow-popover)' },
+    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--maple-shadow-popover)', whiteSpace: 'normal' },
   });
 
   let root: HTMLDivElement;
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
-  let format = $state.raw<(save: boolean) => Promise<void>>();
+  let format: ((save: boolean) => Promise<void>) | undefined;
   let ready = $state(false);
   let error = $state(false);
   let revision = $state(0);
@@ -73,7 +107,8 @@
   let column = $state(1);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
-  let checking = $derived(!ready || workbench.typstPreviewStatus[filePath]?.status === 'compiling');
+  let status = $derived(workbench.typstPreviewStatus[filePath]);
+  let checking = $derived((!ready && !error) || status?.status === 'compiling');
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
   let cite = $state<ReturnType<typeof citationContext>>(null);
@@ -82,10 +117,6 @@
   let quote = $state<{ from: number; to: number; sourceId?: string }>();
   let quoteSource = $derived(sources.find((source) => source.id === quote?.sourceId));
   let anchor = $state({ x: 8, y: 28, above: false });
-
-  function openPreview() {
-    onOpenPreview(filePath);
-  }
 
   $effect(() => {
     const path = filePath;
@@ -99,9 +130,8 @@
     panel = false;
     line = 1;
     column = 1;
-    const project = untrack(() => workbench.snapshot);
-    const isCurrentProject = () => workbench.snapshot?.project.meta.id === project?.project.meta.id &&
-      workbench.snapshot?.path === project?.path;
+    const projectKey = untrack(() => workbench.projectKey);
+    const isCurrentProject = () => workbench.projectKey === projectKey;
     const api = window.maple.typst;
     let active = true;
     let opened = false;
@@ -127,7 +157,6 @@
       return false;
     }
 
-    const unregister = untrack(() => workbench.registerTypstSaver(path, flushCurrent));
     function queue(update: () => Promise<void>) {
       pending = pending.then(async () => {
         if (!isCurrentProject()) return false;
@@ -156,6 +185,8 @@
       });
     }
 
+    const unregister = untrack(() => workbench.registerTypstEditor(path, { flush: flushCurrent, format: formatBuffer }));
+
     function onDefinition(result: TypstDefinitionTarget) {
       if (!active || !isCurrentProject()) return;
       if (result.kind === 'typst' && result.path) {
@@ -171,11 +202,6 @@
       state: EditorState.create({
         extensions: [
           keymap.of([
-            { key: 'Mod-s', preventDefault: true, run: () => { void formatBuffer(true); return true; } },
-            { key: 'Shift-Alt-f', preventDefault: true, run: () => { void formatBuffer(false); return true; } },
-            { key: 'Mod-Shift-q', preventDefault: true, run: () => { openQuote(); return true; } },
-            { key: 'Mod-Shift-v', preventDefault: true, run: () => { openPreview(); return true; } },
-            { key: 'F8', run: () => cycle(1), shift: () => cycle(-1) },
             { key: 'ArrowDown', run: () => selectCitation(1) },
             { key: 'ArrowUp', run: () => selectCitation(-1) },
             { key: 'Enter', run: () => insertCitation() },
@@ -186,12 +212,31 @@
               return true;
             } },
             { key: 'Escape', run: () => {
-              if (cite) { cite = null; return true; }
-              if (panel) { panel = false; return true; }
-              return false;
+              if (!cite) return false;
+              cite = null;
+              return true;
             } },
           ]),
-          basicSetup,
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          highlightSpecialChars(),
+          history(),
+          foldGutter(),
+          drawSelection(),
+          dropCursor(),
+          EditorState.allowMultipleSelections.of(true),
+          indentOnInput(),
+          bracketMatching(),
+          closeBrackets(),
+          rectangularSelection(),
+          crosshairCursor(),
+          highlightActiveLine(),
+          highlightSelectionMatches(),
+          search(),
+          keymap.of([
+            ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
+            ...historyKeymap, ...foldKeymap, ...completionKeymap,
+          ]),
           EditorView.lineWrapping,
           theme,
           typstExtensions,
@@ -219,11 +264,17 @@
                 void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
               }, 60);
             }
-            if (quote) return;
+            if (quote) {
+              if (update.docChanged) {
+                const from = update.changes.mapPos(quote.from, -1);
+                const to = update.changes.mapPos(quote.to, 1);
+                quote = { ...quote, from, to };
+              }
+              return;
+            }
             const next = citationContext(state);
             if (next?.query !== cite?.query || next?.from !== cite?.from) selected = 0;
             cite = next;
-            if (next) void tick().then(() => placeMenu(next.from));
           }),
         ],
       }),
@@ -231,7 +282,7 @@
     editor = view;
     format = formatBuffer;
     untrack(() => onDirtyChange?.(false));
-    const session = JSON.stringify([project?.project.meta.id, project?.path, path]);
+    const session = `${projectKey}\0${path}`;
     const previousClose = closingEditors.get(session);
     void (async () => {
       await previousClose;
@@ -285,11 +336,41 @@
 
   $effect(() => {
     const destination = jumpToLine;
-    if (!ready || !editor || !destination) return;
     const view = editor;
-    void tick().then(() => {
-      if (editor === view) jump(destination.line, destination.column, false);
+    const node = host;
+    if (!ready || !view || !node || !destination) return;
+    if (node.clientHeight && node.clientWidth) {
+      jump(destination.line, destination.column, false);
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (editor !== view || !node.clientHeight || !node.clientWidth) return;
+      observer.disconnect();
+      jump(destination.line, destination.column, false);
     });
+    observer.observe(node);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const view = editor;
+    const pos = quote?.from ?? cite?.from;
+    if (!view || pos == null) return;
+    let frame = 0;
+    const reposition = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => placeMenu(pos));
+    };
+    const observer = new ResizeObserver(reposition);
+    observer.observe(view.scrollDOM);
+    observer.observe(root);
+    view.scrollDOM.addEventListener('scroll', reposition, { passive: true });
+    reposition();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      view.scrollDOM.removeEventListener('scroll', reposition);
+    };
   });
 
   $effect(() => {
@@ -297,29 +378,16 @@
     diagnosticIndex = -1;
   });
 
-  let seenFormat: number | undefined;
-  let seenSave: number | undefined;
-  $effect(() => {
-    const formatNonce = workbench.typstFormatNonce[filePath];
-    const saveNonce = workbench.typstSaveNonce[filePath];
-    if (!ready || !format) return;
-    if (saveNonce !== undefined && saveNonce !== seenSave) {
-      seenSave = saveNonce;
-      void untrack(() => format?.(true));
-    }
-    if (formatNonce !== undefined && formatNonce !== seenFormat) {
-      seenFormat = formatNonce;
-      void untrack(() => format?.(false));
-    }
-  });
-
   function placeMenu(pos: number) {
     const view = editor;
     if (!view || !root) return;
     const bounds = root.getBoundingClientRect();
     const caret = view.coordsAtPos(pos);
-    if (!caret) {
-      anchor = { x: 8, y: 30, above: false };
+    const viewport = view.scrollDOM.getBoundingClientRect();
+    if (!caret || caret.bottom <= viewport.top || caret.top >= viewport.bottom ||
+        caret.right < viewport.left || caret.left > viewport.right) {
+      if (quote) closeQuote();
+      cite = null;
       return;
     }
     const above = bounds.bottom - caret.bottom < Math.min(290, bounds.height * 0.55) && caret.top - bounds.top > bounds.bottom - caret.bottom;
@@ -333,12 +401,15 @@
 
   function openQuote(source?: SourceItem) {
     if (!editor || !ready) return;
+    if (quote) {
+      closeQuote();
+      return;
+    }
     const selection = editor.state.selection.main;
     quote = source && cite
       ? { from: cite.quoteFrom, to: cite.quoteTo, sourceId: source.id }
       : { from: selection.from, to: selection.to };
     cite = null;
-    placeMenu(quote.from);
   }
 
   function selectCitation(direction: number) {
@@ -358,10 +429,10 @@
   function insertCitation(source = ranked[selected]) {
     if (!source || !cite || !editor) return false;
     const { from, to, label } = cite;
-    const suffix = editor.state.sliceDoc(to, Math.min(to + 2, editor.state.doc.length));
     if (label) {
+      const suffix = editor.state.sliceDoc(to, editor.state.doc.lineAt(to).to);
       const hasLabelEnd = suffix.startsWith('>');
-      const hasCallEnd = suffix.startsWith('>)') || suffix.startsWith(')');
+      const hasCallEnd = /^>?\s*\)/.test(suffix);
       insert(from, to + (hasLabelEnd ? 1 : 0), `<${source.citekey}>${hasCallEnd ? '' : ')'}`);
     } else insert(from, to, `@${source.citekey}`);
     return true;
@@ -430,19 +501,33 @@
 
   function paneKeys(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
-    if (event.key === 'Escape' && panel) panel = false;
-    if (event.key === 'F8' && cycle(event.shiftKey ? -1 : 1)) event.preventDefault();
+    if (event.key === 'Escape' && panel) {
+      event.preventDefault();
+      panel = false;
+      editor?.focus();
+      return;
+    }
+    if (event.key === 'F8' && cycle(event.shiftKey ? -1 : 1)) {
+      event.preventDefault();
+      return;
+    }
     if (event.shiftKey && event.altKey && event.code === 'KeyF') {
       event.preventDefault();
       void format?.(false);
       return;
     }
-    if (!event.ctrlKey && !event.metaKey) return;
-    if (event.key.toLowerCase() === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
-    else if (event.shiftKey && event.key.toLowerCase() === 'v') { event.preventDefault(); openPreview(); }
-    else if (event.shiftKey && event.key.toLowerCase() === 'q') { event.preventDefault(); openQuote(); }
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
+    else if (event.shiftKey && key === 'v') { event.preventDefault(); onOpenPreview(filePath); }
+    else if (event.shiftKey && key === 'q') { event.preventDefault(); openQuote(); }
   }
 </script>
+
+{#snippet matched(text: string, query: string)}
+  {@const ranges = matchRanges(query, text)}
+  {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="font-medium text-foreground">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
+{/snippet}
 
 <svelte:window onpointerdown={dismissOutside} />
 
@@ -451,7 +536,7 @@
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
     <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'Q')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
     <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
-    <button type="button" class="{tool} ml-auto" title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={openPreview}><Columns2 size={14} />Preview</button>
+    <button type="button" class="{tool} ml-auto" title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
   </div>
 
   <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>
@@ -477,15 +562,15 @@
   {/if}
 
   <div class="chrome flex h-6 shrink-0 items-center justify-between border-t px-2 text-2xs tabular-nums text-muted-foreground">
-    {#if checking && !errors && !warnings}
-      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />Checking…</span>
+    {#if checking}
+      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />{ready ? 'Compiling…' : 'Opening…'}</span>
     {:else if errors || warnings}
       <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
         {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
         {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-maple-warning" />{warnings}</span>{/if}
       </button>
-    {:else}
-      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />Ready</span>
+    {:else if ready}
+      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
     {/if}
     <span>Ln {line}, Col {column}</span>
   </div>
@@ -506,8 +591,8 @@
           <div class="max-h-[min(252px,35vh)] overflow-auto" aria-label="Citations">
             {#each ranked as source, index (source.id)}
               <button type="button" title={source.title} class="flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent" class:bg-accent={selected === index} data-selected={selected === index ? '' : undefined} onmousedown={(event) => event.preventDefault()} onpointerenter={() => { selected = index; }} onclick={() => insertCitation(source)}>
-                <span class="w-full truncate text-sm">{source.title}</span>
-                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-maple-link">@{source.citekey}</span>{referenceAuthors(source) ? ' · ' + referenceAuthors(source) : ''}{source.year ? ' · ' + source.year : ''}</span>
+                <span class="w-full truncate text-sm">{@render matched(source.title, cite?.query ?? '')}</span>
+                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-maple-link">@{@render matched(source.citekey, cite?.query ?? '')}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), cite?.query ?? '')}{/if}{#if source.year}{' · '}{@render matched(source.year, cite?.query ?? '')}{/if}</span>
               </button>
             {:else}
               <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
@@ -522,22 +607,22 @@
 </div>
 
 <style>
-  .typst-editor :global(.typst-syn-keyword) { color: var(--syn-keyword); }
-  .typst-editor :global(.typst-syn-function) { color: var(--syn-function); }
-  .typst-editor :global(.typst-syn-string) { color: var(--syn-string); }
-  .typst-editor :global(.typst-syn-number) { color: var(--syn-number); }
-  .typst-editor :global(.typst-syn-math) { color: var(--syn-math); }
-  .typst-editor :global(.typst-syn-ref) { color: var(--syn-ref); }
-  .typst-editor :global(.typst-syn-comment) { color: var(--syn-comment); font-style: italic; }
-  .typst-editor :global(.typst-syn-punct) { color: var(--syn-punct); }
-  .typst-editor :global(.typst-syn-heading) { font-weight: 600; }
-  .typst-editor :global(.typst-syn-strong) { font-weight: 700; }
-  .typst-editor :global(.typst-syn-emphasis) { font-style: italic; }
   .typst-editor :global(.typst-diagnostic-error) { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
   .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--maple-warning); text-underline-offset: 3px; }
-  .typst-editor :global(.typst-lsp-tooltip) { max-width: min(420px, 80vw); max-height: 280px; overflow: auto; padding: 6px 8px; font: 12px/1.5 var(--font-sans, sans-serif); overflow-wrap: anywhere; }
-  .typst-editor :global(.typst-lsp-tooltip pre) { margin-block: 3px; padding: 4px; background: var(--accent); white-space: pre-wrap; }
+  .typst-editor :global(.typst-lsp-tooltip) { max-width: min(420px, 80vw); max-height: 280px; overflow: auto; padding: 6px 8px; font: 12px/1.5 var(--font-sans, sans-serif); white-space: normal; overflow-wrap: anywhere; }
+  .typst-editor :global(.typst-lsp-tooltip pre) { margin-block: 3px; padding: 4px 6px; border-radius: 4px; background: var(--accent); white-space: pre-wrap; }
   .typst-editor :global(.typst-lsp-tooltip code), .typst-editor :global(.typst-signature) { font-family: var(--font-mono, monospace); }
+  .typst-editor :global(.typst-lsp-tooltip :not(pre) > code) { padding: 0 3px; border-radius: 3px; background: var(--accent); font-size: 0.92em; }
+  .typst-editor :global(.typst-lsp-tooltip ul) { list-style: disc; padding-left: 16px; margin-block: 3px; }
+  .typst-editor :global(.typst-lsp-tooltip ol) { list-style: decimal; padding-left: 16px; margin-block: 3px; }
+  .typst-editor :global(.typst-doc-heading) { font-weight: 600; margin-block: 6px 2px; }
+  .typst-editor :global(.typst-doc-heading:first-child) { margin-top: 0; }
+  .typst-editor :global(.typst-lsp-tooltip p + p) { margin-top: 4px; }
+  .typst-editor :global(.typst-lsp-tooltip hr) { border-color: var(--border); margin-block: 5px; }
+  .typst-editor :global(.typst-lsp-tooltip table) { border-collapse: collapse; margin-block: 4px; }
+  .typst-editor :global(.typst-lsp-tooltip :is(th, td)) { border: 1px solid var(--border); padding: 2px 4px; text-align: left; }
+  .typst-editor :global(.typst-signature-label) { max-height: min(7.5em, 22vh); overflow: auto; white-space: pre-wrap; }
+  .typst-editor :global(.typst-signature-doc) { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); font-family: var(--font-sans, sans-serif); }
   .typst-editor :global(.typst-signature strong) { background: var(--accent); color: var(--maple-link); }
   .typst-editor :global(.typst-reference-tooltip) { display: flex; align-items: center; gap: 8px; font: 12px var(--font-sans, sans-serif); }
   .typst-editor :global(.typst-reference-tooltip button) { padding: 2px 4px; color: var(--maple-link); border-radius: 4px; }

@@ -99,7 +99,11 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
     stopImmediatePropagation() {},
   };
   listeners.keydown({ ...shortcut, key: '\\' });
+  listeners.keydown({ ...shortcut, key: '=' });
+  listeners.keydown({ ...shortcut, key: '-' });
+  listeners.keydown({ ...shortcut, key: '0' });
   listeners.keydown({ ...shortcut, key: 'c' });
+  listeners.keydown({ ...shortcut, key: 'a' });
   expect(messages).toEqual([
     {
       source: 'maple-typst-preview',
@@ -108,6 +112,13 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       shiftKey: undefined,
       altKey: undefined,
     },
+    ...['=', '-', '0'].map((key) => ({
+      source: 'maple-typst-preview',
+      type: 'shortcut',
+      key,
+      shiftKey: undefined,
+      altKey: undefined,
+    })),
   ]);
 
   const asset = await fetch(new URL('asset.js?version=1', url));
@@ -201,7 +212,6 @@ test('drives the pinned preview document, theme and scroll sync through the brid
   const queued: Array<() => void> = [];
   const messages: object[] = [];
   let sourceJumps = 0;
-  let explicitJumps = 0;
   const main = {
     clientWidth: 848,
     clientHeight: 600,
@@ -212,9 +222,6 @@ test('drives the pinned preview document, theme and scroll sync through the brid
     firstElementChild: null,
     getAttribute: (name: string) => (name === 'data-page-width' ? '600' : '0'),
     getBoundingClientRect: () => ({ bottom: 800 }),
-    scrollIntoView() {
-      explicitJumps++;
-    },
   };
   const impl = {
     currentScaleRatio: 1,
@@ -315,9 +322,7 @@ test('drives the pinned preview document, theme and scroll sync through the brid
   container.handleTypstLocation();
   send('scroll-sync', { enabled: false });
   container.handleTypstLocation();
-  send('jump-page', { page: 1 });
   expect(sourceJumps).toBe(1);
-  expect(explicitJumps).toBe(1);
 });
 
 test('handles continuous pinch zoom smoothly and protects preview text selection', () => {
@@ -422,14 +427,6 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
     clearTimeout: (id: number) => {
       timers.delete(id);
     },
-    MouseEvent: class {
-      type: string;
-      init: Record<string, unknown>;
-      constructor(type: string, init: Record<string, unknown> = {}) {
-        this.type = type;
-        this.init = init;
-      }
-    },
   });
 
   docHandlers.get('DOMContentLoaded')?.();
@@ -495,21 +492,14 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   expect(middleStopped).toBe(false);
 
   // Dragging, active selection, or multi-click suppresses source-jump click propagation.
-  let replayedClicks = 0;
+  let sourceJumps = 0;
   const clickTarget = {
     isConnected: true,
     closest: (selector: string) => (selector === '#typst-app' ? {} : null),
-    dispatchEvent: (event: object) => {
-      let stopped = false;
-      windowHandlers.get('click')?.({
-        ...event,
-        target: clickTarget,
-        detail: 1,
-        stopPropagation: () => {
-          stopped = true;
-        },
-      });
-      if (!stopped) replayedClicks++;
+    parentElement: {
+      sourceMappingHandler: () => {
+        sourceJumps++;
+      },
     },
   };
   const fireClick = (detail = 1) => {
@@ -543,13 +533,71 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   windowHandlers.get('mousedown')?.({ button: 0, clientX: 40, clientY: 50 });
   expect(timers.size).toBe(0);
   expect(fireClick(2)).toBe(true);
-  expect(replayedClicks).toBe(0);
+  expect(sourceJumps).toBe(0);
 
-  // Clean single-click replays to Tinymist's sourceMappingHandler after the double-click window.
+  // Clean single-click invokes the source jump after the double-click window.
   expect(fireClick(1)).toBe(true);
   expect(timers.size).toBe(1);
   const replay = [...timers.values()][0];
   timers.clear();
   replay?.();
-  expect(replayedClicks).toBe(1);
+  expect(sourceJumps).toBe(1);
+});
+
+test('opens external HTML and SVG links without navigating the iframe', () => {
+  const html = rewritePreviewHtml('<head></head>', '/token/session/');
+  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+    html,
+  )?.[1];
+  if (!script) throw new Error('Missing preview bridge');
+  const listeners = new Map<string, (event: object) => void>();
+  const messages: object[] = [];
+  runInNewContext(script, {
+    addEventListener: (type: string, callback: (event: object) => void) =>
+      listeners.set(type, callback),
+    document: { addEventListener() {} },
+    parent: { postMessage: (message: object) => messages.push(message) },
+  });
+
+  function click(attribute: string, url: string, type = 'click') {
+    const actions: string[] = [];
+    listeners.get(type)?.({
+      button: type === 'click' ? 0 : 1,
+      detail: 1,
+      target: {
+        closest(selector: string) {
+          expect(selector).toBe('a');
+          return {
+            getAttribute: (name: string) => (name === attribute ? url : null),
+          };
+        },
+      },
+      preventDefault: () => actions.push('prevent'),
+      stopImmediatePropagation: () => actions.push('stop'),
+    });
+    return actions;
+  }
+
+  expect(click('href', 'https://example.com')).toEqual(['prevent', 'stop']);
+  expect(click('xlink:href', 'http://example.com')).toEqual([
+    'prevent',
+    'stop',
+  ]);
+  expect(click('href', 'mailto:editor@example.com', 'auxclick')).toEqual([
+    'prevent',
+    'stop',
+  ]);
+  expect(click('xlink:href', '#loc-2x0x0')).toEqual([]);
+  expect(click('href', 'javascript:void(0)')).toEqual(['prevent', 'stop']);
+  expect(messages).toEqual(
+    [
+      'https://example.com',
+      'http://example.com',
+      'mailto:editor@example.com',
+    ].map((url) => ({
+      source: 'maple-typst-preview',
+      type: 'open-external',
+      url,
+    })),
+  );
 });

@@ -4,7 +4,38 @@ import { Marked } from 'marked';
 export function escapeTypst(text: string) {
   return text
     .replace(/[\\[\]#@$*_<>~`]/g, '\\$&')
-    .replace(/\n(?=[=+\-/])/g, '\n\\');
+    .replace(/(?<!https?:)\/\/|\/(?=\\\*)/g, (marker) =>
+      marker === '//' ? '\\/\\/' : '\\/',
+    )
+    .replace(/^([^\S\r\n]*)(?=[=+\-/])/gm, '$1\\');
+}
+
+const entities: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+};
+
+function decodeEntities(text: string) {
+  return text.replace(
+    /&(#x[\da-f]+|#\d+|[a-z]+);/gi,
+    (entity, name: string) => {
+      if (!name.startsWith('#')) {
+        const key = name.toLowerCase();
+        return Object.hasOwn(entities, key) ? entities[key] : entity;
+      }
+      const hex = name[1].toLowerCase() === 'x';
+      const point = Number.parseInt(name.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return point === 0 ||
+        point > 0x10ffff ||
+        (point >= 0xd800 && point <= 0xdfff)
+        ? '\ufffd'
+        : String.fromCodePoint(point);
+    },
+  );
 }
 
 export function formatQuote(
@@ -23,12 +54,12 @@ const converter = new Marked({
   renderer: {
     html: () => '',
     paragraph({ tokens }) {
-      return this.parser.parseInline(tokens);
+      return `${this.parser.parseInline(tokens)}\n\n`;
     },
     text(token) {
       return 'tokens' in token && token.tokens
         ? this.parser.parseInline(token.tokens)
-        : escapeTypst(token.text);
+        : escapeTypst(decodeEntities(token.text));
     },
     strong({ tokens }) {
       return `*${this.parser.parseInline(tokens)}*`;
@@ -36,31 +67,41 @@ const converter = new Marked({
     em({ tokens }) {
       return `_${this.parser.parseInline(tokens)}_`;
     },
-    link({ tokens }) {
-      return this.parser.parseInline(tokens);
+    link({ href, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const url = decodeEntities(href);
+      return /^(?:https?:\/\/|mailto:)/i.test(url) && URL.canParse(url)
+        ? `#link(${JSON.stringify(url)})[${text}]`
+        : text;
     },
     image({ text }) {
-      return escapeTypst(text);
+      return escapeTypst(decodeEntities(text));
     },
     del({ tokens }) {
-      return this.parser.parseInline(tokens);
+      return `#strike[${this.parser.parseInline(tokens)}]`;
     },
     blockquote({ tokens }) {
-      return `#quote[${this.parser.parse(tokens)}]`;
+      const body = tokens
+        .map((token) => this.parser.parse([token]).trim())
+        .filter(Boolean)
+        .join('\n\n');
+      return `#quote[${body}]`;
     },
     codespan({ text }) {
       return `#raw(${JSON.stringify(text)})`;
     },
-    code({ text }) {
-      return `#raw(${JSON.stringify(text)}, block: true)`;
+    code({ text, lang }) {
+      const language = lang?.trim().split(/\s+/)[0];
+      return `#raw(${JSON.stringify(text)}${language ? `, lang: ${JSON.stringify(language)}` : ''}, block: true)`;
     },
     list({ items, ordered }) {
-      return items
+      const body = items
         .map(
           (item) =>
             `${ordered ? '+' : '-'} ${this.parser.parse(item.tokens).trim().replace(/\n/g, '\n  ')}`,
         )
         .join('\n');
+      return `\n${body}`;
     },
     checkbox({ checked }) {
       return checked ? '☑ ' : '☐ ';

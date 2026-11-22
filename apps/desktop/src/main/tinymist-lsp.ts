@@ -47,13 +47,15 @@ export class LspFramer {
       if (this.length === undefined) {
         const end = this.buffer.indexOf('\r\n\r\n');
         if (end < 0 && this.buffer.length <= 8192) return;
-        const header = this.buffer.toString('ascii', 0, end);
-        const length = Number(
-          /^Content-Length: *(\d+) *\r?$/im.exec(header)?.[1],
-        );
+        const length =
+          end >= 0 && end <= 8192
+            ? Number(
+                /^Content-Length: *(\d+) *\r?$/im.exec(
+                  this.buffer.toString('ascii', 0, end),
+                )?.[1],
+              )
+            : Number.NaN;
         if (
-          end < 0 ||
-          end > 8192 ||
           !Number.isSafeInteger(length) ||
           length <= 0 ||
           length > 64 * 1024 * 1024
@@ -334,7 +336,7 @@ export class TinymistLspService {
           this.options.proxy.suspendSession(preview.sessionId);
           preview.result = undefined;
           preview.starting = undefined;
-          this.status(project, path, 'error', error.message);
+          this.status(project, path, 'error', { message: error.message });
         }
         this.retry(project);
       },
@@ -450,7 +452,6 @@ export class TinymistLspService {
 
   async changeDocument(path: string, text: string, version: number) {
     return this.updateDocuments(async (project) => {
-      await this.file(path, project);
       const document = project.documents.get(path);
       if (!document || version <= document.version) return;
       if (!project.connection) {
@@ -466,8 +467,8 @@ export class TinymistLspService {
 
   async saveDocument(path: string, text?: string) {
     return this.updateDocuments(async (project) => {
-      const { uri } = await this.file(path, project);
       const document = project.documents.get(path);
+      const uri = document?.uri ?? (await this.file(path, project)).uri;
       if (document && text !== undefined) document.text = text;
       const connection = await this.connect(project);
       this.assertActive(project);
@@ -480,12 +481,13 @@ export class TinymistLspService {
 
   async closeDocument(path: string) {
     return this.updateDocuments(async (project) => {
-      const { uri } = await this.file(path, project);
+      const document = project.documents.get(path);
+      if (!document) return;
       if (project.startup) await project.startup.catch(() => {});
       this.assertActive(project);
       if (project.documents.delete(path))
         project.connection?.notify('textDocument/didClose', {
-          textDocument: { uri },
+          textDocument: { uri: document.uri },
         });
     });
   }
@@ -493,7 +495,8 @@ export class TinymistLspService {
   private async query<T>(path: string, method: string, params: object) {
     const project = this.activeProject();
     await project.documentUpdates;
-    const { uri } = await this.file(path, project);
+    const uri =
+      project.documents.get(path)?.uri ?? (await this.file(path, project)).uri;
     const connection = await this.connect(project);
     this.assertActive(project);
     const result = await connection.request<T>(method, {
@@ -641,13 +644,13 @@ export class TinymistLspService {
     project: Project,
     path: string,
     status: TypstPreviewStatusEvent['status'],
-    message?: string,
+    details?: Pick<TypstPreviewStatusEvent, 'message' | 'durationMs' | 'url'>,
   ) {
     this.options.onPreviewStatus?.({
       projectId: project.id,
       path,
       status,
-      message,
+      ...details,
     });
   }
 
@@ -694,8 +697,13 @@ export class TinymistLspService {
     session: PreviewSession,
   ) {
     if (session.starting) return session.starting;
+    const started = performance.now();
     this.status(project, path, 'compiling');
     let connection: LspConnection | undefined;
+    const isLive = () =>
+      this.project === project &&
+      project.connection === connection &&
+      project.previews.get(path) === session;
     const starting = (async () => {
       connection = await this.connect(project);
       this.assertActive(project);
@@ -712,46 +720,33 @@ export class TinymistLspService {
           session.taskId,
         ],
       ]);
-      this.assertActive(project);
-      if (
-        project.connection !== connection ||
-        project.previews.get(path) !== session
-      )
-        throw new Error('The preview session changed.');
+      if (!isLive()) throw new Error('The preview session changed.');
       const url = await this.options.proxy.setUpstream(
         session.sessionId,
         response.staticServerAddr,
         response.dataPlanePort,
       );
-      if (
-        project.connection !== connection ||
-        project.previews.get(path) !== session
-      )
-        throw new Error('The preview session changed.');
+      if (!isLive()) throw new Error('The preview session changed.');
       const result = { url, taskId: session.taskId };
       session.result = result;
-      if (!session.stopping) this.status(project, path, 'ready');
+      if (!session.stopping)
+        this.status(project, path, 'ready', {
+          url,
+          durationMs: Math.round(performance.now() - started),
+        });
       return result;
     })()
       .catch((error: unknown) => {
-        if (
-          this.project === project &&
-          project.connection === connection &&
-          project.previews.get(path) === session &&
-          !session.stopping
-        ) {
+        if (isLive() && !session.stopping) {
           project.previews.delete(path);
           this.options.proxy.removeSession(session.sessionId);
           if (connection)
             void this.execute(connection, 'tinymist.doKillPreview', [
               session.taskId,
             ]).catch(() => {});
-          this.status(
-            project,
-            path,
-            'error',
-            error instanceof Error ? error.message : String(error),
-          );
+          this.status(project, path, 'error', {
+            message: error instanceof Error ? error.message : String(error),
+          });
         }
         throw error;
       })
@@ -906,6 +901,7 @@ export class TinymistLspService {
           severity?: number;
           message: string;
           range: TypstRange;
+          relatedInformation?: { location: { uri: string } }[];
         }[];
       };
       const path = await this.uriPath(project, uri, true);
@@ -915,22 +911,43 @@ export class TinymistLspService {
         version < (project.documents.get(path)?.version ?? version)
       )
         return;
-      const mapped = diagnostics.flatMap(({ severity, message, range }) => {
-        if (severity !== undefined && severity !== 1 && severity !== 2)
-          return [];
-        return [
-          {
-            severity:
-              severity === 2 ? ('warning' as const) : ('error' as const),
-            message,
-            file: path,
-            line: range.start.line + 1,
-            column: range.start.character + 1,
-            endLine: range.end.line + 1,
-            endColumn: range.end.character + 1,
-          },
-        ];
-      });
+      const mapped = await Promise.all(
+        diagnostics
+          .filter(
+            ({ severity }) =>
+              severity === undefined || severity === 1 || severity === 2,
+          )
+          .map(async ({ severity, message, range, relatedInformation }) => {
+            const relatedPaths = [
+              ...new Set(
+                (
+                  await Promise.all(
+                    (relatedInformation ?? []).map(({ location }) =>
+                      this.uriPath(project, location.uri, true),
+                    ),
+                  )
+                ).filter((related): related is string => related !== undefined),
+              ),
+            ];
+            return {
+              severity:
+                severity === 2 ? ('warning' as const) : ('error' as const),
+              message,
+              file: path,
+              line: range.start.line + 1,
+              column: range.start.character + 1,
+              endLine: range.end.line + 1,
+              endColumn: range.end.character + 1,
+              ...(relatedPaths.length && { relatedPaths }),
+            };
+          }),
+      );
+      if (
+        !isCurrent() ||
+        (version !== undefined &&
+          version < (project.documents.get(path)?.version ?? version))
+      )
+        return;
       if (mapped.length) project.diagnostics.add(path);
       else project.diagnostics.delete(path);
       this.options.onDiagnostics?.({
