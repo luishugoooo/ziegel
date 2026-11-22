@@ -1,0 +1,398 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import {
+  computePaneWidths,
+  computeRoundedPaneWidths,
+  equalizeAdjacentPanes,
+  equalizeAllPanes,
+  insertPaneWeight,
+  loadWorkspaceLayout,
+  MIN_PANE_WIDTH,
+  maxPanesForWidth,
+  normalizePaneWeights,
+  type Pane,
+  removePaneWeight,
+  reorderTabIndex,
+  resizeAdjacentPanes,
+  resolveSiblingPaneIndex,
+  saveWorkspaceLayout,
+} from '../src/renderer/src/lib/workspace-layout';
+import type { ProjectSnapshot } from '../src/shared/ipc';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, value);
+    },
+  };
+}
+
+function makeSnapshot(): ProjectSnapshot {
+  const now = '2026-11-22T00:00:00.000Z';
+  return {
+    path: '/tmp/project',
+    project: {
+      meta: {
+        id: 'proj-1',
+        name: 'Test Project',
+        createdAt: now,
+        updatedAt: now,
+      },
+      collections: [],
+      noteCollections: [],
+      sources: [
+        {
+          id: 'src-1',
+          citekey: 'smith2024',
+          type: 'article-journal',
+          title: 'Smith 2024',
+          authors: [{ first: 'Ada', last: 'Smith' }],
+          year: 2024,
+          pdfPath: 'sources/smith2024.pdf',
+          collectionIds: [],
+          tags: [],
+          highlights: [],
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    },
+    notes: [
+      {
+        path: 'notes/a.md',
+        title: 'Note A',
+        sourceId: 'src-1',
+        collectionIds: [],
+        mirroredCollectionIds: [],
+        updatedAt: now,
+      },
+      {
+        path: 'notes/b.md',
+        title: 'Note B',
+        collectionIds: [],
+        mirroredCollectionIds: [],
+        updatedAt: now,
+      },
+    ],
+    typstFiles: [
+      { path: 'typst/main.typ', name: 'main.typ', updatedAt: now },
+      { path: 'typst/chapter.typ', name: 'chapter.typ', updatedAt: now },
+    ],
+    typstAssets: [],
+    typstFolders: [],
+  };
+}
+
+describe('workspace-layout math', () => {
+  test('maxPanesForWidth respects MIN_PANE_WIDTH and 1px splitters', () => {
+    expect(maxPanesForWidth(0)).toBe(Infinity);
+    expect(maxPanesForWidth(300)).toBe(1);
+    expect(maxPanesForWidth(640)).toBe(1); // needs 320 + 1 + 320 = 641 for 2
+    expect(maxPanesForWidth(641)).toBe(2);
+    expect(maxPanesForWidth(961)).toBe(2);
+    expect(maxPanesForWidth(962)).toBe(3); // 3 * 320 + 2 = 962
+    expect(maxPanesForWidth(1112)).toBe(3);
+    expect(maxPanesForWidth(1283)).toBe(4); // 4 * 320 + 3 = 1283
+  });
+
+  test('computePaneWidths enforces min width at exact fit and with skewed weights', () => {
+    // Exact fit: 3 * 320 + 2 = 962
+    const exactFit = computePaneWidths([0.7, 0.2, 0.1], 962);
+    expect(exactFit).toEqual([MIN_PANE_WIDTH, MIN_PANE_WIDTH, MIN_PANE_WIDTH]);
+
+    const widths = computePaneWidths([0.05, 0.85, 0.1], 1202);
+    // available = 1200
+    expect(widths[0]).toBe(MIN_PANE_WIDTH);
+    expect(widths[2]).toBe(MIN_PANE_WIDTH);
+    expect(widths[1]).toBeCloseTo(1200 - 2 * MIN_PANE_WIDTH, 5);
+    expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(1200, 5);
+  });
+
+  test('computeRoundedPaneWidths preserves exact sum and min width on remainder column', () => {
+    const rounded = computeRoundedPaneWidths([0.3335, 0.3335, 0.333], 963);
+    // available = 961
+    expect(rounded.reduce((a, b) => a + b, 0)).toBe(961);
+    for (const w of rounded) {
+      expect(w).toBeGreaterThanOrEqual(MIN_PANE_WIDTH);
+    }
+  });
+
+  test('computePaneWidths scales proportionally when container shrinks below min total', () => {
+    const widths = computePaneWidths([0.5, 0.25, 0.25], 602);
+    // available = 600 < 3 * 320
+    expect(widths[0]).toBeCloseTo(300, 5);
+    expect(widths[1]).toBeCloseTo(150, 5);
+    expect(widths[2]).toBeCloseTo(150, 5);
+  });
+
+  test('resizeAdjacentPanes only adjusts the two panes around the splitter', () => {
+    const initial = [1 / 3, 1 / 3, 1 / 3];
+    const width = 1202; // available = 1200 => 400, 400, 400
+    const nextWeights = resizeAdjacentPanes(initial, 0, width, 50);
+    const nextWidths = computePaneWidths(nextWeights, width);
+    expect(nextWidths[0]).toBeCloseTo(450, 4);
+    expect(nextWidths[1]).toBeCloseTo(350, 4);
+    expect(nextWidths[2]).toBeCloseTo(400, 4);
+
+    // Clamping at MIN_PANE_WIDTH
+    const clampedWeights = resizeAdjacentPanes(initial, 0, width, 500);
+    const clampedWidths = computePaneWidths(clampedWeights, width);
+    expect(clampedWidths[0]).toBeCloseTo(480, 4);
+    expect(clampedWidths[1]).toBeCloseTo(MIN_PANE_WIDTH, 4);
+    expect(clampedWidths[2]).toBeCloseTo(400, 4);
+  });
+
+  test('equalizeAdjacentPanes resets only the two neighboring rendered panes', () => {
+    const next = equalizeAdjacentPanes([0.2, 0.4, 0.4], 0);
+    expect(next[0]).toBeCloseTo(0.3, 5);
+    expect(next[1]).toBeCloseTo(0.3, 5);
+    expect(next[2]).toBeCloseTo(0.4, 5);
+
+    // When pane 0 was min-clamped at 320px, equalizing splitter 0 must not shift pane 2.
+    const width = 1202;
+    const before = computePaneWidths([0.05, 0.55, 0.4], width);
+    const equalized = equalizeAdjacentPanes([0.05, 0.55, 0.4], 0, width);
+    const after = computePaneWidths(equalized, width);
+    expect(after[2]).toBeCloseTo(before[2], 4);
+    expect(after[0]).toBeCloseTo(after[1], 4);
+    expect(after[0] + after[1]).toBeCloseTo(before[0] + before[1], 4);
+  });
+
+  test('insertPaneWeight and removePaneWeight keep weights normalized', () => {
+    const afterInsert = insertPaneWeight([0.6, 0.4], 1);
+    expect(afterInsert).toHaveLength(3);
+    expect(afterInsert.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+    expect(afterInsert[1]).toBeCloseTo(1 / 3, 5);
+
+    const afterRemoveMiddle = removePaneWeight([0.3, 0.2, 0.5], 1);
+    expect(afterRemoveMiddle).toHaveLength(2);
+    expect(afterRemoveMiddle[0]).toBeCloseTo(0.5, 5);
+    expect(afterRemoveMiddle[1]).toBeCloseTo(0.5, 5);
+
+    const afterRemoveFirst = removePaneWeight([0.3, 0.2, 0.5], 0);
+    expect(afterRemoveFirst[0]).toBeCloseTo(0.5, 5);
+    expect(afterRemoveFirst[1]).toBeCloseTo(0.5, 5);
+  });
+
+  test('resolveSiblingPaneIndex prefers right neighbor then left neighbor', () => {
+    expect(resolveSiblingPaneIndex(1, 0)).toBeNull();
+    expect(resolveSiblingPaneIndex(2, 0)).toBe(1);
+    expect(resolveSiblingPaneIndex(2, 1)).toBe(0);
+    expect(resolveSiblingPaneIndex(3, 0)).toBe(1);
+    expect(resolveSiblingPaneIndex(3, 1)).toBe(2);
+    expect(resolveSiblingPaneIndex(3, 2)).toBe(1);
+  });
+
+  test('reorderTabIndex computes insertion index accurately for left and right drags', () => {
+    expect(reorderTabIndex(0, 2, 4)).toBe(1);
+    expect(reorderTabIndex(0, 4, 4)).toBe(3);
+    expect(reorderTabIndex(2, 0, 4)).toBe(0);
+    expect(reorderTabIndex(1, 1, 4)).toBe(1);
+    expect(reorderTabIndex(1, 2, 4)).toBe(1);
+  });
+
+  test('normalizePaneWeights and equalizeAllPanes handle invalid values', () => {
+    expect(normalizePaneWeights([Number.NaN, -1, 0])).toEqual([
+      1 / 3,
+      1 / 3,
+      1 / 3,
+    ]);
+    expect(equalizeAllPanes(4)).toEqual([0.25, 0.25, 0.25, 0.25]);
+  });
+});
+
+describe('workspace-layout persistence', () => {
+  const originalLocalStorage = globalThis.localStorage;
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: originalLocalStorage,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  test('round-trips a 3-pane layout with weights, focus, and preview flags', () => {
+    const snapshot = makeSnapshot();
+    const panes: Pane[] = [
+      {
+        id: 'pane-1',
+        tabs: [
+          {
+            kind: 'pdf',
+            sourceId: 'src-1',
+            id: 'pdf:src-1',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'pdf:src-1',
+        weight: 0.4,
+      },
+      {
+        id: 'pane-2',
+        tabs: [
+          {
+            kind: 'note',
+            notePath: 'notes/a.md',
+            id: 'note:notes/a.md',
+            preview: true,
+            dirty: true,
+          },
+        ],
+        activeId: 'note:notes/a.md',
+        weight: 0.35,
+      },
+      {
+        id: 'pane-3',
+        tabs: [
+          {
+            kind: 'typst',
+            filePath: 'typst/main.typ',
+            id: 'typst:typst/main.typ',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'typst:typst/main.typ',
+        weight: 0.25,
+      },
+    ];
+
+    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-2');
+    const loaded = loadWorkspaceLayout(snapshot);
+    expect(loaded).toBeDefined();
+    expect(loaded?.panes).toHaveLength(3);
+    expect(loaded?.focusedPaneId).toBe('pane-2');
+    expect(loaded?.panes[0].weight).toBeCloseTo(0.4, 5);
+    expect(loaded?.panes[1].tabs[0].preview).toBe(true);
+    expect(loaded?.panes[1].tabs[0].dirty).toBe(false);
+    expect(loaded?.panes[2].activeId).toBe('typst:typst/main.typ');
+    expect(loaded?.nextPaneSeq).toBe(4);
+  });
+
+  test('preserves intentionally saved empty splits and their focus on reload', () => {
+    const snapshot = makeSnapshot();
+    const panes: Pane[] = [
+      {
+        id: 'pane-1',
+        tabs: [
+          {
+            kind: 'note',
+            notePath: 'notes/a.md',
+            id: 'note:notes/a.md',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'note:notes/a.md',
+        weight: 0.5,
+      },
+      {
+        id: 'pane-2',
+        tabs: [],
+        activeId: null,
+        weight: 0.5,
+      },
+    ];
+
+    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-2');
+    const loaded = loadWorkspaceLayout(snapshot);
+    expect(loaded?.panes).toHaveLength(2);
+    expect(loaded?.focusedPaneId).toBe('pane-2');
+    expect(loaded?.panes[1].tabs).toEqual([]);
+    expect(loaded?.panes[1].activeId).toBeNull();
+  });
+
+  test('drops panes emptied by removed files and deduplicates tabs across panes', () => {
+    const snapshot = makeSnapshot();
+    const panes: Pane[] = [
+      {
+        id: 'pane-1',
+        tabs: [
+          {
+            kind: 'note',
+            notePath: 'notes/a.md',
+            id: 'note:notes/a.md',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'note:notes/a.md',
+        weight: 0.3,
+      },
+      {
+        id: 'pane-2',
+        tabs: [
+          {
+            kind: 'note',
+            notePath: 'notes/deleted.md',
+            id: 'note:notes/deleted.md',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'note:notes/deleted.md',
+        weight: 0.3,
+      },
+      {
+        id: 'pane-3',
+        tabs: [
+          {
+            kind: 'note',
+            notePath: 'notes/a.md',
+            id: 'note:notes/a.md',
+            preview: false,
+            dirty: false,
+          },
+          {
+            kind: 'typst',
+            filePath: 'typst/chapter.typ',
+            id: 'typst:typst/chapter.typ',
+            preview: false,
+            dirty: false,
+          },
+        ],
+        activeId: 'note:notes/a.md',
+        weight: 0.4,
+      },
+    ];
+
+    saveWorkspaceLayout(snapshot.project.meta.id, panes, 'pane-3');
+    const loaded = loadWorkspaceLayout(snapshot);
+    expect(loaded?.panes).toHaveLength(2);
+    expect(loaded?.focusedPaneId).toBe('pane-2');
+    expect(loaded?.panes[0].tabs.map((t) => t.id)).toEqual(['note:notes/a.md']);
+    expect(loaded?.panes[1].tabs.map((t) => t.id)).toEqual([
+      'typst:typst/chapter.typ',
+    ]);
+    expect(loaded?.panes[1].activeId).toBe('typst:typst/chapter.typ');
+    expect(loaded?.panes.reduce((sum, p) => sum + p.weight, 0)).toBeCloseTo(
+      1,
+      5,
+    );
+  });
+});

@@ -641,7 +641,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   - Selected row: `bg-accent`.
   - Fuzzy matching on key, authors, title, and year.
   - Footer: `h-6 px-2 border-t -mx-1 -mb-1 mt-1 text-2xs text-muted-foreground flex gap-3`, reading "↵ cite · ⇥ quote or note · esc".
-- **Quote / Note inserter** (press `Tab` on an autocomplete row, or `Ctrl Shift Q`; it replaces the autocomplete in place):
+- **Quote / Note inserter** (press `Tab` on an autocomplete row, or `Ctrl Shift H`; it replaces the autocomplete in place):
   - Popover: `w-105 max-h-90 p-0`.
   - Header `h-8 px-1.5 border-b flex items-center gap-1`: `chevron-left` button `size-6` (back), "Smith 2021" `text-xs font-medium truncate flex-1`, and a segmented control `h-6 text-xs` [Highlights | Notes].
   - Filter: borderless input `h-7 px-2.5 text-xs border-b`, placeholder "Filter".

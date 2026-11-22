@@ -30,11 +30,16 @@ export interface ScenarioTabSeed {
   preview?: boolean;
 }
 
+export interface ScenarioPaneSeed {
+  id: string;
+  tabs: ScenarioTabSeed[];
+  activeId: string | null;
+  weight: number;
+}
+
 export interface ScenarioLayoutSeed {
-  left: { tabs: ScenarioTabSeed[]; activeId: string | null };
-  right: { tabs: ScenarioTabSeed[]; activeId: string | null } | null;
-  focusedPane: 'left' | 'right';
-  splitRatio: number;
+  panes: ScenarioPaneSeed[];
+  focusedPaneId: string;
 }
 
 export interface ScenarioProjectState {
@@ -676,10 +681,15 @@ export function createScenarioSeed(
         recentProjects,
         setupState: completedSetup,
         initialLayout: {
-          left: { tabs: [{ kind: 'library' }], activeId: 'library' },
-          right: null,
-          focusedPane: 'left',
-          splitRatio: 0.5,
+          panes: [
+            {
+              id: 'pane-1',
+              tabs: [{ kind: 'library' }],
+              activeId: 'library',
+              weight: 1,
+            },
+          ],
+          focusedPaneId: 'pane-1',
         },
       };
 
@@ -691,20 +701,25 @@ export function createScenarioSeed(
         recentProjects,
         setupState: completedSetup,
         initialLayout: {
-          left: {
-            tabs: [
-              { kind: 'typst', filePath: 'typst/main.typ' },
-              { kind: 'typst', filePath: 'typst/chapter.typ' },
-              { kind: 'typst', filePath: 'typst/empty.typ' },
-            ],
-            activeId: 'typst:typst/main.typ',
-          },
-          right: {
-            tabs: [{ kind: 'typst-preview', filePath: 'typst/main.typ' }],
-            activeId: 'typst-preview:typst/main.typ',
-          },
-          focusedPane: 'left',
-          splitRatio: 0.52,
+          panes: [
+            {
+              id: 'pane-1',
+              tabs: [
+                { kind: 'typst', filePath: 'typst/main.typ' },
+                { kind: 'typst', filePath: 'typst/chapter.typ' },
+                { kind: 'typst', filePath: 'typst/empty.typ' },
+              ],
+              activeId: 'typst:typst/main.typ',
+              weight: 0.52,
+            },
+            {
+              id: 'pane-2',
+              tabs: [{ kind: 'typst-preview', filePath: 'typst/main.typ' }],
+              activeId: 'typst-preview:typst/main.typ',
+              weight: 0.48,
+            },
+          ],
+          focusedPaneId: 'pane-1',
         },
       };
 
@@ -716,16 +731,18 @@ export function createScenarioSeed(
         recentProjects,
         setupState: completedSetup,
         initialLayout: {
-          left: {
-            tabs: [
-              { kind: 'note', notePath: 'notes/vance2025.md' },
-              { kind: 'note', notePath: 'notes/draft-outline.md' },
-            ],
-            activeId: 'note:notes/vance2025.md',
-          },
-          right: null,
-          focusedPane: 'left',
-          splitRatio: 0.5,
+          panes: [
+            {
+              id: 'pane-1',
+              tabs: [
+                { kind: 'note', notePath: 'notes/vance2025.md' },
+                { kind: 'note', notePath: 'notes/draft-outline.md' },
+              ],
+              activeId: 'note:notes/vance2025.md',
+              weight: 1,
+            },
+          ],
+          focusedPaneId: 'pane-1',
         },
       };
 
@@ -737,16 +754,21 @@ export function createScenarioSeed(
         recentProjects,
         setupState: completedSetup,
         initialLayout: {
-          left: {
-            tabs: [{ kind: 'pdf', sourceId: 'src-vance-2025' }],
-            activeId: 'pdf:src-vance-2025',
-          },
-          right: {
-            tabs: [{ kind: 'note', notePath: 'notes/vance2025.md' }],
-            activeId: 'note:notes/vance2025.md',
-          },
-          focusedPane: 'left',
-          splitRatio: 0.56,
+          panes: [
+            {
+              id: 'pane-1',
+              tabs: [{ kind: 'pdf', sourceId: 'src-vance-2025' }],
+              activeId: 'pdf:src-vance-2025',
+              weight: 0.56,
+            },
+            {
+              id: 'pane-2',
+              tabs: [{ kind: 'note', notePath: 'notes/vance2025.md' }],
+              activeId: 'note:notes/vance2025.md',
+              weight: 0.44,
+            },
+          ],
+          focusedPaneId: 'pane-1',
         },
       };
 
@@ -785,17 +807,19 @@ export function createScenarioSeed(
         recentProjects,
         setupState: completedSetup,
         initialLayout: {
-          left: {
-            tabs: [
-              { kind: 'library' },
-              { kind: 'note', notePath: 'notes/vance2025.md' },
-              { kind: 'typst', filePath: 'typst/main.typ' },
-            ],
-            activeId: 'library',
-          },
-          right: null,
-          focusedPane: 'left',
-          splitRatio: 0.5,
+          panes: [
+            {
+              id: 'pane-1',
+              tabs: [
+                { kind: 'library' },
+                { kind: 'note', notePath: 'notes/vance2025.md' },
+                { kind: 'typst', filePath: 'typst/main.typ' },
+              ],
+              activeId: 'library',
+              weight: 1,
+            },
+          ],
+          focusedPaneId: 'pane-1',
         },
       };
   }

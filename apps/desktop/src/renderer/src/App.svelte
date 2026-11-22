@@ -162,8 +162,8 @@
 
   $effect(() => {
     if (!workbench.snapshot) return;
-    for (const pane of [workbench.left, workbench.right]) {
-      const tab = pane?.tabs.find(({ id }) => id === pane.activeId);
+    for (const pane of workbench.panes) {
+      const tab = pane.tabs.find(({ id }) => id === pane.activeId);
       if (tab?.kind === 'pdf') void workbench.ensureSemanticIndex(tab.sourceId);
     }
   });
@@ -373,6 +373,12 @@
       { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
       { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
       { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.splitRight() },
+      ...(workbench.panes.length > 1 ? [
+        { label: 'Focus next pane', icon: Columns2, action: () => workbench.focusAdjacentPane(1) },
+        { label: 'Focus previous pane', icon: Columns2, action: () => workbench.focusAdjacentPane(-1) },
+        { label: 'Equalize pane widths', icon: Columns2, action: () => workbench.equalizePanes() },
+        { label: 'Close pane', icon: Columns2, action: () => workbench.closePane(workbench.focusedPaneId) },
+      ] : []),
       { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
       ...(activeTab?.kind === 'typst' ? [{
         label: 'Format Typst document', icon: FileCode2,
@@ -385,20 +391,73 @@
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { settingsOpen = true; } },
   ]);
 
-  function shortcutAction(key: string, shiftKey: boolean, previewPath?: string): (() => void) | undefined {
-    if (paletteOpen && (key === 'k' || key === 'p') && !shiftKey)
+  function isModalOpen() {
+    return Boolean(
+      paletteOpen ||
+        settingsOpen ||
+        sourceOpen ||
+        typstTemplateOpen ||
+        nameOpen ||
+        confirmCollectionDelete ||
+        confirmNoteDelete ||
+        confirmTypstDelete ||
+        document.querySelector('[role="dialog"][data-state="open"]'),
+    );
+  }
+
+  function resolveShortcut(
+    input: {
+      key: string;
+      code?: string;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      shiftKey: boolean;
+      altKey: boolean;
+    },
+    previewPath?: string,
+  ): (() => void) | undefined {
+    const key = input.key.toLowerCase();
+    if (input.ctrlKey && !input.metaKey && !input.altKey && key === 'tab') {
+      if (
+        setupPhase === 'done' &&
+        workbench.snapshot &&
+        !workbench.loading &&
+        !isModalOpen()
+      ) {
+        return () => workbench.cycleTab(input.shiftKey ? -1 : 1);
+      }
+      return;
+    }
+    if (!(input.ctrlKey || input.metaKey)) return;
+    if (input.altKey) {
+      if (
+        !input.shiftKey &&
+        (key === 'arrowleft' || key === 'arrowright') &&
+        setupPhase === 'done' &&
+        workbench.snapshot &&
+        !workbench.loading &&
+        !isModalOpen()
+      ) {
+        return () => workbench.focusAdjacentPane(key === 'arrowleft' ? -1 : 1);
+      }
+      return;
+    }
+    if (paletteOpen && (key === 'k' || key === 'p') && !input.shiftKey)
       return () => { paletteOpen = false; };
-    if (paletteOpen || settingsOpen || sourceOpen || typstTemplateOpen || nameOpen || confirmCollectionDelete || confirmNoteDelete || confirmTypstDelete || document.querySelector('[role="dialog"][data-state="open"]')) return;
-    if (!shiftKey && key === ',') return () => { settingsOpen = true; };
+    if (isModalOpen()) return;
+    if (!input.shiftKey && key === ',') return () => { settingsOpen = true; };
     if (setupPhase !== 'done') return;
-    if (!shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
+    if (!input.shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
     if (!workbench.snapshot || workbench.loading) return;
     const active = workbench.activeTab;
-    if (shiftKey && key === 'v') {
+    if (input.shiftKey && key === 'v') {
       if (previewPath) return () => workbench.revealTypstSource(previewPath);
       if (active?.kind === 'typst') return () => workbench.openTypstPreview(active.filePath);
     }
-    if (shiftKey) return;
+    if (input.shiftKey && (input.code === 'BracketLeft' || input.code === 'BracketRight')) {
+      return () => workbench.cycleTab(input.code === 'BracketLeft' ? -1 : 1);
+    }
+    if (input.shiftKey) return;
     if (key === 's') {
       const path =
         previewPath ??
@@ -410,24 +469,35 @@
     if (key === 'b') return toggleSidebar;
     if (key === '\\') return () => workbench.splitRight();
     if (key === 'n') return () => newDocument('notes');
-    if (key === 'w' && active) return () => workbench.closeTab(workbench.focusedPane, active.id);
+    if (key === 'w') return () => workbench.closeActiveOrPane();
+    if (key >= '1' && key <= '9') {
+      const index = Number(key) - 1;
+      if (index < workbench.panes.length)
+        return () => workbench.focusPaneByIndex(index);
+    }
   }
 
   function handleShortcut(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
-    const action = shortcutAction(event.key.toLowerCase(), event.shiftKey);
+    if (event.defaultPrevented || event.isComposing) return;
+    const action = resolveShortcut(event);
     if (!action) return;
     event.preventDefault();
     if (!event.repeat) action();
   }
 
   function handlePreviewShortcut(filePath: string, event: Extract<PreviewToHostMessage, { type: 'shortcut' }>) {
-    if (event.altKey || typeof event.key !== 'string') return;
+    if (typeof event.key !== 'string' || event.repeat) return;
     const previewId = `typst-preview:${filePath}`;
-    if (workbench.left.activeId === previewId) workbench.focusPane('left');
-    else if (workbench.right?.activeId === previewId) workbench.focusPane('right');
-    else return;
-    shortcutAction(event.key.toLowerCase(), event.shiftKey, filePath)?.();
+    const previewPane = workbench.panes.find((pane) => pane.activeId === previewId);
+    if (!previewPane) return;
+    workbench.focusPane(previewPane.id);
+    resolveShortcut(
+      {
+        ...event,
+        ctrlKey: event.ctrlKey ?? !event.metaKey,
+      },
+      filePath,
+    )?.();
   }
 </script>
 

@@ -54,8 +54,12 @@ export type PreviewToHostMessage =
       source: typeof MAPLE_PREVIEW_SOURCE;
       type: 'shortcut';
       key: string;
+      code?: string;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
       shiftKey: boolean;
       altKey: boolean;
+      repeat?: boolean;
     }
   | {
       source: typeof MAPLE_PREVIEW_SOURCE;

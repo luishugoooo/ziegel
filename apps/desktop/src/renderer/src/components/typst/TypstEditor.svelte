@@ -576,7 +576,7 @@
     const key = event.key.toLowerCase();
     if (key === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
     else if (event.shiftKey && key === 'v') { event.preventDefault(); onOpenPreview(filePath); }
-    else if (event.shiftKey && key === 'q') { event.preventDefault(); openQuote(); }
+    else if (event.shiftKey && key === 'h') { event.preventDefault(); openQuote(); }
   }
 </script>
 
@@ -590,7 +590,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'Q')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
+    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
     <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
     <button type="button" class="{tool} ml-auto" title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
   </div>

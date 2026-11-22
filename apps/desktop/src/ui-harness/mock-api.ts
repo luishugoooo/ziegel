@@ -146,7 +146,7 @@ function seedLayoutStorage(
 ): void {
   if (!projectId || !layout) return;
   try {
-    const key = `maple:workspace:v1:${projectId}`;
+    const key = `maple:workspace:v2:${projectId}`;
     if (!force && localStorage.getItem(key)) return;
     localStorage.setItem(key, JSON.stringify(layout));
   } catch {

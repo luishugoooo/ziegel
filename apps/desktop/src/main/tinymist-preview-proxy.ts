@@ -184,11 +184,16 @@ const previewBridge = `<script id="maple-preview-bridge">
     } else if (data.type === 'scroll-sync') sync = data.enabled;
   });
   addEventListener('keydown', event => {
+    if (event.isComposing) return;
     const key = event.key.toLowerCase(), mod = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey;
-    if (mod && !event.altKey && ((!event.shiftKey && ['s','k','p','b','n','w',',','\\\\'].includes(key))
-        || ['=', '+', '-', '0'].includes(key) || (event.shiftKey && key === 'v'))) {
+    const isCtrlTab = event.ctrlKey && !event.metaKey && !event.altKey && key === 'tab';
+    const isPaneMove = mod && event.altKey && !event.shiftKey && (key === 'arrowleft' || key === 'arrowright');
+    const isModShortcut = mod && !event.altKey && ((!event.shiftKey && ['s','k','p','b','n','w',',','\\\\','1','2','3','4','5','6','7','8','9'].includes(key))
+        || ['=', '+', '-', '0'].includes(key)
+        || (event.shiftKey && (key === 'v' || event.code === 'BracketLeft' || event.code === 'BracketRight')));
+    if (isModShortcut || isCtrlTab || isPaneMove) {
       event.preventDefault(); event.stopImmediatePropagation();
-      send('shortcut', { key, shiftKey: event.shiftKey, altKey: event.altKey });
+      send('shortcut', { key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, repeat: event.repeat });
     } else if (key.startsWith('arrow') || key === ' ' || ['?', 'o', 'g', 'h', 'j', 'k', 'l', 't'].includes(key)) {
       event.stopImmediatePropagation();
     }

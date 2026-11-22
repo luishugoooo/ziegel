@@ -22,11 +22,25 @@ import {
   remapTypstPath,
 } from '../typst-tree';
 import {
-  clampSplitRatio,
+  createEmptyPane,
+  equalizeAdjacentPanes,
+  equalizeAllPanes,
+  insertPaneWeight,
   loadWorkspaceLayout,
+  maxPanesForWidth,
+  type OpenTab,
+  type Pane,
+  type PaneId,
+  removePaneWeight,
+  reorderTabIndex,
+  resizeAdjacentPanes,
+  resolveSiblingPaneIndex,
   saveWorkspaceLayout,
+  type Tab,
   tabId,
 } from '../workspace-layout';
+
+export type { OpenTab, Pane, PaneId, Tab };
 
 function sameCitationFields(before: SourceItem, after: SourceItem) {
   return (
@@ -49,13 +63,6 @@ function sameCitationFields(before: SourceItem, after: SourceItem) {
   );
 }
 
-export type PaneId = 'left' | 'right';
-export type Tab =
-  | { kind: 'pdf' | 'source'; sourceId: string }
-  | { kind: 'note'; notePath: string }
-  | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
-  | { kind: 'library' };
-export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
 export interface TypstDraftSnapshot {
   content: string;
   dirty: boolean;
@@ -67,19 +74,12 @@ export interface TypstEditorHandle {
   snapshotDraft: () => TypstDraftSnapshot | null;
   setSaveSuppressed: (suppressed: boolean) => void;
 }
-export interface Pane {
-  tabs: OpenTab[];
-  activeId: string | null;
-}
 type ToastKind = 'info' | 'success' | 'error';
 interface Toast {
   id: number;
   message: string;
   kind: ToastKind;
 }
-const emptyPane = (): Pane => ({ tabs: [], activeId: null });
-export const siblingPane = (pane: PaneId): PaneId =>
-  pane === 'left' ? 'right' : 'left';
 export function errorMessage(error: unknown) {
   return error instanceof Error
     ? error.message.replace(
@@ -105,11 +105,12 @@ class Workbench {
   error = $state<string | null>(null);
   sidebarOpen = $state(true);
   sidebarWidth = $state(isMac ? 264 : 248);
-  left = $state<Pane>(emptyPane());
-  right = $state<Pane | null>(null);
-  focusedPane = $state<PaneId>('left');
-  splitRatio = $state(0.5);
+  panes = $state<Pane[]>([createEmptyPane('pane-1', 1)]);
+  focusedPaneId = $state<PaneId>('pane-1');
+  paneFocusRequest = $state<{ paneId: PaneId; nonce: number } | null>(null);
+  workbenchWidth = $state(0);
   draggedTab = $state<string | null>(null);
+  private mountedTabIds = $state<string[]>([]);
   pdfJumpTargets = $state<
     Record<
       string,
@@ -142,6 +143,7 @@ class Workbench {
   private nonce = 0;
   private generation = 0;
   private recentRequest = 0;
+  private nextPaneSeq = 2;
 
   get projectKey() {
     return this.snapshot
@@ -149,14 +151,99 @@ class Workbench {
       : '';
   }
 
+  get maxPanes() {
+    return maxPanesForWidth(this.workbenchWidth);
+  }
+
+  get canSplit() {
+    return this.panes.length < this.maxPanes;
+  }
+
+  get focusedPane(): Pane {
+    return (
+      this.panes.find((pane) => pane.id === this.focusedPaneId) ?? this.panes[0]
+    );
+  }
+
+  get focusedPaneIndex(): number {
+    const index = this.panes.findIndex(
+      (pane) => pane.id === this.focusedPaneId,
+    );
+    return Math.max(index, 0);
+  }
+
+  get allTabs(): OpenTab[] {
+    return this.panes.flatMap((pane) => pane.tabs);
+  }
+
+  /**
+   * Tabs in stable DOM-insertion order so reordering or moving tabs across
+   * panes never moves mounted iframe/editor DOM nodes.
+   */
+  get mountedTabs(): OpenTab[] {
+    const byId = new Map<string, OpenTab>();
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) byId.set(tab.id, tab);
+    }
+    const ordered: OpenTab[] = [];
+    for (const id of this.mountedTabIds) {
+      const tab = byId.get(id);
+      if (tab) {
+        ordered.push(tab);
+        byId.delete(id);
+      }
+    }
+    for (const tab of byId.values()) ordered.push(tab);
+    return ordered;
+  }
+
   isTabVisible(tab: Tab) {
     const id = tabId(tab);
-    return this.left.activeId === id || this.right?.activeId === id;
+    return this.panes.some((pane) => pane.activeId === id);
   }
 
   get activeTab() {
-    const pane = this[this.focusedPane];
+    const pane = this.focusedPane;
     return pane?.tabs.find((tab) => tab.id === pane.activeId);
+  }
+
+  getPane(paneId: PaneId) {
+    return this.panes.find((pane) => pane.id === paneId);
+  }
+
+  getPaneIndex(paneId: PaneId) {
+    return this.panes.findIndex((pane) => pane.id === paneId);
+  }
+
+  findTabLocation(id: string) {
+    for (let paneIndex = 0; paneIndex < this.panes.length; paneIndex++) {
+      const pane = this.panes[paneIndex];
+      const tabIndex = pane.tabs.findIndex((entry) => entry.id === id);
+      if (tabIndex >= 0) {
+        return { pane, paneIndex, tab: pane.tabs[tabIndex], tabIndex };
+      }
+    }
+    return null;
+  }
+
+  canEdgeSplitTab(id: string, anchorPaneId: PaneId) {
+    const origin = this.findTabLocation(id);
+    if (!origin) return false;
+    if (origin.pane.id === anchorPaneId && origin.pane.tabs.length <= 1) {
+      return false;
+    }
+    if (origin.pane.id !== anchorPaneId && origin.pane.tabs.length === 1) {
+      // Moving the sole tab from another pane auto-closes the origin pane,
+      // keeping total pane count unchanged.
+      return true;
+    }
+    return this.canSplit;
+  }
+
+  setWorkbenchWidth(width: number) {
+    if (Number.isFinite(width) && width >= 0) {
+      this.workbenchWidth = width;
+    }
   }
 
   connect() {
@@ -198,12 +285,29 @@ class Workbench {
     });
     const offShowDocument = api.events.onTypstShowDocument((event) => {
       if (event.projectId !== this.snapshot?.project.meta.id) return;
-      const sibling = siblingPane(this.focusedPane);
-      const preview = [this.focusedPane, sibling].find((pane) =>
-        this[pane]?.activeId?.startsWith('typst-preview:'),
+      const focusedIsPreview =
+        this.focusedPane.activeId?.startsWith('typst-preview:') ?? false;
+      const matchingIndex = this.panes.findIndex(
+        (pane) => pane.activeId === `typst-preview:${event.path}`,
       );
-      const target = preview ? siblingPane(preview) : sibling;
-      this.jumpToTypst(event.path, event.line, event.column, target);
+      const previewIndex = focusedIsPreview
+        ? this.focusedPaneIndex
+        : matchingIndex >= 0
+          ? matchingIndex
+          : this.panes.findIndex((pane) =>
+              pane.activeId?.startsWith('typst-preview:'),
+            );
+      if (previewIndex >= 0) {
+        const siblingIndex = resolveSiblingPaneIndex(
+          this.panes.length,
+          previewIndex,
+        );
+        const target =
+          siblingIndex !== null ? this.panes[siblingIndex].id : 'sibling';
+        this.jumpToTypst(event.path, event.line, event.column, target);
+      } else {
+        this.jumpToTypst(event.path, event.line, event.column, 'sibling');
+      }
     });
     const offPreview = api.events.onTypstPreviewStatus((event) => {
       if (event.projectId === this.snapshot?.project.meta.id)
@@ -245,10 +349,13 @@ class Workbench {
       this.persistLayout();
       const layout = snapshot && loadWorkspaceLayout(snapshot);
       this.generation++;
-      this.left = layout?.left ?? emptyPane();
-      this.right = layout?.right ?? null;
-      this.focusedPane = layout?.focusedPane ?? 'left';
-      this.splitRatio = layout?.splitRatio ?? 0.5;
+      this.panes = layout?.panes ?? [createEmptyPane('pane-1', 1)];
+      this.focusedPaneId = layout?.focusedPaneId ?? this.panes[0].id;
+      this.paneFocusRequest = null;
+      this.nextPaneSeq = layout?.nextPaneSeq ?? 2;
+      this.mountedTabIds = this.panes.flatMap((pane) =>
+        pane.tabs.map((tab) => tab.id),
+      );
       this.draggedTab = null;
       this.pdfJumpTargets = {};
       this.semanticIndices = {};
@@ -335,8 +442,7 @@ class Workbench {
 
   remapTypstPaths(from: string, to: string) {
     let changed = false;
-    for (const pane of [this.left, this.right]) {
-      if (!pane) continue;
+    for (const pane of this.panes) {
       for (const tab of pane.tabs) {
         if (!('filePath' in tab)) continue;
         const mapped = remapTypstPath(tab.filePath, from, to);
@@ -345,6 +451,8 @@ class Workbench {
         tab.filePath = mapped;
         const newId = tabId(tab);
         tab.id = newId;
+        const mountedIndex = this.mountedTabIds.indexOf(oldId);
+        if (mountedIndex >= 0) this.mountedTabIds[mountedIndex] = newId;
         if (pane.activeId === oldId) pane.activeId = newId;
         if (this.draggedTab === oldId) this.draggedTab = newId;
         changed = true;
@@ -403,14 +511,16 @@ class Workbench {
     const before = knownTabs(previous);
     const after = knownTabs(next);
     let removed = false;
-    for (const pane of [this.left, this.right]) {
-      if (!pane) continue;
+    for (const pane of [...this.panes]) {
+      let emptied = false;
       for (const tab of [...pane.tabs]) {
         if (before.has(tab.id) && !after.has(tab.id)) {
           this.detachTab(pane, tab.id);
           removed = true;
+          if (pane.tabs.length === 0) emptied = true;
         }
       }
+      if (emptied) this.pruneEmptyPane(pane.id);
     }
     const nextTypstPaths = new Set(next.typstFiles.map(({ path }) => path));
     for (const prev of previous.typstFiles) {
@@ -422,31 +532,148 @@ class Workbench {
         delete this.typstExporting[prev.path];
       }
     }
-    if (removed) this.persistLayout();
+    if (removed) {
+      this.syncMountedTabIds();
+      this.persistLayout();
+    }
+  }
+
+  private syncMountedTabIds() {
+    const activeIds = new Set(
+      this.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id)),
+    );
+    const kept = this.mountedTabIds.filter((id) => activeIds.has(id));
+    const keptSet = new Set(kept);
+    for (const id of activeIds) {
+      if (!keptSet.has(id)) kept.push(id);
+    }
+    this.mountedTabIds = kept;
+  }
+
+  private requestPaneFocus(paneId: PaneId) {
+    this.paneFocusRequest = { paneId, nonce: ++this.nonce };
   }
 
   private persistLayout() {
     const projectId = this.snapshot?.project.meta.id;
     if (projectId)
-      saveWorkspaceLayout(
-        projectId,
-        this.left,
-        this.right,
-        this.focusedPane,
-        this.splitRatio,
-      );
+      saveWorkspaceLayout(projectId, this.panes, this.focusedPaneId);
   }
 
-  focusPane(pane: PaneId) {
-    if (this.focusedPane === pane) return;
-    this.focusedPane = pane;
+  private applyWeights(weights: number[]) {
+    for (let i = 0; i < this.panes.length; i++) {
+      this.panes[i].weight = weights[i] ?? 1 / this.panes.length;
+    }
+  }
+
+  private pruneEmptyPane(paneId: PaneId) {
+    const index = this.getPaneIndex(paneId);
+    const pane = this.panes[index];
+    if (!pane || pane.tabs.length > 0) return false;
+    if (this.panes.length > 1) {
+      this.removePaneAt(index);
+      return true;
+    }
+    return false;
+  }
+
+  private removePaneAt(index: number) {
+    if (this.panes.length <= 1 || index < 0 || index >= this.panes.length) {
+      return;
+    }
+    const removed = this.panes[index];
+    const nextWeights = removePaneWeight(
+      this.panes.map((pane) => pane.weight),
+      index,
+    );
+    this.panes.splice(index, 1);
+    this.applyWeights(nextWeights);
+    if (this.focusedPaneId === removed.id) {
+      const fallback = Math.max(0, Math.min(index - 1, this.panes.length - 1));
+      this.focusedPaneId = this.panes[fallback].id;
+      this.requestPaneFocus(this.focusedPaneId);
+    }
+  }
+
+  private createPaneAt(insertIndex: number, initialTab?: OpenTab): PaneId {
+    const id = `pane-${this.nextPaneSeq++}`;
+    const clampedIndex = Math.max(0, Math.min(this.panes.length, insertIndex));
+    const nextWeights = insertPaneWeight(
+      this.panes.map((pane) => pane.weight),
+      clampedIndex,
+    );
+    const pane = createEmptyPane(id, nextWeights[clampedIndex]);
+    if (initialTab) {
+      pane.tabs.push(initialTab);
+      pane.activeId = initialTab.id;
+    }
+    this.panes.splice(clampedIndex, 0, pane);
+    this.applyWeights(nextWeights);
+    return id;
+  }
+
+  focusPane(paneId: PaneId) {
+    if (this.focusedPaneId === paneId || !this.getPane(paneId)) return;
+    this.focusedPaneId = paneId;
     this.persistLayout();
   }
 
-  setSplitRatio(ratio: number) {
-    const clamped = clampSplitRatio(ratio);
-    if (this.splitRatio === clamped) return;
-    this.splitRatio = clamped;
+  focusPaneByIndex(index: number) {
+    const target = this.panes[index];
+    if (!target) return;
+    this.focusPane(target.id);
+    this.requestPaneFocus(target.id);
+  }
+
+  focusAdjacentPane(delta: -1 | 1) {
+    if (this.panes.length <= 1) return;
+    const nextIndex =
+      (this.focusedPaneIndex + delta + this.panes.length) % this.panes.length;
+    const targetId = this.panes[nextIndex].id;
+    this.focusPane(targetId);
+    this.requestPaneFocus(targetId);
+  }
+
+  cycleTab(delta: -1 | 1, paneId = this.focusedPaneId) {
+    const pane = this.getPane(paneId);
+    if (!pane || pane.tabs.length < 2) return;
+    const currentIndex = pane.tabs.findIndex((tab) => tab.id === pane.activeId);
+    const base = Math.max(currentIndex, 0);
+    const nextIndex = (base + delta + pane.tabs.length) % pane.tabs.length;
+    this.activate(pane.id, pane.tabs[nextIndex].id);
+    this.requestPaneFocus(pane.id);
+  }
+
+  setPaneWeights(weights: number[]) {
+    if (weights.length !== this.panes.length) return;
+    this.applyWeights(weights);
+    this.persistLayout();
+  }
+
+  resizeSplitter(splitterIndex: number, deltaPx: number) {
+    const nextWeights = resizeAdjacentPanes(
+      this.panes.map((pane) => pane.weight),
+      splitterIndex,
+      this.workbenchWidth,
+      deltaPx,
+    );
+    this.applyWeights(nextWeights);
+    this.persistLayout();
+  }
+
+  equalizeSplitter(splitterIndex: number) {
+    const nextWeights = equalizeAdjacentPanes(
+      this.panes.map((pane) => pane.weight),
+      splitterIndex,
+      this.workbenchWidth,
+    );
+    this.applyWeights(nextWeights);
+    this.persistLayout();
+  }
+
+  equalizePanes() {
+    if (this.panes.length <= 1) return;
+    this.applyWeights(equalizeAllPanes(this.panes.length));
     this.persistLayout();
   }
 
@@ -468,11 +695,7 @@ class Workbench {
   async changeProject(
     action: () => Promise<ProjectSnapshot | null | undefined>,
   ) {
-    if (
-      this.loading ||
-      !this.confirmClose([...this.left.tabs, ...(this.right?.tabs ?? [])])
-    )
-      return false;
+    if (this.loading || !this.confirmClose(this.allTabs)) return false;
     this.loading = true;
     this.error = null;
     try {
@@ -516,12 +739,20 @@ class Workbench {
   }
 
   activate(paneId: PaneId, id: string, pin = false) {
-    const pane = this[paneId];
+    const pane = this.getPane(paneId);
     const tab = pane?.tabs.find((entry) => entry.id === id);
     if (!pane || !tab) return;
     if (pin) tab.preview = false;
     pane.activeId = id;
-    this.focusedPane = paneId;
+    this.focusedPaneId = paneId;
+    this.persistLayout();
+  }
+
+  pinTab(paneId: PaneId, id: string) {
+    const pane = this.getPane(paneId);
+    const tab = pane?.tabs.find((entry) => entry.id === id);
+    if (!pane || !tab?.preview) return;
+    tab.preview = false;
     this.persistLayout();
   }
 
@@ -533,25 +764,42 @@ class Workbench {
     } = {},
   ) {
     const id = tabId(tab);
-    const existing = this.left.tabs.some((entry) => entry.id === id)
-      ? 'left'
-      : this.right?.tabs.some((entry) => entry.id === id)
-        ? 'right'
-        : undefined;
-    const target =
-      options.target === 'sibling'
-        ? siblingPane(this.focusedPane)
-        : options.target === 'left' || options.target === 'right'
-          ? options.target
-          : options.target === 'focused'
-            ? this.focusedPane
-            : (existing ?? this.focusedPane);
+    const existing = this.findTabLocation(id);
+    let targetId: PaneId;
+
+    if (options.target === 'sibling') {
+      if (existing && existing.pane.id !== this.focusedPaneId) {
+        targetId = existing.pane.id;
+      } else {
+        const siblingIndex = resolveSiblingPaneIndex(
+          this.panes.length,
+          this.focusedPaneIndex,
+        );
+        if (siblingIndex !== null) {
+          targetId = this.panes[siblingIndex].id;
+        } else {
+          targetId =
+            this.splitRight(this.focusedPaneId, { silent: true }) ??
+            this.focusedPaneId;
+        }
+      }
+    } else if (options.target === 'focused') {
+      targetId = this.focusedPaneId;
+    } else if (options.target && this.getPane(options.target)) {
+      targetId = options.target;
+    } else {
+      targetId = existing?.pane.id ?? this.focusedPaneId;
+    }
+
     if (existing) {
-      if (existing !== target) this.moveTab(id, target);
-      this.activate(target, id, !options.preview);
+      if (existing.pane.id !== targetId) {
+        this.moveTab(id, targetId);
+      }
+      this.activate(targetId, id, !options.preview);
       return id;
     }
-    const pane = this.ensurePane(target);
+
+    const pane = this.getPane(targetId) ?? this.focusedPane;
     const entry: OpenTab = {
       ...tab,
       id,
@@ -563,20 +811,29 @@ class Workbench {
       : -1;
     if (previewIndex >= 0) pane.tabs.splice(previewIndex, 1, entry);
     else pane.tabs.push(entry);
-    this.activate(target, id);
+    this.syncMountedTabIds();
+    this.activate(pane.id, id);
     return id;
   }
 
-  private ensurePane(pane: PaneId) {
-    if (pane === 'left') return this.left;
-    this.right ??= emptyPane();
-    return this.right;
-  }
-
-  splitRight() {
-    this.ensurePane('right');
-    this.focusedPane = 'right';
+  splitRight(
+    fromPaneId = this.focusedPaneId,
+    options: { silent?: boolean } = {},
+  ): PaneId | null {
+    if (!this.canSplit) {
+      if (!options.silent) {
+        this.notify('Not enough space for another pane', 'info');
+      }
+      return null;
+    }
+    const fromIndex = this.getPaneIndex(fromPaneId);
+    const insertIndex =
+      fromIndex >= 0 ? fromIndex + 1 : this.focusedPaneIndex + 1;
+    const paneId = this.createPaneAt(insertIndex);
+    this.focusedPaneId = paneId;
+    this.requestPaneFocus(paneId);
     this.persistLayout();
+    return paneId;
   }
 
   private detachTab(pane: Pane, id: string) {
@@ -589,15 +846,60 @@ class Workbench {
     return tab;
   }
 
-  moveTab(id: string, target: PaneId) {
-    if (this[target]?.tabs.some((tab) => tab.id === id))
-      return this.activate(target, id);
-    const origin = this[siblingPane(target)];
-    const tab = origin && this.detachTab(origin, id);
+  moveTab(id: string, targetPaneId: PaneId, targetIndex?: number) {
+    const origin = this.findTabLocation(id);
+    const target = this.getPane(targetPaneId);
+    if (!origin || !target) return;
+
+    if (origin.pane.id === target.id) {
+      if (targetIndex !== undefined) {
+        const dest = reorderTabIndex(
+          origin.tabIndex,
+          targetIndex,
+          target.tabs.length,
+        );
+        if (dest !== origin.tabIndex) {
+          const [moved] = target.tabs.splice(origin.tabIndex, 1);
+          target.tabs.splice(dest, 0, moved);
+        }
+      }
+      this.activate(target.id, id);
+      return;
+    }
+
+    const tab = this.detachTab(origin.pane, id);
     if (!tab) return;
     tab.preview = false;
-    this.ensurePane(target).tabs.push(tab);
-    this.activate(target, id);
+    this.pruneEmptyPane(origin.pane.id);
+
+    const insertAt =
+      targetIndex === undefined
+        ? target.tabs.length
+        : Math.max(0, Math.min(target.tabs.length, targetIndex));
+    target.tabs.splice(insertAt, 0, tab);
+    this.activate(target.id, id);
+  }
+
+  moveTabToNewPane(id: string, anchorPaneId: PaneId, side: 'left' | 'right') {
+    const origin = this.findTabLocation(id);
+    if (!origin || !this.getPane(anchorPaneId)) return;
+    if (!this.canEdgeSplitTab(id, anchorPaneId)) {
+      if (origin.pane.id !== anchorPaneId || origin.pane.tabs.length > 1) {
+        this.notify('Not enough space for another pane', 'info');
+      }
+      return;
+    }
+
+    const tab = this.detachTab(origin.pane, id);
+    if (!tab) return;
+    tab.preview = false;
+    this.pruneEmptyPane(origin.pane.id);
+
+    const anchorIndex = this.getPaneIndex(anchorPaneId);
+    const insertIndex = side === 'left' ? anchorIndex : anchorIndex + 1;
+    const nextPaneId = this.createPaneAt(insertIndex, tab);
+    this.activate(nextPaneId, tab.id);
+    this.requestPaneFocus(nextPaneId);
   }
 
   private confirmClose(tabs: OpenTab[]) {
@@ -608,37 +910,85 @@ class Workbench {
   }
 
   closeTab(paneId: PaneId, id: string) {
-    const pane = this[paneId];
+    const pane = this.getPane(paneId);
     const tab = pane?.tabs.find((entry) => entry.id === id);
-    if (pane && tab && this.confirmClose([tab])) {
-      this.detachTab(pane, id);
-      this.persistLayout();
+    if (!pane || !tab || !this.confirmClose([tab])) return;
+    this.detachTab(pane, id);
+    const closedPane = this.pruneEmptyPane(paneId);
+    this.syncMountedTabIds();
+    if (!closedPane && pane.tabs.length === 0) {
+      this.requestPaneFocus(pane.id);
+    }
+    this.persistLayout();
+  }
+
+  closeActiveOrPane(paneId = this.focusedPaneId) {
+    const pane = this.getPane(paneId);
+    if (!pane) return;
+    if (pane.activeId) {
+      this.closeTab(pane.id, pane.activeId);
+    } else if (this.panes.length > 1) {
+      this.closePane(pane.id);
     }
   }
 
-  closeOthers(paneId: PaneId) {
-    const pane = this[paneId];
-    if (!pane?.activeId) return;
-    const others = pane.tabs.filter((tab) => tab.id !== pane.activeId);
-    if (this.confirmClose(others)) {
-      pane.tabs = pane.tabs.filter((tab) => tab.id === pane.activeId);
-      this.persistLayout();
+  closeOthers(paneId: PaneId, keepTabId?: string) {
+    const pane = this.getPane(paneId);
+    const keepId = keepTabId ?? pane?.activeId;
+    if (!pane || !keepId) return;
+    const others = pane.tabs.filter((tab) => tab.id !== keepId);
+    if (!others.length || !this.confirmClose(others)) return;
+    pane.tabs = pane.tabs.filter((tab) => tab.id === keepId);
+    pane.activeId = keepId;
+    this.syncMountedTabIds();
+    this.persistLayout();
+  }
+
+  closeTabsToRight(paneId: PaneId, id: string) {
+    const pane = this.getPane(paneId);
+    if (!pane) return;
+    const index = pane.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0 || index >= pane.tabs.length - 1) return;
+    const toClose = pane.tabs.slice(index + 1);
+    if (!this.confirmClose(toClose)) return;
+    pane.tabs.splice(index + 1);
+    if (pane.activeId && !pane.tabs.some((tab) => tab.id === pane.activeId)) {
+      pane.activeId = pane.tabs[pane.tabs.length - 1]?.id ?? null;
     }
+    this.syncMountedTabIds();
+    this.persistLayout();
+  }
+
+  closeAllTabs(paneId: PaneId) {
+    const paneIndex = this.getPaneIndex(paneId);
+    const pane = this.panes[paneIndex];
+    if (!pane?.tabs.length || !this.confirmClose(pane.tabs)) return;
+    if (this.panes.length > 1) {
+      this.removePaneAt(paneIndex);
+    } else {
+      pane.tabs = [];
+      pane.activeId = null;
+      this.requestPaneFocus(pane.id);
+    }
+    this.syncMountedTabIds();
+    this.persistLayout();
   }
 
   closePane(paneId: PaneId) {
-    if (!this.right || !this.confirmClose(this[paneId]?.tabs ?? [])) return;
-    if (paneId === 'left') this.left = this.right;
-    this.right = null;
-    this.focusedPane = 'left';
-    this.splitRatio = 0.5;
+    const paneIndex = this.getPaneIndex(paneId);
+    const pane = this.panes[paneIndex];
+    if (this.panes.length <= 1 || !pane || !this.confirmClose(pane.tabs)) {
+      return;
+    }
+    this.removePaneAt(paneIndex);
+    this.syncMountedTabIds();
     this.persistLayout();
   }
 
   setTabDirty(tab: Tab | string, dirty: boolean) {
     const id = typeof tab === 'string' ? tab : tabId(tab);
-    for (const pane of [this.left, this.right]) {
-      const entry = pane?.tabs.find((item) => item.id === id);
+    for (const pane of this.panes) {
+      const entry = pane.tabs.find((item) => item.id === id);
       if (entry) {
         entry.dirty = dirty;
         if (dirty) entry.preview = false;
@@ -804,18 +1154,19 @@ class Workbench {
 
   async openLinkedNote(sourceId: string) {
     const generation = this.generation;
-    const target = siblingPane(this.focusedPane);
     const note = await this.run(() =>
       window.maple.sources.ensureLinkedNote(sourceId),
     );
     if (note && generation === this.generation)
-      this.openTab({ kind: 'note', notePath: note.path }, { target });
+      this.openTab(
+        { kind: 'note', notePath: note.path },
+        { target: 'sibling' },
+      );
   }
 
   get hasTypstPreview() {
-    return (
-      this.left.tabs.some((tab) => tab.kind === 'typst-preview') ||
-      this.right?.tabs.some((tab) => tab.kind === 'typst-preview')
+    return this.panes.some((pane) =>
+      pane.tabs.some((tab) => tab.kind === 'typst-preview'),
     );
   }
 
@@ -826,9 +1177,7 @@ class Workbench {
   private openTypstSource(filePath: string, target?: 'sibling' | PaneId) {
     const tab = { kind: 'typst', filePath } as const;
     const id = tabId(tab);
-    const existing =
-      this.left.tabs.some((entry) => entry.id === id) ||
-      this.right?.tabs.some((entry) => entry.id === id);
+    const existing = this.findTabLocation(id);
     this.openTab(tab, existing ? {} : { target });
   }
 
@@ -836,7 +1185,7 @@ class Workbench {
     filePath: string,
     line: number,
     column?: number,
-    target?: PaneId,
+    target?: 'sibling' | PaneId,
   ) {
     this.openTypstSource(filePath, target);
     this.typstJumpTargets[filePath] = { line, column, nonce: ++this.nonce };
@@ -881,7 +1230,7 @@ class Workbench {
   }
 
   dirtyTypstTabsUnder(targetPath: string): OpenTab[] {
-    return [...this.left.tabs, ...(this.right?.tabs ?? [])].filter(
+    return this.allTabs.filter(
       (tab) =>
         tab.kind === 'typst' &&
         tab.dirty &&

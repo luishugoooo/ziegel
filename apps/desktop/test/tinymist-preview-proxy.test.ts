@@ -102,23 +102,47 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
   listeners.keydown({ ...shortcut, key: '=' });
   listeners.keydown({ ...shortcut, key: '-' });
   listeners.keydown({ ...shortcut, key: '0' });
+  listeners.keydown({ ...shortcut, key: '2' });
+  listeners.keydown({ ...shortcut, key: 'Tab' });
+  listeners.keydown({ ...shortcut, altKey: true, key: 'ArrowRight' });
+  listeners.keydown({ ...shortcut, key: '\\', repeat: true });
+  listeners.keydown({ ...shortcut, key: 'w', isComposing: true });
   listeners.keydown({ ...shortcut, key: 'c' });
   listeners.keydown({ ...shortcut, key: 'a' });
   expect(messages).toEqual([
+    ...['\\', '=', '-', '0', '2', 'tab'].map((key) => ({
+      source: 'maple-typst-preview',
+      type: 'shortcut',
+      key,
+      code: undefined,
+      ctrlKey: true,
+      metaKey: undefined,
+      shiftKey: undefined,
+      altKey: undefined,
+      repeat: undefined,
+    })),
+    {
+      source: 'maple-typst-preview',
+      type: 'shortcut',
+      key: 'arrowright',
+      code: undefined,
+      ctrlKey: true,
+      metaKey: undefined,
+      shiftKey: undefined,
+      altKey: true,
+      repeat: undefined,
+    },
     {
       source: 'maple-typst-preview',
       type: 'shortcut',
       key: '\\',
+      code: undefined,
+      ctrlKey: true,
+      metaKey: undefined,
       shiftKey: undefined,
       altKey: undefined,
+      repeat: true,
     },
-    ...['=', '-', '0'].map((key) => ({
-      source: 'maple-typst-preview',
-      type: 'shortcut',
-      key,
-      shiftKey: undefined,
-      altKey: undefined,
-    })),
   ]);
 
   const asset = await fetch(new URL('asset.js?version=1', url));

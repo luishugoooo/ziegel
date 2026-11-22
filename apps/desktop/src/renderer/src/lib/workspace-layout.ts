@@ -1,6 +1,26 @@
 import type { ProjectSnapshot } from '../../../shared/ipc';
-import type { Pane, PaneId, Tab } from './stores/workbench.svelte';
 import { isTypstImageAsset } from './typst-tree';
+
+export const MIN_PANE_WIDTH = 320;
+export const SPLITTER_WIDTH = 1;
+export const TAB_DRAG_MIME = 'application/x-maple-tab';
+
+export type PaneId = string;
+
+export type Tab =
+  | { kind: 'pdf' | 'source'; sourceId: string }
+  | { kind: 'note'; notePath: string }
+  | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
+  | { kind: 'library' };
+
+export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
+
+export interface Pane {
+  id: PaneId;
+  tabs: OpenTab[];
+  activeId: string | null;
+  weight: number;
+}
 
 export function tabId(tab: Tab) {
   if ('sourceId' in tab) return `${tab.kind}:${tab.sourceId}`;
@@ -9,42 +29,265 @@ export function tabId(tab: Tab) {
   return tab.kind;
 }
 
+export function createEmptyPane(id: PaneId, weight = 1): Pane {
+  return { id, tabs: [], activeId: null, weight };
+}
+
+export function maxPanesForWidth(
+  containerWidth: number,
+  minPaneWidth = MIN_PANE_WIDTH,
+) {
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return Infinity;
+  return Math.max(
+    1,
+    Math.floor(
+      (containerWidth + SPLITTER_WIDTH) / (minPaneWidth + SPLITTER_WIDTH),
+    ),
+  );
+}
+
+export function normalizePaneWeights(weights: number[]): number[] {
+  const count = weights.length;
+  if (count === 0) return [];
+  const sanitized = weights.map((w) =>
+    typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 1,
+  );
+  const total = sanitized.reduce((sum, w) => sum + w, 0);
+  if (total <= 0) return Array.from({ length: count }, () => 1 / count);
+  return sanitized.map((w) => w / total);
+}
+
+export function computePaneWidths(
+  weights: number[],
+  containerWidth: number,
+  minPaneWidth = MIN_PANE_WIDTH,
+): number[] {
+  const count = weights.length;
+  if (count === 0) return [];
+  const available = Math.max(0, containerWidth - (count - 1) * SPLITTER_WIDTH);
+  if (count === 1) return [available];
+  const normalized = normalizePaneWeights(weights);
+  if (available <= 0) return Array.from({ length: count }, () => 0);
+
+  if (available < count * minPaneWidth) {
+    return normalized.map((w) => w * available);
+  }
+
+  const widths = normalized.map((w) => w * available);
+  const clamped = new Set<number>();
+
+  while (clamped.size < count) {
+    let clampedThisPass = false;
+    for (let i = 0; i < count; i++) {
+      if (!clamped.has(i) && widths[i] < minPaneWidth) {
+        widths[i] = minPaneWidth;
+        clamped.add(i);
+        clampedThisPass = true;
+      }
+    }
+    if (!clampedThisPass) break;
+
+    const remainingSpace = available - clamped.size * minPaneWidth;
+    let freeWeightSum = 0;
+    for (let i = 0; i < count; i++) {
+      if (!clamped.has(i)) freeWeightSum += normalized[i];
+    }
+    for (let i = 0; i < count; i++) {
+      if (!clamped.has(i)) {
+        widths[i] =
+          freeWeightSum > 0
+            ? (normalized[i] / freeWeightSum) * remainingSpace
+            : remainingSpace / (count - clamped.size);
+      }
+    }
+  }
+
+  return widths;
+}
+
+/**
+ * Largest-remainder integer pixel widths summing to `Math.floor(available)`.
+ * Guarantees every pane (including the trailing `1fr` remainder column) keeps
+ * at least `minPaneWidth` whenever `available >= count * minPaneWidth`.
+ */
+export function computeRoundedPaneWidths(
+  weights: number[],
+  containerWidth: number,
+  minPaneWidth = MIN_PANE_WIDTH,
+): number[] {
+  const exact = computePaneWidths(weights, containerWidth, minPaneWidth);
+  const count = exact.length;
+  if (count <= 1) return exact.map((w) => Math.floor(w));
+
+  const targetTotal = Math.floor(exact.reduce((sum, w) => sum + w, 0));
+  const floors = exact.map((w) => Math.floor(w));
+  let remainder = targetTotal - floors.reduce((sum, w) => sum + w, 0);
+
+  const byFraction = exact
+    .map((w, index) => ({ index, frac: w - floors[index] }))
+    .sort((a, b) => b.frac - a.frac);
+
+  for (let i = 0; i < byFraction.length && remainder > 0; i++) {
+    floors[byFraction[i].index] += 1;
+    remainder -= 1;
+  }
+
+  return floors;
+}
+
+export function minAdjacentPaneWidth(
+  combinedWidth: number,
+  minPaneWidth = MIN_PANE_WIDTH,
+) {
+  return combinedWidth >= 2 * minPaneWidth
+    ? minPaneWidth
+    : Math.min(minPaneWidth, Math.max(80, combinedWidth * 0.2));
+}
+
+export function resizeAdjacentPanes(
+  weights: number[],
+  splitterIndex: number,
+  containerWidth: number,
+  deltaPx: number,
+  minPaneWidth = MIN_PANE_WIDTH,
+): number[] {
+  const count = weights.length;
+  if (splitterIndex < 0 || splitterIndex >= count - 1) {
+    return normalizePaneWeights(weights);
+  }
+  const available = Math.max(0, containerWidth - (count - 1) * SPLITTER_WIDTH);
+  if (available <= 0) return normalizePaneWeights(weights);
+
+  const widths = computePaneWidths(weights, containerWidth, minPaneWidth);
+  const left = widths[splitterIndex];
+  const right = widths[splitterIndex + 1];
+  const combined = left + right;
+  if (combined <= 0) return normalizePaneWeights(weights);
+
+  const minAllowed = minAdjacentPaneWidth(combined, minPaneWidth);
+  const nextLeft = Math.max(
+    minAllowed,
+    Math.min(combined - minAllowed, left + deltaPx),
+  );
+  const nextRight = combined - nextLeft;
+
+  const nextWidths = [...widths];
+  nextWidths[splitterIndex] = nextLeft;
+  nextWidths[splitterIndex + 1] = nextRight;
+  return normalizePaneWeights(nextWidths);
+}
+
+export function equalizeAdjacentPanes(
+  weights: number[],
+  splitterIndex: number,
+  containerWidth = 0,
+  minPaneWidth = MIN_PANE_WIDTH,
+): number[] {
+  const count = weights.length;
+  if (splitterIndex < 0 || splitterIndex >= count - 1) {
+    return normalizePaneWeights(weights);
+  }
+  const base =
+    containerWidth > 0
+      ? computePaneWidths(weights, containerWidth, minPaneWidth)
+      : normalizePaneWeights(weights);
+  const avg = (base[splitterIndex] + base[splitterIndex + 1]) / 2;
+  const next = [...base];
+  next[splitterIndex] = avg;
+  next[splitterIndex + 1] = avg;
+  return normalizePaneWeights(next);
+}
+
+export function equalizeAllPanes(count: number): number[] {
+  if (count <= 0) return [];
+  return Array.from({ length: count }, () => 1 / count);
+}
+
+export function insertPaneWeight(
+  weights: number[],
+  insertIndex: number,
+): number[] {
+  const count = weights.length;
+  if (count === 0) return [1];
+  const clampedIndex = Math.max(0, Math.min(count, insertIndex));
+  const normalized = normalizePaneWeights(weights);
+  const scale = count / (count + 1);
+  const next = normalized.map((w) => w * scale);
+  next.splice(clampedIndex, 0, 1 / (count + 1));
+  return normalizePaneWeights(next);
+}
+
+export function removePaneWeight(
+  weights: number[],
+  removeIndex: number,
+): number[] {
+  const count = weights.length;
+  if (count <= 1) return count === 1 ? [1] : [];
+  if (removeIndex < 0 || removeIndex >= count) {
+    return normalizePaneWeights(weights);
+  }
+  const normalized = normalizePaneWeights(weights);
+  const removed = normalized[removeIndex];
+  const next = normalized.filter((_, i) => i !== removeIndex);
+  const recipient = removeIndex > 0 ? removeIndex - 1 : 0;
+  next[recipient] += removed;
+  return normalizePaneWeights(next);
+}
+
+export function resolveSiblingPaneIndex(
+  panesCount: number,
+  focusedIndex: number,
+): number | null {
+  if (panesCount <= 1) return null;
+  if (focusedIndex + 1 < panesCount) return focusedIndex + 1;
+  return Math.max(0, focusedIndex - 1);
+}
+
+export function reorderTabIndex(
+  fromIndex: number,
+  targetIndex: number,
+  length: number,
+): number {
+  const clampedTarget = Math.max(0, Math.min(length, targetIndex));
+  const adjusted =
+    clampedTarget > fromIndex ? clampedTarget - 1 : clampedTarget;
+  return Math.max(0, Math.min(length - 1, adjusted));
+}
+
 interface PersistedPane {
+  id: string;
   tabs: Array<Tab & { preview?: boolean }>;
   activeId: string | null;
+  weight: number;
 }
 
 interface PersistedWorkspaceLayout {
-  left: PersistedPane;
-  right: PersistedPane | null;
-  focusedPane: PaneId;
-  splitRatio: number;
+  panes: PersistedPane[];
+  focusedPaneId: PaneId;
 }
 
 function storageKey(projectId: string) {
-  return `maple:workspace:v1:${projectId}`;
+  return `maple:workspace:v2:${projectId}`;
 }
 
 function persistPane(pane: Pane): PersistedPane {
   return {
+    id: pane.id,
     tabs: pane.tabs.map(({ id: _id, dirty: _dirty, ...tab }) => tab),
     activeId: pane.activeId,
+    weight: pane.weight,
   };
 }
 
 export function saveWorkspaceLayout(
   projectId: string,
-  left: Pane,
-  right: Pane | null,
-  focusedPane: PaneId,
-  splitRatio: number,
+  panes: Pane[],
+  focusedPaneId: PaneId,
 ) {
   try {
     const layout: PersistedWorkspaceLayout = {
-      left: persistPane(left),
-      right: right && persistPane(right),
-      focusedPane,
-      splitRatio,
+      panes: panes.map(persistPane),
+      focusedPaneId,
     };
     localStorage.setItem(storageKey(projectId), JSON.stringify(layout));
   } catch {
@@ -52,17 +295,23 @@ export function saveWorkspaceLayout(
   }
 }
 
-export function clampSplitRatio(ratio: unknown) {
-  return typeof ratio === 'number' && Number.isFinite(ratio)
-    ? Math.max(0.2, Math.min(0.8, ratio))
-    : 0.5;
+export interface LoadedWorkspaceLayout {
+  panes: Pane[];
+  focusedPaneId: PaneId;
+  nextPaneSeq: number;
 }
 
-export function loadWorkspaceLayout(snapshot: ProjectSnapshot) {
+export function loadWorkspaceLayout(
+  snapshot: ProjectSnapshot,
+): LoadedWorkspaceLayout | undefined {
   try {
     const stored = localStorage.getItem(storageKey(snapshot.project.meta.id));
     if (!stored) return;
     const layout = JSON.parse(stored) as PersistedWorkspaceLayout | null;
+    if (!layout || typeof layout !== 'object' || !Array.isArray(layout.panes)) {
+      return;
+    }
+
     const available: Tab[] = [
       { kind: 'library' },
       ...snapshot.project.sources.flatMap<Tab>(({ id }) => [
@@ -83,8 +332,9 @@ export function loadWorkspaceLayout(snapshot: ProjectSnapshot) {
     ];
     const tabsById = new Map(available.map((tab) => [tabId(tab), tab]));
     const seen = new Set<string>();
-    function restorePane(saved?: PersistedPane | null): Pane {
-      const tabs: Pane['tabs'] = [];
+
+    function restoreTabs(saved?: PersistedPane | null) {
+      const tabs: OpenTab[] = [];
       if (Array.isArray(saved?.tabs)) {
         for (const entry of saved.tabs) {
           if (!entry || typeof entry !== 'object') continue;
@@ -114,15 +364,61 @@ export function loadWorkspaceLayout(snapshot: ProjectSnapshot) {
           null,
       };
     }
-    const left = restorePane(layout?.left);
-    const right = restorePane(layout?.right);
-    const focusedPane: PaneId =
-      right.tabs.length && layout?.focusedPane === 'right' ? 'right' : 'left';
+
+    const candidates = layout.panes.map((entry, index) => {
+      const hadSavedTabs = Array.isArray(entry?.tabs) && entry.tabs.length > 0;
+      const restored = restoreTabs(entry);
+      return {
+        savedId:
+          typeof entry?.id === 'string' && entry.id
+            ? entry.id
+            : `pane-${index + 1}`,
+        weight:
+          typeof entry?.weight === 'number' &&
+          Number.isFinite(entry.weight) &&
+          entry.weight > 0
+            ? entry.weight
+            : 1,
+        hadSavedTabs,
+        ...restored,
+      };
+    });
+
+    // Keep panes with surviving tabs and intentionally saved empty splits;
+    // prune panes whose saved tabs were all removed or invalidated.
+    const surviving = candidates.filter(
+      (pane) => pane.tabs.length > 0 || !pane.hadSavedTabs,
+    );
+    const kept = surviving.length > 0 ? surviving : candidates.slice(0, 1);
+
+    if (kept.length === 0) {
+      return {
+        panes: [createEmptyPane('pane-1', 1)],
+        focusedPaneId: 'pane-1',
+        nextPaneSeq: 2,
+      };
+    }
+
+    const weights = normalizePaneWeights(kept.map((p) => p.weight));
+    const idMap = new Map<string, PaneId>();
+    const panes: Pane[] = kept.map((entry, index) => {
+      const id = `pane-${index + 1}`;
+      idMap.set(entry.savedId, id);
+      return {
+        id,
+        tabs: entry.tabs,
+        activeId: entry.activeId,
+        weight: weights[index],
+      };
+    });
+    const focusedPaneId =
+      (typeof layout.focusedPaneId === 'string' &&
+        idMap.get(layout.focusedPaneId)) ||
+      panes[0].id;
     return {
-      left,
-      right: right.tabs.length ? right : null,
-      focusedPane,
-      splitRatio: clampSplitRatio(layout?.splitRatio),
+      panes,
+      focusedPaneId,
+      nextPaneSeq: panes.length + 1,
     };
   } catch {
     // A missing, malformed or inaccessible layout falls back to an empty workspace.
