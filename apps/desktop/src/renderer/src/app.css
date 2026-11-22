@@ -53,7 +53,8 @@
   --maple-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
   --maple-selection: oklch(0.515 0.135 33 / 0.16);
   --maple-pdf-selection: oklch(0.45 0.04 60 / 0.24);
-  --maple-active-line: oklch(0.955 0.011 78);
+  /* Translucent so CodeMirror's selection layer (behind .cm-content) stays visible */
+  --maple-active-line: oklch(0.52 0.06 70 / 0.06);
   --maple-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
   --maple-success: oklch(0.56 0.09 145);
   --maple-warning: oklch(0.66 0.14 70);
@@ -131,7 +132,7 @@
   --maple-page-filter: brightness(0.93); /* gentle dim; user can disable */
   --maple-link: oklch(0.76 0.11 36);
   --maple-selection: oklch(0.68 0.12 34 / 0.26);
-  --maple-active-line: oklch(0.232 0.013 55);
+  --maple-active-line: oklch(0.91 0.016 78 / 0.035);
   --maple-drop: oklch(0.68 0.12 34 / 0.1);
   --maple-success: oklch(0.74 0.09 145);
   --maple-warning: oklch(0.8 0.13 78);
