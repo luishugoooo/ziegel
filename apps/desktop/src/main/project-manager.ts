@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import {
+  createWriteStream,
+  type Stats,
+  watch as watchDirectory,
+} from 'node:fs';
 import {
   copyFile,
   mkdir,
@@ -57,12 +61,13 @@ import {
   sanitizeNoscoTitle,
   subtitleAwareTitleSimilarity,
   syncSourceNoteMetadata,
+  type TypstAssetSummary,
   type TypstEntryKind,
   type TypstFileSummary,
   type TypstFolderSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
-import { watch } from 'chokidar';
+import { type FSWatcher, watch } from 'chokidar';
 import type {
   ClipFigureResult,
   CollectionInput,
@@ -447,6 +452,22 @@ type TypstEntries = Pick<
   'typstFiles' | 'typstAssets' | 'typstFolders'
 >;
 
+function typstFileEntry(
+  path: string,
+  info: Stats,
+): TypstFileSummary | TypstAssetSummary {
+  const name = posix.basename(path);
+  const extension = posix.extname(name).toLowerCase();
+  const updatedAt = info.mtime.toISOString();
+  return extension === '.typ'
+    ? { path, name: posix.basename(name, posix.extname(name)), updatedAt }
+    : { path, name, extension, sizeBytes: info.size, updatedAt };
+}
+
+function byTypstPath(left: { path: string }, right: { path: string }) {
+  return left.path.localeCompare(right.path);
+}
+
 export class ProjectManager {
   private active?: OpenProject;
   private stopTypstWatcher?: () => void;
@@ -713,23 +734,9 @@ export class ProjectManager {
         } else if (entry.isFile()) {
           const info = await fileInfo(join(absolute, name));
           if (!info?.isFile()) continue;
-          const extension = extname(name).toLowerCase();
-          const updatedAt = info.mtime.toISOString();
-          if (extension === '.typ') {
-            typstFiles.push({
-              path,
-              name: basename(name, extname(name)),
-              updatedAt,
-            });
-          } else {
-            typstAssets.push({
-              path,
-              name,
-              extension,
-              sizeBytes: info.size,
-              updatedAt,
-            });
-          }
+          const summary = typstFileEntry(path, info);
+          if ('sizeBytes' in summary) typstAssets.push(summary);
+          else typstFiles.push(summary);
         }
       }
     }
@@ -737,8 +744,56 @@ export class ProjectManager {
     if ((await fileInfo(join(project.path, 'typst')))?.isDirectory())
       await walk('typst');
     for (const entries of [typstFiles, typstAssets, typstFolders])
-      entries.sort((left, right) => left.path.localeCompare(right.path));
+      entries.sort(byTypstPath);
     return { typstFiles, typstAssets, typstFolders };
+  }
+
+  private async refreshTypstFiles(
+    project: OpenProject,
+    previous: TypstEntries,
+    paths: Set<string>,
+  ): Promise<TypstEntries> {
+    const files = new Map<string, TypstFileSummary | TypstAssetSummary>(
+      [...previous.typstFiles, ...previous.typstAssets].map((entry) => [
+        entry.path,
+        entry,
+      ]),
+    );
+    const checkedParents = new Set<string>();
+    let changed = false;
+    for (const path of paths) {
+      const absolute = join(project.path, path);
+      const parent = dirname(absolute);
+      if (!checkedParents.has(parent)) {
+        // A queued event can outlive its parent directory.
+        const actual = await realpath(parent).catch((error) => {
+          if (isMissing(error) || error.code === 'ENOTDIR') return undefined;
+          throw error;
+        });
+        if (!actual || relative(parent, actual))
+          return this.typstEntries(project);
+        checkedParents.add(parent);
+      }
+      const info = await fileInfo(absolute);
+      if (info?.isDirectory()) return this.typstEntries(project);
+      const entry = info?.isFile() ? typstFileEntry(path, info) : undefined;
+      if (isDeepStrictEqual(entry, files.get(path))) continue;
+      if (entry) files.set(path, entry);
+      else files.delete(path);
+      changed = true;
+    }
+    if (!changed) return previous;
+    const typstFiles: TypstEntries['typstFiles'] = [];
+    const typstAssets: TypstEntries['typstAssets'] = [];
+    for (const entry of files.values()) {
+      if ('sizeBytes' in entry) typstAssets.push(entry);
+      else typstFiles.push(entry);
+    }
+    return {
+      typstFiles: typstFiles.sort(byTypstPath),
+      typstAssets: typstAssets.sort(byTypstPath),
+      typstFolders: previous.typstFolders,
+    };
   }
 
   private async snapshot(
@@ -759,46 +814,121 @@ export class ProjectManager {
 
   private watchTypstWorkspace(project: OpenProject) {
     this.stopTypstWatcher?.();
-    // Watch the project root so a missing or replaced Typst directory is detected.
-    const watcher = watch(project.path, {
-      followSymlinks: false,
-      ignoreInitial: true,
-      persistent: false,
-      ignored: (path) => {
-        const child = relative(project.path, path);
-        if (!child) return false;
-        const parts = child.split(sep);
-        return (
-          parts[0] !== 'typst' ||
-          parts.some((part) => part.startsWith('.maple-'))
-        );
-      },
-    });
+    const workspace = join(project.path, 'typst');
+    let rootWatcher: ReturnType<typeof watchDirectory> | undefined;
+    let watcher: FSWatcher | undefined;
+    let directory: Stats | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let paths = new Set<string>();
+    let checkRoot = true;
+    let scanTree = false;
+    let refreshing = false;
     const stop = () => {
       clearTimeout(timer);
       this.stopTypstWatcher = undefined;
-      void watcher.close().catch(console.warn);
+      rootWatcher?.close();
+      void watcher?.close().catch(console.warn);
     };
     this.stopTypstWatcher = stop;
 
     const scheduleRefresh = () => {
+      if (refreshing || this.stopTypstWatcher !== stop) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
-        void this.run(async () => {
-          if (this.stopTypstWatcher !== stop || !this.wantsProjectUpdates)
-            return;
-          const entries = await this.typstEntries(project);
-          if (!isDeepStrictEqual(entries, this.publishedTypstEntries))
-            this.notifyProject(project, await this.snapshot(project, entries));
-        }).catch(console.warn);
+        refreshing = true;
+        void refresh()
+          .catch(console.warn)
+          .finally(() => {
+            refreshing = false;
+            if (checkRoot || scanTree || paths.size) scheduleRefresh();
+          });
       }, 75);
       timer.unref();
     };
-    watcher.on('all', scheduleRefresh);
-    // Catch changes between the activation snapshot and watcher startup.
-    watcher.on('ready', scheduleRefresh);
-    watcher.on('error', console.warn);
+
+    const refresh = async () => {
+      if (checkRoot) {
+        checkRoot = false;
+        const info = await fileInfo(workspace);
+        if (this.stopTypstWatcher !== stop) return;
+        const next = info?.isDirectory() ? info : undefined;
+        if (!next) scanTree = true;
+        if (next?.dev !== directory?.dev || next?.ino !== directory?.ino) {
+          const previousWatcher = watcher;
+          watcher = undefined;
+          void previousWatcher?.close().catch(console.warn);
+          directory = next;
+          if (next) {
+            const current = watch(workspace, {
+              followSymlinks: false,
+              ignoreInitial: true,
+              persistent: false,
+              ignored: (path, stats) =>
+                stats?.isSymbolicLink() ||
+                relative(workspace, path)
+                  .split(sep)
+                  .some((part) => part.startsWith('.maple-')),
+            });
+            watcher = current;
+            current.on('all', (event, path) => {
+              if (watcher !== current) return;
+              const child = relative(workspace, path);
+              if (event === 'addDir' || event === 'unlinkDir' || !child)
+                scanTree = true;
+              else if (isInsideDir(path, workspace))
+                paths.add(`typst/${child.split(sep).join('/')}`);
+              scheduleRefresh();
+            });
+            // Reconcile changes made before Chokidar finished attaching.
+            current.on('ready', () => {
+              if (watcher !== current) return;
+              scanTree = true;
+              scheduleRefresh();
+            });
+            current.on('error', console.warn);
+          }
+        }
+      }
+
+      const batch = paths;
+      paths = new Set();
+      const fullScan = scanTree;
+      scanTree = false;
+      const previous = this.publishedTypstEntries;
+      if (!this.wantsProjectUpdates || (!fullScan && !batch.size)) return;
+      const entries =
+        fullScan || !previous
+          ? await this.typstEntries(project)
+          : await this.refreshTypstFiles(project, previous, batch);
+      if (previous === entries || isDeepStrictEqual(previous, entries)) return;
+      await this.run(async () => {
+        if (this.stopTypstWatcher !== stop || !this.wantsProjectUpdates) return;
+        if (this.publishedTypstEntries !== previous) {
+          // A project command published newer state while the scan was running.
+          scanTree ||= fullScan;
+          for (const path of batch) paths.add(path);
+          return;
+        }
+        this.notifyProject(project, await this.snapshot(project, entries));
+      });
+    };
+
+    // The parent watch only detects replacement of the Typst directory.
+    try {
+      rootWatcher = watchDirectory(
+        project.path,
+        { persistent: false },
+        (_, name) => {
+          if (name !== null && name.toLowerCase() !== 'typst') return;
+          checkRoot = true;
+          scheduleRefresh();
+        },
+      );
+      rootWatcher.on('error', console.warn);
+    } catch (error) {
+      console.warn(error);
+    }
+    scheduleRefresh();
   }
 
   private notifyProject(

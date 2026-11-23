@@ -808,6 +808,22 @@ test('publishes external changes to the Typst workspace tree', async () => {
         snapshot.typstFiles.some(({ path }) => path === file) &&
         snapshot.typstAssets.some(({ path }) => path === asset),
     );
+    const updatedAsset = 'x,y\n10,20\n';
+    await expectUpdate(
+      () => writeFile(join(root, asset), updatedAsset),
+      (snapshot) =>
+        snapshot.typstAssets.some(
+          ({ path, sizeBytes }) =>
+            path === asset && sizeBytes === updatedAsset.length,
+        ) && snapshot.typstFiles.some(({ path }) => path === file),
+    );
+    const renamed = `${folder}/renamed.typ`;
+    await expectUpdate(
+      () => rename(join(root, file), join(root, renamed)),
+      (snapshot) =>
+        snapshot.typstFiles.some(({ path }) => path === renamed) &&
+        !snapshot.typstFiles.some(({ path }) => path === file),
+    );
     await expectUpdate(
       () => rm(join(root, 'typst'), { recursive: true }),
       (snapshot) =>
@@ -821,6 +837,23 @@ test('publishes external changes to the Typst workspace tree', async () => {
         await writeFile(join(root, file), '= Restored');
       },
       (snapshot) => snapshot.typstFiles.some(({ path }) => path === file),
+    );
+    const replacement = join(scratch, 'replacement');
+    await mkdir(replacement);
+    await writeFile(join(replacement, 'other.typ'), '= Replacement');
+    await expectUpdate(
+      async () => {
+        await rename(join(root, 'typst'), join(scratch, 'old-typst'));
+        await rename(replacement, join(root, 'typst'));
+      },
+      (snapshot) =>
+        snapshot.typstFiles.length === 1 &&
+        snapshot.typstFiles[0].path === 'typst/other.typ',
+    );
+    await expectUpdate(
+      () => writeFile(join(root, 'typst', 'new.csv'), 'new'),
+      (snapshot) =>
+        snapshot.typstAssets.some(({ path }) => path === 'typst/new.csv'),
     );
   } finally {
     await manager.closeProject();
