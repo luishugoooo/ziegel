@@ -41,19 +41,24 @@ const document: NoscoDocument = {
 };
 
 class TestNosco extends NoscoService {
+  version = 'nosco 0.2.0';
+  fulltext: NoscoDocument | undefined = document;
+
   async checkAvailability() {
     return {
       available: true,
       binaryFound: true,
       modelsFound: true,
       modelMode: 'full' as const,
+      version: this.version,
     };
   }
   async processHeader() {
     return document.header;
   }
   async processFulltext() {
-    return document;
+    if (!this.fulltext) throw new Error('Fulltext extraction failed.');
+    return this.fulltext;
   }
   async parseCitation() {
     return { title: 'A pasted reference', authors: [{ last_name: 'Smith' }] };
@@ -103,8 +108,36 @@ async function setup(
     indexEvents.push(event),
   );
   await projects.createProject(root, 'Research');
-  return { projects, semantic };
+  return { projects, semantic, nosco };
 }
+
+test('refreshes existing PDF indices when the Nosco version changes', async () => {
+  const { projects, semantic, nosco } = await setup();
+  const result = await projects.importPdfFromPath(pdf);
+  if (result.status !== 'imported') throw new Error('Expected local import.');
+  const sourceId = result.source.id;
+  await Promise.all(attached);
+  const original = await semantic.getIndex(sourceId);
+  expect(original?.noscoVersion).toBe('nosco 0.2.0');
+
+  await semantic.indexProjectInBackground();
+  expect(await semantic.getIndex(sourceId)).toEqual(original);
+  expect(indexEvents).toHaveLength(1);
+
+  nosco.version = 'nosco 0.2.1';
+  nosco.fulltext = undefined;
+  await semantic.indexProjectInBackground();
+  expect(await semantic.getIndex(sourceId)).toEqual(original);
+  expect(indexEvents).toHaveLength(1);
+
+  nosco.fulltext = { ...document, references: [] };
+  await semantic.indexProjectInBackground();
+  expect(await semantic.getIndex(sourceId)).toMatchObject({
+    noscoVersion: 'nosco 0.2.1',
+    document: nosco.fulltext,
+  });
+  expect(indexEvents).toHaveLength(2);
+});
 
 test('imports offline, indexes the PDF, and consolidates without overwriting a manual edit', async () => {
   const pending = Promise.withResolvers<Response>();

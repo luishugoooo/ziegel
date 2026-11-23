@@ -11,6 +11,7 @@ import {
 import type {
   ClipFigureInput,
   ClipFigureResult,
+  NoscoAvailability,
   ProjectUpdatedEvent,
   SemanticIndexUpdatedEvent,
 } from '../shared/ipc';
@@ -325,6 +326,7 @@ export class SemanticIndexService {
     source: SourceItem,
     force: boolean,
     active = this.useProject(project),
+    previousIndex?: SemanticPdfIndex,
   ) {
     const pdf = await this.resolvePdf(project, source);
     if (!pdf) return null;
@@ -337,8 +339,9 @@ export class SemanticIndexService {
     let job = this.inFlight.get(key);
     if (!job) {
       const sourceIds = new Set<string>();
-      const result = this.parse(project.path, relative, sha256)
+      const result = this.parse(project.path, relative, sha256, previousIndex)
         .then(async (index) => {
+          if (index === previousIndex) return index;
           const current = await this.projects.getActiveProjectContext();
           if (
             this.active?.path === project.path &&
@@ -382,6 +385,7 @@ export class SemanticIndexService {
     root: string,
     relative: string,
     sha256: string,
+    previousIndex?: SemanticPdfIndex,
   ): Promise<SemanticPdfIndex> {
     if (this.running < 1) this.running++;
     else await new Promise<void>((resolve) => this.waiting.push(resolve));
@@ -412,6 +416,7 @@ export class SemanticIndexService {
           document,
         };
       } else {
+        if (previousIndex) return previousIndex;
         const fallback = await extractPdfFallback(pdfPath);
         index = {
           ...base,
@@ -443,23 +448,28 @@ export class SemanticIndexService {
     const project = await this.projects.getActiveProjectContext();
     if (!project) return;
     const active = this.useProject(project);
-    let canUpgradeFallback: Promise<boolean> | undefined;
-    const hasFullNosco = () =>
-      (canUpgradeFallback ??= this.nosco
-        .checkAvailability()
-        .then((status) => status.available && status.modelMode === 'full')
-        .catch(() => false));
+    let availability: Promise<NoscoAvailability | undefined> | undefined;
+    const getAvailability = () => {
+      availability ??= this.nosco.checkAvailability().catch(() => undefined);
+      return availability;
+    };
     await Promise.all(
       project.sources
         .map(async (source) => {
           const pdf = await this.resolvePdf(project, source);
           if (!pdf) return;
           const cached = await this.readCachedIndex(active, pdf.sha256);
-          if (
-            !cached ||
-            (cached.engine === 'fallback' && (await hasFullNosco()))
-          )
+          if (!cached) {
             await this.index(project, source, false, active);
+            return;
+          }
+          const nosco = await getAvailability();
+          if (!nosco?.available || nosco.modelMode !== 'full') return;
+          if (cached.engine === 'fallback') {
+            await this.index(project, source, false, active);
+          } else if (nosco.version && nosco.version !== cached.noscoVersion) {
+            await this.index(project, source, true, active, cached);
+          }
         })
         .map((task) => task.catch(console.warn)),
     );
