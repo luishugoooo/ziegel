@@ -292,7 +292,8 @@ export function registerIpcHandlers(
       read: (path) => projects.readTypstFile(path),
       readAsset: (path) => projects.readTypstAsset(path),
       createFolder: (path) => projects.createTypstFolder(path),
-      create: (path, content) => projects.createTypstFile(path, content),
+      create: (path, content, components) =>
+        projects.createTypstFile(path, content, components),
       write: (path, content) => projects.writeTypstFile(path, content),
       rename: (path, newPath) => projects.renameTypstFile(path, newPath),
       move: (path, newPath) => projects.moveTypstEntry(path, newPath),

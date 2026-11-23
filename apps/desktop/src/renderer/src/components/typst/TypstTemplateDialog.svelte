@@ -10,13 +10,12 @@
   import { tokenizeTypst } from './typst-language';
   import {
     applyTemplatePreset,
-    bibliographyPathForTypstFile,
     CITATION_STYLE_OPTIONS,
     createDefaultTemplateOptions,
     DATE_MODE_OPTIONS,
     FONT_OPTIONS,
     FONT_SIZE_OPTIONS,
-    generateTypstTemplate,
+    generateTypstTemplateFiles,
     HEADING_NUMBERING_OPTIONS,
     LANGUAGE_OPTIONS,
     LINE_SPACING_OPTIONS,
@@ -50,14 +49,9 @@
   let resolvedPath = $derived(
     fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/main.typ',
   );
-  let generatedCode = $derived(
-    generateTypstTemplate({
-      ...options,
-      bibliographyPath: bibliographyPathForTypstFile(resolvedPath),
-    }),
-  );
-  let lineCount = $derived(generatedCode.trimEnd().split('\n').length);
-  let highlightedTokens = $derived(tokenizeTypst(generatedCode.trimEnd()));
+  let generated = $derived(generateTypstTemplateFiles(resolvedPath, options));
+  let lineCount = $derived(generated.content.trimEnd().split('\n').length);
+  let highlightedTokens = $derived(tokenizeTypst(generated.content.trimEnd()));
 
   let activePreset = $derived.by<TemplatePresetId | null>(() => {
     const match = TEMPLATE_PRESETS.find((preset) =>
@@ -104,15 +98,12 @@
     event.preventDefault();
     if (busy || !fileName.trim()) return;
     const current = session;
-    const targetPath = normalizeTypstFilePath(fileName);
-    const content = generateTypstTemplate({
-      ...options,
-      bibliographyPath: bibliographyPathForTypstFile(targetPath),
-    });
+    const targetPath = resolvedPath;
+    const { content, components } = generated;
     busy = true;
     error = '';
     try {
-      const file = await window.maple.typst.create(targetPath, content);
+      const file = await window.maple.typst.create(targetPath, content, components);
       saveTemplateDefaults(options);
       if (current === session && open) {
         workbench.openTab({ kind: 'typst', filePath: file.path });
@@ -293,6 +284,7 @@
               <Checkbox label={check.label} bind:checked={options[check.key]} disabled={busy} />
             {/each}
           </div>
+          <Checkbox label="Split into component files" bind:checked={options.splitComponents} disabled={busy} />
           <div class="grid gap-1">
             <span class={labelClass}>Starter sections</span>
             <Select label="Starter sections" bind:value={options.starterSections} options={STARTER_SECTION_OPTIONS} />
@@ -339,7 +331,7 @@
           Cancel
         </Button>
         <Button type="submit" variant="default" disabled={busy || !fileName.trim()}>
-          {busy ? 'Creating…' : 'Create file'}
+          {busy ? 'Creating…' : 'Create template'}
         </Button>
       </div>
     </div>

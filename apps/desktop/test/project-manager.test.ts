@@ -210,6 +210,32 @@ test('rejects traversal, wrong document types, and symlinks outside the project'
   expect(await readFile(outside, 'utf8')).toBe('Outside');
 });
 
+test('creates a Typst template with its components and preserves existing files on collision', async () => {
+  await manager.createProject(root, 'Research');
+  const path = 'typst/main.typ';
+  const layout = 'typst/components/main-layout.typ';
+  const title = 'typst/components/main-title.typ';
+  const components = [
+    { path: title, content: '[Title]' },
+    { path: layout, content: '[Layout]' },
+  ];
+  await manager.createTypstFile(layout, '[Existing]');
+  await expect(
+    manager.createTypstFile(path, '= Paper', components),
+  ).rejects.toThrow('File already exists');
+  expect((await manager.listTypstFiles()).map((file) => file.path)).toEqual([
+    layout,
+  ]);
+  expect(await manager.readTypstFile(layout)).toBe('[Existing]');
+
+  await manager.deleteTypstFile(layout);
+  expect(
+    (await manager.createTypstFile(path, '= Paper', components)).path,
+  ).toBe(path);
+  expect(await manager.readTypstFile(title)).toBe('[Title]');
+  expect(await manager.readTypstFile(layout)).toBe('[Layout]');
+});
+
 test('keeps the current source and bibliography when a PDF download fails', async () => {
   await manager.createProject(root, 'Research');
   await expect(

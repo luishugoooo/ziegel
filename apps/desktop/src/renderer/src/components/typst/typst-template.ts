@@ -69,6 +69,7 @@ export interface TypstTemplateOptions {
   dateMode: DateMode;
   customDate: string;
 
+  splitComponents: boolean;
   titleLayout: TitleLayout;
   abstract: boolean;
   toc: boolean;
@@ -531,6 +532,7 @@ export function createDefaultTemplateOptions(
     dateMode: 'auto',
     customDate: '',
     language: 'en',
+    splitComponents: true,
     ...TEMPLATE_PRESETS[0].settings,
     ...overrides,
   };
@@ -607,22 +609,7 @@ const STARTER_SECTION_KEYS: Record<
   research: ['intro', 'methods', 'results', 'discussion'],
 };
 
-function dateExpression(
-  options: TypstTemplateOptions,
-  locale: LocaleStrings,
-): string | null {
-  if (options.dateMode === 'none') return null;
-  if (options.dateMode === 'custom') {
-    const value = options.customDate.trim();
-    return value ? escapeTypstContent(value) : null;
-  }
-  return `#datetime.today().display("${locale.dateFormat}")`;
-}
-
-function formatPageRule(
-  options: TypstTemplateOptions,
-  displayTitle: string,
-): string {
+function formatPageRule(options: TypstTemplateOptions, title: string): string {
   const args = [
     `paper: "${options.paperSize}"`,
     `margin: ${options.margin}`,
@@ -630,7 +617,7 @@ function formatPageRule(
   ];
 
   if (options.runningHeader) {
-    const headerTitle = `text(size: 9pt, fill: luma(120))[${escapeTypstContent(displayTitle)}]`;
+    const headerTitle = `text(size: 9pt, fill: luma(120))[${title}]`;
     const isPage = options.titleLayout === 'page';
     if (options.pageNumbering === 'top-right') {
       const titleSlot = isPage
@@ -653,14 +640,28 @@ function formatPageRule(
     : `#set page(\n  ${args.join(',\n  ')},\n)`;
 }
 
-function escapedField(value: string) {
-  const trimmed = value.trim();
-  return trimmed ? escapeTypstContent(trimmed) : '';
+function templateMetadata(
+  options: TypstTemplateOptions,
+  locale: LocaleStrings,
+) {
+  return {
+    title: options.title.trim() || locale.untitled,
+    subtitle: options.subtitle.trim(),
+    author: options.author.trim(),
+    'student-id': options.studentId.trim(),
+    email: options.email.trim(),
+    institution: options.institution.trim(),
+    course: options.course.trim(),
+    lecturer: options.lecturer.trim(),
+    date: options.dateMode === 'custom' ? options.customDate.trim() : '',
+  };
 }
+
+type TemplateMetadata = ReturnType<typeof templateMetadata>;
 
 function formatTitlePage(
   options: TypstTemplateOptions,
-  displayTitle: string,
+  info: TemplateMetadata,
   locale: LocaleStrings,
 ): string {
   const pageArgs = [
@@ -671,14 +672,12 @@ function formatTitlePage(
     ? `#page(${pageArgs.join(', ')})[`
     : '#page[';
 
-  const institution = escapedField(options.institution);
-  const subtitle = escapedField(options.subtitle);
-  const date = dateExpression(options, locale);
+  const { institution, subtitle, date } = info;
 
   const centerLines = [
     ...(institution ? [`    ${institution}`, ''] : []),
     '    #v(1fr)',
-    `    #text(size: 22pt, weight: "bold")[${escapeTypstContent(displayTitle)}]`,
+    `    #text(size: 22pt, weight: "bold")[${info.title}]`,
     ...(subtitle
       ? ['    #v(0.4em)', `    #text(size: 13pt, fill: luma(80))[${subtitle}]`]
       : []),
@@ -687,12 +686,12 @@ function formatTitlePage(
 
   const metaRows: [string, string][] = (
     [
-      [locale.course, escapedField(options.course)],
-      [locale.lecturer, escapedField(options.lecturer)],
-      [locale.author, escapedField(options.author)],
-      [locale.studentId, escapedField(options.studentId)],
-      [locale.email, escapedField(options.email)],
-      [locale.date, date ?? ''],
+      [locale.course, info.course],
+      [locale.lecturer, info.lecturer],
+      [locale.author, info.author],
+      [locale.studentId, info['student-id']],
+      [locale.email, info.email],
+      [locale.date, date],
     ] as [string, string][]
   ).filter(([, value]) => Boolean(value));
 
@@ -713,37 +712,32 @@ function formatTitlePage(
 }
 
 function formatInlineTitle(
-  options: TypstTemplateOptions,
-  displayTitle: string,
+  info: TemplateMetadata,
   locale: LocaleStrings,
 ): string {
-  const subtitle = escapedField(options.subtitle);
-  const author = escapedField(options.author);
-  const studentId = escapedField(options.studentId);
-  const lecturer = escapedField(options.lecturer);
+  const subtitle = info.subtitle;
+  const author = info.author;
+  const studentId = info['student-id'];
+  const lecturer = info.lecturer;
 
   const authorPart = [author, studentId && `(${studentId})`]
     .filter(Boolean)
     .join(' ');
-  const studentLine = [authorPart, escapedField(options.email)]
-    .filter(Boolean)
-    .join(' · ');
+  const studentLine = [authorPart, info.email].filter(Boolean).join(' · ');
   const courseLine = [
-    escapedField(options.institution),
-    escapedField(options.course),
+    info.institution,
+    info.course,
     lecturer && `${locale.lecturer}: ${lecturer}`,
   ]
     .filter(Boolean)
     .join(' · ');
-  const metaLines = [
-    studentLine,
-    courseLine,
-    dateExpression(options, locale),
-  ].filter((entry): entry is string => Boolean(entry));
+  const metaLines = [studentLine, courseLine, info.date].filter(
+    (entry): entry is string => Boolean(entry),
+  );
 
   const lines = [
     '#align(center)[',
-    `  #text(size: 18pt, weight: "bold")[${escapeTypstContent(displayTitle)}]`,
+    `  #text(size: 18pt, weight: "bold")[${info.title}]`,
     ...(subtitle
       ? ['  #v(0.2em)', `  #text(size: 12pt, fill: luma(80))[${subtitle}]`]
       : []),
@@ -764,16 +758,23 @@ function formatInlineTitle(
   return lines.join('\n');
 }
 
-export function generateTypstTemplate(options: TypstTemplateOptions): string {
-  const locale = LOCALES[options.language] ?? LOCALES.en;
-  const title = options.title.trim();
-  const author = options.author.trim();
-  const displayTitle = title || locale.untitled;
-
-  const docArgs = [
-    title && `title: "${escapeTypstString(title)}"`,
-    author && `author: "${escapeTypstString(author)}"`,
+function documentRule(title: string, author: string): string {
+  const args = [
+    title && `title: ${title}`,
+    author && `author: ${author}`,
   ].filter(Boolean);
+  return args.length ? `#set document(${args.join(', ')})` : '';
+}
+
+function typstString(value: string): string {
+  return `"${escapeTypstString(value)}"`;
+}
+
+function templateParts(
+  options: TypstTemplateOptions,
+  locale: LocaleStrings,
+  info: TemplateMetadata,
+) {
   const textArgs = [
     options.font === 'new-computer-modern' && 'font: "New Computer Modern"',
     `lang: "${options.language}"`,
@@ -787,9 +788,8 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
       `first-line-indent: ${options.margin === '1in' ? '0.5in' : '1.2em'}`,
   ].filter(Boolean);
 
-  const preamble = [
-    docArgs.length ? `#set document(${docArgs.join(', ')})` : '',
-    formatPageRule(options, displayTitle),
+  const layout = [
+    formatPageRule(options, info.title),
     `#set text(${textArgs.join(', ')})`,
     parArgs.length ? `#set par(${parArgs.join(', ')})` : '',
     options.headingNumbering !== 'none'
@@ -798,12 +798,16 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
     !options.bibliography ? `#set cite(style: "${options.citationStyle}")` : '',
   ].filter(Boolean);
 
-  const blocks = [
-    preamble.join('\n'),
+  const titleInfo =
+    options.dateMode === 'auto'
+      ? { ...info, date: `#datetime.today().display("${locale.dateFormat}")` }
+      : info;
+  const titleBlock =
     options.titleLayout === 'page'
-      ? formatTitlePage(options, displayTitle, locale)
-      : formatInlineTitle(options, displayTitle, locale),
-  ];
+      ? formatTitlePage(options, titleInfo, locale)
+      : formatInlineTitle(titleInfo, locale);
+
+  const blocks: string[] = [];
 
   if (options.toc) {
     blocks.push(
@@ -845,7 +849,85 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
     );
   }
 
-  return `${blocks.join('\n\n')}\n`;
+  return { layout, titleBlock, blocks };
+}
+
+export function generateTypstTemplate(options: TypstTemplateOptions): string {
+  const locale = LOCALES[options.language] ?? LOCALES.en;
+  const metadata = templateMetadata(options, locale);
+  const info = { ...metadata };
+  for (const key of Object.keys(info) as (keyof TemplateMetadata)[]) {
+    info[key] = escapeTypstContent(info[key]);
+  }
+  const { layout, titleBlock, blocks } = templateParts(options, locale, info);
+  const document = documentRule(
+    options.title.trim() && typstString(metadata.title),
+    metadata.author && typstString(metadata.author),
+  );
+  const preamble = [document, ...layout].filter(Boolean).join('\n');
+  return `${[preamble, titleBlock, ...blocks].join('\n\n')}\n`;
+}
+
+export function generateTypstTemplateFiles(
+  path: string,
+  options: TypstTemplateOptions,
+) {
+  options = {
+    ...options,
+    bibliographyPath:
+      options.bibliographyPath ?? bibliographyPathForTypstFile(path),
+  };
+  if (!options.splitComponents) {
+    return { content: generateTypstTemplate(options), components: [] };
+  }
+
+  const locale = LOCALES[options.language] ?? LOCALES.en;
+  const metadata = templateMetadata(options, locale);
+  const fields = [];
+  const info = { ...metadata };
+  for (const key of Object.keys(info) as (keyof TemplateMetadata)[]) {
+    if (!info[key]) continue;
+    fields.push(`  ${key}: ${typstString(info[key])},`);
+    info[key] = `#info.${key}`;
+  }
+  const { layout, titleBlock, blocks } = templateParts(options, locale, info);
+  const document = documentRule(
+    options.title.trim() && 'info.title',
+    metadata.author && 'info.author',
+  );
+
+  const directory = path.slice(0, path.lastIndexOf('/') + 1);
+  const stem = path.slice(directory.length, -4);
+  const layoutPath = `components/${stem}-layout.typ`;
+  const titlePath = `components/${stem}-title.typ`;
+  const content = [
+    [
+      `#import ${typstString(layoutPath)}: layout`,
+      `#import ${typstString(titlePath)}: title-block`,
+    ].join('\n'),
+    ['#let info = (', ...fields, ')', document].filter(Boolean).join('\n'),
+    options.runningHeader ? '#show: layout.with(info)' : '#show: layout',
+    '#title-block(info)',
+    ...blocks,
+  ].join('\n\n');
+
+  return {
+    content: `${content}\n`,
+    components: [
+      {
+        path: directory + layoutPath,
+        content: `#let layout(${options.runningHeader ? 'info, ' : ''}body) = [\n${layout.map(indentTypst).join('\n')}\n\n  #body\n]\n`,
+      },
+      {
+        path: directory + titlePath,
+        content: `#let title-block(info) = [\n${indentTypst(titleBlock)}\n]\n`,
+      },
+    ],
+  };
+}
+
+function indentTypst(code: string): string {
+  return code.replace(/^(?=.)/gm, '  ');
 }
 
 const STORAGE_KEY = 'maple.typstTemplateDefaults.v1';

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { TypstService } from '../src/main/typst-service';
 import {
   applyTemplatePreset,
@@ -12,6 +12,7 @@ import {
   escapeTypstContent,
   escapeTypstString,
   generateTypstTemplate,
+  generateTypstTemplateFiles,
   normalizeTypstFilePath,
   suggestTypstFileName,
   TEMPLATE_PRESETS,
@@ -45,6 +46,34 @@ describe('typst-template generator', () => {
     expect(code).not.toContain('#set cite(');
     expect(code).not.toContain('#outline(');
     expect(code).not.toContain('font:');
+  });
+
+  test('splits layout and title formatting out of the main file by default', () => {
+    const options = createDefaultTemplateOptions({
+      title: 'My Essay',
+      author: 'Ada',
+    });
+    const path = 'typst/drafts/essay.typ';
+    const { content, components } = generateTypstTemplateFiles(path, options);
+    expect(components.map((file) => file.path)).toEqual([
+      'typst/drafts/components/essay-layout.typ',
+      'typst/drafts/components/essay-title.typ',
+    ]);
+    expect(content).toContain('#import "components/essay-layout.typ": layout');
+    expect(content).toContain('  title: "My Essay",\n  author: "Ada",');
+    expect(content).toContain('= Introduction');
+    expect(content).toContain('#bibliography("../../references.bib"');
+    expect(content).not.toContain('#set page');
+    expect(content).not.toContain('#align(center)');
+    expect(
+      generateTypstTemplateFiles(path, { ...options, splitComponents: false }),
+    ).toEqual({
+      content: generateTypstTemplate({
+        ...options,
+        bibliographyPath: '../../references.bib',
+      }),
+      components: [],
+    });
   });
 
   test('renders a separate title page with personal info, abstract, ToC, and reset page counter', () => {
@@ -205,21 +234,25 @@ describe('typst-template compilation with bundled Tinymist', () => {
     }
   });
 
-  async function compileTemplate(code: string, bib = '') {
+  async function compileTemplate(
+    code: string,
+    bib = '',
+    path = 'typst/main.typ',
+    components: { path: string; content: string }[] = [],
+  ) {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'maple-template-compile-')),
     );
     dirs.push(root);
-    await mkdir(join(root, 'typst'), { recursive: true });
     await writeFile(join(root, 'references.bib'), bib);
-    await writeFile(join(root, 'typst/main.typ'), code);
+    for (const file of [...components, { path, content: code }]) {
+      const absolute = join(root, file.path);
+      await mkdir(dirname(absolute), { recursive: true });
+      await writeFile(absolute, file.content);
+    }
     const service = new TypstService();
     try {
-      return await service.exportPdf(
-        root,
-        'typst/main.typ',
-        join(root, 'out.pdf'),
-      );
+      return await service.exportPdf(root, path, join(root, 'out.pdf'));
     } finally {
       service.dispose();
     }
@@ -244,6 +277,15 @@ describe('typst-template compilation with bundled Tinymist', () => {
         );
         const result = await compileTemplate(generateTypstTemplate(options));
         expect(result).toEqual({ success: true, diagnostics: [] });
+        const path = 'typst/drafts/my paper.typ';
+        const { content, components } = generateTypstTemplateFiles(
+          path,
+          options,
+        );
+        expect(await compileTemplate(content, '', path, components)).toEqual({
+          success: true,
+          diagnostics: [],
+        });
       }
     },
   );

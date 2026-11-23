@@ -394,7 +394,11 @@ export interface MapleApi {
     list(): Promise<TypstFileSummary[]>;
     read(path: string): Promise<string>;
     readAsset(path: string): Promise<Uint8Array>;
-    create(path: string, content?: string): Promise<TypstFileSummary>;
+    create(
+      path: string,
+      content?: string,
+      components?: { path: string; content: string }[],
+    ): Promise<TypstFileSummary>;
     createFolder(path: string): Promise<TypstFolderSummary>;
     write(path: string, content: string): Promise<TypstFileSummary>;
     rename(path: string, newPath: string): Promise<TypstFileSummary>;

@@ -2662,24 +2662,35 @@ export class ProjectManager {
     });
   }
 
-  private writeTypst(
+  createTypstFile(
     path: string,
-    content: string,
-    create: boolean,
+    content = '',
+    components: { path: string; content: string }[] = [],
   ): Promise<TypstFileSummary> {
     return this.run(async () => {
       const project = this.requireActive();
-      await this.writeDocument(project, 'typst', path, content, create);
+      const files: FileChange[] = [];
+      const seen = new Set<string>();
+      for (const file of [...components, { path, content }]) {
+        const absolute = await projectPath(project.path, file.path, 'typst');
+        const key = absolute.toLowerCase();
+        if (seen.has(key) || (await fileInfo(absolute)))
+          throw new Error(`File already exists: ${file.path}`);
+        seen.add(key);
+        files.push({ path: absolute, content: file.content });
+      }
+      await commitFiles(files);
+      await this.notifyTypstUpdated(project);
       return this.typstSummary(project, path);
     });
   }
 
-  createTypstFile(path: string, content = '') {
-    return this.writeTypst(path, content, true);
-  }
-
-  writeTypstFile(path: string, content: string) {
-    return this.writeTypst(path, content, false);
+  writeTypstFile(path: string, content: string): Promise<TypstFileSummary> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      await this.writeDocument(project, 'typst', path, content, false);
+      return this.typstSummary(project, path);
+    });
   }
 
   private async moveNote(project: OpenProject, path: string, newPath?: string) {
