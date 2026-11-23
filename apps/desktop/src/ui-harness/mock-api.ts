@@ -1055,7 +1055,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     },
 
     highlights: {
-      add: (sourceId, input) =>
+      add: (sourceId, input, restore) =>
         withLatency('highlights.add', () => {
           const current = requireProject();
           const source = current.project.sources.find(
@@ -1065,11 +1065,14 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           const timestamp = nowIso();
           const highlight: PdfHighlight = {
             ...input,
-            id: nextId('hl'),
+            id: restore?.id ?? nextId('hl'),
             sourceId,
-            createdAt: timestamp,
+            createdAt: restore?.createdAt ?? timestamp,
             updatedAt: timestamp,
           };
+          if (source.highlights.some(({ id }) => id === highlight.id)) {
+            throw new Error('Could not restore the highlight identity.');
+          }
           source.highlights.push(highlight);
           const notePath = source.notePath ?? `notes/${source.citekey}.md`;
           source.notePath = notePath;

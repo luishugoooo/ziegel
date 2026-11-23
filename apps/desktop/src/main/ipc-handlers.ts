@@ -270,7 +270,8 @@ export function registerIpcHandlers(
       clipFigure: (input) => semanticIndex.clipFigure(input),
     },
     highlights: {
-      add: (sourceId, input) => projects.addHighlight(sourceId, input),
+      add: (sourceId, input, restore) =>
+        projects.addHighlight(sourceId, input, restore),
       update: (sourceId, id, changes) =>
         projects.updateHighlight(sourceId, id, changes),
       delete: (sourceId, id) => projects.deleteHighlight(sourceId, id),

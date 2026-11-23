@@ -71,6 +71,7 @@ export type HighlightInput = Omit<
   PdfHighlight,
   'id' | 'sourceId' | 'createdAt' | 'updatedAt'
 >;
+export type HighlightIdentity = Pick<PdfHighlight, 'id' | 'createdAt'>;
 export type CollectionInput = Pick<Collection, 'name' | 'parentId'>;
 
 export interface TypstExportResult {
@@ -361,7 +362,11 @@ export interface MapleApi {
     getPath(file: File): string;
   };
   highlights: {
-    add(sourceId: string, input: HighlightInput): Promise<PdfHighlight>;
+    add(
+      sourceId: string,
+      input: HighlightInput,
+      restore?: HighlightIdentity,
+    ): Promise<PdfHighlight>;
     update(
       sourceId: string,
       id: string,

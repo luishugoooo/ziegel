@@ -68,6 +68,7 @@ import type {
   CollectionInput,
   CopySourcesFromProjectInput,
   CopySourcesFromProjectResult,
+  HighlightIdentity,
   HighlightInput,
   ImportPdfOptions,
   NoteUpdatedEvent,
@@ -2383,14 +2384,28 @@ export class ProjectManager {
     });
   }
 
-  addHighlight(sourceId: string, input: HighlightInput): Promise<PdfHighlight> {
+  addHighlight(
+    sourceId: string,
+    input: HighlightInput,
+    restore?: HighlightIdentity,
+  ): Promise<PdfHighlight> {
     return this.editHighlight(sourceId, (source) => {
+      if (
+        restore &&
+        (typeof restore.id !== 'string' ||
+          !/^[\w-]+$/.test(restore.id) ||
+          !Number.isFinite(Date.parse(restore.createdAt)) ||
+          source.highlights.some(({ id }) => id === restore.id))
+      ) {
+        throw new Error('Could not restore the highlight identity.');
+      }
+      const timestamp = now();
       const highlight = {
         ...input,
-        id: randomUUID(),
+        id: restore?.id ?? randomUUID(),
         sourceId,
-        createdAt: now(),
-        updatedAt: now(),
+        createdAt: restore?.createdAt ?? timestamp,
+        updatedAt: timestamp,
       };
       validateHighlight(highlight);
       source.highlights.push(highlight);

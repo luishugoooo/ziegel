@@ -6,7 +6,7 @@
 <script lang="ts">
   import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText } from '@maple/shared';
   import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Search, Trash2, X } from 'lucide-svelte';
+  import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
@@ -39,6 +39,7 @@
   type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
   type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
   type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfHighlight };
+  type HighlightChange = { before?: PdfHighlight; after?: PdfHighlight };
   type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
   type Peek = { anchor: ReaderAnchor } & ({ bib: NoscoBibItem } | { visual: Visual });
   type Zoom = 'width' | 'page' | number;
@@ -82,6 +83,8 @@
   let annotation = $state('');
   let commentInput = $state<HTMLTextAreaElement>();
   let busy = $state(false);
+  let undo = $state.raw<HighlightChange[]>([]);
+  let redo = $state.raw<HighlightChange[]>([]);
   let pulse = $state<string>();
   let pulseTimer: ReturnType<typeof setTimeout>;
   let selectTimer: ReturnType<typeof setTimeout>;
@@ -308,7 +311,12 @@
     const id = source.id;
     for (const [key, value] of edits) {
       const authoritative = current.get(key);
-      if (value === null ? !authoritative : value.sourceId !== id || (authoritative && authoritative.updatedAt >= value.updatedAt)) {
+      const synced = value && authoritative && (
+        authoritative.updatedAt > value.updatedAt ||
+        (authoritative.updatedAt === value.updatedAt &&
+          authoritative.color === value.color && authoritative.annotation === value.annotation)
+      );
+      if (value === null ? !authoritative : value.sourceId !== id || synced) {
         const next = new Map(edits);
         next.delete(key);
         edits = next;
@@ -700,21 +708,77 @@
     }, 80);
   }
 
+  function recordHighlightChange(change: HighlightChange) {
+    undo = [...undo, change];
+    redo = [];
+  }
+
+  async function replayHighlight(direction: 'undo' | 'redo') {
+    const history = direction === 'undo' ? undo : redo;
+    const change = history.at(-1);
+    if (busy || composer || !change) return;
+    const [from, to] = direction === 'undo'
+      ? [change.after, change.before]
+      : [change.before, change.after];
+    const id = source.id;
+    busy = true;
+    clearTimeout(selectTimer);
+    getSelection()?.removeAllRanges();
+    dismiss();
+    scroll?.focus({ preventScroll: true });
+    try {
+      if (to) {
+        const { id: highlightId, createdAt, page, text, rects, section, color, annotation } = to;
+        const restored = from
+          ? await window.maple.highlights.update(id, highlightId, { color, annotation })
+          : await window.maple.highlights.add(id, { page, text, rects, section, color, annotation }, { id: highlightId, createdAt });
+        if (source.id !== id) return;
+        edits = new Map(edits).set(highlightId, restored);
+      } else if (from) {
+        await window.maple.highlights.delete(id, from.id);
+        if (source.id !== id) return;
+        edits = new Map(edits).set(from.id, null);
+      }
+      if (direction === 'undo') {
+        undo = undo.slice(0, -1);
+        redo = [...redo, change];
+      } else {
+        redo = redo.slice(0, -1);
+        undo = [...undo, change];
+      }
+    } catch {
+      onNotify?.(`Could not ${direction} the highlight change.`, 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
   async function saveHighlight(selected: HighlightColor, comment?: string) {
     const current = popup;
     if (!current || busy) return;
     const id = source.id;
+    const before = current.highlight;
+    if (comment === undefined) color = selected;
+    if (before && before.color === selected && (comment === undefined || before.annotation === comment)) {
+      return;
+    }
     busy = true;
-    const changes = { color: selected, ...(comment !== undefined ? { annotation: comment.trim() } : {}) };
+    const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
     try {
-      const highlight = current.highlight
-        ? await window.maple.highlights.update(id, current.highlight.id, changes)
+      const highlight = before
+        ? await window.maple.highlights.update(id, before.id, changes)
         : await window.maple.highlights.add(id, { ...current.passage, ...changes });
       if (source.id !== id) return;
       edits = new Map(edits).set(highlight.id, highlight);
-      color = selected;
-      if (popup === current) openHighlight(highlight, current.anchor);
-      if (!current.highlight) onHighlightCreated?.(highlight);
+      recordHighlightChange({ before, after: highlight });
+      if (popup === current) {
+        const focused = document.activeElement;
+        if (focused === document.body || focused?.closest('[data-highlight-popup]')) {
+          scroll?.focus({ preventScroll: true });
+        }
+        openHighlight(highlight, current.anchor);
+      }
+      if (!before) onHighlightCreated?.(highlight);
     } catch {
       onNotify?.('Could not save the highlight.', 'error');
     } finally {
@@ -729,8 +793,13 @@
     busy = true;
     try {
       await window.maple.highlights.delete(highlight.sourceId, highlight.id);
-      if (source.id === highlight.sourceId) edits = new Map(edits).set(highlight.id, null);
-      if (popup === current) dismiss();
+      if (source.id !== highlight.sourceId) return;
+      edits = new Map(edits).set(highlight.id, null);
+      recordHighlightChange({ before: highlight });
+      if (popup === current) {
+        scroll?.focus({ preventScroll: true });
+        dismiss();
+      }
     } catch {
       onNotify?.('Could not delete the highlight.', 'error');
     } finally {
@@ -749,7 +818,8 @@
   }
 
   function editComment() {
-    annotation = popup?.highlight?.annotation ?? '';
+    if (busy || !popup) return;
+    annotation = popup.highlight?.annotation ?? '';
     composer = true;
     void tick().then(() => commentInput?.focus());
   }
@@ -768,7 +838,7 @@
       composer = false;
       return;
     }
-    void saveHighlight(popup.highlight?.color ?? color, annotation);
+    void saveHighlight(popup.highlight?.color ?? color, trimmed);
   }
 
   function toggleFind(open = !findOpen) {
@@ -792,6 +862,23 @@
   function keydown(event: KeyboardEvent) {
     if (!(event.target instanceof Node) || !root?.contains(event.target)) {
       if (event.target !== document.body || (!popup && !peek && !(event.key === 'Escape' && findOpen))) return;
+    }
+    const target = event.target;
+    if (
+      (event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented &&
+      target instanceof HTMLElement && root?.contains(target) && !target.isContentEditable &&
+      !target.closest('input, textarea, select') && !composer
+    ) {
+      const key = event.key.toLowerCase();
+      const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
+        : key === 'y' && event.ctrlKey && !event.shiftKey ? 'redo'
+        : undefined;
+      if (direction && (direction === 'undo' ? undo : redo).length) {
+        event.preventDefault();
+        event.stopPropagation();
+        void replayHighlight(direction);
+        return;
+      }
     }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !event.shiftKey) {
       event.preventDefault();
@@ -855,6 +942,8 @@
           </button>
         {/each}
         <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; }}><Highlighter size={14} /></button>
+        <button type="button" class="{icon} disabled:opacity-40" title={`Undo highlight change (${formatShortcut('Z')})`} aria-label="Undo highlight change" disabled={busy || !undo.length} onclick={() => replayHighlight('undo')}><Undo2 size={14} /></button>
+        <button type="button" class="{icon} disabled:opacity-40" title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`} aria-label="Redo highlight change" disabled={busy || !redo.length} onclick={() => replayHighlight('redo')}><Redo2 size={14} /></button>
         <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
         <button type="button" class={icon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={() => onOpenLinkedNote(source.id)}><NotebookText size={14} /></button>
         <details class="relative z-20" bind:this={overflow}>
@@ -1046,13 +1135,18 @@
           aria-label="Highlight comment"
           bind:this={commentInput}
           bind:value={annotation}
-          onblur={saveComment}
+          onblur={(event) => {
+            if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-highlight-popup]'))) saveComment();
+          }}
           onkeydown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); saveComment(); }
             if (event.key === 'Escape') { event.stopPropagation(); composer = false; scroll?.focus({ preventScroll: true }); }
           }}
         ></textarea>
-        <div class="px-1 text-2xs text-muted-foreground">↵ save · ⇧↵ newline · esc</div>
+        <div class="flex items-center justify-between gap-2 px-1">
+          <span class="text-2xs text-muted-foreground">↵ save · ⇧↵ newline · esc</span>
+          <button type="button" class={paneButton} disabled={busy} onclick={saveComment}>Save</button>
+        </div>
       {:else}
         <div class="flex h-6 items-center gap-0.5">
           {#each colors as swatch (swatch)}
@@ -1067,11 +1161,11 @@
             {/if}
             <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
             <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
-            <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" onclick={editComment}><MessageSquare size={14} /></button>
+            <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
             <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id); dismiss(); }}><ArrowUpRight size={14} /></button>
             <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={removeHighlight}><Trash2 size={14} /></button>
           {:else}
-            <button type="button" class={icon} title="Comment (C)" aria-label="Comment" onclick={editComment}><MessageSquarePlus size={14} /></button>
+            <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>
             <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
             <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
           {/if}

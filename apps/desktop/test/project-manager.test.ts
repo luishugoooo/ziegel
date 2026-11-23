@@ -135,7 +135,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     relative,
     `${original}\n## Analysis\n\nMy own interpretation.\n`,
   );
-  await manager.updateHighlight(source.id, highlight.id, {
+  const annotated = await manager.updateHighlight(source.id, highlight.id, {
     text: 'A revised result',
     annotation: 'Compare with Figure 1.',
   });
@@ -150,6 +150,32 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   expect(final).not.toContain('maple:hl:');
   expect(final).toContain('## Analysis\n\nMy own interpretation.');
   expect(noteEvents.at(-1)).toMatchObject({ path: relative, content: final });
+
+  const restored = await manager.addHighlight(source.id, annotated, {
+    id: annotated.id,
+    createdAt: annotated.createdAt,
+  });
+  expect(restored).toMatchObject({
+    ...annotated,
+    updatedAt: restored.updatedAt,
+  });
+  const restoredNote = await manager.readNote(relative);
+  expect(restoredNote).toContain(
+    `maple://source/${source.id}?page=2&hl=${highlight.id}`,
+  );
+  expect(restoredNote).toContain('Compare with Figure 1.');
+  expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
+  await expect(
+    manager.addHighlight(source.id, annotated, restored),
+  ).rejects.toThrow('Could not restore the highlight identity.');
+  expect(await manager.readNote(relative)).toBe(restoredNote);
+
+  await manager.updateHighlight(source.id, restored.id, {
+    annotation: undefined,
+  });
+  expect(await manager.readNote(relative)).not.toContain(
+    'Compare with Figure 1.',
+  );
 });
 
 test('rejects traversal, wrong document types, and symlinks outside the project', async () => {
