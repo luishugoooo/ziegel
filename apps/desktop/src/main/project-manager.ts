@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createWriteStream,
-  type Stats,
-  watch as watchDirectory,
-} from 'node:fs';
+import { createWriteStream, type Stats } from 'node:fs';
 import {
   copyFile,
   mkdir,
@@ -67,7 +63,7 @@ import {
   type TypstFolderSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
-import { type FSWatcher, watch } from 'chokidar';
+import { watch } from 'chokidar';
 import type {
   ClipFigureResult,
   CollectionInput,
@@ -814,20 +810,30 @@ export class ProjectManager {
 
   private watchTypstWorkspace(project: OpenProject) {
     this.stopTypstWatcher?.();
-    const workspace = join(project.path, 'typst');
-    let rootWatcher: ReturnType<typeof watchDirectory> | undefined;
-    let watcher: FSWatcher | undefined;
-    let directory: Stats | undefined;
+    // The parent watch also detects a missing or restored Typst directory.
+    const watcher = watch(project.path, {
+      followSymlinks: false,
+      ignoreInitial: true,
+      persistent: false,
+      ignored: (path, stats) => {
+        const child = relative(project.path, path);
+        if (!child) return false;
+        const parts = child.split(sep);
+        return (
+          parts[0] !== 'typst' ||
+          parts.some((part) => part.startsWith('.maple-')) ||
+          stats?.isSymbolicLink() === true
+        );
+      },
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let paths = new Set<string>();
-    let checkRoot = true;
     let scanTree = false;
     let refreshing = false;
     const stop = () => {
       clearTimeout(timer);
       this.stopTypstWatcher = undefined;
-      rootWatcher?.close();
-      void watcher?.close().catch(console.warn);
+      void watcher.close().catch(console.warn);
     };
     this.stopTypstWatcher = stop;
 
@@ -840,56 +846,13 @@ export class ProjectManager {
           .catch(console.warn)
           .finally(() => {
             refreshing = false;
-            if (checkRoot || scanTree || paths.size) scheduleRefresh();
+            if (scanTree || paths.size) scheduleRefresh();
           });
       }, 75);
       timer.unref();
     };
 
     const refresh = async () => {
-      if (checkRoot) {
-        checkRoot = false;
-        const info = await fileInfo(workspace);
-        if (this.stopTypstWatcher !== stop) return;
-        const next = info?.isDirectory() ? info : undefined;
-        if (!next) scanTree = true;
-        if (next?.dev !== directory?.dev || next?.ino !== directory?.ino) {
-          const previousWatcher = watcher;
-          watcher = undefined;
-          void previousWatcher?.close().catch(console.warn);
-          directory = next;
-          if (next) {
-            const current = watch(workspace, {
-              followSymlinks: false,
-              ignoreInitial: true,
-              persistent: false,
-              ignored: (path, stats) =>
-                stats?.isSymbolicLink() ||
-                relative(workspace, path)
-                  .split(sep)
-                  .some((part) => part.startsWith('.maple-')),
-            });
-            watcher = current;
-            current.on('all', (event, path) => {
-              if (watcher !== current) return;
-              const child = relative(workspace, path);
-              if (event === 'addDir' || event === 'unlinkDir' || !child)
-                scanTree = true;
-              else if (isInsideDir(path, workspace))
-                paths.add(`typst/${child.split(sep).join('/')}`);
-              scheduleRefresh();
-            });
-            // Reconcile changes made before Chokidar finished attaching.
-            current.on('ready', () => {
-              if (watcher !== current) return;
-              scanTree = true;
-              scheduleRefresh();
-            });
-            current.on('error', console.warn);
-          }
-        }
-      }
-
       const batch = paths;
       paths = new Set();
       const fullScan = scanTree;
@@ -913,22 +876,19 @@ export class ProjectManager {
       });
     };
 
-    // The parent watch only detects replacement of the Typst directory.
-    try {
-      rootWatcher = watchDirectory(
-        project.path,
-        { persistent: false },
-        (_, name) => {
-          if (name !== null && name.toLowerCase() !== 'typst') return;
-          checkRoot = true;
-          scheduleRefresh();
-        },
-      );
-      rootWatcher.on('error', console.warn);
-    } catch (error) {
-      console.warn(error);
-    }
-    scheduleRefresh();
+    watcher.on('all', (event, path) => {
+      const child = relative(project.path, path).split(sep).join('/');
+      if (event === 'addDir' || event === 'unlinkDir' || child === 'typst')
+        scanTree = true;
+      else paths.add(child);
+      scheduleRefresh();
+    });
+    // Reconcile changes made before Chokidar finished attaching.
+    watcher.on('ready', () => {
+      scanTree = true;
+      scheduleRefresh();
+    });
+    watcher.on('error', console.warn);
   }
 
   private notifyProject(
