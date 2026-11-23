@@ -217,14 +217,23 @@
       }),
     );
 
-    function onDefinition(result: TypstDefinitionTarget) {
+    function onDefinition(result: TypstDefinitionTarget, citationClick?: { page?: number }) {
       if (!active || !isCurrentProject()) return;
       if (result.kind === 'typst' && result.path) {
         if (result.path === path) jump(result.line, result.column);
         else workbench.jumpToTypst(result.path, result.line, result.column);
       } else if (result.kind === 'bib') {
         const source = sources.find((entry) => entry.citekey === result.citekey);
-        if (source) workbench.openTab({ kind: 'source', sourceId: source.id });
+        if (!source) return;
+        if (citationClick && source.pdfPath) {
+          if (citationClick.page !== undefined) {
+            workbench.jumpToLocation(source.id, { page: citationClick.page }, 'focused');
+          } else {
+            workbench.openSource(source);
+          }
+        } else {
+          workbench.openTab({ kind: 'source', sourceId: source.id });
+        }
       }
     }
     const view = new EditorView({

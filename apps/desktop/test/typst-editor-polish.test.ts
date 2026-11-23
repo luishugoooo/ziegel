@@ -14,6 +14,7 @@ import {
 } from '../src/renderer/src/components/typst/quote-note';
 import {
   citationContext,
+  citationPageAt,
   knownReferences,
   matchRanges,
   tokenizeTypst,
@@ -50,6 +51,31 @@ function tokens(doc: string) {
 }
 
 describe('Typst syntax and citations', () => {
+  test('resolves page locators to their citation keys', () => {
+    for (const [doc, key, locator, page] of [
+      ['@first[p. 12] @second[pp. 34–36]', 'second', '34', 34],
+      ['#cite(<paper>, supplement: [p. 12])', 'paper', '12', 12],
+      ['#cite(<paper>, supplement: "page 7")', 'paper', '7', 7],
+      ['@paper[12]', 'paper', '12', 12],
+    ] as const) {
+      const position = doc.indexOf(key);
+      expect(citationPageAt(editor(doc), position)).toEqual({ position, page });
+      expect(citationPageAt(editor(doc), doc.indexOf(locator))).toEqual({
+        position,
+        page,
+      });
+    }
+    for (const doc of [
+      '@paper[chapter 12]',
+      '@paper[p. 0]',
+      '// @paper[p. 12]',
+      '\\@paper[p. 12]',
+      'See <paper>[p. 12]',
+    ]) {
+      expect(citationPageAt(editor(doc), doc.indexOf('paper'))).toBeNull();
+    }
+  });
+
   test('keeps heading markers and nested Typst tokens distinct', () => {
     const doc =
       '= Heading <local> @cited *bold _nested_* $math$ #fn() // comment\n@local';

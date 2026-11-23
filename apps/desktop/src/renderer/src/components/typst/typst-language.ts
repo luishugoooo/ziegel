@@ -446,6 +446,36 @@ export function unresolvedReference(
     : { key, from: node.from, to: node.to, addSource };
 }
 
+export function citationPageAt(state: EditorState, pos: number) {
+  const line = state.doc.lineAt(pos);
+  const pattern =
+    /(@[\p{L}\p{N}_:.+/-]+)\[([^[\]]*)\]|\bcite\(\s*(<[\p{L}\p{N}_:.+/-]+>)\s*,\s*supplement:\s*(?:\[([^[\]]*)\]|"([^"]*)")/gu;
+  for (const match of line.text.matchAll(pattern)) {
+    const from = line.from + match.index;
+    if (pos < from || pos > from + match[0].length) continue;
+    const key = match[1] ?? match[3];
+    const keyFrom = from + match[0].indexOf(key);
+    const node = (
+      ensureSyntaxTree(state, keyFrom + key.length, 10) ?? syntaxTree(state)
+    ).resolveInner(keyFrom, 1);
+    if (
+      node.from !== keyFrom ||
+      node.to !== keyFrom + key.length ||
+      node.name !== (match[1] ? 'labelName' : 'tagName_atom')
+    )
+      continue;
+    const locator = match[2] ?? match[4] ?? match[5];
+    const page = Number(
+      /^\s*(?:(?:pp?\.?|pages?)\s*)?(\d+)(?:\s*[-–—]\s*\d+)?\s*$/i.exec(
+        locator,
+      )?.[1],
+    );
+    if (Number.isSafeInteger(page) && page > 0)
+      return { position: keyFrom + 1, page };
+  }
+  return null;
+}
+
 export function diagnosticRange(
   state: EditorState,
   diagnostic: TypstDiagnostic,

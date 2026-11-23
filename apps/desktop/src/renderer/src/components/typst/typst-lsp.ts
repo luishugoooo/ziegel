@@ -33,6 +33,7 @@ import type {
 import { isMac } from '../../lib/platform';
 import {
   citationContext,
+  citationPageAt,
   isTypstOpaque,
   matchRanges,
   unresolvedReference,
@@ -312,22 +313,30 @@ const signature = StateField.define<Tooltip | null>({
 interface LspOptions {
   path: string;
   synced: () => Promise<boolean>;
-  onDefinition: (result: TypstDefinitionTarget) => void;
+  onDefinition: (
+    result: TypstDefinitionTarget,
+    citationClick?: { page?: number },
+  ) => void;
 }
 
 export function typstLsp({ path, synced, onDefinition }: LspOptions) {
   const api = window.maple.typst;
 
-  async function goToDefinition(view: EditorView, pos: number) {
+  async function goToDefinition(
+    view: EditorView,
+    pos: number,
+    clicked = false,
+  ) {
     const { doc } = view.state;
+    const citation = clicked ? citationPageAt(view.state, pos) : null;
     try {
       if (!(await synced()) || view.state.doc !== doc) return;
       const result = await api.lspDefinition(
         path,
-        lspPosition(view.state, Math.min(pos, view.state.doc.length)),
+        lspPosition(view.state, citation?.position ?? pos),
       );
       if (result && view.dom.isConnected && view.state.doc === doc)
-        onDefinition(result);
+        onDefinition(result, clicked ? { page: citation?.page } : undefined);
     } catch (error) {
       console.error(error);
     }
@@ -648,7 +657,7 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
         const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
         if (pos == null) return false;
         event.preventDefault();
-        void goToDefinition(view, pos);
+        void goToDefinition(view, pos, true);
         return true;
       },
     }),
