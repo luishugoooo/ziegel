@@ -62,6 +62,7 @@ import {
   type TypstFolderSummary,
   upsertHighlightInMarkdown,
 } from '@maple/shared';
+import { watch } from 'chokidar';
 import type {
   ClipFigureResult,
   CollectionInput,
@@ -440,8 +441,15 @@ async function copyNoteAssets(
   );
 }
 
+type TypstEntries = Pick<
+  ProjectSnapshot,
+  'typstFiles' | 'typstAssets' | 'typstFolders'
+>;
+
 export class ProjectManager {
   private active?: OpenProject;
+  private stopTypstWatcher?: () => void;
+  private publishedTypstEntries?: TypstEntries;
   private readonly listeners = new Set<ProjectListener>();
   private readonly noteSummaryCache = new Map<
     string,
@@ -681,14 +689,20 @@ export class ProjectManager {
     };
   }
 
-  private async typstEntries(project: OpenProject) {
+  private async typstEntries(project: OpenProject): Promise<TypstEntries> {
     const typstFiles: ProjectSnapshot['typstFiles'] = [];
     const typstAssets: ProjectSnapshot['typstAssets'] = [];
     const typstFolders: ProjectSnapshot['typstFolders'] = [];
 
     async function walk(prefix: string) {
       const absolute = join(project.path, prefix);
-      for (const entry of await readdir(absolute, { withFileTypes: true })) {
+      const entries = await readdir(absolute, { withFileTypes: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (isMissing(error) || error.code === 'ENOTDIR') return [];
+          throw error;
+        },
+      );
+      for (const entry of entries) {
         const { name } = entry;
         if (name.startsWith('.maple-')) continue;
         const path = `${prefix}/${name}`;
@@ -726,10 +740,13 @@ export class ProjectManager {
     return { typstFiles, typstAssets, typstFolders };
   }
 
-  private async snapshot(project: OpenProject): Promise<ProjectSnapshot> {
+  private async snapshot(
+    project: OpenProject,
+    entries?: TypstEntries,
+  ): Promise<ProjectSnapshot> {
     const [notes, typst] = await Promise.all([
       this.noteSummaries(project),
-      this.typstEntries(project),
+      entries ?? this.typstEntries(project),
     ]);
     return {
       project: structuredClone(project.data),
@@ -739,11 +756,60 @@ export class ProjectManager {
     };
   }
 
+  private watchTypstWorkspace(project: OpenProject) {
+    this.stopTypstWatcher?.();
+    // Watch the project root so a missing or replaced Typst directory is detected.
+    const watcher = watch(project.path, {
+      followSymlinks: false,
+      ignoreInitial: true,
+      persistent: false,
+      ignored: (path) => {
+        const child = relative(project.path, path);
+        if (!child) return false;
+        const parts = child.split(sep);
+        return (
+          parts[0] !== 'typst' ||
+          parts.some((part) => part.startsWith('.maple-'))
+        );
+      },
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      this.stopTypstWatcher = undefined;
+      void watcher.close().catch(console.warn);
+    };
+    this.stopTypstWatcher = stop;
+
+    const scheduleRefresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        void this.run(async () => {
+          if (this.stopTypstWatcher !== stop || !this.wantsProjectUpdates)
+            return;
+          const entries = await this.typstEntries(project);
+          if (!isDeepStrictEqual(entries, this.publishedTypstEntries))
+            this.notifyProject(project, await this.snapshot(project, entries));
+        }).catch(console.warn);
+      }, 75);
+      timer.unref();
+    };
+    watcher.on('all', scheduleRefresh);
+    // Catch changes between the activation snapshot and watcher startup.
+    watcher.on('ready', scheduleRefresh);
+    watcher.on('error', console.warn);
+  }
+
   private notifyProject(
     project: OpenProject | undefined,
     snapshot: ProjectSnapshot | null,
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
+    if (!snapshot) this.publishedTypstEntries = undefined;
+    else if (project === this.active) {
+      const { typstFiles, typstAssets, typstFolders } = snapshot;
+      this.publishedTypstEntries = { typstFiles, typstAssets, typstFolders };
+    }
     const event = {
       projectId: project?.data.meta.id ?? null,
       activeProjectId: this.active?.data.meta.id ?? null,
@@ -941,6 +1007,7 @@ export class ProjectManager {
       this.noteSummaryCache.clear();
       throw error;
     }
+    this.watchTypstWorkspace(project);
     this.notifyProject(project, snapshot);
     return snapshot;
   }
@@ -1069,6 +1136,7 @@ export class ProjectManager {
 
   closeProject(): Promise<void> {
     return this.run(() => {
+      this.stopTypstWatcher?.();
       this.active = undefined;
       this.noteSummaryCache.clear();
       this.notifyProject(undefined, null);
@@ -1096,6 +1164,7 @@ export class ProjectManager {
       );
       if (!(await dispose(project.path))) return;
       if (this.active?.data.meta.id === projectId) {
+        this.stopTypstWatcher?.();
         this.active = undefined;
         this.noteSummaryCache.clear();
         this.notifyProject(undefined, null);

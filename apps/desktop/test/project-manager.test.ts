@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -741,6 +742,63 @@ test('creates nested and empty Typst folders and validates all path segments', a
   expect((await manager.getActiveProject())?.typstFolders).toEqual(
     active?.typstFolders,
   );
+});
+
+test('publishes external changes to the Typst workspace tree', async () => {
+  await manager.createProject(root, 'Research');
+
+  async function expectUpdate(
+    change: () => Promise<unknown>,
+    matches: (
+      snapshot: NonNullable<ProjectUpdatedEvent['snapshot']>,
+    ) => boolean,
+  ) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const unsubscribe = manager.addListener({
+      onProjectUpdated: ({ snapshot }) => {
+        if (snapshot && matches(snapshot)) resolve();
+      },
+    });
+    try {
+      await change();
+      await promise;
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  const folder = 'typst/chapters';
+  const file = `${folder}/intro.typ`;
+  const asset = `${folder}/data.csv`;
+  try {
+    await expectUpdate(
+      async () => {
+        await mkdir(join(root, folder));
+        await writeFile(join(root, file), '= Introduction');
+        await writeFile(join(root, asset), 'x,y\n1,2\n');
+      },
+      (snapshot) =>
+        snapshot.typstFolders.some(({ path }) => path === folder) &&
+        snapshot.typstFiles.some(({ path }) => path === file) &&
+        snapshot.typstAssets.some(({ path }) => path === asset),
+    );
+    await expectUpdate(
+      () => rm(join(root, 'typst'), { recursive: true }),
+      (snapshot) =>
+        !snapshot.typstFiles.length &&
+        !snapshot.typstAssets.length &&
+        !snapshot.typstFolders.length,
+    );
+    await expectUpdate(
+      async () => {
+        await mkdir(join(root, folder), { recursive: true });
+        await writeFile(join(root, file), '= Restored');
+      },
+      (snapshot) => snapshot.typstFiles.some(({ path }) => path === file),
+    );
+  } finally {
+    await manager.closeProject();
+  }
 });
 
 test('imports binary and text Typst entries with collision suffixes and preserves bytes', async () => {
