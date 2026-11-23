@@ -916,3 +916,94 @@ test('section text extends the highlight link without changing Markdown updates'
   );
   expect(removeHighlightFromMarkdown(updated, 'h')).toBe(note);
 });
+
+test('noscoBibItemToSourceFields cleans leading year/author prefixes and extracts CoRR arXiv IDs', () => {
+  const withYear = noscoBibItemToSourceFields({
+    title: '2021b. Crossner: Evaluating cross-domain named entity recognition',
+    authors: [{ first_name: 'Zihan', last_name: 'Liu' }],
+  });
+  expect(withYear.title).toBe(
+    'Crossner: Evaluating cross-domain named entity recognition',
+  );
+  expect(withYear.year).toBe('2021');
+
+  const withLeakedAuthor = noscoBibItemToSourceFields({
+    title:
+      'Erik Cambria, and Daxin Jiang. 2022c. Disentangled retrieval and reasoning for implicit question answering',
+    authors: [{ first_name: 'Qian', last_name: 'Liu' }],
+  });
+  expect(withLeakedAuthor.title).toBe(
+    'Disentangled retrieval and reasoning for implicit question answering',
+  );
+  expect(withLeakedAuthor.year).toBe('2022');
+
+  const withCorr = noscoBibItemToSourceFields({
+    title: 'Few-shot natural language generation for task-oriented dialog',
+    raw_citation:
+      'Baolin Peng et al. 2020. Few-shot natural language generation for task-oriented dialog. CoRR, abs/2002.12328.',
+  });
+  expect(withCorr.arxivId).toBe('2002.12328');
+});
+
+test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata recovers direct-PDF landing pages', async () => {
+  expect(
+    firstAuthorMatches(
+      [{ first: 'SM', last: 'Huse' }],
+      [{ first: 'Susan M.', last: 'Huse' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ first: 'CT', last: 'Parker' }],
+      [{ first: 'Charles Thomas', last: 'Parker' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ first: 'JM', last: 'Huse' }],
+      [{ first: 'Susan M.', last: 'Huse' }],
+    ),
+  ).toBe(false);
+
+  const consolidated = await consolidateMetadata(
+    {
+      title:
+        'Government Fragmentation and Fiscal Policy Outcomes: Evidence from OECD Countries',
+      authors: [
+        { first: 'Yianos', last: 'Kontopoulos' },
+        { first: 'Roberto', last: 'Perotti' },
+      ],
+      year: '1999',
+    },
+    async (url) => {
+      if (String(url).startsWith('https://api.openalex.org/')) {
+        return Response.json({
+          results: [
+            {
+              title:
+                'Government Fragmentation and Fiscal Policy Outcomes: Evidence from OECD Countries',
+              publication_year: 1999,
+              type: 'preprint',
+              authorships: [
+                { author: { display_name: 'Yianos Kontopoulos' } },
+                { author: { display_name: 'Roberto Perotti' } },
+              ],
+              primary_location: {
+                landing_page_url: 'https://www.nber.org/chapters/c8024.pdf',
+                pdf_url: null,
+              },
+              best_oa_location: {
+                landing_page_url: 'https://www.nber.org/chapters/c8024.pdf',
+                pdf_url: null,
+              },
+              locations: [],
+            },
+          ],
+        });
+      }
+      return Response.json({ message: { items: [] } });
+    },
+  );
+  expect(consolidated.upgraded).toBe(true);
+  expect(consolidated.pdfUrl).toBe('https://www.nber.org/chapters/c8024.pdf');
+});

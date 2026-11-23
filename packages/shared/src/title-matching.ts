@@ -109,6 +109,35 @@ export function firstAuthorKey(
   );
 }
 
+function givenInitialsMatch(rawA: string, rawB: string): boolean {
+  const wordsA = words(rawA);
+  const wordsB = words(rawB);
+  const first = wordsA[0];
+  const other = wordsB[0];
+  if (!first || !other) return true;
+  if (first === other) return true;
+  if ((first.length === 1 || other.length === 1) && first[0] === other[0])
+    return true;
+  const isCompactInitials = (raw: string, tokens: string[]) =>
+    tokens.length === 1 &&
+    tokens[0].length >= 2 &&
+    tokens[0].length <= 3 &&
+    !/\p{Ll}/u.test(raw);
+  const matchCompact = (initials: string, targetWords: string[]) => {
+    if (initials[0] !== targetWords[0]?.[0]) return false;
+    if (targetWords.length === 1) return true;
+    const targetInitials = targetWords.map((w) => w[0]).join('');
+    return (
+      targetInitials.startsWith(initials) || initials.startsWith(targetInitials)
+    );
+  };
+  if (isCompactInitials(rawA, wordsA) && matchCompact(first, wordsB))
+    return true;
+  if (isCompactInitials(rawB, wordsB) && matchCompact(other, wordsA))
+    return true;
+  return false;
+}
+
 export function firstAuthorMatches(
   a: SourceAuthor[] | undefined,
   b: SourceAuthor[] | undefined,
@@ -125,12 +154,5 @@ export function firstAuthorMatches(
   const rightNames = surnames(right);
   if (!surnames(left).some((name) => name && rightNames.includes(name)))
     return false;
-  const first = words(left.first ?? '')[0];
-  const other = words(right.first ?? '')[0];
-  return (
-    !first ||
-    !other ||
-    first === other ||
-    ((first.length === 1 || other.length === 1) && first[0] === other[0])
-  );
+  return givenInitialsMatch(left.first ?? '', right.first ?? '');
 }

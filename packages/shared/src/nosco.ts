@@ -350,13 +350,34 @@ export function noscoBibItemToSourceFields(
   bib: NoscoBibItem,
   fallbackTitle = 'Untitled',
 ): Partial<SourceItem> & { title: string } {
-  const doi = extractDoi(bib.doi ?? '') ?? undefined;
-  const arxivId = extractArxivId(bib.arxiv_id ?? '') ?? undefined;
+  const fallbackText = [bib.url, bib.note, bib.raw_citation]
+    .filter(Boolean)
+    .join(' ');
+  const doi =
+    extractDoi(bib.doi ?? '') ?? extractDoi(fallbackText) ?? undefined;
+  const arxivId =
+    extractArxivId(bib.arxiv_id ?? '') ??
+    extractArxivId(fallbackText) ??
+    undefined;
   const isbn = extractIsbn(bib.isbn ?? '') ?? undefined;
+  const rawTitle = sanitizeNoscoTitle(bib.title) ?? bib.title?.trim();
+  const leadingYearMatch = rawTitle?.match(/^(19\d\d|20\d\d)[a-z]?\.\s+(.+)$/i);
+  const leakedAuthorYearMatch = !leadingYearMatch
+    ? rawTitle?.match(
+        /^([^.]{3,80}(?:,|&|\band\b)[^.]{1,50})\.\s+(19\d\d|20\d\d)[a-z]?\.\s+(.{12,})$/i,
+      )
+    : null;
+  const title = leadingYearMatch
+    ? leadingYearMatch[2].trim()
+    : leakedAuthorYearMatch
+      ? leakedAuthorYearMatch[3].trim()
+      : rawTitle || fallbackTitle;
+  const year =
+    dateYear(bib.date) ?? leadingYearMatch?.[1] ?? leakedAuthorYearMatch?.[2];
   return {
-    title: bib.title?.trim() || fallbackTitle,
+    title,
     authors: authorsFrom(bib.authors),
-    year: dateYear(bib.date),
+    year,
     venue: bib.journal ?? bib.book_title ?? bib.series,
     doi,
     arxivId,

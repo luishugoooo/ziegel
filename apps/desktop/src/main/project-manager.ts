@@ -92,7 +92,11 @@ import type {
   TypstMoveResult,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
-import { type DnsLookup, fetchSafeRemotePdf } from './pdf-download';
+import {
+  type DnsLookup,
+  discoverPdfUrlFromLandingPage,
+  fetchSafeRemotePdf,
+} from './pdf-download';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import { validatePdfStream, verifyPdfHeader } from './pdf-header';
 import {
@@ -2043,6 +2047,8 @@ export class ProjectManager {
         const deadline = AbortSignal.timeout(45_000);
         let working: SourceItem = structuredClone(initial);
         let consolidationPdfUrl: string | undefined;
+        let consolidationPdfUrls: string[] | undefined;
+        let skipOpenAlexLookup = false;
 
         try {
           if (options.consolidateFirst) {
@@ -2051,6 +2057,8 @@ export class ProjectManager {
             );
             if (consolidated) {
               consolidationPdfUrl = consolidated.pdfUrl;
+              consolidationPdfUrls = consolidated.pdfUrls;
+              skipOpenAlexLookup = consolidated.provider === 'openalex';
               if (consolidated.upgraded) {
                 working = { ...working, ...consolidated.source };
               }
@@ -2067,20 +2075,18 @@ export class ProjectManager {
           };
 
           const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
-          for await (const candidate of listOpenAccessPdfCandidates(
-            working,
-            fetchImpl,
-            { consolidationPdfUrl, signal: deadline },
-          )) {
+          const triedUrls = new Set<string>();
+          const tryAttachCandidate = async (
+            url: string,
+            pageUrl?: string,
+          ): Promise<'attached' | 'stale' | 'failed'> => {
             if (
               this.getSourceGeneration(projectId, initial.id) !== generation
             ) {
-              return emit({
-                projectId,
-                sourceId: initial.id,
-                status: 'not_found',
-              });
+              return 'stale';
             }
+            if (triedUrls.has(url)) return 'failed';
+            triedUrls.add(url);
             let staged: string | undefined;
             try {
               const destination = await projectPath(
@@ -2090,7 +2096,7 @@ export class ProjectManager {
               );
               staged = await stagePdf(
                 destination,
-                { pdfUrl: candidate.url },
+                { pdfUrl: url, pageUrl },
                 this.options.fetchImpl,
                 {
                   allowPrivateHosts: this.options.allowPrivatePdfHosts,
@@ -2099,7 +2105,7 @@ export class ProjectManager {
                 },
               );
               const verified = await verifyStagedPdfForSource(staged, working);
-              if (!verified) continue;
+              if (!verified) return 'failed';
 
               const committed = await this.run(async () => {
                 const targetProject =
@@ -2125,22 +2131,63 @@ export class ProjectManager {
                 );
                 return true;
               });
-              if (committed) {
+              return committed ? 'attached' : 'stale';
+            } catch {
+              return 'failed';
+            } finally {
+              if (staged) await rm(staged, { force: true }).catch(() => {});
+            }
+          };
+
+          for await (const candidate of listOpenAccessPdfCandidates(
+            working,
+            fetchImpl,
+            {
+              consolidationPdfUrl,
+              consolidationPdfUrls,
+              skipOpenAlexLookup,
+              signal: deadline,
+            },
+          )) {
+            const outcome = await tryAttachCandidate(
+              candidate.url,
+              working.url,
+            );
+            if (outcome === 'attached') {
+              return emit({
+                projectId,
+                sourceId: initial.id,
+                status: 'attached',
+              });
+            }
+            if (outcome === 'stale') {
+              return emit({
+                projectId,
+                sourceId: initial.id,
+                status: 'not_found',
+              });
+            }
+          }
+
+          if (working.url && !deadline.aborted) {
+            const discovered = await discoverPdfUrlFromLandingPage(
+              working.url,
+              {
+                fetchImpl: this.options.fetchImpl,
+                allowPrivateHosts: this.options.allowPrivatePdfHosts,
+                lookupImpl: this.options.dnsLookup,
+                signal: deadline,
+              },
+            ).catch(() => undefined);
+            if (discovered) {
+              const outcome = await tryAttachCandidate(discovered, working.url);
+              if (outcome === 'attached') {
                 return emit({
                   projectId,
                   sourceId: initial.id,
                   status: 'attached',
                 });
               }
-              return emit({
-                projectId,
-                sourceId: initial.id,
-                status: 'not_found',
-              });
-            } catch {
-              // Try the next open-access candidate.
-            } finally {
-              if (staged) await rm(staged, { force: true }).catch(() => {});
             }
           }
 

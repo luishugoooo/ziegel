@@ -111,7 +111,7 @@ export function extractArxivId(input: string): string | null {
   if (arxivIdentifier.test(text)) return text;
   return (
     text.match(
-      /(?:\b10\.48550\/arxiv\.|\barxiv(?::\s*|\s+)|(?<![\w.-])(?:https?:\/\/)?(?:(?:www|export)\.)?arxiv\.org\/(?:abs|pdf|html|format)\/|(?<![\w.-])(?:https?:\/\/)?huggingface\.co\/papers\/)((?:\d{4}\.\d{4,5}|[a-z][a-z0-9.-]*\/\d{7})(?:v[1-9]\d*)?)(?!\w)/i,
+      /(?:\b10\.48550\/arxiv\.|\barxiv(?::\s*|\s+)|\bcorr[,\s]+abs\/|(?<![\w.-])(?:https?:\/\/)?(?:(?:www|export)\.)?arxiv\.org\/(?:abs|pdf|html|format)\/|(?<![\w.-])(?:https?:\/\/)?huggingface\.co\/papers\/)((?:\d{4}\.\d{4,5}|[a-z][a-z0-9.-]*\/\d{7})(?:v[1-9]\d*)?)(?!\w)/i,
     )?.[1] ?? null
   );
 }
@@ -1402,10 +1402,90 @@ const openAlexTypes: Record<string, SourceType> = {
   preprint: 'preprint',
 };
 
+function looksLikePdfUrl(raw: string | undefined): string | undefined {
+  const parsed = httpUrl(raw);
+  if (!parsed) return undefined;
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'doi.org' || host === 'dx.doi.org') return undefined;
+  if (
+    /\.pdf$/i.test(parsed.pathname) ||
+    /\/(?:pdf|pdfdirect|bitstream)\//i.test(parsed.pathname) ||
+    /\/article\/download\/\d+\/\d+/i.test(parsed.pathname)
+  ) {
+    return parsed.href;
+  }
+  return undefined;
+}
+
+function aclAnthologyPdfUrl(doi?: string, url?: string): string | undefined {
+  const doiMatch = doi?.match(/^10\.18653\/v1\/(.+)$/i);
+  if (doiMatch) return `https://aclanthology.org/${doiMatch[1]}.pdf`;
+  const urlMatch = url?.match(
+    /^https?:\/\/(?:www\.)?(?:aclweb\.org\/anthology|aclanthology\.org)\/([^/?#]+?)(?:\.pdf)?\/?$/i,
+  );
+  if (urlMatch) return `https://aclanthology.org/${urlMatch[1]}.pdf`;
+  return undefined;
+}
+
+function repositoryPdfUrlFromLandingPage(
+  raw: string | undefined,
+): string | undefined {
+  const parsed = httpUrl(raw);
+  if (!parsed) return undefined;
+  const href = parsed.href;
+  const host = parsed.hostname.toLowerCase();
+  const arxiv = extractArxivId(href);
+  if (arxiv) return `https://arxiv.org/pdf/${arxiv}.pdf`;
+  const acl = aclAnthologyPdfUrl(undefined, href);
+  if (acl) return acl;
+  const nberPaper = parsed.pathname.match(/^\/papers\/(w\d+)\/?$/i);
+  if ((host === 'nber.org' || host === 'www.nber.org') && nberPaper) {
+    return `https://www.nber.org/system/files/working_papers/${nberPaper[1]}/${nberPaper[1]}.pdf`;
+  }
+  const nberChapter = parsed.pathname.match(/^\/chapters\/(c\d+)\/?$/i);
+  if ((host === 'nber.org' || host === 'www.nber.org') && nberChapter) {
+    return `https://www.nber.org/system/files/chapters/${nberChapter[1]}/${nberChapter[1]}.pdf`;
+  }
+  const pmlr = parsed.pathname.match(/^\/(v\d+)\/([^/]+)\.html$/i);
+  if (host === 'proceedings.mlr.press' && pmlr) {
+    return `https://proceedings.mlr.press/${pmlr[1]}/${pmlr[2]}/${pmlr[2]}.pdf`;
+  }
+  const neurips = parsed.pathname.match(
+    /^\/paper(?:_files)?\/paper\/(\d{4})\/hash\/([a-f0-9]+)-Abstract\.html$/i,
+  );
+  if (
+    (host === 'proceedings.neurips.cc' || host === 'papers.nips.cc') &&
+    neurips
+  ) {
+    return `https://proceedings.neurips.cc/paper_files/paper/${neurips[1]}/file/${neurips[2]}-Paper.pdf`;
+  }
+  if (host === 'openreview.net' && parsed.pathname === '/forum') {
+    const id = parsed.searchParams.get('id');
+    if (id) return `https://openreview.net/pdf?id=${encodeURIComponent(id)}`;
+  }
+  const hal = parsed.pathname.match(
+    /^\/((?:hal|tel|cea|inria|inserm)-[a-z0-9-]+?)(?:v\d+)?\/?$/i,
+  );
+  if (
+    (host === 'hal.science' ||
+      host === 'hal.archives-ouvertes.fr' ||
+      host.endsWith('.hal.science')) &&
+    hal
+  ) {
+    return `https://hal.science/${hal[1]}/document`;
+  }
+  const iacr = parsed.pathname.match(/^\/(\d{4}\/\d+)\/?$/);
+  if (host === 'eprint.iacr.org' && iacr) {
+    return `https://eprint.iacr.org/${iacr[1]}.pdf`;
+  }
+  return looksLikePdfUrl(href);
+}
+
 function openAlexMetadata(work: Data): MetadataLookupResult | undefined {
   const title = clean(work.title) ?? clean(work.display_name);
   if (!title) return;
   const location = record(work.primary_location);
+  const bestOa = record(work.best_oa_location);
   const venue = record(location.source);
   const biblio = record(work.biblio);
   const authors = list(work.authorships)
@@ -1415,7 +1495,25 @@ function openAlexMetadata(work: Data): MetadataLookupResult | undefined {
     .filter(isAuthor);
   const doi = extractDoi(clean(work.doi) ?? '') ?? undefined;
   const type = clean(work.type) ?? '';
-  return result(
+  const landingUrl = httpUrl(clean(location.landing_page_url))?.href;
+  const bestLandingUrl = httpUrl(clean(bestOa.landing_page_url))?.href;
+  const pdfUrls: string[] = [];
+  const addPdf = (candidate: string | undefined) => {
+    const normalized = httpUrl(candidate)?.href;
+    if (normalized && !pdfUrls.includes(normalized)) pdfUrls.push(normalized);
+  };
+  addPdf(clean(bestOa.pdf_url));
+  addPdf(clean(location.pdf_url));
+  for (const rawLoc of list(work.locations)) {
+    const loc = record(rawLoc);
+    if (loc.is_oa === false) continue;
+    addPdf(clean(loc.pdf_url));
+    addPdf(repositoryPdfUrlFromLandingPage(clean(loc.landing_page_url)));
+  }
+  addPdf(repositoryPdfUrlFromLandingPage(bestLandingUrl));
+  addPdf(repositoryPdfUrlFromLandingPage(landingUrl));
+  addPdf(aclAnthologyPdfUrl(doi, bestLandingUrl ?? landingUrl));
+  const res = result(
     {
       title,
       doi,
@@ -1433,14 +1531,13 @@ function openAlexMetadata(work: Data): MetadataLookupResult | undefined {
           .filter(Boolean)
           .join('--') || undefined,
       abstract: openAlexAbstract(work.abstract_inverted_index),
-      url:
-        httpUrl(clean(location.landing_page_url))?.href ??
-        (doi ? `https://doi.org/${doi}` : undefined),
+      url: landingUrl ?? (doi ? `https://doi.org/${doi}` : undefined),
     },
     'citation',
-    httpUrl(clean(record(work.best_oa_location).pdf_url))?.href ??
-      httpUrl(clean(location.pdf_url))?.href,
+    pdfUrls[0],
   );
+  if (pdfUrls.length > 1) res.pdfUrls = pdfUrls;
+  return res;
 }
 
 export async function searchOpenAlexByTitle(
@@ -1588,6 +1685,8 @@ export function sourceOpenUrl(source: Partial<SourceItem>): string | undefined {
 
 export interface OpenAccessPdfOptions {
   consolidationPdfUrl?: string;
+  consolidationPdfUrls?: string[];
+  skipOpenAlexLookup?: boolean;
   tried?: ReadonlySet<string>;
   signal?: AbortSignal;
 }
@@ -1628,18 +1727,40 @@ export async function* listOpenAccessPdfCandidates(
     }
   }
 
-  if (options.consolidationPdfUrl) {
-    const direct = accept(options.consolidationPdfUrl);
+  const doi = extractDoi(source.doi ?? '');
+  const aclPdf = accept(aclAnthologyPdfUrl(doi ?? undefined, source.url));
+  if (aclPdf) {
+    yield {
+      url: aclPdf,
+      provider: 'aclanthology',
+      identifier: doi ?? source.url ?? undefined,
+    };
+  }
+
+  const consolidationUrls = [
+    ...(options.consolidationPdfUrl ? [options.consolidationPdfUrl] : []),
+    ...(options.consolidationPdfUrls ?? []),
+  ];
+  for (const rawUrl of consolidationUrls) {
+    const direct = accept(rawUrl);
     if (direct) {
       yield {
         url: direct,
         provider: 'consolidation',
-        identifier: extractDoi(source.doi ?? '') ?? arxivId ?? undefined,
+        identifier: doi ?? arxivId ?? undefined,
       };
     }
   }
 
-  const doi = extractDoi(source.doi ?? '');
+  const directSourcePdf = accept(repositoryPdfUrlFromLandingPage(source.url));
+  if (directSourcePdf) {
+    yield {
+      url: directSourcePdf,
+      provider: 'source-url',
+      identifier: source.url,
+    };
+  }
+
   const pmid = extractPmid(source.pmid ?? source.url ?? '');
   const pmcid = extractPmcid(source.pmcid ?? source.url ?? '');
   let queriedEuropePmc = false;
@@ -1668,7 +1789,7 @@ export async function* listOpenAccessPdfCandidates(
     }
   }
 
-  if (!signal?.aborted && doi) {
+  if (!signal?.aborted && doi && !options.skipOpenAlexLookup) {
     try {
       const response = await request(
         `https://api.openalex.org/works/https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`,
@@ -1699,9 +1820,41 @@ export async function* listOpenAccessPdfCandidates(
             identifier: doi,
           };
         }
+        const landing = clean(loc.landing_page_url);
+        if (landing) {
+          const locArxiv = extractArxivId(landing);
+          if (locArxiv) {
+            const locArxivPdf = accept(`https://arxiv.org/pdf/${locArxiv}.pdf`);
+            if (locArxivPdf) {
+              yield {
+                url: locArxivPdf,
+                provider: 'arxiv',
+                version: locArxiv.match(/v\d+$/i)?.[0],
+                identifier: locArxiv,
+              };
+            }
+          }
+          const locAcl = accept(aclAnthologyPdfUrl(undefined, landing));
+          if (locAcl) {
+            yield {
+              url: locAcl,
+              provider: 'aclanthology',
+              identifier: doi,
+            };
+          }
+          const locDirectPdf = accept(looksLikePdfUrl(landing));
+          if (locDirectPdf) {
+            yield {
+              url: locDirectPdf,
+              provider: 'openalex',
+              version: clean(loc.version),
+              identifier: doi,
+            };
+          }
+        }
       }
     } catch {
-      // Europe PMC can still have a full-text URL.
+      // Europe PMC or Unpaywall can still have a full-text URL.
     }
   }
 
@@ -1712,6 +1865,96 @@ export async function* listOpenAccessPdfCandidates(
         provider: 'europepmc',
         identifier: doi,
       };
+    }
+  }
+
+  if (!signal?.aborted && doi) {
+    try {
+      const response = await request(
+        `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=maple-app@users.noreply.github.com`,
+        fetchImpl,
+        'application/json',
+        signal,
+      );
+      const data = record(await response.json());
+      const locations = [
+        record(data.best_oa_location),
+        ...list(data.oa_locations).map(record),
+      ];
+      for (const loc of locations) {
+        const pdfUrl = accept(clean(loc.url_for_pdf));
+        if (pdfUrl) {
+          yield {
+            url: pdfUrl,
+            provider: 'unpaywall',
+            version: clean(loc.version),
+            identifier: doi,
+          };
+        }
+      }
+    } catch {
+      // Unpaywall is optional.
+    }
+  }
+
+  const parsedYear = source.year ? Number(source.year) : undefined;
+  const plausibleArxiv =
+    !arxivId &&
+    source.type !== 'book' &&
+    !source.isbn &&
+    (!parsedYear || !Number.isFinite(parsedYear) || parsedYear >= 1991);
+  if (!signal?.aborted && plausibleArxiv && source.title) {
+    const titleWords = meaningfulWords(source.title);
+    if (
+      titleWords.length >= 3 &&
+      !isCorruptedOrPlaceholderTitle(source.title)
+    ) {
+      try {
+        const cleanQuery = source.title
+          .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleanQuery) {
+          const response = await request(
+            `https://export.arxiv.org/api/query?search_query=ti:${encodeURIComponent(`"${cleanQuery}"`)}&max_results=3`,
+            fetchImpl,
+            'application/atom+xml',
+            signal,
+          );
+          const feed = record(atomParser.parse(await response.text()).feed);
+          for (const rawEntry of list(feed.entry)) {
+            const entry = record(rawEntry);
+            const entryTitle = clean(entry.title);
+            const entryId = extractArxivId(clean(entry.id) ?? '');
+            if (!entryTitle || !entryId) continue;
+            const score = subtitleAwareTitleSimilarity(
+              source.title,
+              entryTitle,
+            );
+            if (score < 0.92) continue;
+            const entryAuthors = list(entry.author)
+              .map((a) => parseSourceAuthor(clean(record(a).name)))
+              .filter(isAuthor);
+            const authorOk =
+              !source.authors?.length ||
+              !entryAuthors.length ||
+              firstAuthorMatches(source.authors, entryAuthors) ||
+              authorSurnameOverlap(source.authors, entryAuthors) >= 2;
+            if (!authorOk) continue;
+            const pdf = accept(`https://arxiv.org/pdf/${entryId}.pdf`);
+            if (pdf) {
+              yield {
+                url: pdf,
+                provider: 'arxiv',
+                version: entryId.match(/v\d+$/i)?.[0],
+                identifier: entryId,
+              };
+            }
+          }
+        }
+      } catch {
+        // arXiv title lookup is best-effort.
+      }
     }
   }
 }
@@ -1763,7 +2006,27 @@ function consolidateResult(
     upgraded: true,
     provider,
     ...(metadata.pdfUrl ? { pdfUrl: metadata.pdfUrl } : {}),
+    ...(metadata.pdfUrls?.length ? { pdfUrls: metadata.pdfUrls } : {}),
   };
+}
+
+function authorSurnameOverlap(
+  left: SourceAuthor[] | undefined,
+  right: SourceAuthor[] | undefined,
+): number {
+  if (!left?.length || !right?.length) return 0;
+  const surnameSet = (authors: SourceAuthor[]) =>
+    new Set(
+      authors
+        .map((a) => firstAuthorKey([a]))
+        .filter((k): k is string => Boolean(k && k.length >= 2)),
+    );
+  const rightSet = surnameSet(right);
+  let count = 0;
+  for (const name of surnameSet(left)) {
+    if (rightSet.has(name)) count++;
+  }
+  return count;
 }
 
 function meaningfulWords(title: string): string[] {
@@ -1976,15 +2239,32 @@ export async function consolidateMetadata(
     );
     const accepted = candidates.filter(({ metadata: { source }, score }) => {
       const authorMatch = firstAuthorMatches(local.authors, source.authors);
+      const overlapCount = authorSurnameOverlap(local.authors, source.authors);
       const yearClose =
         !local.year ||
         !source.year ||
         Math.abs(Number(local.year) - Number(source.year)) <= 2;
+      const prefixDotIndex = local.title.lastIndexOf('. ');
+      const titleBeforeVenue =
+        prefixDotIndex > 0 ? local.title.slice(0, prefixDotIndex).trim() : '';
+      const leakedVenueMatch =
+        Boolean(titleBeforeVenue) &&
+        meaningfulWords(titleBeforeVenue).length >= 3 &&
+        subtitleAwareTitleSimilarity(titleBeforeVenue, source.title) >= 0.95 &&
+        authorMatch &&
+        yearClose;
+      const strongMultiAuthorMatch =
+        score >= 0.95 &&
+        meaningful.length >= 4 &&
+        yearClose &&
+        overlapCount >= 2;
       const unambiguous =
         (score >= 0.92 &&
           authorMatch &&
           (yearClose || meaningful.length >= 4)) ||
-        (score >= 0.96 && !local.authors?.length && meaningful.length >= 6);
+        (score >= 0.96 && !local.authors?.length && meaningful.length >= 6) ||
+        strongMultiAuthorMatch ||
+        leakedVenueMatch;
       return (
         !supplementaryTitle.test(source.title) &&
         !supplement.test(source.doi ?? '') &&

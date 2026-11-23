@@ -159,7 +159,14 @@ export interface TypstDiagnostic {
 
 export interface OpenAccessPdfCandidate {
   url: string;
-  provider: 'arxiv' | 'consolidation' | 'europepmc' | 'openalex';
+  provider:
+    | 'arxiv'
+    | 'consolidation'
+    | 'europepmc'
+    | 'openalex'
+    | 'unpaywall'
+    | 'aclanthology'
+    | 'source-url';
   version?: string;
   identifier?: string;
 }
@@ -232,6 +239,7 @@ export interface ConnectorStatusResponse {
 export interface MetadataLookupResult {
   source: Partial<SourceItem> & { title: string };
   pdfUrl?: string;
+  pdfUrls?: string[];
   resolvedFrom:
     | 'doi'
     | 'arxiv'
@@ -278,4 +286,5 @@ export interface MetadataConsolidationResult {
     | 'openalex'
     | 'europepmc';
   pdfUrl?: string;
+  pdfUrls?: string[];
 }

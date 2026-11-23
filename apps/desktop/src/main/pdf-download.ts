@@ -177,3 +177,126 @@ export async function fetchSafeRemotePdf(
   }
   throw new Error('PDF download exceeded the maximum number of redirects.');
 }
+
+const maxLandingHtmlBytes = 128 * 1024;
+
+function extractPdfUrlFromHtml(
+  html: string,
+  baseUrl: string,
+): string | undefined {
+  const metaMatch =
+    html.match(
+      /<meta\b[^>]*\bname=["']citation_pdf_url["'][^>]*\bcontent=["']([^"']+)["']/i,
+    ) ??
+    html.match(
+      /<meta\b[^>]*\bcontent=["']([^"']+)["'][^>]*\bname=["']citation_pdf_url["']/i,
+    ) ??
+    html.match(
+      /<link\b[^>]*\btype=["']application\/pdf["'][^>]*\bhref=["']([^"']+)["']/i,
+    ) ??
+    html.match(
+      /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\btype=["']application\/pdf["']/i,
+    );
+  const raw = metaMatch?.[1]?.trim();
+  if (!raw) return undefined;
+  try {
+    const resolved = new URL(raw, baseUrl);
+    return resolved.protocol === 'https:' || resolved.protocol === 'http:'
+      ? resolved.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function discoverPdfUrlFromLandingPage(
+  landingUrl: string,
+  options: {
+    fetchImpl?: typeof fetch;
+    allowPrivateHosts?: boolean;
+    lookupImpl?: DnsLookup;
+    signal?: AbortSignal;
+    maxRedirects?: number;
+  } = {},
+): Promise<string | undefined> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const skipDnsLookup =
+    options.fetchImpl !== undefined && options.lookupImpl === undefined;
+  const urlCheckOptions = {
+    allowPrivateHosts: options.allowPrivateHosts,
+    lookupImpl: options.lookupImpl,
+    skipDnsLookup,
+  };
+  const maxRedirects = options.maxRedirects ?? 5;
+  const timeout = AbortSignal.timeout(12_000);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout;
+
+  let current = await assertSafeRemoteUrl(landingUrl, urlCheckOptions);
+  const host = current.hostname.toLowerCase();
+  if (host === 'doi.org' || host === 'dx.doi.org') return undefined;
+  const visited = new Set<string>();
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    visited.add(current.href);
+    const response = await fetchImpl(current, {
+      headers: {
+        Accept:
+          'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
+      },
+      credentials: 'omit',
+      redirect: 'manual',
+      signal,
+    });
+    if (
+      response.status >= 300 &&
+      response.status < 400 &&
+      response.headers.get('location')
+    ) {
+      const location = response.headers.get('location') ?? '';
+      await response.body?.cancel().catch(() => undefined);
+      const next = await assertSafeRemoteUrl(
+        new URL(location, current),
+        urlCheckOptions,
+      );
+      if (visited.has(next.href)) return undefined;
+      current = next;
+      continue;
+    }
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    const contentType = (
+      response.headers.get('content-type') ?? ''
+    ).toLowerCase();
+    if (contentType.includes('application/pdf')) {
+      await response.body.cancel().catch(() => undefined);
+      return current.href;
+    }
+    if (!contentType.includes('text/html') && !contentType.includes('xhtml')) {
+      await response.body.cancel().catch(() => undefined);
+      return undefined;
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (total < maxLandingHtmlBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    const html = Buffer.concat(chunks).toString('utf8');
+    const discovered = extractPdfUrlFromHtml(html, current.href);
+    if (!discovered) return undefined;
+    const safe = await assertSafeRemoteUrl(discovered, urlCheckOptions);
+    return safe.href;
+  }
+  return undefined;
+}

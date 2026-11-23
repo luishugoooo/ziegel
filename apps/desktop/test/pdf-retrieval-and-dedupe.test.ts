@@ -6,6 +6,7 @@ import { listOpenAccessPdfCandidates } from '@maple/shared';
 import { ConnectorServer } from '../src/main/connector-server';
 import {
   assertSafeRemoteUrl,
+  discoverPdfUrlFromLandingPage,
   fetchSafeRemotePdf,
 } from '../src/main/pdf-download';
 import { createPdfStreamValidator } from '../src/main/pdf-header';
@@ -594,4 +595,118 @@ test('concurrent connector pairing requests issue one persistent token', async (
   expect(await new SettingsStore(scratch).ensureConnectorToken()).toBe(
     tokens[0],
   );
+});
+
+test('listOpenAccessPdfCandidates yields direct source.url PDFs, ACL Anthology transforms, Unpaywall, and verified arXiv title search', async () => {
+  const fetchImpl = mockFetch(async (input) => {
+    const url = String(input);
+    if (url.startsWith('https://api.unpaywall.org/v2/')) {
+      return Response.json({
+        best_oa_location: {
+          url_for_pdf: 'https://repo.example/unpaywall-copy.pdf',
+          version: 'acceptedVersion',
+        },
+      });
+    }
+    if (url.startsWith('https://export.arxiv.org/api/query')) {
+      return new Response(
+        `<feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://arxiv.org/abs/2305.13298v1</id>
+            <title>DiffusionNER: Boundary Diffusion for Named Entity Recognition</title>
+            <author><name>Yongliang Shen</name></author>
+          </entry>
+        </feed>`,
+        { headers: { 'content-type': 'application/atom+xml' } },
+      );
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  // Direct PDF source.url (e.g. NBER chapter with no DOI)
+  const nberCandidates = [];
+  for await (const c of listOpenAccessPdfCandidates(
+    {
+      title: 'Government Fragmentation and Fiscal Policy Outcomes',
+      url: 'https://www.nber.org/chapters/c8024.pdf',
+    },
+    fetchImpl,
+  )) {
+    nberCandidates.push(c);
+  }
+  expect(nberCandidates[0]).toMatchObject({
+    url: 'https://www.nber.org/chapters/c8024.pdf',
+    provider: 'source-url',
+  });
+
+  // ACL Anthology DOI + Unpaywall + arXiv title search
+  const aclCandidates = [];
+  for await (const c of listOpenAccessPdfCandidates(
+    {
+      title: 'DiffusionNER: Boundary Diffusion for Named Entity Recognition',
+      authors: [{ first: 'Yongliang', last: 'Shen' }],
+      doi: '10.18653/v1/2023.acl-long.215',
+      year: '2023',
+    },
+    fetchImpl,
+  )) {
+    aclCandidates.push(c);
+  }
+  expect(aclCandidates.map((c) => [c.provider, c.url])).toEqual([
+    ['aclanthology', 'https://aclanthology.org/2023.acl-long.215.pdf'],
+    ['unpaywall', 'https://repo.example/unpaywall-copy.pdf'],
+    ['arxiv', 'https://arxiv.org/pdf/2305.13298v1.pdf'],
+  ]);
+});
+
+test('discoverPdfUrlFromLandingPage extracts citation_pdf_url and addReferenceSource attaches it', async () => {
+  const pdfBytes = makePdfWithText('Open Repository Working Paper');
+  const fetchImpl = mockFetch(async (input) => {
+    const url = String(input);
+    if (url === 'https://repo.example/papers/c8024') {
+      return new Response(
+        '<html><head><meta name="citation_pdf_url" content="/files/c8024.pdf"></head></html>',
+        { headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    }
+    if (url === 'https://repo.example/files/c8024.pdf') {
+      return new Response(new Uint8Array(pdfBytes), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const discovered = await discoverPdfUrlFromLandingPage(
+    'https://repo.example/papers/c8024',
+    { fetchImpl },
+  );
+  expect(discovered).toBe('https://repo.example/files/c8024.pdf');
+  expect(
+    await discoverPdfUrlFromLandingPage('https://doi.org/10.1234/example', {
+      fetchImpl,
+    }),
+  ).toBeUndefined();
+
+  const statuses: PdfFetchStatusEvent[] = [];
+  const manager = new ProjectManager({
+    registryDir: join(scratch, 'registry'),
+    fetchImpl,
+    onPdfFetchStatus: (event) => statuses.push(event),
+  });
+  await manager.createProject(join(scratch, 'project'), 'Project');
+  const added = await manager.addReferenceSource({
+    title: 'Open Repository Working Paper',
+    url: 'https://repo.example/papers/c8024',
+  });
+  const deadline = Date.now() + 3000;
+  while (
+    !statuses.some((s) => s.sourceId === added.id && s.status === 'attached') &&
+    Date.now() < deadline
+  ) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  const active = await manager.getActiveProject();
+  const updated = active?.project.sources.find((s) => s.id === added.id);
+  expect(updated?.pdfPath).toBeTruthy();
 });
