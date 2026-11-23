@@ -1,5 +1,6 @@
 import type {
   ConnectorImportPayload,
+  ConnectorMatchResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
 import { extensionApi, isFirefoxExtension } from './browser';
@@ -25,12 +26,18 @@ const main = element<HTMLElement>('main');
 const connection = element('connection');
 const loading = element('loading');
 const offline = element('offline');
+const pairing = element('pairing');
+const pairingForm = element<HTMLFormElement>('pairing-form');
+const pairingToken = element<HTMLInputElement>('pairing-token');
+const pairingError = element('pairing-error');
+const pairSubmit = element<HTMLButtonElement>('pair-submit');
 const unavailable = element('unavailable');
 const retry = element<HTMLButtonElement>('retry');
 const settingsToggle = element<HTMLButtonElement>('settings-toggle');
 const settingsForm = element<HTMLFormElement>('settings');
 const applySettings = element<HTMLButtonElement>('apply-settings');
 const port = element<HTMLInputElement>('port');
+const tokenInput = element<HTMLInputElement>('token');
 const autoClose = element<HTMLInputElement>('auto-close');
 const settingsError = element('settings-error');
 const sourceForm = element<HTMLFormElement>('source-form');
@@ -38,6 +45,7 @@ const sourceTitle = element('source-title');
 const titleInput = element<HTMLInputElement>('title-input');
 const editTitle = element<HTMLButtonElement>('edit-title');
 const sourceMeta = element('source-meta');
+const matchNote = element('match-note');
 const project = element<HTMLSelectElement>('project');
 const collection = element<HTMLSelectElement>('collection');
 const pdfOption = element('pdf-option');
@@ -52,6 +60,9 @@ let settings: Settings = { port: DEFAULT_PORT, autoClose: false };
 let page: PageDetection | undefined;
 let activeTabId: number | undefined;
 let status: ConnectorStatusResponse | undefined;
+let match: ConnectorMatchResponse | undefined;
+let matchRequest = 0;
+let matching = false;
 let saveState: 'ready' | 'saving' | 'saved' = 'ready';
 
 const darkMode = matchMedia('(prefers-color-scheme: dark)');
@@ -83,6 +94,7 @@ function showSettings(visible: boolean): void {
   settingsToggle.setAttribute('aria-expanded', String(visible));
   if (visible) {
     port.value = String(settings.port);
+    tokenInput.value = settings.token ?? '';
     autoClose.checked = settings.autoClose;
     setError(settingsError);
     port.focus();
@@ -96,7 +108,12 @@ settingsToggle.addEventListener('click', () => {
 settingsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   setError(settingsError);
-  const next = { port: port.valueAsNumber, autoClose: autoClose.checked };
+  const token = tokenInput.value.trim() || undefined;
+  const next: Settings = {
+    port: port.valueAsNumber,
+    autoClose: autoClose.checked,
+    ...(token ? { token } : {}),
+  };
   if (!isConnectorPort(next.port)) {
     setError(settingsError, 'Enter a port from 1 to 65535.');
     return;
@@ -118,17 +135,42 @@ settingsForm.addEventListener('submit', async (event) => {
       setError(settingsError, 'Allow access to the local port to use it.');
       return;
     }
-    await ext.storage.local.set({ ...next });
-    const portChanged = next.port !== settings.port;
+    await ext.storage.local.set({
+      port: next.port,
+      autoClose: next.autoClose,
+      token: next.token ?? '',
+    });
+    const connectionChanged =
+      next.port !== settings.port || next.token !== settings.token;
     settings = next;
     showSettings(false);
-    if (portChanged) await refreshStatus();
+    if (connectionChanged) await refreshStatus();
   } catch {
     setError(settingsError, 'Could not save settings.');
   } finally {
     applySettings.disabled = false;
     settingsToggle.disabled = false;
     if (settingsForm.hidden) settingsToggle.focus();
+  }
+});
+
+pairingForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const token = pairingToken.value.trim();
+  if (!token) return;
+  setError(pairingError);
+  pairSubmit.disabled = true;
+  try {
+    await ext.storage.local.set({ token });
+    settings = { ...settings, token };
+    await refreshStatus();
+    if (status?.authRequired && !status.authenticated) {
+      setError(pairingError, 'Invalid pairing token. Check Maple Settings.');
+    }
+  } catch {
+    setError(pairingError, 'Could not save pairing token.');
+  } finally {
+    pairSubmit.disabled = false;
   }
 });
 
@@ -181,7 +223,51 @@ function updateCollections(preferred = ''): void {
 project.addEventListener('change', () => {
   setError(saveError);
   updateCollections();
+  void refreshMatch();
 });
+
+attachPdf.addEventListener('change', updateSaveState);
+titleInput.addEventListener('change', () => void refreshMatch());
+
+collection.addEventListener('change', () => {
+  updateSaveState();
+});
+
+async function refreshMatch(allowProjectSwitch = false): Promise<void> {
+  const requestId = ++matchRequest;
+  match = undefined;
+  if (!page || !status || !project.value) {
+    matching = false;
+    updateSaveState();
+    return;
+  }
+  matching = true;
+  updateSaveState();
+  const response = await sendPopupMessage({
+    type: 'MAPLE_MATCH_SOURCE',
+    payload: {
+      projectId: allowProjectSwitch ? undefined : project.value,
+      source: {
+        ...page.source,
+        title: titleInput.value.trim() || page.source.title,
+      },
+      pageUrl: page.pageUrl,
+    },
+  }).catch(() => undefined);
+  if (requestId !== matchRequest) return;
+  matching = false;
+  match = response?.ok ? response : undefined;
+  if (
+    allowProjectSwitch &&
+    match?.pendingJob &&
+    match.pendingJob.projectId !== project.value &&
+    status.projects.some((p) => p.id === match?.pendingJob?.projectId)
+  ) {
+    project.value = match.pendingJob.projectId;
+    updateCollections();
+  }
+  updateSaveState();
+}
 
 function showProjects(): void {
   const previousProject = project.value;
@@ -206,24 +292,34 @@ function showProjects(): void {
 async function refreshStatus(): Promise<void> {
   loading.hidden = false;
   offline.hidden = true;
+  pairing.hidden = true;
   unavailable.hidden = true;
   sourceForm.hidden = true;
   settingsToggle.disabled = true;
   setError(saveError);
+  setError(pairingError);
   updateConnection(false, true);
   const response = await sendPopupMessage({ type: 'MAPLE_GET_STATUS' }).catch(
     () => undefined,
   );
   status = response && 'ok' in response ? response : undefined;
-  updateConnection(Boolean(status));
+  const needsPairing = Boolean(status?.authRequired && !status.authenticated);
+  updateConnection(Boolean(status) && !needsPairing);
   loading.hidden = true;
   settingsToggle.disabled = false;
   offline.hidden = Boolean(status);
   if (!status) return;
+  if (needsPairing) {
+    pairing.hidden = false;
+    pairingToken.value = settings.token ?? '';
+    pairingToken.focus();
+    return;
+  }
   unavailable.hidden = Boolean(page);
   if (!page) return;
   showProjects();
   sourceForm.hidden = false;
+  await refreshMatch(project.value === status.activeProjectId);
 }
 
 retry.addEventListener('click', async () => {
@@ -270,28 +366,65 @@ editTitle.addEventListener('click', () => setTitleEditing(titleInput.hidden));
 function updateSaveState(): void {
   const busy = saveState === 'saving';
   const locked = saveState !== 'ready';
+  const existingWithPdf = match?.status === 'exists_with_pdf';
+  const existingWithoutPdf =
+    match?.status === 'exists_without_pdf' || Boolean(match?.pendingJob);
+  const addingNewCollection =
+    existingWithPdf &&
+    Boolean(collection.value) &&
+    !match?.source?.collectionIds.includes(collection.value);
+
+  if (match?.pendingJob) {
+    matchNote.textContent = `Waiting for PDF · “${match.pendingJob.title}”`;
+    matchNote.hidden = false;
+  } else if (existingWithoutPdf && match?.source) {
+    matchNote.textContent = `In project (no PDF) · ${match.source.title}`;
+    matchNote.hidden = false;
+  } else if (existingWithPdf) {
+    matchNote.textContent = 'Already in project';
+    matchNote.hidden = false;
+  } else {
+    matchNote.textContent = '';
+    matchNote.hidden = true;
+  }
+
   project.disabled = locked || !project.value;
   collection.disabled =
     locked || !project.value || collection.options.length < 2;
   editTitle.disabled = locked;
   titleInput.disabled = locked || titleInput.hidden;
-  attachPdf.disabled = locked;
+  attachPdf.disabled = locked || existingWithPdf;
   settingsToggle.disabled = busy;
-  save.disabled = locked || !project.value;
+  save.disabled =
+    locked ||
+    matching ||
+    !project.value ||
+    (existingWithPdf && !addingNewCollection);
   save.setAttribute('aria-busy', String(busy));
   save.hidden = saveState === 'saved';
   saved.hidden = saveState !== 'saved';
   saveSpinner.hidden = !busy;
+  const hasPdf = !pdfOption.hidden && attachPdf.checked;
   saveLabel.textContent = busy
-    ? 'Saving…'
-    : page?.detectedAcademic
-      ? 'Save to Maple'
-      : 'Save webpage';
+    ? existingWithoutPdf
+      ? 'Attaching…'
+      : 'Saving…'
+    : existingWithPdf
+      ? addingNewCollection
+        ? 'Add to collection'
+        : 'Already in project'
+      : existingWithoutPdf
+        ? hasPdf
+          ? 'Attach PDF'
+          : 'Update source'
+        : page?.detectedAcademic
+          ? 'Save to Maple'
+          : 'Save webpage';
 }
 
 sourceForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!page || saveState !== 'ready' || !project.value) return;
+  if (!page || save.disabled || saveState !== 'ready' || !project.value) return;
   const title = titleInput.value.trim();
   if (!title) {
     setError(saveError, 'Enter a title for this source.');
@@ -299,10 +432,18 @@ sourceForm.addEventListener('submit', async (event) => {
     return;
   }
   setError(saveError);
-  const wantsPdf = !pdfOption.hidden && attachPdf.checked;
+  const wantsPdf =
+    !attachPdf.disabled && !pdfOption.hidden && attachPdf.checked;
+  const targetSourceId =
+    match?.status === 'exists_without_pdf' && match.source
+      ? match.source.id
+      : undefined;
+  const pendingJobId = match?.pendingJob?.jobId;
   const payload: ConnectorImportPayload = {
     projectId: project.value,
     collectionId: collection.value || undefined,
+    ...(targetSourceId ? { targetSourceId } : {}),
+    ...(pendingJobId ? { pendingJobId } : {}),
     source: { ...page.source, title },
     pdfUrl: wantsPdf ? page.pdfUrl : undefined,
     pdfFallbackUrls: wantsPdf ? page.pdfFallbackUrls : undefined,
@@ -321,10 +462,16 @@ sourceForm.addEventListener('submit', async (event) => {
     saveState = 'saved';
     const pdfUnavailable = wantsPdf && !result.pdfAttached;
     const label = saved.querySelector('span');
-    if (label)
-      label.textContent = pdfUnavailable
-        ? 'Saved · PDF unavailable'
-        : 'Saved · Open in Maple';
+    if (label) {
+      label.textContent =
+        result.status === 'duplicate'
+          ? 'Already in project · Open in Maple'
+          : result.status === 'upgraded' && result.pdfAttached
+            ? 'PDF attached · Open in Maple'
+            : pdfUnavailable
+              ? 'Saved · PDF unavailable'
+              : 'Saved · Open in Maple';
+    }
     saved.title = pdfUnavailable ? (result.pdfError ?? '') : '';
     setTitleEditing(false);
     if (settings.autoClose) window.setTimeout(() => window.close(), 2500);

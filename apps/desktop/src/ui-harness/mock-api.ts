@@ -20,6 +20,7 @@ import type {
   NoscoAvailability,
   NoscoSettings,
   NoteUpdatedEvent,
+  PdfFetchStatusEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
   SemanticIndexUpdatedEvent,
@@ -123,6 +124,7 @@ interface ListenerRegistry {
   noteUpdated: Set<(event: NoteUpdatedEvent) => void>;
   semanticIndexUpdated: Set<(event: SemanticIndexUpdatedEvent) => void>;
   sourceUpgraded: Set<(event: SourceUpgradedEvent) => void>;
+  pdfFetchStatus: Set<(event: PdfFetchStatusEvent) => void>;
   toolchainProgress: Set<(event: ToolchainProgressEvent) => void>;
   typstDiagnostics: Set<(event: TypstDiagnosticsEvent) => void>;
   typstShowDocument: Set<(event: TypstShowDocumentEvent) => void>;
@@ -200,6 +202,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     noteUpdated: new Set(),
     semanticIndexUpdated: new Set(),
     sourceUpgraded: new Set(),
+    pdfFetchStatus: new Set(),
     toolchainProgress: new Set(),
     typstDiagnostics: new Set(),
     typstShowDocument: new Set(),
@@ -756,6 +759,32 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           current.project.sources.push(source);
           emitProjectUpdated();
           return structuredClone(source);
+        }),
+
+      addReference: (input) => api.sources.add(input),
+
+      findPdf: (id) =>
+        withLatency('sources.findPdf', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          return {
+            projectId: current.id,
+            sourceId: id,
+            status: source.pdfPath ? 'attached' : 'not_found',
+          };
+        }),
+
+      openInBrowser: (id) =>
+        withLatency('sources.openInBrowser', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          const url = source?.doi
+            ? `https://doi.org/${encodeURI(source.doi)}`
+            : source?.url;
+          if (!url) return null;
+          externalLinks.push({ url, at: Date.now() });
+          return { url, jobId: nextId('job') };
         }),
 
       update: (id, changes) =>
@@ -1604,6 +1633,8 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             })),
           })),
         })),
+      getToken: () =>
+        withLatency('connector.getToken', () => 'harness-connector-token'),
     },
 
     shell: {
@@ -1621,6 +1652,8 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
         subscribeTo(listeners.semanticIndexUpdated, listener),
       onSourceUpgraded: (listener) =>
         subscribeTo(listeners.sourceUpgraded, listener),
+      onPdfFetchStatus: (listener) =>
+        subscribeTo(listeners.pdfFetchStatus, listener),
       onProjectUpdated: (listener) =>
         subscribeTo(listeners.projectUpdated, listener),
       onNoteUpdated: (listener) => subscribeTo(listeners.noteUpdated, listener),

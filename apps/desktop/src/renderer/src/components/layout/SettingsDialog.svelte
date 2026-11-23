@@ -49,7 +49,22 @@
   let installingNosco = $state(false);
   let noscoProgress = $state<ToolchainProgressEvent | null>(null);
   let pdfError = $state('');
+  let copyingToken = $state(false);
   let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
+
+  async function copyConnectorToken() {
+    if (copyingToken) return;
+    copyingToken = true;
+    try {
+      const token = await window.maple.connector.getToken();
+      await navigator.clipboard.writeText(token);
+      workbench.notify('Connector pairing token copied', 'success');
+    } catch {
+      workbench.notify('Could not copy pairing token.', 'error');
+    } finally {
+      copyingToken = false;
+    }
+  }
 
   async function updatePdfEngine(action: 'check' | 'binary' | 'models' | 'reset') {
     if (checkingPdf || installingNosco) return;
@@ -210,10 +225,13 @@
     {#if pdfError}<p role="alert" class="wrap-break-word text-xs text-destructive">{pdfError}</p>{/if}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span>Browser Connector</span>
-      <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <span class="size-1.5 rounded-full" class:bg-maple-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
-        127.0.0.1:24816 · {connectorReady === null ? 'Checking…' : connectorReady ? 'Listening' : 'Unavailable'}
-      </span>
+      <div class="flex items-center gap-2">
+        <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span class="size-1.5 rounded-full" class:bg-maple-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
+          127.0.0.1:24816 · {connectorReady === null ? 'Checking…' : connectorReady ? 'Listening' : 'Unavailable'}
+        </span>
+        <Button size="sm" disabled={copyingToken} onclick={() => void copyConnectorToken()}>Copy pairing token</Button>
+      </div>
     </div>
   </div>
 </Dialog>

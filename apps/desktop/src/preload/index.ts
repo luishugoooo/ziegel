@@ -9,6 +9,8 @@ import {
   type MapleRequests,
   NOTE_UPDATED,
   type NoteUpdatedEvent,
+  PDF_FETCH_STATUS,
+  type PdfFetchStatusEvent,
   PROJECT_UPDATED,
   type ProjectUpdatedEvent,
   SEMANTIC_INDEX_UPDATED,
@@ -74,6 +76,9 @@ const maple: MapleApi = {
   sources: {
     copyFromProject: request('sources', 'copyFromProject'),
     add: request('sources', 'add'),
+    addReference: request('sources', 'addReference'),
+    findPdf: request('sources', 'findPdf'),
+    openInBrowser: request('sources', 'openInBrowser'),
     update: request('sources', 'update'),
     delete: request('sources', 'delete'),
     lookup: request('sources', 'lookup'),
@@ -152,7 +157,10 @@ const maple: MapleApi = {
     getState: request('setup', 'getState'),
     complete: request('setup', 'complete'),
   },
-  connector: { status: request('connector', 'status') },
+  connector: {
+    status: request('connector', 'status'),
+    getToken: request('connector', 'getToken'),
+  },
   shell: {
     openExternal: request('shell', 'openExternal'),
     revealProject: request('shell', 'revealProject'),
@@ -163,6 +171,8 @@ const maple: MapleApi = {
       subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
     onSourceUpgraded: (listener) =>
       subscribe<SourceUpgradedEvent>(SOURCE_UPGRADED, listener),
+    onPdfFetchStatus: (listener) =>
+      subscribe<PdfFetchStatusEvent>(PDF_FETCH_STATUS, listener),
     onProjectUpdated: (listener) =>
       subscribe<ProjectUpdatedEvent>(PROJECT_UPDATED, listener),
     onNoteUpdated: (listener) =>

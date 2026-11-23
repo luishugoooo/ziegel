@@ -175,6 +175,15 @@ export function registerIpcHandlers(
     sources: {
       copyFromProject: (input) => projects.copySourcesFromProject(input),
       add: (input) => projects.addSource({ ...input, localPdfPath: undefined }),
+      addReference: (input) =>
+        projects.addReferenceSource({ ...input, localPdfPath: undefined }),
+      findPdf: (id, projectId) => projects.findPdfForSource(id, projectId),
+      async openInBrowser(id, projectId) {
+        const prepared = await projects.prepareBrowserPdfFetch(id, projectId);
+        if (!prepared) return null;
+        await shell.openExternal(prepared.url);
+        return prepared;
+      },
       update: (id, changes) => projects.updateSource(id, changes),
       delete: (id) => projects.deleteSource(id),
       lookup: (input) => projects.lookupMetadata(input),
@@ -410,7 +419,10 @@ export function registerIpcHandlers(
         await settings.update({ setupCompleted: true });
       },
     },
-    connector: { status: () => connector.status() },
+    connector: {
+      status: () => connector.status(),
+      getToken: () => settings.ensureConnectorToken(),
+    },
     shell: {
       async openExternal(input) {
         const url = new URL(input);

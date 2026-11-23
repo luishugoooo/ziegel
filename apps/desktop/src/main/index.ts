@@ -9,6 +9,7 @@ import {
 } from 'electron';
 import {
   NOTE_UPDATED,
+  PDF_FETCH_STATUS,
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
@@ -214,6 +215,8 @@ if (!app.requestSingleInstanceLock()) {
             .indexSource(sourceId, { projectId })
             .catch(console.warn);
         },
+        onPdfFetchStatus: (event) =>
+          mainWindow?.webContents.send(PDF_FETCH_STATUS, event),
         onSourceUpgraded: (event) =>
           mainWindow?.webContents.send(SOURCE_UPGRADED, event),
         onProjectUpdated: (event) => {
@@ -236,8 +239,10 @@ if (!app.requestSingleInstanceLock()) {
       const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
         mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event),
       );
+      const connectorToken = await settings.ensureConnectorToken();
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
+        authToken: connectorToken,
         onError: (error) => console.warn('Maple connector:', error.message),
       });
       registerIpcHandlers(

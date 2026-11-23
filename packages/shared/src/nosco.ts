@@ -738,11 +738,13 @@ function identifiers(source: Partial<SourceItem>) {
     arXiv: extractArxivId(source.arxivId ?? '')
       ?.toLowerCase()
       .replace(/v\d+$/, ''),
+    PMID: extractPmid(source.pmid ?? '') ?? undefined,
+    PMCID: extractPmcid(source.pmcid ?? '') ?? undefined,
     ISBN: extractIsbn(source.isbn ?? ''),
   };
 }
 
-function exactSourceMatch(
+function exactSourceMatches(
   candidate: Partial<SourceItem>,
   sources: SourceItem[],
 ) {
@@ -751,11 +753,22 @@ function exactSourceMatch(
     source,
     ids: identifiers(source),
   }));
-  for (const kind of ['DOI', 'arXiv', 'ISBN'] as const) {
+  for (const kind of ['DOI', 'arXiv', 'PMID', 'PMCID', 'ISBN'] as const) {
     const id = ids[kind];
-    const match = id && indexed.find((item) => item.ids[kind] === id);
-    if (match) return { kind, source: match.source };
+    if (!id) continue;
+    const matches = indexed
+      .filter((item) => item.ids[kind] === id)
+      .map((item) => item.source);
+    if (matches.length) return { kind, matches };
   }
+}
+
+function exactSourceMatch(
+  candidate: Partial<SourceItem>,
+  sources: SourceItem[],
+) {
+  const found = exactSourceMatches(candidate, sources);
+  return found ? { kind: found.kind, source: found.matches[0] } : undefined;
 }
 
 function hasPublishedDoi(source: Partial<SourceItem>): boolean {
@@ -772,9 +785,9 @@ export function detectDuplicateOrPreprint(
   candidate: Partial<SourceItem>,
   existingSources: SourceItem[],
 ): DuplicateMatch | null {
-  const exact = exactSourceMatch(candidate, existingSources);
+  const exact = exactSourceMatches(candidate, existingSources);
   if (exact) {
-    const existing = exact.source;
+    const existing = exact.matches[0];
     const upgrade =
       exact.kind === 'arXiv' &&
       (existing.type === 'preprint' || !hasPublishedDoi(existing)) &&
@@ -783,30 +796,57 @@ export function detectDuplicateOrPreprint(
       kind: upgrade ? 'preprint-upgrade' : 'duplicate',
       existingSourceId: existing.id,
       reason: `Matching ${exact.kind}`,
+      confidence: exact.matches.length === 1 ? 'exact' : 'fuzzy',
+      matchCount: exact.matches.length,
     };
   }
   let best: SourceItem | undefined;
   let bestSimilarity = 0;
+  let matchCount = 0;
+  let bestBothAuthors = false;
   for (const existing of existingSources) {
     const similarity = titleSimilarity(candidate.title ?? '', existing.title);
-    const bothAuthors = candidate.authors?.length && existing.authors?.length;
-    if (
-      similarity <= bestSimilarity ||
-      similarity < (bothAuthors ? 0.88 : 0.94)
-    )
-      continue;
+    const bothAuthors = Boolean(
+      candidate.authors?.length && existing.authors?.length,
+    );
+    if (similarity < (bothAuthors ? 0.88 : 0.94)) continue;
     if (bothAuthors && !firstAuthorMatches(candidate.authors, existing.authors))
       continue;
+    matchCount++;
+    if (similarity <= bestSimilarity) continue;
     best = existing;
     bestSimilarity = similarity;
+    bestBothAuthors = bothAuthors;
   }
   if (!best) return null;
+  const yearCompatible =
+    !candidate.year ||
+    !best.year ||
+    Math.abs(Number(candidate.year) - Number(best.year)) <= 1;
+  const candidateIds = identifiers(candidate);
+  const bestIds = identifiers(best);
+  const conflictingIdentifier = (
+    Object.keys(candidateIds) as Array<keyof typeof candidateIds>
+  ).some(
+    (kind) =>
+      candidateIds[kind] &&
+      bestIds[kind] &&
+      candidateIds[kind] !== bestIds[kind],
+  );
+  const highConfidence =
+    !conflictingIdentifier &&
+    matchCount === 1 &&
+    bestBothAuthors &&
+    bestSimilarity >= 0.94 &&
+    yearCompatible;
   const upgrade =
     (best.type === 'preprint' || !!best.arxivId) && isPublished(candidate);
   return {
     kind: upgrade ? 'preprint-upgrade' : 'duplicate',
     existingSourceId: best.id,
     reason: 'Similar title and compatible authors',
+    confidence: highConfidence ? 'high' : 'fuzzy',
+    matchCount,
   };
 }
 

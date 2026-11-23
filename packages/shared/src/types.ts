@@ -157,9 +157,41 @@ export interface TypstDiagnostic {
   hint?: string;
 }
 
+export interface OpenAccessPdfCandidate {
+  url: string;
+  provider: 'arxiv' | 'consolidation' | 'europepmc' | 'openalex';
+  version?: string;
+  identifier?: string;
+}
+
+export interface ConnectorPendingJob {
+  jobId: string;
+  sourceId: string;
+  projectId: string;
+  title: string;
+  expiresAt: string;
+}
+
+export interface ConnectorMatchRequest {
+  projectId?: string;
+  source: Partial<SourceItem> & { title: string };
+  pageUrl?: string;
+}
+
+export interface ConnectorMatchResponse {
+  ok: true;
+  status: 'none' | 'exists_with_pdf' | 'exists_without_pdf';
+  source?: SourceItem;
+  reason?: string;
+  confidence?: 'exact' | 'high' | 'fuzzy';
+  pendingJob?: ConnectorPendingJob;
+}
+
 export interface ConnectorImportPayload {
   projectId?: string;
   collectionId?: string;
+  targetSourceId?: string;
+  pendingJobId?: string;
   source: Partial<SourceItem> & { title: string };
   pdfUrl?: string;
   pdfFallbackUrls?: string[];
@@ -178,6 +210,7 @@ export interface ConnectorImportResponse {
   ok: true;
   source: SourceItem;
   pdfAttached: boolean;
+  status?: 'imported' | 'upgraded' | 'duplicate';
   pdfError?: string;
 }
 
@@ -185,6 +218,8 @@ export interface ConnectorStatusResponse {
   ok: boolean;
   app: 'maple';
   version: string;
+  authRequired?: boolean;
+  authenticated?: boolean;
   activeProjectId?: string;
   projects: Array<{
     id: string;
@@ -215,6 +250,8 @@ export interface DuplicateMatch {
   kind: DuplicateKind;
   existingSourceId: string;
   reason: string;
+  confidence?: 'exact' | 'high' | 'fuzzy';
+  matchCount?: number;
 }
 
 export type PdfImportResult =

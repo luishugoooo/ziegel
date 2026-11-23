@@ -132,11 +132,15 @@ export function sibling(path: string, suffix = '.tmp') {
   return join(dirname(path), `.maple-${randomUUID()}${suffix}`);
 }
 
-export async function atomicWrite(path: string, content: string | Uint8Array) {
+export async function atomicWrite(
+  path: string,
+  content: string | Uint8Array,
+  mode?: number,
+) {
   const temporary = sibling(path);
   await mkdir(dirname(path), { recursive: true });
   try {
-    await writeFile(temporary, content, { flag: 'wx' });
+    await writeFile(temporary, content, { flag: 'wx', mode });
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });

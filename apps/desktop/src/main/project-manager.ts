@@ -27,6 +27,9 @@ import {
   type Collection,
   type ConnectorImportPayload,
   type ConnectorImportResponse,
+  type ConnectorMatchRequest,
+  type ConnectorMatchResponse,
+  type ConnectorPendingJob,
   type ConnectorStatusResponse,
   consolidateMetadata,
   createSourceNoteTemplate,
@@ -34,9 +37,12 @@ import {
   extractArxivId,
   extractDoi,
   extractIsbn,
-  findOpenAccessPdf,
+  extractPmcid,
+  extractPmid,
+  firstAuthorKey,
   generateBibtex,
   generateCitekey,
+  listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
   type MetadataLookupResult,
@@ -55,6 +61,7 @@ import {
   resolveIdentifierOrUrl,
   type SourceItem,
   sanitizeNoscoTitle,
+  sourceOpenUrl,
   subtitleAwareTitleSimilarity,
   syncSourceNoteMetadata,
   type TypstAssetSummary,
@@ -73,6 +80,7 @@ import type {
   HighlightInput,
   ImportPdfOptions,
   NoteUpdatedEvent,
+  PdfFetchStatusEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
   SkippedCopySource,
@@ -84,6 +92,7 @@ import type {
   TypstMoveResult,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
+import { type DnsLookup, fetchSafeRemotePdf } from './pdf-download';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import { validatePdfStream, verifyPdfHeader } from './pdf-header';
 import {
@@ -112,7 +121,10 @@ interface ProjectManagerOptions {
   nosco?: NoscoService;
   onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
   onPdfAttached?: (projectId: string, sourceId: string) => void;
+  onPdfFetchStatus?: (event: PdfFetchStatusEvent) => void;
   fetchImpl?: typeof globalThis.fetch;
+  allowPrivatePdfHosts?: boolean;
+  dnsLookup?: DnsLookup;
   onProjectUpdated?: (event: ProjectUpdatedEvent) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
 }
@@ -302,7 +314,12 @@ function validateHighlight(highlight: PdfHighlight) {
 async function stagePdf(
   destination: string,
   input: Pick<SourceInput, 'localPdfPath' | 'pdfUrl'> & { pageUrl?: string },
-  fetchImpl = globalThis.fetch,
+  fetchImpl?: typeof globalThis.fetch,
+  options?: {
+    allowPrivateHosts?: boolean;
+    lookupImpl?: DnsLookup;
+    signal?: AbortSignal;
+  },
 ) {
   const temporary = sibling(destination, '.pdf');
   try {
@@ -310,17 +327,14 @@ async function stagePdf(
     if (input.localPdfPath) {
       await copyFile(input.localPdfPath, temporary);
     } else if (input.pdfUrl) {
-      const url = new URL(input.pdfUrl);
-      if (url.protocol !== 'https:' && url.protocol !== 'http:')
-        throw new Error('A PDF URL must use HTTP or HTTPS.');
-      const response = await fetchImpl(url, {
-        headers: input.pageUrl ? { Referer: input.pageUrl } : undefined,
-        signal: AbortSignal.timeout(30_000),
+      const { response } = await fetchSafeRemotePdf(input.pdfUrl, {
+        fetchImpl,
+        pageUrl: input.pageUrl,
+        allowPrivateHosts: options?.allowPrivateHosts,
+        lookupImpl: options?.lookupImpl,
+        signal: options?.signal,
       });
-      if (!response.ok || !response.body) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`PDF download failed (${response.status}).`);
-      }
+      if (!response.body) throw new Error('PDF download returned no body.');
       await pipeline(
         response.body,
         validatePdfStream,
@@ -333,6 +347,111 @@ async function stagePdf(
     await rm(temporary, { force: true });
     throw error;
   }
+}
+
+function sourceIdentityFingerprint(source: Partial<SourceItem>): string {
+  return JSON.stringify({
+    doi: extractDoi(source.doi ?? '')?.toLowerCase() ?? null,
+    arxivId:
+      extractArxivId(source.arxivId ?? '')
+        ?.toLowerCase()
+        .replace(/v\d+$/, '') ?? null,
+    pmid: extractPmid(source.pmid ?? '') ?? null,
+    pmcid: extractPmcid(source.pmcid ?? '') ?? null,
+    isbn: extractIsbn(source.isbn ?? '') ?? null,
+    title: normalizeTitle(source.title ?? ''),
+    author: firstAuthorKey(source.authors) ?? null,
+    year: source.year ?? null,
+  });
+}
+
+function connectorMatch(candidate: Partial<SourceItem>, sources: SourceItem[]) {
+  const match = detectDuplicateOrPreprint(candidate, sources);
+  return match?.kind === 'duplicate' && match.confidence !== 'fuzzy'
+    ? match
+    : undefined;
+}
+
+function mergeMissingMetadata(
+  target: SourceItem,
+  incoming: Partial<SourceItem>,
+  collectionId?: string,
+) {
+  const fillKeys = [
+    'year',
+    'venue',
+    'volume',
+    'issue',
+    'pages',
+    'publisher',
+    'doi',
+    'arxivId',
+    'pmid',
+    'pmcid',
+    'isbn',
+    'url',
+    'abstract',
+  ] as const;
+  const changes: Partial<SourceFields> = {};
+  for (const key of fillKeys) {
+    if (!target[key] && incoming[key]) changes[key] = incoming[key];
+  }
+  if (!target.authors.length && incoming.authors?.length) {
+    changes.authors = incoming.authors;
+  }
+  if (
+    target.type === 'misc' &&
+    incoming.type &&
+    incoming.type !== 'misc' &&
+    incoming.type !== 'webpage'
+  ) {
+    changes.type = incoming.type;
+  }
+  if (collectionId && !target.collectionIds.includes(collectionId)) {
+    changes.collectionIds = [...target.collectionIds, collectionId];
+  }
+  if (Object.keys(changes).length) applySourceFields(target, changes);
+}
+
+const supplementaryPdfTitle =
+  /\b(?:supplement(?:ary|al)?|appendix|supporting\s+information|erratum|corrigendum)\b/i;
+
+async function verifyStagedPdfForSource(
+  stagedPath: string,
+  source: Partial<SourceItem>,
+): Promise<boolean> {
+  const extracted = await extractPdfFallback(stagedPath).catch(() => undefined);
+  if (!extracted) return true;
+  const sourceDoi = extractDoi(source.doi ?? '')?.toLowerCase();
+  const pdfDoi = extractDoi(extracted.header.doi ?? '')?.toLowerCase();
+  const arxivDoiPattern = /^10\.48550\/arxiv\./i;
+  if (
+    sourceDoi &&
+    pdfDoi &&
+    !arxivDoiPattern.test(sourceDoi) &&
+    !arxivDoiPattern.test(pdfDoi) &&
+    sourceDoi !== pdfDoi
+  ) {
+    return false;
+  }
+  const sourceArxiv = extractArxivId(source.arxivId ?? '')
+    ?.toLowerCase()
+    .replace(/v\d+$/, '');
+  const pdfArxiv = extractArxivId(extracted.header.arxiv_id ?? '')
+    ?.toLowerCase()
+    .replace(/v\d+$/, '');
+  if (sourceArxiv && pdfArxiv && sourceArxiv !== pdfArxiv) return false;
+  const sourceIsbn = extractIsbn(source.isbn ?? '');
+  const pdfIsbn = extractIsbn(extracted.header.isbn ?? '');
+  if (sourceIsbn && pdfIsbn && sourceIsbn !== pdfIsbn) return false;
+  if (
+    extracted.header.title &&
+    supplementaryPdfTitle.test(extracted.header.title) &&
+    !supplementaryPdfTitle.test(source.title ?? '')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function availableCitekey(source: SourceItem, sources: SourceItem[]) {
@@ -473,6 +592,153 @@ export class ProjectManager {
     string,
     { mtimeMs: number; title: string; updatedAt: string }
   >();
+  private readonly sourceGenerations = new Map<string, number>();
+  private readonly activePdfJobs = new Map<
+    string,
+    Promise<PdfFetchStatusEvent>
+  >();
+  private readonly pendingBrowserJobs = new Map<
+    string,
+    {
+      jobId: string;
+      projectId: string;
+      projectPath: string;
+      sourceId: string;
+      title: string;
+      fingerprint: string;
+      generation: number;
+      source: Partial<SourceItem> & { title: string };
+      openUrl?: string;
+      expiresAt: number;
+      fulfilledSha256?: string;
+    }
+  >();
+  private activePdfFetchCount = 0;
+  private readonly pdfFetchWaiters: Array<() => void> = [];
+
+  private sourceKey(projectId: string, sourceId: string) {
+    return `${projectId}:${sourceId}`;
+  }
+
+  private getSourceGeneration(projectId: string, sourceId: string): number {
+    return this.sourceGenerations.get(this.sourceKey(projectId, sourceId)) ?? 0;
+  }
+
+  private bumpSourceGeneration(projectId: string, sourceId: string): void {
+    const key = this.sourceKey(projectId, sourceId);
+    this.sourceGenerations.set(key, (this.sourceGenerations.get(key) ?? 0) + 1);
+    for (const [jobId, job] of this.pendingBrowserJobs) {
+      if (job.projectId === projectId && job.sourceId === sourceId) {
+        this.pendingBrowserJobs.delete(jobId);
+      }
+    }
+  }
+
+  private async withPdfFetchSlot<T>(work: () => Promise<T>): Promise<T> {
+    const maxConcurrent = 3;
+    if (this.activePdfFetchCount >= maxConcurrent) {
+      await new Promise<void>((resolve) => this.pdfFetchWaiters.push(resolve));
+    }
+    this.activePdfFetchCount++;
+    try {
+      return await work();
+    } finally {
+      this.activePdfFetchCount--;
+      const next = this.pdfFetchWaiters.shift();
+      next?.();
+    }
+  }
+
+  private prunePendingBrowserJobs() {
+    const current = Date.now();
+    for (const [jobId, job] of this.pendingBrowserJobs) {
+      if (job.expiresAt <= current) this.pendingBrowserJobs.delete(jobId);
+    }
+  }
+
+  private registerPendingBrowserJob(
+    project: OpenProject,
+    source: SourceItem,
+    openUrl?: string,
+  ): ConnectorPendingJob {
+    this.prunePendingBrowserJobs();
+    const projectId = project.data.meta.id;
+    const ttlMs = 15 * 60 * 1000;
+    const expiresAt = Date.now() + ttlMs;
+    for (const job of this.pendingBrowserJobs.values()) {
+      if (
+        job.projectId === projectId &&
+        job.sourceId === source.id &&
+        !job.fulfilledSha256
+      ) {
+        if (job.fingerprint !== sourceIdentityFingerprint(source)) {
+          this.pendingBrowserJobs.delete(job.jobId);
+          continue;
+        }
+        job.expiresAt = expiresAt;
+        job.title = source.title;
+        job.source = structuredClone(source);
+        job.openUrl = openUrl ?? job.openUrl;
+        return {
+          jobId: job.jobId,
+          sourceId: job.sourceId,
+          projectId: job.projectId,
+          title: job.title,
+          expiresAt: new Date(job.expiresAt).toISOString(),
+        };
+      }
+    }
+    const jobId = randomUUID();
+    this.pendingBrowserJobs.set(jobId, {
+      jobId,
+      projectId,
+      projectPath: project.path,
+      sourceId: source.id,
+      title: source.title,
+      fingerprint: sourceIdentityFingerprint(source),
+      generation: this.getSourceGeneration(projectId, source.id),
+      source: structuredClone(source),
+      openUrl,
+      expiresAt,
+    });
+    return {
+      jobId,
+      sourceId: source.id,
+      projectId,
+      title: source.title,
+      expiresAt: new Date(expiresAt).toISOString(),
+    };
+  }
+
+  private findMatchingPendingJob(
+    candidate: Partial<SourceItem> & { title: string },
+    projectId?: string,
+    pageUrl?: string,
+  ): ConnectorPendingJob | undefined {
+    this.prunePendingBrowserJobs();
+    let found: ConnectorPendingJob | undefined;
+    for (const job of this.pendingBrowserJobs.values()) {
+      if (job.fulfilledSha256) continue;
+      if (projectId && job.projectId !== projectId) continue;
+      const match = detectDuplicateOrPreprint(candidate, [
+        job.source as SourceItem,
+      ]);
+      if (
+        match?.confidence === 'exact' ||
+        (pageUrl === job.openUrl && !!pageUrl)
+      ) {
+        if (found) return undefined;
+        found = {
+          jobId: job.jobId,
+          sourceId: job.sourceId,
+          projectId: job.projectId,
+          title: job.title,
+          expiresAt: new Date(job.expiresAt).toISOString(),
+        };
+      }
+    }
+    return found;
+  }
 
   addListener(listener: ProjectListener): () => void {
     this.listeners.add(listener);
@@ -498,8 +764,10 @@ export class ProjectManager {
     return result;
   }
 
-  private requireActive(): OpenProject {
+  private requireActive(expectedProjectId?: string): OpenProject {
     if (!this.active) throw new Error('Open a project first.');
+    if (expectedProjectId && expectedProjectId !== this.active.data.meta.id)
+      throw new Error('The active project has changed.');
     return this.active;
   }
 
@@ -1530,18 +1798,50 @@ export class ProjectManager {
               kind: 'duplicate' as const,
               existingSourceId: exact.id,
               reason: 'Identical PDF content',
+              confidence: 'exact' as const,
             }
           : detectDuplicateOrPreprint(candidate, project.data.sources);
-        if (match)
+        if (match) {
+          const existing = findById(
+            project.data.sources,
+            match.existingSourceId,
+            'Source',
+          );
+          if (
+            !exact &&
+            !existing.pdfPath &&
+            match.kind === 'duplicate' &&
+            (match.confidence === 'exact' || match.confidence === 'high')
+          ) {
+            const data = structuredClone(project.data);
+            const target = findById(data.sources, existing.id, 'Source');
+            mergeMissingMetadata(
+              target,
+              {
+                ...candidate,
+                title:
+                  candidate.title === stem ? target.title : candidate.title,
+              },
+              options.collectionId,
+            );
+            this.bumpSourceGeneration(data.meta.id, target.id);
+            await this.saveSourceWithPdf(
+              project,
+              data,
+              target,
+              input,
+              pdfSha256,
+            );
+            return { status: 'upgraded', source: structuredClone(target) };
+          }
           return {
             status: 'conflict',
             match,
             candidate,
             localPdfPath,
-            existingSource: structuredClone(
-              findById(project.data.sources, match.existingSourceId, 'Source'),
-            ),
+            existingSource: structuredClone(existing),
           };
+        }
       }
       const source = await this.insertSource(
         project,
@@ -1553,7 +1853,10 @@ export class ProjectManager {
       );
       return { status: 'imported', source };
     });
-    if (result.status !== 'conflict')
+    if (
+      result.status === 'imported' ||
+      (result.status === 'upgraded' && options.replaceSourceId)
+    )
       void this.consolidate(project, result.source, {
         ...identifiers,
         titleIsFallback:
@@ -1661,6 +1964,215 @@ export class ProjectManager {
     };
   }
 
+  async addReferenceSource(input: SourceInput): Promise<SourceItem> {
+    const created = await this.run(async () => {
+      const project = this.requireActive();
+      const source = await this.insertSource(project, {
+        ...input,
+        localPdfPath: undefined,
+      });
+      return {
+        project: { path: project.path, data: structuredClone(project.data) },
+        source,
+      };
+    });
+    void this.enqueuePdfRetrieval(created.project, created.source, {
+      consolidateFirst: true,
+    }).catch(() => undefined);
+    return created.source;
+  }
+
+  async findPdfForSource(
+    id: string,
+    projectId?: string,
+  ): Promise<PdfFetchStatusEvent> {
+    const target = await this.run(() => {
+      const project = this.requireActive(projectId);
+      const source = findById(project.data.sources, id, 'Source');
+      return {
+        project: { path: project.path, data: structuredClone(project.data) },
+        source: structuredClone(source),
+      };
+    });
+    if (target.source.pdfPath) {
+      return {
+        projectId: target.project.data.meta.id,
+        sourceId: target.source.id,
+        status: 'attached',
+      };
+    }
+    return this.enqueuePdfRetrieval(target.project, target.source, {
+      consolidateFirst: true,
+    });
+  }
+
+  async prepareBrowserPdfFetch(
+    id: string,
+    projectId?: string,
+  ): Promise<{ url: string; jobId: string } | null> {
+    return this.run(() => {
+      const project = this.requireActive(projectId);
+      const source = findById(project.data.sources, id, 'Source');
+      const url = sourceOpenUrl(source);
+      if (!url) return null;
+      const job = this.registerPendingBrowserJob(project, source, url);
+      return { url, jobId: job.jobId };
+    });
+  }
+
+  private enqueuePdfRetrieval(
+    project: OpenProject,
+    initial: SourceItem,
+    options: { consolidateFirst?: boolean } = {},
+  ): Promise<PdfFetchStatusEvent> {
+    const projectId = project.data.meta.id;
+    const key = this.sourceKey(projectId, initial.id);
+    const existing = this.activePdfJobs.get(key);
+    if (existing) return existing;
+
+    const generation = this.getSourceGeneration(projectId, initial.id);
+    const initialFingerprint = sourceIdentityFingerprint(initial);
+    const emit = (event: PdfFetchStatusEvent) => {
+      this.options.onPdfFetchStatus?.(event);
+      return event;
+    };
+
+    const job = this.withPdfFetchSlot(
+      async (): Promise<PdfFetchStatusEvent> => {
+        emit({ projectId, sourceId: initial.id, status: 'fetching' });
+        const deadline = AbortSignal.timeout(45_000);
+        let working: SourceItem = structuredClone(initial);
+        let consolidationPdfUrl: string | undefined;
+
+        try {
+          if (options.consolidateFirst) {
+            const consolidated = await this.consolidate(project, working).catch(
+              () => undefined,
+            );
+            if (consolidated) {
+              consolidationPdfUrl = consolidated.pdfUrl;
+              if (consolidated.upgraded) {
+                working = { ...working, ...consolidated.source };
+              }
+            }
+          }
+
+          const expectedFingerprint = sourceIdentityFingerprint(working);
+          const isStillValid = (current: SourceItem | undefined): boolean => {
+            if (!current || current.pdfPath) return false;
+            if (this.getSourceGeneration(projectId, initial.id) !== generation)
+              return false;
+            const fp = sourceIdentityFingerprint(current);
+            return fp === initialFingerprint || fp === expectedFingerprint;
+          };
+
+          const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
+          for await (const candidate of listOpenAccessPdfCandidates(
+            working,
+            fetchImpl,
+            { consolidationPdfUrl, signal: deadline },
+          )) {
+            if (
+              this.getSourceGeneration(projectId, initial.id) !== generation
+            ) {
+              return emit({
+                projectId,
+                sourceId: initial.id,
+                status: 'not_found',
+              });
+            }
+            let staged: string | undefined;
+            try {
+              const destination = await projectPath(
+                project.path,
+                `sources/${randomUUID()}.pdf`,
+                'sources',
+              );
+              staged = await stagePdf(
+                destination,
+                { pdfUrl: candidate.url },
+                this.options.fetchImpl,
+                {
+                  allowPrivateHosts: this.options.allowPrivatePdfHosts,
+                  lookupImpl: this.options.dnsLookup,
+                  signal: deadline,
+                },
+              );
+              const verified = await verifyStagedPdfForSource(staged, working);
+              if (!verified) continue;
+
+              const committed = await this.run(async () => {
+                const targetProject =
+                  this.active?.path === project.path &&
+                  this.active.data.meta.id === projectId
+                    ? this.active
+                    : await this.load(project.path).catch(() => undefined);
+                if (!targetProject || targetProject.data.meta.id !== projectId)
+                  return false;
+                const data = structuredClone(targetProject.data);
+                const source = data.sources.find(({ id }) => id === initial.id);
+                if (!isStillValid(source) || !source) return false;
+                source.updatedAt = now();
+                const stagedToCommit = staged;
+                staged = undefined;
+                await this.saveSourceWithPdf(
+                  targetProject,
+                  data,
+                  source,
+                  {},
+                  undefined,
+                  stagedToCommit,
+                );
+                return true;
+              });
+              if (committed) {
+                return emit({
+                  projectId,
+                  sourceId: initial.id,
+                  status: 'attached',
+                });
+              }
+              return emit({
+                projectId,
+                sourceId: initial.id,
+                status: 'not_found',
+              });
+            } catch {
+              // Try the next open-access candidate.
+            } finally {
+              if (staged) await rm(staged, { force: true }).catch(() => {});
+            }
+          }
+
+          const openUrl = sourceOpenUrl(working);
+
+          return emit({
+            projectId,
+            sourceId: initial.id,
+            status: 'not_found',
+            openUrl,
+          });
+        } catch (error) {
+          return emit({
+            projectId,
+            sourceId: initial.id,
+            status: 'error',
+            message:
+              error instanceof Error ? error.message : 'PDF lookup failed.',
+            openUrl: sourceOpenUrl(working),
+          });
+        }
+      },
+    ).finally(() => {
+      if (this.activePdfJobs.get(key) === job) {
+        this.activePdfJobs.delete(key);
+      }
+    });
+
+    this.activePdfJobs.set(key, job);
+    return job;
+  }
+
   async consolidateSource(
     id: string,
   ): Promise<MetadataConsolidationResult | null> {
@@ -1695,6 +2207,9 @@ export class ProjectManager {
       const source = data.sources.find(({ id }) => id === initial.id);
       if (
         !source ||
+        (!source.pdfPath &&
+          sourceIdentityFingerprint(source) !==
+            sourceIdentityFingerprint(initial)) ||
         source.pdfPath !== initial.pdfPath ||
         (initial.pdfSha256 && source.pdfSha256 !== initial.pdfSha256)
       )
@@ -2025,6 +2540,124 @@ export class ProjectManager {
     );
   }
 
+  async matchConnectorSource(
+    payload: ConnectorMatchRequest,
+  ): Promise<ConnectorMatchResponse> {
+    return this.run(async () => {
+      const pendingJob = this.findMatchingPendingJob(
+        payload.source,
+        payload.projectId,
+        payload.pageUrl,
+      );
+      const targetProjectId = payload.projectId ?? pendingJob?.projectId;
+      let project: OpenProject;
+      try {
+        project = await this.resolveProject(targetProjectId);
+      } catch {
+        return { ok: true, status: 'none' };
+      }
+      if (pendingJob && pendingJob.projectId === project.data.meta.id) {
+        const pendingSource = project.data.sources.find(
+          (item) => item.id === pendingJob.sourceId,
+        );
+        if (
+          pendingSource &&
+          !pendingSource.pdfPath &&
+          this.pendingBrowserJobs.get(pendingJob.jobId)?.fingerprint ===
+            sourceIdentityFingerprint(pendingSource)
+        ) {
+          return {
+            ok: true,
+            status: 'exists_without_pdf',
+            source: structuredClone(pendingSource),
+            reason: 'Pending PDF attachment',
+            confidence: 'exact',
+            pendingJob,
+          };
+        }
+      }
+      const match = connectorMatch(payload.source, project.data.sources);
+      if (!match) return { ok: true, status: 'none' };
+      const existing = project.data.sources.find(
+        (item) => item.id === match.existingSourceId,
+      );
+      if (!existing) return { ok: true, status: 'none' };
+      return {
+        ok: true,
+        status: existing.pdfPath ? 'exists_with_pdf' : 'exists_without_pdf',
+        source: structuredClone(existing),
+        reason: match.reason,
+        confidence: match.confidence,
+      };
+    });
+  }
+
+  async attachPdfToPendingJob(
+    jobId: string,
+    localPdfPath: string,
+  ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
+    this.prunePendingBrowserJobs();
+    const job = this.pendingBrowserJobs.get(jobId);
+    if (!job) {
+      throw new Error(
+        'The pending PDF attachment job has expired or was not found.',
+      );
+    }
+    await verifyPdfHeader(localPdfPath);
+    const sha256 = await computeFileSha256(localPdfPath);
+    return this.run(async () => {
+      const currentJob = this.pendingBrowserJobs.get(jobId);
+      if (!currentJob || currentJob.expiresAt <= Date.now()) {
+        throw new Error(
+          'The pending PDF attachment job has expired or was not found.',
+        );
+      }
+      const project = await this.resolveProject(currentJob.projectId);
+      const data = structuredClone(project.data);
+      const source = data.sources.find(
+        (entry) => entry.id === currentJob.sourceId,
+      );
+      if (!source) {
+        this.pendingBrowserJobs.delete(jobId);
+        throw new Error('The target source no longer exists.');
+      }
+      if (source.pdfPath) {
+        if (source.pdfSha256 === sha256) {
+          return {
+            source: structuredClone(source),
+            pdfAttached: true,
+            status: 'upgraded' as const,
+          };
+        }
+        throw new Error('This source already has a PDF attached.');
+      }
+      if (
+        this.getSourceGeneration(currentJob.projectId, currentJob.sourceId) !==
+          currentJob.generation ||
+        sourceIdentityFingerprint(source) !== currentJob.fingerprint
+      ) {
+        this.pendingBrowserJobs.delete(jobId);
+        throw new Error(
+          'The target source changed before the PDF was attached.',
+        );
+      }
+      source.updatedAt = now();
+      await this.saveSourceWithPdf(
+        project,
+        data,
+        source,
+        { localPdfPath },
+        sha256,
+      );
+      currentJob.fulfilledSha256 = sha256;
+      return {
+        source: structuredClone(source),
+        pdfAttached: true,
+        status: 'upgraded' as const,
+      };
+    });
+  }
+
   async importSource(
     payload: ConnectorImportPayload,
     uploadPath?: string,
@@ -2061,7 +2694,11 @@ export class ProjectManager {
         staged = await stagePdf(
           destination,
           { ...input, pageUrl: payload.pageUrl },
-          fetchImpl,
+          this.options.fetchImpl,
+          {
+            allowPrivateHosts: this.options.allowPrivatePdfHosts,
+            lookupImpl: this.options.dnsLookup,
+          },
         );
         pdfError = undefined;
       } catch (error) {
@@ -2078,12 +2715,13 @@ export class ProjectManager {
         await stage({ pdfUrl });
       }
       if (!staged && wantsPdf) {
-        const tried = new Set(urls);
-        for (let attempt = 0; attempt < 3 && !staged; attempt++) {
-          const pdfUrl = await findOpenAccessPdf(metadata, fetchImpl, tried);
-          if (!pdfUrl || tried.has(pdfUrl)) break;
-          tried.add(pdfUrl);
-          await stage({ pdfUrl });
+        for await (const candidate of listOpenAccessPdfCandidates(
+          metadata,
+          fetchImpl,
+          { tried: urls },
+        )) {
+          await stage({ pdfUrl: candidate.url });
+          if (staged) break;
         }
         pdfError ??= staged ? undefined : 'No usable PDF was available.';
       }
@@ -2112,21 +2750,140 @@ export class ProjectManager {
           merged.type = parsed.fields.type ?? metadata.type;
         Object.assign(metadata, merged);
       }
-      if (payload.collectionId)
-        metadata.collectionIds = [
-          ...(metadata.collectionIds ?? []),
-          payload.collectionId,
-        ];
-      const source = await this.run(async () => {
-        const target = await this.resolveProject(project.data.meta.id);
-        // Stage and validate outside the project queue, then commit with the source.
-        return this.insertSource(target, metadata, undefined, staged);
-      });
+      const stagedSha256 = staged
+        ? await computeFileSha256(staged).catch(() => undefined)
+        : undefined;
+      const committed = await this.run(
+        async (): Promise<{
+          source: SourceItem;
+          status: 'imported' | 'upgraded' | 'duplicate';
+        }> => {
+          const target = await this.resolveProject(project.data.meta.id);
+          const data = structuredClone(target.data);
+
+          let existing: SourceItem | undefined;
+          if (payload.pendingJobId) {
+            this.prunePendingBrowserJobs();
+            const job = this.pendingBrowserJobs.get(payload.pendingJobId);
+            existing = data.sources.find((item) => item.id === job?.sourceId);
+            if (
+              !job ||
+              job.projectId !== data.meta.id ||
+              !existing ||
+              job.generation !==
+                this.getSourceGeneration(data.meta.id, existing.id) ||
+              job.fingerprint !== sourceIdentityFingerprint(existing)
+            ) {
+              throw new Error(
+                'The pending attachment changed. Reopen the connector.',
+              );
+            }
+          }
+          if (
+            payload.targetSourceId &&
+            existing?.id !== payload.targetSourceId
+          ) {
+            const match = connectorMatch(payload.source, data.sources);
+            if (
+              match?.existingSourceId !== payload.targetSourceId ||
+              (existing && existing.id !== payload.targetSourceId)
+            ) {
+              throw new Error(
+                'The matched source changed. Reopen the connector.',
+              );
+            }
+            existing = data.sources.find(
+              (item) => item.id === payload.targetSourceId,
+            );
+          }
+          if (!existing && stagedSha256) {
+            for (const candidate of data.sources) {
+              if (!candidate.pdfPath) continue;
+              const hash =
+                candidate.pdfSha256 ??
+                (await projectPath(target.path, candidate.pdfPath, 'sources')
+                  .then(computeFileSha256)
+                  .catch(() => undefined));
+              if (hash === stagedSha256) {
+                existing = candidate;
+                break;
+              }
+            }
+          }
+          if (!existing) {
+            const match = connectorMatch(metadata, data.sources);
+            if (match) {
+              existing = data.sources.find(
+                (item) => item.id === match.existingSourceId,
+              );
+            }
+          }
+
+          if (existing) {
+            if (existing.pdfPath) {
+              if (
+                payload.collectionId &&
+                !existing.collectionIds.includes(payload.collectionId)
+              ) {
+                const before = structuredClone(existing);
+                existing.collectionIds = [
+                  ...existing.collectionIds,
+                  payload.collectionId,
+                ];
+                existing.updatedAt = now();
+                validateSource(data, existing);
+                await this.saveSourceEdit(target, data, before, existing);
+              }
+              return {
+                source: structuredClone(existing),
+                status: 'duplicate',
+              };
+            }
+            // Upgrade metadata-only source in place, preserving citekey/notes/collections/edits.
+            mergeMissingMetadata(existing, metadata, payload.collectionId);
+            existing.updatedAt = now();
+            validateSource(data, existing);
+            this.bumpSourceGeneration(target.data.meta.id, existing.id);
+            const stagedToCommit = staged;
+            staged = undefined;
+            await this.saveSourceWithPdf(
+              target,
+              data,
+              existing,
+              {},
+              stagedSha256,
+              stagedToCommit,
+            );
+            return {
+              source: structuredClone(existing),
+              status: 'upgraded',
+            };
+          }
+
+          if (payload.collectionId)
+            metadata.collectionIds = [
+              ...(metadata.collectionIds ?? []),
+              payload.collectionId,
+            ];
+          const stagedToCommit = staged;
+          staged = undefined;
+          // Stage and validate outside the project queue, then commit with the source.
+          const source = await this.insertSource(
+            target,
+            metadata,
+            stagedSha256,
+            stagedToCommit,
+          );
+          return { source, status: 'imported' };
+        },
+      );
+      const { source, status } = committed;
       if (
-        source.type !== 'webpage' ||
-        source.doi ||
-        source.arxivId ||
-        source.pmid
+        status === 'imported' &&
+        (source.type !== 'webpage' ||
+          source.doi ||
+          source.arxivId ||
+          source.pmid)
       ) {
         if (
           !source.authors.length ||
@@ -2142,6 +2899,7 @@ export class ProjectManager {
       return {
         source,
         pdfAttached: !!source.pdfPath,
+        status,
         ...(pdfError ? { pdfError } : {}),
       };
     } finally {
@@ -2239,6 +2997,11 @@ export class ProjectManager {
         source.citekey = citekey;
       }
       validateSource(data, source);
+      if (
+        sourceIdentityFingerprint(before) !== sourceIdentityFingerprint(source)
+      ) {
+        this.bumpSourceGeneration(data.meta.id, source.id);
+      }
       await this.saveSourceEdit(project, data, before, source);
       return structuredClone(source);
     });
@@ -2266,6 +3029,7 @@ export class ProjectManager {
       const project = this.requireActive();
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
+      this.bumpSourceGeneration(data.meta.id, source.id);
       data.sources = data.sources.filter((entry) => entry.id !== id);
       await this.save(
         project,
@@ -2294,7 +3058,11 @@ export class ProjectManager {
       path = await projectPath(project.path, relative, 'sources');
     }
     const staged =
-      stagedPdf ?? (await stagePdf(path, input, this.options.fetchImpl));
+      stagedPdf ??
+      (await stagePdf(path, input, this.options.fetchImpl, {
+        allowPrivateHosts: this.options.allowPrivatePdfHosts,
+        lookupImpl: this.options.dnsLookup,
+      }));
     try {
       source.pdfPath = relative;
       source.pdfSha256 = await computeFileSha256(staged);
@@ -2323,6 +3091,7 @@ export class ProjectManager {
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
       source.updatedAt = now();
+      this.bumpSourceGeneration(data.meta.id, source.id);
       await this.saveSourceWithPdf(project, data, source, { localPdfPath });
       return structuredClone(source);
     });
@@ -2337,6 +3106,7 @@ export class ProjectManager {
       delete source.pdfPath;
       delete source.pdfSha256;
       source.updatedAt = now();
+      this.bumpSourceGeneration(data.meta.id, source.id);
       await this.save(project, data, files, true);
       return structuredClone(source);
     });

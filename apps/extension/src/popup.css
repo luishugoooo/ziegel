@@ -250,6 +250,7 @@ input[type="checkbox"] {
 
 button,
 select,
+input[type="password"],
 input[type="text"],
 input[type="number"] {
   border: 1px solid var(--input);
@@ -259,6 +260,7 @@ input[type="number"] {
 
 select,
 input[type="number"],
+input[type="password"],
 input[type="text"] {
   width: 100%;
   min-width: 0;
@@ -510,4 +512,14 @@ footer .error {
   .spinner {
     animation: none;
   }
+}
+
+#pairing-form {
+  display: grid;
+  gap: 8px;
+}
+
+#match-note {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

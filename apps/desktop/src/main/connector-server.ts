@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
 import { open, rm } from 'node:fs/promises';
 import {
@@ -12,13 +12,13 @@ import { join } from 'node:path';
 import type {
   ConnectorImportPayload,
   ConnectorImportResponse,
+  ConnectorMatchRequest,
   ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
-import { hasPdfHeader, pdfHeaderBytes } from './pdf-header';
+import { hasPdfHeader, maxPdfBytes, pdfHeaderBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
 
-const maxPdfBytes = 100 * 1024 * 1024;
 const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
 const allowedOrigin =
@@ -80,6 +80,8 @@ function validImport(value: unknown): value is ConnectorImportPayload {
     !optionalStrings(value, [
       'projectId',
       'collectionId',
+      'targetSourceId',
+      'pendingJobId',
       'pdfUrl',
       'pdfUploadId',
       'pageUrl',
@@ -123,9 +125,33 @@ function validImport(value: unknown): value is ConnectorImportPayload {
   );
 }
 
-async function readImport(
-  request: IncomingMessage,
-): Promise<ConnectorImportPayload> {
+function validMatch(value: unknown): value is ConnectorMatchRequest {
+  if (
+    !record(value) ||
+    !record(value.source) ||
+    !optionalStrings(value, ['projectId', 'pageUrl'])
+  )
+    return false;
+  const { source } = value;
+  if (
+    typeof source.title !== 'string' ||
+    !source.title.trim() ||
+    !optionalStrings(source, sourceStrings)
+  )
+    return false;
+  return (
+    source.authors === undefined ||
+    (Array.isArray(source.authors) &&
+      source.authors.every(
+        (author) =>
+          record(author) &&
+          typeof author.last === 'string' &&
+          optionalStrings(author, ['first', 'literal']),
+      ))
+  );
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   if (
     request.headers['content-type']?.split(';')[0].trim().toLowerCase() !==
     'application/json'
@@ -137,18 +163,38 @@ async function readImport(
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > maxBodyBytes)
-      throw new RequestError(413, 'Import payload is too large.');
+      throw new RequestError(413, 'Request payload is too large.');
     chunks.push(chunk);
   }
-  let payload: unknown;
   try {
-    payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     throw new RequestError(400, 'Invalid JSON.');
   }
+}
+
+async function readImport(
+  request: IncomingMessage,
+): Promise<ConnectorImportPayload> {
+  const payload = await readJsonBody(request);
   if (!validImport(payload))
     throw new RequestError(400, 'Invalid import payload.');
   return payload;
+}
+
+async function readMatch(
+  request: IncomingMessage,
+): Promise<ConnectorMatchRequest> {
+  const payload = await readJsonBody(request);
+  if (!validMatch(payload))
+    throw new RequestError(400, 'Invalid match payload.');
+  return payload;
+}
+
+function tokenMatches(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function send(response: ServerResponse, status: number, body: unknown) {
@@ -162,6 +208,7 @@ function send(response: ServerResponse, status: number, body: unknown) {
 interface ConnectorServerOptions {
   port?: number;
   version: string;
+  authToken: string;
   onError?: (error: Error) => void;
 }
 
@@ -349,6 +396,79 @@ export class ConnectorServer {
     );
   }
 
+  private isAuthorized(request: IncomingMessage): boolean {
+    const expected = this.options.authToken;
+    if (!expected) return false;
+    const header = request.headers.authorization;
+    if (!header?.startsWith('Bearer ')) return false;
+    return tokenMatches(expected, header.slice('Bearer '.length).trim());
+  }
+
+  private requireAuthorized(request: IncomingMessage): void {
+    if (!this.isAuthorized(request)) {
+      throw new RequestError(
+        401,
+        'Connector pairing token is missing or invalid.',
+      );
+    }
+  }
+
+  private async streamPdfToTempFile(request: IncomingMessage): Promise<string> {
+    const mime = request.headers['content-type']
+      ?.split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (mime !== 'application/pdf' && mime !== 'application/octet-stream')
+      throw new RequestError(
+        415,
+        'Send an application/pdf or application/octet-stream request.',
+      );
+    if (Number(request.headers['content-length']) > maxPdfBytes)
+      throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
+    const path = join(tmpdir(), `maple-connector-job-${randomUUID()}.pdf`);
+    this.incomingUploads.add(path);
+    let bytes = 0;
+    let prefix = Buffer.alloc(0);
+    let verified = false;
+    try {
+      const file = await open(path, 'wx', 0o600);
+      try {
+        for await (const chunk of request.iterator({
+          destroyOnReturn: false,
+        })) {
+          bytes += chunk.length;
+          if (bytes > maxPdfBytes)
+            throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
+          if (!verified) {
+            prefix = Buffer.concat([
+              prefix,
+              chunk.subarray(0, pdfHeaderBytes - prefix.length),
+            ]);
+            verified = hasPdfHeader(prefix);
+            if (!verified && prefix.length === pdfHeaderBytes)
+              throw new RequestError(
+                422,
+                'The upload does not contain a PDF header.',
+              );
+          }
+          await file.writeFile(chunk);
+        }
+        if (!verified)
+          throw new RequestError(
+            422,
+            'The upload does not contain a PDF header.',
+          );
+      } finally {
+        await file.close();
+      }
+      return path;
+    } catch (error) {
+      this.incomingUploads.delete(path);
+      await rm(path, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse) {
     const { origin, host } = request.headers;
     if (!host || !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host)) {
@@ -360,20 +480,70 @@ export class ConnectorServer {
         throw new RequestError(403, 'Connector origin is not allowed.');
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      response.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization',
+      );
       response.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
 
     const pathname = request.url?.split('?')[0];
+    const jobAttachMatch = pathname?.match(
+      /^\/api\/jobs\/([a-z0-9-]+)\/attach-pdf$/i,
+    );
     if (request.method === 'OPTIONS') {
       response.writeHead(204).end();
     } else if (request.method === 'GET' && pathname === '/api/status') {
-      send(response, 200, await this.status());
+      if (!this.isAuthorized(request)) {
+        send(response, 200, {
+          ok: this.server.listening,
+          app: 'maple',
+          version: this.options.version,
+          authRequired: true,
+          authenticated: false,
+          projects: [],
+        } satisfies ConnectorStatusResponse);
+      } else {
+        const current = await this.status();
+        send(response, 200, {
+          ...current,
+          authRequired: true,
+          authenticated: true,
+        });
+      }
     } else if (request.method === 'GET' && pathname === '/api/projects') {
+      this.requireAuthorized(request);
       send(response, 200, (await this.status()).projects);
+    } else if (request.method === 'POST' && pathname === '/api/match') {
+      this.requireAuthorized(request);
+      const payload = await readMatch(request);
+      send(response, 200, await this.manager.matchConnectorSource(payload));
     } else if (request.method === 'POST' && pathname === '/api/pdf-uploads') {
+      this.requireAuthorized(request);
       send(response, 201, await this.uploadPdf(request));
+    } else if (request.method === 'POST' && jobAttachMatch) {
+      this.requireAuthorized(request);
+      const jobId = jobAttachMatch[1];
+      const tempPath = await this.streamPdfToTempFile(request);
+      try {
+        const attached = await this.manager
+          .attachPdfToPendingJob(jobId, tempPath)
+          .catch((error: unknown) => {
+            throw new RequestError(
+              400,
+              error instanceof Error ? error.message : 'PDF attachment failed.',
+            );
+          });
+        const body: ConnectorImportResponse = { ok: true, ...attached };
+        send(response, 200, body);
+      } finally {
+        this.incomingUploads.delete(tempPath);
+        await rm(tempPath, { force: true }).catch(
+          this.options.onError ?? console.warn,
+        );
+      }
     } else if (request.method === 'POST' && pathname === '/api/import') {
+      this.requireAuthorized(request);
       const payload = await readImport(request);
       const upload = payload.pdfUploadId
         ? this.uploads.get(payload.pdfUploadId)

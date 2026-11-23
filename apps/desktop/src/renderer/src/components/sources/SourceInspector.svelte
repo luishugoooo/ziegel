@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { generateBibtex, type SourceItem } from '@maple/shared';
-  import { BookOpen, Copy, ExternalLink, FileUp, NotebookText } from 'lucide-svelte';
+  import { generateBibtex, sourceOpenUrl, type SourceItem } from '@maple/shared';
+  import { BookOpen, Copy, ExternalLink, FileUp, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -142,6 +142,20 @@
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.openPdfExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.detachPdf(source.id); })}>Detach PDF</Button>
       {:else}
+        {@const fetchState = workbench.pdfFetchStatus[source.id]}
+        {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
+        <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.findPdf(source.id)}>
+          {#if fetchState?.status === 'fetching'}
+            <LoaderCircle size={14} strokeWidth={1.75} class="animate-spin" /> Finding PDF…
+          {:else}
+            <Search size={14} strokeWidth={1.75} /> Find PDF
+          {/if}
+        </Button>
+        {#if openUrl}
+          <Button disabled={busy} onclick={() => void workbench.openSourceInBrowser(source.id)}>
+            <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
+          </Button>
+        {/if}
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
       {/if}
       <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id)}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>

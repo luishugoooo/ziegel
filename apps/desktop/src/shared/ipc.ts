@@ -191,6 +191,7 @@ export interface NoscoSettings {
 export interface AppSettings extends NoscoSettings {
   projectsDir?: string;
   setupCompleted?: boolean;
+  connectorToken?: string;
 }
 
 export interface SetupState {
@@ -272,6 +273,14 @@ export interface SourceUpgradedEvent {
   provider: string;
 }
 
+export interface PdfFetchStatusEvent {
+  projectId: string;
+  sourceId: string;
+  status: 'fetching' | 'attached' | 'not_found' | 'error';
+  message?: string;
+  openUrl?: string;
+}
+
 export interface ImportPdfOptions {
   collectionId?: string;
   forceDuplicate?: boolean;
@@ -325,6 +334,12 @@ export interface MapleApi {
       input: CopySourcesFromProjectInput,
     ): Promise<CopySourcesFromProjectResult>;
     add(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
+    addReference(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
+    findPdf(id: string, projectId: string): Promise<PdfFetchStatusEvent>;
+    openInBrowser(
+      id: string,
+      projectId: string,
+    ): Promise<{ url: string; jobId: string } | null>;
     update(id: string, changes: SourceUpdateFields): Promise<SourceItem>;
     delete(id: string): Promise<void>;
     lookup(input: string): Promise<MetadataLookupResult | null>;
@@ -454,6 +469,7 @@ export interface MapleApi {
   };
   connector: {
     status(): Promise<ConnectorStatusResponse>;
+    getToken(): Promise<string>;
   };
   shell: {
     openExternal(url: string): Promise<void>;
@@ -466,6 +482,9 @@ export interface MapleApi {
     ): () => void;
     onSourceUpgraded(
       listener: (event: SourceUpgradedEvent) => void,
+    ): () => void;
+    onPdfFetchStatus(
+      listener: (event: PdfFetchStatusEvent) => void,
     ): () => void;
     onProjectUpdated(
       listener: (event: ProjectUpdatedEvent) => void,
@@ -494,6 +513,7 @@ export const NOTE_UPDATED = 'maple:note-updated';
 
 export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
 export const SOURCE_UPGRADED = 'maple:source-upgraded';
+export const PDF_FETCH_STATUS = 'maple:pdf-fetch-status';
 export const TOOLCHAIN_PROGRESS = 'maple:toolchain-progress';
 export const TYPST_DIAGNOSTICS = 'maple:typst-diagnostics';
 export const TYPST_SHOW_DOCUMENT = 'maple:typst-show-document';

@@ -1,6 +1,8 @@
 import type {
   ConnectorImportPayload,
   ConnectorImportResponse,
+  ConnectorMatchRequest,
+  ConnectorMatchResponse,
   ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
 } from '@maple/shared';
@@ -8,6 +10,7 @@ import { extensionApi } from './browser';
 import { isPdfUrl } from './extractor-fallback';
 import {
   type ImportResponse,
+  type MatchResponse,
   messageType,
   pdfChunkBytes,
   type StatusResponse,
@@ -19,12 +22,15 @@ const ext = extensionApi();
 const offline = { connected: false } as const;
 
 async function connectorRequest(
-  path: '/api/status' | '/api/import' | '/api/pdf-uploads',
+  path: string,
   init?: RequestInit,
 ): Promise<Response> {
-  const { port } = await readSettings();
+  const { port, token } = await readSettings();
+  const headers = new Headers(init?.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
   return fetch(connectorOrigin(port) + path, {
     ...init,
+    headers,
     cache: 'no-store',
     credentials: 'omit',
     redirect: 'error',
@@ -44,6 +50,30 @@ async function getStatus(): Promise<StatusResponse> {
       : offline;
   } catch {
     return offline;
+  }
+}
+
+async function matchSource(
+  payload: ConnectorMatchRequest,
+): Promise<MatchResponse> {
+  try {
+    const response = await connectorRequest('/api/match', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: `Match check failed (HTTP ${response.status}).`,
+      };
+    }
+    const body = (await response.json()) as ConnectorMatchResponse;
+    return body?.ok === true
+      ? body
+      : { ok: false, error: 'Invalid match response.' };
+  } catch {
+    return { ok: false, error: 'Could not reach Maple.' };
   }
 }
 
@@ -78,22 +108,26 @@ async function fetchPagePdf(
   return hasPdfMagic(bytes) ? bytes : undefined;
 }
 
-async function uploadPdf(
+async function fetchCandidatePdfBytes(
   payload: ConnectorImportPayload,
   tabId?: number,
-): Promise<string | undefined> {
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const candidates = [
     payload.pdfUrl,
     ...(payload.pdfFallbackUrls ?? []),
   ].filter((url): url is string => Boolean(url));
   if (!candidates.length) return;
   const result = await fetchPdfBytes(candidates);
-  const bytes = result.ok
+  return result.ok
     ? result.bytes
     : tabId !== undefined && payload.pageUrl
       ? await fetchPagePdf(tabId, payload.pageUrl).catch(() => undefined)
       : undefined;
-  if (!bytes) return;
+}
+
+async function uploadPdfBytes(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<string | undefined> {
   const response = await connectorRequest('/api/pdf-uploads', {
     method: 'POST',
     headers: { 'Content-Type': 'application/pdf' },
@@ -111,7 +145,33 @@ async function importSource(
   tabId?: number,
 ): Promise<ImportResponse> {
   try {
-    const pdfUploadId = await uploadPdf(payload, tabId).catch(() => undefined);
+    const bytes = await fetchCandidatePdfBytes(payload, tabId).catch(
+      () => undefined,
+    );
+    if (bytes && payload.pendingJobId && !payload.collectionId) {
+      const attached = await connectorRequest(
+        `/api/jobs/${encodeURIComponent(payload.pendingJobId)}/attach-pdf`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/pdf' },
+          body: bytes,
+        },
+      );
+      if (attached.ok) {
+        const body = (await attached
+          .json()
+          .catch(() => null)) as ConnectorImportResponse | null;
+        if (body?.ok === true) return body;
+      }
+      return {
+        ok: false,
+        error:
+          'Could not attach the PDF. Reopen the connector to refresh the match.',
+      };
+    }
+    const pdfUploadId = bytes
+      ? await uploadPdfBytes(bytes).catch(() => undefined)
+      : undefined;
     const response = await connectorRequest('/api/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -192,6 +252,17 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (type === 'MAPLE_GET_STATUS') {
     void getStatus().then(sendResponse);
+    return true;
+  }
+  if (
+    type === 'MAPLE_MATCH_SOURCE' &&
+    typeof message === 'object' &&
+    message &&
+    'payload' in message
+  ) {
+    void matchSource(message.payload as ConnectorMatchRequest).then(
+      sendResponse,
+    );
     return true;
   }
   if (

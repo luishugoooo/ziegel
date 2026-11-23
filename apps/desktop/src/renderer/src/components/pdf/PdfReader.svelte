@@ -4,13 +4,14 @@
 </script>
 
 <script lang="ts">
-  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText } from '@maple/shared';
+  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, sourceOpenUrl } from '@maple/shared';
   import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
   import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
   import { formatShortcut } from '../../lib/platform';
+  import { workbench } from '../../lib/stores/workbench.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
@@ -914,9 +915,19 @@
 
 <div class="reader relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" bind:this={root} bind:clientWidth={readerWidth} bind:clientHeight={readerHeight}>
   {#if !pdfPath}
+    {@const fetchState = workbench.pdfFetchStatus[source.id]}
+    {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
     <div class="grid flex-1 place-content-center justify-items-center gap-3 text-sm text-muted-foreground">
-      <p>No PDF attached to this source.</p>
-      <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent" disabled={attaching} onclick={attach}>Attach PDF…</button>
+      <p>{fetchState?.status === 'fetching' ? 'Looking for an open-access PDF…' : 'No PDF attached to this source.'}</p>
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <button type="button" class="flex h-7 items-center gap-1.5 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching || fetchState?.status === 'fetching'} onclick={() => void workbench.findPdf(source.id)}>
+          {#if fetchState?.status === 'fetching'}<LoaderCircle size={13} class="animate-spin" /> Finding PDF…{:else}Find PDF{/if}
+        </button>
+        {#if openUrl}
+          <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching} onclick={() => void workbench.openSourceInBrowser(source.id)}>Open in browser</button>
+        {/if}
+        <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching} onclick={attach}>Attach PDF…</button>
+      </div>
     </div>
   {:else}
     <div class="pdf-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">

@@ -5,6 +5,7 @@ export const DEFAULT_PORT = 24816;
 export interface Settings {
   port: number;
   autoClose: boolean;
+  token?: string;
 }
 
 export function isConnectorPort(value: unknown): value is number {
@@ -17,13 +18,15 @@ export function isConnectorPort(value: unknown): value is number {
 }
 
 export async function readSettings(): Promise<Settings> {
-  const { port, autoClose } = await extensionApi().storage.local.get([
+  const { port, autoClose, token } = await extensionApi().storage.local.get([
     'port',
     'autoClose',
+    'token',
   ]);
   return {
     port: isConnectorPort(port) ? port : DEFAULT_PORT,
     autoClose: autoClose === true,
+    token: typeof token === 'string' && token.trim() ? token.trim() : undefined,
   };
 }
 

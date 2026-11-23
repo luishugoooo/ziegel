@@ -19,9 +19,14 @@ beforeEach(async () => {
   projectEvents = [];
   manager = new ProjectManager({
     registryDir: join(scratch, 'registry'),
+    allowPrivatePdfHosts: true,
     onProjectUpdated: (event) => projectEvents.push(event),
   });
-  connector = new ConnectorServer(manager, { port: 0, version: '0.1.0' });
+  connector = new ConnectorServer(manager, {
+    port: 0,
+    authToken: 'test-token',
+    version: '0.1.0',
+  });
   expect(await connector.start()).toBe(true);
 });
 
@@ -30,13 +35,19 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
+function authorizedFetch(url: string, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', 'Bearer test-token');
+  return fetch(url, { ...init, headers });
+}
+
 const endpoint = (path: string) => `http://127.0.0.1:${connector.port}${path}`;
 const extensionOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 
 test('reports the active project and collections and imports a source with its PDF', async () => {
   const project = await manager.createProject(root, 'Research');
   const collection = await manager.addCollection({ name: 'Fieldwork' });
-  const response = await fetch(endpoint('/api/status'), {
+  const response = await authorizedFetch(endpoint('/api/status'), {
     headers: { Origin: extensionOrigin },
   });
   expect(response.status).toBe(200);
@@ -47,6 +58,7 @@ test('reports the active project and collections and imports a source with its P
   expect(status).toMatchObject({
     ok: true,
     app: 'maple',
+    authenticated: true,
     version: '0.1.0',
     activeProjectId: project.project.meta.id,
     projects: [
@@ -56,9 +68,9 @@ test('reports the active project and collections and imports a source with its P
       },
     ],
   });
-  expect(await (await fetch(endpoint('/api/projects'))).json()).toEqual(
-    status.projects,
-  );
+  expect(
+    await (await authorizedFetch(endpoint('/api/projects'))).json(),
+  ).toEqual(status.projects);
 
   const pdfBytes = '%PDF-1.7\n';
   const pdf = createServer((_request, response) =>
@@ -71,7 +83,7 @@ test('reports the active project and collections and imports a source with its P
     const address = pdf.address();
     if (!address || typeof address === 'string')
       throw new Error('Test PDF server is unavailable.');
-    const imported = await fetch(endpoint('/api/import'), {
+    const imported = await authorizedFetch(endpoint('/api/import'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: extensionOrigin },
       body: JSON.stringify({
@@ -106,7 +118,7 @@ test('imports into a recent project without changing the active project', async 
     join(scratch, 'active'),
     'Current',
   );
-  const response = await fetch(endpoint('/api/import'), {
+  const response = await authorizedFetch(endpoint('/api/import'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -129,13 +141,14 @@ test('imports into a recent project without changing the active project', async 
 test('handles an occupied port and rejects requests from an unsupported origin', async () => {
   const duplicate = new ConnectorServer(manager, {
     port: connector.port,
+    authToken: 'test-token',
     version: '0.1.0',
   });
   expect(await duplicate.start()).toBe(false);
   expect((await duplicate.status()).ok).toBe(false);
   await duplicate.stop();
 
-  const response = await fetch(endpoint('/api/status'), {
+  const response = await authorizedFetch(endpoint('/api/status'), {
     headers: { Origin: 'https://outside.example' },
   });
   expect(response.status).toBe(403);
@@ -146,7 +159,7 @@ test('handles an occupied port and rejects requests from an unsupported origin',
 test('accepts requests from Firefox extension origins', async () => {
   await manager.createProject(root, 'Firefox Research');
   const firefoxOrigin = 'moz-extension://12345678-1234-4123-8123-123456789abc';
-  const statusResponse = await fetch(endpoint('/api/status'), {
+  const statusResponse = await authorizedFetch(endpoint('/api/status'), {
     headers: { Origin: firefoxOrigin },
   });
   expect(statusResponse.status).toBe(200);
@@ -155,7 +168,7 @@ test('accepts requests from Firefox extension origins', async () => {
   );
   await statusResponse.json();
 
-  const importResponse = await fetch(endpoint('/api/import'), {
+  const importResponse = await authorizedFetch(endpoint('/api/import'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: firefoxOrigin },
     body: JSON.stringify({
@@ -170,7 +183,7 @@ test('accepts requests from Firefox extension origins', async () => {
 });
 
 function upload(body: BodyInit, type = 'application/pdf') {
-  return fetch(endpoint('/api/pdf-uploads'), {
+  return authorizedFetch(endpoint('/api/pdf-uploads'), {
     method: 'POST',
     headers: { 'Content-Type': type, Origin: extensionOrigin },
     body,
@@ -180,7 +193,7 @@ function upload(body: BodyInit, type = 'application/pdf') {
 function importFromConnector(
   payload: import('@maple/shared').ConnectorImportPayload,
 ) {
-  return fetch(endpoint('/api/import'), {
+  return authorizedFetch(endpoint('/api/import'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: extensionOrigin },
     body: JSON.stringify(payload),
@@ -278,7 +291,11 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
       { preconnect: fetch.preconnect },
     ),
   });
-  connector = new ConnectorServer(manager, { port: 0, version: '0.1.0' });
+  connector = new ConnectorServer(manager, {
+    port: 0,
+    authToken: 'test-token',
+    version: '0.1.0',
+  });
   await connector.start();
   await manager.createProject(root, 'Research');
   const pdfUrl = 'https://publisher.example/paper.pdf';
@@ -345,7 +362,10 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
       url: 'https://api.openalex.org/works/https://doi.org/10.1234/open',
       referer: null,
     },
-    { url: 'https://archive.example/open.pdf', referer: pageUrl },
+    {
+      url: 'https://archive.example/open.pdf',
+      referer: 'https://publisher.example/',
+    },
   ]);
 });
 

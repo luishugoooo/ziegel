@@ -34,8 +34,8 @@
       <Button variant="outline" disabled={busy} onclick={() => onResolve('separate')}>Import separately</Button>
       <Button variant={exact ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('open')}>Open existing</Button>
       {#if !exact}
-        <Button variant={preprint ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
-          {preprint ? 'Upgrade preprint' : 'Replace PDF'}
+        <Button variant={preprint || !source.pdfPath ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
+          {preprint ? 'Upgrade preprint' : source.pdfPath ? 'Replace PDF' : 'Attach PDF'}
         </Button>
       {/if}
     </div>

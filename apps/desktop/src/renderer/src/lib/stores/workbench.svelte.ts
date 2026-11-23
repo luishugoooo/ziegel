@@ -10,6 +10,7 @@ import {
 } from '@maple/shared';
 import type {
   NoteUpdatedEvent,
+  PdfFetchStatusEvent,
   ProjectSnapshot,
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
@@ -138,6 +139,7 @@ class Workbench {
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
   pendingConflicts = $state<PdfConflict[]>([]);
   resolvingConflict = $state(false);
+  pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   private graphRequest = 0;
   private indexRequests = new Map<string, Promise<void>>();
   private nonce = 0;
@@ -279,6 +281,19 @@ class Workbench {
       if (event.projectId === this.snapshot?.project.meta.id)
         this.notify(`Metadata upgraded via ${event.provider}`, 'info');
     });
+    const offPdfFetch = api.events.onPdfFetchStatus((event) => {
+      if (event.projectId !== this.snapshot?.project.meta.id) return;
+      this.pdfFetchStatus[event.sourceId] = event;
+      if (event.status === 'attached') {
+        const title = this.snapshot?.project.sources.find(
+          (item) => item.id === event.sourceId,
+        )?.title;
+        this.notify(
+          title ? `Attached PDF to ${title}` : 'PDF attached',
+          'success',
+        );
+      }
+    });
     const offDiagnostics = api.events.onTypstDiagnostics((event) => {
       if (event.projectId === this.snapshot?.project.meta.id)
         this.typstDiagnostics[event.path] = event.diagnostics;
@@ -331,6 +346,7 @@ class Workbench {
       offNote();
       offIndex();
       offUpgraded();
+      offPdfFetch();
       this.graphRequest++;
       this.indexRequests.clear();
       offDiagnostics();
@@ -347,6 +363,7 @@ class Workbench {
     let sourcesChanged = switched;
     if (switched) {
       this.persistLayout();
+      this.pdfFetchStatus = {};
       const layout = snapshot && loadWorkspaceLayout(snapshot);
       this.generation++;
       this.panes = layout?.panes ?? [createEmptyPane('pane-1', 1)];
@@ -1070,7 +1087,7 @@ class Workbench {
         });
       } else {
         if (result.status === 'imported') imported++;
-        else this.notify('PDF upgraded in place', 'success');
+        else this.notify(`Attached PDF to ${result.source.title}`, 'success');
         if (openSingle && results.length === 1) this.openSource(result.source);
       }
     }
@@ -1145,11 +1162,43 @@ class Workbench {
       bib,
       bib.raw_citation?.trim() || 'Untitled reference',
     );
-    const added = await this.run(() => window.maple.sources.add(fields));
+    const added = await this.run(() =>
+      window.maple.sources.addReference(fields),
+    );
     if (!added || generation !== this.generation) return null;
-    void window.maple.sources.consolidate(added.id).catch(() => {});
     this.notify('Added reference to project', 'success');
     return added;
+  }
+
+  async findPdf(sourceId: string) {
+    const projectId = this.snapshot?.project.meta.id;
+    if (!projectId) return;
+    const result = await this.run(() =>
+      window.maple.sources.findPdf(sourceId, projectId),
+    );
+    if (!result || result.projectId !== this.snapshot?.project.meta.id) return;
+    this.pdfFetchStatus[sourceId] = result;
+    if (result.status === 'not_found') {
+      this.notify(
+        result.openUrl
+          ? 'No open-access PDF found — try Open in browser'
+          : 'No open-access PDF found',
+        'info',
+      );
+    } else if (result.status === 'error') {
+      this.notify(result.message ?? 'Could not find PDF', 'error');
+    }
+  }
+
+  async openSourceInBrowser(sourceId: string) {
+    const projectId = this.snapshot?.project.meta.id;
+    if (!projectId) return;
+    const opened = await this.run(() =>
+      window.maple.sources.openInBrowser(sourceId, projectId),
+    );
+    if (opened === null && projectId === this.snapshot?.project.meta.id) {
+      this.notify('No DOI or URL available for this source.', 'info');
+    }
   }
 
   async openLinkedNote(sourceId: string) {

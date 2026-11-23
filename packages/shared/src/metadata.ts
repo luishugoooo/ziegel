@@ -20,6 +20,7 @@ import {
 import type {
   MetadataConsolidationResult,
   MetadataLookupResult,
+  OpenAccessPdfCandidate,
   SourceAuthor,
   SourceItem,
   SourceType,
@@ -211,6 +212,7 @@ async function request(
   url: string,
   fetchImpl: Fetch,
   accept: string,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
   const headers = { Accept: accept };
   const options = {
@@ -224,8 +226,13 @@ async function request(
         }
       : headers,
   };
-  const fetchAttempt = () =>
-    fetchImpl(url, { ...options, signal: AbortSignal.timeout(8000) });
+  const fetchAttempt = () => {
+    const timeout = AbortSignal.timeout(8000);
+    const signal = externalSignal
+      ? AbortSignal.any([externalSignal, timeout])
+      : timeout;
+    return fetchImpl(url, { ...options, signal });
+  };
   let response = await fetchAttempt();
   const crossref = url.startsWith('https://api.crossref.org/');
   for (
@@ -1489,18 +1496,23 @@ export async function searchOpenAlexByTitle(
     .map(({ metadata }) => metadata);
 }
 
-async function europePmc(query: string, fetchImpl: Fetch): Promise<Data[]> {
+async function europePmc(
+  query: string,
+  fetchImpl: Fetch,
+  signal?: AbortSignal,
+): Promise<Data[]> {
   const response = await request(
     `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${query}&format=json&resultType=core`,
     fetchImpl,
     'application/json',
+    signal,
   );
   return list(record(record(await response.json()).resultList).result).map(
     record,
   );
 }
 
-function europePmcPdf(entry: Data): string | undefined {
+function europePmcPdfs(entry: Data): string[] {
   return list(record(entry.fullTextUrlList).fullTextUrl)
     .map(record)
     .filter(
@@ -1509,7 +1521,11 @@ function europePmcPdf(entry: Data): string | undefined {
         !/subscription|paid|restricted/i.test(clean(url.availability) ?? ''),
     )
     .map((url) => httpUrl(clean(url.url))?.href)
-    .find(Boolean);
+    .filter((href): href is string => Boolean(href));
+}
+
+function europePmcPdf(entry: Data): string | undefined {
+  return europePmcPdfs(entry)[0];
 }
 
 export async function resolvePubmed(
@@ -1558,44 +1574,157 @@ export async function resolvePubmed(
   );
 }
 
-export async function findOpenAccessPdf(
+export function sourceOpenUrl(source: Partial<SourceItem>): string | undefined {
+  const doi = extractDoi(source.doi ?? '');
+  if (doi) return `https://doi.org/${encodeURI(doi)}`;
+  const arxivId = extractArxivId(source.arxivId ?? '');
+  if (arxivId) return `https://arxiv.org/abs/${encodeURIComponent(arxivId)}`;
+  const pmcid = extractPmcid(source.pmcid ?? '');
+  if (pmcid) return `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/`;
+  const pmid = extractPmid(source.pmid ?? '');
+  if (pmid) return `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`;
+  return httpUrl(source.url)?.href;
+}
+
+export interface OpenAccessPdfOptions {
+  consolidationPdfUrl?: string;
+  tried?: ReadonlySet<string>;
+  signal?: AbortSignal;
+}
+
+/**
+ * Lazily yields deduplicated Open Access PDF candidates for a source,
+ * querying each external provider at most once and stopping as soon as the
+ * caller succeeds or aborts.
+ */
+export async function* listOpenAccessPdfCandidates(
   source: Partial<SourceItem>,
   fetchImpl: Fetch = globalThis.fetch,
-  tried: ReadonlySet<string> = new Set(),
-): Promise<string | undefined> {
+  options: OpenAccessPdfOptions = {},
+): AsyncGenerator<OpenAccessPdfCandidate> {
+  const seen = new Set<string>(options.tried);
+  const { signal } = options;
+  if (signal?.aborted) return;
+  const accept = (url: string | undefined): string | undefined => {
+    if (signal?.aborted) return;
+    const normalized = httpUrl(url)?.href;
+    if (!normalized || seen.has(normalized)) return undefined;
+    seen.add(normalized);
+    return normalized;
+  };
+
   const arxivId = [source.arxivId, source.doi, source.url]
     .map((id) => extractArxivId(id ?? ''))
     .find(Boolean);
-  const arxivPdf = arxivId && `https://arxiv.org/pdf/${arxivId}.pdf`;
-  if (arxivPdf && !tried.has(arxivPdf)) return arxivPdf;
+  if (arxivId) {
+    const arxivPdf = accept(`https://arxiv.org/pdf/${arxivId}.pdf`);
+    if (arxivPdf) {
+      yield {
+        url: arxivPdf,
+        provider: 'arxiv',
+        version: arxivId.match(/v\d+$/i)?.[0],
+        identifier: arxivId,
+      };
+    }
+  }
+
+  if (options.consolidationPdfUrl) {
+    const direct = accept(options.consolidationPdfUrl);
+    if (direct) {
+      yield {
+        url: direct,
+        provider: 'consolidation',
+        identifier: extractDoi(source.doi ?? '') ?? arxivId ?? undefined,
+      };
+    }
+  }
+
   const doi = extractDoi(source.doi ?? '');
-  if (doi) {
+  const pmid = extractPmid(source.pmid ?? source.url ?? '');
+  const pmcid = extractPmcid(source.pmcid ?? source.url ?? '');
+  let queriedEuropePmc = false;
+
+  const queryEuropePmc = async (query: string) => {
+    queriedEuropePmc = true;
+    const entries = await europePmc(query, fetchImpl, signal).catch(() => []);
+    const urls: string[] = [];
+    for (const entry of entries) {
+      for (const pdf of europePmcPdfs(entry)) {
+        const next = accept(pdf);
+        if (next) urls.push(next);
+      }
+    }
+    return urls;
+  };
+
+  if (!signal?.aborted && (pmcid || pmid)) {
+    const query = pmcid ? `PMCID:${pmcid}` : `EXT_ID:${pmid}`;
+    for (const url of await queryEuropePmc(query)) {
+      yield {
+        url,
+        provider: 'europepmc',
+        identifier: pmcid ?? pmid ?? undefined,
+      };
+    }
+  }
+
+  if (!signal?.aborted && doi) {
     try {
       const response = await request(
         `https://api.openalex.org/works/https://doi.org/${doi.split('/').map(encodeURIComponent).join('/')}`,
         fetchImpl,
         'application/json',
+        signal,
       );
-      const pdf = httpUrl(
-        clean(record(record(await response.json()).best_oa_location).pdf_url),
-      )?.href;
-      if (pdf && !tried.has(pdf)) return pdf;
+      const work = record(await response.json());
+      const bestOa = record(work.best_oa_location);
+      const bestUrl = accept(clean(bestOa.pdf_url));
+      if (bestUrl) {
+        yield {
+          url: bestUrl,
+          provider: 'openalex',
+          version: clean(bestOa.version),
+          identifier: doi,
+        };
+      }
+      for (const rawLocation of list(work.locations)) {
+        const loc = record(rawLocation);
+        if (loc.is_oa === false) continue;
+        const locUrl = accept(clean(loc.pdf_url));
+        if (locUrl) {
+          yield {
+            url: locUrl,
+            provider: 'openalex',
+            version: clean(loc.version),
+            identifier: doi,
+          };
+        }
+      }
     } catch {
       // Europe PMC can still have a full-text URL.
     }
   }
-  const pmid = extractPmid(source.pmid ?? source.url ?? '');
-  const pmcid = extractPmcid(source.pmcid ?? source.url ?? '');
-  const query = pmid
-    ? `EXT_ID:${pmid}`
-    : pmcid
-      ? `PMCID:${pmcid}`
-      : doi
-        ? `DOI:${encodeURIComponent(doi)}`
-        : undefined;
-  if (query) {
-    const entries = await europePmc(query, fetchImpl).catch(() => []);
-    return entries.map(europePmcPdf).find((pdf) => pdf && !tried.has(pdf));
+
+  if (!signal?.aborted && !queriedEuropePmc && doi) {
+    for (const url of await queryEuropePmc(`DOI:${encodeURIComponent(doi)}`)) {
+      yield {
+        url,
+        provider: 'europepmc',
+        identifier: doi,
+      };
+    }
+  }
+}
+
+export async function findOpenAccessPdf(
+  source: Partial<SourceItem>,
+  fetchImpl: Fetch = globalThis.fetch,
+  tried: ReadonlySet<string> = new Set(),
+): Promise<string | undefined> {
+  for await (const candidate of listOpenAccessPdfCandidates(source, fetchImpl, {
+    tried,
+  })) {
+    return candidate.url;
   }
 }
 

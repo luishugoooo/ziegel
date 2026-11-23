@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppSettings } from '../shared/ipc';
@@ -6,6 +7,7 @@ import { atomicWrite, isMissing } from './project-files';
 export class SettingsStore {
   private readonly path: string;
   private queue = Promise.resolve();
+  private tokenRequest?: Promise<string>;
 
   constructor(userDataDir: string) {
     this.path = join(userDataDir, 'settings.json');
@@ -19,11 +21,27 @@ export class SettingsStore {
         noscoModelsPath: settings?.noscoModelsPath?.trim() || undefined,
         projectsDir: settings?.projectsDir?.trim() || undefined,
         setupCompleted: settings?.setupCompleted === true ? true : undefined,
+        connectorToken: settings?.connectorToken?.trim() || undefined,
       };
     } catch (error) {
       if (isMissing(error)) return {};
       throw error;
     }
+  }
+
+  async ensureConnectorToken(): Promise<string> {
+    this.tokenRequest ??= this.loadOrCreateToken().finally(() => {
+      this.tokenRequest = undefined;
+    });
+    return this.tokenRequest;
+  }
+
+  private async loadOrCreateToken(): Promise<string> {
+    const existing = (await this.get()).connectorToken;
+    if (existing) return existing;
+    const token = randomBytes(24).toString('base64url');
+    await this.update({ connectorToken: token });
+    return token;
   }
 
   update(changes: Partial<AppSettings>): Promise<AppSettings> {
@@ -34,8 +52,13 @@ export class SettingsStore {
         noscoModelsPath: merged.noscoModelsPath?.trim() || undefined,
         projectsDir: merged.projectsDir?.trim() || undefined,
         setupCompleted: merged.setupCompleted === true ? true : undefined,
+        connectorToken: merged.connectorToken?.trim() || undefined,
       };
-      await atomicWrite(this.path, `${JSON.stringify(settings, null, 2)}\n`);
+      await atomicWrite(
+        this.path,
+        `${JSON.stringify(settings, null, 2)}\n`,
+        0o600,
+      );
       return settings;
     });
     this.queue = pending.then(
