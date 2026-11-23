@@ -265,7 +265,42 @@ export class ToolchainManager {
 
   async getInstalledNoscoBinary(): Promise<string | undefined> {
     const path = this.getNoscoBinaryPath();
-    return (await isRegularFile(path)) ? path : undefined;
+    return (await isRegularFile(path)) ? path : this.getOlderNoscoBinary();
+  }
+
+  private async getOlderNoscoBinary(): Promise<string | undefined> {
+    const root = join(this.toolsDir, 'nosco');
+    const entries = await readdir(root, { withFileTypes: true }).catch(
+      (error: unknown) => {
+        if (isMissing(error)) return [];
+        throw error;
+      },
+    );
+    const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
+    const versions = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          /^v\d+\.\d+\.\d+$/.test(entry.name) &&
+          compareVersions(entry.name, this.manifest.noscoVersion) < 0,
+      )
+      .map((entry) => entry.name)
+      .sort((a, b) => compareVersions(b, a));
+    for (const version of versions) {
+      const path = join(root, version, basename(this.getNoscoBinaryPath()));
+      if (await isRegularFile(path)) return path;
+    }
+  }
+
+  async updateInstalledNosco(): Promise<boolean> {
+    if (!(await this.getOlderNoscoBinary())) return false;
+    if (
+      (await isRegularFile(this.getNoscoBinaryPath())) &&
+      (await detectNoscoModels(this.getNoscoModelsDir())) === 'full'
+    )
+      return false;
+    await this.install('nosco');
+    return true;
   }
 
   async getInstalledNoscoModelsDir(): Promise<string | undefined> {

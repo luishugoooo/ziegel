@@ -258,7 +258,18 @@ if (!app.requestSingleInstanceLock()) {
         defaultProjectsDir,
       );
       await connector.start();
-      if (!quitting) createWindow();
+      if (!quitting) {
+        createWindow();
+        void toolchains
+          .updateInstalledNosco()
+          .then((updated) => {
+            if (updated && !quitting)
+              return semanticIndex.indexProjectInBackground();
+          })
+          .catch((error: unknown) =>
+            console.warn('Maple Nosco update:', error),
+          );
+      }
     })
     .catch((error: unknown) => {
       console.error(error);

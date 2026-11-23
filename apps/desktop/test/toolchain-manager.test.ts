@@ -12,7 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   NOSCO_ALL_MODELS,
@@ -173,11 +173,11 @@ describe('ToolchainManager', () => {
     expect(events.at(-1)).toMatchObject({ tool: 'nosco', stage: 'error' });
   });
 
-  test('installs Nosco binary and full GROBID 0.9.1 models in one call and skips already-verified parts on retry', async () => {
+  test('updates existing managed Nosco and resumes a partial update', async () => {
     const noscoBinArchive = await createTarGz(
       'nosco-x86_64-unknown-linux-musl',
       {
-        nosco: makeFakeNoscoScript('nosco 0.1.0'),
+        nosco: makeFakeNoscoScript('nosco 0.2.1'),
         LICENSE: 'Apache-2.0',
         NOTICE: 'Nosco notice',
         'README.md': '# Nosco',
@@ -221,8 +221,20 @@ describe('ToolchainManager', () => {
       }) as typeof fetch,
     });
 
-    // First attempt installs binary, then fails on models download
-    await expect(manager.install('nosco')).rejects.toThrow(/HTTP 503/);
+    expect(await manager.updateInstalledNosco()).toBe(false);
+    expect(requests).toEqual([]);
+
+    const previousDir = join(manager.getToolsDir(), 'nosco', 'v0.2.0');
+    const previousBinary = join(
+      previousDir,
+      basename(manager.getNoscoBinaryPath()),
+    );
+    await mkdir(previousDir, { recursive: true });
+    await writeFile(previousBinary, makeFakeNoscoScript('nosco 0.2.0'));
+    expect(await manager.getInstalledNoscoBinary()).toBe(previousBinary);
+
+    // The update installs the binary, then fails on the models download.
+    await expect(manager.updateInstalledNosco()).rejects.toThrow(/HTTP 503/);
     expect(await manager.getInstalledNoscoBinary()).toBe(
       manager.getNoscoBinaryPath(),
     );
@@ -233,7 +245,8 @@ describe('ToolchainManager', () => {
     ]);
 
     // Second attempt skips already-verified binary and only downloads models
-    await manager.install('nosco');
+    expect(await manager.updateInstalledNosco()).toBe(true);
+    expect(await manager.updateInstalledNosco()).toBe(false);
     expect(requests).toEqual([
       'https://example.test/nosco-test.tar.gz',
       'https://example.test/nosco-models.tar.gz',

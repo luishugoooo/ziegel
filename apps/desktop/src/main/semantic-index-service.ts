@@ -458,6 +458,9 @@ export class SemanticIndexService {
         .map(async (source) => {
           const pdf = await this.resolvePdf(project, source);
           if (!pdf) return;
+          await this.inFlight
+            .get(`${project.path}:${pdf.sha256}`)
+            ?.result.catch(() => undefined);
           const cached = await this.readCachedIndex(active, pdf.sha256);
           if (!cached) {
             await this.index(project, source, false, active);
