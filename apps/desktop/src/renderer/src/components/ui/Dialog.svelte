@@ -12,6 +12,7 @@
   <Dialog.Portal>
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50" />
     <Dialog.Content
+      preventScroll={false}
       onEscapeKeydown={(event) => { if (busy) event.preventDefault(); }}
       onInteractOutside={(event) => { if (busy) event.preventDefault(); }}
       class={cn('maple-pop-in fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 grid-cols-1 rounded-lg border bg-popover text-popover-foreground shadow-dialog outline-none', compact ? 'gap-4 overflow-auto p-5' : 'overflow-visible', classes)}
