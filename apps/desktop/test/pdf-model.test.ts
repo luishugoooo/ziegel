@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   clampZoom,
+  highlightLineRects,
   MAX_ZOOM,
   MIN_ZOOM,
   stepZoom,
@@ -37,5 +38,42 @@ describe('pdf-model zoom helpers', () => {
     expect(stepZoom(100, -1)).toBe(90);
     expect(stepZoom(112, 1)).toBe(125);
     expect(stepZoom(112, -1)).toBe(110);
+  });
+});
+
+describe('PDF highlight geometry', () => {
+  function rect(x: number, y: number, width: number, height: number) {
+    return {
+      x: x / 1000,
+      y: y / 1600,
+      width: width / 1000,
+      height: height / 1600,
+    };
+  }
+
+  it('joins word gaps and overlapping span and glyph boxes on the same line', () => {
+    const start = rect(108, 850, 64, 29);
+    const span = rect(172, 852, 15, 25);
+    const glyphs = rect(172, 850, 15, 29);
+    const end = rect(189, 850, 98, 29);
+    const lines = highlightLineRects([start, span, glyphs, end], 1.6);
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ x: start.x, y: start.y });
+    expect(lines[0].width).toBeCloseTo(0.179, 10);
+    expect(lines[0].height).toBeCloseTo(start.height, 10);
+    expect(start).toEqual(rect(108, 850, 64, 29));
+  });
+
+  it('keeps separate columns and adjacent lines in selection order', () => {
+    const right = rect(500, 850, 90, 29);
+    const left = rect(108, 850, 90, 29);
+    const nextLine = rect(100, 880, 180, 29);
+
+    expect(highlightLineRects([right, left, nextLine], 1.6)).toEqual([
+      right,
+      left,
+      nextLine,
+    ]);
   });
 });

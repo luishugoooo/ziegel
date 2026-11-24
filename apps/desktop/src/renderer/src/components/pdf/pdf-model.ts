@@ -45,6 +45,39 @@ export function normalizedRects(
   });
 }
 
+export function highlightLineRects(
+  rects: HighlightRect[],
+  pageHeightToWidth: number,
+): HighlightRect[] {
+  const lines: { bounds: HighlightRect; firstIndex: number }[] = [];
+  const fragments = Array.from(rects.entries()).sort((a, b) => a[1].x - b[1].x);
+  // The PDF text layer can return both span and glyph boxes for one selection.
+  for (const [index, rect] of fragments) {
+    const bottom = rect.y + rect.height;
+    const line = lines.find(({ bounds }) => {
+      const tolerance = Math.min(bounds.height, rect.height) / 4;
+      return (
+        Math.abs(bounds.y - rect.y) <= tolerance &&
+        Math.abs(bounds.y + bounds.height - bottom) <= tolerance &&
+        rect.x <= bounds.x + bounds.width + tolerance * pageHeightToWidth
+      );
+    });
+    if (line) {
+      const { bounds } = line;
+      const top = Math.min(bounds.y, rect.y);
+      bounds.height = Math.max(bounds.y + bounds.height, bottom) - top;
+      bounds.y = top;
+      bounds.width = Math.max(bounds.width, rect.x + rect.width - bounds.x);
+      line.firstIndex = Math.min(line.firstIndex, index);
+    } else {
+      lines.push({ bounds: { ...rect }, firstIndex: index });
+    }
+  }
+  return lines
+    .sort((a, b) => a.firstIndex - b.firstIndex)
+    .map(({ bounds }) => bounds);
+}
+
 export function rotateRect(
   rect: HighlightRect,
   rotation: number,

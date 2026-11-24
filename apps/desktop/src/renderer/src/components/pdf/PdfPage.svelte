@@ -3,7 +3,7 @@
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
-  import { type FindHit, normalizedRects, observeNear, rectStyle, rotateRect } from './pdf-model';
+  import { type FindHit, highlightLineRects, normalizedRects, observeNear, rectStyle, rotateRect } from './pdf-model';
 
   import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, locateSnippetRects, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -32,6 +32,10 @@
   let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
   let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
+  let pageHeightToWidth = $derived.by(() => {
+    const { width, height } = page.getViewport({ scale: 1 });
+    return height / width;
+  });
   let visible = $state(false);
   let canvasReady = $state(false);
   let canvas = $state<HTMLCanvasElement>();
@@ -252,7 +256,8 @@
     {#if !thumbnail}
       <div class="hl-layer">
         {#each highlights as highlight (highlight.id)}
-          {#each highlight.rects as rect, index}
+          {@const lineRects = highlightLineRects(highlight.rects, pageHeightToWidth)}
+          {#each lineRects as rect, index}
             <button
               type="button"
               class="hl-rect"
