@@ -1,5 +1,8 @@
 import {
   abstractSearchChunk,
+  computeSearchTermIdf,
+  hasSearchPhrase,
+  normalizeSearchLimit,
   noteSearchChunk,
   type SemanticPdfIndex,
   type SemanticSearchChunk,
@@ -9,6 +12,7 @@ import {
   searchTokens,
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
+  zoneWeights,
 } from './nosco.js';
 import type { SourceItem } from './types.js';
 
@@ -17,6 +21,47 @@ interface IndexedChunk {
   text: string;
   unitOrder: number;
   zoneOrder: number;
+}
+
+interface Candidate {
+  id: number;
+  chunk: IndexedChunk;
+  zoneWeight: number;
+  weight: number;
+  count: number;
+}
+
+interface RankedCandidate {
+  id: number;
+  chunk: IndexedChunk;
+  zoneWeight: number;
+  score: number;
+}
+
+function compareRanked(a: RankedCandidate, b: RankedCandidate): number {
+  return (
+    b.score - a.score ||
+    Number(a.chunk.hit.zone === 'note') - Number(b.chunk.hit.zone === 'note') ||
+    a.chunk.unitOrder - b.chunk.unitOrder ||
+    a.chunk.zoneOrder - b.chunk.zoneOrder ||
+    a.id - b.id
+  );
+}
+
+function insertTopK(
+  top: RankedCandidate[],
+  candidate: RankedCandidate,
+  limit: number,
+): void {
+  if (top.length === limit && compareRanked(candidate, top[limit - 1]) >= 0) {
+    return;
+  }
+  let pos = top.length;
+  while (pos > 0 && compareRanked(candidate, top[pos - 1]) < 0) {
+    pos--;
+  }
+  top.splice(pos, 0, candidate);
+  if (top.length > limit) top.pop();
 }
 
 interface SourceChunks {
@@ -168,35 +213,178 @@ export class SemanticSearchIndex {
     query: string,
     options?: { zones?: SemanticSearchHit['zone'][]; limit?: number },
   ): SemanticSearchHit[] {
+    const limit = normalizeSearchLimit(options?.limit);
+    if (limit === 0 || this.chunks.size === 0) return [];
     const words = searchTokens(query).map(({ word }) => word);
+    if (!words.length) return [];
     const terms = new Set(words);
-    const zones = options?.zones && new Set(options.zones);
-    const candidates = new Set<number>();
-    for (const word of terms) {
-      for (const id of this.postings.get(word) ?? []) candidates.add(id);
+    const zones = options?.zones ? new Set(options.zones) : undefined;
+    if (zones && zones.size === 0) return [];
+
+    let maxZoneWeight = 0;
+    for (const [zone, weight] of Object.entries(zoneWeights)) {
+      if (
+        (!zones || zones.has(zone as SemanticSearchHit['zone'])) &&
+        weight > maxZoneWeight
+      ) {
+        maxZoneWeight = weight;
+      }
     }
-    const hits: Array<{
-      hit: SemanticSearchHit;
-      chunk: IndexedChunk;
-      id: number;
+    if (maxZoneWeight <= 0) return [];
+
+    const totalChunks = this.chunks.size;
+    // Order terms deterministically by (df ASC, word ASC) so posting accumulation and
+    // scoreSemanticSearchChunk sum IDF weights in the exact same floating-point order.
+    const orderedTerms = [...terms]
+      .map((word) => {
+        const ids = this.postings.get(word);
+        return { word, ids, df: ids?.size ?? 0 };
+      })
+      .sort((a, b) => a.df - b.df || (a.word < b.word ? -1 : 1));
+
+    const termWeights = new Map<string, number>();
+    const termPostings: Array<{
+      word: string;
+      weight: number;
+      ids: Set<number>;
     }> = [];
-    for (const id of candidates) {
-      const chunk = this.chunks.get(id);
-      if (!chunk || (zones && !zones.has(chunk.hit.zone))) continue;
-      const hit = scoreSemanticSearchChunk(chunk.hit, chunk.text, words, terms);
-      if (hit) hits.push({ hit, chunk, id });
+    let totalWeight = 0;
+    for (const { word, ids, df } of orderedTerms) {
+      const weight = computeSearchTermIdf(totalChunks, df);
+      termWeights.set(word, weight);
+      totalWeight += weight;
+      if (ids && df > 0) {
+        termPostings.push({ word, weight, ids });
+      }
     }
+    if (!termPostings.length || totalWeight <= 0) return [];
+
+    const termCount = termPostings.length;
+    const suffixWeight = new Float64Array(termCount + 1);
+    for (let i = termCount - 1; i >= 0; i--) {
+      suffixWeight[i] = suffixWeight[i + 1] + termPostings[i].weight;
+    }
+
+    const candidates = new Map<number, Candidate>();
+    let skipNewCandidates = false;
+
+    for (let i = 0; i < termCount; i++) {
+      const { weight, ids } = termPostings[i];
+      if (
+        !skipNewCandidates &&
+        i > 0 &&
+        candidates.size >= limit &&
+        ids.size > candidates.size
+      ) {
+        // Any unseen chunk missed termPostings[0], so it cannot earn the +0.75 phrase bonus.
+        const cutoff = maxZoneWeight * (suffixWeight[i] / totalWeight) + 1e-12;
+        let betterCount = 0;
+        for (const candidate of candidates.values()) {
+          const lowerBound =
+            candidate.zoneWeight * (candidate.weight / totalWeight);
+          if (lowerBound > cutoff && ++betterCount >= limit) {
+            skipNewCandidates = true;
+            break;
+          }
+        }
+      }
+
+      if (skipNewCandidates) {
+        for (const candidate of candidates.values()) {
+          if (ids.has(candidate.id)) {
+            candidate.weight += weight;
+            candidate.count += 1;
+          }
+        }
+        continue;
+      }
+
+      for (const id of ids) {
+        const existing = candidates.get(id);
+        if (existing) {
+          existing.weight += weight;
+          existing.count += 1;
+          continue;
+        }
+        const chunk = this.chunks.get(id);
+        if (!chunk || (zones && !zones.has(chunk.hit.zone))) continue;
+        candidates.set(id, {
+          id,
+          chunk,
+          zoneWeight: zoneWeights[chunk.hit.zone],
+          weight,
+          count: 1,
+        });
+      }
+    }
+
+    const canCheckPhrase = words.length > 1 && termCount === terms.size;
+    const topConfirmed: RankedCandidate[] = [];
+    const phraseCandidates: RankedCandidate[] = [];
+
+    for (const candidate of candidates.values()) {
+      const allTermsMatched = candidate.count === terms.size;
+      const coverage = allTermsMatched ? 1 : candidate.weight / totalWeight;
+      if (canCheckPhrase && allTermsMatched) {
+        phraseCandidates.push({
+          id: candidate.id,
+          chunk: candidate.chunk,
+          zoneWeight: candidate.zoneWeight,
+          score: candidate.zoneWeight * (coverage + 0.75),
+        });
+      } else {
+        insertTopK(
+          topConfirmed,
+          {
+            id: candidate.id,
+            chunk: candidate.chunk,
+            zoneWeight: candidate.zoneWeight,
+            score: candidate.zoneWeight * coverage,
+          },
+          limit,
+        );
+      }
+    }
+
+    if (phraseCandidates.length) {
+      phraseCandidates.sort(compareRanked);
+      for (const candidate of phraseCandidates) {
+        if (
+          topConfirmed.length === limit &&
+          compareRanked(candidate, topConfirmed[limit - 1]) >= 0
+        ) {
+          break;
+        }
+        const confirmedScore =
+          candidate.zoneWeight *
+          (hasSearchPhrase(candidate.chunk.text, words) ? 1.75 : 1);
+        insertTopK(
+          topConfirmed,
+          {
+            id: candidate.id,
+            chunk: candidate.chunk,
+            zoneWeight: candidate.zoneWeight,
+            score: confirmedScore,
+          },
+          limit,
+        );
+      }
+    }
+
     // Keep the scan's source, zone and document order when scores tie.
-    return hits
-      .sort(
-        (a, b) =>
-          b.hit.score - a.hit.score ||
-          Number(a.hit.zone === 'note') - Number(b.hit.zone === 'note') ||
-          a.chunk.unitOrder - b.chunk.unitOrder ||
-          a.chunk.zoneOrder - b.chunk.zoneOrder ||
-          a.id - b.id,
-      )
-      .slice(0, Math.max(0, options?.limit ?? 30))
-      .map(({ hit }) => hit);
+    // Materialize snippets only for the final top-K winners.
+    const results: SemanticSearchHit[] = [];
+    for (const entry of topConfirmed) {
+      const hit = scoreSemanticSearchChunk(
+        entry.chunk.hit,
+        entry.chunk.text,
+        words,
+        terms,
+        termWeights,
+        totalWeight,
+      );
+      if (hit) results.push(hit);
+    }
+    return results;
   }
 }

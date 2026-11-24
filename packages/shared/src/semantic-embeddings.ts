@@ -130,24 +130,139 @@ export function collectSourceEmbeddingInputs(
   return { title, items };
 }
 
+const QUERY_TOKEN_OVERHEAD = 4;
+const QUERY_FIT_TOLERANCE_TOKENS = 8;
+
+function isSurrogateSplit(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const curr = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff;
+}
+
+function floorCodePoint(text: string, index: number): number {
+  return isSurrogateSplit(text, index) ? index - 1 : index;
+}
+
+function ceilCodePoint(text: string, index: number): number {
+  return isSurrogateSplit(text, index) ? index + 1 : index;
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Exact exponential + binary prefix search for passage chunking.
+ * Preserves probe points on BMP/ASCII text so existing cached passage boundaries
+ * remain identical, while avoiding lone UTF-16 surrogates.
+ */
 async function fittingPrefix(
   s: string,
   maxTokens: number,
   fits: (prefix: string) => Promise<boolean>,
 ) {
-  // Most paragraphs/queries fit in one prompt. Avoid repeated tokenizer round trips.
+  if (!s.length) return 0;
+  // Most paragraphs fit in one prompt. Avoid repeated tokenizer round trips.
   if (s.length <= maxTokens * 4 && (await fits(s))) return s.length;
-  let low = 0,
-    high = 1;
-  while (high < s.length && (await fits(s.slice(0, high)))) {
-    low = high;
-    high *= 2;
+  let low = 0;
+  let high = 1;
+  while (high < s.length) {
+    const probe = ceilCodePoint(s, high);
+    if (probe >= s.length) {
+      high = s.length;
+      break;
+    }
+    if (!(await fits(s.slice(0, probe)))) {
+      high = probe;
+      break;
+    }
+    low = probe;
+    high = probe * 2;
   }
   high = Math.min(high, s.length);
   while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (await fits(s.slice(0, mid))) low = mid;
-    else high = mid - 1;
+    const rawMid = Math.ceil((low + high) / 2);
+    let mid = rawMid;
+    if (isSurrogateSplit(s, rawMid)) {
+      if (rawMid - 1 > low) mid = rawMid - 1;
+      else if (rawMid + 1 <= high) mid = rawMid + 1;
+      else break;
+    }
+    if (await fits(s.slice(0, mid))) {
+      low = mid;
+    } else {
+      high = floorCodePoint(s, mid - 1);
+    }
+  }
+  return low;
+}
+
+/**
+ * Safeguarded proportional interpolation for oversized queries.
+ * Converges in a few tokenizer calls while probing only valid code-point boundaries.
+ */
+async function fitQueryPrefix(
+  s: string,
+  maxTokens: number,
+  initialTokens: number,
+  countPrefix: (prefix: string) => Promise<number>,
+  toleranceTokens: number,
+): Promise<number> {
+  if (!s.length || initialTokens <= maxTokens) return s.length;
+  let low = 0;
+  let lowTokens = 0;
+  let high = s.length;
+  let highTokens = initialTokens;
+
+  while (low + 1 < high) {
+    let rawMid: number;
+    if (highTokens > lowTokens && high - low > 4) {
+      const ratio = (maxTokens - lowTokens) / (highTokens - lowTokens);
+      const clamped = Math.max(0.05, Math.min(0.95, ratio));
+      rawMid =
+        low +
+        Math.max(
+          1,
+          Math.min(high - low - 1, Math.round((high - low) * clamped)),
+        );
+    } else {
+      rawMid = Math.floor((low + high) / 2);
+    }
+    let mid = floorCodePoint(s, rawMid);
+    if (mid <= low) mid = ceilCodePoint(s, rawMid);
+    if (mid <= low || mid >= high) break;
+
+    const tokens = await countPrefix(s.slice(0, mid));
+    if (tokens <= maxTokens) {
+      low = mid;
+      lowTokens = tokens;
+      if (toleranceTokens > 0 && maxTokens - tokens <= toleranceTokens) {
+        return low;
+      }
+    } else {
+      high = mid;
+      highTokens = tokens;
+    }
   }
   return low;
 }
@@ -155,6 +270,11 @@ async function fittingPrefix(
 interface TokenBudgetOptions {
   maxTokens?: number;
   countTokens?: (text: string) => number | Promise<number>;
+  /**
+   * Opt-in shortcut for byte-fallback tokenizers (such as Gemma's via llama-server)
+   * guaranteed to emit at most `utf8ByteLength(text) + 4` tokens.
+   */
+  trustUtf8ByteBound?: boolean;
 }
 
 function resolveTokenBudget(options: TokenBudgetOptions) {
@@ -176,7 +296,7 @@ export async function fitEmbeddingQuery(
   const normalized = clean(query);
   const full = formatEmbeddingQuery(normalized);
   if (!normalized) return full;
-  // Short ASCII-like queries cannot exceed the 480-token budget; skip tokenizer round trips.
+  // Default estimator has no I/O cost; check it directly.
   if (
     !options.countTokens &&
     full.length <= max * 3 &&
@@ -184,22 +304,27 @@ export async function fitEmbeddingQuery(
   ) {
     return full;
   }
+  // When the runtime guarantees a byte-fallback tokenizer, skip /tokenize for queries
+  // that mathematically cannot exceed the token budget.
   if (
-    full.length <= Math.min(200, Math.floor(max / 2)) &&
-    !/[^\x20-\x7e]/.test(full)
+    options.trustUtf8ByteBound &&
+    utf8ByteLength(full) + QUERY_TOKEN_OVERHEAD <= max
   ) {
     return full;
   }
-  if ((await count(full)) <= max) return full;
-  const n = await fittingPrefix(
+  const fullTokens = await count(full);
+  if (fullTokens <= max) return full;
+  const n = await fitQueryPrefix(
     normalized,
     max,
-    async (s) => (await count(formatEmbeddingQuery(s))) <= max,
+    fullTokens,
+    async (s) => await count(formatEmbeddingQuery(s)),
+    Math.min(QUERY_FIT_TOLERANCE_TOKENS, Math.floor(max / 20)),
   );
   if (n <= 0) return formatEmbeddingQuery('');
   let end = n;
   if (n < normalized.length) {
-    const prefix = normalized.slice(0, n + 1);
+    const prefix = normalized.slice(0, ceilCodePoint(normalized, n + 1));
     const space = prefix.lastIndexOf(' ');
     if (space > 0) end = space;
   }
@@ -241,7 +366,7 @@ export async function buildSourceEmbeddingPassages(
       if (!n) throw Error('Token budget too small for passage prompt');
       let end = n;
       if (n < rest.length) {
-        const prefix = rest.slice(0, n + 1);
+        const prefix = rest.slice(0, ceilCodePoint(rest, n + 1));
         const sentence = prefix.match(/^.*[.!?](?=\s)/u)?.[0];
         end = sentence?.length || prefix.lastIndexOf(' ');
         if (end <= 0) end = n;
@@ -315,11 +440,15 @@ function dedupeLexicalAgainstVector<TLex extends SemanticSearchHit>(
   );
 }
 
+function isStrongLexicalHit(hit: SemanticSearchHit): boolean {
+  return hit.score >= LEXICAL_STRONG_SCORE && hit.fullCoverage !== false;
+}
+
 /**
  * Balances lexical and semantic PDF hits:
  * - Filters semantic hits by `EMBEDDING_MIN_SCORE` and a relative dropoff from the top hit.
  * - Promotes semantic hits above lexical hits when no full-coverage lexical hit exists
- *   (`score < LEXICAL_STRONG_SCORE`) and semantic confidence is strong (`>= SEMANTIC_PROMOTE_SCORE`,
+ *   and semantic confidence is strong (`>= SEMANTIC_PROMOTE_SCORE`,
  *   or when lexical returned no PDF hits at all).
  * - When full-coverage lexical hits exist alongside unique semantic hits, trims weak partial
  *   lexical tail hits so semantic results remain reachable instead of buried off-screen.
@@ -342,10 +471,10 @@ export function balancePdfSearchHits<
   const prunedVec =
     bestVec > 0 ? validVec.filter((hit) => hit.score >= floor) : [];
 
-  const bestLex = lexicalHits[0]?.score ?? 0;
+  const strongLex = lexicalHits.filter(isStrongLexicalHit);
   const semanticFirst =
     prunedVec.length > 0 &&
-    bestLex < LEXICAL_STRONG_SCORE &&
+    strongLex.length === 0 &&
     (lexicalHits.length === 0 || bestVec >= SEMANTIC_PROMOTE_SCORE);
 
   if (semanticFirst) {
@@ -361,9 +490,6 @@ export function balancePdfSearchHits<
     };
   }
 
-  const strongLex = lexicalHits.filter(
-    (hit) => hit.score >= LEXICAL_STRONG_SCORE,
-  );
   if (strongLex.length > 0) {
     const primaryLex = strongLex.slice(0, MAX_PRIMARY_LEXICAL_WITH_SEMANTIC);
     const secondarySem = dedupeVectorAgainstLexical(

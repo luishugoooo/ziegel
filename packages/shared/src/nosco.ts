@@ -1332,6 +1332,7 @@ export interface SemanticSearchHit {
   bboxes?: NoscoBBox[];
   snippet: string;
   score: number;
+  fullCoverage?: boolean;
 }
 
 export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
@@ -1375,17 +1376,55 @@ export type SemanticSearchChunk = Omit<SemanticSearchHit, 'snippet' | 'score'>;
 
 type VisitSearchChunk = (hit: SemanticSearchChunk, content?: string) => void;
 
+export function computeSearchTermIdf(
+  totalChunks: number,
+  docFreq: number,
+): number {
+  const n = Math.max(totalChunks, docFreq);
+  return Math.log(1 + (n - docFreq + 0.5) / (docFreq + 0.5));
+}
+
+export function normalizeSearchLimit(limit?: number): number {
+  if (limit === undefined) return 30;
+  if (Number.isNaN(limit) || limit <= 0) return 0;
+  return Number.isFinite(limit) ? Math.trunc(limit) : Number.MAX_SAFE_INTEGER;
+}
+
+export function hasSearchPhrase(
+  text: string,
+  words: readonly string[],
+): boolean {
+  if (words.length <= 1) return false;
+  const tokens = searchTokens(text);
+  for (let i = 0; i <= tokens.length - words.length; i++) {
+    if (tokens[i].word !== words[0]) continue;
+    let matched = true;
+    for (let j = 1; j < words.length; j++) {
+      if (tokens[i + j].word !== words[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
 export function scoreSemanticSearchChunk(
   hit: SemanticSearchChunk,
   text: string,
   words: string[],
   terms: ReadonlySet<string>,
+  termWeights?: ReadonlyMap<string, number>,
+  totalWeight?: number,
 ): SemanticSearchHit | undefined {
   const tokens = searchTokens(text);
   const matched = tokens.filter(({ word }) => terms.has(word));
   if (!matched.length) return undefined;
+  const matchedTerms = new Set(matched.map(({ word }) => word));
+  const allTermsMatched = matchedTerms.size === terms.size;
   const phrase =
-    words.length > 1
+    words.length > 1 && allTermsMatched
       ? tokens.findIndex(
           ({ word }, index) =>
             word === words[0] &&
@@ -1394,13 +1433,48 @@ export function scoreSemanticSearchChunk(
             ),
         )
       : -1;
-  const coverage = new Set(matched.map(({ word }) => word)).size / terms.size;
+  let coverage: number;
+  if (allTermsMatched) {
+    coverage = 1;
+  } else if (termWeights) {
+    // Accumulate in termWeights insertion order so scores are independent of document word order.
+    let matchedWeight = 0;
+    let denom = totalWeight ?? 0;
+    const computeDenom = denom <= 0;
+    for (const [word, weight] of termWeights) {
+      if (computeDenom && terms.has(word)) denom += weight;
+      if (matchedTerms.has(word)) matchedWeight += weight;
+    }
+    for (const word of terms) {
+      if (termWeights.has(word)) continue;
+      if (computeDenom) denom += 1;
+      if (matchedTerms.has(word)) matchedWeight += 1;
+    }
+    coverage = denom > 0 ? matchedWeight / denom : 0;
+  } else {
+    coverage = matchedTerms.size / terms.size;
+  }
   const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
-  const anchor = phrase >= 0 ? tokens[phrase] : matched[0];
-  const end = phrase >= 0 ? tokens[phrase + words.length - 1] : anchor;
+  let anchor = matched[0];
+  let end = anchor;
+  if (phrase >= 0) {
+    anchor = tokens[phrase];
+    end = tokens[phrase + words.length - 1];
+  } else if (termWeights) {
+    let bestWeight = termWeights.get(anchor.word) ?? 1;
+    for (let i = 1; i < matched.length; i++) {
+      const weight = termWeights.get(matched[i].word) ?? 1;
+      if (weight > bestWeight) {
+        bestWeight = weight;
+        anchor = matched[i];
+      }
+    }
+    end = anchor;
+  }
   return {
     ...hit,
     score,
+    fullCoverage: allTermsMatched,
     snippet: centeredSnippet(
       text,
       anchor.index,
@@ -1569,30 +1643,66 @@ export function searchSemanticProject(
     limit?: number;
   },
 ): SemanticSearchHit[] {
+  const limit = normalizeSearchLimit(options?.limit);
+  if (limit === 0) return [];
   const words = searchTokens(query).map(({ word }) => word);
   if (!words.length) return [];
   const terms = new Set(words);
   const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
-  const hits: SemanticSearchHit[] = [];
-  function search(chunk: SemanticSearchChunk, content?: string) {
-    if (!content || !zones.has(chunk.zone)) return;
-    const text = content.replace(/\s+/g, ' ').trim();
-    const hit = scoreSemanticSearchChunk(chunk, text, words, terms);
-    if (hit) hits.push(hit);
+  if (!zones.size) return [];
+  const entries: Array<{ chunk: SemanticSearchChunk; text: string }> = [];
+  const docFreq = new Map<string, number>();
+  let totalChunks = 0;
+  function collect(chunk: SemanticSearchChunk, content?: string) {
+    const text = content?.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const tokens = searchTokens(text);
+    if (!tokens.length) return;
+    totalChunks++;
+    const seen = new Set<string>();
+    for (const { word } of tokens) {
+      if (terms.has(word) && !seen.has(word)) {
+        seen.add(word);
+        docFreq.set(word, (docFreq.get(word) ?? 0) + 1);
+      }
+    }
+    if (seen.size > 0 && zones.has(chunk.zone)) {
+      entries.push({ chunk, text });
+    }
   }
   for (const source of sources) {
     const doc = indicesBySourceId[source.id]?.document;
-    search(
+    collect(
       abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
       doc?.header.abstract_text || source.abstract,
     );
-    if (doc) visitPdfSearchChunks(source, doc, search);
-    visitHighlightSearchChunks(source, search);
+    if (doc) visitPdfSearchChunks(source, doc, collect);
+    visitHighlightSearchChunks(source, collect);
   }
   for (const note of options?.notes ?? []) {
-    search(noteSearchChunk(note), note.content);
+    collect(noteSearchChunk(note), note.content);
   }
-  return hits
-    .sort((a, b) => b.score - a.score)
-    .slice(0, Math.max(0, options?.limit ?? 30));
+  const orderedTerms = [...terms].sort(
+    (a, b) => (docFreq.get(a) ?? 0) - (docFreq.get(b) ?? 0) || (a < b ? -1 : 1),
+  );
+  const termWeights = new Map<string, number>();
+  let totalWeight = 0;
+  for (const word of orderedTerms) {
+    const weight = computeSearchTermIdf(totalChunks, docFreq.get(word) ?? 0);
+    termWeights.set(word, weight);
+    totalWeight += weight;
+  }
+  const hits: SemanticSearchHit[] = [];
+  for (const { chunk, text } of entries) {
+    const hit = scoreSemanticSearchChunk(
+      chunk,
+      text,
+      words,
+      terms,
+      termWeights,
+      totalWeight,
+    );
+    if (hit) hits.push(hit);
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }

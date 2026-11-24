@@ -1025,6 +1025,7 @@ export class EmbeddingIndexService {
       const formatted = await fitEmbeddingQuery(query, {
         countTokens: (text) =>
           this.options.runtime.countTokens(text, { signal }),
+        trustUtf8ByteBound: true,
       });
       signal.throwIfAborted();
       const [rawVector] = await this.options.runtime.embed([formatted], {

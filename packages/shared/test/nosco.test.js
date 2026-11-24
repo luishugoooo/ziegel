@@ -1020,3 +1020,86 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
   expect(consolidated.upgraded).toBe(true);
   expect(consolidated.pdfUrl).toBe('https://www.nber.org/chapters/c8024.pdf');
 });
+
+test('semantic search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
+  const searchIndex = new SemanticSearchIndex();
+  const sources = [];
+  const indices = {};
+  // Create enough chunks containing common words to trigger posting-list skipping (limit=5).
+  for (let i = 0; i < 40; i++) {
+    const id = `paper-${i}`;
+    const paper = source(id, { title: `Paper ${i}` });
+    const body =
+      i === 17
+        ? `${'the noise of the study in the system with common words '.repeat(8)}matryoshka quantization${' trailing filler words'.repeat(8)}`
+        : i < 10
+          ? `how the system works with attention in the model for paper ${i}`
+          : `the analysis of the method in the paper with results for case ${i}`;
+    const pdf = index({
+      body: [{ title: 'Body', elements: [paragraph(body, 1, 10)] }],
+      figures:
+        i === 17
+          ? [
+              {
+                // All query terms present out of order -> no phrase bonus -> exact 1.15 boundary.
+                caption: 'works quantization matryoshka attention the how',
+                bboxes: [box(2, 10)],
+              },
+            ]
+          : [],
+    });
+    sources.push(paper);
+    indices[id] = pdf;
+    searchIndex.setSource(paper, pdf);
+  }
+
+  const query = 'how the attention matryoshka quantization works';
+  const indexHits = searchIndex.search(query, { limit: 5 });
+  const scanHits = searchSemanticProject(query, sources, indices, { limit: 5 });
+  expect(indexHits).toEqual(scanHits);
+  // Full-coverage caption hit without phrase bonus lands on exact LEXICAL_STRONG_SCORE (1.15).
+  expect(indexHits[0].zone).toBe('caption');
+  expect(indexHits[0].score).toBe(1.15);
+  expect(indexHits[0].fullCoverage).toBe(true);
+  // Body chunk with the two rare terms beats chunks matching 4+ common words.
+  expect(indexHits[1].sourceId).toBe('paper-17');
+  expect(indexHits[1].zone).toBe('body');
+  expect(indexHits[1].fullCoverage).toBe(false);
+  // Non-phrase snippet anchors on the rare domain term instead of an early stopword.
+  expect(indexHits[1].snippet).toContain('matryoshka');
+  // NaN limit normalizes to zero hits like slice(0, NaN) and scan.
+  expect(searchIndex.search(query, { limit: Number.NaN })).toEqual([]);
+  expect(
+    searchSemanticProject(query, sources, indices, { limit: Number.NaN }),
+  ).toEqual([]);
+});
+
+test('semantic search maintains exact floating-point score parity independent of document word order', () => {
+  const searchIndex = new SemanticSearchIndex();
+  const notes = [
+    { path: 'notes/1.md', title: '1', content: 'a b c' },
+    { path: 'notes/2.md', title: '2', content: 'c b a' },
+    { path: 'notes/3.md', title: '3', content: 'b c' },
+    { path: 'notes/4.md', title: '4', content: 'c' },
+    { path: 'notes/5.md', title: '5', content: 'c' },
+    { path: 'notes/6.md', title: '6', content: 'filler' },
+  ];
+  for (const note of notes) searchIndex.setNote(note);
+
+  for (const limit of [1, 2, 10]) {
+    const indexHits = searchIndex.search('a b c missing', { limit });
+    const scanHits = searchSemanticProject(
+      'a b c missing',
+      [],
+      {},
+      {
+        notes,
+        limit,
+      },
+    );
+    expect(indexHits).toEqual(scanHits);
+    for (let i = 1; i < indexHits.length; i++) {
+      expect(indexHits[i - 1].score).toBeGreaterThanOrEqual(indexHits[i].score);
+    }
+  }
+});

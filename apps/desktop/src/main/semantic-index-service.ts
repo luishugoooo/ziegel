@@ -553,9 +553,26 @@ export class SemanticIndexService {
       ]);
       if (this.active !== active || revision !== active.searchRevision)
         continue;
-      for (const [i, source] of sources.entries())
+      for (const [i, source] of sources.entries()) {
         search.setSource(source, indices[i]);
-      for (const note of notes) search.setNote(note);
+        if ((i + 1) % 4 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (this.active !== active || revision !== active.searchRevision)
+            break;
+        }
+      }
+      if (this.active !== active || revision !== active.searchRevision)
+        continue;
+      for (const [i, note] of notes.entries()) {
+        search.setNote(note);
+        if ((i + 1) % 20 === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          if (this.active !== active || revision !== active.searchRevision)
+            break;
+        }
+      }
+      if (this.active !== active || revision !== active.searchRevision)
+        continue;
       active.search = search;
     }
   }

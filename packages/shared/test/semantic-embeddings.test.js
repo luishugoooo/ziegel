@@ -4,6 +4,7 @@ import {
   buildSourceEmbeddingPassages,
   collectSourceEmbeddingInputs,
   EMBEDDING_MIN_SCORE,
+  fitEmbeddingQuery,
   formatEmbeddingPassage,
   formatEmbeddingQuery,
   LEXICAL_STRONG_SCORE,
@@ -191,4 +192,87 @@ test('balancePdfSearchHits does not promote borderline semantic hits above parti
   const noLex = balancePdfSearchHits([], vector);
   expect(noLex.semanticFirst).toBe(true);
   expect(noLex.semanticHits.map((h) => h.id)).toEqual(['vec:s1:body:9']);
+});
+
+test('balancePdfSearchHits promotes strong semantic hits over high-IDF partial lexical hits', () => {
+  const partialHighIdf = lex('s1:abstract', 1.384, {
+    zone: 'abstract',
+    fullCoverage: false,
+  });
+  const balanced = balancePdfSearchHits(
+    [partialHighIdf],
+    [vec('s1:body:9', 0.84, ['s1:body:9'])],
+  );
+  expect(balanced.semanticFirst).toBe(true);
+  expect(balanced.semanticHits.map((h) => h.id)).toEqual(['vec:s1:body:9']);
+  expect(balanced.lexicalHits.map((h) => h.id)).toEqual(['s1:abstract']);
+});
+
+test('fitEmbeddingQuery respects custom tokenizers, supports opt-in UTF-8 fast path, and avoids surrogate splits', async () => {
+  let calls = 0;
+  const countTokens = async (text) => {
+    calls++;
+    return Math.ceil(text.length / 4) + 4;
+  };
+
+  // Without trustUtf8ByteBound, custom tokenizers are never bypassed.
+  let doubleCalls = 0;
+  const doubleFitted = await fitEmbeddingQuery('a'.repeat(240), {
+    countTokens: async (text) => {
+      doubleCalls++;
+      return 2 * text.length;
+    },
+  });
+  expect(doubleCalls).toBeGreaterThan(0);
+  expect(2 * doubleFitted.length).toBeLessThanOrEqual(480);
+
+  // With trustUtf8ByteBound, medium-long ASCII (~350 chars) and non-ASCII queries skip /tokenize.
+  const longishAscii = 'how does attention scale with sequence length '
+    .repeat(7)
+    .trim();
+  expect(
+    await fitEmbeddingQuery(longishAscii, {
+      countTokens,
+      trustUtf8ByteBound: true,
+    }),
+  ).toBe(formatEmbeddingQuery(longishAscii));
+  expect(
+    await fitEmbeddingQuery('über attention — scaling naïve café', {
+      countTokens,
+      trustUtf8ByteBound: true,
+    }),
+  ).toBe(formatEmbeddingQuery('über attention — scaling naïve café'));
+  expect(calls).toBe(0);
+
+  // Oversized pasted query (>480 tokens) converges in a small handful of tokenizer calls.
+  const hugeQuery = 'transformer attention scaling '.repeat(90).trim();
+  const fitted = await fitEmbeddingQuery(hugeQuery, {
+    countTokens,
+    trustUtf8ByteBound: true,
+  });
+  expect(calls).toBeGreaterThan(0);
+  expect(calls).toBeLessThanOrEqual(6);
+  expect(Math.ceil(fitted.length / 4) + 4).toBeLessThanOrEqual(480);
+  expect(fitted.startsWith('task: search result | query: transformer')).toBe(
+    true,
+  );
+  // Snapped cleanly on a word boundary.
+  expect(
+    fitted.endsWith('transformer') ||
+      fitted.endsWith('attention') ||
+      fitted.endsWith('scaling'),
+  ).toBe(true);
+
+  // Surrogate pairs (e.g. emoji) are never split during probing or truncation.
+  const emojiQuery = '😀'.repeat(60);
+  const emojiFitted = await fitEmbeddingQuery(emojiQuery, {
+    maxTokens: 60,
+    countTokens: async (text) => {
+      // Fail immediately if any probe splits a UTF-16 surrogate pair.
+      expect(text.isWellFormed()).toBe(true);
+      return text.length;
+    },
+  });
+  expect(emojiFitted.isWellFormed()).toBe(true);
+  expect(emojiFitted.length).toBeLessThanOrEqual(60);
 });
