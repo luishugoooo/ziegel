@@ -19,3 +19,6 @@
 
 ### Workhorses (Efficient models that do clearly defined implementation work and chores, also good for small-scale computer use/live testing)
 - Terra 6.1 Medium
+
+## Cross-repository
+- If a change belongs into the nosco repository, patch it there instead of working around it in Maple.
