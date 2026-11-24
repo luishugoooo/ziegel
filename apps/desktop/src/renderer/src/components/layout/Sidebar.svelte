@@ -9,8 +9,8 @@
 
 <script lang="ts">
   import type { Collection, NoteSummary } from '@maple/shared';
-  import { ContextMenu } from 'bits-ui';
-  import { ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
+  import { ContextMenu, DropdownMenu as SortMenu } from 'bits-ui';
+  import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import {
@@ -29,6 +29,7 @@
     hasOsFiles,
     hasPdfFiles,
   } from '../../lib/pdf-drop';
+  import { compareSidebarEntries, isSidebarSort, type SidebarSort, sidebarSortOptions } from '../../lib/sidebar-sort';
   import { collectionPath, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import {
@@ -74,6 +75,25 @@
   } = $props();
 
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
+  type Section = (typeof sections)[number]['id'];
+  const sort = $state({
+    sources: readSort('sources'),
+    notes: readSort('notes'),
+    typst: readSort('typst'),
+  });
+  const sortOptions = Object.keys(sidebarSortOptions) as SidebarSort[];
+
+  function readSort(section: Section): SidebarSort {
+    const value = localStorage.getItem(`maple.sidebarSort.${section}`);
+    return isSidebarSort(value) ? value : 'ascending';
+  }
+
+  function setSort(section: Section, value: string) {
+    if (!isSidebarSort(value)) return;
+    sort[section] = value;
+    localStorage.setItem(`maple.sidebarSort.${section}`, value);
+  }
+
   const expanded = $state({ sources: true, notes: true, typst: true });
   let collapsed = $state<Record<string, boolean>>({});
   let pdfDropTarget = $state<string | null>(null);
@@ -90,29 +110,35 @@
   let startWidth = 0;
   let startX = 0;
   let collections = $derived(workbench.snapshot?.project.collections ?? []);
-  let noteCollections = $derived(workbench.snapshot?.project.noteCollections ?? []);
-  let sources = $derived(workbench.snapshot?.project.sources ?? []);
-  let notes = $derived(workbench.snapshot?.notes ?? []);
+  let sourceCollections = $derived([...collections].sort((a, b) =>
+    compareSidebarEntries(sort.sources, a.name, b.name),
+  ));
+  let noteCollections = $derived([...(workbench.snapshot?.project.noteCollections ?? [])].sort((a, b) =>
+    compareSidebarEntries(sort.notes, a.name, b.name),
+  ));
+  let sources = $derived([...(workbench.snapshot?.project.sources ?? [])].sort((a, b) =>
+    compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
+  ));
+  let notes = $derived([...(workbench.snapshot?.notes ?? [])].sort((a, b) =>
+    compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
+  ));
   let visibleMirrored = $derived(visibleMirroredCollectionIds(collections, notes));
-  let rootMirroredCollections = $derived(
-    collections.filter(
-      (collection) =>
-        visibleMirrored.has(collection.id) &&
-        !collections.some(({ id }) => id === collection.parentId),
-    ),
-  );
-  let rootNoteCollections = $derived(
-    noteCollections.filter(
-      (collection) =>
-        !noteCollections.some(({ id }) => id === collection.parentId),
-    ),
-  );
+  let mirroredCollections = $derived(collections.filter(({ id }) => visibleMirrored.has(id)).sort((a, b) =>
+    compareSidebarEntries(sort.notes, a.name, b.name),
+  ));
+  let rootNoteCollections = $derived([
+    ...mirroredCollections.filter(({ parentId }) => !collections.some(({ id }) => id === parentId))
+      .map((collection) => ({ collection, mirrored: true })),
+    ...noteCollections.filter(({ parentId }) => !noteCollections.some(({ id }) => id === parentId))
+      .map((collection) => ({ collection, mirrored: false })),
+  ].sort((a, b) => compareSidebarEntries(sort.notes, a.collection.name, b.collection.name)));
   let looseNotes = $derived(unfiledNotes(notes, collections, noteCollections));
   let typstTree = $derived(
     buildTypstTree(
       workbench.snapshot?.typstFiles ?? [],
       workbench.snapshot?.typstAssets ?? [],
       workbench.snapshot?.typstFolders ?? [],
+      sort.typst,
     ),
   );
   let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
@@ -338,7 +364,7 @@
           title={collection.name}
           aria-expanded={open}
           class={cn('maple-sidebar-row', draggedOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
-          style:padding-left={`${8 + level * 12}px`}
+          style:--sidebar-depth={level}
           onclick={() => { collapsed[collection.id] = open; }}
           ondragover={(event) => dragSource(event, collection.id)}
           ondragleave={(event) => { draggedOver = null; leavePdf(event, collection.id); }}
@@ -362,12 +388,14 @@
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
-    {#each collections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-      {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
-    {/each}
-    {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
-      <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
-    {/each}
+    <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+      {#each sourceCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+        {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
+      {/each}
+      {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
+        <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -384,7 +412,7 @@
           title={mirrored ? `${collection.name} (mirrored from Sources)` : collection.name}
           aria-expanded={open}
           class={cn('maple-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
-          style:padding-left={`${8 + level * 12}px`}
+          style:--sidebar-depth={level}
           onclick={() => { collapsed[key] = open; }}
           ondragover={(event) => dragNote(event, collection.id)}
           ondragleave={() => { draggedNoteOver = null; }}
@@ -409,18 +437,20 @@
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
-    {#if mirrored}
-      {#each collections.filter((child) => child.parentId === collection.id && visibleMirrored.has(child.id) && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], true)}
+    <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+      {#if mirrored}
+        {#each mirroredCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+          {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], true)}
+        {/each}
+      {:else}
+        {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+          {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], false)}
+        {/each}
+      {/if}
+      {#each notesInCollection(notes, collection.id) as note (note.path)}
+        <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {mirrored} {renameNote} {deleteNote} />
       {/each}
-    {:else}
-      {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], false)}
-      {/each}
-    {/if}
-    {#each notesInCollection(notes, collection.id) as note (note.path)}
-      <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {mirrored} {renameNote} {deleteNote} />
-    {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -439,7 +469,7 @@
             aria-expanded={open}
             draggable="true"
             class={cn('maple-sidebar-row', typstDropTarget === node.path && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
-            style:padding-left={`${8 + level * 12}px`}
+            style:--sidebar-depth={level}
             onclick={() => { collapsed[key] = open; }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
@@ -467,10 +497,12 @@
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
-    {#if open}
-      {#each node.children as child (child.path)}
-        {@render typstNodeRow(child, level + 1)}
-      {/each}
+    {#if open && node.children.length}
+      <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+        {#each node.children as child (child.path)}
+          {@render typstNodeRow(child, level + 1)}
+        {/each}
+      </div>
     {/if}
   {:else if node.kind === 'typst'}
     {@const tab = { kind: 'typst' as const, filePath: node.path }}
@@ -482,8 +514,8 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
-            style:padding-left={`${8 + level * 12}px`}
+            class={cn('maple-sidebar-row maple-sidebar-leaf', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+            style:--sidebar-depth={level}
             onclick={() => workbench.openTab(tab, { preview: true })}
             ondblclick={() => workbench.openTab(tab)}
             ondragstart={(event) => startTypstDrag(event, node.path)}
@@ -516,8 +548,8 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
-            style:padding-left={`${8 + level * 12}px`}
+            class={cn('maple-sidebar-row maple-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+            style:--sidebar-depth={level}
             onclick={() => workbench.openTypstAsset(node.path, true)}
             ondblclick={() => workbench.openTypstAsset(node.path, false)}
             ondragstart={(event) => startTypstDrag(event, node.path)}
@@ -614,6 +646,29 @@
               </DropdownMenu>
             {/if}
           </div>
+          <SortMenu.Root>
+            <SortMenu.Trigger
+              aria-label={`Sort ${section.label}`}
+              title={`Sort ${section.label} · ${sidebarSortOptions[sort[section.id]]}`}
+              class="window-no-drag flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60"
+            >
+              <ArrowDownUp size={12} strokeWidth={1.75} />
+            </SortMenu.Trigger>
+            <SortMenu.Portal>
+              <SortMenu.Content align="end" sideOffset={4} loop class={menuSurface}>
+                <SortMenu.RadioGroup value={sort[section.id]} onValueChange={(value) => setSort(section.id, value)}>
+                  {#each sortOptions as option (option)}
+                    <SortMenu.RadioItem value={option} class={menuItem}>
+                      <span class="size-3.5 shrink-0">
+                        {#if sort[section.id] === option}<Check size={14} strokeWidth={1.75} />{/if}
+                      </span>
+                      {sidebarSortOptions[option]}
+                    </SortMenu.RadioItem>
+                  {/each}
+                </SortMenu.RadioGroup>
+              </SortMenu.Content>
+            </SortMenu.Portal>
+          </SortMenu.Root>
         </div>
         {#if expanded[section.id]}
           <div id={`sidebar-${section.id}`} transition:slide={{ duration: collapseDuration() }}>
@@ -637,7 +692,7 @@
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
               {:else}
-                {#each collections.filter((collection) => !collections.some(({ id }) => id === collection.parentId)) as collection (collection.id)}
+                {#each sourceCollections.filter((collection) => !collections.some(({ id }) => id === collection.parentId)) as collection (collection.id)}
                   {@render collectionRow(collection, 0, [])}
                 {/each}
                 {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
@@ -646,11 +701,8 @@
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}
             {:else if section.id === 'notes'}
-              {#each rootMirroredCollections as collection (collection.id)}
-                {@render noteCollectionRow(collection, 0, [], true)}
-              {/each}
-              {#each rootNoteCollections as collection (collection.id)}
-                {@render noteCollectionRow(collection, 0, [], false)}
+              {#each rootNoteCollections as { collection, mirrored } (`${mirrored}:${collection.id}`)}
+                {@render noteCollectionRow(collection, 0, [], mirrored)}
               {/each}
               {#each looseNotes as note (note.path)}
                 <SidebarNoteRow {note} level={0} {renameNote} {deleteNote} />

@@ -537,7 +537,27 @@
   }
 
   .maple-sidebar-row {
-    @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
+    @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
+    padding-inline-start: calc(8px + var(--sidebar-depth, 0) * 18px);
+  }
+
+  .maple-sidebar-branch {
+    position: relative;
+  }
+
+  .maple-sidebar-branch::before {
+    position: absolute;
+    inset-block: 0 4px;
+    inset-inline-start: calc(18px + var(--sidebar-depth) * 18px);
+    z-index: 1;
+    width: 1px;
+    background: color-mix(in oklab, var(--sidebar-foreground) 14%, transparent);
+    pointer-events: none;
+    content: "";
+  }
+
+  .maple-sidebar-branch .maple-sidebar-leaf {
+    padding-inline-start: calc(18px + var(--sidebar-depth) * 18px);
   }
 }
 

@@ -15,7 +15,7 @@ import {
 const TS = '2026-11-22T12:00:00.000Z';
 
 describe('typst workspace tree helpers', () => {
-  test('builds nested tree with empty folders, assets, and main.typ pinned first', () => {
+  test('places folders before files and assets and includes empty folders', () => {
     const tree = buildTypstTree(
       [
         { path: 'typst/zebra.typ', name: 'zebra', updatedAt: TS },
@@ -59,15 +59,14 @@ describe('typst workspace tree helpers', () => {
       ],
     );
 
-    // Root order: main.typ pinned first, then folders alphabetically, then files/assets
     expect(tree.map((node) => `${node.kind}:${node.name}`)).toEqual([
-      'typst:main.typ',
       'folder:appendix',
       'folder:chapters',
       'folder:empty-dir',
       'folder:figures',
       'folder:styles',
       'asset:logo.svg',
+      'typst:main.typ',
       'typst:zebra.typ',
     ]);
 

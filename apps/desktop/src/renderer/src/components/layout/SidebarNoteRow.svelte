@@ -119,10 +119,10 @@
         type="button"
         title={note.title}
         class={cn(
-          'maple-sidebar-row',
+          'maple-sidebar-row maple-sidebar-leaf',
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
-        style:padding-left={`${8 + level * 12}px`}
+        style:--sidebar-depth={level}
         draggable="true"
         onclick={() => workbench.openTab(tab, { preview: true })}
         ondblclick={() => workbench.openTab(tab)}

@@ -36,8 +36,8 @@
         {...props}
         type="button"
         title={source.title}
-        class={cn('maple-sidebar-row', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
-        style:padding-left={`${8 + level * 12}px`}
+        class={cn('maple-sidebar-row maple-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+        style:--sidebar-depth={level}
         draggable="true"
         onclick={(event) => {
           if (event.detail <= 1) workbench.openSource(source, true);

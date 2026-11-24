@@ -3,6 +3,7 @@ import type {
   TypstFileSummary,
   TypstFolderSummary,
 } from '@maple/shared';
+import { compareSidebarEntries, type SidebarSort } from './sidebar-sort';
 
 const IMAGE_MIME_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -115,21 +116,19 @@ export function normalizeTypstChildPath(
 function compareNodes(
   left: TypstTreeNode,
   right: TypstTreeNode,
-  root: boolean,
+  sort: SidebarSort,
 ) {
-  if (root) {
-    const leftMain = left.kind === 'typst' && left.isMain;
-    const rightMain = right.kind === 'typst' && right.isMain;
-    if (leftMain !== rightMain) return leftMain ? -1 : 1;
-  }
   const leftFolder = left.kind === 'folder';
   const rightFolder = right.kind === 'folder';
   if (leftFolder !== rightFolder) return leftFolder ? -1 : 1;
   return (
-    left.name.localeCompare(right.name, undefined, {
-      numeric: true,
-      sensitivity: 'base',
-    }) || left.path.localeCompare(right.path)
+    compareSidebarEntries(
+      sort,
+      left.name,
+      right.name,
+      leftFolder ? undefined : left.summary.updatedAt,
+      rightFolder ? undefined : right.summary.updatedAt,
+    ) || left.path.localeCompare(right.path)
   );
 }
 
@@ -137,6 +136,7 @@ export function buildTypstTree(
   files: readonly TypstFileSummary[],
   assets: readonly TypstAssetSummary[] = [],
   folders: readonly TypstFolderSummary[] = [],
+  sort: SidebarSort = 'ascending',
 ): TypstTreeNode[] {
   const rootChildren: TypstTreeNode[] = [];
   const folderMap = new Map<string, TypstFolderNode>();
@@ -194,14 +194,14 @@ export function buildTypstTree(
     });
   }
 
-  function sortTree(nodes: TypstTreeNode[], isRoot: boolean) {
-    nodes.sort((a, b) => compareNodes(a, b, isRoot));
+  function sortTree(nodes: TypstTreeNode[]) {
+    nodes.sort((a, b) => compareNodes(a, b, sort));
     for (const node of nodes) {
-      if (node.kind === 'folder') sortTree(node.children, false);
+      if (node.kind === 'folder') sortTree(node.children);
     }
   }
 
-  sortTree(rootChildren, true);
+  sortTree(rootChildren);
   return rootChildren;
 }
 
