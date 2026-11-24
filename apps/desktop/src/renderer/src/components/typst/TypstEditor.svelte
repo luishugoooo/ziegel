@@ -400,6 +400,10 @@
   });
 
   $effect(() => {
+    if (!diagnostics.length) panel = false;
+  });
+
+  $effect(() => {
     const destination = jumpToLine;
     const view = editor;
     const node = host;
@@ -612,7 +616,7 @@
     </div>
   {/if}
 
-  {#if panel}
+  {#if panel && diagnostics.length}
     <div class="h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
       {#each diagnostics as diagnostic, index}
         <button type="button" title={[diagnostic.message, diagnostic.hint].filter(Boolean).join('\n')} aria-current={diagnosticIndex === index ? 'true' : undefined} class="flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/60" class:bg-accent={diagnosticIndex === index} onclick={() => openDiagnostic(diagnostic, index)}>
@@ -620,8 +624,6 @@
           <span class="min-w-0 flex-1 truncate">{diagnostic.message}</span>
           {#if diagnostic.line}<span class="max-w-[42%] truncate font-mono text-2xs text-muted-foreground">{diagnostic.file ?? filePath}:{diagnostic.line}:{diagnostic.column ?? 1}</span>{/if}
         </button>
-      {:else}
-        <p class="px-2 py-1 text-xs text-muted-foreground">No diagnostics.</p>
       {/each}
     </div>
   {/if}
@@ -634,6 +636,8 @@
         {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
         {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-maple-warning" />{warnings}</span>{/if}
       </button>
+    {:else if status?.status === 'error'}
+      <span class="flex min-w-0 items-center gap-1.5" role="status" title={status.message || 'Compilation failed'}><CircleX size={12} class="shrink-0 text-destructive" /><span class="truncate">{status.message || 'Compilation failed'}</span></span>
     {:else if ready}
       <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
     {/if}

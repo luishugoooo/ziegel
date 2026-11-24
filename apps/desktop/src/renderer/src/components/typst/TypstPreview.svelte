@@ -214,7 +214,7 @@
         <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>
       {/key}
     {/if}
-    {#if startFailed || status?.status === 'error' && !failed && !renderReady}
+    {#if startFailed || status?.status === 'error' && !failed && !renderReady && !totalPages}
       <div class="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-xs text-muted-foreground" role="status">
         {status?.message ?? 'Could not start the Typst preview.'}
       </div>
@@ -228,6 +228,10 @@
       <button type="button" class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover hover:bg-accent" onclick={onOpenDiagnostics}>
         <CircleX size={12} class="text-destructive" />{renderReady || totalPages ? 'Showing last successful build' : 'View diagnostics'}
       </button>
+    {:else if status?.status === 'error' && (renderReady || totalPages)}
+      <span class="absolute top-3 left-1/2 z-10 flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-popover px-2.5 text-xs whitespace-nowrap shadow-popover" role="status" title={status.message}>
+        <CircleX size={12} class="text-destructive" />Showing last successful build
+      </span>
     {/if}
   </div>
 </div>
