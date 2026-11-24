@@ -89,6 +89,7 @@ import type {
   TypstImportItem,
   TypstMoveResult,
 } from '../shared/ipc';
+import { renameLeadingNoteHeading } from '../shared/note-heading';
 import { copySourceEmbeddingShard } from './embedding-cache';
 import type { NoscoService } from './nosco-service';
 import {
@@ -3487,7 +3488,11 @@ export class ProjectManager {
       const destination = await projectPath(project.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
-      content = await readFile(absolute, 'utf8');
+      content = renameLeadingNoteHeading(
+        await readFile(absolute, 'utf8'),
+        basename(path, extname(path)),
+        basename(newPath, extname(newPath)),
+      );
       files.push({ path: destination, content });
     }
     const data = structuredClone(project.data);

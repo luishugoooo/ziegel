@@ -50,6 +50,8 @@
     sources: SourceItem[];
     linkedSource?: SourceItem | null;
     externalUpdate?: { path: string; content: string; nonce: number } | null;
+    jumpTarget?: { path: string; highlightId: string; nonce: number } | null;
+    onConsumeJumpTarget?: (nonce: number) => void;
     onJumpToHighlight: (
       sourceId: string,
       page: number,
@@ -66,6 +68,8 @@
     sources,
     linkedSource,
     externalUpdate,
+    jumpTarget,
+    onConsumeJumpTarget,
     onJumpToHighlight,
     onOpenSourcePdf,
     onDirtyChange,
@@ -497,6 +501,38 @@
         preserveActiveHighlight(view.state.doc.toString(), activeId, merged),
       );
     });
+  });
+
+  $effect(() => {
+    const target = jumpTarget;
+    if (!ready || target?.path !== notePath) return;
+    let active = true;
+    void tick().then(() => {
+      if (!active || jumpTarget?.nonce !== target.nonce) return;
+      onConsumeJumpTarget?.(target.nonce);
+      const view = editor;
+      if (view && mode !== 'Preview') {
+        const block = highlightBlocks(view.state.doc.toString()).find(
+          (block) => block.id === target.highlightId,
+        );
+        if (block) {
+          view.dispatch({
+            effects: EditorView.scrollIntoView(block.start, { y: 'center' }),
+          });
+        }
+      }
+      if (mode === 'Preview' || mode === 'Split') {
+        root
+          ?.querySelector(
+            `.note-prose .hl-block [data-block="${CSS.escape(target.highlightId)}"]`,
+          )
+          ?.closest('.hl-block')
+          ?.scrollIntoView({ block: 'center' });
+      }
+    });
+    return () => {
+      active = false;
+    };
   });
 
   function setMode(choice: Mode) {

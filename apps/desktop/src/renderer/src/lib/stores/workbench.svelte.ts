@@ -112,6 +112,11 @@ class Workbench {
   workbenchWidth = $state(0);
   draggedTab = $state<string | null>(null);
   private mountedTabIds = $state<string[]>([]);
+  noteJumpTarget = $state<{
+    path: string;
+    highlightId: string;
+    nonce: number;
+  } | null>(null);
   pdfJumpTargets = $state<
     Record<
       string,
@@ -375,6 +380,7 @@ class Workbench {
       );
       this.draggedTab = null;
       this.pdfJumpTargets = {};
+      this.noteJumpTarget = null;
       this.semanticIndices = {};
       this.indexRequests.clear();
       this.citationGraph = null;
@@ -1201,16 +1207,24 @@ class Workbench {
     }
   }
 
-  async openLinkedNote(sourceId: string) {
+  consumeNoteJumpTarget(nonce: number) {
+    if (this.noteJumpTarget?.nonce === nonce) this.noteJumpTarget = null;
+  }
+
+  async openLinkedNote(sourceId: string, highlightId?: string) {
     const generation = this.generation;
     const note = await this.run(() =>
       window.maple.sources.ensureLinkedNote(sourceId),
     );
-    if (note && generation === this.generation)
-      this.openTab(
-        { kind: 'note', notePath: note.path },
-        { target: 'sibling' },
-      );
+    if (!note || generation !== this.generation) return;
+    this.openTab({ kind: 'note', notePath: note.path }, { target: 'sibling' });
+    if (highlightId) {
+      this.noteJumpTarget = {
+        path: note.path,
+        highlightId,
+        nonce: ++this.nonce,
+      };
+    }
   }
 
   get hasTypstPreview() {

@@ -36,6 +36,7 @@ import type {
   TypstPreviewStatusEvent,
   TypstShowDocumentEvent,
 } from '../shared/ipc';
+import { renameLeadingNoteHeading } from '../shared/note-heading';
 import {
   buildNoteSummaries,
   buildProjectSnapshot,
@@ -1376,7 +1377,11 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           if (newPath in current.noteContents && newPath !== path) {
             throw new Error(`Note already exists: ${newPath}`);
           }
-          current.noteContents[newPath] = current.noteContents[path];
+          current.noteContents[newPath] = renameLeadingNoteHeading(
+            current.noteContents[path],
+            path.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
+            newPath.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
+          );
           delete current.noteContents[path];
           current.updatedAtByNote[newPath] = nowIso();
           delete current.updatedAtByNote[path];

@@ -247,6 +247,22 @@ test('keeps the current source and bibliography when a PDF download fails', asyn
   );
 });
 
+test('renaming notes updates only a matching leading H1', async () => {
+  await manager.createProject(root, 'Research');
+  await manager.createNote('notes/Draft.md', '# Draft  \r\n\r\n# Draft\r\n');
+  await manager.createNote('notes/Other.md', '# Custom title\n\n# Other\n');
+
+  const draft = await manager.renameNote('notes/Draft.md', 'notes/Final.md');
+  expect(draft.title).toBe('Final');
+  expect(await manager.readNote(draft.path)).toBe('# Final\r\n\r\n# Draft\r\n');
+
+  const other = await manager.renameNote('notes/Other.md', 'notes/Updated.md');
+  expect(other.title).toBe('Custom title');
+  expect(await manager.readNote(other.path)).toBe(
+    '# Custom title\n\n# Other\n',
+  );
+});
+
 test('autosaves documents without touching metadata and caches note summaries by mtime', async () => {
   await manager.createProject(root, 'Research');
   const source = await manager.addSource({ title: 'Paper' });

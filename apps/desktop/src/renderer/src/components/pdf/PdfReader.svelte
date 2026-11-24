@@ -25,7 +25,7 @@
     citationGraph?: ProjectCitationGraph | null;
     jumpTarget?: { page: number; y?: number; highlightId?: string; nonce: number } | null;
     linkedNoteOpen?: boolean;
-    onOpenLinkedNote: (sourceId: string) => void;
+    onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
     onOpenSourcePdf?: (sourceId: string) => void;
     onAddReferenceSource?: (bibItem: NoscoBibItem) => Promise<SourceItem | null>;
@@ -660,6 +660,16 @@
     }
   }
 
+  let viewportMeasured = false;
+  $effect(() => {
+    const measured = Math.min(width, height) > 0;
+    if (viewportMeasured) {
+      closePeek();
+      if (!untrack(() => composer)) dismiss();
+    }
+    viewportMeasured = measured;
+  });
+
   function dismiss() {
     popup = undefined;
     composer = false;
@@ -1179,13 +1189,14 @@
           {/each}
           <span class="mx-0.5 h-4 w-px bg-border"></span>
           {#if popup.highlight}
+            {@const highlightId = popup.highlight.id}
             {#if citedRefs.length}
               <button type="button" class={icon} title={`Cites ${citedRefs.length} references`} aria-label={`Cites ${citedRefs.length} references`} aria-expanded={showCitedRefs} onclick={() => { showCitedRefs = !showCitedRefs; }}><BookMarked size={14} /></button>
             {/if}
             <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
             <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
             <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
-            <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id); dismiss(); }}><ArrowUpRight size={14} /></button>
+            <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
             <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={removeHighlight}><Trash2 size={14} /></button>
           {:else}
             <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>

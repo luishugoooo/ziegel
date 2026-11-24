@@ -555,7 +555,7 @@
                   citationGraph={workbench.citationGraph}
                   jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
                   linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
-                  onOpenLinkedNote={(id) => void workbench.openLinkedNote(id)}
+                  onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId)}
                   onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourcePdf={(id) => workbench.openTab({ kind: 'pdf', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.addReferenceSource(bib)}
@@ -569,6 +569,8 @@
               <NoteEditor
                 {notePath}
                 {sources}
+                jumpTarget={workbench.noteJumpTarget}
+                onConsumeJumpTarget={(nonce) => workbench.consumeNoteJumpTarget(nonce)}
                 linkedSource={sources.find((source) => source.notePath === notePath) ?? null}
                 externalUpdate={update && update.content !== null ? { path: update.path, content: update.content, nonce: update.nonce } : null}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
