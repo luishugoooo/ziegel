@@ -487,7 +487,13 @@ describe('Discovery precedence with Maple-managed toolchains', () => {
 
 test('embedding assets are pinned and independently verified on retry', async () => {
   const defaults = DEFAULT_TOOLCHAIN_MANIFEST;
-  expect(Object.keys(defaults.embeddingsRuntime)).toEqual(['linux/x64']);
+  expect(Object.keys(defaults.embeddingsRuntime).sort()).toEqual([
+    'darwin/arm64',
+    'linux/x64',
+  ]);
+  expect(defaults.embeddingsRuntime['darwin/arm64'].sha256).toBe(
+    '03278e8ea62d83d89c9be49f7058d4dbc8a73948a94b77ef6f489e246cba2ae0',
+  );
   expect(defaults.embeddingsRuntime['linux/x64'].sha256).toBe(
     '372088458e55305e10989066b6f8f82541e96e4278539091b5a67f2223c4bbaf',
   );

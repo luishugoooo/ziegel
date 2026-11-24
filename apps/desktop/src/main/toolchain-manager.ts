@@ -82,6 +82,15 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
   embeddingsRuntimeVersion: 'b12655',
   embeddingsModelId: 'embeddinggemma-2-Q8_0',
   embeddingsRuntime: {
+    'darwin/arm64': {
+      ...asset(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
+        'llama-b12655-bin-macos-arm64.tar.gz',
+        '03278e8ea62d83d89c9be49f7058d4dbc8a73948a94b77ef6f489e246cba2ae0',
+        'tar.gz',
+      ),
+      sizeBytes: 16646909,
+    },
     'linux/x64': {
       ...asset(
         'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
