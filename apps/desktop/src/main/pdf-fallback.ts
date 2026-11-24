@@ -191,20 +191,8 @@ export async function extractPdfFallback(pdfPath: string): Promise<{
         }
         flush();
         const body = lines.map(({ text }) => text).join('\n');
-        // A withdrawal notice can link to the replacement's DOI.
-        const withdrawalNotice =
-          page <= 2 &&
-          /^(?:withdrawal notice|warning notice|withdrawn [^\n]{0,80}publication)\s*$/im.test(
-            body,
-          ) &&
-          /\b(?:the attached|this|the)\s+publication\s+has\s+been\s+withdrawn/i.test(
-            body,
-          ) &&
-          /superseded\s+by/i.test(body);
-        if (!withdrawalNotice) {
-          sampledPages.push(body);
-          if (!firstLines.length) firstLines.push(...lines);
-        }
+        sampledPages.push(body);
+        if (!firstLines.length) firstLines.push(...lines);
         if (body)
           paragraphs.push({
             text: body,
