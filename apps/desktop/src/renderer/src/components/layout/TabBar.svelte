@@ -215,6 +215,7 @@
   }
 
   $effect(() => {
+    void stripWidth;
     if (pane.activeId)
       document
         .getElementById(`tab-${pane.activeId}`)

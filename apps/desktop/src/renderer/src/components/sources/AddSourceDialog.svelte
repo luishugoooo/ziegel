@@ -270,7 +270,7 @@
               <Button type={metadata ? 'button' : 'submit'} variant={metadata ? 'outline' : 'default'} disabled={busy || !identifier.trim()} onclick={metadata ? () => void perform(lookup) : undefined}>Look up</Button>
             </div>
           </div>
-          {#if metadata}<SourceFields {draft} details />{/if}
+          {#if metadata}<SourceFields bind:draft details />{/if}
           {#if pdfUrl}<Checkbox label="Download PDF" bind:checked={attach} disabled={busy} />{/if}
         {/if}
       </Tabs.Content>

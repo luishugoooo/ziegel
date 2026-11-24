@@ -70,11 +70,11 @@
       <thead class="chrome sticky top-0 z-10 bg-sidebar text-xs text-muted-foreground">
         <tr class="border-b border-sidebar-border">
           {#each columns as column (column.key)}
-            <th scope="col" class={column.key === 'year' ? 'w-12' : column.key === 'author' ? 'w-1/4' : ''} aria-sort={sort === column.key ? (descending ? 'descending' : 'ascending') : 'none'}>
+            <th scope="col" class={column.key === 'year' ? 'w-16' : column.key === 'author' ? 'w-1/4' : ''} aria-sort={sort === column.key ? (descending ? 'descending' : 'ascending') : 'none'}>
               <button class="flex h-7 w-full items-center gap-1 px-2 text-left font-medium hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60" onclick={() => sortBy(column.key)}>
                 {column.label}
                 {#if sort === column.key}
-                  {#if descending}<ArrowDown size={12} strokeWidth={1.75} />{:else}<ArrowUp size={12} strokeWidth={1.75} />{/if}
+                  {#if descending}<ArrowDown class="shrink-0" size={12} strokeWidth={1.75} />{:else}<ArrowUp class="shrink-0" size={12} strokeWidth={1.75} />{/if}
                 {/if}
               </button>
             </th>
