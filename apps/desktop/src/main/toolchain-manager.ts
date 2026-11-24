@@ -22,7 +22,7 @@ import { isMissing } from './project-files';
 
 const exec = promisify(execFile);
 
-export const NOSCO_VERSION = 'v0.2.3';
+export const NOSCO_VERSION = 'v0.2.4';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.maple-toolchain.json';
@@ -116,44 +116,44 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
     'darwin/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-apple-darwin.tar.gz',
-      '2c824179f42c04244c2d253e5774242d3e0698df53567f76907522d47886024c',
+      '6f86bfc4d61208a338139cc671ae6a5fa49113f08283df51a96a5e2f16c28609',
       'tar.gz',
     ),
     'darwin/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-apple-darwin.tar.gz',
-      '4cf1dd59f4aae21965b62e4b543cb9c06444d0eb827965116d1eab0e5e1c7975',
+      '8f5d8e95a45346b8291228ea749c2e7310ddb1896873d8975b9a625aa4ced41e',
       'tar.gz',
     ),
     'linux/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-unknown-linux-musl.tar.gz',
-      '3b149fffc8866ba44036d0eb4fb8a59d063f30d78be492ae130a4bff234ff06e',
+      'dc25cf95bbb2a2a04d185b9fd3d5a6c43e0d89f144b7120559862cf3487e3afb',
       'tar.gz',
     ),
     'linux/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-unknown-linux-musl.tar.gz',
-      'b4396903e1d99423d37121549679e258297f08b81477705888f1ede1b1fbe85c',
+      'b82855afcc8f89f2e8f1fa54250a03d8fb13bee91c29458520828fec5852a6a5',
       'tar.gz',
     ),
     'win32/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-pc-windows-msvc.zip',
-      'db18f8149faded617a96f28cd16d919a2bc746e0c34dd1adc53409c686bd1644',
+      '5555182e9e5ff455cb45c8787b4869bc845e0ef75226443eb35115626dff56f0',
       'zip',
     ),
     'win32/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-pc-windows-msvc.zip',
-      '9b81dd97dceae488445358468fad3b2cf7e1b288ee944073a3c91262726dad7b',
+      'b7cda50e4f6d847ad40d878c008082db7bd9b2b47f0e87ca7f97f79b1f41310a',
       'zip',
     ),
   },
   noscoModels: asset(
     NOSCO_BASE_URL,
     'nosco-models-grobid-0.9.1.tar.gz',
-    'bfdc2647a5c658c633e40042f8810305fb49e9980d6d21016604a42aee473dcc',
+    '0307514f8495eebba73c30a50ee176d45df67fe58a719306adcc425a7452bd80',
     'tar.gz',
   ),
 };
