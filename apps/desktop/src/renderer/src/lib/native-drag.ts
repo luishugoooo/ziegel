@@ -7,6 +7,8 @@ interface ActiveDragSession {
   cleanup: () => void;
 }
 
+const DEFERRED_CLEAR_MS = 250;
+
 let activeSession: ActiveDragSession | null = null;
 let sessionCounter = 0;
 
@@ -33,6 +35,7 @@ export function startNativeFileDrag(
     onEnd?: () => void;
     onError?: (error: unknown) => void;
     blockingPlatform?: boolean;
+    deferredClearMs?: number;
   },
 ): boolean {
   const filesApi =
@@ -43,9 +46,32 @@ export function startNativeFileDrag(
   event.preventDefault();
 
   const id = ++sessionCounter;
+  const clearDelayMs = options?.deferredClearMs ?? DEFERRED_CLEAR_MS;
+  let clearTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelDeferredClear = () => {
+    if (clearTimer !== null) {
+      clearTimeout(clearTimer);
+      clearTimer = null;
+    }
+  };
   const finish = () => clearInternalFileDrag(id);
+  const scheduleFinish = () => {
+    if (clearTimer !== null) return;
+    clearTimer = setTimeout(() => {
+      clearTimer = null;
+      finish();
+    }, clearDelayMs);
+  };
   const onPointerMove = (moveEvent: PointerEvent) => {
-    if (moveEvent.buttons === 0) finish();
+    if (moveEvent.buttons === 0) scheduleFinish();
+  };
+  const onDragOver = () => {
+    cancelDeferredClear();
+  };
+  const onWindowDrop = (dropEvent: DragEvent) => {
+    dropEvent.preventDefault();
+    finish();
   };
   const onKeyDown = (keyEvent: KeyboardEvent) => {
     if (keyEvent.key === 'Escape') finish();
@@ -53,11 +79,11 @@ export function startNativeFileDrag(
 
   if (typeof window !== 'undefined') {
     window.addEventListener('pointerdown', finish, true);
-    window.addEventListener('pointerup', finish, true);
     window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('dragover', onDragOver, true);
+    window.addEventListener('drop', onWindowDrop);
     window.addEventListener('dragend', finish, true);
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', finish);
   }
 
   let ended = false;
@@ -65,13 +91,14 @@ export function startNativeFileDrag(
     id,
     target,
     cleanup: () => {
+      cancelDeferredClear();
       if (typeof window !== 'undefined') {
         window.removeEventListener('pointerdown', finish, true);
-        window.removeEventListener('pointerup', finish, true);
         window.removeEventListener('pointermove', onPointerMove, true);
+        window.removeEventListener('dragover', onDragOver, true);
+        window.removeEventListener('drop', onWindowDrop);
         window.removeEventListener('dragend', finish, true);
         window.removeEventListener('keydown', onKeyDown, true);
-        window.removeEventListener('blur', finish);
       }
       if (!ended) {
         ended = true;
@@ -85,7 +112,7 @@ export function startNativeFileDrag(
     .startDrag(target)
     .then(() => {
       if (blocking) {
-        setTimeout(finish, 0);
+        scheduleFinish();
       }
     })
     .catch((error: unknown) => {

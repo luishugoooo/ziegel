@@ -190,7 +190,7 @@ describe('renderer native file drag coordination', () => {
     expect(isInternalFileDragActive()).toBe(false);
   });
 
-  test('prevents default, suppresses OS self-drop detection, and clears on completion', async () => {
+  test('prevents default, suppresses OS self-drop detection across blur/pointerup, and clears after deferred pointermove or drop', async () => {
     const started: NativeDragTarget[] = [];
     let resolveDrag!: () => void;
     const mockWindow = installMockWindow(
@@ -213,7 +213,8 @@ describe('renderer native file drag coordination', () => {
       },
       target,
       {
-        blockingPlatform: false,
+        blockingPlatform: true,
+        deferredClearMs: 25,
         onEnd: () => {
           ended += 1;
         },
@@ -232,15 +233,47 @@ describe('renderer native file drag coordination', () => {
     } as unknown as DataTransfer;
     expect(hasOsFiles(osFileTransfer)).toBe(false);
 
-    // Moving the pointer with buttons === 0 ends the drag session.
+    // Blur and pointerup must not prematurely end the drag before drop fires.
+    mockWindow.dispatch('blur');
+    mockWindow.dispatch('pointerup');
+    expect(isInternalFileDragActive()).toBe(true);
+
+    // Resolving startDrag on a blocking platform keeps the session alive briefly
+    // so an in-app drop event still sees the internal drag, and dragover cancels the timer.
+    resolveDrag();
+    await Promise.resolve();
+    expect(isInternalFileDragActive()).toBe(true);
+    mockWindow.dispatch('dragover');
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(isInternalFileDragActive()).toBe(true);
+
+    // Moving the pointer with buttons === 0 schedules clearing after the delay.
     mockWindow.dispatch('pointermove', { buttons: 0 });
+    expect(isInternalFileDragActive()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 40));
     expect(isInternalFileDragActive()).toBe(false);
     expect(getActiveInternalDrag()).toBeNull();
     expect(ended).toBe(1);
     expect(hasOsFiles(osFileTransfer)).toBe(true);
+  });
 
-    resolveDrag();
-    await Promise.resolve();
+  test('window drop bubble prevents default and clears internal drag', () => {
+    const mockWindow = installMockWindow(true, () => new Promise(() => {}));
+    startNativeFileDrag(
+      { preventDefault: () => {} },
+      { kind: 'note', path: 'notes/a.md' },
+      { blockingPlatform: false },
+    );
+
+    expect(isInternalFileDragActive()).toBe(true);
+    let dropPrevented = false;
+    mockWindow.dispatch('drop', {
+      preventDefault: () => {
+        dropPrevented = true;
+      },
+    });
+    expect(dropPrevented).toBe(true);
+    expect(isInternalFileDragActive()).toBe(false);
   });
 
   test('clears state and reports error when startDrag rejects', async () => {

@@ -171,9 +171,13 @@
     const sourceId =
       event.dataTransfer?.getData('application/x-maple-source') ||
       (activeDrag?.kind === 'source' ? activeDrag.sourceId : '');
-    clearInternalFileDrag();
+    if (activeDrag) {
+      event.stopPropagation();
+      clearInternalFileDrag();
+    }
     const source = sources.find(({ id }) => id === sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
+      event.stopPropagation();
       void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
     }
   }
@@ -185,6 +189,7 @@
       getActiveInternalDrag()?.kind === 'source';
     if (!isSource) return;
     event.preventDefault();
+    event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     draggedOver = collectionId;
   }
@@ -195,6 +200,7 @@
       getActiveInternalDrag()?.kind === 'note';
     if (!isNote) return;
     event.preventDefault();
+    event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     draggedNoteOver = collectionId;
   }
@@ -206,9 +212,13 @@
     const notePath =
       event.dataTransfer?.getData('application/x-maple-note') ||
       (activeDrag?.kind === 'note' ? activeDrag.path : '');
-    clearInternalFileDrag();
+    if (activeDrag) {
+      event.stopPropagation();
+      clearInternalFileDrag();
+    }
     const note = notes.find(({ path }) => path === notePath);
     if (!note) return;
+    event.stopPropagation();
     if (mirrored && note.sourceId) {
       const source = sources.find(({ id }) => id === note.sourceId);
       if (source && !source.collectionIds.includes(collectionId)) {
@@ -297,7 +307,11 @@
       draggedTypstPath ||
       (activeDrag?.kind === 'typst' ? activeDrag.path : '');
     draggedTypstPath = null;
-    clearInternalFileDrag();
+    if (activeDrag) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearInternalFileDrag();
+    }
     if (!sourcePath || !canDropTypstEntry(sourcePath, targetFolder)) return;
     event.preventDefault();
     event.stopPropagation();
