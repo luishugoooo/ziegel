@@ -10,6 +10,8 @@ import {
   hitTestCalloutTargets,
   noscoBBoxToNormalizedRect,
   resolveBibItem,
+  resolveBibItems,
+  resolveFootnote,
   type TextSpan,
 } from '../src/renderer/src/components/pdf/semantic-overlay';
 
@@ -170,4 +172,105 @@ test('deduplicates citations found through text and geometry and respects page b
   expect(
     findCalloutsInHighlight({ ...highlight, text: 'first [7],' }, index),
   ).toEqual([]);
+});
+
+test('resolves author-year, multi-citation, shared-label footnote, and discursive footnote callouts', () => {
+  const britt = {
+    id: 'ref-1',
+    authors: [
+      { first_name: 'L', last_name: 'Britt' },
+      { first_name: 'DR', last_name: 'Heise' },
+    ],
+    title: 'From shame to pride in identity politics',
+    date: { year: 2000, raw: '2000' },
+  };
+  const kemper = {
+    id: 'ref-2',
+    authors: [{ first_name: 'TD', last_name: 'Kemper' }],
+    title: 'A structural approach to social movement emotions',
+    date: { year: 2001, raw: '2001' },
+  };
+  const elsterA = {
+    id: 'ref-3',
+    authors: [{ first_name: 'J', last_name: 'Elster' }],
+    title: 'Alchemies of the Mind',
+    date: { year: 1999, raw: '1999a' },
+  };
+  const elsterB = {
+    id: 'ref-4',
+    authors: [{ first_name: 'J', last_name: 'Elster' }],
+    title: 'Strong Feelings',
+    date: { year: 1999, raw: '1999b' },
+  };
+  const fn28a = {
+    id: 'fn-28-0',
+    label: '28',
+    authors: [{ first_name: 'Herbert A.', last_name: 'Simon' }],
+    title: 'On a Class of Skew Distribution Functions',
+    date: { year: 1955, raw: '1955' },
+  };
+  const fn28b = {
+    id: 'fn-28-1',
+    label: '28',
+    authors: [{ last_name: 'Barabási' }, { last_name: 'Albert' }],
+    title: 'Emergence of Scaling in Random Networks',
+    date: { year: 1999, raw: '1999' },
+  };
+  const note35 = {
+    id: 'fn-35',
+    label: '35',
+    text: 'For the purposes of this argument, we treat networks as structural.',
+    page: 12,
+  };
+  const doc = {
+    header: {},
+    page_count: 19,
+    references: [britt, kemper, elsterA, elsterB, fn28a, fn28b],
+    footnotes: [note35],
+  };
+
+  expect(
+    resolveBibItems(
+      {
+        kind: 'Bibr',
+        text: 'Britt & Heise (2000)',
+        char_start: 0,
+        char_end: 20,
+      },
+      doc,
+    ),
+  ).toEqual([britt]);
+
+  expect(
+    resolveBibItems(
+      {
+        kind: 'Bibr',
+        text: '(cf. Britt & Heise 2000, Kemper 2001)',
+        char_start: 0,
+        char_end: 37,
+      },
+      doc,
+    ),
+  ).toEqual([britt, kemper]);
+
+  expect(
+    resolveBibItems(
+      { kind: 'Bibr', text: '(Elster 1999b)', char_start: 0, char_end: 14 },
+      doc,
+    ),
+  ).toEqual([elsterB]);
+
+  expect(
+    resolveBibItems(
+      { kind: 'Bibr', text: '28', char_start: 0, char_end: 2 },
+      doc,
+    ),
+  ).toEqual([fn28a, fn28b]);
+
+  expect(
+    resolveFootnote(
+      { kind: 'Bibr', text: '35', char_start: 0, char_end: 2 },
+      doc,
+    ),
+  ).toEqual(note35);
 });

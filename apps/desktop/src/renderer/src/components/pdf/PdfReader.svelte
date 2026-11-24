@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, sourceOpenUrl } from '@maple/shared';
-  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
+  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
   import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -16,7 +16,7 @@
   import { PdfImageDecoder } from './pdf-image-decoder';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
-  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItem, resolveFigureOrTable } from './semantic-overlay';
+  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
   interface Props {
     source: SourceItem;
@@ -42,7 +42,7 @@
   type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfHighlight };
   type HighlightChange = { before?: PdfHighlight; after?: PdfHighlight };
   type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
-  type Peek = { anchor: ReaderAnchor } & ({ bib: NoscoBibItem } | { visual: Visual });
+  type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
   type Zoom = 'width' | 'page' | number;
   const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40';
   const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent';
@@ -153,20 +153,20 @@
       const page = paragraph.bboxes?.[0]?.page;
       if (!page) continue;
       for (const callout of paragraph.callouts ?? []) {
-        const bib = resolveBibItem(callout, doc);
-        if (!bib) continue;
-        const pages = result.get(bib) ?? new Set<number>();
-        pages.add(page);
-        result.set(bib, pages);
+        for (const bib of resolveBibItems(callout, doc)) {
+          const pages = result.get(bib) ?? new Set<number>();
+          pages.add(page);
+          result.set(bib, pages);
+        }
       }
     }
     for (const [page, targets] of pageCallouts) {
       for (const target of targets) {
-        const bib = resolveBibItem(target.callout, doc);
-        if (!bib) continue;
-        const pages = result.get(bib) ?? new Set<number>();
-        pages.add(page);
-        result.set(bib, pages);
+        for (const bib of resolveBibItems(target.callout, doc)) {
+          const pages = result.get(bib) ?? new Set<number>();
+          pages.add(page);
+          result.set(bib, pages);
+        }
       }
     }
     return result;
@@ -607,15 +607,21 @@
   function openCallout(target: CalloutTarget, anchor: DOMRect) {
     const doc = activeIndex?.document;
     if (!doc) return;
-    const bib = resolveBibItem(target.callout, doc);
+    const bibs = resolveBibItems(target.callout, doc);
     const visual = resolveFigureOrTable(target.callout, doc);
-    if (!bib && !visual) return;
+    const footnote = !bibs.length && !visual ? resolveFootnote(target.callout, doc) : undefined;
+    if (!bibs.length && !visual && !footnote) return;
     clearTimeout(selectTimer);
-    if (bib) {
+    if (bibs.length) {
       cancelPeekClose();
       dismiss();
-      peek = { bib, anchor: readerAnchor(anchor) };
+      peek = { bibs, anchor: readerAnchor(anchor) };
     } else if (visual) openVisual(visual, anchor);
+    else if (footnote) {
+      cancelPeekClose();
+      dismiss();
+      peek = { footnote, anchor: readerAnchor(anchor) };
+    }
   }
 
   async function captureVisual(visual: Visual, image: Awaited<ReturnType<typeof renderBBoxCropToPng>>, clip: boolean) {
@@ -1201,7 +1207,7 @@
   {#if peek}
     <div
       role="group"
-      aria-label={'bib' in peek ? 'Citation' : visualLabel(peek.visual)}
+      aria-label={'bibs' in peek ? 'Citation' : 'footnote' in peek ? `Note ${peek.footnote.label ?? ''}`.trim() : visualLabel(peek.visual)}
       class="absolute z-40 w-80 overflow-auto rounded-lg border bg-popover p-2.5 shadow-popover"
       bind:this={peekElement}
       bind:offsetWidth={peekWidth}
@@ -1216,8 +1222,19 @@
       onpointerenter={cancelPeekClose}
       onpointerleave={schedulePeekClose}
     >
-      {#if 'bib' in peek}
-        {@render citationCard(peek.bib)}
+      {#if 'bibs' in peek}
+        {#if peek.bibs.length === 1}
+          {@render citationCard(peek.bibs[0])}
+        {:else}
+          <div class="divide-y">
+            {#each peek.bibs as bib}
+              <div class="py-2 first:pt-0 last:pb-0">{@render citationCard(bib)}</div>
+            {/each}
+          </div>
+        {/if}
+      {:else if 'footnote' in peek}
+        {#if peek.footnote.label}<p class="text-xs font-medium text-muted-foreground">Note {peek.footnote.label}</p>{/if}
+        {#if peek.footnote.text}<p class="mt-0.5 text-xs">{peek.footnote.text}</p>{/if}
       {:else}
         {@const visual = peek.visual}
         {@const bbox = visual.item.bboxes?.[0]}

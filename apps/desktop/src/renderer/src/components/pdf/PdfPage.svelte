@@ -5,7 +5,7 @@
   import 'pdfjs-dist/web/pdf_viewer.css';
   import { type FindHit, normalizedRects, observeNear, rectStyle, rotateRect } from './pdf-model';
 
-  import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets } from './semantic-overlay';
+  import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
   interface Props {
     page: PDFPageProxy;
@@ -52,7 +52,11 @@
     if (!index || !layer || !container) return;
     const matched = cached?.index === index && cached.page === page ? cached.targets : buildPageCalloutTargets(index, page.pageNumber,
       [page.view[0], page.view[1], page.view[2], page.view[3]], page.rotate, container, userRotation)
-      .filter(({ callout }) => callout.kind === 'Bibr' || callout.kind === 'Figure' || callout.kind === 'Table');
+      .filter(({ callout }) =>
+        resolveBibItems(callout, index.document).length > 0 ||
+        Boolean(resolveFigureOrTable(callout, index.document)) ||
+        Boolean(resolveFootnote(callout, index.document)),
+      );
     cached = { index, page, targets: matched };
     targets = matched;
     onCalloutTargets?.(page.pageNumber, matched);

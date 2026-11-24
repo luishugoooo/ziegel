@@ -966,9 +966,325 @@ function citationLabel(label?: string): string | undefined {
   return (
     label
       ?.trim()
-      .replace(/^[\s[(]+|[\s\]).]+$/g, '')
+      .replace(/^[#\s[(]+|[\s\]).]+$/g, '')
       .toLowerCase() || undefined
   );
+}
+
+function foldAscii(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function surnameKey(value: string): string {
+  return foldAscii(value)
+    .replace(/['’`]s\b/gi, '')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z-]+/g, ' ')
+    .trim();
+}
+
+function bibItemYearInfo(bib: NoscoBibItem): {
+  year?: string;
+  suffix?: string;
+} {
+  const raw = bib.date?.raw;
+  const rawMatch = raw?.match(/\b((?:18|19|20)\d{2})([a-z])?\b/i);
+  if (rawMatch) {
+    return {
+      year: rawMatch[1],
+      suffix: rawMatch[2]?.toLowerCase(),
+    };
+  }
+  if (bib.date?.year !== undefined) {
+    const year = String(bib.date.year);
+    const suffixMatch = bib.raw_citation?.match(
+      new RegExp(`\\b${year}([a-z])\\b`, 'i'),
+    );
+    return { year, suffix: suffixMatch?.[1]?.toLowerCase() };
+  }
+  const citeMatch = bib.raw_citation
+    ?.slice(0, 140)
+    .match(/\b((?:18|19|20)\d{2})([a-z])?\b/i);
+  if (citeMatch) {
+    return {
+      year: citeMatch[1],
+      suffix: citeMatch[2]?.toLowerCase(),
+    };
+  }
+  return {};
+}
+
+function bibItemSurnames(bib: NoscoBibItem): string[] {
+  const names: string[] = [];
+  for (const person of bib.authors ?? []) {
+    const last = person.last_name?.trim();
+    if (last) {
+      const key = surnameKey(last);
+      if (key) names.push(key);
+      continue;
+    }
+    const parsed = parseSourceAuthor(person.raw_name);
+    if (parsed?.last) {
+      const key = surnameKey(parsed.last);
+      if (key) names.push(key);
+    }
+  }
+  if (names.length) return names;
+  const raw = bib.raw_citation?.trim();
+  if (!raw) return [];
+  const beforeYear = raw.split(/\b(?:18|19|20)\d{2}[a-z]?\b/)[0] ?? '';
+  const lead = beforeYear.slice(0, 120);
+  for (const match of lead.matchAll(
+    /\b(\p{Lu}[\p{L}'’-]{1,30})(?=\s+(?:\p{Lu}{1,3}\b|,|&|\band\b))/gu,
+  )) {
+    const key = surnameKey(match[1]);
+    if (key && !names.includes(key)) names.push(key);
+  }
+  return names;
+}
+
+interface AuthorYearMention {
+  surnames: string[];
+  year: string;
+  suffix?: string;
+  etAl: boolean;
+}
+
+const CALLOUT_PREFIX_STOPWORDS = new Set([
+  'see',
+  'cf',
+  'eg',
+  'ie',
+  'also',
+  'for',
+  'in',
+  'on',
+  'and',
+  'or',
+  'but',
+  'with',
+  'compare',
+  'especially',
+  'esp',
+  'review',
+  'reviewed',
+  'cited',
+  'quoted',
+  'from',
+  'after',
+  'among',
+  'others',
+  'like',
+  'such',
+  'as',
+  'e',
+  'g',
+  'p',
+  'pp',
+  'ch',
+  'vol',
+  'no',
+  'eds',
+  'ed',
+  'et',
+  'al',
+]);
+
+function extractSurnamesFromAuthorChunk(chunk: string): {
+  surnames: string[];
+  etAl: boolean;
+} {
+  const etAl = /\bet\s+al\.?/i.test(chunk);
+  const cleaned = chunk
+    .replace(/\bet\s+al\.?/gi, ' ')
+    .replace(/\b(?:pp?|ch|vol|no|fig|table)\.?\s*\d[\d–-]*/gi, ' ')
+    .replace(/[()[\]{}.,;:]/g, ' ');
+  const surnames: string[] = [];
+  for (const match of cleaned.matchAll(/\p{Lu}[\p{L}'’-]{1,30}/gu)) {
+    const key = surnameKey(match[0]);
+    if (!key || CALLOUT_PREFIX_STOPWORDS.has(key)) continue;
+    if (!surnames.includes(key)) surnames.push(key);
+  }
+  return { surnames, etAl };
+}
+
+function parseAuthorYearCallout(text: string): AuthorYearMention[] {
+  const mentions: AuthorYearMention[] = [];
+  const yearPattern = /\b((?:18|19|20)\d{2})([a-z](?:\s*,\s*[a-z])*)?\b/gi;
+  let lastEnd = 0;
+  let lastSurnames: string[] = [];
+  let lastEtAl = false;
+
+  for (const match of text.matchAll(yearPattern)) {
+    const year = match[1];
+    const suffixGroup = match[2];
+    const start = match.index ?? 0;
+    const before = text.slice(lastEnd, start);
+    lastEnd = start + match[0].length;
+
+    const extracted = extractSurnamesFromAuthorChunk(before);
+    const surnames: string[] = extracted.surnames.length
+      ? extracted.surnames
+      : lastSurnames;
+    const etAl: boolean = extracted.surnames.length ? extracted.etAl : lastEtAl;
+    if (!surnames.length) continue;
+    lastSurnames = surnames;
+    lastEtAl = etAl;
+
+    const suffixes = suffixGroup
+      ? suffixGroup
+          .toLowerCase()
+          .split(/\s*,\s*/)
+          .filter(Boolean)
+      : [undefined];
+    for (const suffix of suffixes) {
+      mentions.push({ surnames, year, suffix, etAl });
+    }
+  }
+  return mentions;
+}
+
+function surnameMatches(target: string, candidate: string): boolean {
+  if (candidate === target) return true;
+  if (candidate.endsWith(` ${target}`) || target.endsWith(` ${candidate}`))
+    return true;
+  return false;
+}
+
+function matchMentionToBib(
+  mention: AuthorYearMention,
+  indexed: Array<{
+    bib: NoscoBibItem;
+    surnames: string[];
+    year?: string;
+    suffix?: string;
+  }>,
+): NoscoBibItem | undefined {
+  let best: NoscoBibItem | undefined;
+  let bestScore = -1;
+  for (const entry of indexed) {
+    if (entry.year !== mention.year) continue;
+    if (!entry.surnames.length) continue;
+    if (mention.suffix && entry.suffix && entry.suffix !== mention.suffix)
+      continue;
+    if (!surnameMatches(mention.surnames[0], entry.surnames[0])) continue;
+    let score = 10;
+    if (mention.suffix && entry.suffix === mention.suffix) score += 8;
+    else if (!mention.suffix && !entry.suffix) score += 2;
+    if (mention.surnames.length >= 2) {
+      const restMatched = mention.surnames
+        .slice(1)
+        .every((name) =>
+          entry.surnames.slice(1).some((cand) => surnameMatches(name, cand)),
+        );
+      if (restMatched) score += 6;
+      else if (entry.surnames.length >= 2) continue;
+    } else if (!mention.etAl && entry.surnames.length === 1) {
+      score += 3;
+    }
+    if (mention.etAl && entry.surnames.length >= 3) score += 4;
+    else if (mention.etAl && entry.surnames.length >= 2) score += 2;
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry.bib;
+    }
+  }
+  return best;
+}
+
+function expandNumericMarker(marker: string): string[] {
+  if (!/^\d+(?:\s*[-–]\s*\d+|\s*,\s*\d+)+$/.test(marker)) return [];
+  const numbers: string[] = [];
+  for (const part of marker.split(/\s*,\s*/)) {
+    const range = part.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      if (end >= start && end - start <= 15) {
+        for (let n = start; n <= end; n++) numbers.push(String(n));
+      }
+    } else if (/^\d+$/.test(part)) {
+      numbers.push(part);
+    }
+  }
+  return numbers;
+}
+
+export function resolveBibItems(
+  callout: NoscoCallout,
+  document: NoscoDocument,
+): NoscoBibItem[] {
+  if (callout.kind !== 'Bibr') return [];
+  const refs = document.references ?? [];
+  if (!refs.length) return [];
+
+  const marker = citationLabel(callout.text);
+  const id = citationLabel(callout.target_id);
+  if (id) {
+    const byId = refs.find((item) => citationLabel(item.id) === id);
+    if (byId) {
+      const label = citationLabel(byId.label);
+      if (label && label === marker) {
+        const shared = refs.filter(
+          (item) => citationLabel(item.label) === label,
+        );
+        if (shared.length > 1) return shared;
+      }
+      return [byId];
+    }
+  }
+
+  if (marker) {
+    const byLabel = refs.filter((item) => citationLabel(item.label) === marker);
+    if (byLabel.length) return byLabel;
+
+    const expanded = expandNumericMarker(marker);
+    if (expanded.length) {
+      const matches: NoscoBibItem[] = [];
+      for (const num of expanded) {
+        for (const item of refs) {
+          if (citationLabel(item.label) === num && !matches.includes(item)) {
+            matches.push(item);
+          }
+        }
+      }
+      if (matches.length) return matches;
+    }
+  }
+
+  const rawText = callout.text?.trim();
+  if (!rawText) return [];
+  const mentions = parseAuthorYearCallout(rawText);
+  if (!mentions.length) return [];
+
+  const indexed = refs.map((bib) => ({
+    bib,
+    surnames: bibItemSurnames(bib),
+    ...bibItemYearInfo(bib),
+  }));
+  const matched: NoscoBibItem[] = [];
+  for (const mention of mentions) {
+    const found = matchMentionToBib(mention, indexed);
+    if (found && !matched.includes(found)) matched.push(found);
+  }
+  return matched;
+}
+
+export function resolveFootnote(
+  callout: NoscoCallout,
+  document: NoscoDocument,
+): NoscoFootnote | undefined {
+  if (callout.kind !== 'Bibr' && callout.kind !== 'Footnote') return undefined;
+  const footnotes = document.footnotes ?? [];
+  if (!footnotes.length) return undefined;
+  const id = citationLabel(callout.target_id);
+  if (id) {
+    const byId = footnotes.find((item) => citationLabel(item.id) === id);
+    if (byId) return byId;
+  }
+  const marker = citationLabel(callout.text);
+  if (!marker) return undefined;
+  return footnotes.find((item) => citationLabel(item.label) === marker);
 }
 
 export function buildCitationGraph(

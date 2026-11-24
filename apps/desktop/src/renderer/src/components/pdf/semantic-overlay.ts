@@ -8,10 +8,14 @@ import {
   type NoscoSection,
   type PdfHighlight,
   reconcileSelectionText,
+  resolveBibItems,
+  resolveFootnote,
   type SemanticPdfIndex,
 } from '@maple/shared';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import { normalizedRects, rotateRect } from './pdf-model';
+
+export { resolveBibItems, resolveFootnote };
 
 type PageView = readonly [number, number, number, number];
 export type PageMode = 'paper' | 'sepia' | 'night';
@@ -338,8 +342,7 @@ export function resolveBibItem(
   callout: NoscoCallout,
   document: NoscoDocument,
 ): NoscoBibItem | undefined {
-  if (callout.kind !== 'Bibr') return;
-  return resolveTarget(callout, document.references ?? []);
+  return resolveBibItems(callout, document)[0];
 }
 
 export function resolveFigureOrTable(
@@ -379,12 +382,7 @@ export function findCalloutsInHighlight(
       .callouts,
   );
   return Array.from(
-    new Set(
-      callouts.flatMap((callout) => {
-        const bib = resolveBibItem(callout, document);
-        return bib ? [bib] : [];
-      }),
-    ),
+    new Set(callouts.flatMap((callout) => resolveBibItems(callout, document))),
   );
 }
 
