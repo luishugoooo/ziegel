@@ -2,24 +2,25 @@
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@maple/shared';
   import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
+  import { documentSave } from '../notes/document-save';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
-  import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
+  import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from './SourceFields.svelte';
   import type { SourceUpdateFields } from '../../../../shared/ipc';
 
   let { source }: { source: SourceItem } = $props();
   const currentSource = () => source;
   const initial = currentSource();
-  let original = $state.raw(initial);
+  let original = initial;
+  let observed = initial;
   let draft = $state(sourceDraft(initial));
   let selected = $state([...initial.collectionIds]);
   let busy = $state(false);
   let confirmDelete = $state(false);
   let collections = $derived(workbench.snapshot?.project.collections ?? []);
-  let metadataChanged = $derived(JSON.stringify(draft) !== JSON.stringify(sourceDraft(original)));
-  let collectionsChanged = $derived(JSON.stringify(selected) !== JSON.stringify(original.collectionIds));
   let projectSources = $derived(new Map(
     workbench.snapshot?.project.sources.map((item) => [item.id, item]) ?? [],
   ));
@@ -42,19 +43,99 @@
       return paper && paper.id !== source.id ? [paper] : [];
     }),
   )]);
-  let dirty = $derived(metadataChanged || collectionsChanged);
+  type Edit = { draft: SourceDraft; collectionIds: string[] };
   const tab = { kind: 'source' as const, sourceId: initial.id };
+  let status = $state<'saved' | 'pending' | 'saving' | 'error'>('saved');
+  let saveError = $state('');
+  let dirty = $derived(status !== 'saved');
+  let serialized = $derived(JSON.stringify({ draft, collectionIds: selected }));
+  let submitted = JSON.stringify({ draft: sourceDraft(initial), collectionIds: initial.collectionIds });
 
-  $effect(() => {
-    if (source !== original && !dirty) {
-      original = source;
-      draft = sourceDraft(source);
-      selected = [...source.collectionIds];
+  const autosave = documentSave(
+    async (content, previous) => {
+      const edit: Edit = JSON.parse(content);
+      const base: Edit = JSON.parse(previous);
+      const title = edit.draft.title.trim();
+      const citekey = edit.draft.citekey.trim();
+      if (!title) throw new Error('Enter a title to save changes.');
+      if (edit.draft.citekey !== base.draft.citekey && !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(citekey)) {
+        throw new Error('Use letters, numbers, periods, underscores, colons, or hyphens in the citation key. Start with a letter or number.');
+      }
+
+      const next = sourceInput(edit.draft, original);
+      const prior = sourceInput(base.draft, original);
+      const changes: SourceUpdateFields = Object.fromEntries(
+        (Object.keys(next) as (keyof typeof next)[])
+          .filter((key) => JSON.stringify(next[key]) !== JSON.stringify(prior[key]))
+          .map((key) => [key, next[key]]),
+      );
+      if (citekey !== base.draft.citekey.trim()) changes.citekey = citekey;
+      if (JSON.stringify(edit.collectionIds) !== JSON.stringify(base.collectionIds)) {
+        changes.collectionIds = edit.collectionIds;
+      }
+      if (Object.keys(changes).length) {
+        const updated = await window.maple.sources.update(initial.id, changes);
+        // Leave unrelated fields for the snapshot effect to reconcile with the draft.
+        for (const key of Object.keys(changes) as (keyof SourceUpdateFields)[]) {
+          original = { ...original, [key]: updated[key] };
+        }
+      }
+    },
+    (value) => {
+      status = value;
+      if (value !== 'error') saveError = '';
+      workbench.setTabDirty(tab, value !== 'saved');
+    },
+    (error) => { saveError = errorMessage(error); },
+  );
+  autosave.accept(submitted, (_base, _local, incoming) => incoming);
+
+  function queueEdit() {
+    if (serialized === submitted) return;
+    submitted = serialized;
+    autosave.edit(submitted);
+  }
+
+  let destroyed = false;
+
+  async function flush() {
+    queueEdit();
+    while (!destroyed && dirty) {
+      if (!await autosave.flush() && status === 'error') return;
+      if (!destroyed) queueEdit();
     }
+  }
+
+  const unregister = workbench.registerTabSave(tab, flush);
+  onDestroy(() => {
+    destroyed = true;
+    unregister();
+    autosave.discard();
   });
 
   $effect(() => {
-    workbench.setTabDirty(tab, dirty);
+    const incoming = source;
+    const content = serialized;
+    const saving = dirty;
+    untrack(() => {
+      if (content !== submitted) {
+        queueEdit();
+      } else if (!saving && incoming !== observed) {
+        observed = incoming;
+        const previous = sourceDraft(original);
+        const next = sourceDraft(incoming);
+        // Keep the text as typed after our own save, including trailing spaces.
+        for (const key of Object.keys(next) as (keyof SourceDraft)[]) {
+          if (next[key] !== previous[key]) Object.assign(draft, { [key]: next[key] });
+        }
+        if (JSON.stringify(incoming.collectionIds) !== JSON.stringify(original.collectionIds)) {
+          selected = [...incoming.collectionIds];
+        }
+        original = incoming;
+        submitted = serialized;
+        autosave.accept(submitted, (_base, _local, value) => value);
+      }
+    });
   });
 
   async function perform(action: () => Promise<void>) {
@@ -65,22 +146,6 @@
 
   function toggleCollection(id: string, checked: boolean) {
     selected = checked ? [...new Set([...selected, id])] : selected.filter((entry) => entry !== id);
-  }
-
-  async function save() {
-    const next = sourceInput(draft, original);
-    const previous = sourceInput(sourceDraft(original), original);
-    const changes: SourceUpdateFields = Object.fromEntries(
-      (Object.keys(next) as (keyof typeof next)[]).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(previous[key]))
-        .map((key) => [key, next[key]]),
-    );
-    if (draft.citekey !== original.citekey) changes.citekey = draft.citekey;
-    if (collectionsChanged) changes.collectionIds = $state.snapshot(selected);
-    const updated = await window.maple.sources.update(source.id, changes);
-    original = updated;
-    draft = sourceDraft(updated);
-    selected = [...updated.collectionIds];
-    workbench.notify('Source saved', 'success');
   }
 
   async function copy(value: string, message: string) {
@@ -116,7 +181,7 @@
 {/snippet}
 
 <div class="h-full overflow-auto">
-  <form class="mx-auto grid max-w-[42rem] gap-4 p-4" onsubmit={(event) => { event.preventDefault(); if (dirty) void perform(save); }}>
+  <form class="mx-auto grid max-w-[42rem] gap-4 p-4" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
     <div class="flex flex-wrap items-center gap-1">
       <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
         <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
@@ -179,7 +244,12 @@
     {/if}
     <div class="flex items-center justify-between gap-2 border-t pt-3">
       <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => { confirmDelete = true; }}>Delete source…</Button>
-      <Button variant="default" type="submit" disabled={busy || !dirty || !draft.title.trim() || !draft.citekey.trim()}>Save changes</Button>
+      <div class="flex items-center gap-2">
+        <span role="status" class="text-xs {saveError ? 'text-destructive' : 'text-muted-foreground'}">
+          {saveError || (dirty ? 'Saving…' : '')}
+        </span>
+        {#if saveError}<Button type="submit" disabled={busy}>Retry save</Button>{/if}
+      </div>
     </div>
   </form>
 </div>

@@ -8,9 +8,10 @@ export function documentSave(
   let saved = '';
   let draft = '';
   let writing: string | undefined;
-  let pending: Promise<boolean> | undefined;
+  let pending: { content: string; result: Promise<boolean> } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let discarded = false;
   let acceptVersion = 0;
   let writeVersion = 0;
 
@@ -34,7 +35,11 @@ export function documentSave(
   async function flush(): Promise<boolean> {
     clearTimeout(timer);
     timer = undefined;
-    if (pending) return (await pending) && flush();
+    if (discarded) return false;
+    if (pending) {
+      const { content, result } = pending;
+      return ((await result) || draft !== content) && flush();
+    }
     if (draft === saved) return true;
     const current = draft;
     const previous = saved;
@@ -46,7 +51,7 @@ export function documentSave(
     const currentPending = new Promise<boolean>((resolve) => {
       finish = resolve;
     });
-    pending = currentPending;
+    pending = { content: current, result: currentPending };
     status();
     void (async () => {
       let ok = false;
@@ -58,15 +63,20 @@ export function documentSave(
         status();
       } catch (error) {
         writing = undefined;
-        if (!closed) onStatus('error');
-        onError(error);
+        if (draft !== current) {
+          status();
+        } else if (!discarded) {
+          if (!closed) onStatus('error');
+          onError(error);
+        }
       } finally {
-        if (pending === currentPending) pending = undefined;
+        pending = undefined;
         finish(ok);
       }
     })();
     const result = await currentPending;
-    if (result && !closed && timer === undefined) schedule();
+    if ((result || draft !== current) && !closed && timer === undefined)
+      schedule();
     return result;
   }
 
@@ -100,6 +110,7 @@ export function documentSave(
       timer = undefined;
     },
     discard() {
+      discarded = true;
       clearTimeout(timer);
       timer = undefined;
       closed = true;

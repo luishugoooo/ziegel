@@ -111,6 +111,7 @@ class Workbench {
   paneFocusRequest = $state<{ paneId: PaneId; nonce: number } | null>(null);
   workbenchWidth = $state(0);
   draggedTab = $state<string | null>(null);
+  private tabSaves = new Map<string, () => Promise<void>>();
   private mountedTabIds = $state<string[]>([]);
   noteJumpTarget = $state<{
     path: string;
@@ -718,10 +719,13 @@ class Workbench {
   async changeProject(
     action: () => Promise<ProjectSnapshot | null | undefined>,
   ) {
-    if (this.loading || !this.confirmClose(this.allTabs)) return false;
+    if (this.loading) return false;
     this.loading = true;
     this.error = null;
     try {
+      const saving = this.flushTabSaves(this.allTabs);
+      if (saving) await saving;
+      if (!this.confirmClose(this.allTabs)) return false;
       const snapshot = await action();
       if (
         snapshot &&
@@ -925,6 +929,22 @@ class Workbench {
     this.requestPaneFocus(nextPaneId);
   }
 
+  registerTabSave(tab: Tab, save: () => Promise<void>) {
+    const id = tabId(tab);
+    this.tabSaves.set(id, save);
+    return () => {
+      if (this.tabSaves.get(id) === save) this.tabSaves.delete(id);
+    };
+  }
+
+  private flushTabSaves(tabs: OpenTab[]) {
+    const saves = tabs.flatMap(({ id }) => {
+      const save = this.tabSaves.get(id);
+      return save ? [save()] : [];
+    });
+    if (saves.length) return Promise.all(saves);
+  }
+
   private confirmClose(tabs: OpenTab[]) {
     return (
       !tabs.some(({ dirty }) => dirty) ||
@@ -932,10 +952,18 @@ class Workbench {
     );
   }
 
-  closeTab(paneId: PaneId, id: string) {
+  async closeTab(paneId: PaneId, id: string) {
     const pane = this.getPane(paneId);
     const tab = pane?.tabs.find((entry) => entry.id === id);
-    if (!pane || !tab || !this.confirmClose([tab])) return;
+    if (!pane || !tab) return;
+    const saving = this.flushTabSaves([tab]);
+    if (saving) await saving;
+    if (
+      this.getPane(paneId) !== pane ||
+      !pane.tabs.includes(tab) ||
+      !this.confirmClose([tab])
+    )
+      return;
     this.detachTab(pane, id);
     const closedPane = this.pruneEmptyPane(paneId);
     this.syncMountedTabIds();
@@ -955,26 +983,36 @@ class Workbench {
     }
   }
 
-  closeOthers(paneId: PaneId, keepTabId?: string) {
+  async closeOthers(paneId: PaneId, keepTabId?: string) {
     const pane = this.getPane(paneId);
     const keepId = keepTabId ?? pane?.activeId;
     if (!pane || !keepId) return;
     const others = pane.tabs.filter((tab) => tab.id !== keepId);
-    if (!others.length || !this.confirmClose(others)) return;
-    pane.tabs = pane.tabs.filter((tab) => tab.id === keepId);
+    if (!others.length) return;
+    const saving = this.flushTabSaves(others);
+    if (saving) await saving;
+    if (
+      this.getPane(paneId) !== pane ||
+      !pane.tabs.some((tab) => tab.id === keepId) ||
+      !this.confirmClose(others)
+    )
+      return;
+    pane.tabs = pane.tabs.filter((tab) => !others.includes(tab));
     pane.activeId = keepId;
     this.syncMountedTabIds();
     this.persistLayout();
   }
 
-  closeTabsToRight(paneId: PaneId, id: string) {
+  async closeTabsToRight(paneId: PaneId, id: string) {
     const pane = this.getPane(paneId);
     if (!pane) return;
     const index = pane.tabs.findIndex((tab) => tab.id === id);
     if (index < 0 || index >= pane.tabs.length - 1) return;
     const toClose = pane.tabs.slice(index + 1);
-    if (!this.confirmClose(toClose)) return;
-    pane.tabs.splice(index + 1);
+    const saving = this.flushTabSaves(toClose);
+    if (saving) await saving;
+    if (this.getPane(paneId) !== pane || !this.confirmClose(toClose)) return;
+    pane.tabs = pane.tabs.filter((tab) => !toClose.includes(tab));
     if (pane.activeId && !pane.tabs.some((tab) => tab.id === pane.activeId)) {
       pane.activeId = pane.tabs[pane.tabs.length - 1]?.id ?? null;
     }
@@ -982,12 +1020,21 @@ class Workbench {
     this.persistLayout();
   }
 
-  closeAllTabs(paneId: PaneId) {
+  async closeAllTabs(paneId: PaneId) {
     const paneIndex = this.getPaneIndex(paneId);
     const pane = this.panes[paneIndex];
-    if (!pane?.tabs.length || !this.confirmClose(pane.tabs)) return;
-    if (this.panes.length > 1) {
-      this.removePaneAt(paneIndex);
+    if (!pane?.tabs.length) return;
+    const tabs = [...pane.tabs];
+    const saving = this.flushTabSaves(tabs);
+    if (saving) await saving;
+    if (this.getPane(paneId) !== pane || !this.confirmClose(tabs)) return;
+    const remaining = pane.tabs.filter((tab) => !tabs.includes(tab));
+    if (remaining.length) {
+      pane.tabs = remaining;
+      if (!remaining.some(({ id }) => id === pane.activeId))
+        pane.activeId = remaining[remaining.length - 1].id;
+    } else if (this.panes.length > 1) {
+      this.removePaneAt(this.getPaneIndex(paneId));
     } else {
       pane.tabs = [];
       pane.activeId = null;
@@ -997,13 +1044,21 @@ class Workbench {
     this.persistLayout();
   }
 
-  closePane(paneId: PaneId) {
+  async closePane(paneId: PaneId) {
     const paneIndex = this.getPaneIndex(paneId);
     const pane = this.panes[paneIndex];
-    if (this.panes.length <= 1 || !pane || !this.confirmClose(pane.tabs)) {
+    if (this.panes.length <= 1 || !pane) return;
+    const tabs = [...pane.tabs];
+    const saving = this.flushTabSaves(tabs);
+    if (saving) await saving;
+    if (
+      this.panes.length <= 1 ||
+      this.getPane(paneId) !== pane ||
+      pane.tabs.some((tab) => !tabs.includes(tab)) ||
+      !this.confirmClose(pane.tabs)
+    )
       return;
-    }
-    this.removePaneAt(paneIndex);
+    this.removePaneAt(this.getPaneIndex(paneId));
     this.syncMountedTabIds();
     this.persistLayout();
   }

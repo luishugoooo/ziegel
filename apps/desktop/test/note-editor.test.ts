@@ -389,6 +389,32 @@ describe('documentSave concurrency', () => {
     expect(events).toEqual(['write:@chen2024maplex', 'read:@chen2024maplex']);
   });
 
+  it('flushes a corrected draft queued during a rejected write', async () => {
+    const firstWrite = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const statuses: string[] = [];
+    const controller = documentSave(
+      async (content) => {
+        writes.push(content);
+        if (content === 'invalid') await firstWrite.promise;
+      },
+      (status) => statuses.push(status),
+      () => {},
+    );
+
+    controller.edit('invalid');
+    const rejected = controller.flush();
+    controller.edit('corrected');
+    const corrected = controller.flush();
+    firstWrite.reject(new Error('Invalid edit'));
+
+    expect(await rejected).toBe(false);
+    expect(await corrected).toBe(true);
+    expect(writes).toEqual(['invalid', 'corrected']);
+    expect(statuses.at(-1)).toBe('saved');
+    controller.discard();
+  });
+
   it('handles re-entrant flush() calls from onStatus without duplicate writes or deadlocks', async () => {
     const writes: string[] = [];
     let reentered = false;
