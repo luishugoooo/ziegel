@@ -1,11 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { ContextMenu } from 'bits-ui';
   import { ArrowDown, ArrowUp, BookOpen, NotebookText, Pencil } from 'lucide-svelte';
+  import { startNativeFileDrag } from '../../lib/native-drag';
   import { authorName, collectionOptions, matchesSource } from '../../lib/sources';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
+  import { menuItem, menuSurface } from '../ui/utils';
 
   const columns = [{ key: 'title', label: 'Title' }, { key: 'author', label: 'Author' }, { key: 'year', label: 'Year' }] as const;
   type SortKey = typeof columns[number]['key'];
@@ -84,32 +87,59 @@
           <tr aria-hidden="true" style:height={`${startIndex * rowHeight}px`}><td colspan="4"></td></tr>
         {/if}
         {#each rows.slice(startIndex, endIndex) as row (row.source.id)}
-          <tr
-            class="h-6.5 border-b hover:bg-accent/60"
-            ondblclick={(event) => {
-              if ((event.target as HTMLElement | null)?.closest('[data-row-actions]')) return;
-              workbench.openTab({ kind: 'source', sourceId: row.source.id });
-            }}
-          >
-            <td class="px-2">
-              <button
-                class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
-                title={row.title}
-                onclick={(event) => {
-                  if (event.detail <= 1) workbench.openSource(row.source);
-                }}
-              >{row.title}</button>
-            </td>
-            <td class="truncate px-2 text-xs text-muted-foreground" title={row.author}>{row.author}</td>
-            <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
-            <td>
-              <div class="flex items-center gap-0.5" data-row-actions>
-                <Button size="compact" title="Open PDF" aria-label="Open PDF" disabled={!row.source.pdfPath} onclick={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}><BookOpen size={12} strokeWidth={1.75} /></Button>
-                <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
-                <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
-              </div>
-            </td>
-          </tr>
+          <ContextMenu.Root>
+            <ContextMenu.Trigger>
+              {#snippet child({ props })}
+                <tr
+                  {...props}
+                  draggable="true"
+                  class="h-6.5 border-b hover:bg-accent/60"
+                  ondragstart={(event) => {
+                    if (event.dataTransfer) {
+                      event.dataTransfer.effectAllowed = 'copy';
+                      event.dataTransfer.setData('application/x-maple-source', row.source.id);
+                    }
+                    if (row.source.pdfPath) {
+                      startNativeFileDrag(event, { kind: 'source', sourceId: row.source.id }, {
+                        onError: (error) => workbench.notify(errorMessage(error), 'error'),
+                      });
+                    }
+                  }}
+                  ondblclick={(event) => {
+                    if ((event.target as HTMLElement | null)?.closest('[data-row-actions]')) return;
+                    workbench.openTab({ kind: 'source', sourceId: row.source.id });
+                  }}
+                >
+                  <td class="px-2">
+                    <button
+                      class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
+                      title={row.title}
+                      onclick={(event) => {
+                        if (event.detail <= 1) workbench.openSource(row.source);
+                      }}
+                    >{row.title}</button>
+                  </td>
+                  <td class="truncate px-2 text-xs text-muted-foreground" title={row.author}>{row.author}</td>
+                  <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
+                  <td>
+                    <div class="flex items-center gap-0.5" data-row-actions>
+                      <Button size="compact" title="Open PDF" aria-label="Open PDF" disabled={!row.source.pdfPath} onclick={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}><BookOpen size={12} strokeWidth={1.75} /></Button>
+                      <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
+                      <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
+                    </div>
+                  </td>
+                </tr>
+              {/snippet}
+            </ContextMenu.Trigger>
+            <ContextMenu.Portal>
+              <ContextMenu.Content class={menuSurface}>
+                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}>Open PDF</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => void workbench.run(() => window.maple.sources.revealPdf(row.source.id))}>Reveal in folder</ContextMenu.Item>
+              </ContextMenu.Content>
+            </ContextMenu.Portal>
+          </ContextMenu.Root>
         {/each}
         {#if endIndex < rows.length}
           <tr aria-hidden="true" style:height={`${(rows.length - endIndex) * rowHeight}px`}><td colspan="4"></td></tr>

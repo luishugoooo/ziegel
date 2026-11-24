@@ -300,6 +300,11 @@ export interface ClipFigureResult {
   notePath: string;
 }
 
+export type NativeDragTarget =
+  | { kind: 'source'; sourceId: string }
+  | { kind: 'note'; path: string }
+  | { kind: 'typst'; path: string };
+
 export interface MapleApi {
   projects: {
     create(
@@ -357,6 +362,7 @@ export interface MapleApi {
     ): Promise<{ path: string; source: SourceItem }>;
     readPdf(id: string): Promise<Uint8Array | null>;
     openPdfExternal(id: string): Promise<void>;
+    revealPdf(id: string): Promise<void>;
   };
   semantic: {
     checkAvailability(): Promise<NoscoAvailability>;
@@ -375,6 +381,8 @@ export interface MapleApi {
   };
   files: {
     getPath(file: File): string;
+    canStartDrag: boolean;
+    startDrag(target: NativeDragTarget): Promise<void>;
   };
   highlights: {
     add(
@@ -404,6 +412,7 @@ export interface MapleApi {
     ): Promise<NoteSummary>;
     rename(path: string, newPath: string): Promise<NoteSummary>;
     delete(path: string): Promise<void>;
+    reveal(path: string): Promise<void>;
   };
   typst: {
     list(): Promise<TypstFileSummary[]>;
@@ -506,6 +515,7 @@ export type MapleRequests = Omit<
   MapleApi,
   'events' | 'files' | 'toolchains'
 > & {
+  files: Omit<MapleApi['files'], 'getPath' | 'canStartDrag'>;
   toolchains: Omit<MapleApi['toolchains'], 'onProgress'>;
 };
 export const PROJECT_UPDATED = 'maple:project-updated';

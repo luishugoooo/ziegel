@@ -1,0 +1,97 @@
+import type { NativeDragTarget } from '../../../shared/ipc';
+import { isMac, isWindows } from './platform';
+
+interface ActiveDragSession {
+  id: number;
+  target: NativeDragTarget;
+  cleanup: () => void;
+}
+
+let activeSession: ActiveDragSession | null = null;
+let sessionCounter = 0;
+
+export function getActiveInternalDrag(): NativeDragTarget | null {
+  return activeSession?.target ?? null;
+}
+
+export function isInternalFileDragActive(): boolean {
+  return activeSession !== null;
+}
+
+export function clearInternalFileDrag(sessionId?: number): void {
+  if (!activeSession) return;
+  if (sessionId !== undefined && activeSession.id !== sessionId) return;
+  const session = activeSession;
+  activeSession = null;
+  session.cleanup();
+}
+
+export function startNativeFileDrag(
+  event: Pick<DragEvent, 'preventDefault'>,
+  target: NativeDragTarget,
+  options?: {
+    onEnd?: () => void;
+    onError?: (error: unknown) => void;
+    blockingPlatform?: boolean;
+  },
+): boolean {
+  const filesApi =
+    typeof window !== 'undefined' ? window.maple?.files : undefined;
+  if (!filesApi?.canStartDrag) return false;
+
+  clearInternalFileDrag();
+  event.preventDefault();
+
+  const id = ++sessionCounter;
+  const finish = () => clearInternalFileDrag(id);
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    if (moveEvent.buttons === 0) finish();
+  };
+  const onKeyDown = (keyEvent: KeyboardEvent) => {
+    if (keyEvent.key === 'Escape') finish();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', finish, true);
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('dragend', finish, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', finish);
+  }
+
+  let ended = false;
+  activeSession = {
+    id,
+    target,
+    cleanup: () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pointerdown', finish, true);
+        window.removeEventListener('pointerup', finish, true);
+        window.removeEventListener('pointermove', onPointerMove, true);
+        window.removeEventListener('dragend', finish, true);
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('blur', finish);
+      }
+      if (!ended) {
+        ended = true;
+        options?.onEnd?.();
+      }
+    },
+  };
+
+  const blocking = options?.blockingPlatform ?? (isMac || isWindows);
+  void filesApi
+    .startDrag(target)
+    .then(() => {
+      if (blocking) {
+        setTimeout(finish, 0);
+      }
+    })
+    .catch((error: unknown) => {
+      finish();
+      options?.onError?.(error);
+    });
+
+  return true;
+}

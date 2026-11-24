@@ -2,8 +2,9 @@
   import type { SourceItem } from '@maple/shared';
   import { ContextMenu } from 'bits-ui';
   import { Book, File, FileText, Globe } from 'lucide-svelte';
+  import { startNativeFileDrag } from '../../lib/native-drag';
   import { authorYear } from '../../lib/sources';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
 
   let { source, level, collectionId, trail }:
@@ -18,6 +19,7 @@
     { label: 'Open PDF', disabled: !source.pdfPath, action: () => workbench.openTab({ kind: 'pdf', sourceId: source.id }) },
     { label: 'Edit metadata', action: () => workbench.openTab({ kind: 'source', sourceId: source.id }) },
     { label: 'Open linked note', action: () => void workbench.openLinkedNote(source.id) },
+    { label: 'Reveal in folder', disabled: !source.pdfPath, action: () => void workbench.run(() => window.maple.sources.revealPdf(source.id)) },
     ...(collectionId ? [{
       label: 'Remove from collection',
       action: () => void workbench.run(() => window.maple.sources.update(source.id, {
@@ -45,6 +47,11 @@
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';
             event.dataTransfer.setData('application/x-maple-source', source.id);
+          }
+          if (source.pdfPath) {
+            startNativeFileDrag(event, { kind: 'source', sourceId: source.id }, {
+              onError: (error) => workbench.notify(errorMessage(error), 'error'),
+            });
           }
         }}
       >

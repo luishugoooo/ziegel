@@ -14,6 +14,11 @@
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import {
+    clearInternalFileDrag,
+    getActiveInternalDrag,
+    startNativeFileDrag,
+  } from '../../lib/native-drag';
+  import {
     notesInCollection,
     unfiledNotes,
     visibleMirroredCollectionIds,
@@ -25,7 +30,7 @@
     hasPdfFiles,
   } from '../../lib/pdf-drop';
   import { collectionPath, matchesSource } from '../../lib/sources';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import {
     buildTypstTree,
     canDropTypstEntry,
@@ -162,7 +167,12 @@
     event.preventDefault();
     draggedOver = null;
     if (dropPdf(event, collectionId)) return;
-    const source = sources.find(({ id }) => id === event.dataTransfer?.getData('application/x-maple-source'));
+    const activeDrag = getActiveInternalDrag();
+    const sourceId =
+      event.dataTransfer?.getData('application/x-maple-source') ||
+      (activeDrag?.kind === 'source' ? activeDrag.sourceId : '');
+    clearInternalFileDrag();
+    const source = sources.find(({ id }) => id === sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
       void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
     }
@@ -170,23 +180,34 @@
 
   function dragSource(event: DragEvent, collectionId: string) {
     if (dragPdf(event, collectionId)) return;
-    if (!event.dataTransfer?.types.includes('application/x-maple-source')) return;
+    const isSource =
+      event.dataTransfer?.types.includes('application/x-maple-source') ||
+      getActiveInternalDrag()?.kind === 'source';
+    if (!isSource) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     draggedOver = collectionId;
   }
 
   function dragNote(event: DragEvent, collectionId: string) {
-    if (!event.dataTransfer?.types.includes('application/x-maple-note')) return;
+    const isNote =
+      event.dataTransfer?.types.includes('application/x-maple-note') ||
+      getActiveInternalDrag()?.kind === 'note';
+    if (!isNote) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     draggedNoteOver = collectionId;
   }
 
   function dropNote(event: DragEvent, collectionId: string, mirrored: boolean) {
     event.preventDefault();
     draggedNoteOver = null;
-    const note = notes.find(({ path }) => path === event.dataTransfer?.getData('application/x-maple-note'));
+    const activeDrag = getActiveInternalDrag();
+    const notePath =
+      event.dataTransfer?.getData('application/x-maple-note') ||
+      (activeDrag?.kind === 'note' ? activeDrag.path : '');
+    clearInternalFileDrag();
+    const note = notes.find(({ path }) => path === notePath);
     if (!note) return;
     if (mirrored && note.sourceId) {
       const source = sources.find(({ id }) => id === note.sourceId);
@@ -200,6 +221,25 @@
     }
   }
 
+  function startTypstDrag(event: DragEvent, path: string) {
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('application/x-maple-typst', path);
+    }
+    draggedTypstPath = path;
+    startNativeFileDrag(
+      event,
+      { kind: 'typst', path },
+      {
+        onEnd: () => {
+          draggedTypstPath = null;
+          typstDropTarget = null;
+        },
+        onError: (error) => workbench.notify(errorMessage(error), 'error'),
+      },
+    );
+  }
+
   function dragTypst(event: DragEvent, targetFolder: string) {
     if (hasOsFiles(event.dataTransfer)) {
       event.preventDefault();
@@ -208,14 +248,20 @@
       typstDropTarget = targetFolder;
       return;
     }
+    const activeDrag = getActiveInternalDrag();
+    const isTypstDrag =
+      event.dataTransfer?.types.includes('application/x-maple-typst') ||
+      activeDrag?.kind === 'typst';
+    const candidatePath =
+      draggedTypstPath ?? (activeDrag?.kind === 'typst' ? activeDrag.path : null);
     if (
-      event.dataTransfer?.types.includes('application/x-maple-typst') &&
-      draggedTypstPath &&
-      canDropTypstEntry(draggedTypstPath, targetFolder)
+      isTypstDrag &&
+      candidatePath &&
+      canDropTypstEntry(candidatePath, targetFolder)
     ) {
       event.preventDefault();
       event.stopPropagation();
-      event.dataTransfer.dropEffect = 'move';
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
       typstDropTarget = targetFolder;
     }
   }
@@ -245,11 +291,13 @@
       }
       return;
     }
+    const activeDrag = getActiveInternalDrag();
     const sourcePath =
       event.dataTransfer?.getData('application/x-maple-typst') ||
       draggedTypstPath ||
-      '';
+      (activeDrag?.kind === 'typst' ? activeDrag.path : '');
     draggedTypstPath = null;
+    clearInternalFileDrag();
     if (!sourcePath || !canDropTypstEntry(sourcePath, targetFolder)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -379,12 +427,7 @@
             class={cn('maple-sidebar-row', typstDropTarget === node.path && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
             style:padding-left={`${8 + level * 12}px`}
             onclick={() => { collapsed[key] = open; }}
-            ondragstart={(event) => {
-              if (!event.dataTransfer) return;
-              event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('application/x-maple-typst', node.path);
-              draggedTypstPath = node.path;
-            }}
+            ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             ondragover={(event) => dragTypst(event, node.path)}
             ondragleave={(event) => leaveTypst(event, node.path)}
@@ -429,12 +472,7 @@
             style:padding-left={`${8 + level * 12}px`}
             onclick={() => workbench.openTab(tab, { preview: true })}
             ondblclick={() => workbench.openTab(tab)}
-            ondragstart={(event) => {
-              if (!event.dataTransfer) return;
-              event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('application/x-maple-typst', node.path);
-              draggedTypstPath = node.path;
-            }}
+            ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             title={node.isMain ? 'Main file' : node.path}
           >
@@ -468,12 +506,7 @@
             style:padding-left={`${8 + level * 12}px`}
             onclick={() => workbench.openTypstAsset(node.path, true)}
             ondblclick={() => workbench.openTypstAsset(node.path, false)}
-            ondragstart={(event) => {
-              if (!event.dataTransfer) return;
-              event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('application/x-maple-typst', node.path);
-              draggedTypstPath = node.path;
-            }}
+            ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             title={node.path}
           >

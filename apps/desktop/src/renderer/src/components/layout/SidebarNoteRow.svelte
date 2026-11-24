@@ -2,9 +2,10 @@
   import type { NoteSummary } from '@maple/shared';
   import { ContextMenu } from 'bits-ui';
   import { ChevronRight, Link2, NotebookText } from 'lucide-svelte';
+  import { startNativeFileDrag } from '../../lib/native-drag';
   import { noteMembershipIds } from '../../lib/note-collections';
   import { collectionPath } from '../../lib/sources';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
 
   let {
@@ -130,6 +131,9 @@
             event.dataTransfer.effectAllowed = 'copy';
             event.dataTransfer.setData('application/x-maple-note', note.path);
           }
+          startNativeFileDrag(event, { kind: 'note', path: note.path }, {
+            onError: (error) => workbench.notify(errorMessage(error), 'error'),
+          });
         }}
       >
         <NotebookText
@@ -207,6 +211,13 @@
       {/if}
       <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
         Rename…
+      </ContextMenu.Item>
+      <ContextMenu.Item
+        class={menuItem}
+        onSelect={() =>
+          void workbench.run(() => window.maple.notes.reveal(note.path))}
+      >
+        Reveal in folder
       </ContextMenu.Item>
       <ContextMenu.Separator class="my-1 h-px bg-border" />
       <ContextMenu.Item

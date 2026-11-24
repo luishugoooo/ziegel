@@ -1,9 +1,21 @@
 import { mkdir } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
-import { type BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import {
+  app,
+  type BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeImage,
+  shell,
+} from 'electron';
 import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
 import { needsNoscoInstall } from '../shared/setup';
 import type { ConnectorServer } from './connector-server';
+import {
+  buildFallbackDragBitmap,
+  createDragIconResolver,
+  resolveDragFilePath,
+} from './native-drag';
 import {
   detectNoscoModels,
   type NoscoService,
@@ -77,6 +89,13 @@ export function registerIpcHandlers(
   };
   const startIndexing = () =>
     void semanticIndex.indexProjectInBackground().catch(console.warn);
+  const resolveDragIcon = createDragIconResolver(
+    (filePath) => app.getFileIcon(filePath, { size: 'normal' }),
+    () => {
+      const { buffer, width, height } = buildFallbackDragBitmap();
+      return nativeImage.createFromBitmap(buffer, { width, height });
+    },
+  );
 
   const projectsDirInfo = (custom?: string) => ({
     current: custom ?? defaultProjectsDir,
@@ -223,6 +242,16 @@ export function registerIpcHandlers(
         const error = await shell.openPath(filePath);
         if (error) throw new Error(error);
       },
+      async revealPdf(id) {
+        shell.showItemInFolder(await projects.resolvePdfPath(id));
+      },
+    },
+    files: {
+      async startDrag(target) {
+        const filePath = await resolveDragFilePath(projects, target);
+        const icon = await resolveDragIcon(filePath);
+        window().webContents.startDrag({ file: filePath, icon });
+      },
     },
     semantic: {
       checkAvailability: () => nosco.checkAvailability(),
@@ -295,6 +324,9 @@ export function registerIpcHandlers(
         projects.updateNoteCollections(path, collectionIds),
       rename: (path, newPath) => projects.renameNote(path, newPath),
       delete: (path) => projects.deleteNote(path),
+      async reveal(path) {
+        shell.showItemInFolder(await projects.resolveNotePath(path));
+      },
     },
     typst: {
       list: () => projects.listTypstFiles(),

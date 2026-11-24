@@ -3553,6 +3553,19 @@ export class ProjectManager {
     return this.run(() => this.moveNote(this.requireActive(), path));
   }
 
+  resolveNotePath(path: string): Promise<string> {
+    return this.run(async () => {
+      const absolute = await projectPath(
+        this.requireActive().path,
+        path,
+        'notes',
+      );
+      if (!(await fileInfo(absolute))?.isFile())
+        throw new Error(`Note not found: ${path}`);
+      return absolute;
+    });
+  }
+
   private async notifyTypstUpdated(project: OpenProject) {
     if (this.wantsProjectUpdates)
       this.notifyProject(project, await this.snapshot(project));

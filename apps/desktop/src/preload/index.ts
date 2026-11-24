@@ -91,8 +91,13 @@ const maple: MapleApi = {
     ensureLinkedNote: request('sources', 'ensureLinkedNote'),
     readPdf: request('sources', 'readPdf'),
     openPdfExternal: request('sources', 'openPdfExternal'),
+    revealPdf: request('sources', 'revealPdf'),
   },
-  files: { getPath: (file) => webUtils.getPathForFile(file) },
+  files: {
+    getPath: (file) => webUtils.getPathForFile(file),
+    canStartDrag: true,
+    startDrag: request('files', 'startDrag'),
+  },
   semantic: {
     checkAvailability: request('semantic', 'checkAvailability'),
     getSettings: request('semantic', 'getSettings'),
@@ -118,6 +123,7 @@ const maple: MapleApi = {
     updateCollections: request('notes', 'updateCollections'),
     rename: request('notes', 'rename'),
     delete: request('notes', 'delete'),
+    reveal: request('notes', 'reveal'),
   },
   typst: {
     list: request('typst', 'list'),

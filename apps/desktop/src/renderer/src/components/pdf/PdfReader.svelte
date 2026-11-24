@@ -970,6 +970,12 @@
                 onNotify?.('Could not open the PDF externally.', 'error');
               });
             }}>Open externally</button>
+            <button type="button" class="{paneButton} text-left" onclick={() => {
+              if (overflow) overflow.open = false;
+              void window.maple.sources.revealPdf(source.id).catch(() => {
+                onNotify?.('Could not reveal the PDF in folder.', 'error');
+              });
+            }}>Reveal in folder</button>
             <button type="button" class="{paneButton} text-left" onclick={() => { if (overflow) overflow.open = false; onOpenSourceInspector(source.id); }}>Edit metadata</button>
           </div>
         </details>

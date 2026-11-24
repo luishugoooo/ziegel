@@ -1006,6 +1006,16 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             at: Date.now(),
           });
         }),
+      revealPdf: (id) =>
+        withLatency('sources.revealPdf', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          if (!source.pdfPath)
+            throw new Error('No PDF attached to this source.');
+          if (!current.pdfs[id])
+            throw new Error('The attached PDF could not be found.');
+        }),
     },
 
     semantic: {
@@ -1081,6 +1091,8 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
 
     files: {
       getPath: (file) => `/harness/dropped/${file.name}`,
+      canStartDrag: false,
+      startDrag: () => withLatency('files.startDrag', () => undefined),
     },
 
     highlights: {
@@ -1262,6 +1274,14 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             if (source.notePath === path) source.notePath = undefined;
           }
           emitProjectUpdated();
+        }),
+
+      reveal: (path) =>
+        withLatency('notes.reveal', () => {
+          const current = requireProject();
+          if (!(path in current.noteContents)) {
+            throw new Error(`Note not found: ${path}`);
+          }
         }),
     },
 

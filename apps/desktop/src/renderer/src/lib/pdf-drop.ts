@@ -1,5 +1,7 @@
+import { isInternalFileDragActive } from './native-drag';
+
 export function hasOsFiles(dataTransfer: DataTransfer | null): boolean {
-  if (!dataTransfer) return false;
+  if (!dataTransfer || isInternalFileDragActive()) return false;
   const types = Array.from(dataTransfer.types ?? []);
   if (types.some((type) => type.startsWith('application/x-maple-'))) {
     return false;

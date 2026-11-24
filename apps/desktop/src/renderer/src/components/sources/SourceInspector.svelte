@@ -1,6 +1,6 @@
 <script lang="ts">
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@maple/shared';
-  import { BookOpen, Copy, ExternalLink, FileUp, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
+  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -140,6 +140,7 @@
       {#if source.pdfPath}
         <Button onclick={() => workbench.openTab({ kind: 'pdf', sourceId: source.id })}><BookOpen size={14} strokeWidth={1.75} /> Open PDF</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.openPdfExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.revealPdf(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.detachPdf(source.id); })}>Detach PDF</Button>
       {:else}
         {@const fetchState = workbench.pdfFetchStatus[source.id]}

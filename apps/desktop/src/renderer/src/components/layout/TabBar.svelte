@@ -195,6 +195,25 @@
     }
   }
 
+  function revealActionFor(tab: OpenTab): (() => void) | null {
+    if (tab.kind === 'note') {
+      return () => void workbench.run(() => window.maple.notes.reveal(tab.notePath));
+    }
+    if (tab.kind === 'pdf' || tab.kind === 'source') {
+      const source = workbench.snapshot?.project.sources.find(
+        ({ id }) => id === tab.sourceId,
+      );
+      if (!source?.pdfPath) return null;
+      return () =>
+        void workbench.run(() => window.maple.sources.revealPdf(tab.sourceId));
+    }
+    if ('filePath' in tab) {
+      return () =>
+        void workbench.run(() => window.maple.typst.reveal(tab.filePath));
+    }
+    return null;
+  }
+
   $effect(() => {
     if (pane.activeId)
       document
@@ -240,6 +259,7 @@
         {@const active = tab.id === pane.activeId}
         {@const Icon = icons[tab.kind]}
         {@const parts = labelParts(tab)}
+        {@const revealAction = revealActionFor(tab)}
         <ContextMenu.Root>
           <ContextMenu.Trigger>
             {#snippet child({ props })}
@@ -413,6 +433,12 @@
               >
                 Move to new pane right
               </ContextMenu.Item>
+              {#if revealAction}
+                <ContextMenu.Separator class="my-1 h-px bg-border" />
+                <ContextMenu.Item class={menuItem} onSelect={revealAction}>
+                  Reveal in folder
+                </ContextMenu.Item>
+              {/if}
             </ContextMenu.Content>
           </ContextMenu.Portal>
         </ContextMenu.Root>
