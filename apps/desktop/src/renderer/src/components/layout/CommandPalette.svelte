@@ -354,7 +354,7 @@
       .join(" · ");
   }
 
-  function openHit(hit: SemanticSearchHit & { y?: number }) {
+  function openHit(hit: SemanticSearchHit & { y?: number; lexicalIds?: string[] }) {
     if (hit.notePath) {
       workbench.openTab(
         { kind: "note", notePath: hit.notePath },
@@ -370,6 +370,9 @@
           {
             page: hit.page ?? 1,
             y: hit.y,
+            bboxes: hit.bboxes,
+            chunkIds: hit.lexicalIds?.length ? hit.lexicalIds : [hit.id],
+            snippet: hit.snippet,
             highlightId: hit.highlightId,
           },
           { preview: true },

@@ -124,14 +124,14 @@ function compact(text: string) {
   return text.normalize('NFKC').replace(/[\s\u00ad]/gu, '');
 }
 
-function textStream(spans: TextSpan[]) {
+function textStream(spans: TextSpan[], foldCase = false) {
   const offsets: Array<{ span: TextSpan; start: number; end: number }> = [];
   let text = '';
   for (const span of spans) {
     for (const { 0: char, index } of span.text.matchAll(
       /\P{M}\p{M}*|\p{M}+/gu,
     )) {
-      const normalized = compact(char);
+      const normalized = foldCase ? compact(char).toLowerCase() : compact(char);
       text += normalized;
       for (let i = 0; i < normalized.length; i++) {
         offsets.push({ span, start: index, end: index + char.length });
@@ -294,6 +294,59 @@ export function buildPageCalloutTargets(
     }
   }
   return targets;
+}
+
+function findSnippetSpan(
+  snippet: string,
+  haystack: string,
+): { start: number; length: number } | null {
+  const cleaned = compact(snippet.replace(/^…+|…+$/gu, '')).toLowerCase();
+  if (cleaned.length < 6) return null;
+  const direct = haystack.indexOf(cleaned);
+  if (direct >= 0) return { start: direct, length: cleaned.length };
+  if (cleaned.length > 24) {
+    // Try shorter interior/prefix probes in case PDF text extraction splits a word or hyphen differently.
+    const probeLen = Math.min(48, Math.floor(cleaned.length * 0.6));
+    const mid = Math.max(0, Math.floor((cleaned.length - probeLen) / 2));
+    for (const offset of [0, mid, Math.max(0, cleaned.length - probeLen)]) {
+      const probe = cleaned.slice(offset, offset + probeLen);
+      const found = haystack.indexOf(probe);
+      if (found >= 0) return { start: found, length: probe.length };
+    }
+  }
+  return null;
+}
+
+export function matchesSnippetText(snippet: string, text: string): boolean {
+  return findSnippetSpan(snippet, compact(text).toLowerCase()) !== null;
+}
+
+export function locateSnippetRects(
+  snippet: string,
+  layer: HTMLElement,
+  rotation = 0,
+  readSpans = domSpans,
+): HighlightRect[] {
+  const spans = readSpans(layer, rotation);
+  if (!spans.length) return [];
+  const stream = textStream(spans, true);
+  const match = findSnippetSpan(snippet, stream.text);
+  if (!match) return [];
+  const ranges = new Map<TextSpan, { start: number; end: number }>();
+  for (const { span, start: s, end: e } of stream.offsets.slice(
+    match.start,
+    match.start + match.length,
+  )) {
+    const range = ranges.get(span);
+    if (range) range.end = e;
+    else ranges.set(span, { start: s, end: e });
+  }
+  return mergeRects(
+    Array.from(ranges, ([span, { start: s, end: e }]) =>
+      span.rangeRects(s, e),
+    ).flat(),
+    0,
+  );
 }
 
 export function hitTestCalloutTargets(

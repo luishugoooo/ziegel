@@ -5,7 +5,7 @@
   import 'pdfjs-dist/web/pdf_viewer.css';
   import { type FindHit, normalizedRects, observeNear, rectStyle, rotateRect } from './pdf-model';
 
-  import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
+  import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, locateSnippetRects, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
   interface Props {
     page: PDFPageProxy;
@@ -19,17 +19,21 @@
     onHighlight?: (highlight: PdfHighlight, anchor: DOMRect) => void;
     onRendered?: () => void;
     semanticIndex?: SemanticPdfIndex | null;
-    targetRect?: HighlightRect;
+    targetPulse?: { rects: HighlightRect[]; nonce: number };
+    onTargetPulseEnd?: (nonce: number) => void;
+    snippetTarget?: { snippet: string; nonce: number };
+    onSnippetLocated?: (page: number, nonce: number, rects: HighlightRect[]) => void;
     onCalloutHover?: (target: CalloutTarget, anchor: DOMRect) => void;
     onCalloutClick?: (target: CalloutTarget, anchor: DOMRect) => void;
     onCalloutLeave?: () => void;
     onCalloutTargets?: (page: number, targets: CalloutTarget[]) => void;
   }
 
-  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetRect, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
+  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
   let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
   let visible = $state(false);
+  let canvasReady = $state(false);
   let canvas = $state<HTMLCanvasElement>();
   let text = $state<HTMLDivElement>();
   let rendered = $state.raw<TextLayer>();
@@ -120,7 +124,10 @@
   }
 
   $effect(() => {
-    if (!canvas) return;
+    if (!canvas) {
+      canvasReady = false;
+      return;
+    }
     const target = canvas;
     const layout = renderViewport;
     const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(16_000_000 / (layout.width * layout.height)));
@@ -137,10 +144,14 @@
       target.getContext('2d')?.drawImage(buffer, 0, 0);
       buffer.width = 0;
       buffer.height = 0;
+      canvasReady = true;
     }).catch(() => {
       buffer.width = 0;
       buffer.height = 0;
-      if (active) renderError = true;
+      if (active) {
+        renderError = true;
+        canvasReady = true;
+      }
     });
     return () => {
       active = false;
@@ -150,6 +161,7 @@
       if (!visible || !target.isConnected) {
         target.width = 0;
         target.height = 0;
+        canvasReady = false;
       }
     };
   });
@@ -194,6 +206,22 @@
     });
     hitRects = rects;
     void tick().then(() => { if (findHit === hit) onRendered?.(); });
+  });
+
+  $effect(() => {
+    const pulseTarget = targetPulse;
+    if (!pulseTarget || !canvasReady) return;
+    const timer = setTimeout(() => onTargetPulseEnd?.(pulseTarget.nonce), 1850);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    const target = snippetTarget;
+    const layer = rendered;
+    const container = text;
+    if (!target || !layer || !container) return;
+    const rects = locateSnippetRects(target.snippet, container, rotation);
+    onSnippetLocated?.(page.pageNumber, target.nonce, rects);
   });
 </script>
 
@@ -241,13 +269,17 @@
         {#each hitRects as rect}
           <span class="find-hit" style={rectStyle(rect)}></span>
         {/each}
+        {#if targetPulse && canvasReady}
+          {#key targetPulse.nonce}
+            {#each targetPulse.rects as rect}
+              <span class="target-pulse" style={rectStyle(rotateRect(rect, rotation))}></span>
+            {/each}
+          {/key}
+        {/if}
       </div>
       <div class="textLayer" bind:this={text}></div>
       {#if hovered}
         <span class="callout-underline" style={rectStyle(hovered.rect)}></span>
-      {/if}
-      {#if targetRect}
-        <span class="target-pulse" style={rectStyle(rotateRect(targetRect, rotation))}></span>
       {/if}
     {/if}
     {#if renderError}
@@ -272,15 +304,37 @@
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="maple"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="sage"] { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); }
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); }
+  :global(.pdf-view[data-page-mode="night"]) .target-pulse { --target-pulse-fill: rgba(235, 179, 83, 0.26); --target-pulse-ring: rgba(235, 179, 83, 0.45); }
   .textLayer { z-index: 1; pointer-events: none; }
   .textLayer :global(span) { pointer-events: auto; }
   .textLayer :global(::selection) { background: var(--maple-pdf-selection); color: transparent; }
   .callout-hover, .callout-hover .textLayer :global(span) { cursor: pointer; }
-  .callout-underline, .target-pulse { position: absolute; pointer-events: none; z-index: 2; }
-  .callout-underline { border-bottom: 1px dotted var(--maple-link); }
-  .target-pulse { outline: 2px solid var(--maple-info); animation: target-pulse 700ms ease-out 2; }
-  @keyframes target-pulse { from { opacity: 1; } to { opacity: 0.2; } }
-  @media (prefers-reduced-motion: reduce) { .target-pulse { animation: none; } }
+  .callout-underline { position: absolute; pointer-events: none; z-index: 2; border-bottom: 1px dotted var(--maple-link); }
+  .target-pulse {
+    position: absolute;
+    pointer-events: none;
+    border-radius: 3px;
+    --target-pulse-fill: rgba(240, 180, 60, 0.34);
+    --target-pulse-ring: rgba(200, 130, 30, 0.45);
+    background: var(--target-pulse-fill);
+    box-shadow: 0 0 0 2px var(--target-pulse-fill), 0 0 0 3px var(--target-pulse-ring);
+    animation: target-pulse 1800ms cubic-bezier(0.2, 0, 0, 1) forwards;
+  }
+  @keyframes target-pulse {
+    0% { opacity: 0; }
+    12% { opacity: 1; }
+    32% { opacity: 0.72; }
+    50% { opacity: 1; }
+    72% { opacity: 0.85; }
+    100% { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .target-pulse {
+      animation: none;
+      opacity: 0.85;
+      transition: opacity 400ms 1200ms;
+    }
+  }
   .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; outline: 1px solid var(--maple-info); }
   @keyframes hl-pulse {
     0% { background: var(--hl-strong); box-shadow: 0 0 0 0 var(--hl-ring); }

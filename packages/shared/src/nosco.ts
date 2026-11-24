@@ -1329,6 +1329,7 @@ export interface SemanticSearchHit {
   title: string;
   section?: string;
   page?: number;
+  bboxes?: NoscoBBox[];
   snippet: string;
   score: number;
 }
@@ -1408,6 +1409,21 @@ export function scoreSemanticSearchChunk(
   };
 }
 
+function validBBoxes(bboxes?: NoscoBBox[]): NoscoBBox[] | undefined {
+  const valid = bboxes?.filter(
+    (box) =>
+      Number.isFinite(box.page) &&
+      box.page >= 1 &&
+      Number.isFinite(box.x) &&
+      Number.isFinite(box.y) &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height) &&
+      box.width > 0 &&
+      box.height > 0,
+  );
+  return valid?.length ? valid : undefined;
+}
+
 export function visitPdfSearchChunks(
   source: SourceItem,
   doc: NoscoDocument,
@@ -1416,6 +1432,7 @@ export function visitPdfSearchChunks(
   const base = { sourceId: source.id, title: source.title };
   let index = 0;
   for (const { paragraph, section } of paragraphs(rootSections(doc))) {
+    const bboxes = validBBoxes(paragraph.bboxes);
     search(
       {
         ...base,
@@ -1423,22 +1440,26 @@ export function visitPdfSearchChunks(
         zone: 'body',
         section,
         page: paragraph.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
       },
       paragraph.text,
     );
   }
   [...(doc.figures ?? []), ...(doc.tables ?? [])].forEach((caption, index) => {
+    const bboxes = validBBoxes(caption.bboxes);
     search(
       {
         ...base,
         id: `${source.id}:caption:${index}`,
         zone: 'caption',
         page: caption.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
       },
       caption.caption,
     );
   });
   doc.references?.forEach((bib, index) => {
+    const bboxes = validBBoxes(bib.bboxes);
     search(
       {
         ...base,
@@ -1446,6 +1467,7 @@ export function visitPdfSearchChunks(
         zone: 'reference',
         section: 'References',
         page: bib.bboxes?.[0]?.page,
+        ...(bboxes ? { bboxes } : {}),
       },
       bib.raw_citation ||
         [
@@ -1462,6 +1484,31 @@ export function visitPdfSearchChunks(
           .join(' '),
     );
   });
+}
+
+export function resolveSearchChunkBBoxes(
+  doc: NoscoDocument,
+  sourceId: string,
+  chunkIds: readonly string[],
+): NoscoBBox[] {
+  if (!chunkIds.length) return [];
+  const wanted = new Set(chunkIds);
+  const seen = new Set<string>();
+  const result: NoscoBBox[] = [];
+  visitPdfSearchChunks(
+    { id: sourceId, title: '' } as SourceItem,
+    doc,
+    (chunk) => {
+      if (!wanted.has(chunk.id) || !chunk.bboxes?.length) return;
+      for (const box of chunk.bboxes) {
+        const key = `${box.page}:${box.x}:${box.y}:${box.width}:${box.height}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(box);
+      }
+    },
+  );
+  return result;
 }
 
 export function visitHighlightSearchChunks(

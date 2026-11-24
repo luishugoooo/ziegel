@@ -1,5 +1,6 @@
 import {
   type DuplicateMatch,
+  type NoscoBBox,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
   type PdfImportResult,
@@ -102,6 +103,15 @@ export interface PdfConflict {
 
 export type ConflictAction = 'open' | 'upgrade' | 'separate' | 'skip';
 
+export interface PdfJumpLocation {
+  page: number;
+  y?: number;
+  bboxes?: NoscoBBox[];
+  chunkIds?: string[];
+  snippet?: string;
+  highlightId?: string;
+}
+
 class Workbench {
   snapshot = $state.raw<ProjectSnapshot | null>(null);
   recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
@@ -121,12 +131,9 @@ class Workbench {
     highlightId: string;
     nonce: number;
   } | null>(null);
-  pdfJumpTargets = $state<
-    Record<
-      string,
-      { page: number; y?: number; highlightId?: string; nonce: number }
-    >
-  >({});
+  pdfJumpTargets = $state<Record<string, PdfJumpLocation & { nonce: number }>>(
+    {},
+  );
   noteExternalUpdates = $state<
     Record<string, NoteUpdatedEvent & { nonce: number }>
   >({});
@@ -627,6 +634,11 @@ class Workbench {
       if (!keptSet.has(id)) kept.push(id);
     }
     this.mountedTabIds = kept;
+    for (const sourceId of Object.keys(this.pdfJumpTargets)) {
+      if (!activeIds.has(`pdf:${sourceId}`)) {
+        delete this.pdfJumpTargets[sourceId];
+      }
+    }
   }
 
   private requestPaneFocus(paneId: PaneId) {
@@ -1120,6 +1132,7 @@ class Workbench {
   }
 
   openSource(source: SourceItem, options: OpenTabOptions = {}) {
+    delete this.pdfJumpTargets[source.id];
     return this.openTab(
       { kind: source.pdfPath ? 'pdf' : 'source', sourceId: source.id },
       options,
@@ -1137,11 +1150,17 @@ class Workbench {
 
   jumpToLocation(
     sourceId: string,
-    location: { page: number; y?: number; highlightId?: string },
+    location: PdfJumpLocation,
     options: OpenTabOptions = {},
   ) {
     this.openTab({ kind: 'pdf', sourceId }, options);
     this.pdfJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
+  }
+
+  consumePdfJumpTarget(sourceId: string, nonce: number) {
+    if (this.pdfJumpTargets[sourceId]?.nonce === nonce) {
+      delete this.pdfJumpTargets[sourceId];
+    }
   }
 
   ensureSemanticIndex(sourceId: string) {

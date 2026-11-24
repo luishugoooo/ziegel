@@ -4,26 +4,27 @@
 </script>
 
 <script lang="ts">
-  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, sourceOpenUrl } from '@maple/shared';
+  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@maple/shared';
   import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
   import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
   import { formatShortcut } from '../../lib/platform';
-  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { type PdfJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
-  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
+  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
   interface Props {
     source: SourceItem;
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
     citationGraph?: ProjectCitationGraph | null;
-    jumpTarget?: { page: number; y?: number; highlightId?: string; nonce: number } | null;
+    jumpTarget?: (PdfJumpLocation & { nonce: number }) | null;
+    onConsumeJumpTarget?: (nonce: number) => void;
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
@@ -33,7 +34,7 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourcePdf, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
+  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourcePdf, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
   GlobalWorkerOptions.workerSrc = workerUrl;
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
@@ -125,7 +126,7 @@
     return groups;
   });
 
-  let fetchedIndex = $state.raw<SemanticPdfIndex | null>(null);
+  let fetchedIndex = $state.raw<SemanticPdfIndex | null | undefined>(undefined);
   let activeIndex = $derived(semanticIndex !== undefined ? semanticIndex : fetchedIndex);
   let semanticOutline = $derived(!outline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
   let visuals = $derived<Visual[]>([
@@ -199,11 +200,15 @@
     const key = `${activeIndex?.sha256}:${kind}:${item.id ?? item.label}:${bbox.page}:${bbox.x}:${bbox.y}:${bbox.width}:${bbox.height}`;
     return renderBBoxCropToPng(page, bbox, mode, 2, key);
   });
-  let targetPulse = $state.raw<{ page: number; rect: HighlightRect }>();
+  let targetPulse = $state.raw<{ rectsByPage: Map<number, HighlightRect[]>; primaryPage: number; nonce: number }>();
+  let pendingSnippet = $state.raw<{ page: number; snippet: string; nonce: number; searchedCover?: boolean }>();
+  let targetPulseSeq = 0;
+  let jumpedNonce: number | undefined;
+  let highlightedJumpNonce: number | undefined;
 
   $effect(() => {
     const id = sourceId;
-    fetchedIndex = null;
+    fetchedIndex = undefined;
     if (!pdfPath || semanticIndex !== undefined) return;
     let current = true;
     let receivedUpdate = false;
@@ -214,7 +219,9 @@
     });
     void window.maple.semantic.getIndex(id).then((index) => {
       if (current && !receivedUpdate) fetchedIndex = index;
-    }).catch(() => {});
+    }).catch(() => {
+      if (current && !receivedUpdate) fetchedIndex = null;
+    });
     return () => { current = false; unsubscribe(); };
   });
 
@@ -262,6 +269,9 @@
     dismiss();
     closePeek();
     targetPulse = undefined;
+    pendingSnippet = undefined;
+    jumpedNonce = undefined;
+    highlightedJumpNonce = undefined;
     referenceFilter = '';
     untrack(() => { if (scroll) scroll.scrollTop = 0; });
     if (!path) return;
@@ -325,12 +335,111 @@
     }
   });
 
+  function extractPageText(page: PDFPageProxy) {
+    return page.getTextContent().then((content) =>
+      content.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' '),
+    ).catch(() => '');
+  }
+
   $effect(() => {
     const target = jumpTarget;
-    if (!target || !pages.length) return;
-    void tick().then(() => {
-      if (jumpTarget === target) goTo(target.page, target.highlightId, true, target.y);
-    });
+    const loaded = pages;
+    const index = activeIndex;
+    if (!target || !loaded.length) return;
+    if (highlightedJumpNonce === target.nonce) return;
+
+    if (target.highlightId) {
+      jumpedNonce = target.nonce;
+      highlightedJumpNonce = target.nonce;
+      pendingSnippet = undefined;
+      onConsumeJumpTarget?.(target.nonce);
+      void tick().then(() => {
+        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(target.page, target.highlightId, true, target.y);
+      });
+      return;
+    }
+
+    const resolvedBoxes = target.bboxes?.length
+      ? target.bboxes
+      : target.chunkIds?.length && index?.document
+        ? resolveSearchChunkBBoxes(index.document, source.id, target.chunkIds)
+        : [];
+    if (resolvedBoxes.length) {
+      const rectsByPage = new Map<number, HighlightRect[]>();
+      for (const box of resolvedBoxes) {
+        const page = loaded[box.page - 1];
+        if (!page) continue;
+        const rect = boxRect(page, box);
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const group = rectsByPage.get(box.page) ?? [];
+        group.push(rect);
+        rectsByPage.set(box.page, group);
+      }
+      if (rectsByPage.size) {
+        const defaultPage = rectsByPage.has(target.page)
+          ? target.page
+          : rectsByPage.keys().next().value!;
+        const jumpToResolved = (chosenPage: number) => {
+          const rects = rectsByPage.get(chosenPage) ?? rectsByPage.get(defaultPage)!;
+          jumpedNonce = target.nonce;
+          highlightedJumpNonce = target.nonce;
+          pendingSnippet = undefined;
+          onConsumeJumpTarget?.(target.nonce);
+          const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
+          void tick().then(() => {
+            if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
+          });
+        };
+        if (rectsByPage.size > 1 && target.snippet) {
+          const snippet = target.snippet;
+          const candidatePages = [...rectsByPage.keys()];
+          jumpedNonce = target.nonce;
+          void (async () => {
+            let chosen = defaultPage;
+            for (const candidate of candidatePages) {
+              const text = await extractPageText(loaded[candidate - 1]);
+              if (jumpTarget !== target || pages !== loaded) return;
+              if (matchesSnippetText(snippet, text)) {
+                chosen = candidate;
+                break;
+              }
+            }
+            if (jumpTarget !== target || pages !== loaded) return;
+            jumpToResolved(chosen);
+          })();
+          return;
+        }
+        jumpToResolved(defaultPage);
+        return;
+      }
+    }
+
+    if (target.y !== undefined) {
+      jumpedNonce = target.nonce;
+      highlightedJumpNonce = target.nonce;
+      pendingSnippet = undefined;
+      onConsumeJumpTarget?.(target.nonce);
+      void tick().then(() => {
+        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(target.page, undefined, true, target.y);
+      });
+      return;
+    }
+
+    if (jumpedNonce !== target.nonce) {
+      jumpedNonce = target.nonce;
+      void tick().then(() => {
+        if (jumpTarget === target && pages === loaded && highlightedJumpNonce !== target.nonce) goTo(target.page);
+      });
+    }
+
+    if (target.chunkIds?.length && index === undefined) return;
+
+    if (target.snippet) {
+      pendingSnippet = { page: target.page, snippet: target.snippet, nonce: target.nonce };
+    } else {
+      highlightedJumpNonce = target.nonce;
+      onConsumeJumpTarget?.(target.nonce);
+    }
   });
 
   $effect(() => {
@@ -381,30 +490,122 @@
     return scroll?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
   }
 
-  function goTo(page: number, highlightId?: string, animate = false, y?: number, rect?: HighlightRect) {
+  function clearTargetPulse(nonce: number) {
+    if (targetPulse?.nonce === nonce) {
+      targetPulse = undefined;
+      clearTimeout(pulseTimer);
+    }
+  }
+
+  function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>) {
     if (!scroll || !pages.length) return;
     const number = Math.max(1, Math.min(pages.length, page));
     const element = pageElement(number);
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
-    const top = highlight ? Math.min(...highlight.rects.map((rect) => rotateRect(rect, rotation).y)) : 0;
+    const top = highlight
+      ? Math.min(...highlight.rects.map((rect) => rotateRect(rect, rotation).y))
+      : rects?.length
+        ? Math.min(...rects.map((rect) => rotateRect(rect, rotation).y))
+        : y !== undefined
+          ? Math.max(0, Math.min(1, y))
+          : 0;
+    const hasTargetY = Boolean(highlight || rects?.length || y !== undefined);
     const position = element.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
-      + (highlight ? top * element.offsetHeight - scroll.clientHeight * 0.3 : y !== undefined ? Math.max(0, Math.min(1, y)) * element.offsetHeight - 80 : -16);
-    scroll.scrollTo({ top: position, behavior: animate && (y !== undefined || Math.abs(position - scroll.scrollTop) < scroll.clientHeight * 1.5) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
+      + (highlight
+        ? top * element.offsetHeight - scroll.clientHeight * 0.3
+        : rects?.length
+          ? top * element.offsetHeight - Math.min(scroll.clientHeight * 0.25, 160)
+          : y !== undefined
+            ? top * element.offsetHeight - 80
+            : -16);
+    const targetBounds = highlight ? highlight.rects : rects;
+    let leftPosition: number | undefined;
+    if (targetBounds?.length && scroll.scrollWidth > scroll.clientWidth) {
+      const rotatedBounds = targetBounds.map((rect) => rotateRect(rect, rotation));
+      const minX = Math.min(...rotatedBounds.map((rect) => rect.x));
+      const maxX = Math.max(...rotatedBounds.map((rect) => rect.x + rect.width));
+      const pageLeft = element.getBoundingClientRect().left - scroll.getBoundingClientRect().left + scroll.scrollLeft;
+      const targetLeft = pageLeft + minX * element.offsetWidth;
+      const targetRight = pageLeft + maxX * element.offsetWidth;
+      const margin = 24;
+      if (targetLeft < scroll.scrollLeft + margin || targetRight > scroll.scrollLeft + scroll.clientWidth - margin) {
+        const targetWidth = targetRight - targetLeft;
+        leftPosition = targetWidth <= scroll.clientWidth - margin * 2
+          ? targetLeft - (scroll.clientWidth - targetWidth) / 2
+          : targetLeft - margin;
+        leftPosition = Math.max(0, Math.min(scroll.scrollWidth - scroll.clientWidth, leftPosition));
+      }
+    }
+    const nearby = Math.abs(position - scroll.scrollTop) < scroll.clientHeight * 1.5;
+    scroll.scrollTo({
+      top: position,
+      ...(leftPosition !== undefined ? { left: leftPosition } : {}),
+      behavior: animate && nearby && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+    });
     pageNumber = number;
     pageInput = String(number);
-    if (!highlight && y === undefined) return;
-    const nextRect = rect ?? (!highlight && y !== undefined
-      ? rotateRect({ x: 0.06, y: Math.max(0, Math.min(0.98, y)), width: 0.88, height: 0.018 }, -rotation)
-      : undefined);
+    if (!hasTargetY) return;
+    const nextRects = rects?.length
+      ? rects
+      : !highlight && y !== undefined
+        ? [rotateRect({ x: 0.06, y: Math.max(0, Math.min(0.98, y)), width: 0.88, height: 0.018 }, -rotation)]
+        : undefined;
+    const pulseMap = nextRects
+      ? rectsByPage?.size
+        ? rectsByPage
+        : new Map([[number, nextRects]])
+      : undefined;
     targetPulse = undefined;
     pulse = undefined;
     clearTimeout(pulseTimer);
+    const pulseNonce = ++targetPulseSeq;
     void tick().then(() => {
       pulse = highlight ? highlight.id : undefined;
-      targetPulse = nextRect ? { page: number, rect: nextRect } : undefined;
-      pulseTimer = setTimeout(() => { pulse = undefined; targetPulse = undefined; }, 1450);
+      targetPulse = pulseMap ? { rectsByPage: pulseMap, primaryPage: number, nonce: pulseNonce } : undefined;
+      pulseTimer = setTimeout(() => {
+        pulse = undefined;
+        if (targetPulse?.nonce === pulseNonce) targetPulse = undefined;
+      }, pulseMap ? 10_000 : 1450);
     });
+  }
+
+  function handleSnippetLocated(page: number, nonce: number, rects: HighlightRect[]) {
+    const current = pendingSnippet;
+    if (current?.nonce !== nonce || jumpTarget?.nonce !== nonce) return;
+    if (rects.length) {
+      pendingSnippet = undefined;
+      highlightedJumpNonce = nonce;
+      onConsumeJumpTarget?.(nonce);
+      const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
+      goTo(page, undefined, true, top, rects);
+      return;
+    }
+    if (!current.searchedCover && page === 1 && pages.length > 1) {
+      const loaded = pages;
+      const snippet = current.snippet;
+      const limit = Math.min(loaded.length, 3);
+      pendingSnippet = undefined;
+      void (async () => {
+        for (let candidate = 2; candidate <= limit; candidate++) {
+          const text = await extractPageText(loaded[candidate - 1]);
+          if (jumpTarget?.nonce !== nonce || pages !== loaded) return;
+          if (matchesSnippetText(snippet, text)) {
+            goTo(candidate);
+            pendingSnippet = { page: candidate, snippet, nonce, searchedCover: true };
+            return;
+          }
+        }
+        if (jumpTarget?.nonce === nonce) {
+          highlightedJumpNonce = nonce;
+          onConsumeJumpTarget?.(nonce);
+        }
+      })();
+      return;
+    }
+    pendingSnippet = undefined;
+    highlightedJumpNonce = nonce;
+    onConsumeJumpTarget?.(nonce);
   }
 
   function trackPage() {
@@ -510,7 +711,7 @@
     if (!page) return;
     const rect = boxRect(page, bbox);
     closePeek();
-    goTo(bbox.page, undefined, true, rotateRect(rect, rotation).y, rect.width && rect.height ? rect : undefined);
+    goTo(bbox.page, undefined, true, rotateRect(rect, rotation).y, rect.width && rect.height ? [rect] : undefined);
   }
 
   function jumpToSection(item: SemanticOutlineItem) {
@@ -1137,8 +1338,11 @@
         {:else}
           <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
             {#each pages as page (page.pageNumber)}
-              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex}
-                targetRect={targetPulse?.page === page.pageNumber ? targetPulse.rect : undefined}
+              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex ?? null}
+                targetPulse={targetPulse?.rectsByPage.has(page.pageNumber) ? { rects: targetPulse.rectsByPage.get(page.pageNumber)!, nonce: targetPulse.nonce } : undefined}
+                onTargetPulseEnd={targetPulse?.primaryPage === page.pageNumber ? clearTargetPulse : undefined}
+                snippetTarget={pendingSnippet?.page === page.pageNumber ? pendingSnippet : undefined}
+                onSnippetLocated={handleSnippetLocated}
                 onCalloutHover={openCallout} onCalloutClick={openCallout} onCalloutLeave={schedulePeekClose} onCalloutTargets={rememberCallouts}
                 findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={(highlight, anchor) => openHighlight(highlight, readerAnchor(anchor))} onRendered={() => settleMatch(page.pageNumber)} />
             {/each}

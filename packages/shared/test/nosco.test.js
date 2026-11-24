@@ -19,6 +19,7 @@ import {
   removeHighlightFromMarkdown,
   resolveDataCite,
   resolveDoi,
+  resolveSearchChunkBBoxes,
   SemanticSearchIndex,
   searchSemanticProject,
   titleSimilarity,
@@ -579,7 +580,38 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
     sourceId: 'paper',
     section: 'Design',
     page: 2,
+    bboxes: [box(2, 40)],
   });
+  expect(hits[3].bboxes).toEqual([box(3, 7)]);
+  expect(hits[5].bboxes).toEqual([box(5, 7)]);
+  expect(hits[0].bboxes).toBeUndefined();
+  expect(
+    resolveSearchChunkBBoxes(indices.paper.document, 'paper', [
+      hits[1].id,
+      hits[3].id,
+      hits[1].id,
+    ]),
+  ).toEqual([box(2, 40), box(3, 7)]);
+  const fallbackIndex = index({
+    body: [
+      {
+        title: 'Fallback',
+        elements: [
+          {
+            Paragraph: {
+              text: 'Fallback semantic text',
+              bboxes: [{ page: 4, x: 0, y: 0, width: 0, height: 0 }],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const fallbackHits = searchSemanticProject('Fallback semantic', [paper], {
+    paper: fallbackIndex,
+  });
+  expect(fallbackHits[0]).toMatchObject({ page: 4 });
+  expect(fallbackHits[0].bboxes).toBeUndefined();
   expect(hits[1].snippet).toMatch(/^….{50,90}semantic PDF.{50,90}…$/);
   expect(
     searchSemanticProject('PDF', [paper], indices, {

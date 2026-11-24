@@ -551,6 +551,7 @@
                   semanticIndex={workbench.semanticIndices[sourceId]}
                   citationGraph={workbench.citationGraph}
                   jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
+                  onConsumeJumpTarget={(nonce) => workbench.consumePdfJumpTarget(sourceId, nonce)}
                   linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
                   onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId, 'sibling')}
                   onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}

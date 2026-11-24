@@ -8,6 +8,8 @@ import {
   buildPageCalloutTargets,
   findCalloutsInHighlight,
   hitTestCalloutTargets,
+  locateSnippetRects,
+  matchesSnippetText,
   noscoBBoxToNormalizedRect,
   resolveBibItem,
   resolveBibItems,
@@ -273,4 +275,50 @@ test('resolves author-year, multi-citation, shared-label footnote, and discursiv
       doc,
     ),
   ).toEqual(note35);
+});
+
+test('locates search snippets in page text spans for highlight fallback', () => {
+  const spans = [
+    mockSpan('Abstract: We introduce a ', 0.1, [10, 24]),
+    mockSpan('unified workspace for scholars.', 0.125, [0, 17]),
+  ];
+  const rects = locateSnippetRects(
+    '…we introduce a unified workspace…',
+    {} as HTMLElement,
+    0,
+    () => spans,
+  );
+  expect(rects).toHaveLength(1);
+  expect(rects[0].x).toBeCloseTo(0.1);
+  expect(rects[0].width).toBeCloseTo(0.05);
+  expect(
+    locateSnippetRects('short', {} as HTMLElement, 0, () => spans),
+  ).toEqual([]);
+  expect(
+    locateSnippetRects(
+      'absent passage text',
+      {} as HTMLElement,
+      0,
+      () => spans,
+    ),
+  ).toEqual([]);
+  // Unicode characters whose lowercase expands in UTF-16 (e.g., İ -> i\u0307) must not shift subsequent offsets.
+  const unicodeSpans = [
+    mockSpan('İstanbul: ', 0.1),
+    mockSpan('Maple reader highlight.', 0.2, [0, 22]),
+  ];
+  const unicodeRects = locateSnippetRects(
+    'maple reader highlight',
+    {} as HTMLElement,
+    0,
+    () => unicodeSpans,
+  );
+  expect(unicodeRects).toHaveLength(1);
+  expect(unicodeRects[0].x).toBeCloseTo(0.2);
+  expect(matchesSnippetText('…unified workspace…', 'A Unified Workspace')).toBe(
+    true,
+  );
+  expect(matchesSnippetText('absent passage text', 'A Unified Workspace')).toBe(
+    false,
+  );
 });
