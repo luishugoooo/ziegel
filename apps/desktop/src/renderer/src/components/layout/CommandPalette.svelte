@@ -356,18 +356,25 @@
 
   function openHit(hit: SemanticSearchHit & { y?: number }) {
     if (hit.notePath) {
-      workbench.openTab({ kind: "note", notePath: hit.notePath });
+      workbench.openTab(
+        { kind: "note", notePath: hit.notePath },
+        { preview: true },
+      );
     } else if (hit.sourceId) {
       const source = snapshot?.project.sources.find(
         ({ id }) => id === hit.sourceId,
       );
       if (source?.pdfPath)
-        workbench.jumpToLocation(source.id, {
-          page: hit.page ?? 1,
-          y: hit.y,
-          highlightId: hit.highlightId,
-        });
-      else if (source) workbench.openSource(source);
+        workbench.jumpToLocation(
+          source.id,
+          {
+            page: hit.page ?? 1,
+            y: hit.y,
+            highlightId: hit.highlightId,
+          },
+          { preview: true },
+        );
+      else if (source) workbench.openSource(source, { preview: true });
     }
   }
 

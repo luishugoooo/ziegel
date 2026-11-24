@@ -516,8 +516,16 @@
             draggable="true"
             class={cn('maple-sidebar-row maple-sidebar-leaf', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:--sidebar-depth={level}
-            onclick={() => workbench.openTab(tab, { preview: true })}
-            ondblclick={() => workbench.openTab(tab)}
+            onclick={(event) => {
+              if (event.altKey) {
+                workbench.openTab(tab, { target: 'sibling' });
+              } else if (event.detail <= 1) {
+                workbench.openTab(tab, { preview: true });
+              }
+            }}
+            ondblclick={(event) => {
+              if (!event.altKey) workbench.openTab(tab);
+            }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             title={node.isMain ? 'Main file' : node.path}
@@ -550,8 +558,16 @@
             draggable="true"
             class={cn('maple-sidebar-row maple-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:--sidebar-depth={level}
-            onclick={() => workbench.openTypstAsset(node.path, true)}
-            ondblclick={() => workbench.openTypstAsset(node.path, false)}
+            onclick={(event) => {
+              if (event.altKey) {
+                workbench.openTypstAsset(node.path, { target: 'sibling' });
+              } else if (event.detail <= 1) {
+                workbench.openTypstAsset(node.path, { preview: true });
+              }
+            }}
+            ondblclick={(event) => {
+              if (!event.altKey) workbench.openTypstAsset(node.path);
+            }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             title={node.path}
@@ -564,7 +580,7 @@
       <ContextMenu.Portal>
         <ContextMenu.Content class={menuSurface}>
           {#if node.isImage}
-            <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstAsset(node.path, false)}>Open preview</ContextMenu.Item>
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstAsset(node.path)}>Open preview</ContextMenu.Item>
           {/if}
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>

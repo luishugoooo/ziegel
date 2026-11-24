@@ -13,6 +13,7 @@ import {
   removePaneWeight,
   reorderTabIndex,
   resizeAdjacentPanes,
+  resolveOpenTabTarget,
   resolveSiblingPaneIndex,
   saveWorkspaceLayout,
 } from '../src/renderer/src/lib/workspace-layout';
@@ -196,6 +197,83 @@ describe('workspace-layout math', () => {
     expect(resolveSiblingPaneIndex(3, 0)).toBe(1);
     expect(resolveSiblingPaneIndex(3, 1)).toBe(2);
     expect(resolveSiblingPaneIndex(3, 2)).toBe(1);
+  });
+
+  test('resolveOpenTabTarget prevents empty splits and avoids yanking already-open tabs', () => {
+    // 1. Sibling open on an empty focused pane opens in place without splitting.
+    const emptySingle = [{ id: 'pane-1', tabs: [], activeId: null }];
+    expect(
+      resolveOpenTabTarget(emptySingle, 'pane-1', 'note:a.md', 'sibling'),
+    ).toEqual({ paneId: 'pane-1', move: false, split: false });
+
+    // 2. Sibling open from a non-empty single pane requests a split.
+    const nonEmptySingle = [
+      { id: 'pane-1', tabs: [{ id: 'pdf:src-1' }], activeId: 'pdf:src-1' },
+    ];
+    expect(
+      resolveOpenTabTarget(nonEmptySingle, 'pane-1', 'note:a.md', 'sibling'),
+    ).toEqual({ paneId: null, move: false, split: true });
+
+    // 3. Sibling open for the active/sole tab in focused pane keeps it in place (no yank/collapse).
+    expect(
+      resolveOpenTabTarget(nonEmptySingle, 'pane-1', 'pdf:src-1', 'sibling'),
+    ).toEqual({ paneId: 'pane-1', move: false, split: false });
+
+    // 4. Sibling open for a background tab in focused pane moves it into a split (or sibling pane).
+    const pairedInOnePane = [
+      {
+        id: 'pane-1',
+        tabs: [{ id: 'pdf:src-1' }, { id: 'note:a.md' }],
+        activeId: 'pdf:src-1',
+      },
+    ];
+    expect(
+      resolveOpenTabTarget(pairedInOnePane, 'pane-1', 'note:a.md', 'sibling'),
+    ).toEqual({ paneId: null, move: true, split: true });
+
+    const twoPanes = [
+      {
+        id: 'pane-1',
+        tabs: [{ id: 'pdf:src-1' }, { id: 'note:a.md' }],
+        activeId: 'pdf:src-1',
+      },
+      { id: 'pane-2', tabs: [{ id: 'pdf:src-2' }], activeId: 'pdf:src-2' },
+    ];
+    expect(
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'note:a.md', 'sibling'),
+    ).toEqual({ paneId: 'pane-2', move: true, split: false });
+
+    // 5. Sibling open when target already exists in a non-focused pane reveals it in place.
+    expect(
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'sibling'),
+    ).toEqual({ paneId: 'pane-2', move: false, split: false });
+
+    // 6. Focused target when tab already exists in another pane reveals it in place (no yank).
+    expect(
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'focused'),
+    ).toEqual({ paneId: 'pane-2', move: false, split: false });
+
+    // 7. Focused target for a new tab opens in the focused pane.
+    expect(
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'note:b.md', 'focused'),
+    ).toEqual({ paneId: 'pane-1', move: false, split: false });
+
+    // 8. Default target reveals existing tab in its pane, else opens in focused pane.
+    expect(resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2')).toEqual({
+      paneId: 'pane-2',
+      move: false,
+      split: false,
+    });
+    expect(resolveOpenTabTarget(twoPanes, 'pane-1', 'note:b.md')).toEqual({
+      paneId: 'pane-1',
+      move: false,
+      split: false,
+    });
+
+    // 9. Explicit PaneId moves existing tab when in a different pane.
+    expect(
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'pane-1'),
+    ).toEqual({ paneId: 'pane-1', move: true, split: false });
   });
 
   test('reorderTabIndex computes insertion index accurately for left and right drags', () => {

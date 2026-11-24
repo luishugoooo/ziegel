@@ -124,8 +124,16 @@
         )}
         style:--sidebar-depth={level}
         draggable="true"
-        onclick={() => workbench.openTab(tab, { preview: true })}
-        ondblclick={() => workbench.openTab(tab)}
+        onclick={(event) => {
+          if (event.altKey) {
+            workbench.openTab(tab, { target: 'sibling' });
+          } else if (event.detail <= 1) {
+            workbench.openTab(tab, { preview: true });
+          }
+        }}
+        ondblclick={(event) => {
+          if (!event.altKey) workbench.openTab(tab);
+        }}
         ondragstart={(event) => {
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';

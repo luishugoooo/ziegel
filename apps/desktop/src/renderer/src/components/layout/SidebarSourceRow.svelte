@@ -40,9 +40,15 @@
         style:--sidebar-depth={level}
         draggable="true"
         onclick={(event) => {
-          if (event.detail <= 1) workbench.openSource(source, true);
+          if (event.altKey) {
+            workbench.openSource(source, { target: 'sibling' });
+          } else if (event.detail <= 1) {
+            workbench.openSource(source, { preview: true });
+          }
         }}
-        ondblclick={() => workbench.openTab({ kind: 'source', sourceId: source.id })}
+        ondblclick={(event) => {
+          if (!event.altKey) workbench.openSource(source);
+        }}
         ondragstart={(event) => {
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';

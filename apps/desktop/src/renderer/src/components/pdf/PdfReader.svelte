@@ -739,6 +739,7 @@
       : [change.before, change.after];
     const id = source.id;
     busy = true;
+    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
     clearTimeout(selectTimer);
     getSelection()?.removeAllRanges();
     dismiss();
@@ -780,6 +781,7 @@
       return;
     }
     busy = true;
+    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
     const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
     try {
       const highlight = before
@@ -808,6 +810,7 @@
     const highlight = current?.highlight;
     if (!highlight || busy) return;
     busy = true;
+    workbench.pinOpenTab({ kind: 'pdf', sourceId: highlight.sourceId });
     try {
       await window.maple.highlights.delete(highlight.sourceId, highlight.id);
       if (source.id !== highlight.sourceId) return;

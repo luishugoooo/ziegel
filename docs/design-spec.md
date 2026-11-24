@@ -581,7 +581,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   ```
 
   - Rendered as an atomic widget: "p. 12", or "Smith 2021, p. 12" when it's outside its source's note.
-  - Click → reveal the PDF in the sibling pane, scroll, and pulse. `Ctrl/Cmd+click` opens it in a new tab in the same pane.
+  - Click → reveal the PDF in the sibling pane, scroll, and pulse. `Ctrl/Cmd+click` opens it in a new tab in the same pane (or reveals it in place if already open in another pane). In Source mode (and on editable `@citekey` text in Edit mode), where plain click places the caret, `Ctrl/Cmd+click` follows the link into the sibling pane.
 - **`@citekey` in notes:** `text-maple-link font-sans font-medium text-[0.9em]`, no underline. After 400ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and one ghost button "Open PDF".
 - **Other Markdown:**
   - Links: `text-maple-link underline underline-offset-3 decoration-maple-link/40`.

@@ -243,6 +243,96 @@ export function resolveSiblingPaneIndex(
   return Math.max(0, focusedIndex - 1);
 }
 
+export type OpenTabTarget = 'focused' | 'sibling' | PaneId;
+
+export interface OpenTabOptions {
+  target?: OpenTabTarget;
+  preview?: boolean;
+  fromPaneId?: PaneId;
+}
+
+export interface OpenTabPlan {
+  paneId: PaneId | null;
+  move: boolean;
+  split: boolean;
+}
+
+export function resolveOpenTabTarget(
+  panes: ReadonlyArray<{
+    id: PaneId;
+    tabs: ReadonlyArray<{ id: string }>;
+    activeId: string | null;
+  }>,
+  focusedPaneId: PaneId,
+  id: string,
+  target?: OpenTabTarget,
+): OpenTabPlan {
+  if (panes.length === 0) {
+    return { paneId: null, move: false, split: false };
+  }
+  const focusedIndex = Math.max(
+    0,
+    panes.findIndex((pane) => pane.id === focusedPaneId),
+  );
+  const focusedPane = panes[focusedIndex];
+
+  let existingPaneId: PaneId | null = null;
+  let existingIsActive = false;
+  for (const pane of panes) {
+    if (pane.tabs.some((tab) => tab.id === id)) {
+      existingPaneId = pane.id;
+      existingIsActive = pane.activeId === id;
+      break;
+    }
+  }
+
+  if (target === 'sibling') {
+    if (existingPaneId && existingPaneId !== focusedPane.id) {
+      return { paneId: existingPaneId, move: false, split: false };
+    }
+    if (
+      existingPaneId === focusedPane.id &&
+      (existingIsActive || focusedPane.tabs.length <= 1)
+    ) {
+      return { paneId: focusedPane.id, move: false, split: false };
+    }
+    if (!existingPaneId && focusedPane.tabs.length === 0) {
+      return { paneId: focusedPane.id, move: false, split: false };
+    }
+    const siblingIndex = resolveSiblingPaneIndex(panes.length, focusedIndex);
+    if (siblingIndex !== null) {
+      return {
+        paneId: panes[siblingIndex].id,
+        move: existingPaneId !== null,
+        split: false,
+      };
+    }
+    return {
+      paneId: null,
+      move: existingPaneId !== null,
+      split: true,
+    };
+  }
+
+  if (
+    target &&
+    target !== 'focused' &&
+    panes.some((pane) => pane.id === target)
+  ) {
+    return {
+      paneId: target,
+      move: existingPaneId !== null && existingPaneId !== target,
+      split: false,
+    };
+  }
+
+  return {
+    paneId: existingPaneId ?? focusedPane.id,
+    move: false,
+    split: false,
+  };
+}
+
 export function reorderTabIndex(
   fromIndex: number,
   targetIndex: number,

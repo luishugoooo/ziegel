@@ -227,7 +227,7 @@
         if (!source) return;
         if (citationClick && source.pdfPath) {
           if (citationClick.page !== undefined) {
-            workbench.jumpToLocation(source.id, { page: citationClick.page }, 'focused');
+            workbench.jumpToLocation(source.id, { page: citationClick.page }, { target: 'focused' });
           } else {
             workbench.openSource(source);
           }

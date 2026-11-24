@@ -240,10 +240,7 @@
     requestName('Rename note', 'Note name', 'Rename', initial, async (value) => {
       const nextPath = `notes/${value.replace(/\.md$/i, '')}.md`;
       if (nextPath === note.path) return true;
-      const wasOpen = workbench.isTabVisible({ kind: 'note', notePath: note.path });
-      const renamed = await window.maple.notes.rename(note.path, nextPath);
-      if (wasOpen) workbench.openTab({ kind: 'note', notePath: renamed.path });
-      return true;
+      return await workbench.renameNote(note.path, nextPath);
     });
   }
 
@@ -555,7 +552,7 @@
                   citationGraph={workbench.citationGraph}
                   jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
                   linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
-                  onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId)}
+                  onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId, 'sibling')}
                   onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourcePdf={(id) => workbench.openTab({ kind: 'pdf', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.addReferenceSource(bib)}

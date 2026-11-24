@@ -30,18 +30,21 @@ import {
   loadWorkspaceLayout,
   maxPanesForWidth,
   type OpenTab,
+  type OpenTabOptions,
+  type OpenTabTarget,
   type Pane,
   type PaneId,
   removePaneWeight,
   reorderTabIndex,
   resizeAdjacentPanes,
+  resolveOpenTabTarget,
   resolveSiblingPaneIndex,
   saveWorkspaceLayout,
   type Tab,
   tabId,
 } from '../workspace-layout';
 
-export type { OpenTab, Pane, PaneId, Tab };
+export type { OpenTab, OpenTabOptions, OpenTabTarget, Pane, PaneId, Tab };
 
 function sameCitationFields(before: SourceItem, after: SourceItem) {
   return (
@@ -137,6 +140,8 @@ class Workbench {
   >({});
   typstDiagnosticsOpenNonce = $state<Record<string, number>>({});
   typstExporting = $state<Record<string, boolean>>({});
+  private noteEditors = new Map<string, () => Promise<boolean>>();
+  private pendingNoteRemaps: Array<{ from: string; to: string }> = [];
   private typstEditors = new Map<string, TypstEditorHandle>();
   private pendingTypstDrafts = new Map<string, TypstDraftSnapshot>();
   private pendingTypstRemaps: Array<{ from: string; to: string }> = [];
@@ -393,10 +398,13 @@ class Workbench {
       this.typstJumpTargets = {};
       this.typstDiagnosticsOpenNonce = {};
       this.typstExporting = {};
+      this.noteEditors.clear();
+      this.pendingNoteRemaps = [];
       this.typstEditors.clear();
       this.pendingTypstDrafts.clear();
       this.pendingTypstRemaps = [];
     } else if (snapshot && previous) {
+      this.applyMatchingNoteRemaps(previous, snapshot);
       this.applyMatchingTypstRemaps(previous, snapshot);
       this.closeRemovedTabs(previous, snapshot);
       const sources = new Map(
@@ -419,6 +427,53 @@ class Workbench {
     }
     this.snapshot = snapshot;
     if (snapshot && sourcesChanged) void this.refreshCitationGraph();
+  }
+
+  private applyMatchingNoteRemaps(
+    previous: ProjectSnapshot,
+    next: ProjectSnapshot,
+  ) {
+    if (!this.pendingNoteRemaps.length) return;
+    const prevPaths = new Set(previous.notes.map(({ path }) => path));
+    const nextPaths = new Set(next.notes.map(({ path }) => path));
+    const remaining: Array<{ from: string; to: string }> = [];
+    for (const remap of this.pendingNoteRemaps) {
+      const moved =
+        prevPaths.has(remap.from) &&
+        !nextPaths.has(remap.from) &&
+        nextPaths.has(remap.to);
+      if (moved) this.remapNotePath(remap.from, remap.to);
+      else remaining.push(remap);
+    }
+    this.pendingNoteRemaps = remaining;
+  }
+
+  remapNotePath(from: string, to: string) {
+    if (from === to) return;
+    let changed = false;
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.kind !== 'note' || tab.notePath !== from) continue;
+        const oldId = tab.id;
+        tab.notePath = to;
+        const newId = tabId(tab);
+        tab.id = newId;
+        const mountedIndex = this.mountedTabIds.indexOf(oldId);
+        if (mountedIndex >= 0) this.mountedTabIds[mountedIndex] = newId;
+        if (pane.activeId === oldId) pane.activeId = newId;
+        if (this.draggedTab === oldId) this.draggedTab = newId;
+        changed = true;
+      }
+    }
+    if (this.noteJumpTarget?.path === from) {
+      this.noteJumpTarget = { ...this.noteJumpTarget, path: to };
+    }
+    if (Object.hasOwn(this.noteExternalUpdates, from)) {
+      const update = this.noteExternalUpdates[from];
+      delete this.noteExternalUpdates[from];
+      this.noteExternalUpdates[to] = { ...update, path: to };
+    }
+    if (changed) this.persistLayout();
   }
 
   private applyMatchingTypstRemaps(
@@ -783,43 +838,33 @@ class Workbench {
     this.persistLayout();
   }
 
-  openTab(
-    tab: Tab,
-    options: {
-      target?: 'focused' | 'sibling' | PaneId;
-      preview?: boolean;
-    } = {},
-  ) {
+  pinOpenTab(tab: Tab | string) {
+    const id = typeof tab === 'string' ? tab : tabId(tab);
+    const location = this.findTabLocation(id);
+    if (!location?.tab.preview) return;
+    location.tab.preview = false;
+    this.persistLayout();
+  }
+
+  openTab(tab: Tab, options: OpenTabOptions = {}) {
     const id = tabId(tab);
     const existing = this.findTabLocation(id);
-    let targetId: PaneId;
-
-    if (options.target === 'sibling') {
-      if (existing && existing.pane.id !== this.focusedPaneId) {
-        targetId = existing.pane.id;
-      } else {
-        const siblingIndex = resolveSiblingPaneIndex(
-          this.panes.length,
-          this.focusedPaneIndex,
-        );
-        if (siblingIndex !== null) {
-          targetId = this.panes[siblingIndex].id;
-        } else {
-          targetId =
-            this.splitRight(this.focusedPaneId, { silent: true }) ??
-            this.focusedPaneId;
-        }
-      }
-    } else if (options.target === 'focused') {
-      targetId = this.focusedPaneId;
-    } else if (options.target && this.getPane(options.target)) {
-      targetId = options.target;
-    } else {
-      targetId = existing?.pane.id ?? this.focusedPaneId;
-    }
+    const anchorPaneId =
+      options.fromPaneId && this.getPane(options.fromPaneId)
+        ? options.fromPaneId
+        : this.focusedPaneId;
+    const plan = resolveOpenTabTarget(
+      this.panes,
+      anchorPaneId,
+      id,
+      options.target,
+    );
+    const targetId = plan.split
+      ? (this.splitRight(anchorPaneId, { silent: true }) ?? anchorPaneId)
+      : (plan.paneId ?? anchorPaneId);
 
     if (existing) {
-      if (existing.pane.id !== targetId) {
+      if (plan.move && existing.pane.id !== targetId) {
         this.moveTab(id, targetId);
       }
       this.activate(targetId, id, !options.preview);
@@ -1074,10 +1119,10 @@ class Workbench {
     }
   }
 
-  openSource(source: SourceItem, preview = false) {
+  openSource(source: SourceItem, options: OpenTabOptions = {}) {
     return this.openTab(
       { kind: source.pdfPath ? 'pdf' : 'source', sourceId: source.id },
-      { preview },
+      options,
     );
   }
 
@@ -1087,15 +1132,15 @@ class Workbench {
     highlightId?: string,
     target: 'sibling' | 'focused' = 'sibling',
   ) {
-    this.jumpToLocation(sourceId, { page, highlightId }, target);
+    this.jumpToLocation(sourceId, { page, highlightId }, { target });
   }
 
   jumpToLocation(
     sourceId: string,
     location: { page: number; y?: number; highlightId?: string },
-    target: 'sibling' | 'focused' = 'sibling',
+    options: OpenTabOptions = {},
   ) {
-    this.openTab({ kind: 'pdf', sourceId }, { target });
+    this.openTab({ kind: 'pdf', sourceId }, options);
     this.pdfJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
   }
 
@@ -1266,13 +1311,57 @@ class Workbench {
     if (this.noteJumpTarget?.nonce === nonce) this.noteJumpTarget = null;
   }
 
-  async openLinkedNote(sourceId: string, highlightId?: string) {
+  registerNoteEditor(path: string, flush: () => Promise<boolean>) {
+    this.noteEditors.set(path, flush);
+    return () => {
+      if (this.noteEditors.get(path) === flush) this.noteEditors.delete(path);
+    };
+  }
+
+  async renameNote(from: string, to: string): Promise<boolean> {
+    if (from === to || !this.snapshot || this.loading) return false;
     const generation = this.generation;
+    const flush = this.noteEditors.get(from);
+    if (flush) {
+      const saved = await flush();
+      if (!saved) {
+        throw new Error('Could not save the note before renaming.');
+      }
+    }
+    if (generation !== this.generation) return false;
+    const remap = { from, to };
+    this.pendingNoteRemaps.push(remap);
+    try {
+      const renamed = await window.maple.notes.rename(from, to);
+      if (generation !== this.generation) return false;
+      const idx = this.pendingNoteRemaps.indexOf(remap);
+      if (idx >= 0) {
+        this.pendingNoteRemaps.splice(idx, 1);
+        this.remapNotePath(from, renamed.path);
+      }
+      return true;
+    } catch (error) {
+      const idx = this.pendingNoteRemaps.indexOf(remap);
+      if (idx >= 0) this.pendingNoteRemaps.splice(idx, 1);
+      throw error;
+    }
+  }
+
+  async openLinkedNote(
+    sourceId: string,
+    highlightId?: string,
+    target?: OpenTabTarget,
+  ) {
+    const generation = this.generation;
+    const originPaneId = this.focusedPaneId;
     const note = await this.run(() =>
       window.maple.sources.ensureLinkedNote(sourceId),
     );
     if (!note || generation !== this.generation) return;
-    this.openTab({ kind: 'note', notePath: note.path }, { target: 'sibling' });
+    this.openTab(
+      { kind: 'note', notePath: note.path },
+      target ? { target, fromPaneId: originPaneId } : {},
+    );
     if (highlightId) {
       this.noteJumpTarget = {
         path: note.path,
@@ -1356,9 +1445,9 @@ class Workbench {
     );
   }
 
-  openTypstAsset(filePath: string, preview = false) {
+  openTypstAsset(filePath: string, options: OpenTabOptions = {}) {
     if (isTypstImageAsset(filePath)) {
-      this.openTab({ kind: 'typst-asset', filePath }, { preview });
+      this.openTab({ kind: 'typst-asset', filePath }, options);
     } else {
       void this.run(() => window.maple.typst.openExternal(filePath));
     }

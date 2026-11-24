@@ -23,6 +23,7 @@
   import { parseMapleLink, type SourceItem } from '@maple/shared';
   import { BookOpen } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
+  import { workbench } from '../../lib/stores/workbench.svelte';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
   import {
@@ -430,6 +431,9 @@
 
     editor = view;
     save = controller;
+    const unregisterNoteEditor = workbench.registerNoteEditor(path, () =>
+      controller.flush(),
+    );
     untrack(() => onDirtyChange?.(false));
 
     void window.maple.notes
@@ -453,6 +457,7 @@
 
     return () => {
       active = false;
+      unregisterNoteEditor();
       resizeObserver.disconnect();
       controller.close();
       view.destroy();

@@ -106,16 +106,25 @@
                     }
                   }}
                   ondblclick={(event) => {
-                    if ((event.target as HTMLElement | null)?.closest('[data-row-actions]')) return;
+                    if (event.altKey) return;
+                    if ((event.target as HTMLElement | null)?.closest('[data-row-actions], [data-row-title]')) return;
                     workbench.openTab({ kind: 'source', sourceId: row.source.id });
                   }}
                 >
                   <td class="px-2">
                     <button
+                      data-row-title
                       class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
                       title={row.title}
                       onclick={(event) => {
-                        if (event.detail <= 1) workbench.openSource(row.source);
+                        if (event.altKey) {
+                          workbench.openSource(row.source, { target: 'sibling' });
+                        } else if (event.detail <= 1) {
+                          workbench.openSource(row.source, { preview: true });
+                        }
+                      }}
+                      ondblclick={(event) => {
+                        if (!event.altKey) workbench.openSource(row.source);
                       }}
                     >{row.title}</button>
                   </td>

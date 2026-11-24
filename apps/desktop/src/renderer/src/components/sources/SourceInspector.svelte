@@ -170,11 +170,11 @@
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
   <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
-    <button type="button" class="min-w-0 truncate text-left text-maple-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper)}>{paper.title}</button>
+    <button type="button" class="min-w-0 truncate text-left text-maple-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
     {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
     {#if paper.pdfPath && pages.length}
       <span class="text-muted-foreground tabular-nums">
-        p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-maple-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page })}>{page}</button>{/each}
+        p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-maple-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
       </span>
     {/if}
   </div>
@@ -224,7 +224,7 @@
         {/if}
         <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
       {/if}
-      <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id)}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
+      <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id, undefined, 'sibling')}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
     </div>
     {#if citedBy.length}
       <section aria-label="Cited by in this project" class="grid gap-1 border-t pt-2">

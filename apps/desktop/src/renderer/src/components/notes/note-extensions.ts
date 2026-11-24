@@ -2714,7 +2714,7 @@ export const noteExtensions = [
         const link = parseMapleLink(mapleEl.dataset.maple);
         if (link) {
           event.preventDefault();
-          context.jump(link.sourceId, link.page, link.highlightId, true);
+          context.jump(link.sourceId, link.page, link.highlightId, false);
           return true;
         }
       }
@@ -2726,7 +2726,7 @@ export const noteExtensions = [
         );
         if (source) {
           event.preventDefault();
-          context.openPdf(source.id, true);
+          context.openPdf(source.id, false);
           return true;
         }
       }
