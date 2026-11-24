@@ -23,6 +23,7 @@
     X,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
+  import type { SemanticVectorSearchHit } from "../../../../shared/ipc";
   import { authorYear } from "../../lib/sources";
   import { workbench } from "../../lib/stores/workbench.svelte";
   import Dialog from "../ui/Dialog.svelte";
@@ -87,9 +88,18 @@
         ? prefixQuery
         : trimmed,
   );
+  let searchKey = $derived(JSON.stringify([projectId, prefix]));
+  let searchEnabled = $derived(
+    open && !quickOpen && !actionsOnly && !!projectId && trimmed.length >= 2 && !!prefixQuery,
+  );
+  let selectedZones = $derived(prefix ? [zones[prefix]] : undefined);
   let hits = $state.raw<Array<SemanticSearchHit & { y?: number }>>([]);
-  let hitsPrefix = $state<ZonePrefix | undefined>(undefined);
+  let hitsKey = $state<string | undefined>(undefined);
   let searching = $state(false);
+  let vectorHits = $state.raw<SemanticVectorSearchHit[]>([]);
+  let vectorHitsKey = $state<string | undefined>(undefined);
+  let vectorSearching = $state(false);
+  let vectorRequestSeq = 0;
   let inputSettled = $state(false);
   let userNavigated = false;
   let lastSearch = "";
@@ -150,11 +160,29 @@
           .slice(0, MAX_FILES),
   );
   let pdfHits = $derived(
-    !quickOpen && !actionsOnly ? hits.filter((hit) => hit.zone !== "note") : [],
+    searchEnabled && hitsKey === searchKey ? hits.filter((hit) => hit.zone !== "note") : [],
   );
   let noteHits = $derived(
-    !quickOpen && !actionsOnly ? hits.filter((hit) => hit.zone === "note") : [],
+    searchEnabled && hitsKey === searchKey ? hits.filter((hit) => hit.zone === "note") : [],
   );
+  let relatedPdfHits = $derived.by(() => {
+    if (
+      !searchEnabled || vectorHitsKey !== searchKey ||
+      prefix === "ref" || prefix === "note" || !vectorHits.length
+    ) return [];
+    const seenLexicalIds = new Set(pdfHits.map((hit) => hit.id));
+    const seenPassages = new Set(
+      pdfHits.map(
+        (hit) =>
+          `${hit.sourceId ?? ""}:${hit.page ?? ""}:${hit.snippet.trim().toLowerCase()}`,
+      ),
+    );
+    return vectorHits.filter((hit) => {
+      if (hit.lexicalIds?.some((id) => seenLexicalIds.has(id))) return false;
+      const key = `${hit.sourceId ?? ""}:${hit.page ?? ""}:${hit.snippet.trim().toLowerCase()}`;
+      return !seenPassages.has(key);
+    });
+  });
   let visibleValues = $derived([
     ...filteredCommands.map((item) => `cmd:${item.label}`),
     ...projects.map((entry) => `project:${entry.id}`),
@@ -163,6 +191,7 @@
     ...typstFiles.map((file) => `typst:${file.path}`),
     ...pdfHits.map((hit) => `hit:${hit.id}`),
     ...noteHits.map((hit) => `hit:${hit.id}`),
+    ...relatedPdfHits.map((hit) => `hit:${hit.id}`),
   ]);
   let hasResults = $derived(visibleValues.length > 0);
 
@@ -170,8 +199,11 @@
     if (open) {
       search = "";
       hits = [];
-      hitsPrefix = undefined;
+      hitsKey = undefined;
       searching = false;
+      vectorHits = [];
+      vectorHitsKey = undefined;
+      vectorSearching = false;
       userNavigated = false;
       lastSearch = "";
       pointerSelectionDisabled = true;
@@ -199,37 +231,28 @@
   });
 
   $effect.pre(() => {
-    const raw = trimmed;
-    const currentPrefix = prefix;
-    if (!open || quickOpen || actionsOnly || !projectId || raw.length < 2) {
+    const key = searchKey;
+    if (!searchEnabled) {
       hits = [];
-      hitsPrefix = undefined;
+      hitsKey = undefined;
       searching = false;
       return;
     }
-    const query = currentPrefix
-      ? raw.slice(currentPrefix.length + 1).trim()
-      : raw;
-    if (!query) {
+    const query = prefixQuery;
+    const queryZones = selectedZones;
+    if (untrack(() => hitsKey) !== key) {
       hits = [];
-      hitsPrefix = currentPrefix;
-      searching = false;
-      return;
+      hitsKey = key;
     }
-    if (untrack(() => hitsPrefix) !== currentPrefix) {
-      hits = [];
-      hitsPrefix = currentPrefix;
-    }
-    const selectedZones = currentPrefix ? [zones[currentPrefix]] : undefined;
     let live = true;
     searching = true;
     const timer = setTimeout(() => {
       void window.maple.semantic
-        .search(query, selectedZones)
+        .search(query, queryZones)
         .then((results) => {
           if (live) {
             hits = results;
-            hitsPrefix = currentPrefix;
+            hitsKey = key;
           }
         })
         .catch(() => {
@@ -242,6 +265,56 @@
     return () => {
       live = false;
       clearTimeout(timer);
+    };
+  });
+
+  $effect.pre(() => {
+    const key = searchKey;
+    if (!searchEnabled || prefix === "ref" || prefix === "note") {
+      vectorHits = [];
+      vectorHitsKey = undefined;
+      vectorSearching = false;
+      return;
+    }
+    const query = prefixQuery;
+    const queryZones = selectedZones;
+    if (untrack(() => vectorHitsKey) !== key) {
+      vectorHits = [];
+      vectorHitsKey = key;
+    }
+    const requestId = `palette-${++vectorRequestSeq}`;
+    let live = true;
+    let started = false;
+    vectorSearching = true;
+    const timer = setTimeout(() => {
+      if (!live) return;
+      started = true;
+      void window.maple.semantic
+        .searchVectors({
+          requestId,
+          query,
+          zones: queryZones,
+          limit: 10,
+        })
+        .then((results) => {
+          if (live) {
+            vectorHits = results;
+            vectorHitsKey = key;
+          }
+        })
+        .catch(() => {
+          if (live) vectorHits = [];
+        })
+        .finally(() => {
+          if (live) vectorSearching = false;
+        });
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      if (started) {
+        void window.maple.semantic.cancelVectorSearch(requestId).catch(() => {});
+      }
     };
   });
 
@@ -403,7 +476,7 @@
         >
           {#if prefix && !prefixQuery}
             <span>Type to search in {zonePrompts[prefix]}…</span>
-          {:else if inputSettled && searching}
+          {:else if inputSettled && (searching || vectorSearching)}
             <span>Searching…</span>
           {:else if inputSettled && emptyQuery}
             <span class="max-w-full truncate"
@@ -561,7 +634,7 @@
         </Command.Group>
       {/if}
 
-      {#each [{ label: "In PDFs", items: pdfHits, isNote: false }, { label: "In notes", items: noteHits, isNote: true }] as group (group.label)}
+      {#each [{ label: "In PDFs", items: pdfHits, isNote: false }, { label: "In notes", items: noteHits, isNote: true }, { label: "Related in PDFs", items: relatedPdfHits, isNote: false }] as group (group.label)}
         {#if group.items.length}
           <Command.Group class={groupClass}>
             <Command.GroupHeading class={headingClass}

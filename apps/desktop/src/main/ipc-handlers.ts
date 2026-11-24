@@ -8,9 +8,17 @@ import {
   nativeImage,
   shell,
 } from 'electron';
-import type { ImportPdfOptions, MapleRequests } from '../shared/ipc';
+import type {
+  ImportPdfOptions,
+  MapleRequests,
+  ToolchainId,
+  ToolchainInstallResultMap,
+  ToolchainProgressEvent,
+} from '../shared/ipc';
 import { needsNoscoInstall } from '../shared/setup';
 import type { ConnectorServer } from './connector-server';
+import type { EmbeddingIndexService } from './embedding-index-service';
+import { checkEmbeddingsHardware } from './hardware-probe';
 import {
   buildFallbackDragBitmap,
   createDragIconResolver,
@@ -50,6 +58,9 @@ export function registerIpcHandlers(
   semanticIndex: SemanticIndexService,
   toolchains: ToolchainManager,
   defaultProjectsDir: string,
+  embeddingIndex: EmbeddingIndexService,
+  userDataDir: string,
+  onToolchainProgress?: (event: ToolchainProgressEvent) => void,
 ) {
   const window = () => {
     const owner = getWindow();
@@ -102,6 +113,56 @@ export function registerIpcHandlers(
     custom,
     defaultDir: defaultProjectsDir,
   });
+
+  let embeddingsInstall:
+    | Promise<ToolchainInstallResultMap['embeddings']>
+    | undefined;
+  async function installEmbeddings(): Promise<
+    ToolchainInstallResultMap['embeddings']
+  > {
+    let availability: ToolchainInstallResultMap['embeddings'];
+    try {
+      const activeLocation = await projects.getActiveProjectLocation();
+      const hardware = await checkEmbeddingsHardware({
+        userDataDir,
+        projectDir: activeLocation?.path,
+      });
+      if (!hardware.supported || !hardware.meetsFloor) {
+        throw new Error(
+          hardware.reasons[0] ??
+            'Semantic search is not supported on this device.',
+        );
+      }
+      await toolchains.install('embeddings', { emitTerminal: false });
+      onToolchainProgress?.({
+        tool: 'embeddings',
+        stage: 'probing',
+        message: 'Verifying runtime…',
+      });
+      availability = await embeddingIndex.checkAvailability({
+        runProbe: true,
+      });
+      if (availability.available) {
+        availability = await embeddingIndex.setEnabled(true);
+      }
+    } catch (error) {
+      onToolchainProgress?.({
+        tool: 'embeddings',
+        stage: 'error',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    const ready = availability.available && availability.enabled;
+    onToolchainProgress?.({
+      tool: 'embeddings',
+      stage: ready ? 'done' : 'error',
+      message: ready
+        ? 'Installed'
+        : (availability.error ?? 'Semantic search could not be enabled.'),
+    });
+    return availability;
+  }
 
   const handlers: MapleRequests = {
     projects: {
@@ -305,6 +366,14 @@ export function registerIpcHandlers(
       reindex: (sourceId) => semanticIndex.reindex(sourceId),
       getCitationGraph: () => semanticIndex.getCitationGraph(),
       search: (query, zones) => semanticIndex.search(query, zones),
+      checkEmbeddings: () => embeddingIndex.checkAvailability(),
+      setEmbeddingsEnabled: (enabled) =>
+        embeddingIndex.setEnabled(enabled === true),
+      reindexEmbeddings: () => embeddingIndex.reindexProject(),
+      searchVectors: (request) => embeddingIndex.searchVectors(request),
+      cancelVectorSearch: async (requestId) => {
+        embeddingIndex.cancelVectorSearch(requestId);
+      },
       clipFigure: (input) => semanticIndex.clipFigure(input),
     },
     highlights: {
@@ -387,7 +456,15 @@ export function registerIpcHandlers(
       },
     },
     toolchains: {
-      async install(tool) {
+      async install<T extends ToolchainId>(
+        tool: T,
+      ): Promise<ToolchainInstallResultMap[T]> {
+        if (tool === 'embeddings') {
+          embeddingsInstall ??= installEmbeddings().finally(() => {
+            embeddingsInstall = undefined;
+          });
+          return (await embeddingsInstall) as ToolchainInstallResultMap[T];
+        }
         if (tool !== 'nosco')
           throw new Error(`Unknown toolchain: ${String(tool)}`);
         await toolchains.install('nosco');
@@ -416,9 +493,14 @@ export function registerIpcHandlers(
         if (!needsNoscoInstall(availability)) {
           startIndexing();
         }
-        return availability;
+        return availability as ToolchainInstallResultMap[T];
       },
       async uninstall(tool) {
+        if (tool === 'embeddings') {
+          await embeddingIndex.onUninstalled();
+          await toolchains.uninstall('embeddings');
+          return;
+        }
         if (tool !== 'nosco') {
           throw new Error(`Unknown toolchain: ${String(tool)}`);
         }

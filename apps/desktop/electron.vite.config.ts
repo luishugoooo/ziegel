@@ -3,7 +3,17 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'electron-vite';
 
 export default defineConfig({
-  main: {},
+  main: {
+    build: {
+      rollupOptions: {
+        input: {
+          index: 'src/main/index.ts',
+          'vector-search-worker': 'src/main/vector-search-worker.ts',
+        },
+        output: { entryFileNames: '[name].js' },
+      },
+    },
+  },
   preload: {
     build: {
       rollupOptions: {

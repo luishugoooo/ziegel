@@ -91,6 +91,7 @@ import type {
   TypstImportItem,
   TypstMoveResult,
 } from '../shared/ipc';
+import { copySourceEmbeddingShard } from './embedding-cache';
 import type { NoscoService } from './nosco-service';
 import {
   type DnsLookup,
@@ -2492,6 +2493,13 @@ export class ProjectManager {
             }
           }
 
+          await copySourceEmbeddingShard(
+            fromProject.path,
+            destination.path,
+            original.id,
+            source.pdfSha256,
+            source.id,
+          ).catch(() => false);
           const highlightIds = new Map<string, string>();
           if (includeHighlights) {
             source.highlights = original.highlights.map((highlight) => {

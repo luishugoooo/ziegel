@@ -29,6 +29,7 @@ export function formatToolchainProgress(
     const percent = toolchainProgressPercent(event);
     return percent !== null ? `${label} ${percent}%` : label;
   }
+  if (event.stage === 'probing') return event.message ?? 'Verifying…';
   if (event.stage === 'verifying') return event.message ?? 'Verifying…';
   if (event.stage === 'extracting') return event.message ?? 'Extracting…';
   if (event.stage === 'done') return event.message ?? 'Installed';

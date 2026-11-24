@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type {
+    EmbeddingsAvailability,
     NoscoAvailability,
     NoscoSettings,
     ProjectsDirInfo,
@@ -49,8 +50,101 @@
   let installingNosco = $state(false);
   let noscoProgress = $state<ToolchainProgressEvent | null>(null);
   let pdfError = $state('');
+  let embeddings = $state<EmbeddingsAvailability | null>(null);
+  let embeddingsBusy = $state(false);
+  let installingEmbeddings = $state(false);
+  let embeddingsProgress = $state<ToolchainProgressEvent | null>(null);
+  let embeddingsError = $state('');
   let copyingToken = $state(false);
   let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
+
+  function formatDownloadSize(bytes?: number) {
+    if (!bytes || bytes <= 0) return '~333 MB';
+    return `~${Math.round(bytes / 1_000_000)} MB`;
+  }
+
+  let embeddingsStatus = $derived.by(() => {
+    if (installingEmbeddings) {
+      return formatToolchainProgress(embeddingsProgress, 'Installing…');
+    }
+    if (!embeddings) return 'Checking…';
+    if (!embeddings.installed) {
+      if (!embeddings.hardware.supported || !embeddings.hardware.meetsFloor) {
+        return `Unavailable · ${embeddings.hardware.reasons[0] ?? 'Unsupported device'}`;
+      }
+      return formatDownloadSize(embeddings.hardware.downloadBytes);
+    }
+    if (embeddings.error) return embeddings.error;
+    if (!embeddings.enabled) return 'Paused';
+    if (embeddings.indexing.state === 'indexing') {
+      return `Indexing ${embeddings.indexing.indexedSources}/${embeddings.indexing.totalSources}…`;
+    }
+    if (embeddings.indexing.state === 'error') {
+      return embeddings.indexing.error ?? 'Indexing failed';
+    }
+    return [
+      'Enabled',
+      embeddings.backend?.toUpperCase(),
+      embeddings.indexing.totalSources > 0
+        ? `${embeddings.indexing.indexedSources}/${embeddings.indexing.totalSources} indexed`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  });
+
+  async function updateEmbeddings(action: () => Promise<EmbeddingsAvailability>) {
+    if (embeddingsBusy || installingEmbeddings) return;
+    embeddingsBusy = true;
+    embeddingsError = '';
+    try {
+      embeddings = await action();
+    } catch (error) {
+      embeddingsError = errorMessage(error);
+    } finally {
+      embeddingsBusy = false;
+    }
+  }
+
+  function checkEmbeddings() {
+    return updateEmbeddings(() => window.maple.semantic.checkEmbeddings());
+  }
+
+  async function installEmbeddings() {
+    if (installingEmbeddings || embeddingsBusy) return;
+    installingEmbeddings = true;
+    embeddingsProgress = null;
+    embeddingsError = '';
+    try {
+      embeddings = await window.maple.toolchains.install('embeddings');
+      if (!embeddings.available && embeddings.error) {
+        embeddingsError = embeddings.error;
+      }
+    } catch (error) {
+      embeddingsError = errorMessage(error);
+    } finally {
+      installingEmbeddings = false;
+      embeddingsProgress = null;
+    }
+  }
+
+  function toggleEmbeddings(enabled: boolean) {
+    return updateEmbeddings(() => window.maple.semantic.setEmbeddingsEnabled(enabled));
+  }
+
+  function reindexEmbeddings() {
+    return updateEmbeddings(async () => {
+      await window.maple.semantic.reindexEmbeddings();
+      return window.maple.semantic.checkEmbeddings();
+    });
+  }
+
+  function uninstallEmbeddings() {
+    return updateEmbeddings(async () => {
+      await window.maple.toolchains.uninstall('embeddings');
+      return window.maple.semantic.checkEmbeddings();
+    });
+  }
 
   async function copyConnectorToken() {
     if (copyingToken) return;
@@ -139,13 +233,23 @@
     if (!open) return;
     const stopProgress = window.maple?.toolchains.onProgress((event) => {
       if (event.tool === 'nosco') noscoProgress = event;
+      else if (event.tool === 'embeddings') embeddingsProgress = event;
     });
+    const stopEmbeddings = window.maple?.events.onEmbeddingsStatusUpdated(
+      (status) => {
+        embeddings = status;
+      },
+    );
     untrack(() => {
       void updatePdfEngine('check');
+      void checkEmbeddings();
       void updateProjectsDir('load');
       checkConnector();
     });
-    return () => stopProgress?.();
+    return () => {
+      stopProgress?.();
+      stopEmbeddings?.();
+    };
   });
 </script>
 
@@ -223,6 +327,39 @@
       </div>
     </details>
     {#if pdfError}<p role="alert" class="wrap-break-word text-xs text-destructive">{pdfError}</p>{/if}
+    <div class="flex items-center justify-between gap-2">
+      <span>Semantic search</span>
+      <div class="flex items-center gap-1.5">
+        <span class="text-xs tabular-nums text-muted-foreground" role="status">
+          {embeddingsStatus}
+        </span>
+        {#if !installingEmbeddings && embeddings && !embeddings.installed && embeddings.hardware.supported && embeddings.hardware.meetsFloor}
+          <Button size="sm" variant="outline" disabled={embeddingsBusy} onclick={() => void installEmbeddings()}>Install</Button>
+        {:else if !installingEmbeddings && embeddings?.installed}
+          <Button
+            size="sm"
+            variant={embeddings.enabled ? 'ghost' : 'outline'}
+            disabled={embeddingsBusy}
+            onclick={() => void toggleEmbeddings(!embeddings?.enabled)}
+          >{embeddings.enabled ? 'Disable' : 'Enable'}</Button>
+        {/if}
+      </div>
+    </div>
+    {#if embeddings?.installed}
+      <details class="text-xs text-muted-foreground">
+        <summary class="w-fit cursor-pointer rounded-sm">Details</summary>
+        <div class="mt-2 flex items-center justify-between gap-2 pl-3">
+          <span class="min-w-0 truncate font-mono text-2xs">
+            {[embeddings.modelId, embeddings.runtimeVersion].filter(Boolean).join(' · ') || 'EmbeddingGemma 2'}
+          </span>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <Button size="sm" disabled={embeddingsBusy || installingEmbeddings || !embeddings.enabled} onclick={() => void reindexEmbeddings()}>Reindex</Button>
+            <Button size="sm" disabled={embeddingsBusy || installingEmbeddings} aria-label="Remove semantic search" onclick={() => void uninstallEmbeddings()}>Remove</Button>
+          </div>
+        </div>
+      </details>
+    {/if}
+    {#if embeddingsError}<p role="alert" class="wrap-break-word text-xs text-destructive">{embeddingsError}</p>{/if}
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span>Browser Connector</span>
       <div class="flex items-center gap-2">

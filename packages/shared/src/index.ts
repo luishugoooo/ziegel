@@ -4,6 +4,7 @@ export * from './highlights-markdown.js';
 export * from './metadata.js';
 export * from './nosco.js';
 export * from './search-index.js';
+export * from './semantic-embeddings.js';
 export {
   isCorruptedOrPlaceholderTitle,
   subtitleAwareTitleSimilarity,

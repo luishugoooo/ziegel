@@ -8,18 +8,22 @@ import {
   nativeTheme,
 } from 'electron';
 import {
+  EMBEDDINGS_STATUS_UPDATED,
   NOTE_UPDATED,
   PDF_FETCH_STATUS,
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
   TOOLCHAIN_PROGRESS,
+  type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
   TYPST_PREVIEW_STATUS,
   TYPST_SHOW_DOCUMENT,
 } from '../shared/ipc';
 import { ConnectorServer } from './connector-server';
+import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
+import { LlamaEmbeddingsRuntime } from './llama-embeddings-runtime';
 import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
@@ -28,6 +32,7 @@ import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
+import { VectorSearchClient } from './vector-search-client';
 
 let mainWindow: BrowserWindow | undefined;
 let connector: ConnectorServer | undefined;
@@ -35,6 +40,7 @@ let quitting = false;
 let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
+let embeddingIndex: EmbeddingIndexService | undefined;
 
 function installApplicationMenu() {
   const isMac = process.platform === 'darwin';
@@ -177,9 +183,10 @@ if (!app.requestSingleInstanceLock()) {
       const registryDir = app.getPath('userData');
       const defaultProjectsDir = join(app.getPath('documents'), 'Maple');
       const settings = new SettingsStore(registryDir);
+      const emitToolchainProgress = (event: ToolchainProgressEvent) =>
+        mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event);
       const toolchains = new ToolchainManager(registryDir, {
-        onProgress: (event) =>
-          mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event),
+        onProgress: emitToolchainProgress,
       });
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
@@ -236,9 +243,33 @@ if (!app.requestSingleInstanceLock()) {
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
       });
-      const semanticIndex = new SemanticIndexService(projects, nosco, (event) =>
-        mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event),
+      const semanticIndex = new SemanticIndexService(
+        projects,
+        nosco,
+        (event) => {
+          mainWindow?.webContents.send(SEMANTIC_INDEX_UPDATED, event);
+          embeddingIndex?.onPdfIndexUpdated(event.projectId, event.sourceId);
+        },
       );
+      const embeddingsRuntime = new LlamaEmbeddingsRuntime({
+        getBinaryPath: () => toolchains.getInstalledEmbeddingsServerBinary(),
+        getModelPath: () => toolchains.getInstalledEmbeddingsModel(),
+      });
+      const vectorWorker = new VectorSearchClient();
+      const embeddings = new EmbeddingIndexService({
+        projects,
+        settings,
+        toolchains,
+        runtime: embeddingsRuntime,
+        worker: vectorWorker,
+        readCachedPdfIndex: (projectRoot, sha256) =>
+          semanticIndex.readCachedPdfIndex(projectRoot, sha256),
+        isNoscoBusy: () => semanticIndex.isBusy(),
+        userDataDir: registryDir,
+        onStatusUpdated: (status) =>
+          mainWindow?.webContents.send(EMBEDDINGS_STATUS_UPDATED, status),
+      });
+      embeddingIndex = embeddings;
       const connectorToken = await settings.ensureConnectorToken();
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
@@ -256,6 +287,9 @@ if (!app.requestSingleInstanceLock()) {
         semanticIndex,
         toolchains,
         defaultProjectsDir,
+        embeddings,
+        registryDir,
+        emitToolchainProgress,
       );
       await connector.start();
       if (!quitting) {
@@ -284,21 +318,46 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  const closeServices = () => {
+  let shutdown: Promise<void> | undefined;
+  let shutdownDone = false;
+  let signalReceived = false;
+  const shutdownAndQuit = () => {
+    if (shutdown) return;
     quitting = true;
     connector?.closeNow();
     tinymistLsp?.dispose();
     previewProxy?.dispose();
     typst?.dispose();
+    let deadline: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<void>((resolve) => {
+      deadline = setTimeout(resolve, 2500).unref();
+    });
+    shutdown = Promise.race([
+      Promise.resolve(embeddingIndex?.dispose()).catch(() => {}),
+      timeout,
+    ]).finally(() => {
+      clearTimeout(deadline);
+      shutdownDone = true;
+      if (signalReceived) {
+        for (const window of BrowserWindow.getAllWindows()) window.destroy();
+      }
+      app.quit();
+    });
   };
-  app.on('before-quit', closeServices);
-  app.on('will-quit', closeServices);
+  app.on('before-quit', (event) => {
+    if (shutdownDone) return;
+    event.preventDefault();
+    shutdownAndQuit();
+  });
 
   const quitFromSignal = () => {
-    closeServices();
-    setTimeout(() => app.exit(0), 1500).unref();
-    for (const window of BrowserWindow.getAllWindows()) window.destroy();
-    app.quit();
+    signalReceived = true;
+    if (shutdownDone) {
+      for (const window of BrowserWindow.getAllWindows()) window.destroy();
+      app.quit();
+    } else {
+      shutdownAndQuit();
+    }
   };
   process.once('SIGTERM', quitFromSignal);
   process.once('SIGINT', quitFromSignal);

@@ -167,3 +167,41 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     'File not found',
   );
 });
+
+test('mock API supports optional embeddings install, toggle, vector search, and uninstall', async () => {
+  const { api } = createMapleHarness({ scenario: 'default', latencyMs: 0 });
+  const updates: boolean[] = [];
+  const off = api.events.onEmbeddingsStatusUpdated((status) => {
+    updates.push(status.enabled);
+  });
+
+  const before = await api.semantic.checkEmbeddings();
+  expect(before.installed).toBe(false);
+  expect(
+    await api.semantic.searchVectors({ requestId: 'r0', query: 'attention' }),
+  ).toEqual([]);
+
+  const installed = await api.toolchains.install('embeddings');
+  expect(installed.installed).toBe(true);
+  expect(installed.enabled).toBe(true);
+  expect(installed.available).toBe(true);
+
+  const paused = await api.semantic.setEmbeddingsEnabled(false);
+  expect(paused.enabled).toBe(false);
+  expect(
+    await api.semantic.searchVectors({ requestId: 'r1', query: 'attention' }),
+  ).toEqual([]);
+
+  await api.semantic.setEmbeddingsEnabled(true);
+  await api.semantic.cancelVectorSearch('r2');
+  expect(
+    await api.semantic.searchVectors({ requestId: 'r2', query: 'attention' }),
+  ).toEqual([]);
+
+  await api.toolchains.uninstall('embeddings');
+  const after = await api.semantic.checkEmbeddings();
+  expect(after.installed).toBe(false);
+  expect(after.enabled).toBe(false);
+  off();
+  expect(updates.length).toBeGreaterThanOrEqual(3);
+});

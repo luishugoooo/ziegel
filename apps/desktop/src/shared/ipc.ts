@@ -189,6 +189,7 @@ export interface NoscoSettings {
 }
 
 export interface AppSettings extends NoscoSettings {
+  embeddingsEnabled?: boolean;
   projectsDir?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
@@ -244,9 +245,10 @@ export interface NoscoAvailability {
   error?: string;
 }
 
-export type ToolchainId = 'nosco';
+export type ToolchainId = 'nosco' | 'embeddings';
 
 export type ToolchainInstallStage =
+  | 'probing'
   | 'downloading'
   | 'verifying'
   | 'extracting'
@@ -377,6 +379,13 @@ export interface MapleApi {
       query: string,
       zones?: SemanticSearchHit['zone'][],
     ): Promise<SemanticSearchHit[]>;
+    checkEmbeddings(): Promise<EmbeddingsAvailability>;
+    setEmbeddingsEnabled(enabled: boolean): Promise<EmbeddingsAvailability>;
+    reindexEmbeddings(): Promise<void>;
+    searchVectors(
+      request: SemanticVectorSearchRequest,
+    ): Promise<SemanticVectorSearchHit[]>;
+    cancelVectorSearch(requestId: string): Promise<void>;
     clipFigure(input: ClipFigureInput): Promise<ClipFigureResult>;
   };
   files: {
@@ -468,7 +477,9 @@ export interface MapleApi {
     ): Promise<void>;
   };
   toolchains: {
-    install(tool: ToolchainId): Promise<NoscoAvailability>;
+    install<T extends ToolchainId>(
+      tool: T,
+    ): Promise<ToolchainInstallResultMap[T]>;
     uninstall(tool: ToolchainId): Promise<void>;
     onProgress(listener: (event: ToolchainProgressEvent) => void): () => void;
   };
@@ -488,6 +499,9 @@ export interface MapleApi {
   events: {
     onSemanticIndexUpdated(
       listener: (event: SemanticIndexUpdatedEvent) => void,
+    ): () => void;
+    onEmbeddingsStatusUpdated(
+      listener: (event: EmbeddingsAvailability) => void,
     ): () => void;
     onSourceUpgraded(
       listener: (event: SourceUpgradedEvent) => void,
@@ -533,4 +547,53 @@ declare global {
   interface Window {
     maple: MapleApi;
   }
+}
+
+export const EMBEDDINGS_STATUS_UPDATED = 'maple:embeddings-status-updated';
+export interface EmbeddingsHardwareCheck {
+  supported: boolean;
+  meetsFloor: boolean;
+  platform: string;
+  totalMemoryBytes: number;
+  cpuCores: number;
+  hasSimd: boolean;
+  toolsDiskFreeBytes?: number;
+  projectDiskFreeBytes?: number;
+  downloadBytes?: number;
+  reasons: string[];
+}
+export interface EmbeddingsIndexStatus {
+  state: 'idle' | 'indexing' | 'error';
+  indexedSources: number;
+  totalSources: number;
+  indexedPassages: number;
+  error?: string;
+}
+export interface EmbeddingsAvailability {
+  available: boolean;
+  installed: boolean;
+  enabled: boolean;
+  binaryFound: boolean;
+  modelFound: boolean;
+  managed: boolean;
+  runtimeVersion?: string;
+  modelId?: string;
+  backend?: 'cpu' | 'metal' | 'vulkan' | 'cuda';
+  probeLatencyMs?: number;
+  hardware: EmbeddingsHardwareCheck;
+  indexing: EmbeddingsIndexStatus;
+  error?: string;
+}
+export interface SemanticVectorSearchRequest {
+  requestId: string;
+  query: string;
+  zones?: SemanticSearchHit['zone'][];
+  limit?: number;
+}
+export type SemanticVectorSearchHit = SemanticSearchHit & {
+  lexicalIds?: string[];
+};
+export interface ToolchainInstallResultMap {
+  nosco: NoscoAvailability;
+  embeddings: EmbeddingsAvailability;
 }

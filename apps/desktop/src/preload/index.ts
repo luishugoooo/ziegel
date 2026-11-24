@@ -5,6 +5,8 @@ import {
   webUtils,
 } from 'electron';
 import {
+  EMBEDDINGS_STATUS_UPDATED,
+  type EmbeddingsAvailability,
   type MapleApi,
   type MapleRequests,
   NOTE_UPDATED,
@@ -108,6 +110,11 @@ const maple: MapleApi = {
     reindex: request('semantic', 'reindex'),
     getCitationGraph: request('semantic', 'getCitationGraph'),
     search: request('semantic', 'search'),
+    checkEmbeddings: request('semantic', 'checkEmbeddings'),
+    setEmbeddingsEnabled: request('semantic', 'setEmbeddingsEnabled'),
+    reindexEmbeddings: request('semantic', 'reindexEmbeddings'),
+    searchVectors: request('semantic', 'searchVectors'),
+    cancelVectorSearch: request('semantic', 'cancelVectorSearch'),
     clipFigure: request('semantic', 'clipFigure'),
   },
   highlights: {
@@ -175,6 +182,8 @@ const maple: MapleApi = {
   events: {
     onSemanticIndexUpdated: (listener) =>
       subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
+    onEmbeddingsStatusUpdated: (listener) =>
+      subscribe<EmbeddingsAvailability>(EMBEDDINGS_STATUS_UPDATED, listener),
     onSourceUpgraded: (listener) =>
       subscribe<SourceUpgradedEvent>(SOURCE_UPGRADED, listener),
     onPdfFetchStatus: (listener) =>

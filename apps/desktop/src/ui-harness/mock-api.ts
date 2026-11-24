@@ -16,6 +16,7 @@ import {
   upsertHighlightInMarkdown,
 } from '@maple/shared';
 import type {
+  EmbeddingsAvailability,
   MapleApi,
   NoscoAvailability,
   NoscoSettings,
@@ -24,7 +25,10 @@ import type {
   ProjectSnapshot,
   ProjectUpdatedEvent,
   SemanticIndexUpdatedEvent,
+  SemanticVectorSearchHit,
   SourceUpgradedEvent,
+  ToolchainId,
+  ToolchainInstallResultMap,
   ToolchainProgressEvent,
   TypstDiagnosticsEvent,
   TypstImportItem,
@@ -94,6 +98,7 @@ export interface MapleHarnessController {
       sourceId: string,
       index: SemanticPdfIndex | null,
     ): void;
+    embeddingsStatusUpdated(status: EmbeddingsAvailability): void;
     sourceUpgraded(source: SourceItem, provider?: string): void;
   };
   logs: {
@@ -123,6 +128,7 @@ interface ListenerRegistry {
   projectUpdated: Set<(event: ProjectUpdatedEvent) => void>;
   noteUpdated: Set<(event: NoteUpdatedEvent) => void>;
   semanticIndexUpdated: Set<(event: SemanticIndexUpdatedEvent) => void>;
+  embeddingsStatusUpdated: Set<(event: EmbeddingsAvailability) => void>;
   sourceUpgraded: Set<(event: SourceUpgradedEvent) => void>;
   pdfFetchStatus: Set<(event: PdfFetchStatusEvent) => void>;
   toolchainProgress: Set<(event: ToolchainProgressEvent) => void>;
@@ -191,6 +197,35 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     managedModels: true,
   };
   let setupCompleted = seed.setupState.completed;
+  let embeddingsAvailability: EmbeddingsAvailability = {
+    available: false,
+    installed: false,
+    enabled: false,
+    binaryFound: false,
+    modelFound: false,
+    managed: true,
+    runtimeVersion: 'b12655',
+    modelId: 'embeddinggemma-2-Q8_0',
+    hardware: {
+      supported: true,
+      meetsFloor: true,
+      platform: 'linux/x64',
+      totalMemoryBytes: 16 * 1024 ** 3,
+      cpuCores: 8,
+      hasSimd: true,
+      toolsDiskFreeBytes: 20 * 1024 ** 3,
+      projectDiskFreeBytes: 20 * 1024 ** 3,
+      downloadBytes: 333_152_354,
+      reasons: [],
+    },
+    indexing: {
+      state: 'idle',
+      indexedSources: 0,
+      totalSources: 0,
+      indexedPassages: 0,
+    },
+  };
+  const cancelledVectorRequests = new Set<string>();
 
   const savedLog: SavedLogEntry[] = [];
   const externalLinks: ExternalLinkEntry[] = [];
@@ -201,6 +236,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     projectUpdated: new Set(),
     noteUpdated: new Set(),
     semanticIndexUpdated: new Set(),
+    embeddingsStatusUpdated: new Set(),
     sourceUpgraded: new Set(),
     pdfFetchStatus: new Set(),
     toolchainProgress: new Set(),
@@ -1066,6 +1102,102 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           if (!current || !query.trim()) return [];
           return buildSearchIndex(current).search(query, { zones });
         }),
+      checkEmbeddings: () =>
+        withLatency('semantic.checkEmbeddings', () => {
+          const current = activeProject();
+          const totalSources = current?.project.sources.length ?? 0;
+          embeddingsAvailability = {
+            ...embeddingsAvailability,
+            indexing: {
+              ...embeddingsAvailability.indexing,
+              totalSources,
+              indexedSources:
+                embeddingsAvailability.enabled &&
+                embeddingsAvailability.installed
+                  ? totalSources
+                  : 0,
+            },
+          };
+          return structuredClone(embeddingsAvailability);
+        }),
+      setEmbeddingsEnabled: (enabled) =>
+        withLatency('semantic.setEmbeddingsEnabled', () => {
+          const current = activeProject();
+          const totalSources = current?.project.sources.length ?? 0;
+          embeddingsAvailability = {
+            ...embeddingsAvailability,
+            enabled: Boolean(enabled),
+            indexing: {
+              state: 'idle',
+              totalSources,
+              indexedSources:
+                enabled && embeddingsAvailability.installed ? totalSources : 0,
+              indexedPassages:
+                enabled && embeddingsAvailability.installed
+                  ? totalSources * 3
+                  : 0,
+            },
+          };
+          for (const listener of listeners.embeddingsStatusUpdated) {
+            listener(structuredClone(embeddingsAvailability));
+          }
+          return structuredClone(embeddingsAvailability);
+        }),
+      reindexEmbeddings: () =>
+        withLatency('semantic.reindexEmbeddings', () => {
+          const current = activeProject();
+          const totalSources = current?.project.sources.length ?? 0;
+          if (
+            embeddingsAvailability.installed &&
+            embeddingsAvailability.enabled
+          ) {
+            embeddingsAvailability = {
+              ...embeddingsAvailability,
+              indexing: {
+                state: 'idle',
+                totalSources,
+                indexedSources: totalSources,
+                indexedPassages: totalSources * 3,
+              },
+            };
+            for (const listener of listeners.embeddingsStatusUpdated) {
+              listener(structuredClone(embeddingsAvailability));
+            }
+          }
+        }),
+      searchVectors: (request) =>
+        withLatency('semantic.searchVectors', (): SemanticVectorSearchHit[] => {
+          if (cancelledVectorRequests.delete(request.requestId)) return [];
+          if (
+            !embeddingsAvailability.enabled ||
+            !embeddingsAvailability.available
+          ) {
+            return [];
+          }
+          const current = activeProject();
+          if (!current || !request.query.trim()) return [];
+          const allowedZones = request.zones
+            ? request.zones.filter(
+                (zone) =>
+                  zone === 'abstract' || zone === 'body' || zone === 'caption',
+              )
+            : (['abstract', 'body', 'caption'] as const);
+          if (!allowedZones.length) return [];
+          return buildSearchIndex(current)
+            .search(request.query, {
+              zones: [...allowedZones],
+              limit: request.limit ?? 10,
+            })
+            .map((hit) => ({
+              ...hit,
+              id: `vec:${hit.id}`,
+              lexicalIds: [hit.id],
+            }));
+        }),
+      cancelVectorSearch: (requestId) =>
+        withLatency('semantic.cancelVectorSearch', () => {
+          cancelledVectorRequests.add(requestId);
+        }),
       clipFigure: (input) =>
         withLatency('semantic.clipFigure', () => {
           const current = requireProject();
@@ -1580,7 +1712,9 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     },
 
     toolchains: {
-      install: (tool) =>
+      install: <T extends ToolchainId>(
+        tool: T,
+      ): Promise<ToolchainInstallResultMap[T]> =>
         withLatency('toolchains.install', () => {
           for (const listener of listeners.toolchainProgress) {
             listener({
@@ -1590,6 +1724,42 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
               totalBytes: 1_000_000,
               message: 'Downloading mock toolchain...',
             });
+          }
+          if (tool === 'embeddings') {
+            for (const listener of listeners.toolchainProgress) {
+              listener({
+                tool,
+                stage: 'probing',
+                message: 'Verifying runtime…',
+              });
+            }
+            const current = activeProject();
+            const totalSources = current?.project.sources.length ?? 0;
+            embeddingsAvailability = {
+              ...embeddingsAvailability,
+              available: true,
+              installed: true,
+              enabled: true,
+              binaryFound: true,
+              modelFound: true,
+              backend: 'cpu',
+              probeLatencyMs: 42,
+              indexing: {
+                state: 'idle',
+                totalSources,
+                indexedSources: totalSources,
+                indexedPassages: totalSources * 3,
+              },
+            };
+            for (const listener of listeners.toolchainProgress) {
+              listener({ tool, stage: 'done', message: 'Installed' });
+            }
+            for (const listener of listeners.embeddingsStatusUpdated) {
+              listener(structuredClone(embeddingsAvailability));
+            }
+            return structuredClone(
+              embeddingsAvailability,
+            ) as ToolchainInstallResultMap[T];
           }
           noscoAvailability = {
             available: true,
@@ -1606,11 +1776,35 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           for (const listener of listeners.toolchainProgress) {
             listener({ tool, stage: 'done', message: 'Installed' });
           }
-          return structuredClone(noscoAvailability);
+          return structuredClone(
+            noscoAvailability,
+          ) as ToolchainInstallResultMap[T];
         }),
 
-      uninstall: () =>
+      uninstall: (tool) =>
         withLatency('toolchains.uninstall', () => {
+          if (tool === 'embeddings') {
+            embeddingsAvailability = {
+              ...embeddingsAvailability,
+              available: false,
+              installed: false,
+              enabled: false,
+              binaryFound: false,
+              modelFound: false,
+              backend: undefined,
+              probeLatencyMs: undefined,
+              indexing: {
+                state: 'idle',
+                indexedSources: 0,
+                totalSources: activeProject()?.project.sources.length ?? 0,
+                indexedPassages: 0,
+              },
+            };
+            for (const listener of listeners.embeddingsStatusUpdated) {
+              listener(structuredClone(embeddingsAvailability));
+            }
+            return;
+          }
           noscoAvailability = {
             available: false,
             binaryFound: false,
@@ -1670,6 +1864,8 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     events: {
       onSemanticIndexUpdated: (listener) =>
         subscribeTo(listeners.semanticIndexUpdated, listener),
+      onEmbeddingsStatusUpdated: (listener) =>
+        subscribeTo(listeners.embeddingsStatusUpdated, listener),
       onSourceUpgraded: (listener) =>
         subscribeTo(listeners.sourceUpgraded, listener),
       onPdfFetchStatus: (listener) =>
@@ -1769,6 +1965,12 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
         else delete current.semanticIndices[sourceId];
         for (const listener of listeners.semanticIndexUpdated) {
           listener({ projectId: current.id, sourceId, index });
+        }
+      },
+      embeddingsStatusUpdated(status) {
+        embeddingsAvailability = structuredClone(status);
+        for (const listener of listeners.embeddingsStatusUpdated) {
+          listener(structuredClone(status));
         }
       },
       sourceUpgraded(source, provider = 'crossref') {

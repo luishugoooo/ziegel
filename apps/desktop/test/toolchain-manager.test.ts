@@ -26,6 +26,7 @@ import {
   NOSCO_VERSION,
   ToolchainManager,
   type ToolchainManifest,
+  validateExtractedTree,
 } from '../src/main/toolchain-manager';
 import type { ToolchainProgressEvent } from '../src/shared/ipc';
 
@@ -482,4 +483,72 @@ describe('Discovery precedence with Maple-managed toolchains', () => {
       managedModels: false,
     });
   });
+});
+
+test('embedding assets are pinned and independently verified on retry', async () => {
+  const defaults = DEFAULT_TOOLCHAIN_MANIFEST;
+  expect(Object.keys(defaults.embeddingsRuntime)).toEqual(['linux/x64']);
+  expect(defaults.embeddingsRuntime['linux/x64'].sha256).toBe(
+    '372088458e55305e10989066b6f8f82541e96e4278539091b5a67f2223c4bbaf',
+  );
+  expect(defaults.embeddingsModel.sha256).toBe(
+    '2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135',
+  );
+  const archive = await createTarGz(
+    'runtime',
+    { 'llama-server': 'server', 'lib.so.1': 'lib' },
+    (dir) => symlink('lib.so.1', join(dir, 'lib.so')),
+  );
+  const model = Buffer.from('GGUF fixture');
+  let corrupt = true;
+  let archives = 0;
+  const manager = new ToolchainManager(userDataDir, {
+    platform: 'linux',
+    arch: 'x64',
+    manifest: {
+      ...defaults,
+      embeddingsRuntime: {
+        'linux/x64': {
+          ...defaults.embeddingsRuntime['linux/x64'],
+          sha256: archive.digest,
+        },
+      },
+      embeddingsModel: { ...defaults.embeddingsModel, sha256: sha256(model) },
+    },
+    fetchImpl: (async (url) => {
+      if (String(url).endsWith('.gguf'))
+        return streamedResponse(corrupt ? Buffer.from('bad') : model);
+      archives++;
+      return streamedResponse(archive.bytes);
+    }) as typeof fetch,
+  });
+  await expect(manager.install('embeddings')).rejects.toThrow(
+    'checksum mismatch',
+  );
+  expect(await manager.getInstalledEmbeddingsModel()).toBeUndefined();
+  corrupt = false;
+  await manager.install('embeddings');
+  expect(archives).toBe(1);
+  expect(await readFile(manager.getEmbeddingsModelPath())).toEqual(model);
+  await manager.uninstall('embeddings');
+  expect(await manager.getInstalledEmbeddingsServerBinary()).toBeUndefined();
+  expect(await manager.getInstalledEmbeddingsModel()).toBeUndefined();
+});
+test('internal symlinks must resolve to a file in the install root', async () => {
+  const root = join(scratch, 'links');
+  await mkdir(root);
+  await writeFile(join(scratch, 'outside'), 'x');
+  for (const target of [
+    '../outside',
+    join(scratch, 'outside'),
+    '.',
+    'missing',
+  ]) {
+    const link = join(root, 'lib.so');
+    await symlink(target, link);
+    await expect(
+      validateExtractedTree(root, { allowInternalSymlinks: true }),
+    ).rejects.toThrow();
+    await rm(link);
+  }
 });

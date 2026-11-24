@@ -20,6 +20,8 @@ export class SettingsStore {
         noscoBinaryPath: settings?.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: settings?.noscoModelsPath?.trim() || undefined,
         projectsDir: settings?.projectsDir?.trim() || undefined,
+        embeddingsEnabled:
+          settings?.embeddingsEnabled === true ? true : undefined,
         setupCompleted: settings?.setupCompleted === true ? true : undefined,
         connectorToken: settings?.connectorToken?.trim() || undefined,
       };
@@ -51,6 +53,7 @@ export class SettingsStore {
         noscoBinaryPath: merged.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: merged.noscoModelsPath?.trim() || undefined,
         projectsDir: merged.projectsDir?.trim() || undefined,
+        embeddingsEnabled: merged.embeddingsEnabled === true ? true : undefined,
         setupCompleted: merged.setupCompleted === true ? true : undefined,
         connectorToken: merged.connectorToken?.trim() || undefined,
       };

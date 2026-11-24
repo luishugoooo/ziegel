@@ -7,12 +7,14 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
+  realpath,
   rename,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { ToolchainId, ToolchainProgressEvent } from '../shared/ipc';
 import { detectNoscoModels, NOSCO_ALL_MODELS } from './nosco-service';
@@ -25,9 +27,10 @@ export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.maple-toolchain.json';
 
-export type ArchiveFormat = 'tar.gz' | 'zip';
+export type ArchiveFormat = 'tar.gz' | 'zip' | 'file';
 
 export interface ToolchainAsset {
+  sizeBytes?: number;
   filename: string;
   url: string;
   sha256: string;
@@ -35,6 +38,10 @@ export interface ToolchainAsset {
 }
 
 export interface ToolchainManifest {
+  embeddingsRuntimeVersion: string;
+  embeddingsModelId: string;
+  embeddingsRuntime: Record<string, ToolchainAsset>;
+  embeddingsModel: ToolchainAsset;
   noscoVersion: string;
   noscoModelsVersion: string;
   nosco: Record<string, ToolchainAsset>;
@@ -72,6 +79,28 @@ function asset(
 }
 
 export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
+  embeddingsRuntimeVersion: 'b12655',
+  embeddingsModelId: 'embeddinggemma-2-Q8_0',
+  embeddingsRuntime: {
+    'linux/x64': {
+      ...asset(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
+        'llama-b12655-bin-ubuntu-x64.tar.gz',
+        '372088458e55305e10989066b6f8f82541e96e4278539091b5a67f2223c4bbaf',
+        'tar.gz',
+      ),
+      sizeBytes: 23296898,
+    },
+  },
+  embeddingsModel: {
+    ...asset(
+      'https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/main',
+      'embeddinggemma-2-Q8_0.gguf',
+      '2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135',
+      'file',
+    ),
+    sizeBytes: 309855456,
+  },
   noscoVersion: NOSCO_VERSION,
   noscoModelsVersion: NOSCO_MODELS_VERSION,
   nosco: {
@@ -162,8 +191,11 @@ function validateArchiveEntryPath(entry: string) {
   }
 }
 
-async function validateExtractedTree(rootDir: string) {
-  const resolvedRoot = resolve(rootDir);
+export async function validateExtractedTree(
+  rootDir: string,
+  options: { allowInternalSymlinks?: boolean } = {},
+) {
+  const resolvedRoot = await realpath(rootDir);
   const stack = [resolvedRoot];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -176,6 +208,19 @@ async function validateExtractedTree(rootDir: string) {
       }
       const info = await lstat(target);
       if (info.isSymbolicLink()) {
+        if (options.allowInternalSymlinks) {
+          const link = await readlink(target);
+          const destination = await realpath(target).catch(() => undefined);
+          if (
+            !win32.isAbsolute(link) &&
+            !Array.from(link).some(
+              (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
+            ) &&
+            destination?.startsWith(resolvedRoot + sep) &&
+            (await isRegularFile(destination))
+          )
+            continue;
+        }
         throw new Error(`Archive contains unsupported symbolic link: ${entry}`);
       }
       if (info.isDirectory()) {
@@ -311,7 +356,9 @@ export class ToolchainManager {
 
   private getPlatformAsset(tool: ToolchainId): ToolchainAsset {
     const key = `${this.platform}/${this.arch}`;
-    const entry = this.manifest.nosco[key];
+    const entry = (
+      tool === 'nosco' ? this.manifest.nosco : this.manifest.embeddingsRuntime
+    )[key];
     if (!entry) {
       throw new Error(
         `Automatic installation for ${tool} is not supported on ${this.platform}/${this.arch}.`,
@@ -343,17 +390,26 @@ export class ToolchainManager {
     }
   }
 
-  install(tool: ToolchainId): Promise<void> {
+  install(
+    tool: ToolchainId,
+    options: { emitTerminal?: boolean } = {},
+  ): Promise<void> {
     const existing = this.inFlight.get(tool);
     if (existing) return existing;
 
     const pending = (async () => {
       try {
-        await this.installNosco();
-        this.emit({ tool, stage: 'done', message: 'Installed' });
+        if (tool === 'embeddings') await this.installEmbeddings();
+        else await this.installNosco();
+        if (options.emitTerminal !== false) {
+          this.emit({ tool, stage: 'done', message: 'Installed' });
+        }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.emit({ tool, stage: 'error', message });
+        if (options.emitTerminal !== false) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          this.emit({ tool, stage: 'error', message });
+        }
         throw error;
       }
     })().finally(() => {
@@ -373,6 +429,99 @@ export class ToolchainManager {
     await rm(join(this.toolsDir, tool), { recursive: true, force: true });
   }
 
+  getEmbeddingsDir() {
+    return join(this.toolsDir, 'embeddings');
+  }
+  getEmbeddingsRuntimeVersion() {
+    return this.manifest.embeddingsRuntimeVersion;
+  }
+  getEmbeddingsModelId() {
+    return this.manifest.embeddingsModelId;
+  }
+  getEmbeddingsRuntimeDir() {
+    return join(
+      this.getEmbeddingsDir(),
+      'runtime',
+      this.manifest.embeddingsRuntimeVersion,
+    );
+  }
+  getEmbeddingsServerBinaryPath() {
+    return join(this.getEmbeddingsRuntimeDir(), 'llama-server');
+  }
+  getEmbeddingsModelDir() {
+    return join(
+      this.getEmbeddingsDir(),
+      'models',
+      this.manifest.embeddingsModelId,
+    );
+  }
+  getEmbeddingsModelPath() {
+    return join(
+      this.getEmbeddingsModelDir(),
+      this.manifest.embeddingsModel.filename,
+    );
+  }
+  hasEmbeddingsPlatformSupport() {
+    return Boolean(
+      this.manifest.embeddingsRuntime[`${this.platform}/${this.arch}`],
+    );
+  }
+  async getInstalledEmbeddingsServerBinary() {
+    const path = this.getEmbeddingsServerBinaryPath();
+    return this.hasEmbeddingsPlatformSupport() &&
+      (await isRegularFile(path)) &&
+      (await this.hasVerifiedMarker(
+        dirname(path),
+        this.manifest.embeddingsRuntimeVersion,
+        this.getPlatformAsset('embeddings'),
+      ))
+      ? path
+      : undefined;
+  }
+  async getInstalledEmbeddingsModel() {
+    const path = this.getEmbeddingsModelPath();
+    return (await isRegularFile(path)) &&
+      (await this.hasVerifiedMarker(
+        dirname(path),
+        this.manifest.embeddingsModelId,
+        this.manifest.embeddingsModel,
+      ))
+      ? path
+      : undefined;
+  }
+  private async installEmbeddings() {
+    const runtime = this.getPlatformAsset('embeddings');
+    if (!(await this.getInstalledEmbeddingsServerBinary()))
+      await this.downloadAndInstallAsset({
+        tool: 'embeddings',
+        label: 'llama-server',
+        version: this.manifest.embeddingsRuntimeVersion,
+        targetAsset: runtime,
+        finalDir: this.getEmbeddingsRuntimeDir(),
+        verifyContent: async (dir) => {
+          const path = join(dir, 'llama-server');
+          if (!(await isRegularFile(path)))
+            throw new Error('Missing llama-server executable');
+          await chmod(path, 0o755);
+        },
+      });
+    if (!(await this.getInstalledEmbeddingsModel()))
+      await this.downloadAndInstallAsset({
+        tool: 'embeddings',
+        label: 'EmbeddingGemma model',
+        version: this.manifest.embeddingsModelId,
+        targetAsset: this.manifest.embeddingsModel,
+        finalDir: this.getEmbeddingsModelDir(),
+        verifyContent: async (dir) => {
+          if (
+            !(await isRegularFile(
+              join(dir, this.manifest.embeddingsModel.filename),
+            ))
+          )
+            throw new Error('Missing GGUF model');
+        },
+      });
+  }
   private async installNosco(): Promise<void> {
     const binaryAsset = this.getPlatformAsset('nosco');
     const modelsAsset = this.manifest.noscoModels;
@@ -481,10 +630,19 @@ export class ToolchainManager {
         stage: 'extracting',
         message: `Extracting ${label}…`,
       });
-      await this.extractArchive(archivePath, targetAsset.format, extractDir);
-      await validateExtractedTree(extractDir);
+      if (targetAsset.format === 'file')
+        await rename(
+          archivePath,
+          join(extractDir, basename(targetAsset.filename)),
+        );
+      else
+        await this.extractArchive(archivePath, targetAsset.format, extractDir);
 
       const contentDir = await unwrapSingleRootDirectory(extractDir);
+      await validateExtractedTree(contentDir, {
+        allowInternalSymlinks:
+          tool === 'embeddings' && targetAsset.format !== 'file',
+      });
       await verifyContent(contentDir);
 
       const marker: VerificationMarker = {
@@ -495,6 +653,7 @@ export class ToolchainManager {
       await writeFile(
         join(contentDir, MARKER_FILE),
         `${JSON.stringify(marker, null, 2)}\n`,
+        { flag: 'wx' },
       );
 
       await replaceDirectoryAtomically(contentDir, finalDir);

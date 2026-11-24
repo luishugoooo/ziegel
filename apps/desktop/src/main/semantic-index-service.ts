@@ -290,6 +290,21 @@ export class SemanticIndexService {
     return { relative: source.pdfPath, sha256 };
   }
 
+  isBusy(): boolean {
+    return this.running > 0;
+  }
+
+  async readCachedPdfIndex(
+    projectRoot: string,
+    sha256: string,
+  ): Promise<SemanticPdfIndex | null> {
+    if (this.active?.path === projectRoot) {
+      const cached = this.active.pdfs.get(sha256);
+      if (cached) return cached;
+    }
+    return readIndex(projectRoot, sha256);
+  }
+
   async getIndex(sourceId: string): Promise<SemanticPdfIndex | null> {
     const project = await this.projects.getActiveProjectContext();
     const source = project?.sources.find(({ id }) => id === sourceId);
