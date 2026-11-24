@@ -2,17 +2,37 @@ import {
   abstractSearchChunk,
   type SemanticPdfIndex,
   type SemanticSearchChunk,
+  type SemanticSearchHit,
   visitPdfSearchChunks,
 } from './nosco.js';
 import type { SourceItem } from './types.js';
 export const EMBEDDING_RECIPE_VERSION = 1,
-  EMBEDDING_CHUNKER_VERSION = 1,
+  EMBEDDING_CHUNKER_VERSION = 2,
   EMBEDDING_DIMENSION = 256,
   EMBEDDING_MAX_TOKENS = 480;
 export const EMBEDDING_MODEL_ID = 'embeddinggemma-2-Q8_0',
   EMBEDDING_MODEL_SHA256 =
     '2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135';
+/**
+ * Calibrated for EmbeddingGemma 2 (256d Matryoshka cosine similarity):
+ * unrelated/off-topic and absent in-domain queries peak around 0.58–0.71,
+ * while genuine semantic/conceptual/cross-lingual matches land at 0.73–0.89.
+ */
+export const EMBEDDING_MIN_SCORE = 0.73,
+  EMBEDDING_SCORE_DROPOFF = 0.08,
+  EMBEDDING_MIN_QUERY_LENGTH = 3,
+  /** Full term coverage in abstract (1.4), body (1.25), highlight (1.2), or caption (1.15). */
+  LEXICAL_STRONG_SCORE = 1.15,
+  /** Top semantic score required to promote semantic matches above partial lexical hits. */
+  SEMANTIC_PROMOTE_SCORE = 0.75;
+const MIN_PASSAGE_LETTERS = 4,
+  MAX_PRIMARY_SEMANTIC_HITS = 6,
+  MAX_SECONDARY_SEMANTIC_HITS = 5,
+  MAX_PRIMARY_LEXICAL_WITH_SEMANTIC = 8,
+  MAX_SECONDARY_LEXICAL_HITS = 6;
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
+const hasSemanticText = (s: string) =>
+  (s.match(/\p{L}/gu)?.length ?? 0) >= MIN_PASSAGE_LETTERS;
 export const formatEmbeddingQuery = (query: string) =>
   `task: search result | query: ${clean(query)}`;
 export const formatEmbeddingPassage = (content: string, title = '') =>
@@ -82,7 +102,11 @@ export function collectSourceEmbeddingInputs(
   const items: SourceEmbeddingInputItem[] = [];
   function collect(chunk: SemanticSearchChunk, text?: string) {
     const normalized = text ? clean(text) : '';
-    if (!normalized || !['abstract', 'body', 'caption'].includes(chunk.zone)) {
+    if (
+      !normalized ||
+      !hasSemanticText(normalized) ||
+      !['abstract', 'body', 'caption'].includes(chunk.zone)
+    ) {
       return;
     }
     const prefix = `${source.id}:`;
@@ -246,4 +270,129 @@ export async function buildSourceEmbeddingPassages(
     }
   }
   return result;
+}
+
+export type VectorSearchHitLike = SemanticSearchHit & {
+  lexicalIds?: string[];
+};
+
+export interface BalancedPdfSearchResult<
+  TLex extends SemanticSearchHit = SemanticSearchHit,
+  TVec extends VectorSearchHitLike = VectorSearchHitLike,
+> {
+  semanticFirst: boolean;
+  lexicalHits: TLex[];
+  semanticHits: TVec[];
+}
+
+function pdfPassageKey(hit: SemanticSearchHit): string {
+  return `${hit.sourceId ?? ''}:${hit.page ?? ''}:${hit.snippet.trim().toLowerCase()}`;
+}
+
+function dedupeVectorAgainstLexical<TVec extends VectorSearchHitLike>(
+  vectorHits: readonly TVec[],
+  lexicalHits: readonly SemanticSearchHit[],
+): TVec[] {
+  const seenLexicalIds = new Set(lexicalHits.map((hit) => hit.id));
+  const seenPassages = new Set(lexicalHits.map(pdfPassageKey));
+  return vectorHits.filter((hit) => {
+    if (hit.lexicalIds?.some((id) => seenLexicalIds.has(id))) return false;
+    return !seenPassages.has(pdfPassageKey(hit));
+  });
+}
+
+function dedupeLexicalAgainstVector<TLex extends SemanticSearchHit>(
+  lexicalHits: readonly TLex[],
+  vectorHits: readonly VectorSearchHitLike[],
+): TLex[] {
+  const seenLexicalIds = new Set(
+    vectorHits.flatMap((hit) => hit.lexicalIds ?? []),
+  );
+  const seenPassages = new Set(vectorHits.map(pdfPassageKey));
+  return lexicalHits.filter(
+    (hit) =>
+      !seenLexicalIds.has(hit.id) && !seenPassages.has(pdfPassageKey(hit)),
+  );
+}
+
+/**
+ * Balances lexical and semantic PDF hits:
+ * - Filters semantic hits by `EMBEDDING_MIN_SCORE` and a relative dropoff from the top hit.
+ * - Promotes semantic hits above lexical hits when no full-coverage lexical hit exists
+ *   (`score < LEXICAL_STRONG_SCORE`) and semantic confidence is strong (`>= SEMANTIC_PROMOTE_SCORE`,
+ *   or when lexical returned no PDF hits at all).
+ * - When full-coverage lexical hits exist alongside unique semantic hits, trims weak partial
+ *   lexical tail hits so semantic results remain reachable instead of buried off-screen.
+ */
+export function balancePdfSearchHits<
+  TLex extends SemanticSearchHit,
+  TVec extends VectorSearchHitLike,
+>(
+  lexicalHits: readonly TLex[],
+  vectorHits: readonly TVec[],
+): BalancedPdfSearchResult<TLex, TVec> {
+  const validVec = vectorHits.filter(
+    (hit) => hit.score >= EMBEDDING_MIN_SCORE && hasSemanticText(hit.snippet),
+  );
+  const bestVec = validVec[0]?.score ?? 0;
+  const floor = Math.max(
+    EMBEDDING_MIN_SCORE,
+    bestVec - EMBEDDING_SCORE_DROPOFF,
+  );
+  const prunedVec =
+    bestVec > 0 ? validVec.filter((hit) => hit.score >= floor) : [];
+
+  const bestLex = lexicalHits[0]?.score ?? 0;
+  const semanticFirst =
+    prunedVec.length > 0 &&
+    bestLex < LEXICAL_STRONG_SCORE &&
+    (lexicalHits.length === 0 || bestVec >= SEMANTIC_PROMOTE_SCORE);
+
+  if (semanticFirst) {
+    const primarySem = prunedVec.slice(0, MAX_PRIMARY_SEMANTIC_HITS);
+    const secondaryLex = dedupeLexicalAgainstVector(
+      lexicalHits,
+      primarySem,
+    ).slice(0, MAX_SECONDARY_LEXICAL_HITS);
+    return {
+      semanticFirst: true,
+      lexicalHits: secondaryLex,
+      semanticHits: primarySem,
+    };
+  }
+
+  const strongLex = lexicalHits.filter(
+    (hit) => hit.score >= LEXICAL_STRONG_SCORE,
+  );
+  if (strongLex.length > 0) {
+    const primaryLex = strongLex.slice(0, MAX_PRIMARY_LEXICAL_WITH_SEMANTIC);
+    const secondarySem = dedupeVectorAgainstLexical(
+      prunedVec,
+      primaryLex,
+    ).slice(0, MAX_SECONDARY_SEMANTIC_HITS);
+    if (secondarySem.length > 0) {
+      return {
+        semanticFirst: false,
+        lexicalHits: primaryLex,
+        semanticHits: secondarySem,
+      };
+    }
+    return {
+      semanticFirst: false,
+      lexicalHits: [...lexicalHits],
+      semanticHits: [],
+    };
+  }
+
+  const secondarySem = dedupeVectorAgainstLexical(prunedVec, lexicalHits).slice(
+    0,
+    MAX_SECONDARY_SEMANTIC_HITS,
+  );
+  return {
+    semanticFirst: false,
+    lexicalHits: secondarySem.length
+      ? lexicalHits.slice(0, MAX_PRIMARY_LEXICAL_WITH_SEMANTIC)
+      : [...lexicalHits],
+    semanticHits: secondarySem,
+  };
 }

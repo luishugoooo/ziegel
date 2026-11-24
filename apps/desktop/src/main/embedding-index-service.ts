@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   buildSourceEmbeddingPassages,
   EMBEDDING_DIMENSION,
+  EMBEDDING_MIN_SCORE,
   EMBEDDING_MODEL_ID,
   type EmbeddingPassage,
   type EmbeddingZone,
@@ -46,7 +47,7 @@ import type {
 const DEFAULT_BATCH_SIZE = 4;
 const DEFAULT_YIELD_DELAY_MS = 50;
 const DEFAULT_SEARCH_LIMIT = 12;
-const DEFAULT_MIN_SCORE = 0.25;
+const DEFAULT_MIN_SCORE = EMBEDDING_MIN_SCORE;
 
 type ProjectManagerLike = Pick<
   ProjectManager,

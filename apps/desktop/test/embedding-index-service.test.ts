@@ -196,10 +196,12 @@ class FakeProjectManager {
   }
 }
 
-/** Deterministic keyword-based 768d mock embedder so semantic similarity is predictable. */
+/** Deterministic keyword-based 768d mock embedder matching EmbeddingGemma's cosine scale. */
 function makeKeywordVector(text: string): number[] {
   const lower = text.toLowerCase();
   const vec = new Array<number>(768).fill(0.001);
+  // Shared baseline axis models EmbeddingGemma's anisotropic cone (~0.26–0.51 unrelated, ~0.76+ multi-topic match).
+  vec[10] = 6;
   const axes: Array<[RegExp, number]> = [
     [/neural|transformer|attention/, 0],
     [/glacier|climate|ice|arctic/, 1],
@@ -1149,6 +1151,7 @@ describe('EmbeddingIndexService', () => {
         expect(hits.length).toBeGreaterThan(0);
         expect(hits[0].sourceId).toBe('src-glaciers');
         expect(hits[0].page).toBe(2);
+        expect(hits.every((hit) => hit.sourceId === 'src-glaciers')).toBe(true);
       } finally {
         await service.dispose();
         await rm(dir, { recursive: true, force: true });

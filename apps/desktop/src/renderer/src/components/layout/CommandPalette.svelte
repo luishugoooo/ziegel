@@ -9,7 +9,11 @@
 </script>
 
 <script lang="ts">
-  import type { SemanticSearchHit } from "@maple/shared";
+  import {
+    balancePdfSearchHits,
+    EMBEDDING_MIN_QUERY_LENGTH,
+    type SemanticSearchHit,
+  } from "@maple/shared";
   import { Command } from "bits-ui";
   import {
     Book,
@@ -165,33 +169,44 @@
   let noteHits = $derived(
     searchEnabled && hitsKey === searchKey ? hits.filter((hit) => hit.zone === "note") : [],
   );
-  let relatedPdfHits = $derived.by(() => {
-    if (
-      !searchEnabled || vectorHitsKey !== searchKey ||
-      prefix === "ref" || prefix === "note" || !vectorHits.length
-    ) return [];
-    const seenLexicalIds = new Set(pdfHits.map((hit) => hit.id));
-    const seenPassages = new Set(
-      pdfHits.map(
-        (hit) =>
-          `${hit.sourceId ?? ""}:${hit.page ?? ""}:${hit.snippet.trim().toLowerCase()}`,
-      ),
-    );
-    return vectorHits.filter((hit) => {
-      if (hit.lexicalIds?.some((id) => seenLexicalIds.has(id))) return false;
-      const key = `${hit.sourceId ?? ""}:${hit.page ?? ""}:${hit.snippet.trim().toLowerCase()}`;
-      return !seenPassages.has(key);
-    });
-  });
+  let activeVectorHits = $derived(
+    searchEnabled &&
+      vectorHitsKey === searchKey &&
+      prefix !== "ref" &&
+      prefix !== "note" &&
+      prefixQuery.length >= EMBEDDING_MIN_QUERY_LENGTH
+      ? vectorHits
+      : [],
+  );
+  let balancedPdf = $derived(balancePdfSearchHits(pdfHits, activeVectorHits));
+  let hitGroups = $derived(
+    balancedPdf.semanticFirst
+      ? [
+          {
+            label: "Related in PDFs",
+            items: balancedPdf.semanticHits,
+            isNote: false,
+          },
+          { label: "In PDFs", items: balancedPdf.lexicalHits, isNote: false },
+          { label: "In notes", items: noteHits, isNote: true },
+        ]
+      : [
+          { label: "In PDFs", items: balancedPdf.lexicalHits, isNote: false },
+          { label: "In notes", items: noteHits, isNote: true },
+          {
+            label: "Related in PDFs",
+            items: balancedPdf.semanticHits,
+            isNote: false,
+          },
+        ],
+  );
   let visibleValues = $derived([
     ...filteredCommands.map((item) => `cmd:${item.label}`),
     ...projects.map((entry) => `project:${entry.id}`),
     ...visibleSources.map((source) => `source:${source.id}`),
     ...notes.map((note) => `note:${note.path}`),
     ...typstFiles.map((file) => `typst:${file.path}`),
-    ...pdfHits.map((hit) => `hit:${hit.id}`),
-    ...noteHits.map((hit) => `hit:${hit.id}`),
-    ...relatedPdfHits.map((hit) => `hit:${hit.id}`),
+    ...hitGroups.flatMap((group) => group.items.map((hit) => `hit:${hit.id}`)),
   ]);
   let hasResults = $derived(visibleValues.length > 0);
 
@@ -270,7 +285,12 @@
 
   $effect.pre(() => {
     const key = searchKey;
-    if (!searchEnabled || prefix === "ref" || prefix === "note") {
+    if (
+      !searchEnabled ||
+      prefix === "ref" ||
+      prefix === "note" ||
+      prefixQuery.length < EMBEDDING_MIN_QUERY_LENGTH
+    ) {
       vectorHits = [];
       vectorHitsKey = undefined;
       vectorSearching = false;
@@ -294,7 +314,7 @@
           requestId,
           query,
           zones: queryZones,
-          limit: 10,
+          limit: 12,
         })
         .then((results) => {
           if (live) {
@@ -634,7 +654,7 @@
         </Command.Group>
       {/if}
 
-      {#each [{ label: "In PDFs", items: pdfHits, isNote: false }, { label: "In notes", items: noteHits, isNote: true }, { label: "Related in PDFs", items: relatedPdfHits, isNote: false }] as group (group.label)}
+      {#each hitGroups as group (group.label)}
         {#if group.items.length}
           <Command.Group class={groupClass}>
             <Command.GroupHeading class={headingClass}

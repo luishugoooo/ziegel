@@ -30,9 +30,11 @@ test('fingerprinted shards copy independently of project mappings and recover fr
       'title: title | text: nosco extraction',
     ])
       expect(computeEmbeddingFingerprint([{ formattedInput: s }])).not.toBe(fp);
-    expect(computeEmbeddingFingerprint(input, { chunkerVersion: 2 })).not.toBe(
-      fp,
-    );
+    expect(
+      computeEmbeddingFingerprint(input, {
+        chunkerVersion: defaultEmbeddingRecipe.chunkerVersion + 1,
+      }),
+    ).not.toBe(fp);
     const v = new Float32Array(256).fill(1 / 16);
     await writeShard(a, fp, defaultEmbeddingRecipe, ['abstract:0'], v);
     await writeManifest(a, {

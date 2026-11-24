@@ -1,8 +1,13 @@
 import { expect, test } from 'bun:test';
 import {
+  balancePdfSearchHits,
   buildSourceEmbeddingPassages,
+  collectSourceEmbeddingInputs,
+  EMBEDDING_MIN_SCORE,
   formatEmbeddingPassage,
   formatEmbeddingQuery,
+  LEXICAL_STRONG_SCORE,
+  SEMANTIC_PROMOTE_SCORE,
   truncateAndNormalizeEmbedding,
 } from '@maple/shared';
 
@@ -61,4 +66,129 @@ test('tokenizer budgets full prompts and preserves lexical anchors', async () =>
       .map((v) => v.text)
       .join(''),
   ).toBe('xyz'.repeat(200));
+});
+
+test('collectSourceEmbeddingInputs skips punctuation and numeric PDF fragments', () => {
+  const source = { id: 's', title: 'Paper Title', abstract: '...' };
+  const doc = {
+    header: { abstract_text: '   ' },
+    page_count: 2,
+    body: [
+      {
+        title: 'Results',
+        elements: [
+          { Paragraph: { text: '.', bboxes: [{ page: 1 }] } },
+          { Paragraph: { text: ').3', bboxes: [{ page: 1 }] } },
+          { Paragraph: { text: '2017 2018 2019', bboxes: [{ page: 1 }] } },
+          {
+            Paragraph: {
+              text: 'Valid prose passage explaining the finding.',
+              bboxes: [{ page: 2 }],
+            },
+          },
+        ],
+      },
+    ],
+    figures: [{ caption: 'Fig. 1', bboxes: [{ page: 2 }] }],
+    references: [],
+  };
+  const { items } = collectSourceEmbeddingInputs(source, { document: doc });
+  expect(items.map((item) => item.text)).toEqual([
+    'Valid prose passage explaining the finding.',
+  ]);
+});
+
+const lex = (id, score, overrides = {}) => ({
+  id,
+  sourceId: 's1',
+  zone: 'body',
+  title: 'Paper',
+  page: 1,
+  snippet: `Lexical snippet for ${id}`,
+  score,
+  ...overrides,
+});
+
+const vec = (id, score, lexicalIds = [], overrides = {}) => ({
+  id: `vec:${id}`,
+  sourceId: 's1',
+  zone: 'body',
+  title: 'Paper',
+  page: 1,
+  snippet: `Semantic snippet for ${id}`,
+  score,
+  lexicalIds,
+  ...overrides,
+});
+
+test('balancePdfSearchHits promotes strong semantic hits above weak partial lexical hits', () => {
+  const lexical = [
+    lex('s1:body:1', 0.7),
+    lex('s1:body:2', 0.56),
+    lex('s1:body:3', 0.42),
+  ];
+  const vector = [
+    vec('s1:body:2', 0.84, ['s1:body:2']),
+    vec('s1:body:9', 0.81, ['s1:body:9']),
+    vec('s1:body:10', 0.72, ['s1:body:10']), // below minScore
+  ];
+  const balanced = balancePdfSearchHits(lexical, vector);
+  expect(balanced.semanticFirst).toBe(true);
+  expect(balanced.semanticHits.map((h) => h.id)).toEqual([
+    'vec:s1:body:2',
+    'vec:s1:body:9',
+  ]);
+  // Deduplicates lexical hit already shown in promoted semantic hits.
+  expect(balanced.lexicalHits.map((h) => h.id)).toEqual([
+    's1:body:1',
+    's1:body:3',
+  ]);
+});
+
+test('balancePdfSearchHits keeps strong lexical hits first and trims weak partial tail before semantic', () => {
+  const lexical = [
+    lex('s1:abstract', 1.4, { zone: 'abstract' }),
+    lex('s1:body:1', LEXICAL_STRONG_SCORE),
+    lex('s1:body:2', 0.63),
+    lex('s1:body:3', 0.42),
+  ];
+  const vector = [
+    vec('s1:abstract', 0.88, ['s1:abstract']),
+    vec('s1:body:9', 0.85, ['s1:body:9']),
+    vec('s1:body:10', 0.78, ['s1:body:10']), // pruned by 0.08 dropoff from 0.88
+  ];
+  const balanced = balancePdfSearchHits(lexical, vector);
+  expect(balanced.semanticFirst).toBe(false);
+  expect(balanced.lexicalHits.map((h) => h.id)).toEqual([
+    's1:abstract',
+    's1:body:1',
+  ]);
+  expect(balanced.semanticHits.map((h) => h.id)).toEqual(['vec:s1:body:9']);
+});
+
+test('balancePdfSearchHits preserves all lexical hits when no unique semantic hits qualify', () => {
+  const lexical = [lex('s1:body:1', 1.25), lex('s1:body:2', 0.63)];
+  const balanced = balancePdfSearchHits(lexical, [
+    vec('s1:body:9', EMBEDDING_MIN_SCORE - 0.01, ['s1:body:9']),
+  ]);
+  expect(balanced.semanticFirst).toBe(false);
+  expect(balanced.lexicalHits.map((h) => h.id)).toEqual([
+    's1:body:1',
+    's1:body:2',
+  ]);
+  expect(balanced.semanticHits).toEqual([]);
+});
+
+test('balancePdfSearchHits does not promote borderline semantic hits above partial lexical hits', () => {
+  const lexical = [lex('s1:body:1', 0.7)];
+  const borderline = (EMBEDDING_MIN_SCORE + SEMANTIC_PROMOTE_SCORE) / 2;
+  const vector = [vec('s1:body:9', borderline, ['s1:body:9'])];
+  const balanced = balancePdfSearchHits(lexical, vector);
+  expect(balanced.semanticFirst).toBe(false);
+  expect(balanced.lexicalHits.map((h) => h.id)).toEqual(['s1:body:1']);
+  expect(balanced.semanticHits.map((h) => h.id)).toEqual(['vec:s1:body:9']);
+  // With zero lexical hits, the same qualifying semantic hit leads.
+  const noLex = balancePdfSearchHits([], vector);
+  expect(noLex.semanticFirst).toBe(true);
+  expect(noLex.semanticHits.map((h) => h.id)).toEqual(['vec:s1:body:9']);
 });
