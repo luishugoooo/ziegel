@@ -2067,16 +2067,17 @@ export async function consolidateMetadata(
       .map((value) => extractDoi(value ?? '')?.toLowerCase())
       .filter((doi) => doi !== undefined),
   );
-  const arxivId =
-    extractArxivId(local.arxivId ?? '') ??
-    [...dois]
-      .filter((doi) => arxivDoi.test(doi))
-      .map(extractArxivId)
-      .find(Boolean);
+  const localArxivId =
+    extractArxivId(local.arxivId ?? '') ?? extractArxivId(localDoi ?? '');
+  const arxivDois = [...dois].filter((doi) => arxivDoi.test(doi));
+  const candidateArxivId = arxivDois.map(extractArxivId).find(Boolean);
   const realTitle = !genericTitle && meaningful.length >= 2;
+  const arxivId = localArxivId ?? (realTitle ? candidateArxivId : undefined);
   const checked = new Set<string>();
   const tryDoi = async (doi: string) => {
     const parent = realTitle ? doi.replace(supplement, '') : doi;
+    const secondary = doi !== localDoi;
+    if (secondary && !realTitle) return;
     if (checked.has(parent)) return;
     checked.add(parent);
     const match = await lookupDoi(parent, fetchImpl).catch(() => undefined);
@@ -2096,6 +2097,8 @@ export async function consolidateMetadata(
     const authorOverlap = local.authors?.some((author) =>
       candidate.authors?.some((other) => firstAuthorMatches([author], [other])),
     );
+    // Alternative identifiers may come from citations or other editions.
+    if (secondary && titleScore < (authorOverlap ? 0.7 : 0.85)) return;
     const venueOverlap =
       local.venue &&
       candidate.venue &&
@@ -2115,7 +2118,7 @@ export async function consolidateMetadata(
   if (localDoi && !arxivDoi.test(localDoi)) {
     const match = await tryDoi(localDoi);
     if (match) {
-      if (arxivId) match.source.arxivId = arxivId;
+      if (localArxivId) match.source.arxivId = localArxivId;
       return match;
     }
   }
@@ -2124,15 +2127,24 @@ export async function consolidateMetadata(
     const metadata = await resolveArxiv(arxivId, fetchImpl).catch(
       () => undefined,
     );
-    if (metadata) {
+    if (
+      metadata &&
+      (localArxivId ||
+        subtitleAwareTitleSimilarity(local.title, metadata.source.title) >=
+          0.85)
+    ) {
       const { doi, venue, ...atom } = metadata.source;
+      const unversioned = (id: string) => id.toLowerCase().replace(/v\d+$/, '');
       const preprint = consolidateResult(
         local,
         {
           ...metadata,
           source: {
             ...atom,
-            doi: [...dois].find((id) => arxivDoi.test(id)),
+            doi: arxivDois.find((candidate) => {
+              const id = extractArxivId(candidate);
+              return id && unversioned(id) === unversioned(arxivId);
+            }),
             venue: 'arXiv',
           },
         },
@@ -2187,12 +2199,13 @@ export async function consolidateMetadata(
     if (metadata) return consolidateResult(local, metadata, 'europepmc');
   }
   if (local.type === 'book' || local.type === 'misc' || !local.venue) {
+    const localIsbn = extractIsbn(local.isbn ?? '');
     for (const isbn of new Set(
-      [local.isbn, ...(options?.candidateIsbns ?? [])].map((value) =>
+      [localIsbn, ...(options?.candidateIsbns ?? [])].map((value) =>
         extractIsbn(value ?? ''),
       ),
     )) {
-      if (!isbn) continue;
+      if (!isbn || (isbn !== localIsbn && !realTitle)) continue;
       const match = await lookupIsbn(
         isbn,
         fetchImpl,

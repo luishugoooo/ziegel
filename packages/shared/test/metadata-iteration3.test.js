@@ -278,6 +278,79 @@ test('protects a clean two-word title from a cited DOI', async () => {
   expect(result.upgraded).toBe(false);
 });
 
+test('requires title evidence for secondary identifiers even with matching authors', async () => {
+  const title = 'A Study of Maple Trees';
+  const result = await consolidateMetadata(
+    { title, authors: [{ last: 'Bell' }], doi: '10.1234/unrelated' },
+    async (url) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/unrelated'))
+        return crossref(work('Historical Patterns of Migration', 'Smith'));
+      if (path.endsWith('/cited'))
+        return crossref(work('Harvesting Rainwater for Gardens', 'Bell'));
+      if (path.endsWith('/maple')) return crossref(work(title, 'Bell'));
+      return missing();
+    },
+    { candidateDois: ['10.1234/cited', '10.1234/maple'] },
+  );
+  expect(result.source).toMatchObject({ title, doi: '10.1234/maple' });
+});
+
+test('does not upgrade to a preprint cited by the PDF', async () => {
+  const local = { title: 'Forest Canopy Dynamics in Winter' };
+  const result = await consolidateMetadata(
+    local,
+    async (url) =>
+      new URL(url).hostname === 'export.arxiv.org' ? atom() : missing(),
+    { candidateDois: [doi] },
+  );
+  expect(result).toEqual({ source: local, upgraded: false });
+});
+
+test.each([false, true])(
+  'only attaches a DOI belonging to the resolved arXiv work (%s match)',
+  async (matchingDoi) => {
+    const result = await consolidateMetadata(
+      { title: 'A Study of Trees', arxivId: `${arxivId}v2` },
+      async () => atom(),
+      {
+        candidateDois: [
+          '10.48550/arxiv.2301.99999',
+          ...(matchingDoi ? [doi] : []),
+        ],
+      },
+    );
+    expect(result.source.arxivId).toBe(`${arxivId}v2`);
+    expect(result.source.doi).toBe(matchingDoi ? doi : undefined);
+  },
+);
+
+test('skips secondary identifiers for a filename without title evidence', async () => {
+  const local = { title: 'Document 1' };
+  let requests = 0;
+  const result = await consolidateMetadata(
+    local,
+    async () => {
+      requests++;
+      return missing();
+    },
+    {
+      titleIsFallback: true,
+      candidateDois: ['10.1234/cited', doi],
+      candidateIsbns: ['9780691076768'],
+    },
+  );
+  expect(requests).toBe(0);
+  expect(result).toEqual({ source: local, upgraded: false });
+});
+
+test.each(['10.6028/NIST.SP.800-63b', '10.17487/RFC9114'])(
+  'maps standards and technical report DOI %s without a provider',
+  (id) => {
+    expect(noscoHeaderToSourceFields({ doi: id }).type).toBe('techreport');
+  },
+);
+
 test.each(['parent', 'title', 'supplement title'])(
   'recovers the article via %s when the PDF identifier is supplementary',
   async (mode) => {

@@ -1,0 +1,269 @@
+[
+  {
+    "id": "acl-c65-1001",
+    "filename": "acl-c65-1001.pdf",
+    "category": "challenging-legacy",
+    "subcategory": "historical-conference-scan",
+    "sourceUrl": "https://aclanthology.org/C65-1001.pdf",
+    "metadataUrl": "https://aclanthology.org/C65-1001/",
+    "fileSizeBytes": 349405,
+    "sha256": "2b04d7ca3cf5e24e6f0893da72d903dc76e2e3bb54b8cf8a760275f7bef8983a",
+    "expected": {
+      "title": "Some Questions of Language Theory",
+      "authors": [
+        {
+          "first": "S.",
+          "last": "Abraham"
+        }
+      ],
+      "year": "1965",
+      "type": "inproceedings",
+      "venue": "International Conference on Computational Linguistics (1965)",
+      "doi": null
+    }
+  },
+  {
+    "id": "acl-p79-1001",
+    "filename": "acl-p79-1001.pdf",
+    "category": "challenging-legacy",
+    "subcategory": "historical-conference-scan",
+    "sourceUrl": "https://aclanthology.org/P79-1001.pdf",
+    "metadataUrl": "https://aclanthology.org/P79-1001/",
+    "fileSizeBytes": 162515,
+    "sha256": "ff468449f8f8dfe2bf16da9d82da27608f3995f9e6ff1892144637dcde1a26be",
+    "expected": {
+      "title": "Syntactic Processing",
+      "authors": [
+        {
+          "first": "Martin",
+          "last": "Kay"
+        }
+      ],
+      "year": "1979",
+      "type": "inproceedings",
+      "doi": "10.3115/982163.982165",
+      "venue": "17th Annual Meeting of the Association for Computational Linguistics"
+    }
+  },
+  {
+    "id": "acl-w12-0101",
+    "filename": "acl-w12-0101.pdf",
+    "category": "challenging-legacy",
+    "subcategory": "workshop-paper-with-diacritics",
+    "sourceUrl": "https://aclanthology.org/W12-0101.pdf",
+    "metadataUrl": "https://aclanthology.org/W12-0101/",
+    "fileSizeBytes": 189671,
+    "sha256": "4be79ab828e1ff30c5cbf40d6c749672f557d86b7ab580af9dc4a8bf4f7cbab5",
+    "expected": {
+      "title": "Semantic Web based Machine Translation",
+      "authors": [
+        {
+          "first": "Bettina",
+          "last": "Harriehausen-Mühlbauer"
+        }
+      ],
+      "year": "2012",
+      "type": "inproceedings",
+      "venue": "Proceedings of the Joint Workshop on Exploiting Synergies between Information Retrieval and Machine Translation (ESIRMT) and Hybrid Approaches to Machine Translation (HyTra)",
+      "doi": null
+    }
+  },
+  {
+    "id": "nist-sp500-322",
+    "filename": "nist-sp500-322.pdf",
+    "category": "theses-reports",
+    "subcategory": "wrapped-report-identifier",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.500-322.pdf",
+    "metadataUrl": "https://csrc.nist.gov/pubs/sp/500/322/final",
+    "fileSizeBytes": 1361951,
+    "sha256": "fe0759c3adbf21807d52533ba5ebf6ece038b1162556d1e029544d99bc2ff46a",
+    "expected": {
+      "title": "Evaluation of Cloud Computing Services Based on NIST SP 800-145",
+      "authors": [
+        {
+          "first": "Eric",
+          "last": "Simmon"
+        }
+      ],
+      "year": "2018",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.500-322"
+    }
+  },
+  {
+    "id": "nist-sp800-145",
+    "filename": "nist-sp800-145.pdf",
+    "category": "theses-reports",
+    "subcategory": "report-title-with-agency-boilerplate",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-145.pdf",
+    "metadataUrl": "https://csrc.nist.gov/pubs/sp/800/145/final",
+    "fileSizeBytes": 85781,
+    "sha256": "7b0c1a9fdfc67218b8ba2098f448c100c27070db91736b3c87fed63bfa21d418",
+    "expected": {
+      "title": "The NIST Definition of Cloud Computing",
+      "authors": [
+        {
+          "first": "Peter",
+          "last": "Mell"
+        }
+      ],
+      "year": "2011",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.800-145"
+    }
+  },
+  {
+    "id": "nist-sp800-30r1",
+    "filename": "nist-sp800-30r1.pdf",
+    "category": "theses-reports",
+    "subcategory": "institutional-report-author",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-30r1.pdf",
+    "metadataUrl": "https://csrc.nist.gov/pubs/sp/800/30/r1/final",
+    "fileSizeBytes": 826897,
+    "sha256": "f214087f0bdb35932a28c16eb93932a33c67a6edfb5e6f1638866bd201c98e04",
+    "expected": {
+      "title": "Guide for Conducting Risk Assessments",
+      "authors": [
+        {
+          "last": "Joint Task Force Transformation Initiative",
+          "literal": "Joint Task Force Transformation Initiative"
+        }
+      ],
+      "year": "2012",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.800-30r1"
+    }
+  },
+  {
+    "id": "nist-sp800-63a",
+    "filename": "nist-sp800-63a.pdf",
+    "category": "theses-reports",
+    "subcategory": "withdrawal-cover-links-to-replacement",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63a.pdf",
+    "metadataUrl": "https://pages.nist.gov/800-63-3/sp800-63a.html",
+    "fileSizeBytes": 973404,
+    "sha256": "de3ffae0d7912763545d8327235259c75cab2d579c4a36888f0da17ef591c49d",
+    "expected": {
+      "title": "Digital Identity Guidelines: Enrollment and Identity Proofing",
+      "authors": [
+        {
+          "first": "Paul A.",
+          "last": "Grassi"
+        }
+      ],
+      "year": "2017",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.800-63a"
+    }
+  },
+  {
+    "id": "nist-sp800-63b",
+    "filename": "nist-sp800-63b.pdf",
+    "category": "theses-reports",
+    "subcategory": "withdrawal-cover-links-to-replacement",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63b.pdf",
+    "metadataUrl": "https://pages.nist.gov/800-63-3/sp800-63b.html",
+    "fileSizeBytes": 1480377,
+    "sha256": "ccfce7510a1267933f912d023306c6e7d485f21be63d271108b61aad6139127e",
+    "expected": {
+      "title": "Digital Identity Guidelines: Authentication and Lifecycle Management",
+      "authors": [
+        {
+          "first": "Paul A.",
+          "last": "Grassi"
+        }
+      ],
+      "year": "2017",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.800-63b"
+    }
+  },
+  {
+    "id": "nist-sp800-63c",
+    "filename": "nist-sp800-63c.pdf",
+    "category": "theses-reports",
+    "subcategory": "withdrawal-cover-links-to-replacement",
+    "sourceUrl": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63c.pdf",
+    "metadataUrl": "https://pages.nist.gov/800-63-3/sp800-63c.html",
+    "fileSizeBytes": 1287904,
+    "sha256": "c558e7870ad229f3bf76795f1655e2ad6c76236069796edc3209afeefcdf7a8d",
+    "expected": {
+      "title": "Digital Identity Guidelines: Federation and Assertions",
+      "authors": [
+        {
+          "first": "Paul A.",
+          "last": "Grassi"
+        }
+      ],
+      "year": "2017",
+      "type": "techreport",
+      "doi": "10.6028/NIST.SP.800-63c"
+    }
+  },
+  {
+    "id": "rfc1951",
+    "filename": "rfc1951.pdf",
+    "category": "theses-reports",
+    "subcategory": "legacy-rfc-masthead",
+    "sourceUrl": "https://www.rfc-editor.org/rfc/rfc1951.pdf",
+    "metadataUrl": "https://www.rfc-editor.org/info/rfc1951/",
+    "fileSizeBytes": 56620,
+    "sha256": "44ebfc2a0af072f08bc96d68f5f9193ec41332a9e01a46f33b1834d85caced6e",
+    "expected": {
+      "title": "DEFLATE Compressed Data Format Specification version 1.3",
+      "authors": [
+        {
+          "first": "P.",
+          "last": "Deutsch"
+        }
+      ],
+      "year": "1996",
+      "type": "techreport",
+      "doi": "10.17487/RFC1951"
+    }
+  },
+  {
+    "id": "rfc9000",
+    "filename": "rfc9000.pdf",
+    "category": "theses-reports",
+    "subcategory": "modern-rfc-masthead",
+    "sourceUrl": "https://www.rfc-editor.org/rfc/rfc9000.pdf",
+    "metadataUrl": "https://www.rfc-editor.org/info/rfc9000/",
+    "fileSizeBytes": 1535216,
+    "sha256": "24f411581702fea968f554264a629a80aa5a03a2a959733063391575256edcc7",
+    "expected": {
+      "title": "QUIC: A UDP-Based Multiplexed and Secure Transport",
+      "authors": [
+        {
+          "first": "J.",
+          "last": "Iyengar"
+        }
+      ],
+      "year": "2021",
+      "type": "techreport",
+      "doi": "10.17487/RFC9000"
+    }
+  },
+  {
+    "id": "rfc9114",
+    "filename": "rfc9114.pdf",
+    "category": "theses-reports",
+    "subcategory": "short-rfc-title",
+    "sourceUrl": "https://www.rfc-editor.org/rfc/rfc9114.pdf",
+    "metadataUrl": "https://www.rfc-editor.org/info/rfc9114/",
+    "fileSizeBytes": 1186221,
+    "sha256": "ecc538dc3d8e9cb3f8d73c3c10189f91bdc7b81f80c570ce658760e5d6f5db84",
+    "expected": {
+      "title": "HTTP/3",
+      "authors": [
+        {
+          "first": "M.",
+          "last": "Bishop"
+        }
+      ],
+      "year": "2022",
+      "type": "techreport",
+      "doi": "10.17487/RFC9114"
+    }
+  }
+]

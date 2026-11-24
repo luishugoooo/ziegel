@@ -856,6 +856,25 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   });
 });
 
+test.each([
+  'The attached publication has been withdrawn.',
+  'This publication has been withdrawn.',
+])('skips a withdrawal notice without Nosco (%s)', async (wording) => {
+  await writeMetadataPdf(
+    [
+      `BT /F1 24 Tf 30 170 Td (Withdrawal Notice) Tj 0 -28 Td /F1 10 Tf (${wording}) Tj 0 -20 Td (It may have been superseded by another publication.) Tj 0 -20 Td (10.1234/replacement) Tj ET`,
+      'BT /F1 24 Tf 30 160 Td (Maple Research) Tj 0 -30 Td /F1 10 Tf (DOI: 10.1234/original) Tj ET',
+    ],
+    '',
+  );
+  const parsed = await extractPdfFallback(pdf);
+  expect(parsed).toMatchObject({
+    header: { title: 'Maple Research', doi: '10.1234/original' },
+    candidateDois: ['10.1234/original'],
+    document: { page_count: 2 },
+  });
+});
+
 test('joins adjacent PDF title lines, ranks identifiers across pages, and enriches direct PDF imports', async () => {
   await writeMetadataPdf(
     [

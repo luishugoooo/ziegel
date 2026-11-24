@@ -293,6 +293,9 @@ export function noscoHeaderToSourceFields(
   const isbn = extractIsbn(header.isbn ?? '') ?? undefined;
   const journal = sanitizeHeaderText(header.journal);
   const meeting = sanitizeHeaderText(header.meeting);
+  const isTechnicalReport = /^10\.(?:17487\/rfc\d+|6028\/nist\.)/i.test(
+    doi ?? '',
+  );
   return {
     title: sanitizeHeaderText(header.title) || fallbackTitle,
     authors: authorsFrom(header.authors) ?? authorsFrom(header.editors),
@@ -313,9 +316,10 @@ export function noscoHeaderToSourceFields(
     abstract: sanitizeHeaderText(header.abstract_text),
     tags: header.keywords,
     url: header.urls?.[0],
-    type:
-      doi?.toLowerCase().startsWith('10.48550/arxiv.') ||
-      (arxivId && !journal && !meeting)
+    type: isTechnicalReport
+      ? 'techreport'
+      : doi?.toLowerCase().startsWith('10.48550/arxiv.') ||
+          (arxivId && !journal && !meeting)
         ? 'preprint'
         : doi && /^(?:10\.1007\/978-[^/]+_|10\.1093\/acrefore\/)/i.test(doi)
           ? 'incollection'
