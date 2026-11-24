@@ -60,9 +60,7 @@ import {
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
-  sanitizeNoscoTitle,
   sourceOpenUrl,
-  subtitleAwareTitleSimilarity,
   syncSourceNoteMetadata,
   type TypstAssetSummary,
   type TypstEntryKind,
@@ -1872,50 +1870,29 @@ export class ProjectManager {
 
   private async readPdfMetadata(localPdfPath: string, stem: string) {
     const nosco = this.options.nosco;
-    const [header, pdf] = await Promise.all([
-      (async (): Promise<NoscoHeader | undefined> => {
-        if (
-          nosco &&
-          (await nosco.checkAvailability().catch(() => null))?.available
-        )
-          return nosco.processHeader(localPdfPath).catch(() => undefined);
-      })(),
-      extractPdfFallback(localPdfPath),
-    ]);
-    const fallback = pdf.header;
-    const noscoTitle = usablePdfTitle(sanitizeNoscoTitle(header?.title), stem);
+    const header: NoscoHeader | undefined =
+      nosco && (await nosco.checkAvailability().catch(() => null))?.available
+        ? await nosco.processHeader(localPdfPath).catch(() => undefined)
+        : undefined;
     const coversheet =
       /\s(?:Author\(s\)|Source|Published by|Stable URL|HAL Id|To cite this version):/i;
-    const normalized = normalizeTitle(noscoTitle ?? '');
-    const doubled = normalized.split(' ').filter(Boolean);
-    const repeated =
-      doubled.length >= 4 &&
-      doubled.length % 2 === 0 &&
-      doubled.slice(0, doubled.length / 2).join(' ') ===
-        doubled.slice(doubled.length / 2).join(' ');
+    const noscoTitle =
+      header?.title && !coversheet.test(header.title)
+        ? usablePdfTitle(header.title, stem)
+        : undefined;
+    // Skip pdfjs-dist when Nosco already returned a clean header.
+    const pdf =
+      !header || !noscoTitle
+        ? await extractPdfFallback(localPdfPath)
+        : undefined;
+    const fallback = pdf?.header;
     const title =
-      pdf.bookTitle ??
-      (noscoTitle && !coversheet.test(noscoTitle) && !repeated
-        ? noscoTitle
-        : undefined) ??
-      pdf.embeddedTitle ??
-      usablePdfTitle(fallback.title, stem) ??
+      pdf?.bookTitle ??
+      noscoTitle ??
+      pdf?.embeddedTitle ??
+      usablePdfTitle(fallback?.title, stem) ??
       stem;
     const doi = extractDoi(header?.doi ?? '');
-    const bookDoi =
-      pdf.bookDoi ??
-      pdf.candidateDois?.find((id) => /^10\.\d+\/978[\d-]+$/i.test(id)) ??
-      (pdf.bookTitle &&
-      noscoTitle &&
-      doi &&
-      !header?.journal &&
-      !header?.meeting &&
-      !/^(?:10\.1007\/978-[^/]+_|10\.1093\/acrefore\/|10\.48550\/arxiv\.)/i.test(
-        doi,
-      ) &&
-      subtitleAwareTitleSimilarity(noscoTitle, pdf.bookTitle) >= 0.85
-        ? doi
-        : undefined);
     const fields = noscoHeaderToSourceFields(
       {
         ...fallback,
@@ -1925,29 +1902,12 @@ export class ProjectManager {
           ),
         ),
         title,
-        doi: pdf.bookTitle ? bookDoi : (doi ?? fallback.doi),
-        arxiv_id: pdf.bookTitle
+        doi: pdf?.bookTitle ? pdf.bookDoi : (doi ?? fallback?.doi),
+        arxiv_id: pdf?.bookTitle
           ? undefined
-          : (extractArxivId(header?.arxiv_id ?? '') ?? fallback.arxiv_id),
-        isbn: fallback.isbn ?? header?.isbn,
-        authors: pdf.bookTitle
-          ? (fallback.authors ??
-            ((header?.authors?.length ?? 0) <= 15
-              ? header?.authors
-              : undefined))
-          : header?.authors?.length
-            ? header.authors
-            : fallback.authors,
-        editors:
-          (header?.editors?.length ?? 0) <= 15 ? header?.editors : undefined,
-        ...(pdf.bookTitle
-          ? {
-              journal: undefined,
-              meeting: undefined,
-              publication_date:
-                fallback.publication_date ?? header?.publication_date,
-            }
-          : {}),
+          : (extractArxivId(header?.arxiv_id ?? '') ?? fallback?.arxiv_id),
+        isbn: header?.isbn ?? fallback?.isbn,
+        authors: header?.authors?.length ? header.authors : fallback?.authors,
       },
       stem,
     );
@@ -1962,8 +1922,8 @@ export class ProjectManager {
         Object.entries(fields).filter(([, value]) => value !== undefined),
       ) as typeof fields,
       options: {
-        candidateDois: pdf.candidateDois,
-        candidateIsbns: pdf.candidateIsbns,
+        candidateDois: pdf?.candidateDois,
+        candidateIsbns: pdf?.candidateIsbns,
         titleIsFallback: title === stem,
       },
     };

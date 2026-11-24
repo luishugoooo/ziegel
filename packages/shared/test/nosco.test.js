@@ -917,26 +917,7 @@ test('section text extends the highlight link without changing Markdown updates'
   expect(removeHighlightFromMarkdown(updated, 'h')).toBe(note);
 });
 
-test('noscoBibItemToSourceFields cleans leading year/author prefixes and extracts CoRR arXiv IDs', () => {
-  const withYear = noscoBibItemToSourceFields({
-    title: '2021b. Crossner: Evaluating cross-domain named entity recognition',
-    authors: [{ first_name: 'Zihan', last_name: 'Liu' }],
-  });
-  expect(withYear.title).toBe(
-    'Crossner: Evaluating cross-domain named entity recognition',
-  );
-  expect(withYear.year).toBe('2021');
-
-  const withLeakedAuthor = noscoBibItemToSourceFields({
-    title:
-      'Erik Cambria, and Daxin Jiang. 2022c. Disentangled retrieval and reasoning for implicit question answering',
-    authors: [{ first_name: 'Qian', last_name: 'Liu' }],
-  });
-  expect(withLeakedAuthor.title).toBe(
-    'Disentangled retrieval and reasoning for implicit question answering',
-  );
-  expect(withLeakedAuthor.year).toBe('2022');
-
+test('noscoBibItemToSourceFields extracts CoRR arXiv IDs from raw citations', () => {
   const withCorr = noscoBibItemToSourceFields({
     title: 'Few-shot natural language generation for task-oriented dialog',
     raw_citation:

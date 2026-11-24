@@ -351,29 +351,10 @@ test.each(['book-chapter', 'reference-entry'])(
   },
 );
 
-test.each([
-  'Portal Books',
-  'Scholars Portal',
-  'Téléchargé',
-  'Downloaded from',
-  'LIBRARIES',
-  'Stable URL',
-])('ignores the %s watermark when classifying a book', (watermark) => {
+test('uses a meeting year when publication_date is absent', () => {
   expect(
     noscoHeaderToSourceFields({
-      title: 'A Book',
-      isbn: '0691076766',
-      meeting: watermark,
-      journal: watermark,
-    }),
-  ).toMatchObject({ type: 'book', venue: undefined, isbn: '9780691076768' });
-});
-
-test('uses a meeting year and repairs ligatures and series banners in PDF titles', () => {
-  expect(
-    noscoHeaderToSourceFields({
-      title:
-        'NBER WORKING PAPER SERIES Affl uence and Reconfi guration in AcƟon',
+      title: 'Affluence and Reconfiguration in Action',
       meeting: 'USENIX OSDI 2023',
     }),
   ).toMatchObject({
@@ -383,7 +364,7 @@ test('uses a meeting year and repairs ligatures and series banners in PDF titles
   });
   expect(
     noscoHeaderToSourceFields({
-      title: 'DISCUSSION PAPER SERIES Measuring Change',
+      title: 'Measuring Change',
       meeting: 'USENIX OSDI 2023',
       publication_date: { year: 2022 },
     }),

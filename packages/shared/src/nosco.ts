@@ -284,23 +284,6 @@ function sanitizeHeaderText(value?: string): string | undefined {
   );
 }
 
-export function sanitizeNoscoTitle(value?: string): string | undefined {
-  return sanitizeHeaderText(value)
-    ?.replace(/^(?:NBER WORKING PAPER SERIES|DISCUSSION PAPER SERIES)\s+/i, '')
-    .replace(/\u019F/g, 'ti')
-    .replace(/\b(?!wifi\b|hifi\b)(\p{L}+(?:fi|fl)) (\p{Ll}{2,})/gu, '$1$2');
-}
-
-function publicationVenue(value?: string): string | undefined {
-  const venue = sanitizeHeaderText(value);
-  return venue &&
-    !/(?<!\p{L})(?:Portal Books|Scholars Portal|Téléchargé|Downloaded from|LIBRARIES|Stable URL)(?!\p{L})/iu.test(
-      venue,
-    )
-    ? venue
-    : undefined;
-}
-
 export function noscoHeaderToSourceFields(
   header: NoscoHeader,
   fallbackTitle = 'Untitled',
@@ -308,10 +291,10 @@ export function noscoHeaderToSourceFields(
   const doi = extractDoi(header.doi ?? '') ?? undefined;
   const arxivId = extractArxivId(header.arxiv_id ?? doi ?? '') ?? undefined;
   const isbn = extractIsbn(header.isbn ?? '') ?? undefined;
-  const journal = publicationVenue(header.journal);
-  const meeting = publicationVenue(header.meeting);
+  const journal = sanitizeHeaderText(header.journal);
+  const meeting = sanitizeHeaderText(header.meeting);
   return {
-    title: sanitizeNoscoTitle(header.title) || fallbackTitle,
+    title: sanitizeHeaderText(header.title) || fallbackTitle,
     authors: authorsFrom(header.authors) ?? authorsFrom(header.editors),
     year:
       dateYear(header.publication_date) ??
@@ -360,20 +343,8 @@ export function noscoBibItemToSourceFields(
     extractArxivId(fallbackText) ??
     undefined;
   const isbn = extractIsbn(bib.isbn ?? '') ?? undefined;
-  const rawTitle = sanitizeNoscoTitle(bib.title) ?? bib.title?.trim();
-  const leadingYearMatch = rawTitle?.match(/^(19\d\d|20\d\d)[a-z]?\.\s+(.+)$/i);
-  const leakedAuthorYearMatch = !leadingYearMatch
-    ? rawTitle?.match(
-        /^([^.]{3,80}(?:,|&|\band\b)[^.]{1,50})\.\s+(19\d\d|20\d\d)[a-z]?\.\s+(.{12,})$/i,
-      )
-    : null;
-  const title = leadingYearMatch
-    ? leadingYearMatch[2].trim()
-    : leakedAuthorYearMatch
-      ? leakedAuthorYearMatch[3].trim()
-      : rawTitle || fallbackTitle;
-  const year =
-    dateYear(bib.date) ?? leadingYearMatch?.[1] ?? leakedAuthorYearMatch?.[2];
+  const title = sanitizeHeaderText(bib.title) || fallbackTitle;
+  const year = dateYear(bib.date);
   return {
     title,
     authors: authorsFrom(bib.authors),
