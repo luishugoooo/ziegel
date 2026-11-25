@@ -54,6 +54,8 @@ export type { OpenTab, OpenTabOptions, OpenTabTarget, Pane, PaneId, Tab };
 
 function sameCitationFields(before: SourceItem, after: SourceItem) {
   return (
+    before.citekey === after.citekey &&
+    before.type === after.type &&
     before.title === after.title &&
     before.year === after.year &&
     before.venue === after.venue &&

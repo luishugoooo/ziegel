@@ -36,6 +36,8 @@ type ProjectContext = NonNullable<
 >;
 
 const citationFields = [
+  'citekey',
+  'type',
   'title',
   'authors',
   'year',
@@ -57,6 +59,10 @@ interface ActiveIndex {
   pdfs: Map<string, SemanticPdfIndex>;
   readingPdfs: Map<string, Promise<SemanticPdfIndex | null>>;
   graph: ReturnType<typeof buildCitationGraph> | null;
+  visualGraph?: {
+    enrichment: CitationEnrichmentCache | null;
+    graph: VisualCitationGraph;
+  };
   graphRevision: number;
   searchRevision: number;
   search: SemanticSearchIndex | null;
@@ -225,6 +231,7 @@ export class SemanticIndexService {
 
   private invalidateGraph(active: ActiveIndex) {
     active.graph = null;
+    active.visualGraph = undefined;
     active.graphRevision++;
   }
 
@@ -531,7 +538,13 @@ export class SemanticIndexService {
     if (expectedProjectId && active.projectId !== expectedProjectId) {
       return null;
     }
+    // Enrichment jobs pass a mutable working copy with an explicit project ID.
+    const canReuse = expectedProjectId === undefined;
+    const enrichmentCache = enrichment ?? null;
     while (this.active === active) {
+      if (canReuse && active.visualGraph?.enrichment === enrichmentCache) {
+        return active.visualGraph.graph;
+      }
       const revision = active.graphRevision;
       const sources = [...active.sources.values()];
       const entries = await Promise.all(
@@ -541,11 +554,17 @@ export class SemanticIndexService {
         }),
       );
       if (this.active === active && revision === active.graphRevision) {
-        return buildVisualCitationGraph(
+        if (canReuse && active.visualGraph?.enrichment === enrichmentCache) {
+          return active.visualGraph.graph;
+        }
+        const graph = buildVisualCitationGraph(
           sources,
           Object.fromEntries(entries.flat()),
           enrichment,
         );
+        if (canReuse)
+          active.visualGraph = { enrichment: enrichmentCache, graph };
+        return graph;
       }
     }
     return this.getVisualCitationGraph(enrichment, expectedProjectId);

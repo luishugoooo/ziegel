@@ -220,14 +220,17 @@ export class CitationEnrichmentService {
         ? this.activeProject.cache
         : await loadCacheFromDisk(root);
     if (cache.sourceAliases[sourceId] === normalized) return;
-    cache.sourceAliases[sourceId] = normalized;
+    const updated = {
+      ...cache,
+      sourceAliases: { ...cache.sourceAliases, [sourceId]: normalized },
+    };
     if (
       this.activeProject?.projectId === projectId &&
       this.activeProject.path === root
     ) {
-      this.activeProject.cache = cache;
+      this.activeProject.cache = updated;
     }
-    await saveCacheToDisk(root, cache);
+    await saveCacheToDisk(root, updated);
   }
 
   private async isFullNoscoAvailable(): Promise<boolean> {

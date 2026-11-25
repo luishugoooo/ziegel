@@ -186,6 +186,31 @@ function matchesRoleFilter(
   return role === 'derivative' || role === 'both';
 }
 
+function matchesExternalFilter(
+  node: ExternalGraphNode,
+  options: GraphFilterOptions,
+  links: number,
+): boolean {
+  return (
+    options.minProjectLinks > 0 &&
+    matchesRoleFilter(node.role, options.roleFilter) &&
+    links >= options.minProjectLinks
+  );
+}
+
+export function getPinnedNodeId(
+  graph: VisualCitationGraph | null,
+  options: GraphFilterOptions,
+  selectedId: string | null,
+): string | null {
+  if (!graph || !selectedId) return null;
+  const node = graph.nodes.find(({ id }) => id === selectedId);
+  if (node?.kind !== 'external') return null;
+  const scope = scopedProjectIds(graph, options.collectionId);
+  const links = externalScopedLinkCount(node, scope, options.roleFilter);
+  return matchesExternalFilter(node, options, links) ? null : node.id;
+}
+
 export function filterVisualGraph(
   graph: VisualCitationGraph,
   options: GraphFilterOptions,
@@ -207,17 +232,11 @@ export function filterVisualGraph(
       visibleIds.add(node.id);
       continue;
     }
-    if (options.minProjectLinks <= 0 && node.id !== options.pinnedNodeId) {
-      continue;
-    }
-    if (
-      !matchesRoleFilter(node.role, options.roleFilter) &&
-      node.id !== options.pinnedNodeId
-    ) {
-      continue;
-    }
     const links = externalScopedLinkCount(node, scope, options.roleFilter);
-    if (links >= options.minProjectLinks || node.id === options.pinnedNodeId) {
+    if (
+      node.id === options.pinnedNodeId ||
+      matchesExternalFilter(node, options, links)
+    ) {
       visibleNodes.push(node);
       visibleIds.add(node.id);
       scopedDegreeById.set(node.id, links);

@@ -10,6 +10,7 @@ import { SemanticIndexService } from '../src/main/semantic-index-service';
 import {
   computeGraphLayout,
   defaultExternalThreshold,
+  getPinnedNodeId,
 } from '../src/renderer/src/components/graph/graph-layout';
 import {
   loadWorkspaceLayout,
@@ -156,6 +157,16 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   if (missing?.kind !== 'external')
     throw new Error('expected missing external node');
   expect(missing.title).toBe('Missing Foundational Paper');
+  const filters = {
+    collectionId: '',
+    minProjectLinks: 1,
+    roleFilter: 'all',
+  } as const;
+  expect(getPinnedNodeId(graph, filters, imported.source.id)).toBeNull();
+  expect(getPinnedNodeId(graph, filters, missing.id)).toBeNull();
+  expect(
+    getPinnedNodeId(graph, { ...filters, minProjectLinks: 2 }, missing.id),
+  ).toBe(missing.id);
 
   // Lazy batched context returns exact page & paragraph bbox.
   const contextsBySource = await semantic.getCitationContexts(
@@ -166,6 +177,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(contexts).toHaveLength(1);
   expect(contexts[0].page).toBe(1);
   expect(contexts[0].bboxes?.length).toBe(1);
+  expect(await semantic.getVisualCitationGraph()).toBe(graph);
 
   // Atomic promotion: double-click produces only one source.
   const first = await projects.promoteGraphSource({
@@ -215,6 +227,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   if (!extPos) throw new Error('expected external layout position');
   const afterGraph = await semantic.getVisualCitationGraph();
   if (!afterGraph) throw new Error('expected graph after promotion');
+  expect(afterGraph).not.toBe(graph);
   const afterLayout = computeGraphLayout(
     afterGraph,
     { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },

@@ -36,6 +36,7 @@
     computeGraphLayout,
     defaultExternalThreshold,
     fitCameraToLayout,
+    getPinnedNodeId,
     type GraphRoleFilter,
     type GraphSizeMode,
     type LayoutNode,
@@ -59,7 +60,9 @@
   let camera = $state<CameraTransform>({ x: 0, y: 0, scale: 1 });
   let cameraInitialized = false;
   let positionsById = new Map<string, { x: number; y: number }>();
-  let aliasPositions = new Map<string, { x: number; y: number }>();
+  type PromotedPosition = { id: string; x: number; y: number };
+  let promotedPosition = $state.raw<PromotedPosition>();
+  let appliedPromotion: PromotedPosition | undefined;
 
   let draggingNode = $state.raw<LayoutNode | null>(null);
   let panning = false;
@@ -98,6 +101,14 @@
     Boolean(graph?.nodes.some((node) => node.globalCitedByCount !== undefined)),
   );
 
+  let graphFilter = $derived({
+    collectionId,
+    minProjectLinks: effectiveThreshold,
+    roleFilter,
+  });
+  // Selection affects layout only when it keeps a filtered-out node visible.
+  let pinnedNodeId = $derived(getPinnedNodeId(graph, graphFilter, selectedId));
+
   let layout = $derived.by(() => {
     if (!graph) {
       return {
@@ -107,24 +118,26 @@
         similarityEdges: [],
       };
     }
+    const promotion = promotedPosition;
+    if (
+      promotion &&
+      promotion !== appliedPromotion &&
+      graph.nodes.some(({ id }) => id === promotion.id)
+    ) {
+      positionsById.set(promotion.id, promotion);
+      appliedPromotion = promotion;
+    }
     const next = computeGraphLayout(
       graph,
-      {
-        collectionId,
-        minProjectLinks: effectiveThreshold,
-        roleFilter,
-        pinnedNodeId: selectedId,
-      },
+      { ...graphFilter, pinnedNodeId },
       sizeMode,
       positionsById,
-      aliasPositions,
     );
     const updated = new Map<string, { x: number; y: number }>();
     for (const item of next.nodes) {
       updated.set(item.id, { x: item.x, y: item.y });
     }
     positionsById = updated;
-    aliasPositions = new Map();
     return next;
   });
 
@@ -403,8 +416,7 @@
       const result = await workbench.promoteGraphNode(node.importPayload);
       if (result) {
         if (priorPos) {
-          aliasPositions.set(result.source.id, priorPos);
-          positionsById.set(result.source.id, priorPos);
+          promotedPosition = { id: result.source.id, ...priorPos };
         }
         selectedId = result.source.id;
       }
