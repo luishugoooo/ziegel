@@ -140,10 +140,21 @@ export function drawGraphCanvas(
     const isFocused =
       focusId !== null && (edge.from === focusId || edge.to === focusId);
     if (isFocused) continue;
+    const isInterExternal =
+      a.node.kind === 'external' && b.node.kind === 'external';
     ctx.save();
-    ctx.globalAlpha = focusId ? 0.08 : 0.28;
+    ctx.globalAlpha = focusId
+      ? isInterExternal
+        ? 0.025
+        : 0.08
+      : isInterExternal
+        ? 0.06
+        : 0.28;
     ctx.strokeStyle = palette.mutedForeground;
-    ctx.lineWidth = Math.max(0.85, 1.15 / Math.sqrt(camera.scale));
+    ctx.lineWidth = Math.max(
+      isInterExternal ? 0.6 : 0.85,
+      (isInterExternal ? 0.75 : 1.15) / Math.sqrt(camera.scale),
+    );
     if (!edge.origins.includes('local')) {
       ctx.setLineDash([3, 3]);
     }

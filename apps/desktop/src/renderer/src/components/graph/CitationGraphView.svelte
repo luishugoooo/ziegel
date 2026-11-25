@@ -7,6 +7,7 @@
   } from '@maple/shared';
   import {
     BookOpen,
+    ChevronDown,
     ExternalLink,
     Globe,
     List,
@@ -459,53 +460,65 @@
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
   <div class="chrome flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1 text-xs">
     {#if collections.length}
-      <select
-        aria-label="Filter by collection"
-        class="h-6 max-w-44 rounded-sm border border-border bg-background px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        bind:value={collectionId}
-      >
-        <option value="">All sources</option>
-        {#each collections as collection (collection.id)}
-          <option value={collection.id}>{collectionPath(collections, collection.id)}</option>
-        {/each}
-      </select>
+      <div class="relative flex items-center">
+        <select
+          aria-label="Filter by collection"
+          class="h-6 max-w-44 appearance-none truncate rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          bind:value={collectionId}
+        >
+          <option value="">All sources</option>
+          {#each collections as collection (collection.id)}
+            <option value={collection.id}>{collectionPath(collections, collection.id)}</option>
+          {/each}
+        </select>
+        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
+      </div>
     {/if}
 
-    <select
-      aria-label="External paper filter"
-      class="h-6 rounded-sm border border-border bg-background px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-      value={String(effectiveThreshold)}
-      onchange={(event) => {
-        thresholdOverride = Number(event.currentTarget.value);
-      }}
-    >
-      <option value="3">Linked to ≥3 papers</option>
-      <option value="2">Linked to ≥2 papers</option>
-      <option value="1">Linked to ≥1 paper</option>
-      <option value="0">Project papers only</option>
-    </select>
+    <div class="relative flex items-center">
+      <select
+        aria-label="External paper filter"
+        class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        value={String(effectiveThreshold)}
+        onchange={(event) => {
+          thresholdOverride = Number(event.currentTarget.value);
+        }}
+      >
+        <option value="3">Linked to ≥3 papers</option>
+        <option value="2">Linked to ≥2 papers</option>
+        <option value="1">Linked to ≥1 paper</option>
+        <option value="0">Project papers only</option>
+      </select>
+      <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
+    </div>
 
     {#if hasDerivativeNodes && effectiveThreshold > 0}
-      <select
-        aria-label="Filter external paper direction"
-        class="h-6 rounded-sm border border-border bg-background px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        bind:value={roleFilter}
-      >
-        <option value="all">Prior &amp; citing</option>
-        <option value="prior">Prior works</option>
-        <option value="derivative">Citing works</option>
-      </select>
+      <div class="relative flex items-center">
+        <select
+          aria-label="Filter external paper direction"
+          class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          bind:value={roleFilter}
+        >
+          <option value="all">Prior &amp; citing</option>
+          <option value="prior">Prior works</option>
+          <option value="derivative">Citing works</option>
+        </select>
+        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
+      </div>
     {/if}
 
     {#if hasGlobalCounts}
-      <select
-        aria-label="Node size metric"
-        class="h-6 rounded-sm border border-border bg-background px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        bind:value={sizeMode}
-      >
-        <option value="local">Size: Project links</option>
-        <option value="global">Size: Global citations</option>
-      </select>
+      <div class="relative flex items-center">
+        <select
+          aria-label="Node size metric"
+          class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          bind:value={sizeMode}
+        >
+          <option value="local">Size: Project links</option>
+          <option value="global">Size: Global citations</option>
+        </select>
+        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
+      </div>
     {/if}
 
     <div class="relative flex items-center">
