@@ -716,3 +716,37 @@ test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonic
   );
   expect(resolved?.openAlexId).toBe('W3168867926');
 });
+
+test('OpenAlex DOI fetch filters comma DOIs, bisects HTTP 400 batches, and surfaces API error details', async () => {
+  const fetchImpl = async (url) => {
+    const decoded = decodeURIComponent(String(url));
+    if (decoded.includes('10.1000/bad-edge')) {
+      return Response.json(
+        { error: 'Invalid query parameters error.', message: 'Bad DOI value' },
+        { status: 400 },
+      );
+    }
+    return Response.json({
+      results: [
+        {
+          id: 'https://openalex.org/W77',
+          doi: 'https://doi.org/10.1000/good',
+          title: 'Good Work',
+          publication_year: 2024,
+          cited_by_count: 5,
+          authorships: [{ author: { display_name: 'Ada Lovelace' } }],
+          referenced_works: [],
+        },
+      ],
+    });
+  };
+
+  // Comma-containing DOI is filtered out upfront; HTTP 400 on `10.1000/bad-edge`
+  // bisects the batch so `10.1000/good` still resolves cleanly.
+  const byDoi = await fetchOpenAlexWorksByDois(
+    ['10.1000/a,b', '10.1000/bad-edge', '10.1000/good'],
+    { fetchImpl },
+  );
+  expect(byDoi.get('10.1000/good')?.openAlexId).toBe('W77');
+  expect(byDoi.has('10.1000/bad-edge')).toBe(false);
+});

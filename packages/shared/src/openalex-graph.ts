@@ -162,11 +162,7 @@ async function fetchOpenAlexJson(
     }
     const status = response.status;
     const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
-    const bodyText =
-      status === 429 || status === 403
-        ? await response.text().catch(() => '')
-        : '';
-    await response.body?.cancel().catch(() => undefined);
+    const bodyText = await response.text().catch(() => '');
 
     if (status === 429) {
       const budgetExhausted =
@@ -197,9 +193,20 @@ async function fetchOpenAlexJson(
       await abortableSleep(400, signal);
       continue;
     }
+    let detail = '';
+    if (bodyText) {
+      try {
+        const parsed = record(JSON.parse(bodyText));
+        const msg = clean(parsed.message) ?? clean(parsed.error);
+        if (msg) detail = ` ${msg.slice(0, 200)}`;
+      } catch {
+        const trimmed = clean(bodyText);
+        if (trimmed) detail = ` ${trimmed.slice(0, 200)}`;
+      }
+    }
     const error = Object.assign(
-      new Error(`OpenAlex request failed (HTTP ${status}).`),
-      { status },
+      new Error(`OpenAlex request failed (HTTP ${status}).${detail}`),
+      { status, url, body: bodyText.slice(0, 500) },
     );
     throw error;
   }
@@ -298,6 +305,45 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return result;
 }
 
+const OPENALEX_DOI_BATCH_SIZE = 25;
+const OPENALEX_DOI_FILTER_MAX_CHARS = 1500;
+
+function isOpenAlexFilterSafeDoi(doi: string): boolean {
+  // Commas split filter clauses in OpenAlex, pipes split OR branches, and
+  // whitespace or control characters are rejected by the API edge proxy.
+  return !/[,|\s<>"{}\\^`[\]]/.test(doi);
+}
+
+function chunkDoisForFilter(dois: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let currentLen = 0;
+  for (const doi of dois) {
+    const entryLen = `https://doi.org/${doi}`.length + 1;
+    if (
+      current.length > 0 &&
+      (current.length >= OPENALEX_DOI_BATCH_SIZE ||
+        currentLen + entryLen > OPENALEX_DOI_FILTER_MAX_CHARS)
+    ) {
+      batches.push(current);
+      current = [];
+      currentLen = 0;
+    }
+    current.push(doi);
+    currentLen += entryLen;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
+function isHttp400(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'status' in error &&
+    (error as { status?: number }).status === 400
+  );
+}
+
 export async function fetchOpenAlexWorksByDois(
   dois: readonly string[],
   options: OpenAlexRequestOptions = {},
@@ -306,22 +352,37 @@ export async function fetchOpenAlexWorksByDois(
     ...new Set(
       dois
         .map((d) => extractDoi(d)?.toLowerCase())
-        .filter((d): d is string => Boolean(d)),
+        .filter((d): d is string => Boolean(d && isOpenAlexFilterSafeDoi(d))),
     ),
   ];
   const byDoi = new Map<string, EnrichedWorkFact>();
   const fetchedAt = new Date().toISOString();
-  for (const batch of chunk(normalized, OPENALEX_BATCH_SIZE)) {
+
+  const runBatch = async (batch: string[]): Promise<void> => {
     const filter = batch.map((doi) => `https://doi.org/${doi}`).join('|');
     const params = new URLSearchParams({
       filter: `doi:${filter}`,
       per_page: String(batch.length),
       select: OPENALEX_SELECT,
     });
-    const payload = await fetchOpenAlexJson(
-      `${OPENALEX_BASE}?${params.toString()}`,
-      options,
-    );
+    let payload: Data;
+    try {
+      payload = await fetchOpenAlexJson(
+        `${OPENALEX_BASE}?${params.toString()}`,
+        options,
+      );
+    } catch (error) {
+      // If a single malformed DOI slipped through and caused HTTP 400, bisect
+      // the batch so valid DOIs still resolve instead of failing enrichment.
+      if (isHttp400(error)) {
+        if (batch.length <= 1) return;
+        const mid = Math.ceil(batch.length / 2);
+        await runBatch(batch.slice(0, mid));
+        await runBatch(batch.slice(mid));
+        return;
+      }
+      throw error;
+    }
     for (const entry of list(payload.results)) {
       const fact = parseOpenAlexWorkFact(entry, fetchedAt);
       if (!fact) continue;
@@ -340,6 +401,10 @@ export async function fetchOpenAlexWorksByDois(
         if (!byDoi.has(key)) byDoi.set(key, fact);
       }
     }
+  };
+
+  for (const batch of chunkDoisForFilter(normalized)) {
+    await runBatch(batch);
   }
   return byDoi;
 }
