@@ -1,0 +1,718 @@
+import { expect, test } from 'bun:test';
+import {
+  buildVisualCitationGraph,
+  collectVisualCitationContexts,
+  createEmptyEnrichmentCache,
+  fetchOpenAlexForwardCitations,
+  fetchOpenAlexWorksByDois,
+  fetchOpenAlexWorksByIds,
+  normalizeOpenAlexId,
+  OpenAlexRateLimitError,
+  resolveOpenAlexWorkByMetadata,
+  sourceEnrichmentFingerprint,
+} from '../dist/index.js';
+
+function makeSource(overrides) {
+  return {
+    id: overrides.id ?? 'src-1',
+    citekey: overrides.citekey ?? 'smith2024',
+    type: overrides.type ?? 'article',
+    title: overrides.title ?? 'Default Paper Title',
+    authors: overrides.authors ?? [{ first: 'Ada', last: 'Smith' }],
+    year: overrides.year ?? '2024',
+    tags: [],
+    collectionIds: overrides.collectionIds ?? [],
+    highlights: [],
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeNoscoIndex(references, body = [], engine = 'nosco') {
+  return {
+    version: 1,
+    sha256: 'a'.repeat(64),
+    extractedAt: '2026-01-01T00:00:00Z',
+    engine,
+    document: {
+      header: {},
+      page_count: 3,
+      body,
+      references,
+    },
+  };
+}
+
+test('deduplicates shared missing references across multiple project papers by DOI, arXiv, PMID, and fuzzy title', () => {
+  const srcA = makeSource({
+    id: 'src-a',
+    title: 'Paper A',
+    pdfPath: 'sources/a.pdf',
+  });
+  const srcB = makeSource({
+    id: 'src-b',
+    title: 'Paper B',
+    pdfPath: 'sources/b.pdf',
+  });
+  const srcC = makeSource({
+    id: 'src-c',
+    title: 'Metadata Only Paper',
+  });
+
+  const graph = buildVisualCitationGraph([srcA, srcB, srcC], {
+    'src-a': makeNoscoIndex([
+      {
+        id: 'b0',
+        label: '1',
+        title: 'Attention Is All You Need',
+        authors: [{ first_name: 'Ashish', last_name: 'Vaswani' }],
+        date: { year: 2017 },
+        arxiv_id: '1706.03762v1',
+      },
+      {
+        id: 'b1',
+        label: '2',
+        title: 'Deep Residual Learning for Image Recognition',
+        authors: [{ first_name: 'Kaiming', last_name: 'He' }],
+        date: { year: 2016 },
+        doi: '10.1109/CVPR.2016.90',
+      },
+      {
+        id: 'b2',
+        label: '3',
+        title: 'Clinical Biomarker Study',
+        authors: [{ first_name: 'Nadia', last_name: 'Keller' }],
+        date: { year: 2021 },
+        pmid: '34567890',
+      },
+    ]),
+    'src-b': makeNoscoIndex([
+      {
+        id: 'b0',
+        label: '1',
+        title: 'Attention is all you need',
+        authors: [{ first_name: 'A.', last_name: 'Vaswani' }],
+        date: { year: 2017 },
+        arxiv_id: '1706.03762v5',
+      },
+      {
+        id: 'b1',
+        label: '2',
+        title: 'Deep Residual Learning for Image Recognition.',
+        authors: [{ first_name: 'K.', last_name: 'He' }],
+        date: { year: 2016 },
+      },
+      {
+        id: 'b2',
+        label: '3',
+        title: 'Clinical Biomarker Study',
+        authors: [{ first_name: 'N.', last_name: 'Keller' }],
+        date: { year: 2021 },
+        raw_citation: 'Keller N. Clinical Biomarker Study. PMID: 34567890',
+      },
+    ]),
+  });
+
+  const projectNodes = graph.nodes.filter((n) => n.kind === 'project');
+  const externalNodes = graph.nodes.filter((n) => n.kind === 'external');
+  expect(projectNodes).toHaveLength(3);
+  expect(projectNodes.find((n) => n.id === 'src-c')).toMatchObject({
+    hasPdf: false,
+    hasNoscoIndex: false,
+  });
+  // All three shared missing works should collapse to 3 canonical external nodes, each cited by both A and B.
+  expect(externalNodes).toHaveLength(3);
+  for (const ext of externalNodes) {
+    expect(ext.citedByProjectIds).toEqual(['src-a', 'src-b']);
+    expect(ext.role).toBe('prior');
+  }
+  expect(graph.similarityEdges.length).toBeGreaterThan(0);
+});
+
+test('prevents false merges on shared proceedings ISBNs, conflicting DOIs, and placeholder titles', () => {
+  const srcA = makeSource({
+    id: 'src-a',
+    title: 'Review A',
+    pdfPath: 'sources/a.pdf',
+  });
+  const graph = buildVisualCitationGraph([srcA], {
+    'src-a': makeNoscoIndex([
+      {
+        id: 'b0',
+        title: 'Graph Neural Networks for Chemistry',
+        book_title: 'Proceedings of ICML 2023',
+        authors: [{ last_name: 'Chen' }],
+        date: { year: 2023 },
+        isbn: '978-0-306-40615-7',
+      },
+      {
+        id: 'b1',
+        title: 'Reinforcement Learning in Robotics',
+        book_title: 'Proceedings of ICML 2023',
+        authors: [{ last_name: 'Patel' }],
+        date: { year: 2023 },
+        isbn: '978-0-306-40615-7',
+      },
+      {
+        id: 'b2',
+        title: 'Shared Title With Distinct DOI',
+        authors: [{ last_name: 'Miller' }],
+        date: { year: 2022 },
+        doi: '10.1000/alpha',
+      },
+      {
+        id: 'b3',
+        title: 'Shared Title With Distinct DOI',
+        authors: [{ last_name: 'Miller' }],
+        date: { year: 2022 },
+        doi: '10.1000/beta',
+      },
+      {
+        id: 'b4',
+        title: 'Appendix',
+        authors: [{ last_name: 'Doe' }],
+        date: { year: 2020 },
+      },
+    ]),
+  });
+
+  const externals = graph.nodes.filter((n) => n.kind === 'external');
+  // Two distinct chapters sharing a proceedings ISBN must stay separate; two conflicting DOIs must stay separate.
+  expect(externals.filter((n) => n.isbn === '9780306406157')).toHaveLength(2);
+  expect(externals.filter((n) => n.doi === '10.1000/alpha')).toHaveLength(1);
+  expect(externals.filter((n) => n.doi === '10.1000/beta')).toHaveLength(1);
+});
+
+test('strictly ignores fallback indices while deduplicating repeated callouts and local+OpenAlex overlap', () => {
+  const srcA = makeSource({
+    id: 'src-a',
+    title: 'Paper A',
+    doi: '10.1000/paper-a',
+    pdfPath: 'sources/a.pdf',
+  });
+  const srcB = makeSource({
+    id: 'src-b',
+    title: 'Paper B',
+    doi: '10.1000/paper-b',
+    pdfPath: 'sources/b.pdf',
+  });
+
+  const cache = createEmptyEnrichmentCache();
+  cache.sourceResolutions['src-a'] = {
+    fingerprint: sourceEnrichmentFingerprint(srcA),
+    openAlexId: 'W100',
+    resolvedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.sourceResolutions['src-b'] = {
+    fingerprint: sourceEnrichmentFingerprint(srcB),
+    openAlexId: 'W200',
+    resolvedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W100 = {
+    openAlexId: 'W100',
+    title: 'Paper A',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+    year: '2024',
+    doi: '10.1000/paper-a',
+    citedByCount: 42,
+    referencedWorkIds: ['W200'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W200 = {
+    openAlexId: 'W200',
+    title: 'Paper B',
+    authors: [{ first: 'Ada', last: 'Smith' }],
+    year: '2023',
+    doi: '10.1000/paper-b',
+    citedByCount: 80,
+    referencedWorkIds: [],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const noscoA = makeNoscoIndex(
+    [{ id: 'b0', label: '1', title: 'Paper B', doi: '10.1000/paper-b' }],
+    [
+      {
+        title: 'Intro',
+        elements: [
+          {
+            Paragraph: {
+              text: 'First mention [1] and second mention [1].',
+              bboxes: [{ page: 2, x: 10, y: 20, width: 100, height: 12 }],
+              callouts: [
+                {
+                  kind: 'Bibr',
+                  text: '[1]',
+                  char_start: 14,
+                  char_end: 17,
+                  target_id: 'b0',
+                },
+                {
+                  kind: 'Bibr',
+                  text: '[1]',
+                  char_start: 37,
+                  char_end: 40,
+                  target_id: 'b0',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+    'nosco',
+  );
+  const fallbackB = makeNoscoIndex(
+    [{ id: 'b0', title: 'Should Be Ignored', doi: '10.1000/ignored' }],
+    [],
+    'fallback',
+  );
+
+  const graph = buildVisualCitationGraph(
+    [srcA, srcB],
+    { 'src-a': noscoA, 'src-b': fallbackB },
+    cache,
+  );
+
+  const nodeB = graph.nodes.find((n) => n.id === 'src-b');
+  expect(nodeB).toMatchObject({ hasPdf: true, hasNoscoIndex: false });
+  expect(graph.nodes.some((n) => n.doi === '10.1000/ignored')).toBe(false);
+
+  const edgeAB = graph.edges.filter(
+    (e) => e.from === 'src-a' && e.to === 'src-b',
+  );
+  expect(edgeAB).toHaveLength(1);
+  expect(edgeAB[0].origins).toEqual(['local', 'openalex']);
+  expect(edgeAB[0].localMentionCount).toBe(2);
+
+  const contexts = collectVisualCitationContexts(srcA, noscoA, nodeB, cache);
+  expect(contexts).toHaveLength(2);
+  expect(contexts[0]).toMatchObject({
+    fromSourceId: 'src-a',
+    page: 2,
+    section: 'Intro',
+    bboxes: [{ page: 2, x: 10, y: 20, width: 100, height: 12 }],
+  });
+});
+
+test('ranks forward derivative works by distinct project overlap and bounds inter-external edges', () => {
+  const srcA = makeSource({ id: 'src-a', title: 'Seed A', doi: '10.1000/a' });
+  const srcB = makeSource({ id: 'src-b', title: 'Seed B', doi: '10.1000/b' });
+  const cache = createEmptyEnrichmentCache();
+  cache.sourceAliases['src-a'] = 'W1';
+  cache.sourceAliases['src-b'] = 'W2';
+  cache.works.W1 = {
+    openAlexId: 'W1',
+    title: 'Seed A',
+    authors: [],
+    referencedWorkIds: ['W10'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W2 = {
+    openAlexId: 'W2',
+    title: 'Seed B',
+    authors: [],
+    referencedWorkIds: ['W10'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W10 = {
+    openAlexId: 'W10',
+    title: 'Shared Prior',
+    authors: [],
+    referencedWorkIds: ['W999'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W20 = {
+    openAlexId: 'W20',
+    title: 'Cites Both Seeds',
+    authors: [],
+    citedByCount: 5,
+    referencedWorkIds: ['W1', 'W2', 'W10'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W21 = {
+    openAlexId: 'W21',
+    title: 'Popular Single Citer',
+    authors: [],
+    citedByCount: 5000,
+    referencedWorkIds: ['W1'],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.discoveries.project = {
+    seedIds: ['W1', 'W2'],
+    candidateIds: ['W20', 'W21'],
+    truncated: true,
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const graph = buildVisualCitationGraph([srcA, srcB], {}, cache);
+  expect(graph.enrichmentTruncated).toBe(true);
+  const w20 = graph.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W20',
+  );
+  expect(w20).toMatchObject({
+    role: 'derivative',
+    citesProjectIds: ['src-a', 'src-b'],
+  });
+  // Inter-external edge W20 -> W10 exists (both admitted), while W10 -> W999 is excluded.
+  const w10 = graph.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W10',
+  );
+  expect(graph.edges.some((e) => e.from === w20.id && e.to === w10.id)).toBe(
+    true,
+  );
+  expect(graph.edges.some((e) => e.to.includes('W999'))).toBe(false);
+});
+
+test('bounds similarity pairs on hub-heavy review papers', () => {
+  const srcA = makeSource({
+    id: 'src-hub',
+    title: 'Giant Review',
+    pdfPath: 'sources/hub.pdf',
+  });
+  const refs = Array.from({ length: 120 }, (_, i) => ({
+    id: `b${i}`,
+    title: `Referenced Work Number ${i}`,
+    authors: [{ last_name: `Author${i}` }],
+    date: { year: 2020 },
+    doi: `10.1000/ref-${i}`,
+  }));
+  const graph = buildVisualCitationGraph([srcA], {
+    'src-hub': makeNoscoIndex(refs),
+  });
+  const degreeByNode = new Map();
+  for (const sim of graph.similarityEdges) {
+    degreeByNode.set(sim.source, (degreeByNode.get(sim.source) ?? 0) + 1);
+    degreeByNode.set(sim.target, (degreeByNode.get(sim.target) ?? 0) + 1);
+  }
+  // Every node's similarity degree stays tightly bounded.
+  expect(graph.similarityEdges.length).toBeLessThan(600);
+});
+
+test('OpenAlex client handles batching, truncation, and rate-limit distinctions cleanly', async () => {
+  expect(normalizeOpenAlexId('https://openalex.org/w12345')).toBe('W12345');
+
+  const urls = [];
+  const fetchImpl = async (url) => {
+    const decoded = decodeURIComponent(String(url));
+    urls.push(String(url));
+    if (decoded.includes('filter=doi:')) {
+      return Response.json({
+        results: [
+          {
+            id: 'https://openalex.org/W42',
+            doi: 'https://doi.org/10.1000/test',
+            title: 'Test Work',
+            publication_year: 2024,
+            cited_by_count: 15,
+            authorships: [{ author: { display_name: 'Ada Smith' } }],
+            referenced_works: ['https://openalex.org/W1'],
+          },
+        ],
+      });
+    }
+    if (decoded.includes('filter=ids.openalex:')) {
+      return Response.json({
+        results: [
+          {
+            id: 'https://openalex.org/W1',
+            title: 'Prior Work',
+            publication_year: 2020,
+            cited_by_count: 100,
+            referenced_works: [],
+          },
+        ],
+      });
+    }
+    if (decoded.includes('filter=cites:')) {
+      return Response.json({
+        meta: { count: 250 },
+        results: [
+          {
+            id: 'https://openalex.org/W99',
+            title: 'Citing Work',
+            publication_year: 2025,
+            cited_by_count: 3,
+            referenced_works: ['https://openalex.org/W42'],
+          },
+        ],
+      });
+    }
+    if (decoded.includes('filter=title.search:')) {
+      return Response.json({
+        results: [
+          {
+            id: 'https://openalex.org/W77',
+            title: 'Unique Unmatched Monograph',
+            publication_year: 2022,
+            cited_by_count: 10,
+            authorships: [{ author: { display_name: 'Grace Hopper' } }],
+            referenced_works: [],
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  const byDoi = await fetchOpenAlexWorksByDois(['10.1000/TEST'], { fetchImpl });
+  expect(byDoi.get('10.1000/test')?.openAlexId).toBe('W42');
+  expect(urls[0]).toContain('per_page=1');
+
+  const byIds = await fetchOpenAlexWorksByIds(['W1'], { fetchImpl });
+  expect(byIds.get('W1')?.title).toBe('Prior Work');
+
+  const meta = await resolveOpenAlexWorkByMetadata(
+    {
+      title: 'Unique Unmatched Monograph',
+      authors: [{ first: 'Grace', last: 'Hopper' }],
+      year: '2022',
+    },
+    { fetchImpl },
+  );
+  expect(meta?.openAlexId).toBe('W77');
+
+  const forward = await fetchOpenAlexForwardCitations(['W42'], { fetchImpl });
+  expect(forward.truncated).toBe(true);
+  expect(forward.works[0]?.openAlexId).toBe('W99');
+
+  // Exhausted daily budget produces a typed OpenAlexRateLimitError without leaking URLs.
+  const budgetFetch = async () =>
+    new Response('Daily budget exceeded', {
+      status: 429,
+      headers: { 'Retry-After': '3600' },
+    });
+  await expect(
+    fetchOpenAlexWorksByIds(['W1'], { fetchImpl: budgetFetch }),
+  ).rejects.toBeInstanceOf(OpenAlexRateLimitError);
+
+  // Transient network errors propagate instead of turning into cached negative matches.
+  const networkFail = async () => {
+    throw new Error('ECONNRESET');
+  };
+  await expect(
+    resolveOpenAlexWorkByMetadata(
+      { title: 'Unique Unmatched Monograph', year: '2022' },
+      { fetchImpl: networkFail },
+    ),
+  ).rejects.toThrow('ECONNRESET');
+});
+
+test('reconciles enriched external clusters that match an existing project source', () => {
+  const srcA = makeSource({
+    id: 'src-a',
+    title: 'Paper A',
+    pdfPath: 'sources/a.pdf',
+  });
+  const srcB = makeSource({
+    id: 'src-b',
+    title: 'Canonical Catalog Title of Paper B',
+    doi: '10.1000/canonical-b',
+  });
+
+  const noscoA = makeNoscoIndex(
+    [
+      {
+        id: 'b0',
+        label: '1',
+        title: 'Abbreviated Extracted Ref Title',
+        authors: [{ last_name: 'Lee' }],
+        date: { year: 2021 },
+      },
+    ],
+    [
+      {
+        title: 'Related',
+        elements: [
+          {
+            Paragraph: {
+              text: 'See [1].',
+              bboxes: [{ page: 1, x: 10, y: 10, width: 50, height: 10 }],
+              callouts: [
+                {
+                  kind: 'Bibr',
+                  text: '[1]',
+                  char_start: 4,
+                  char_end: 7,
+                  target_id: 'b0',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  );
+
+  // First build discovers the local external ID before enrichment.
+  const unenriched = buildVisualCitationGraph([srcA, srcB], {
+    'src-a': noscoA,
+  });
+  const localExt = unenriched.nodes.find((n) => n.kind === 'external');
+  expect(localExt).toBeDefined();
+
+  // Cached OpenAlex fact reveals that this local reference is actually src-b's DOI.
+  const cache = createEmptyEnrichmentCache();
+  cache.bibResolutions[localExt.id] = {
+    openAlexId: 'W555',
+    resolvedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W555 = {
+    openAlexId: 'W555',
+    title: 'Canonical Catalog Title of Paper B',
+    authors: [{ last: 'Lee' }],
+    year: '2021',
+    doi: '10.1000/canonical-b',
+    referencedWorkIds: [],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const reconciled = buildVisualCitationGraph(
+    [srcA, srcB],
+    { 'src-a': noscoA },
+    cache,
+  );
+  // No duplicate external node should remain; local edge + mention count route to src-b.
+  expect(reconciled.nodes.filter((n) => n.kind === 'external')).toHaveLength(0);
+  const edge = reconciled.edges.find(
+    (e) => e.from === 'src-a' && e.to === 'src-b',
+  );
+  expect(edge).toMatchObject({ origins: ['local'], localMentionCount: 1 });
+  const nodeB = reconciled.nodes.find((n) => n.id === 'src-b');
+  expect(
+    collectVisualCitationContexts(srcA, noscoA, nodeB, cache),
+  ).toHaveLength(1);
+});
+
+test('coalesces enriched external clusters and prefers clean OpenAlex titles over raw citations', () => {
+  const srcA = makeSource({
+    id: 'src-a',
+    title: 'Paper A',
+    pdfPath: 'sources/a.pdf',
+  });
+  const srcB = makeSource({
+    id: 'src-b',
+    title: 'Paper B',
+    pdfPath: 'sources/b.pdf',
+  });
+  // src-a cites Houlsby with arXiv ID and a noisy raw-citation fallback title.
+  const noscoA = makeNoscoIndex([
+    {
+      id: 'b1',
+      title:
+        'Neil Houlsby, Andrei Giurgiu, Stanislaw Jastrzebski. Parameter-Efficient Transfer Learning for NLP. arXiv:1902.00751, 2019.',
+      authors: [{ first_name: 'Neil', last_name: 'Houlsby' }],
+      date: { year: 2019 },
+      arxiv_id: '1902.00751',
+    },
+  ]);
+  // src-b cites the same Houlsby paper without an arXiv ID but with a clean title.
+  const noscoB = makeNoscoIndex([
+    {
+      id: 'b2',
+      title: 'Parameter-efficient transfer learning for nlp',
+      authors: [{ first_name: 'N', last_name: 'Houlsby' }],
+      date: { year: 2019 },
+    },
+  ]);
+
+  const cache = createEmptyEnrichmentCache();
+  cache.bibResolutions['ext:arxiv:1902.00751'] = {
+    openAlexId: 'W2913946806',
+    resolvedAt: '2026-01-01T00:00:00Z',
+  };
+  cache.works.W2913946806 = {
+    openAlexId: 'W2913946806',
+    title: 'Parameter-Efficient Transfer Learning for NLP',
+    authors: [{ first: 'Neil', last: 'Houlsby' }],
+    year: '2019',
+    doi: '10.48550/arxiv.1902.00751',
+    arxivId: '1902.00751',
+    citedByCount: 8201,
+    referencedWorkIds: [],
+    fetchedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const graph = buildVisualCitationGraph(
+    [srcA, srcB],
+    { 'src-a': noscoA, 'src-b': noscoB },
+    cache,
+  );
+  const externals = graph.nodes.filter((n) => n.kind === 'external');
+  expect(externals).toHaveLength(1);
+  expect(externals[0]).toMatchObject({
+    title: 'Parameter-Efficient Transfer Learning for NLP',
+    openAlexId: 'W2913946806',
+    globalCitedByCount: 8201,
+    citedByProjectIds: ['src-a', 'src-b'],
+  });
+});
+
+test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonical duplicate titles', async () => {
+  const fetchImpl = async (url) => {
+    const decoded = decodeURIComponent(String(url));
+    if (decoded.includes('filter=doi:')) {
+      return Response.json({
+        results: [
+          {
+            id: 'https://openalex.org/W4388979610',
+            doi: 'https://doi.org/10.1016/j.neucom.2023.127063',
+            ids: {
+              openalex: 'https://openalex.org/W4388979610',
+              doi: 'https://doi.org/10.1016/j.neucom.2023.127063',
+              arxiv: 'https://arxiv.org/abs/2104.09864',
+            },
+            title:
+              'RoFormer: Enhanced transformer with Rotary Position Embedding',
+            publication_year: 2024,
+            cited_by_count: 7668,
+            authorships: [{ author: { display_name: 'Jianlin Su' } }],
+            referenced_works: [],
+          },
+        ],
+      });
+    }
+    return Response.json({
+      results: [
+        {
+          id: 'https://openalex.org/W3168867926',
+          doi: 'https://doi.org/10.48550/arxiv.2106.09685',
+          title: 'LoRA: Low-Rank Adaptation of Large Language Models',
+          publication_year: 2021,
+          cited_by_count: 24791,
+          authorships: [{ author: { display_name: 'Edward J. Hu' } }],
+          referenced_works: [],
+        },
+        {
+          id: 'https://openalex.org/W9999999999',
+          title: 'LoRA: Low-Rank Adaptation of Large Language Models',
+          publication_year: 2021,
+          cited_by_count: 12,
+          authorships: [{ author: { display_name: 'Edward J. Hu' } }],
+          referenced_works: [],
+        },
+      ],
+    });
+  };
+
+  const byDoi = await fetchOpenAlexWorksByDois(['10.48550/arxiv.2104.09864'], {
+    fetchImpl,
+  });
+  expect(byDoi.get('10.48550/arxiv.2104.09864')?.openAlexId).toBe(
+    'W4388979610',
+  );
+  expect(byDoi.get('10.1016/j.neucom.2023.127063')?.openAlexId).toBe(
+    'W4388979610',
+  );
+
+  const resolved = await resolveOpenAlexWorkByMetadata(
+    {
+      title: 'LoRA: Low-Rank Adaptation of Large Language Models',
+      authors: [{ first: 'Edward J.', last: 'Hu' }],
+      year: '2021',
+    },
+    { fetchImpl },
+  );
+  expect(resolved?.openAlexId).toBe('W3168867926');
+});

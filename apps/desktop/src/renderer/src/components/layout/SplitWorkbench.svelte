@@ -25,6 +25,7 @@
     renderTypstAsset,
     renderSource,
     renderLibrary,
+    renderGraph,
   }: {
     renderPdf: Snippet<[string]>;
     renderNote: Snippet<[string]>;
@@ -33,6 +34,7 @@
     renderTypstAsset: Snippet<[string]>;
     renderSource: Snippet<[string]>;
     renderLibrary: Snippet;
+    renderGraph: Snippet;
   } = $props();
 
   let width = $state(0);
@@ -309,6 +311,8 @@
           {@render renderSource(sourceId)}
         {:else if tab.kind === 'library'}
           {@render renderLibrary()}
+        {:else if tab.kind === 'graph'}
+          {@render renderGraph()}
         {/if}
       </div>
     {/if}

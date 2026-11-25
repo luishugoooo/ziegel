@@ -8,7 +8,9 @@ import {
   nativeTheme,
 } from 'electron';
 import {
+  CITATION_ENRICHMENT_UPDATED,
   EMBEDDINGS_STATUS_UPDATED,
+  NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
   PDF_FETCH_STATUS,
   PROJECT_UPDATED,
@@ -20,6 +22,7 @@ import {
   TYPST_PREVIEW_STATUS,
   TYPST_SHOW_DOCUMENT,
 } from '../shared/ipc';
+import { CitationEnrichmentService } from './citation-enrichment-service';
 import { ConnectorServer } from './connector-server';
 import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
@@ -41,6 +44,7 @@ let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
 let embeddingIndex: EmbeddingIndexService | undefined;
+let citationEnrichmentService: CitationEnrichmentService | undefined;
 
 function installApplicationMenu() {
   const isMac = process.platform === 'darwin';
@@ -251,6 +255,14 @@ if (!app.requestSingleInstanceLock()) {
           embeddingIndex?.onPdfIndexUpdated(event.projectId, event.sourceId);
         },
       );
+      const citationEnrichment = new CitationEnrichmentService({
+        projects,
+        nosco,
+        semanticIndex,
+        onStatusUpdated: (event) =>
+          mainWindow?.webContents.send(CITATION_ENRICHMENT_UPDATED, event),
+      });
+      citationEnrichmentService = citationEnrichment;
       const embeddingsRuntime = new LlamaEmbeddingsRuntime({
         getBinaryPath: () => toolchains.getInstalledEmbeddingsServerBinary(),
         getModelPath: () => toolchains.getInstalledEmbeddingsModel(),
@@ -289,7 +301,13 @@ if (!app.requestSingleInstanceLock()) {
         defaultProjectsDir,
         embeddings,
         registryDir,
+        citationEnrichment,
         emitToolchainProgress,
+        (availability) =>
+          mainWindow?.webContents.send(
+            NOSCO_AVAILABILITY_UPDATED,
+            availability,
+          ),
       );
       await connector.start();
       if (!quitting) {
@@ -328,6 +346,7 @@ if (!app.requestSingleInstanceLock()) {
     tinymistLsp?.dispose();
     previewProxy?.dispose();
     typst?.dispose();
+    citationEnrichmentService?.dispose();
     let deadline: ReturnType<typeof setTimeout>;
     const timeout = new Promise<void>((resolve) => {
       deadline = setTimeout(resolve, 2500).unref();

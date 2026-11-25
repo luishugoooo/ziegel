@@ -344,15 +344,29 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           elements: [
             {
               Paragraph: {
-                text: 'Local computers are fast enough that navigating citations, opening linked notes, and recompiling structured manuscripts should feel instantaneous. Prior studies on structured typesetting [1] show that tight feedback loops improve revision quality.',
+                text: 'Local computers are fast enough that navigating citations, opening linked notes, and recompiling structured manuscripts should feel instantaneous. Prior studies on structured typesetting [1] and associative trails [3, 4] show that tight feedback loops improve revision quality.',
                 bboxes: [{ page: 1, x: 64, y: 245, width: 470, height: 64 }],
                 callouts: [
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    char_start: 179,
-                    char_end: 182,
+                    char_start: 185,
+                    char_end: 188,
                     target_id: 'b0',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[3]',
+                    char_start: 212,
+                    char_end: 215,
+                    target_id: 'b2',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[4]',
+                    char_start: 215,
+                    char_end: 218,
+                    target_id: 'b3',
                   },
                 ],
               },
@@ -365,8 +379,31 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           elements: [
             {
               Paragraph: {
-                text: 'Each highlight carries normalized page coordinates, color semantics, and an anchored Markdown block so annotations stay synchronized with source passages.',
+                text: 'Each highlight carries normalized page coordinates, color semantics, and an anchored Markdown block so annotations stay synchronized with source passages, extending hypertext linking [5] to modern programmable typesetting [2, 6].',
                 bboxes: [{ page: 1, x: 64, y: 356, width: 470, height: 42 }],
+                callouts: [
+                  {
+                    kind: 'Bibr',
+                    text: '[5]',
+                    char_start: 183,
+                    char_end: 186,
+                    target_id: 'b4',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[2]',
+                    char_start: 222,
+                    char_end: 225,
+                    target_id: 'b1',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[6]',
+                    char_start: 225,
+                    char_end: 228,
+                    target_id: 'b5',
+                  },
+                ],
               },
             },
           ],
@@ -449,6 +486,156 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
             'L. M. Hauge, Incremental Typesetting for Scientific Documents, 2024.',
           bboxes: [{ page: 2, x: 64, y: 280, width: 440, height: 16 }],
         },
+        {
+          id: 'b2',
+          label: '[3]',
+          title: 'As We May Think',
+          authors: [{ first_name: 'Vannevar', last_name: 'Bush' }],
+          journal: 'The Atlantic Monthly',
+          volume: '176',
+          issue: '1',
+          page_range: '101-108',
+          date: { year: 1945 },
+          doi: '10.1145/227181.227186',
+          raw_citation:
+            'V. Bush, As We May Think, The Atlantic Monthly, 176(1):101-108, 1945.',
+          bboxes: [{ page: 2, x: 64, y: 298, width: 420, height: 16 }],
+        },
+        {
+          id: 'b3',
+          label: '[4]',
+          title: 'Augmenting Human Intellect: A Conceptual Framework',
+          authors: [{ first_name: 'Douglas C.', last_name: 'Engelbart' }],
+          institution: 'Stanford Research Institute',
+          date: { year: 1962 },
+          doi: '10.21236/ad0289565',
+          raw_citation:
+            'D. C. Engelbart, Augmenting Human Intellect: A Conceptual Framework, SRI Report, 1962.',
+          bboxes: [{ page: 2, x: 64, y: 316, width: 450, height: 16 }],
+        },
+        {
+          id: 'b4',
+          label: '[5]',
+          title:
+            'Complex Information Processing: A File Structure for the Complex, the Changing and the Indeterminate',
+          authors: [{ first_name: 'Theodor H.', last_name: 'Nelson' }],
+          book_title: 'Proceedings of the 20th ACM National Conference',
+          page_range: '84-100',
+          date: { year: 1965 },
+          doi: '10.1145/800197.806036',
+          raw_citation:
+            'T. H. Nelson, Complex Information Processing, ACM National Conference, 1965.',
+          bboxes: [{ page: 2, x: 64, y: 334, width: 450, height: 16 }],
+        },
+        {
+          id: 'b5',
+          label: '[6]',
+          title: 'Typst: Programmable Markup-Based Typesetting',
+          authors: [{ first_name: 'Laurenz', last_name: 'Mädje' }],
+          date: { year: 2022 },
+          url: 'https://typst.app/docs/',
+          raw_citation:
+            'L. Mädje, Typst: Programmable Markup-Based Typesetting, Technical University of Berlin, 2022.',
+          bboxes: [{ page: 2, x: 64, y: 352, width: 430, height: 16 }],
+        },
+      ],
+    },
+  };
+
+  const semanticKnuth: SemanticPdfIndex = {
+    version: 1,
+    sha256: 'harness-sha-knuth-1984',
+    extractedAt: OLDER,
+    engine: 'nosco',
+    noscoVersion: '0.4.0-harness',
+    document: {
+      page_count: 1,
+      header: {
+        title: sources[1].title,
+        abstract_text: sources[1].abstract,
+        doi: sources[1].doi,
+        journal: sources[1].venue,
+        publication_date: { year: 1984 },
+      },
+      body: [
+        {
+          number: '1',
+          title: 'Opening',
+          elements: [
+            {
+              Paragraph: {
+                text: 'Early visions of personal scholarly trails [1] and interactive intellect augmentation [2] motivate weaving prose and formal code into one readable artifact [3].',
+                bboxes: [{ page: 1, x: 64, y: 120, width: 460, height: 40 }],
+                callouts: [
+                  {
+                    kind: 'Bibr',
+                    text: '[1]',
+                    char_start: 43,
+                    char_end: 46,
+                    target_id: 'k0',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[2]',
+                    char_start: 84,
+                    char_end: 87,
+                    target_id: 'k1',
+                  },
+                  {
+                    kind: 'Bibr',
+                    text: '[3]',
+                    char_start: 152,
+                    char_end: 155,
+                    target_id: 'k2',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      references: [
+        {
+          id: 'k0',
+          label: '[1]',
+          title: 'As We May Think',
+          authors: [{ first_name: 'Vannevar', last_name: 'Bush' }],
+          journal: 'The Atlantic Monthly',
+          date: { year: 1945 },
+          doi: '10.1145/227181.227186',
+          raw_citation: 'V. Bush, As We May Think, The Atlantic Monthly, 1945.',
+        },
+        {
+          id: 'k1',
+          label: '[2]',
+          title: 'Augmenting Human Intellect: A Conceptual Framework',
+          authors: [{ first_name: 'Douglas C.', last_name: 'Engelbart' }],
+          institution: 'Stanford Research Institute',
+          date: { year: 1962 },
+          doi: '10.21236/ad0289565',
+          raw_citation: 'D. C. Engelbart, Augmenting Human Intellect, 1962.',
+        },
+        {
+          id: 'k2',
+          label: '[3]',
+          title:
+            'Complex Information Processing: A File Structure for the Complex, the Changing and the Indeterminate',
+          authors: [{ first_name: 'Theodor H.', last_name: 'Nelson' }],
+          book_title: 'Proceedings of the 20th ACM National Conference',
+          date: { year: 1965 },
+          doi: '10.1145/800197.806036',
+          raw_citation: 'T. H. Nelson, Complex Information Processing, 1965.',
+        },
+        {
+          id: 'k3',
+          label: '[4]',
+          title: 'The TeXbook',
+          authors: [{ first_name: 'Donald E.', last_name: 'Knuth' }],
+          publisher: 'Addison-Wesley',
+          date: { year: 1984 },
+          isbn: '9780201134483',
+          raw_citation: 'D. E. Knuth, The TeXbook, Addison-Wesley, 1984.',
+        },
       ],
     },
   };
@@ -504,6 +691,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
     },
     semanticIndices: {
       'src-vance-2025': semanticVance,
+      'src-knuth-1984': semanticKnuth,
     },
     updatedAtByNote: {
       'notes/vance2025.md': NOW,

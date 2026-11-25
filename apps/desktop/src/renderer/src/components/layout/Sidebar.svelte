@@ -347,6 +347,7 @@
   }
 
   function openLibrary() { workbench.openTab({ kind: 'library' }); }
+  function openGraph() { workbench.openTab({ kind: 'graph' }); }
   const collapseDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
 </script>
 
@@ -640,6 +641,7 @@
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
                 { label: 'Open library table', action: openLibrary },
+                ...(workbench.noscoFullAvailable ? [{ label: 'Open citation graph', action: openGraph }] : []),
               ]}>
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>

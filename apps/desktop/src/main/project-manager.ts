@@ -42,6 +42,7 @@ import {
   firstAuthorKey,
   generateBibtex,
   generateCitekey,
+  isBookCompatibleIsbnMatch,
   listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
@@ -60,6 +61,7 @@ import {
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
+  sourceIdentifiers,
   sourceOpenUrl,
   syncSourceNoteMetadata,
   type TypstAssetSummary,
@@ -81,6 +83,8 @@ import type {
   PdfFetchStatusEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
+  PromoteGraphNodeInput,
+  PromoteGraphNodeResult,
   SkippedCopySource,
   SourceFields,
   SourceInput,
@@ -1948,6 +1952,97 @@ export class ProjectManager {
     return created.source;
   }
 
+  async promoteGraphSource(
+    input: PromoteGraphNodeInput,
+    knownSourceId?: string,
+    onCommitted?: (projectRoot: string, source: SourceItem) => Promise<void>,
+  ): Promise<PromoteGraphNodeResult> {
+    const outcome = await this.run(async () => {
+      const project = this.requireActive(input.projectId);
+      const sources = project.data.sources;
+      if (knownSourceId) {
+        const byAlias = sources.find((item) => item.id === knownSourceId);
+        if (byAlias) {
+          await onCommitted?.(project.path, byAlias);
+          return {
+            project: {
+              path: project.path,
+              data: structuredClone(project.data),
+            },
+            source: structuredClone(byAlias),
+            created: false,
+          };
+        }
+      }
+      const { openAlexId: _openAlexId, pdfUrl, ...fields } = input.payload;
+      const candIds = sourceIdentifiers(fields);
+      const exactExisting = sources.find((existing) => {
+        const ids = sourceIdentifiers(existing);
+        if (candIds.DOI && ids.DOI === candIds.DOI) return true;
+        if (candIds.arXiv && ids.arXiv === candIds.arXiv) return true;
+        if (candIds.PMID && ids.PMID === candIds.PMID) return true;
+        if (candIds.PMCID && ids.PMCID === candIds.PMCID) return true;
+        if (
+          candIds.ISBN &&
+          ids.ISBN === candIds.ISBN &&
+          isBookCompatibleIsbnMatch(fields, existing)
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (exactExisting) {
+        await onCommitted?.(project.path, exactExisting);
+        return {
+          project: { path: project.path, data: structuredClone(project.data) },
+          source: structuredClone(exactExisting),
+          created: false,
+        };
+      }
+      // ISBN was already checked with book-level compatibility above; omit it here
+      // so distinct proceedings chapters sharing an ISBN cannot falsely match.
+      const dup = detectDuplicateOrPreprint(
+        { ...fields, isbn: undefined },
+        sources,
+      );
+      if (dup && (dup.confidence === 'exact' || dup.confidence === 'high')) {
+        const matched = sources.find(
+          (item) => item.id === dup.existingSourceId,
+        );
+        if (matched) {
+          await onCommitted?.(project.path, matched);
+          return {
+            project: {
+              path: project.path,
+              data: structuredClone(project.data),
+            },
+            source: structuredClone(matched),
+            created: false,
+          };
+        }
+      }
+      const source = await this.insertSource(project, {
+        ...fields,
+        pdfUrl: undefined,
+        localPdfPath: undefined,
+      });
+      await onCommitted?.(project.path, source);
+      return {
+        project: { path: project.path, data: structuredClone(project.data) },
+        source,
+        created: true,
+        initialPdfUrl: pdfUrl,
+      };
+    });
+    if (outcome.created) {
+      void this.enqueuePdfRetrieval(outcome.project, outcome.source, {
+        consolidateFirst: true,
+        initialPdfUrl: outcome.initialPdfUrl,
+      }).catch(() => undefined);
+    }
+    return { source: outcome.source, created: outcome.created };
+  }
+
   async findPdfForSource(
     id: string,
     projectId?: string,
@@ -1989,7 +2084,7 @@ export class ProjectManager {
   private enqueuePdfRetrieval(
     project: OpenProject,
     initial: SourceItem,
-    options: { consolidateFirst?: boolean } = {},
+    options: { consolidateFirst?: boolean; initialPdfUrl?: string } = {},
   ): Promise<PdfFetchStatusEvent> {
     const projectId = project.data.meta.id;
     const key = this.sourceKey(projectId, initial.id);
@@ -2008,8 +2103,10 @@ export class ProjectManager {
         emit({ projectId, sourceId: initial.id, status: 'fetching' });
         const deadline = AbortSignal.timeout(45_000);
         let working: SourceItem = structuredClone(initial);
-        let consolidationPdfUrl: string | undefined;
-        let consolidationPdfUrls: string[] | undefined;
+        let consolidationPdfUrl: string | undefined = options.initialPdfUrl;
+        let consolidationPdfUrls: string[] | undefined = options.initialPdfUrl
+          ? [options.initialPdfUrl]
+          : undefined;
         let skipOpenAlexLookup = false;
 
         try {
@@ -2018,8 +2115,13 @@ export class ProjectManager {
               () => undefined,
             );
             if (consolidated) {
-              consolidationPdfUrl = consolidated.pdfUrl;
-              consolidationPdfUrls = consolidated.pdfUrls;
+              consolidationPdfUrl =
+                consolidated.pdfUrl ?? options.initialPdfUrl;
+              const mergedUrls = [
+                ...(consolidated.pdfUrls ?? []),
+                ...(options.initialPdfUrl ? [options.initialPdfUrl] : []),
+              ];
+              consolidationPdfUrls = mergedUrls.length ? mergedUrls : undefined;
               skipOpenAlexLookup = consolidated.provider === 'openalex';
               if (consolidated.upgraded) {
                 working = { ...working, ...consolidated.source };

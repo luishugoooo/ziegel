@@ -11,11 +11,13 @@ import {
 import type {
   ImportPdfOptions,
   MapleRequests,
+  NoscoAvailability,
   ToolchainId,
   ToolchainInstallResultMap,
   ToolchainProgressEvent,
 } from '../shared/ipc';
 import { needsNoscoInstall } from '../shared/setup';
+import type { CitationEnrichmentService } from './citation-enrichment-service';
 import type { ConnectorServer } from './connector-server';
 import type { EmbeddingIndexService } from './embedding-index-service';
 import { checkEmbeddingsHardware } from './hardware-probe';
@@ -60,7 +62,9 @@ export function registerIpcHandlers(
   defaultProjectsDir: string,
   embeddingIndex: EmbeddingIndexService,
   userDataDir: string,
+  citationEnrichment: CitationEnrichmentService,
   onToolchainProgress?: (event: ToolchainProgressEvent) => void,
+  onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
 ) {
   const window = () => {
     const owner = getWindow();
@@ -342,6 +346,7 @@ export function registerIpcHandlers(
         });
         pickedBinary = undefined;
         const availability = await nosco.checkAvailability();
+        onNoscoAvailabilityUpdated?.(availability);
         if (!needsNoscoInstall(availability)) {
           startIndexing();
         }
@@ -365,6 +370,46 @@ export function registerIpcHandlers(
       getIndex: (sourceId) => semanticIndex.getIndex(sourceId),
       reindex: (sourceId) => semanticIndex.reindex(sourceId),
       getCitationGraph: () => semanticIndex.getCitationGraph(),
+      async getVisualCitationGraph() {
+        if (!(await semanticIndex.isFullNoscoAvailable())) return null;
+        const cache = await citationEnrichment.readActiveCache();
+        return semanticIndex.getVisualCitationGraph(cache);
+      },
+      async getCitationContexts(fromSourceIds, targetNodeId) {
+        if (!(await semanticIndex.isFullNoscoAvailable())) return {};
+        const cache = await citationEnrichment.readActiveCache();
+        return semanticIndex.getCitationContexts(
+          fromSourceIds,
+          targetNodeId,
+          cache,
+        );
+      },
+      enrichCitationGraph: (options) => citationEnrichment.enrich(options),
+      cancelCitationEnrichment: () => citationEnrichment.cancel(),
+      async promoteGraphNode(input) {
+        if (!(await semanticIndex.isFullNoscoAvailable())) {
+          throw new Error(
+            'Citation graph requires Nosco with fulltext models installed.',
+          );
+        }
+        const knownSourceId = await citationEnrichment.findPromotedSourceId(
+          input.projectId,
+          input.payload.openAlexId,
+        );
+        return projects.promoteGraphSource(
+          input,
+          knownSourceId,
+          input.payload.openAlexId
+            ? (projectRoot, source) =>
+                citationEnrichment.recordPromotedAlias(
+                  input.projectId,
+                  source.id,
+                  input.payload.openAlexId,
+                  projectRoot,
+                )
+            : undefined,
+        );
+      },
       search: (query, zones) => semanticIndex.search(query, zones),
       checkEmbeddings: () => embeddingIndex.checkAvailability(),
       setEmbeddingsEnabled: (enabled) =>
@@ -490,6 +535,7 @@ export function registerIpcHandlers(
         }
         if (needsUpdate) await settings.update(updates);
         const availability = await nosco.checkAvailability();
+        onNoscoAvailabilityUpdated?.(availability);
         if (!needsNoscoInstall(availability)) {
           startIndexing();
         }
@@ -524,6 +570,7 @@ export function registerIpcHandlers(
             ...(clearModels ? { noscoModelsPath: undefined } : {}),
           });
         }
+        onNoscoAvailabilityUpdated?.(await nosco.checkAvailability());
       },
     },
     setup: {

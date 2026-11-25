@@ -1,0 +1,406 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { NoscoDocument } from '@maple/shared';
+import { CitationEnrichmentService } from '../src/main/citation-enrichment-service';
+import { NoscoService } from '../src/main/nosco-service';
+import { ProjectManager } from '../src/main/project-manager';
+import { SemanticIndexService } from '../src/main/semantic-index-service';
+import {
+  computeGraphLayout,
+  defaultExternalThreshold,
+} from '../src/renderer/src/components/graph/graph-layout';
+import {
+  loadWorkspaceLayout,
+  saveWorkspaceLayout,
+} from '../src/renderer/src/lib/workspace-layout';
+import type { NoscoAvailability } from '../src/shared/ipc';
+
+const seedDoc: NoscoDocument = {
+  header: {
+    title: 'Seed Paper',
+    authors: [{ first_name: 'Ada', last_name: 'Smith' }],
+    doi: '10.1000/seed',
+  },
+  page_count: 2,
+  body: [
+    {
+      title: 'Background',
+      elements: [
+        {
+          Paragraph: {
+            text: 'We build directly on the foundational paper [1].',
+            bboxes: [{ page: 1, x: 72, y: 120, width: 320, height: 14 }],
+            callouts: [
+              {
+                kind: 'Bibr',
+                text: '[1]',
+                char_start: 44,
+                char_end: 47,
+                target_id: 'b0',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ],
+  references: [
+    {
+      id: 'b0',
+      label: '1',
+      title: 'Missing Foundational Paper',
+      authors: [{ first_name: 'Alan', last_name: 'Turing' }],
+      date: { year: 1950 },
+      doi: '10.1000/foundational',
+    },
+  ],
+};
+
+class MockNosco extends NoscoService {
+  availability: NoscoAvailability = {
+    available: true,
+    binaryFound: true,
+    modelsFound: true,
+    modelMode: 'full',
+    version: '0.4.0',
+  };
+  doc: NoscoDocument | undefined = seedDoc;
+
+  async checkAvailability(): Promise<NoscoAvailability> {
+    return { ...this.availability };
+  }
+  async processHeader() {
+    return seedDoc.header;
+  }
+  async processFulltext() {
+    if (!this.doc) throw new Error('Parse failed');
+    return this.doc;
+  }
+}
+
+let dir: string;
+let pdfPath: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'maple-graph-test-'));
+  pdfPath = join(dir, 'Seed.pdf');
+  await writeFile(pdfPath, '%PDF-1.7\n');
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('strictly gates visual graph and enrichment when full Nosco models are unavailable', async () => {
+  const nosco = new MockNosco();
+  nosco.availability = {
+    available: true,
+    binaryFound: true,
+    modelsFound: true,
+    modelMode: 'header',
+    version: '0.4.0',
+  };
+  const projects = new ProjectManager({
+    nosco,
+    registryDir: join(dir, 'registry'),
+  });
+  await projects.createProject(join(dir, 'proj'), 'Header Only');
+  const semantic = new SemanticIndexService(projects, nosco);
+  const enrichment = new CitationEnrichmentService({
+    projects,
+    nosco,
+    semanticIndex: semantic,
+  });
+
+  expect(await semantic.getVisualCitationGraph()).toBeNull();
+  expect(await semantic.getCitationContexts(['any'], 'any')).toEqual({});
+  await expect(enrichment.enrich()).rejects.toThrow(/fulltext models/i);
+  enrichment.dispose();
+  await projects.closeProject();
+});
+
+test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic idempotent promotion -> cross-project guard', async () => {
+  const nosco = new MockNosco();
+  const noopFetch = Object.assign(
+    async () => new Response(null, { status: 404 }),
+    { preconnect: fetch.preconnect },
+  );
+  const projects = new ProjectManager({
+    nosco,
+    registryDir: join(dir, 'registry'),
+    fetchImpl: noopFetch,
+  });
+  const projA = await projects.createProject(join(dir, 'proj-a'), 'Project A');
+  const semantic = new SemanticIndexService(projects, nosco);
+  const enrichment = new CitationEnrichmentService({
+    projects,
+    nosco,
+    semanticIndex: semantic,
+    fetchImpl: noopFetch,
+  });
+
+  const imported = await projects.importPdfFromPath(pdfPath);
+  expect(imported.status).toBe('imported');
+  if (imported.status !== 'imported') throw new Error('expected imported');
+  await semantic.indexSource(imported.source.id);
+
+  const graph = await semantic.getVisualCitationGraph();
+  expect(graph).not.toBeNull();
+  if (!graph) throw new Error('expected graph');
+  expect(defaultExternalThreshold(graph, '')).toBe(1);
+
+  const missing = graph.nodes.find((n) => n.kind === 'external');
+  expect(missing).toBeDefined();
+  if (missing?.kind !== 'external')
+    throw new Error('expected missing external node');
+  expect(missing.title).toBe('Missing Foundational Paper');
+
+  // Lazy batched context returns exact page & paragraph bbox.
+  const contextsBySource = await semantic.getCitationContexts(
+    [imported.source.id],
+    missing.id,
+  );
+  const contexts = contextsBySource[imported.source.id] ?? [];
+  expect(contexts).toHaveLength(1);
+  expect(contexts[0].page).toBe(1);
+  expect(contexts[0].bboxes?.length).toBe(1);
+
+  // Atomic promotion: double-click produces only one source.
+  const first = await projects.promoteGraphSource({
+    projectId: projA.project.meta.id,
+    payload: missing.importPayload,
+  });
+  const second = await projects.promoteGraphSource({
+    projectId: projA.project.meta.id,
+    payload: missing.importPayload,
+  });
+  expect(first.created).toBe(true);
+  expect(second.created).toBe(false);
+  expect(second.source.id).toBe(first.source.id);
+
+  // Promoting a distinct chapter sharing a proceedings ISBN must NOT false-match an existing chapter.
+  const ch1 = await projects.promoteGraphSource({
+    projectId: projA.project.meta.id,
+    payload: {
+      title: 'Graph Neural Networks for Chemistry',
+      type: 'inproceedings',
+      authors: [{ last: 'Chen' }],
+      year: '2023',
+      isbn: '978-0-306-40615-7',
+    },
+  });
+  const ch2 = await projects.promoteGraphSource({
+    projectId: projA.project.meta.id,
+    payload: {
+      title: 'Reinforcement Learning in Robotics',
+      type: 'inproceedings',
+      authors: [{ last: 'Patel' }],
+      year: '2023',
+      isbn: '978-0-306-40615-7',
+    },
+  });
+  expect(ch1.created).toBe(true);
+  expect(ch2.created).toBe(true);
+  expect(ch2.source.id).not.toBe(ch1.source.id);
+
+  // Layout preserves position when external node promotes to project node.
+  const beforeLayout = computeGraphLayout(
+    graph,
+    { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },
+    'local',
+  );
+  const extPos = beforeLayout.nodeById.get(missing.id);
+  if (!extPos) throw new Error('expected external layout position');
+  const afterGraph = await semantic.getVisualCitationGraph();
+  if (!afterGraph) throw new Error('expected graph after promotion');
+  const afterLayout = computeGraphLayout(
+    afterGraph,
+    { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },
+    'local',
+    new Map(beforeLayout.nodes.map((n) => [n.id, { x: n.x, y: n.y }])),
+    new Map([[first.source.id, { x: extPos.x, y: extPos.y }]]),
+  );
+  expect(afterLayout.nodeById.get(first.source.id)?.node.kind).toBe('project');
+
+  // Switching project prevents a stale click from writing into Project B.
+  await projects.createProject(join(dir, 'proj-b'), 'Project B');
+  await expect(
+    projects.promoteGraphSource({
+      projectId: projA.project.meta.id,
+      payload: { title: 'Stale Write Attempt' },
+    }),
+  ).rejects.toThrow();
+
+  enrichment.dispose();
+  await projects.closeProject();
+});
+
+test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion, and keeps preload bridge in sync', async () => {
+  const nosco = new MockNosco();
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes('filter=doi:')) {
+        return Response.json({
+          results: [
+            {
+              id: 'https://openalex.org/W100',
+              doi: 'https://doi.org/10.1000/seed',
+              title: 'Seed Paper',
+              publication_year: 2024,
+              cited_by_count: 12,
+              authorships: [{ author: { display_name: 'Ada Smith' } }],
+              referenced_works: ['https://openalex.org/W200'],
+            },
+            {
+              id: 'https://openalex.org/W200',
+              doi: 'https://doi.org/10.1000/foundational',
+              title: 'Missing Foundational Paper',
+              publication_year: 1950,
+              cited_by_count: 900,
+              authorships: [{ author: { display_name: 'Alan Turing' } }],
+              referenced_works: [],
+            },
+          ],
+        });
+      }
+      if (url.includes('filter=cites:')) {
+        return Response.json({
+          meta: { count: 1 },
+          results: [
+            {
+              id: 'https://openalex.org/W300',
+              title: 'DOI-less Followup Work',
+              publication_year: 2026,
+              cited_by_count: 7,
+              authorships: [{ author: { display_name: 'Grace Hopper' } }],
+              referenced_works: ['https://openalex.org/W100'],
+            },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const projects = new ProjectManager({
+    nosco,
+    registryDir: join(dir, 'registry'),
+    fetchImpl,
+  });
+  const proj = await projects.createProject(join(dir, 'proj-oa'), 'OA Project');
+  const semantic = new SemanticIndexService(projects, nosco);
+  const enrichment = new CitationEnrichmentService({
+    projects,
+    nosco,
+    semanticIndex: semantic,
+    fetchImpl,
+  });
+
+  const imported = await projects.importPdfFromPath(pdfPath);
+  if (imported.status !== 'imported') throw new Error('expected imported');
+  await semantic.indexSource(imported.source.id);
+
+  const status = await enrichment.enrich();
+  expect(status.state).toBe('idle');
+  expect(status.enrichedAt).toBeDefined();
+
+  const cache = await enrichment.readActiveCache();
+  const graph = await semantic.getVisualCitationGraph(cache);
+  const derivative = graph?.nodes.find(
+    (n) => n.kind === 'external' && n.openAlexId === 'W300',
+  );
+  expect(derivative).toBeDefined();
+  expect(derivative?.kind === 'external' && derivative.role).toBe('derivative');
+
+  // Promoting a DOI-less OpenAlex work atomically records its alias so repeat promotion is idempotent.
+  if (derivative?.kind !== 'external') throw new Error('expected derivative');
+  const promoted = await projects.promoteGraphSource(
+    {
+      projectId: proj.project.meta.id,
+      payload: derivative.importPayload,
+    },
+    undefined,
+    (projectRoot, source) =>
+      enrichment.recordPromotedAlias(
+        proj.project.meta.id,
+        source.id,
+        derivative.openAlexId,
+        projectRoot,
+      ),
+  );
+  const knownId = await enrichment.findPromotedSourceId(
+    proj.project.meta.id,
+    derivative.openAlexId,
+  );
+  expect(knownId).toBe(promoted.source.id);
+  const repeat = await projects.promoteGraphSource(
+    {
+      projectId: proj.project.meta.id,
+      payload: derivative.importPayload,
+    },
+    knownId,
+  );
+  expect(repeat.created).toBe(false);
+  expect(repeat.source.id).toBe(promoted.source.id);
+
+  // Saved graph tab survives restore while includeGraph is unresolved, and drops when false.
+  const storage = new Map<string, string>();
+  const prevStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    },
+  });
+  try {
+    saveWorkspaceLayout(
+      proj.project.meta.id,
+      [
+        {
+          id: 'pane-1',
+          tabs: [{ kind: 'graph', id: 'graph', preview: false, dirty: false }],
+          activeId: 'graph',
+          weight: 1,
+        },
+      ],
+      'pane-1',
+    );
+    expect(
+      loadWorkspaceLayout(proj, { includeGraph: true })?.panes[0].tabs[0]?.kind,
+    ).toBe('graph');
+    expect(
+      loadWorkspaceLayout(proj, { includeGraph: false })?.panes[0].tabs.length,
+    ).toBe(0);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: prevStorage,
+    });
+  }
+
+  // Preload bridge exposes all new visual graph request & event channels.
+  const preloadSrc = await readFile(
+    join(import.meta.dir, '../src/preload/index.ts'),
+    'utf8',
+  );
+  for (const method of [
+    'getVisualCitationGraph',
+    'getCitationContexts',
+    'enrichCitationGraph',
+    'cancelCitationEnrichment',
+    'promoteGraphNode',
+    'onNoscoAvailabilityUpdated',
+    'onCitationEnrichmentUpdated',
+  ]) {
+    expect(preloadSrc).toContain(method);
+  }
+
+  enrichment.dispose();
+  await projects.closeProject();
+});

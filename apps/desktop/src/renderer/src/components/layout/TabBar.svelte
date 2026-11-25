@@ -10,6 +10,7 @@
     Library,
     NotebookText,
     Pencil,
+    Share2,
     X,
   } from 'lucide-svelte';
   import { formatShortcut } from '../../lib/platform';
@@ -46,6 +47,7 @@
     'typst-preview': Eye,
     'typst-asset': Image,
     library: Library,
+    graph: Share2,
     source: Pencil,
   };
 
@@ -95,6 +97,7 @@
             : entry.name,
       };
     }
+    if (tab.kind === 'graph') return { dir: '', text: 'Citation Graph' };
     return { dir: '', text: 'Library' };
   }
 

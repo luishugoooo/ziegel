@@ -347,6 +347,10 @@ export function noscoBibItemToSourceFields(
     extractArxivId(fallbackText) ??
     undefined;
   const isbn = extractIsbn(bib.isbn ?? '') ?? undefined;
+  const pmid =
+    extractPmid(bib.pmid ?? '') ?? extractPmid(fallbackText) ?? undefined;
+  const pmcid =
+    extractPmcid(bib.pmcid ?? '') ?? extractPmcid(fallbackText) ?? undefined;
   const title = sanitizeHeaderText(bib.title) || fallbackTitle;
   const year = dateYear(bib.date);
   return {
@@ -356,6 +360,8 @@ export function noscoBibItemToSourceFields(
     venue: bib.journal ?? bib.book_title ?? bib.series,
     doi,
     arxivId,
+    pmid,
+    pmcid,
     isbn,
     volume: bib.volume,
     issue: bib.issue,
@@ -728,7 +734,7 @@ function typstContent(text: string): string {
   return `#text("${escaped}")`;
 }
 
-function identifiers(source: Partial<SourceItem>) {
+export function sourceIdentifiers(source: Partial<SourceItem>) {
   return {
     DOI: extractDoi(source.doi ?? '')?.toLowerCase(),
     arXiv: extractArxivId(source.arxivId ?? '')
@@ -736,8 +742,42 @@ function identifiers(source: Partial<SourceItem>) {
       .replace(/v\d+$/, ''),
     PMID: extractPmid(source.pmid ?? '') ?? undefined,
     PMCID: extractPmcid(source.pmcid ?? '') ?? undefined,
-    ISBN: extractIsbn(source.isbn ?? ''),
+    ISBN: extractIsbn(source.isbn ?? '') ?? undefined,
   };
+}
+
+function identifiers(source: Partial<SourceItem>) {
+  return sourceIdentifiers(source);
+}
+
+/**
+ * Proceedings volumes and edited collections share one ISBN across distinct
+ * chapters/papers. Only allow ISBN-only identity matching when both records
+ * represent compatible book-level works (or share a closely matching title).
+ */
+export function isBookCompatibleIsbnMatch(
+  left: Partial<SourceItem>,
+  right: Partial<SourceItem>,
+): boolean {
+  const nonBookTypes = new Set([
+    'inproceedings',
+    'incollection',
+    'article',
+    'preprint',
+  ]);
+  const leftIsPart = left.type !== undefined && nonBookTypes.has(left.type);
+  const rightIsPart = right.type !== undefined && nonBookTypes.has(right.type);
+  if (leftIsPart || rightIsPart) {
+    return (
+      Boolean(left.title && right.title) &&
+      titleSimilarity(left.title ?? '', right.title ?? '') >= 0.86
+    );
+  }
+  if (left.title && right.title) {
+    const sim = titleSimilarity(left.title, right.title);
+    if (sim < 0.6) return false;
+  }
+  return true;
 }
 
 function exactSourceMatches(
@@ -878,24 +918,34 @@ function matchBibCandidateByTitle(
   return best;
 }
 
+function pushBucket<T>(
+  map: Map<string, T[]>,
+  key: string | undefined,
+  item: T,
+) {
+  if (!key) return;
+  const list = map.get(key);
+  if (list) list.push(item);
+  else map.set(key, [item]);
+}
+
 function indexCitationSources(sources: SourceItem[]) {
-  const byDoi = new Map<string, SourceItem>();
-  const byArxiv = new Map<string, SourceItem>();
-  const byIsbn = new Map<string, SourceItem>();
+  const byDoi = new Map<string, SourceItem[]>();
+  const byArxiv = new Map<string, SourceItem[]>();
+  const byPmid = new Map<string, SourceItem[]>();
+  const byPmcid = new Map<string, SourceItem[]>();
+  const byIsbn = new Map<string, SourceItem[]>();
   const byFirstAuthor = new Map<string, SourceItem[]>();
   for (const source of sources) {
-    const { DOI, arXiv, ISBN } = identifiers(source);
-    if (DOI && !byDoi.has(DOI)) byDoi.set(DOI, source);
-    if (arXiv && !byArxiv.has(arXiv)) byArxiv.set(arXiv, source);
-    if (ISBN && !byIsbn.has(ISBN)) byIsbn.set(ISBN, source);
-    const author = firstAuthorKey(source.authors);
-    if (author) {
-      const matches = byFirstAuthor.get(author);
-      if (matches) matches.push(source);
-      else byFirstAuthor.set(author, [source]);
-    }
+    const { DOI, arXiv, PMID, PMCID, ISBN } = identifiers(source);
+    pushBucket(byDoi, DOI, source);
+    pushBucket(byArxiv, arXiv, source);
+    pushBucket(byPmid, PMID, source);
+    pushBucket(byPmcid, PMCID, source);
+    pushBucket(byIsbn, ISBN, source);
+    pushBucket(byFirstAuthor, firstAuthorKey(source.authors), source);
   }
-  return { byDoi, byArxiv, byIsbn, byFirstAuthor };
+  return { byDoi, byArxiv, byPmid, byPmcid, byIsbn, byFirstAuthor };
 }
 
 function matchBibItemToIndexedSources(
@@ -903,11 +953,13 @@ function matchBibItemToIndexedSources(
   index: ReturnType<typeof indexCitationSources>,
 ): SourceItem | undefined {
   const candidate = noscoBibItemToSourceFields(bib, '');
-  const { DOI, arXiv, ISBN } = identifiers(candidate);
+  const { DOI, arXiv, PMID, PMCID, ISBN } = identifiers(candidate);
   const exact =
-    (DOI ? index.byDoi.get(DOI) : undefined) ??
-    (arXiv ? index.byArxiv.get(arXiv) : undefined) ??
-    (ISBN ? index.byIsbn.get(ISBN) : undefined);
+    (DOI ? index.byDoi.get(DOI)?.[0] : undefined) ??
+    (arXiv ? index.byArxiv.get(arXiv)?.[0] : undefined) ??
+    (PMID ? index.byPmid.get(PMID)?.[0] : undefined) ??
+    (PMCID ? index.byPmcid.get(PMCID)?.[0] : undefined) ??
+    (ISBN ? index.byIsbn.get(ISBN)?.[0] : undefined);
   if (exact) return exact;
   const author = firstAuthorKey(candidate.authors);
   const matches = author ? index.byFirstAuthor.get(author) : undefined;
@@ -919,6 +971,7 @@ export interface CitationContext {
   page?: number;
   paragraphText: string;
   calloutText: string;
+  bboxes?: NoscoBBox[];
 }
 
 export interface CitedByEntry {
@@ -1185,64 +1238,88 @@ function expandNumericMarker(marker: string): string[] {
   return numbers;
 }
 
+export function createDocumentBibResolver(
+  document: NoscoDocument,
+): (callout: NoscoCallout) => NoscoBibItem[] {
+  const refs = document.references ?? [];
+  if (!refs.length) return () => [];
+  const byId = new Map<string, NoscoBibItem>();
+  const byLabel = new Map<string, NoscoBibItem[]>();
+  for (const item of refs) {
+    const id = citationLabel(item.id);
+    if (id && !byId.has(id)) byId.set(id, item);
+    const label = citationLabel(item.label);
+    if (label) {
+      const list = byLabel.get(label);
+      if (list) list.push(item);
+      else byLabel.set(label, [item]);
+    }
+  }
+  let indexedAuthorYear:
+    | Array<{
+        bib: NoscoBibItem;
+        surnames: string[];
+        year?: string;
+        suffix?: string;
+      }>
+    | undefined;
+
+  return (callout: NoscoCallout): NoscoBibItem[] => {
+    if (callout.kind !== 'Bibr') return [];
+    const marker = citationLabel(callout.text);
+    const id = citationLabel(callout.target_id);
+    if (id) {
+      const hit = byId.get(id);
+      if (hit) {
+        const label = citationLabel(hit.label);
+        if (label && label === marker) {
+          const shared = byLabel.get(label);
+          if (shared && shared.length > 1) return shared;
+        }
+        return [hit];
+      }
+    }
+
+    if (marker) {
+      const labelHits = byLabel.get(marker);
+      if (labelHits?.length) return labelHits;
+
+      const expanded = expandNumericMarker(marker);
+      if (expanded.length) {
+        const matches: NoscoBibItem[] = [];
+        for (const num of expanded) {
+          for (const item of byLabel.get(num) ?? []) {
+            if (!matches.includes(item)) matches.push(item);
+          }
+        }
+        if (matches.length) return matches;
+      }
+    }
+
+    const rawText = callout.text?.trim();
+    if (!rawText) return [];
+    const mentions = parseAuthorYearCallout(rawText);
+    if (!mentions.length) return [];
+
+    indexedAuthorYear ??= refs.map((bib) => ({
+      bib,
+      surnames: bibItemSurnames(bib),
+      ...bibItemYearInfo(bib),
+    }));
+    const matched: NoscoBibItem[] = [];
+    for (const mention of mentions) {
+      const found = matchMentionToBib(mention, indexedAuthorYear);
+      if (found && !matched.includes(found)) matched.push(found);
+    }
+    return matched;
+  };
+}
+
 export function resolveBibItems(
   callout: NoscoCallout,
   document: NoscoDocument,
 ): NoscoBibItem[] {
-  if (callout.kind !== 'Bibr') return [];
-  const refs = document.references ?? [];
-  if (!refs.length) return [];
-
-  const marker = citationLabel(callout.text);
-  const id = citationLabel(callout.target_id);
-  if (id) {
-    const byId = refs.find((item) => citationLabel(item.id) === id);
-    if (byId) {
-      const label = citationLabel(byId.label);
-      if (label && label === marker) {
-        const shared = refs.filter(
-          (item) => citationLabel(item.label) === label,
-        );
-        if (shared.length > 1) return shared;
-      }
-      return [byId];
-    }
-  }
-
-  if (marker) {
-    const byLabel = refs.filter((item) => citationLabel(item.label) === marker);
-    if (byLabel.length) return byLabel;
-
-    const expanded = expandNumericMarker(marker);
-    if (expanded.length) {
-      const matches: NoscoBibItem[] = [];
-      for (const num of expanded) {
-        for (const item of refs) {
-          if (citationLabel(item.label) === num && !matches.includes(item)) {
-            matches.push(item);
-          }
-        }
-      }
-      if (matches.length) return matches;
-    }
-  }
-
-  const rawText = callout.text?.trim();
-  if (!rawText) return [];
-  const mentions = parseAuthorYearCallout(rawText);
-  if (!mentions.length) return [];
-
-  const indexed = refs.map((bib) => ({
-    bib,
-    surnames: bibItemSurnames(bib),
-    ...bibItemYearInfo(bib),
-  }));
-  const matched: NoscoBibItem[] = [];
-  for (const mention of mentions) {
-    const found = matchMentionToBib(mention, indexed);
-    if (found && !matched.includes(found)) matched.push(found);
-  }
-  return matched;
+  return createDocumentBibResolver(document)(callout);
 }
 
 export function resolveFootnote(

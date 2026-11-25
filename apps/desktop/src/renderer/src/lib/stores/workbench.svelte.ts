@@ -1,5 +1,6 @@
 import {
   type DuplicateMatch,
+  type GraphImportPayload,
   type NoscoBBox,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
@@ -8,11 +9,15 @@ import {
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceItem,
+  type VisualCitationGraph,
 } from '@maple/shared';
 import type {
+  CitationEnrichmentStatusEvent,
+  NoscoAvailability,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
   ProjectSnapshot,
+  PromoteGraphNodeResult,
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
 } from '../../../../shared/ipc';
@@ -51,11 +56,18 @@ function sameCitationFields(before: SourceItem, after: SourceItem) {
   return (
     before.title === after.title &&
     before.year === after.year &&
+    before.venue === after.venue &&
     before.doi === after.doi &&
     before.arxivId === after.arxivId &&
+    before.pmid === after.pmid &&
+    before.pmcid === after.pmcid &&
     before.isbn === after.isbn &&
     before.pdfPath === after.pdfPath &&
     before.pdfSha256 === after.pdfSha256 &&
+    before.collectionIds.length === after.collectionIds.length &&
+    before.collectionIds.every(
+      (id, index) => id === after.collectionIds[index],
+    ) &&
     before.authors.length === after.authors.length &&
     before.authors.every((author, index) => {
       const other = after.authors[index];
@@ -155,10 +167,17 @@ class Workbench {
   toasts = $state<Toast[]>([]);
   semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
+  noscoFullStatus = $state<'unknown' | 'available' | 'unavailable'>('unknown');
+  visualCitationGraph = $state.raw<VisualCitationGraph | null>(null);
+  citationEnrichmentStatus = $state.raw<CitationEnrichmentStatusEvent | null>(
+    null,
+  );
   pendingConflicts = $state<PdfConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   private graphRequest = 0;
+  private visualGraphRequest = 0;
+  private noscoRequest = 0;
   private indexRequests = new Map<string, Promise<void>>();
   private nonce = 0;
   private generation = 0;
@@ -169,6 +188,10 @@ class Workbench {
     return this.snapshot
       ? `${this.snapshot.project.meta.id}\0${this.snapshot.path}`
       : '';
+  }
+
+  get noscoFullAvailable() {
+    return this.noscoFullStatus === 'available';
   }
 
   get maxPanes() {
@@ -294,6 +317,18 @@ class Workbench {
       this.indexRequests.delete(event.sourceId);
       this.semanticIndices[event.sourceId] = event.index;
       void this.refreshCitationGraph();
+      if (this.shouldRefreshVisualGraph())
+        void this.refreshVisualCitationGraph();
+    });
+    const offNosco = api.events.onNoscoAvailabilityUpdated?.((availability) => {
+      this.applyNoscoAvailability(availability);
+    });
+    const offEnrichment = api.events.onCitationEnrichmentUpdated?.((event) => {
+      if (event.projectId !== this.snapshot?.project.meta.id) return;
+      this.citationEnrichmentStatus = event;
+      if (event.state !== 'enriching' && this.noscoFullAvailable) {
+        void this.refreshVisualCitationGraph();
+      }
     });
     const offUpgraded = api.events.onSourceUpgraded((event) => {
       if (event.projectId === this.snapshot?.project.meta.id)
@@ -358,14 +393,19 @@ class Workbench {
         if (connected) this.loading = false;
       });
     void this.refreshRecents();
+    void this.refreshNoscoAvailability();
     return () => {
       connected = false;
       offProject();
       offNote();
       offIndex();
+      offNosco?.();
+      offEnrichment?.();
       offUpgraded();
       offPdfFetch();
       this.graphRequest++;
+      this.visualGraphRequest++;
+      this.noscoRequest++;
       this.indexRequests.clear();
       offDiagnostics();
       offShowDocument();
@@ -382,7 +422,11 @@ class Workbench {
     if (switched) {
       this.persistLayout();
       this.pdfFetchStatus = {};
-      const layout = snapshot && loadWorkspaceLayout(snapshot);
+      const layout =
+        snapshot &&
+        loadWorkspaceLayout(snapshot, {
+          includeGraph: this.noscoFullStatus !== 'unavailable',
+        });
       this.generation++;
       this.panes = layout?.panes ?? [createEmptyPane('pane-1', 1)];
       this.focusedPaneId = layout?.focusedPaneId ?? this.panes[0].id;
@@ -397,6 +441,8 @@ class Workbench {
       this.semanticIndices = {};
       this.indexRequests.clear();
       this.citationGraph = null;
+      this.visualCitationGraph = null;
+      this.citationEnrichmentStatus = null;
       this.pendingConflicts = [];
       this.resolvingConflict = false;
       this.noteExternalUpdates = {};
@@ -433,7 +479,11 @@ class Workbench {
       }
     }
     this.snapshot = snapshot;
-    if (snapshot && sourcesChanged) void this.refreshCitationGraph();
+    if (snapshot && sourcesChanged) {
+      void this.refreshCitationGraph();
+      if (this.shouldRefreshVisualGraph())
+        void this.refreshVisualCitationGraph();
+    }
   }
 
   private applyMatchingNoteRemaps(
@@ -1194,6 +1244,131 @@ class Workbench {
     } catch {
       // Keep the last graph while the semantic service is unavailable.
     }
+  }
+
+  private shouldRefreshVisualGraph() {
+    return (
+      this.noscoFullAvailable &&
+      (this.visualCitationGraph !== null ||
+        this.allTabs.some((tab) => tab.kind === 'graph'))
+    );
+  }
+
+  private closeGraphTabs() {
+    const targets = this.panes.flatMap((pane) =>
+      pane.tabs
+        .filter((tab) => tab.kind === 'graph')
+        .map((tab) => ({ paneId: pane.id, tabId: tab.id })),
+    );
+    for (const { paneId, tabId } of targets) {
+      this.closeTab(paneId, tabId);
+    }
+  }
+
+  applyNoscoAvailability(availability: NoscoAvailability | null | undefined) {
+    const full = Boolean(
+      availability?.available && availability.modelMode === 'full',
+    );
+    this.noscoFullStatus = full ? 'available' : 'unavailable';
+    if (!full) {
+      this.visualGraphRequest++;
+      this.visualCitationGraph = null;
+      this.citationEnrichmentStatus = null;
+      this.closeGraphTabs();
+    } else if (this.snapshot && this.shouldRefreshVisualGraph()) {
+      void this.refreshVisualCitationGraph();
+    }
+  }
+
+  async refreshNoscoAvailability() {
+    const request = ++this.noscoRequest;
+    try {
+      const availability = await window.maple.semantic.checkAvailability();
+      if (request === this.noscoRequest) {
+        this.applyNoscoAvailability(availability);
+      }
+    } catch {
+      if (request === this.noscoRequest) {
+        this.applyNoscoAvailability(null);
+      }
+    }
+  }
+
+  async refreshVisualCitationGraph() {
+    if (!this.snapshot || !this.noscoFullAvailable) return;
+    const request = ++this.visualGraphRequest;
+    const generation = this.generation;
+    try {
+      const graph = await window.maple.semantic.getVisualCitationGraph();
+      if (
+        request === this.visualGraphRequest &&
+        generation === this.generation
+      ) {
+        this.visualCitationGraph = graph;
+      }
+    } catch {
+      // Keep the last visual graph if a transient read fails.
+    }
+  }
+
+  async enrichCitationGraph(options?: {
+    force?: boolean;
+    focusSourceId?: string;
+  }) {
+    const projectId = this.snapshot?.project.meta.id;
+    if (!projectId || !this.noscoFullAvailable) return;
+    const generation = this.generation;
+    this.citationEnrichmentStatus = {
+      projectId,
+      state: 'enriching',
+      message: 'Enriching citation graph…',
+    };
+    try {
+      const result = await window.maple.semantic.enrichCitationGraph(options);
+      if (generation !== this.generation) return;
+      this.citationEnrichmentStatus = result;
+      if (result.state === 'error' && result.error) {
+        this.notify(result.error, 'error');
+      } else {
+        await this.refreshVisualCitationGraph();
+      }
+    } catch (error) {
+      if (generation !== this.generation) return;
+      const message = errorMessage(error);
+      this.citationEnrichmentStatus = {
+        projectId,
+        state: 'error',
+        error: message,
+      };
+      this.notify(message, 'error');
+    }
+  }
+
+  async cancelCitationEnrichment() {
+    await window.maple.semantic.cancelCitationEnrichment().catch(() => {});
+  }
+
+  async promoteGraphNode(
+    payload: GraphImportPayload,
+  ): Promise<PromoteGraphNodeResult | null> {
+    const projectId = this.snapshot?.project.meta.id;
+    if (!projectId || !this.noscoFullAvailable) return null;
+    const generation = this.generation;
+    const result = await this.run(() =>
+      window.maple.semantic.promoteGraphNode({
+        projectId,
+        payload,
+      }),
+    );
+    if (!result || generation !== this.generation) return null;
+    this.notify(
+      result.created
+        ? 'Added paper to project'
+        : 'Paper is already in this project',
+      result.created ? 'success' : 'info',
+    );
+    await this.refreshVisualCitationGraph();
+    return result;
   }
 
   private acceptPdfImports(

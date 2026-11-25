@@ -37,6 +37,7 @@
     "chokidar": "^4.0.3",
     "clsx": "^2",
     "codemirror": "^6",
+    "d3-force": "^3.0.1",
     "lucide-svelte": "^1",
     "marked": "^18",
     "pdfjs-dist": "^6",
@@ -48,6 +49,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7",
     "@tailwindcss/vite": "^4",
+    "@types/d3-force": "^3.0.10",
     "@types/node": "^24",
     "electron": "^45.4.1",
     "electron-builder": "^26.18.0",

@@ -3,10 +3,15 @@ import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   buildCitationGraph,
+  buildVisualCitationGraph,
+  type CitationEnrichmentCache,
+  collectVisualCitationContexts,
   type SemanticPdfIndex,
   type SemanticSearchHit,
   SemanticSearchIndex,
   type SourceItem,
+  type VisualCitationContext,
+  type VisualCitationGraph,
 } from '@maple/shared';
 import type {
   ClipFigureInput,
@@ -34,9 +39,13 @@ const citationFields = [
   'title',
   'authors',
   'year',
+  'venue',
   'doi',
   'arxivId',
+  'pmid',
+  'pmcid',
   'isbn',
+  'collectionIds',
   'pdfPath',
   'pdfSha256',
 ] as const;
@@ -503,6 +512,74 @@ export class SemanticIndexService {
       return this.active;
     const project = await this.projects.getActiveProjectContext();
     return project ? this.useProject(project) : undefined;
+  }
+
+  async isFullNoscoAvailable(): Promise<boolean> {
+    const availability = await this.nosco.checkAvailability().catch(() => null);
+    return Boolean(
+      availability?.available && availability.modelMode === 'full',
+    );
+  }
+
+  async getVisualCitationGraph(
+    enrichment?: CitationEnrichmentCache | null,
+    expectedProjectId?: string,
+  ): Promise<VisualCitationGraph | null> {
+    if (!(await this.isFullNoscoAvailable())) return null;
+    const active = await this.currentIndex();
+    if (!active) return null;
+    if (expectedProjectId && active.projectId !== expectedProjectId) {
+      return null;
+    }
+    while (this.active === active) {
+      const revision = active.graphRevision;
+      const sources = [...active.sources.values()];
+      const entries = await Promise.all(
+        sources.map(async (source) => {
+          const index = await this.sourceIndex(active, source);
+          return index?.engine === 'nosco' ? [[source.id, index] as const] : [];
+        }),
+      );
+      if (this.active === active && revision === active.graphRevision) {
+        return buildVisualCitationGraph(
+          sources,
+          Object.fromEntries(entries.flat()),
+          enrichment,
+        );
+      }
+    }
+    return this.getVisualCitationGraph(enrichment, expectedProjectId);
+  }
+
+  async getCitationContexts(
+    fromSourceIds: string[],
+    targetNodeId: string,
+    enrichment?: CitationEnrichmentCache | null,
+  ): Promise<Record<string, VisualCitationContext[]>> {
+    if (!fromSourceIds.length) return {};
+    const graph = await this.getVisualCitationGraph(enrichment);
+    if (!graph) return {};
+    const active = await this.currentIndex();
+    if (!active) return {};
+    const targetNode = graph.nodes.find((node) => node.id === targetNodeId);
+    if (!targetNode) return {};
+    const entries = await Promise.all(
+      [...new Set(fromSourceIds)].map(async (fromSourceId) => {
+        const fromSource = active.sources.get(fromSourceId);
+        if (!fromSource) return [fromSourceId, []] as const;
+        const fromIndex = await this.sourceIndex(active, fromSource);
+        return [
+          fromSourceId,
+          collectVisualCitationContexts(
+            fromSource,
+            fromIndex,
+            targetNode,
+            enrichment,
+          ),
+        ] as const;
+      }),
+    );
+    return Object.fromEntries(entries);
   }
 
   async getCitationGraph(): Promise<ReturnType<typeof buildCitationGraph>> {

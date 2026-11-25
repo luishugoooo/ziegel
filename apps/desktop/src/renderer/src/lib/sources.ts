@@ -48,7 +48,7 @@ export function authorName(author: SourceAuthor) {
   );
 }
 
-export function authorYear(source: SourceItem) {
+export function authorYear(source: Pick<SourceItem, 'authors' | 'year'>) {
   const first = source.authors[0];
   return [first?.literal ?? first?.last, source.year].filter(Boolean).join(' ');
 }

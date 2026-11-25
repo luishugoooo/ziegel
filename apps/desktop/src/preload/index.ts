@@ -5,11 +5,15 @@ import {
   webUtils,
 } from 'electron';
 import {
+  CITATION_ENRICHMENT_UPDATED,
+  type CitationEnrichmentStatusEvent,
   EMBEDDINGS_STATUS_UPDATED,
   type EmbeddingsAvailability,
   type MapleApi,
   type MapleRequests,
+  NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
+  type NoscoAvailability,
   type NoteUpdatedEvent,
   PDF_FETCH_STATUS,
   type PdfFetchStatusEvent,
@@ -109,6 +113,11 @@ const maple: MapleApi = {
     getIndex: request('semantic', 'getIndex'),
     reindex: request('semantic', 'reindex'),
     getCitationGraph: request('semantic', 'getCitationGraph'),
+    getVisualCitationGraph: request('semantic', 'getVisualCitationGraph'),
+    getCitationContexts: request('semantic', 'getCitationContexts'),
+    enrichCitationGraph: request('semantic', 'enrichCitationGraph'),
+    cancelCitationEnrichment: request('semantic', 'cancelCitationEnrichment'),
+    promoteGraphNode: request('semantic', 'promoteGraphNode'),
     search: request('semantic', 'search'),
     checkEmbeddings: request('semantic', 'checkEmbeddings'),
     setEmbeddingsEnabled: request('semantic', 'setEmbeddingsEnabled'),
@@ -182,6 +191,13 @@ const maple: MapleApi = {
   events: {
     onSemanticIndexUpdated: (listener) =>
       subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
+    onNoscoAvailabilityUpdated: (listener) =>
+      subscribe<NoscoAvailability>(NOSCO_AVAILABILITY_UPDATED, listener),
+    onCitationEnrichmentUpdated: (listener) =>
+      subscribe<CitationEnrichmentStatusEvent>(
+        CITATION_ENRICHMENT_UPDATED,
+        listener,
+      ),
     onEmbeddingsStatusUpdated: (listener) =>
       subscribe<EmbeddingsAvailability>(EMBEDDINGS_STATUS_UPDATED, listener),
     onSourceUpgraded: (listener) =>

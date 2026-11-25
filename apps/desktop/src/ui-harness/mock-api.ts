@@ -1,14 +1,21 @@
 import {
   buildCitationGraph,
+  buildVisualCitationGraph,
+  type CitationEnrichmentCache,
   type Collection,
+  collectVisualCitationContexts,
+  createEmptyEnrichmentCache,
   createSourceNoteTemplate,
+  detectDuplicateOrPreprint,
   generateCitekey,
+  isBookCompatibleIsbnMatch,
   type PdfHighlight,
   type ProjectRegistryEntry,
   removeHighlightFromMarkdown,
   type SemanticPdfIndex,
   SemanticSearchIndex,
   type SourceItem,
+  sourceIdentifiers,
   syncSourceNoteMetadata,
   type TypstDiagnostic,
   type TypstEntryKind,
@@ -16,6 +23,7 @@ import {
   upsertHighlightInMarkdown,
 } from '@maple/shared';
 import type {
+  CitationEnrichmentStatusEvent,
   EmbeddingsAvailability,
   MapleApi,
   NoscoAvailability,
@@ -129,6 +137,10 @@ interface ListenerRegistry {
   projectUpdated: Set<(event: ProjectUpdatedEvent) => void>;
   noteUpdated: Set<(event: NoteUpdatedEvent) => void>;
   semanticIndexUpdated: Set<(event: SemanticIndexUpdatedEvent) => void>;
+  noscoAvailabilityUpdated: Set<(event: NoscoAvailability) => void>;
+  citationEnrichmentUpdated: Set<
+    (event: CitationEnrichmentStatusEvent) => void
+  >;
   embeddingsStatusUpdated: Set<(event: EmbeddingsAvailability) => void>;
   sourceUpgraded: Set<(event: SourceUpgradedEvent) => void>;
   pdfFetchStatus: Set<(event: PdfFetchStatusEvent) => void>;
@@ -233,10 +245,14 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
   const lspCalls: LspCallEntry[] = [];
   const failures = new Map<string, FailureRule>();
 
+  const enrichmentCaches = new Map<string, CitationEnrichmentCache>();
+
   const listeners: ListenerRegistry = {
     projectUpdated: new Set(),
     noteUpdated: new Set(),
     semanticIndexUpdated: new Set(),
+    noscoAvailabilityUpdated: new Set(),
+    citationEnrichmentUpdated: new Set(),
     embeddingsStatusUpdated: new Set(),
     sourceUpgraded: new Set(),
     pdfFetchStatus: new Set(),
@@ -1097,6 +1113,309 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             current.semanticIndices,
           );
         }),
+      getVisualCitationGraph: () =>
+        withLatency('semantic.getVisualCitationGraph', () => {
+          if (
+            !noscoAvailability.available ||
+            noscoAvailability.modelMode !== 'full'
+          ) {
+            return null;
+          }
+          const current = activeProject();
+          if (!current) return null;
+          return buildVisualCitationGraph(
+            current.project.sources,
+            current.semanticIndices,
+            enrichmentCaches.get(current.id),
+          );
+        }),
+      getCitationContexts: (fromSourceIds, targetNodeId) =>
+        withLatency('semantic.getCitationContexts', () => {
+          if (
+            !noscoAvailability.available ||
+            noscoAvailability.modelMode !== 'full'
+          ) {
+            return {};
+          }
+          const current = activeProject();
+          if (!current || !fromSourceIds.length) return {};
+          const cache = enrichmentCaches.get(current.id);
+          const graph = buildVisualCitationGraph(
+            current.project.sources,
+            current.semanticIndices,
+            cache,
+          );
+          const targetNode = graph.nodes.find((n) => n.id === targetNodeId);
+          if (!targetNode) return {};
+          return Object.fromEntries(
+            [...new Set(fromSourceIds)].map((fromSourceId) => {
+              const fromSource = current.project.sources.find(
+                (s) => s.id === fromSourceId,
+              );
+              return [
+                fromSourceId,
+                fromSource
+                  ? collectVisualCitationContexts(
+                      fromSource,
+                      current.semanticIndices[fromSourceId],
+                      targetNode,
+                      cache,
+                    )
+                  : [],
+              ];
+            }),
+          );
+        }),
+      enrichCitationGraph: () =>
+        withLatency('semantic.enrichCitationGraph', () => {
+          if (
+            !noscoAvailability.available ||
+            noscoAvailability.modelMode !== 'full'
+          ) {
+            throw new Error(
+              'Citation graph requires Nosco with fulltext models installed.',
+            );
+          }
+          const current = requireProject();
+          const cache =
+            enrichmentCaches.get(current.id) ?? createEmptyEnrichmentCache();
+          const ts = nowIso();
+          // Seed realistic OpenAlex work facts for the rich harness project.
+          const vance = current.project.sources.find(
+            (s) => s.id === 'src-vance-2025',
+          );
+          const knuth = current.project.sources.find(
+            (s) => s.id === 'src-knuth-1984',
+          );
+          const hauge = current.project.sources.find(
+            (s) => s.id === 'src-hauge-2024',
+          );
+          if (vance) cache.sourceAliases[vance.id] = 'W9001';
+          if (knuth) cache.sourceAliases[knuth.id] = 'W9002';
+          if (hauge) cache.sourceAliases[hauge.id] = 'W9003';
+          Object.assign(cache.works, {
+            W9001: {
+              openAlexId: 'W9001',
+              title: vance?.title ?? 'Literate Academic Workflows',
+              authors: vance?.authors ?? [],
+              year: '2025',
+              doi: vance?.doi,
+              citedByCount: 38,
+              referencedWorkIds: ['W9002', 'W9003', 'W9010', 'W9011', 'W9012'],
+              fetchedAt: ts,
+            },
+            W9002: {
+              openAlexId: 'W9002',
+              title: knuth?.title ?? 'Literate Programming',
+              authors: knuth?.authors ?? [],
+              year: '1984',
+              doi: knuth?.doi,
+              citedByCount: 4120,
+              referencedWorkIds: ['W9010', 'W9011', 'W9012'],
+              fetchedAt: ts,
+            },
+            W9003: {
+              openAlexId: 'W9003',
+              title: hauge?.title ?? 'Incremental Layout',
+              authors: hauge?.authors ?? [],
+              year: '2024',
+              arxivId: hauge?.arxivId,
+              citedByCount: 19,
+              referencedWorkIds: ['W9002', 'W9011'],
+              fetchedAt: ts,
+            },
+            W9010: {
+              openAlexId: 'W9010',
+              title: 'As We May Think',
+              authors: [{ first: 'Vannevar', last: 'Bush' }],
+              year: '1945',
+              venue: 'The Atlantic Monthly',
+              doi: '10.1145/227181.227186',
+              citedByCount: 9840,
+              referencedWorkIds: [],
+              fetchedAt: ts,
+            },
+            W9011: {
+              openAlexId: 'W9011',
+              title: 'Augmenting Human Intellect: A Conceptual Framework',
+              authors: [{ first: 'Douglas C.', last: 'Engelbart' }],
+              year: '1962',
+              venue: 'Stanford Research Institute',
+              doi: '10.21236/ad0289565',
+              citedByCount: 3650,
+              referencedWorkIds: ['W9010'],
+              fetchedAt: ts,
+            },
+            W9012: {
+              openAlexId: 'W9012',
+              title:
+                'Complex Information Processing: A File Structure for the Complex, the Changing and the Indeterminate',
+              authors: [{ first: 'Theodor H.', last: 'Nelson' }],
+              year: '1965',
+              venue: 'ACM National Conference',
+              doi: '10.1145/800197.806036',
+              citedByCount: 2890,
+              referencedWorkIds: ['W9010', 'W9011'],
+              fetchedAt: ts,
+            },
+            W9020: {
+              openAlexId: 'W9020',
+              title:
+                'Local-First Citation Graphs for Exploratory Literature Review',
+              authors: [
+                { first: 'Sonia', last: 'Alvarez' },
+                { first: 'Henrik', last: 'Lind' },
+              ],
+              year: '2026',
+              venue: 'CHI 2026',
+              doi: '10.1145/3613904.3719002',
+              citedByCount: 14,
+              referencedWorkIds: ['W9001', 'W9002', 'W9010'],
+              fetchedAt: ts,
+            },
+            W9021: {
+              openAlexId: 'W9021',
+              title:
+                'Reactive Document Toolchains for Computational Scholarship',
+              authors: [{ first: 'Mei', last: 'Zhou' }],
+              year: '2026',
+              venue: 'UIST 2026',
+              doi: '10.1145/3654777.3676410',
+              citedByCount: 9,
+              referencedWorkIds: ['W9001', 'W9003'],
+              fetchedAt: ts,
+            },
+          });
+          cache.bibResolutions['ext:doi:10.1145/227181.227186'] = {
+            openAlexId: 'W9010',
+            resolvedAt: ts,
+          };
+          cache.bibResolutions['ext:doi:10.21236/ad0289565'] = {
+            openAlexId: 'W9011',
+            resolvedAt: ts,
+          };
+          cache.bibResolutions['ext:doi:10.1145/800197.806036'] = {
+            openAlexId: 'W9012',
+            resolvedAt: ts,
+          };
+          cache.discoveries.project = {
+            seedIds: ['W9001', 'W9002', 'W9003'],
+            candidateIds: ['W9020', 'W9021'],
+            truncated: false,
+            fetchedAt: ts,
+          };
+          cache.lastEnrichedAt = ts;
+          enrichmentCaches.set(current.id, cache);
+          const status: CitationEnrichmentStatusEvent = {
+            projectId: current.id,
+            state: 'idle',
+            enrichedAt: cache.lastEnrichedAt,
+          };
+          for (const listener of listeners.citationEnrichmentUpdated) {
+            listener(status);
+          }
+          return status;
+        }),
+      cancelCitationEnrichment: () =>
+        withLatency('semantic.cancelCitationEnrichment', () => undefined),
+      promoteGraphNode: (input) =>
+        withLatency('semantic.promoteGraphNode', () => {
+          if (
+            !noscoAvailability.available ||
+            noscoAvailability.modelMode !== 'full'
+          ) {
+            throw new Error(
+              'Citation graph requires Nosco with fulltext models installed.',
+            );
+          }
+          const current = requireProject();
+          if (current.id !== input.projectId) {
+            throw new Error('The target project is no longer active.');
+          }
+          const { openAlexId, pdfUrl: _pdfUrl, ...fields } = input.payload;
+          const cache =
+            enrichmentCaches.get(current.id) ?? createEmptyEnrichmentCache();
+          if (openAlexId) {
+            const aliasMatch = Object.entries(cache.sourceAliases).find(
+              ([, oa]) => oa === openAlexId,
+            );
+            const existingByAlias = aliasMatch
+              ? current.project.sources.find((s) => s.id === aliasMatch[0])
+              : undefined;
+            if (existingByAlias) {
+              return {
+                source: structuredClone(existingByAlias),
+                created: false,
+              };
+            }
+          }
+          const candIds = sourceIdentifiers(fields);
+          const exactExisting = current.project.sources.find((existing) => {
+            const ids = sourceIdentifiers(existing);
+            return Boolean(
+              (candIds.DOI && ids.DOI === candIds.DOI) ||
+                (candIds.arXiv && ids.arXiv === candIds.arXiv) ||
+                (candIds.PMID && ids.PMID === candIds.PMID) ||
+                (candIds.PMCID && ids.PMCID === candIds.PMCID) ||
+                (candIds.ISBN &&
+                  ids.ISBN === candIds.ISBN &&
+                  isBookCompatibleIsbnMatch(fields, existing)),
+            );
+          });
+          if (exactExisting) {
+            return { source: structuredClone(exactExisting), created: false };
+          }
+          const dup = detectDuplicateOrPreprint(
+            { ...fields, isbn: undefined },
+            current.project.sources,
+          );
+          if (
+            dup &&
+            (dup.confidence === 'exact' || dup.confidence === 'high')
+          ) {
+            const matched = current.project.sources.find(
+              (s) => s.id === dup.existingSourceId,
+            );
+            if (matched) {
+              return { source: structuredClone(matched), created: false };
+            }
+          }
+          const timestamp = nowIso();
+          const source: SourceItem = {
+            id: nextId('src'),
+            citekey: generateCitekey(
+              {
+                title: fields.title,
+                authors: fields.authors ?? [],
+                year: fields.year,
+              },
+              current.project.sources.map((s) => s.citekey),
+            ),
+            type: fields.type ?? 'misc',
+            title: fields.title,
+            authors: fields.authors ?? [],
+            year: fields.year,
+            venue: fields.venue,
+            doi: fields.doi,
+            arxivId: fields.arxivId,
+            pmid: fields.pmid,
+            pmcid: fields.pmcid,
+            isbn: fields.isbn,
+            url: fields.url,
+            tags: [],
+            collectionIds: [],
+            highlights: [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          current.project.sources = [...current.project.sources, source];
+          if (openAlexId) {
+            cache.sourceAliases[source.id] = openAlexId;
+            enrichmentCaches.set(current.id, cache);
+          }
+          emitProjectUpdated(buildProjectSnapshot(current));
+          return { source: structuredClone(source), created: true };
+        }),
       search: (query, zones) =>
         withLatency('semantic.search', () => {
           const current = activeProject();
@@ -1781,6 +2100,9 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           for (const listener of listeners.toolchainProgress) {
             listener({ tool, stage: 'done', message: 'Installed' });
           }
+          for (const listener of listeners.noscoAvailabilityUpdated) {
+            listener(structuredClone(noscoAvailability));
+          }
           return structuredClone(
             noscoAvailability,
           ) as ToolchainInstallResultMap[T];
@@ -1817,6 +2139,9 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
             modelMode: 'none',
             managed: true,
           };
+          for (const listener of listeners.noscoAvailabilityUpdated) {
+            listener(structuredClone(noscoAvailability));
+          }
         }),
 
       onProgress: (listener) =>
@@ -1869,6 +2194,10 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     events: {
       onSemanticIndexUpdated: (listener) =>
         subscribeTo(listeners.semanticIndexUpdated, listener),
+      onNoscoAvailabilityUpdated: (listener) =>
+        subscribeTo(listeners.noscoAvailabilityUpdated, listener),
+      onCitationEnrichmentUpdated: (listener) =>
+        subscribeTo(listeners.citationEnrichmentUpdated, listener),
       onEmbeddingsStatusUpdated: (listener) =>
         subscribeTo(listeners.embeddingsStatusUpdated, listener),
       onSourceUpgraded: (listener) =>

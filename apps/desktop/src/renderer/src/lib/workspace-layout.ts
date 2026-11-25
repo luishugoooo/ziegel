@@ -11,7 +11,8 @@ export type Tab =
   | { kind: 'pdf' | 'source'; sourceId: string }
   | { kind: 'note'; notePath: string }
   | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
-  | { kind: 'library' };
+  | { kind: 'library' }
+  | { kind: 'graph' };
 
 export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
 
@@ -393,6 +394,7 @@ export interface LoadedWorkspaceLayout {
 
 export function loadWorkspaceLayout(
   snapshot: ProjectSnapshot,
+  options?: { includeGraph?: boolean },
 ): LoadedWorkspaceLayout | undefined {
   try {
     const stored = localStorage.getItem(storageKey(snapshot.project.meta.id));
@@ -404,6 +406,7 @@ export function loadWorkspaceLayout(
 
     const available: Tab[] = [
       { kind: 'library' },
+      ...(options?.includeGraph === false ? [] : [{ kind: 'graph' as const }]),
       ...snapshot.project.sources.flatMap<Tab>(({ id }) => [
         { kind: 'pdf', sourceId: id },
         { kind: 'source', sourceId: id },

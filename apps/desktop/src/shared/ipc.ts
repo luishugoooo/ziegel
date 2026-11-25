@@ -1,6 +1,7 @@
 import type {
   Collection,
   ConnectorStatusResponse,
+  GraphImportPayload,
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
@@ -17,6 +18,8 @@ import type {
   TypstEntryKind,
   TypstFileSummary,
   TypstFolderSummary,
+  VisualCitationContext,
+  VisualCitationGraph,
 } from '@maple/shared';
 
 export interface ProjectSnapshot {
@@ -302,6 +305,24 @@ export interface ClipFigureResult {
   notePath: string;
 }
 
+export interface CitationEnrichmentStatusEvent {
+  projectId: string;
+  state: 'idle' | 'enriching' | 'error';
+  message?: string;
+  enrichedAt?: string;
+  error?: string;
+}
+
+export interface PromoteGraphNodeInput {
+  projectId: string;
+  payload: GraphImportPayload;
+}
+
+export interface PromoteGraphNodeResult {
+  source: SourceItem;
+  created: boolean;
+}
+
 export type NativeDragTarget =
   | { kind: 'source'; sourceId: string }
   | { kind: 'note'; path: string }
@@ -375,6 +396,19 @@ export interface MapleApi {
     getIndex(sourceId: string): Promise<SemanticPdfIndex | null>;
     reindex(sourceId: string): Promise<SemanticPdfIndex | null>;
     getCitationGraph(): Promise<ProjectCitationGraph>;
+    getVisualCitationGraph(): Promise<VisualCitationGraph | null>;
+    getCitationContexts(
+      fromSourceIds: string[],
+      targetNodeId: string,
+    ): Promise<Record<string, VisualCitationContext[]>>;
+    enrichCitationGraph(options?: {
+      force?: boolean;
+      focusSourceId?: string;
+    }): Promise<CitationEnrichmentStatusEvent>;
+    cancelCitationEnrichment(): Promise<void>;
+    promoteGraphNode(
+      input: PromoteGraphNodeInput,
+    ): Promise<PromoteGraphNodeResult>;
     search(
       query: string,
       zones?: SemanticSearchHit['zone'][],
@@ -500,6 +534,12 @@ export interface MapleApi {
     onSemanticIndexUpdated(
       listener: (event: SemanticIndexUpdatedEvent) => void,
     ): () => void;
+    onNoscoAvailabilityUpdated(
+      listener: (event: NoscoAvailability) => void,
+    ): () => void;
+    onCitationEnrichmentUpdated(
+      listener: (event: CitationEnrichmentStatusEvent) => void,
+    ): () => void;
     onEmbeddingsStatusUpdated(
       listener: (event: EmbeddingsAvailability) => void,
     ): () => void;
@@ -536,6 +576,8 @@ export const PROJECT_UPDATED = 'maple:project-updated';
 export const NOTE_UPDATED = 'maple:note-updated';
 
 export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
+export const NOSCO_AVAILABILITY_UPDATED = 'maple:nosco-availability-updated';
+export const CITATION_ENRICHMENT_UPDATED = 'maple:citation-enrichment-updated';
 export const SOURCE_UPGRADED = 'maple:source-upgraded';
 export const PDF_FETCH_STATUS = 'maple:pdf-fetch-status';
 export const TOOLCHAIN_PROGRESS = 'maple:toolchain-progress';

@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Collection, NoteSummary } from '@maple/shared';
   import { Tooltip } from 'bits-ui';
-  import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings } from 'lucide-svelte';
+  import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings, Share2 } from 'lucide-svelte';
   import { onMount } from 'svelte';
+  import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
   import SetupScreen from './components/layout/SetupScreen.svelte';
@@ -98,6 +99,7 @@
     setupRequest += 1;
     setupPhase = 'done';
     if (installed) workbench.notify('Nosco installed', 'success');
+    void workbench.refreshNoscoAvailability();
   }
 
   $effect(() => {
@@ -377,6 +379,7 @@
         { label: 'Close pane', icon: Columns2, action: () => workbench.closePane(workbench.focusedPaneId) },
       ] : []),
       { label: 'Open library table', icon: Library, action: () => workbench.openTab({ kind: 'library' }) },
+      ...(workbench.noscoFullAvailable ? [{ label: 'Open citation graph', icon: Share2, action: () => workbench.openTab({ kind: 'graph' }) }] : []),
       ...(activeTab?.kind === 'typst' ? [{
         label: 'Format Typst document', icon: FileCode2,
         action: () => { if (activeTab?.kind === 'typst') workbench.requestTypstFormat(activeTab.filePath); },
@@ -606,6 +609,7 @@
               {#if source}<SourceInspector {source} />{/if}
             {/snippet}
             {#snippet renderLibrary()}<LibraryTable />{/snippet}
+            {#snippet renderGraph()}<CitationGraphView />{/snippet}
           </SplitWorkbench>
         </main>
       {/key}
