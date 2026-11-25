@@ -15,6 +15,7 @@
 ## Design
 - Keep it compact and quiet, avoid clutter (non-exhaustive examples: excessive subtitles, unnecessary badges)
 - Make it tastefully maple-themed
+- Good UI does not need explanations. If it does, it either needs a very good reason or should be reevaluated.
 
 ## Principles
 - Maple is always striving to be the best academic workspace that ever existed

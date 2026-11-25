@@ -10,7 +10,6 @@
 - Make small changes directly yourself.
 
 ### Consultanting (Big and expensive models that should be consulted before making very complex, extensive and codebase-wide changes -> sparingly!)
-- Opus 5.5 High
 - Astra 6.2 High
 
 ### Complex Implementation (Smart models that do large implementation and investigation tasks)

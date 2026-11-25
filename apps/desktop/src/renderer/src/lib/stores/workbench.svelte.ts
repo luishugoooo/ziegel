@@ -326,9 +326,13 @@ class Workbench {
       this.applyNoscoAvailability(availability);
     });
     const offEnrichment = api.events.onCitationEnrichmentUpdated?.((event) => {
-      if (event.projectId !== this.snapshot?.project.meta.id) return;
+      if (
+        event.projectId !== this.snapshot?.project.meta.id ||
+        !this.noscoFullAvailable
+      )
+        return;
       this.citationEnrichmentStatus = event;
-      if (event.state !== 'enriching' && this.noscoFullAvailable) {
+      if (event.state === 'idle') {
         void this.refreshVisualCitationGraph();
       }
     });
@@ -1313,12 +1317,21 @@ class Workbench {
     }
   }
 
-  async enrichCitationGraph(options?: {
+  async enrichCitationGraph({
+    quiet,
+    ...options
+  }: {
     force?: boolean;
     focusSourceId?: string;
-  }) {
+    quiet?: boolean;
+  } = {}) {
     const projectId = this.snapshot?.project.meta.id;
-    if (!projectId || !this.noscoFullAvailable) return;
+    if (
+      !projectId ||
+      !this.noscoFullAvailable ||
+      this.citationEnrichmentStatus?.state === 'enriching'
+    )
+      return;
     const generation = this.generation;
     this.citationEnrichmentStatus = {
       projectId,
@@ -1327,27 +1340,23 @@ class Workbench {
     };
     try {
       const result = await window.maple.semantic.enrichCitationGraph(options);
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || !this.noscoFullAvailable) return;
       this.citationEnrichmentStatus = result;
-      if (result.state === 'error' && result.error) {
-        this.notify(result.error, 'error');
+      if (result.state === 'error') {
+        if (!quiet && result.error) this.notify(result.error, 'error');
       } else {
         await this.refreshVisualCitationGraph();
       }
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || !this.noscoFullAvailable) return;
       const message = errorMessage(error);
       this.citationEnrichmentStatus = {
         projectId,
         state: 'error',
         error: message,
       };
-      this.notify(message, 'error');
+      if (!quiet) this.notify(message, 'error');
     }
-  }
-
-  async cancelCitationEnrichment() {
-    await window.maple.semantic.cancelCitationEnrichment().catch(() => {});
   }
 
   async promoteGraphNode(

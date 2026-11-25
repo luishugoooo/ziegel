@@ -9,6 +9,7 @@
   import {
     BookOpen,
     ChevronDown,
+    CircleAlert,
     ExternalLink,
     Globe,
     List,
@@ -16,7 +17,6 @@
     Maximize2,
     Pencil,
     Plus,
-    RefreshCw,
     Search,
     X,
   } from 'lucide-svelte';
@@ -49,7 +49,6 @@
   let stageHeight = $state(0);
 
   let collectionId = $state('');
-  let thresholdOverride = $state<number | null>(null);
   let thresholdAfterPromotion = $state.raw<{
     collectionId: string;
     roleFilter: GraphRoleFilter;
@@ -94,9 +93,20 @@
   );
   let enrichmentStatus = $derived(workbench.citationEnrichmentStatus);
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
+  let enrichedAt = $derived(graph?.enrichedAt);
+  let enrichmentError = $derived(enrichmentStatus?.state === 'error');
+  let enrichmentAction = $derived(
+    enrichmentError ? 'Retry OpenAlex enrichment' : 'Refresh OpenAlex data',
+  );
+  let enrichmentTitle = $derived(
+    enrichmentError && enrichmentStatus?.error
+      ? `${enrichmentAction} · ${enrichmentStatus.error}`
+      : enrichedAt
+        ? `${enrichmentAction} · Last updated ${new Date(enrichedAt).toLocaleString()}`
+        : enrichmentAction,
+  );
 
   let effectiveThreshold = $derived.by(() => {
-    if (thresholdOverride !== null) return thresholdOverride;
     if (
       thresholdAfterPromotion?.collectionId === collectionId &&
       thresholdAfterPromotion.roleFilter === roleFilter
@@ -206,17 +216,12 @@
     });
   });
 
-  let unindexedPdfCount = $derived(
-    (graph?.nodes ?? []).filter(
-      (node): node is ProjectGraphNode =>
-        node.kind === 'project' && node.hasPdf && !node.hasNoscoIndex,
-    ).length,
-  );
-
-  // Load visual graph whenever Nosco fulltext is available and graph hasn't been fetched.
   $effect(() => {
-    if (workbench.noscoFullAvailable && workbench.snapshot && !workbench.visualCitationGraph) {
-      void workbench.refreshVisualCitationGraph();
+    if (!workbench.noscoFullAvailable || !workbench.snapshot) return;
+    if (!graph) {
+      untrack(() => void workbench.refreshVisualCitationGraph());
+    } else if (!enrichmentStatus && graph.nodes.some((node) => node.kind === 'project')) {
+      untrack(() => void workbench.enrichCitationGraph({ quiet: true }));
     }
   });
 
@@ -486,24 +491,7 @@
       </div>
     {/if}
 
-    <div class="relative flex items-center">
-      <select
-        aria-label="External paper filter"
-        class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        value={String(effectiveThreshold)}
-        onchange={(event) => {
-          thresholdOverride = Number(event.currentTarget.value);
-        }}
-      >
-        <option value="3">Linked to ≥3 papers</option>
-        <option value="2">Linked to ≥2 papers</option>
-        <option value="1">Linked to ≥1 paper</option>
-        <option value="0">Project papers only</option>
-      </select>
-      <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
-    </div>
-
-    {#if hasDerivativeNodes && effectiveThreshold > 0}
+    {#if hasDerivativeNodes}
       <div class="relative flex items-center">
         <select
           aria-label="Filter external paper direction"
@@ -554,21 +542,23 @@
 
     <div class="ml-auto flex items-center gap-1">
       {#if enriching}
-        <span class="text-muted-foreground">{enrichmentStatus?.message ?? 'Enriching…'}</span>
-        <Button size="sm" variant="outline" onclick={() => void workbench.cancelCitationEnrichment()}>
-          <LoaderCircle size={12} class="animate-spin" /> Cancel
-        </Button>
-      {:else}
+        {@const message = enrichmentStatus?.message ?? 'Checking OpenAlex…'}
+        <span class="grid size-6 place-items-center text-muted-foreground" role="status" title={message}>
+          <LoaderCircle size={14} aria-hidden="true" class="animate-spin motion-reduce:animate-none" />
+          <span class="sr-only">{message}</span>
+        </span>
+      {:else if enrichmentError || enrichedAt}
         <Button
-          size="sm"
-          variant="outline"
-          title={graph?.enrichedAt ? `Last enriched ${new Date(graph.enrichedAt).toLocaleString()}` : 'Fetch citing works & citation counts from OpenAlex'}
-          onclick={() => void workbench.enrichCitationGraph({ force: Boolean(graph?.enrichedAt) })}
+          size="icon"
+          class="text-muted-foreground"
+          title={enrichmentTitle}
+          aria-label={enrichmentAction}
+          onclick={() => void workbench.enrichCitationGraph({ force: Boolean(enrichedAt && !enrichmentError), quiet: true })}
         >
-          {#if graph?.enrichedAt}
-            <RefreshCw size={12} strokeWidth={1.75} /> Refresh online
+          {#if enrichmentError}
+            <CircleAlert size={14} strokeWidth={1.75} />
           {:else}
-            <Globe size={12} strokeWidth={1.75} /> Enrich online
+            <Globe size={14} strokeWidth={1.75} />
           {/if}
         </Button>
       {/if}
@@ -640,11 +630,8 @@
           Loading citation graph…
         </div>
       {:else if !layout.nodes.length}
-        <div class="grid h-full place-content-center justify-items-center gap-2 px-6 text-center text-xs text-muted-foreground">
+        <div class="grid h-full place-content-center px-6 text-center text-xs text-muted-foreground">
           <p>No papers match the current filter.</p>
-          {#if effectiveThreshold > 1}
-            <Button size="sm" variant="outline" onclick={() => { thresholdOverride = 1; }}>Show all referenced papers</Button>
-          {/if}
         </div>
       {:else}
         <canvas
@@ -663,21 +650,6 @@
           ondblclick={handleDoubleClick}
         ></canvas>
       {/if}
-
-      <div class="pointer-events-none absolute bottom-2.5 left-3 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-        <span class="inline-flex items-center gap-1.5">
-          <span class="size-2 rounded-full bg-foreground"></span> In project
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <span class="size-2 rounded-full border border-dashed border-muted-foreground bg-background"></span> Missing
-        </span>
-        {#if unindexedPdfCount > 0}
-          <span>{unindexedPdfCount} PDF{unindexedPdfCount === 1 ? '' : 's'} not yet indexed</span>
-        {/if}
-        {#if graph?.enrichmentTruncated}
-          <span>Citing works capped to top matches</span>
-        {/if}
-      </div>
 
       {#if selectedNode}
         <aside
