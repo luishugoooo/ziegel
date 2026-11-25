@@ -404,3 +404,88 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   enrichment.dispose();
   await projects.closeProject();
 });
+
+test('defaultExternalThreshold adapts from ≥1 to ≥2 to ≥3 based on graph density', () => {
+  const makeProjectNode = (id: string, refs = 10) => ({
+    kind: 'project' as const,
+    id,
+    sourceId: id,
+    citekey: id,
+    title: `Paper ${id}`,
+    authors: [{ last: 'Author' }],
+    collectionIds: [],
+    hasPdf: true,
+    hasNoscoIndex: true,
+    inProjectCitedByCount: 0,
+    inProjectRefCount: refs,
+  });
+  const makeExtNode = (id: string, citedByProjectIds: string[]) => ({
+    kind: 'external' as const,
+    id,
+    title: `External ${id}`,
+    authors: [{ last: 'Ref' }],
+    role: 'prior' as const,
+    citedByProjectIds,
+    citesProjectIds: [],
+    aliases: [],
+    importPayload: { title: `External ${id}`, authors: [{ last: 'Ref' }] },
+  });
+
+  // 2 papers with disjoint references -> falls back to ≥1.
+  expect(
+    defaultExternalThreshold(
+      {
+        nodes: [
+          makeProjectNode('p1'),
+          makeProjectNode('p2'),
+          makeExtNode('e1', ['p1']),
+        ],
+        edges: [],
+        similarityEdges: [],
+      },
+      '',
+    ),
+  ).toBe(1);
+
+  // Small shared overlap -> defaults to ≥2.
+  expect(
+    defaultExternalThreshold(
+      {
+        nodes: [
+          makeProjectNode('p1'),
+          makeProjectNode('p2'),
+          makeProjectNode('p3'),
+          ...Array.from({ length: 10 }, (_, i) =>
+            makeExtNode(`e${i}`, ['p1', 'p2']),
+          ),
+        ],
+        edges: [],
+        similarityEdges: [],
+      },
+      '',
+    ),
+  ).toBe(2);
+
+  // Dense multi-paper graph (>35 at ≥2 and >=5 at ≥3) -> automatically raises default to ≥3.
+  expect(
+    defaultExternalThreshold(
+      {
+        nodes: [
+          makeProjectNode('p1'),
+          makeProjectNode('p2'),
+          makeProjectNode('p3'),
+          makeProjectNode('p4'),
+          ...Array.from({ length: 34 }, (_, i) =>
+            makeExtNode(`e2-${i}`, ['p1', 'p2']),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            makeExtNode(`e3-${i}`, ['p1', 'p2', 'p3']),
+          ),
+        ],
+        edges: [],
+        similarityEdges: [],
+      },
+      '',
+    ),
+  ).toBe(3);
+});

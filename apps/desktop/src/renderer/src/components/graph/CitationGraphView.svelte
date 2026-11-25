@@ -81,7 +81,8 @@
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
 
   let effectiveThreshold = $derived(
-    thresholdOverride ?? defaultExternalThreshold(graph, collectionId),
+    thresholdOverride ??
+      defaultExternalThreshold(graph, collectionId, roleFilter),
   );
 
   let hasDerivativeNodes = $derived(
@@ -459,16 +460,17 @@
     {/if}
 
     <select
-      aria-label="Missing papers threshold"
+      aria-label="External paper filter"
       class="h-6 rounded-sm border border-border bg-background px-1.5 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
       value={String(effectiveThreshold)}
       onchange={(event) => {
         thresholdOverride = Number(event.currentTarget.value);
       }}
     >
-      <option value="2">Shared missing (≥2)</option>
-      <option value="1">All referenced (≥1)</option>
-      <option value="0">In-project only</option>
+      <option value="3">Linked to ≥3 papers</option>
+      <option value="2">Linked to ≥2 papers</option>
+      <option value="1">Linked to ≥1 paper</option>
+      <option value="0">Project papers only</option>
     </select>
 
     {#if hasDerivativeNodes && effectiveThreshold > 0}

@@ -120,9 +120,13 @@ function scopedProjectIds(
   return ids;
 }
 
+const DENSE_THRESHOLD_EXTERNAL_LIMIT = 35;
+const MIN_SHARED3_FOR_DEFAULT = 5;
+
 export function defaultExternalThreshold(
   graph: VisualCitationGraph | null,
   collectionId: string,
+  roleFilter: GraphRoleFilter = 'all',
 ): number {
   if (!graph) return 1;
   const scope = scopedProjectIds(graph, collectionId);
@@ -133,7 +137,25 @@ export function defaultExternalThreshold(
       papersWithEdges++;
     }
   }
-  return papersWithEdges >= 2 ? 2 : 1;
+  if (papersWithEdges < 2) return 1;
+
+  let countAt2 = 0;
+  let countAt3 = 0;
+  for (const node of graph.nodes) {
+    if (node.kind !== 'external') continue;
+    if (!matchesRoleFilter(node.role, roleFilter)) continue;
+    const links = externalScopedLinkCount(node, scope, roleFilter);
+    if (links >= 2) countAt2++;
+    if (links >= 3) countAt3++;
+  }
+  if (countAt2 === 0) return 1;
+  if (
+    countAt2 > DENSE_THRESHOLD_EXTERNAL_LIMIT &&
+    countAt3 >= MIN_SHARED3_FOR_DEFAULT
+  ) {
+    return 3;
+  }
+  return 2;
 }
 
 function externalScopedLinkCount(
