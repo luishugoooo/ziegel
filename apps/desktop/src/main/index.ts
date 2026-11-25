@@ -141,7 +141,7 @@ function createWindow() {
     minHeight: 640,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'darwin'
-      ? { trafficLightPosition: { x: 14, y: 12 } }
+      ? { trafficLightPosition: { x: 14, y: 10 } }
       : { titleBarOverlay: titleBarColors(nativeTheme.shouldUseDarkColors) }),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1612' : '#fbf9f5',
     show: false,

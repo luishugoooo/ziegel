@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { SourceItem } from '@ziegel/shared';
   import { untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
   import { ArrowDown, ArrowUp, BookOpen, NotebookText, Pencil } from 'lucide-svelte';
@@ -8,7 +9,9 @@
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
-  import { menuItem, menuSurface } from '../ui/utils';
+  import { cn, menuItem, menuSurface } from '../ui/utils';
+
+  let { deleteSource }: { deleteSource: (source: SourceItem) => void } = $props();
 
   const columns = [{ key: 'title', label: 'Title' }, { key: 'author', label: 'Author' }, { key: 'year', label: 'Year' }] as const;
   type SortKey = typeof columns[number]['key'];
@@ -146,6 +149,8 @@
                 <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => void workbench.run(() => window.ziegel.sources.revealPdf(row.source.id))}>Reveal in folder</ContextMenu.Item>
+                <ContextMenu.Separator class="my-1 h-px bg-border" />
+                <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteSource(row.source)}>Delete source…</ContextMenu.Item>
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>

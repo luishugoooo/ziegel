@@ -7,8 +7,8 @@
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
 
-  let { source, level, collectionId, trail }:
-    { source: SourceItem; level: number; collectionId?: string; trail?: string } = $props();
+  let { source, level, collectionId, trail, deleteSource }:
+    { source: SourceItem; level: number; collectionId?: string; trail?: string; deleteSource: (source: SourceItem) => void } = $props();
   let selected = $derived(
     workbench.activeTab &&
       'sourceId' in workbench.activeTab &&
@@ -74,6 +74,8 @@
       {#each actions as item (item.label)}
         <ContextMenu.Item class={menuItem} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
       {/each}
+      <ContextMenu.Separator class="my-1 h-px bg-border" />
+      <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteSource(source)}>Delete source…</ContextMenu.Item>
     </ContextMenu.Content>
   </ContextMenu.Portal>
 </ContextMenu.Root>

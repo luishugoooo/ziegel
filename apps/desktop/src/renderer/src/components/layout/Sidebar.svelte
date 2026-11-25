@@ -8,7 +8,7 @@
 </script>
 
 <script lang="ts">
-  import type { Collection, NoteSummary } from '@ziegel/shared';
+  import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu } from 'bits-ui';
   import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
@@ -51,6 +51,7 @@
     importPdf,
     newCollection,
     deleteCollection,
+    deleteSource,
     newDocument,
     newTypstFile,
     newTypstFolder,
@@ -64,6 +65,7 @@
     importPdf: () => void;
     newCollection: (request: CollectionDialogRequest) => void;
     deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
+    deleteSource: (source: SourceItem) => void;
     newDocument: (kind: 'notes' | 'typst', collectionId?: string) => void;
     newTypstFile: (parentFolder?: string) => void;
     newTypstFolder: (parentFolder?: string) => void;
@@ -394,7 +396,7 @@
         {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
       {/each}
       {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
-        <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
+        <SidebarSourceRow {source} {deleteSource} level={level + 1} collectionId={collection.id} />
       {/each}
     </div>
   {/if}
@@ -705,7 +707,7 @@
               {/if}
               {#if query.trim()}
                 {#each queryResults as source (source.id)}
-                  <SidebarSourceRow {source} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
+                  <SidebarSourceRow {source} {deleteSource} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
                 {:else}
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
@@ -714,7 +716,7 @@
                   {@render collectionRow(collection, 0, [])}
                 {/each}
                 {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
-                  <SidebarSourceRow {source} level={0} />
+                  <SidebarSourceRow {source} {deleteSource} level={0} />
                 {/each}
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}

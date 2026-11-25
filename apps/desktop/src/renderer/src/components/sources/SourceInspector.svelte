@@ -7,11 +7,10 @@
   import { documentSave } from '../notes/document-save';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
-  import Dialog from '../ui/Dialog.svelte';
   import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from './SourceFields.svelte';
   import type { SourceUpdateFields } from '../../../../shared/ipc';
 
-  let { source }: { source: SourceItem } = $props();
+  let { source, deleteSource }: { source: SourceItem; deleteSource: (source: SourceItem) => void } = $props();
   const currentSource = () => source;
   const initial = currentSource();
   let original = initial;
@@ -19,7 +18,6 @@
   let draft = $state(sourceDraft(initial));
   let selected = $state([...initial.collectionIds]);
   let busy = $state(false);
-  let confirmDelete = $state(false);
   let collections = $derived(workbench.snapshot?.project.collections ?? []);
   let projectSources = $derived(new Map(
     workbench.snapshot?.project.sources.map((item) => [item.id, item]) ?? [],
@@ -160,12 +158,6 @@
     if (!result?.upgraded) workbench.notify('Metadata already up to date');
     else workbench.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
   }
-
-  async function remove() {
-    await window.ziegel.sources.delete(source.id);
-    confirmDelete = false;
-    workbench.notify('Source deleted', 'success');
-  }
 </script>
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
@@ -243,7 +235,7 @@
       </section>
     {/if}
     <div class="flex items-center justify-between gap-2 border-t pt-3">
-      <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => { confirmDelete = true; }}>Delete source…</Button>
+      <Button class="text-destructive hover:text-destructive" disabled={busy} onclick={() => deleteSource(source)}>Delete source…</Button>
       <div class="flex items-center gap-2">
         <span role="status" class="text-xs {saveError ? 'text-destructive' : 'text-muted-foreground'}">
           {saveError || (dirty ? 'Saving…' : '')}
@@ -253,11 +245,3 @@
     </div>
   </form>
 </div>
-
-<Dialog bind:open={confirmDelete} title="Delete source?" {busy}>
-  <p class="break-words">Delete “{source.title}” from this project?</p>
-  <div class="flex justify-end gap-2">
-    <Button variant="outline" disabled={busy} onclick={() => { confirmDelete = false; }}>Cancel</Button>
-    <Button variant="destructive" disabled={busy} onclick={() => void perform(remove)}>Delete source</Button>
-  </div>
-</Dialog>

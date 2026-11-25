@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Collection, NoteSummary } from '@ziegel/shared';
+  import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
   import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings, Share2 } from 'lucide-svelte';
   import { onMount } from 'svelte';
@@ -64,6 +64,9 @@
   let collectionToDelete = $state<{ collection: Collection; kind: 'sources' | 'notes' } | null>(null);
   let confirmCollectionDelete = $state(false);
   let deletingCollection = $state(false);
+  let sourceToDelete = $state<{ source: SourceItem; projectKey: string } | null>(null);
+  let confirmSourceDelete = $state(false);
+  let deletingSource = $state(false);
   let noteToDelete = $state<NoteSummary | null>(null);
   let confirmNoteDelete = $state(false);
   let deletingNote = $state(false);
@@ -237,6 +240,27 @@
     deletingCollection = false;
   }
 
+  function deleteSource(source: SourceItem) {
+    sourceToDelete = { source, projectKey: workbench.projectKey };
+    confirmSourceDelete = true;
+  }
+
+  async function removeSource() {
+    const target = sourceToDelete;
+    if (!target || deletingSource) return;
+    if (target.projectKey !== workbench.projectKey) {
+      confirmSourceDelete = false;
+      return;
+    }
+    deletingSource = true;
+    await workbench.run(async () => {
+      await window.ziegel.sources.delete(target.source.id);
+      confirmSourceDelete = false;
+      workbench.notify('Source deleted', 'success');
+    });
+    deletingSource = false;
+  }
+
   function renameNote(note: NoteSummary) {
     const initial = note.path.slice('notes/'.length).replace(/\.md$/i, '');
     requestName('Rename note', 'Note name', 'Rename', initial, async (value) => {
@@ -400,6 +424,7 @@
         nameOpen ||
         confirmCollectionDelete ||
         confirmNoteDelete ||
+        confirmSourceDelete ||
         confirmTypstDelete ||
         document.querySelector('[role="dialog"][data-state="open"]'),
     );
@@ -534,6 +559,7 @@
               {importPdf}
               {newCollection}
               {deleteCollection}
+              {deleteSource}
               {newDocument}
               {newTypstFile}
               {newTypstFolder}
@@ -606,9 +632,9 @@
             {/snippet}
             {#snippet renderSource(sourceId)}
               {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
-              {#if source}<SourceInspector {source} />{/if}
+              {#if source}<SourceInspector {source} {deleteSource} />{/if}
             {/snippet}
-            {#snippet renderLibrary()}<LibraryTable />{/snippet}
+            {#snippet renderLibrary()}<LibraryTable {deleteSource} />{/snippet}
             {#snippet renderGraph()}<CitationGraphView />{/snippet}
           </SplitWorkbench>
         </main>
@@ -645,6 +671,13 @@
     <div class="flex justify-end gap-2">
       <Button variant="outline" disabled={deletingCollection} onclick={() => { confirmCollectionDelete = false; }}>Cancel</Button>
       <Button variant="destructive" disabled={deletingCollection} onclick={() => void removeCollection()}>Delete collection</Button>
+    </div>
+  </Dialog>
+  <Dialog bind:open={confirmSourceDelete} title="Delete source?" busy={deletingSource}>
+    <p class="break-words">Delete “{sourceToDelete?.source.title}” from this project?{#if sourceToDelete?.source.pdfPath} The attached PDF may also be removed.{/if}</p>
+    <div class="flex justify-end gap-2">
+      <Button variant="outline" disabled={deletingSource} onclick={() => { confirmSourceDelete = false; }}>Cancel</Button>
+      <Button variant="destructive" disabled={deletingSource} onclick={() => void removeSource()}>Delete source</Button>
     </div>
   </Dialog>
   <Dialog bind:open={confirmNoteDelete} title="Delete note?" busy={deletingNote}>
