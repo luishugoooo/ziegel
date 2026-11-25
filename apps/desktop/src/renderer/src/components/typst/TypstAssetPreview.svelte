@@ -38,7 +38,7 @@
     naturalWidth = 0;
     naturalHeight = 0;
 
-    void window.maple.typst
+    void window.ziegel.typst
       .readAsset(path)
       .then((bytes) => {
         if (!active) return;
@@ -62,11 +62,11 @@
   });
 
   function openExternal() {
-    void workbench.run(() => window.maple.typst.openExternal(filePath));
+    void workbench.run(() => window.ziegel.typst.openExternal(filePath));
   }
 
   function reveal() {
-    void workbench.run(() => window.maple.typst.reveal(filePath));
+    void workbench.run(() => window.ziegel.typst.reveal(filePath));
   }
 </script>
 
@@ -141,7 +141,7 @@
     </div>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-auto bg-maple-canvas p-6">
+  <div class="min-h-0 flex-1 overflow-auto bg-ziegel-canvas p-6">
     {#if loading}
       <div class="grid h-full place-items-center text-xs text-muted-foreground" role="status">
         Loading image…
@@ -160,7 +160,7 @@
         <img
           src={blobUrl}
           alt={displayPath}
-          class="bg-maple-paper shadow-paper"
+          class="bg-ziegel-paper shadow-paper"
           class:max-h-full={zoom === 'fit'}
           class:max-w-full={zoom === 'fit'}
           class:object-contain={zoom === 'fit'}

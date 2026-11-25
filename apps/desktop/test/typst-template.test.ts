@@ -241,7 +241,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
     components: { path: string; content: string }[] = [],
   ) {
     const root = await realpath(
-      await mkdtemp(join(tmpdir(), 'maple-template-compile-')),
+      await mkdtemp(join(tmpdir(), 'ziegel-template-compile-')),
     );
     dirs.push(root);
     await writeFile(join(root, 'references.bib'), bib);
@@ -269,7 +269,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
             author: 'Ada Lovelace',
             studentId: '123456',
             email: 'ada@uni.edu',
-            institution: 'Maple University',
+            institution: 'Ziegel University',
             course: 'CS-101',
             lecturer: 'Prof. Turing',
           }),
@@ -293,7 +293,7 @@ describe('typst-template compilation with bundled Tinymist', () => {
   test.skipIf(!existsSync(bundled))(
     'compiles special characters, inline top-right header, font choice, and all citation styles',
     async () => {
-      const sampleBib = `@article{smith2024,\n  author = {Ada Smith},\n  title = {The Maple Study},\n  year = {2024},\n  journal = {Journal of Studies},\n}\n`;
+      const sampleBib = `@article{smith2024,\n  author = {Ada Smith},\n  title = {The Ziegel Study},\n  year = {2024},\n  journal = {Journal of Studies},\n}\n`;
 
       const tricky = generateTypstTemplate(
         createDefaultTemplateOptions({

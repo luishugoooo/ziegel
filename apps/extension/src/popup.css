@@ -7,7 +7,7 @@
   --card-foreground: oklch(0.235 0.018 55);
   --popover: oklch(0.994 0.003 85);
   --popover-foreground: oklch(0.235 0.018 55);
-  --primary: oklch(0.515 0.135 33); /* maple red                 #a74430 */
+  --primary: oklch(0.515 0.135 33); /* ziegel red                 #a74430 */
   --primary-foreground: oklch(0.985 0.008 80);
   --secondary: oklch(0.94 0.013 78);
   --secondary-foreground: oklch(0.3 0.02 55);
@@ -15,7 +15,7 @@
   --muted-foreground: oklch(0.505 0.02 60); /* 5.6:1 on background */
   --accent: oklch(0.928 0.016 76); /* hover / selected fill */
   --accent-foreground: oklch(0.235 0.018 55);
-  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from maple rust */
+  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from ziegel rust */
   --border: oklch(0.892 0.014 76);
   --input: oklch(0.865 0.016 74);
   --ring: oklch(0.6 0.12 34);
@@ -37,35 +37,35 @@
   --sidebar-border: oklch(0.885 0.014 76);
   --sidebar-ring: oklch(0.6 0.12 34);
 
-  /* Maple-specific */
-  --maple-leaf: oklch(0.56 0.145 33); /* brand mark */
-  --maple-indicator: var(--primary); /* active tab, focused pane */
-  --maple-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
-  --maple-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
-  --maple-paper: oklch(0.997 0.002 90);
-  --maple-page-filter: none;
-  --maple-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
-  --maple-selection: oklch(0.515 0.135 33 / 0.16);
-  --maple-pdf-selection: oklch(0.45 0.04 60 / 0.24);
-  --maple-active-line: oklch(0.955 0.011 78);
-  --maple-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
-  --maple-success: oklch(0.56 0.09 145);
-  --maple-warning: oklch(0.66 0.14 70);
-  --maple-info: oklch(0.55 0.07 245);
-  --maple-scrollbar: oklch(0.235 0.018 55 / 0.18);
+  /* Ziegel-specific */
+  --ziegel-mark: oklch(0.56 0.145 33); /* brand mark */
+  --ziegel-indicator: var(--primary); /* active tab, focused pane */
+  --ziegel-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
+  --ziegel-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
+  --ziegel-paper: oklch(0.997 0.002 90);
+  --ziegel-page-filter: none;
+  --ziegel-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
+  --ziegel-selection: oklch(0.515 0.135 33 / 0.16);
+  --ziegel-pdf-selection: oklch(0.45 0.04 60 / 0.24);
+  --ziegel-active-line: oklch(0.955 0.011 78);
+  --ziegel-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
+  --ziegel-success: oklch(0.56 0.09 145);
+  --ziegel-warning: oklch(0.66 0.14 70);
+  --ziegel-info: oklch(0.55 0.07 245);
+  --ziegel-scrollbar: oklch(0.235 0.018 55 / 0.18);
 
-  --maple-shadow-popover:
+  --ziegel-shadow-popover:
     0 1px 2px oklch(0.3 0.03 50 / 0.06),
     0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
-  --maple-shadow-dialog:
+  --ziegel-shadow-dialog:
     0 2px 4px oklch(0.3 0.03 50 / 0.06),
     0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
-  --maple-shadow-paper:
+  --ziegel-shadow-paper:
     0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.1);
 
   /* Highlight swatches (UI dots, note-block borders). See §2 for page overlays. */
   --hl-amber: oklch(0.76 0.14 75);
-  --hl-maple: oklch(0.6 0.15 32);
+  --hl-ziegel: oklch(0.6 0.15 32);
   --hl-sage: oklch(0.64 0.08 140);
   --hl-slate: oklch(0.58 0.07 245);
   --hl-tint-mix: 12%;
@@ -89,7 +89,7 @@
   --card-foreground: oklch(0.91 0.016 78);
   --popover: oklch(0.248 0.014 55);
   --popover-foreground: oklch(0.91 0.016 78);
-  --primary: oklch(0.68 0.12 34); /* rosy maple #d87b66 */
+  --primary: oklch(0.68 0.12 34); /* rosy ziegel #d87b66 */
   --primary-foreground: oklch(0.2 0.02 45);
   --secondary: oklch(0.27 0.013 55);
   --secondary-foreground: oklch(0.88 0.014 78);
@@ -117,29 +117,29 @@
   --sidebar-border: oklch(0.27 0.012 58);
   --sidebar-ring: oklch(0.68 0.12 34);
 
-  --maple-leaf: oklch(0.7 0.13 34);
-  --maple-indicator-idle: oklch(0.4 0.015 60);
-  --maple-canvas: oklch(0.155 0.01 55);
-  --maple-paper: oklch(0.997 0.002 90); /* pages stay paper */
-  --maple-page-filter: brightness(0.93); /* gentle dim; user can disable */
-  --maple-link: oklch(0.76 0.11 36);
-  --maple-selection: oklch(0.68 0.12 34 / 0.26);
-  --maple-active-line: oklch(0.232 0.013 55);
-  --maple-drop: oklch(0.68 0.12 34 / 0.1);
-  --maple-success: oklch(0.74 0.09 145);
-  --maple-warning: oklch(0.8 0.13 78);
-  --maple-info: oklch(0.72 0.07 245);
-  --maple-scrollbar: oklch(0.91 0.016 78 / 0.16);
+  --ziegel-mark: oklch(0.7 0.13 34);
+  --ziegel-indicator-idle: oklch(0.4 0.015 60);
+  --ziegel-canvas: oklch(0.155 0.01 55);
+  --ziegel-paper: oklch(0.997 0.002 90); /* pages stay paper */
+  --ziegel-page-filter: brightness(0.93); /* gentle dim; user can disable */
+  --ziegel-link: oklch(0.76 0.11 36);
+  --ziegel-selection: oklch(0.68 0.12 34 / 0.26);
+  --ziegel-active-line: oklch(0.232 0.013 55);
+  --ziegel-drop: oklch(0.68 0.12 34 / 0.1);
+  --ziegel-success: oklch(0.74 0.09 145);
+  --ziegel-warning: oklch(0.8 0.13 78);
+  --ziegel-info: oklch(0.72 0.07 245);
+  --ziegel-scrollbar: oklch(0.91 0.016 78 / 0.16);
 
-  --maple-shadow-popover:
+  --ziegel-shadow-popover:
     0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -6px oklch(0 0 0 / 0.6);
-  --maple-shadow-dialog:
+  --ziegel-shadow-dialog:
     0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.7);
-  --maple-shadow-paper:
+  --ziegel-shadow-paper:
     0 0 0 1px oklch(0 0 0 / 0.4), 0 2px 8px oklch(0 0 0 / 0.45);
 
   --hl-amber: oklch(0.8 0.13 78);
-  --hl-maple: oklch(0.7 0.14 32);
+  --hl-ziegel: oklch(0.7 0.14 32);
   --hl-sage: oklch(0.74 0.08 140);
   --hl-slate: oklch(0.72 0.07 245);
   --hl-tint-mix: 16%;
@@ -203,8 +203,8 @@ svg {
   stroke-width: 1.8;
 }
 
-.leaf {
-  color: var(--maple-leaf);
+.mark {
+  color: var(--ziegel-mark);
   fill: currentColor;
   stroke: none;
 }
@@ -232,7 +232,7 @@ svg {
 }
 
 .connection.connected {
-  background: var(--maple-success);
+  background: var(--ziegel-success);
 }
 
 button,
@@ -450,7 +450,7 @@ footer {
 }
 
 .saved svg {
-  color: var(--maple-success);
+  color: var(--ziegel-success);
 }
 
 .saved:hover {

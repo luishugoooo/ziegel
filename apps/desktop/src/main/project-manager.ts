@@ -57,7 +57,7 @@ import {
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
-  parseMapleLink,
+  parseZiegelLink,
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
@@ -69,7 +69,7 @@ import {
   type TypstFileSummary,
   type TypstFolderSummary,
   upsertHighlightInMarkdown,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { watch } from 'chokidar';
 import type {
   ClipFigureResult,
@@ -116,7 +116,7 @@ import {
   sibling,
 } from './project-files';
 
-const projectFile = '.maple/project.json';
+const projectFile = '.ziegel/project.json';
 
 interface OpenProject {
   path: string;
@@ -233,7 +233,7 @@ async function listFiles(root: string, prefix = 'notes'): Promise<string[]> {
   const entries = await readdir(join(root, prefix), { withFileTypes: true });
   const files: string[] = [];
   for (const entry of entries) {
-    if (entry.name.startsWith('.maple-')) continue;
+    if (entry.name.startsWith('.ziegel-')) continue;
     const path = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) {
       files.push(...(await listFiles(root, path)));
@@ -269,7 +269,7 @@ function projectFileData(data: ProjectData): ProjectFileData {
 }
 
 function sourceDataPath(id: string): string {
-  return `.maple/sources/${id}.json`;
+  return `.ziegel/sources/${id}.json`;
 }
 
 function validateNoteCollectionId(project: ProjectData, id: string) {
@@ -807,27 +807,27 @@ export class ProjectManager {
           !Array.isArray(ids) || ids.some((id) => typeof id !== 'string'),
       )
     ) {
-      throw new Error('Invalid Maple project.');
+      throw new Error('Invalid Ziegel project.');
     }
     const sources: SourceItem[] = [];
     if (includeSources) {
-      const sourcesDir = join(root, '.maple/sources');
+      const sourcesDir = join(root, '.ziegel/sources');
       const dirInfo = await fileInfo(sourcesDir);
       if (dirInfo?.isSymbolicLink())
-        throw new Error('Symbolic links are unsupported: .maple/sources');
+        throw new Error('Symbolic links are unsupported: .ziegel/sources');
       if (dirInfo?.isDirectory()) {
         const entries = await readdir(sourcesDir, { withFileTypes: true });
         const loaded = await Promise.all(
           entries
             .filter(
               (entry) =>
-                !entry.name.startsWith('.maple-') &&
+                !entry.name.startsWith('.ziegel-') &&
                 extname(entry.name).toLowerCase() === '.json',
             )
             .map(async (entry) => {
               const absolute = await projectPath(
                 root,
-                `.maple/sources/${entry.name}`,
+                `.ziegel/sources/${entry.name}`,
                 'sourceData',
               );
               const source = JSON.parse(
@@ -998,7 +998,7 @@ export class ProjectManager {
       );
       for (const entry of entries) {
         const { name } = entry;
-        if (name.startsWith('.maple-')) continue;
+        if (name.startsWith('.ziegel-')) continue;
         const path = `${prefix}/${name}`;
         if (entry.isDirectory()) {
           typstFolders.push({ path, name });
@@ -1097,7 +1097,7 @@ export class ProjectManager {
         const parts = child.split(sep);
         return (
           parts[0] !== 'typst' ||
-          parts.some((part) => part.startsWith('.maple-')) ||
+          parts.some((part) => part.startsWith('.ziegel-')) ||
           stats?.isSymbolicLink() === true
         );
       },
@@ -1306,7 +1306,7 @@ export class ProjectManager {
     await mkdir(location, { recursive: true });
     const root = await realpath(location);
     if (await fileInfo(await projectPath(root, projectFile)))
-      throw new Error('A Maple project already exists in this folder.');
+      throw new Error('A Ziegel project already exists in this folder.');
     const createdAt = now();
     const project: OpenProject = {
       path: root,
@@ -1326,11 +1326,11 @@ export class ProjectManager {
     };
     const paths = await Promise.all([
       projectPath(root, 'references.bib'),
-      projectPath(root, 'typst/.maple-init'),
+      projectPath(root, 'typst/.ziegel-init'),
       projectPath(root, projectFile),
-      projectPath(root, '.maple/sources/.maple-init'),
-      projectPath(root, 'sources/.maple-init'),
-      projectPath(root, 'notes/.maple-init'),
+      projectPath(root, '.ziegel/sources/.ziegel-init'),
+      projectPath(root, 'sources/.ziegel-init'),
+      projectPath(root, 'notes/.ziegel-init'),
     ]);
     const [bib, typstDir, metadata, sourceDataDir, sources, notes] = paths;
     if (await fileInfo(bib)) {
@@ -1574,7 +1574,7 @@ export class ProjectManager {
       }
       return {
         ok,
-        app: 'maple',
+        app: 'ziegel',
         version,
         activeProjectId: this.active?.data.meta.id,
         projects,
@@ -2521,7 +2521,7 @@ export class ProjectManager {
             source.pdfPath = target.path;
             source.pdfSha256 = sha256;
             files.push({ path: target.absolute, staged });
-            const relative = `.maple/cache/${sha256}.json`;
+            const relative = `.ziegel/cache/${sha256}.json`;
             const cached = await readIfPresent(
               await projectPath(fromProject.path, relative, 'cache'),
             ).catch((error) => {
@@ -2542,7 +2542,7 @@ export class ProjectManager {
               );
               const ignore = await projectPath(
                 destination.path,
-                '.maple/cache/.gitignore',
+                '.ziegel/cache/.gitignore',
               );
               if (!usedPaths.has(ignore) && !(await fileInfo(ignore))) {
                 usedPaths.add(ignore);
@@ -2594,19 +2594,19 @@ export class ProjectManager {
                 content = replacement
                   ? content
                       .replaceAll(
-                        `<!-- maple:hl:${id} -->`,
-                        `<!-- maple:hl:${replacement} -->`,
+                        `<!-- ziegel:hl:${id} -->`,
+                        `<!-- ziegel:hl:${replacement} -->`,
                       )
                       .replaceAll(
-                        `<!-- /maple:hl:${id} -->`,
-                        `<!-- /maple:hl:${replacement} -->`,
+                        `<!-- /ziegel:hl:${id} -->`,
+                        `<!-- /ziegel:hl:${replacement} -->`,
                       )
                   : removeHighlightFromMarkdown(content, id);
               }
               content = content.replace(
-                /maple:\/\/source\/[^\s<>"')]+/gi,
+                /ziegel:\/\/source\/[^\s<>"')]+/gi,
                 (link) => {
-                  const parsed = parseMapleLink(link);
+                  const parsed = parseZiegelLink(link);
                   if (parsed?.sourceId !== original.id) return link;
                   const query = new URLSearchParams(
                     link.slice(link.indexOf('?') + 1),
@@ -2615,7 +2615,7 @@ export class ProjectManager {
                     parsed.highlightId && highlightIds.get(parsed.highlightId);
                   if (highlight) query.set('hl', highlight);
                   else query.delete('hl');
-                  return `maple://source/${encodeURIComponent(source.id)}?${query}`;
+                  return `ziegel://source/${encodeURIComponent(source.id)}?${query}`;
                 },
               );
               content = await copyNoteAssets(
@@ -3795,7 +3795,7 @@ export class ProjectManager {
               .join('')
               .replace(/[. ]+$/, '') || '_';
           if (
-            name.startsWith('.maple-') ||
+            name.startsWith('.ziegel-') ||
             /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
           )
             name = `_${name}`;

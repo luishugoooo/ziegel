@@ -6,11 +6,11 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { MAPLE_PREVIEW_SOURCE } from '../shared/typst-preview-bridge';
+import { ZIEGEL_PREVIEW_SOURCE } from '../shared/typst-preview-bridge';
 
-const previewStyle = `<style id="maple-preview-style">
+const previewStyle = `<style id="ziegel-preview-style">
 :root, html, body, #typst-app {
-  --typst-preview-background-color: var(--maple-canvas, #f4efe9);
+  --typst-preview-background-color: var(--ziegel-canvas, #f4efe9);
   background: var(--typst-preview-background-color) !important;
 }
 #typst-top-toolbar, #typst-help-panel { display: none !important; }
@@ -19,7 +19,7 @@ const previewStyle = `<style id="maple-preview-style">
   padding: 24px;
   overflow: auto !important;
   scrollbar-gutter: stable;
-  scrollbar-color: var(--maple-scrollbar, #a99688) transparent;
+  scrollbar-color: var(--ziegel-scrollbar, #a99688) transparent;
   scrollbar-width: thin;
 }
 #typst-container { cursor: auto !important; }
@@ -31,46 +31,46 @@ const previewStyle = `<style id="maple-preview-style">
 }
 .typst-doc[data-render-mode="canvas"] > .typst-page {
   margin: 0 !important;
-  background: var(--maple-paper, white);
-  box-shadow: var(--maple-shadow-paper, 0 2px 8px #0002);
+  background: var(--ziegel-paper, white);
+  box-shadow: var(--ziegel-shadow-paper, 0 2px 8px #0002);
 }
 .typst-page-inner {
-  fill: var(--maple-paper, white);
-  filter: var(--maple-svg-paper-shadow, drop-shadow(0 1px 2px #0003));
+  fill: var(--ziegel-paper, white);
+  filter: var(--ziegel-svg-paper-shadow, drop-shadow(0 1px 2px #0003));
 }
 .typst-page canvas, svg.typst-doc > g.typst-page > :not(foreignObject, .tsel, :has(foreignObject, .tsel)),
 svg.typst-doc g.typst-page :has(> .tsel) > :not(foreignObject, .tsel, :has(foreignObject, .tsel)) {
-  filter: var(--maple-page-filter, none);
+  filter: var(--ziegel-page-filter, none);
 }
 #typst-app .tsel, #typst-app .tsel span { cursor: text; }
 #typst-app .tsel::selection, #typst-app .tsel ::selection, #typst-app .tsel span::selection {
   color: transparent !important;
-  background: var(--maple-pdf-selection, #d99c7c70) !important;
+  background: var(--ziegel-pdf-selection, #d99c7c70) !important;
 }
 .hover .typst-text, .typst-text:hover {
   --glyph_fill: inherit !important;
   --glyph_stroke: inherit !important;
 }
-.typst-jump-ripple, .maple-preview-flash {
+.typst-jump-ripple, .ziegel-preview-flash {
   border: 0 !important;
-  outline: 1.5px solid color-mix(in oklab, var(--maple-primary, #a74430) 50%, transparent);
+  outline: 1.5px solid color-mix(in oklab, var(--ziegel-primary, #a74430) 50%, transparent);
   border-radius: 2px !important;
   width: 12px !important;
   height: 12px !important;
   margin: -6px !important;
   pointer-events: none;
-  animation: maple-preview-fade 900ms ease-out both !important;
+  animation: ziegel-preview-fade 900ms ease-out both !important;
 }
-@keyframes maple-preview-fade { to { opacity: 0; } }
+@keyframes ziegel-preview-fade { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .typst-jump-ripple, .maple-preview-flash { animation-timing-function: steps(1, end) !important; }
+  .typst-jump-ripple, .ziegel-preview-flash { animation-timing-function: steps(1, end) !important; }
 }
 </style>`;
 
 // Runs in the preview iframe, before Tinymist's module installs its event handlers.
-const previewBridge = `<script id="maple-preview-bridge">
+const previewBridge = `<script id="ziegel-preview-bridge">
 (() => {
-  const source = ${JSON.stringify(MAPLE_PREVIEW_SOURCE)};
+  const source = ${JSON.stringify(ZIEGEL_PREVIEW_SOURCE)};
   const send = (type, data = {}) => parent.postMessage({ source, type, ...data }, '*');
   const MIN_ZOOM = 50, MAX_ZOOM = 400;
   const clampZoom = value => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
@@ -166,10 +166,10 @@ const previewBridge = `<script id="maple-preview-bridge">
     if (sender !== parent || data?.source !== source) return;
     if (data.type === 'theme') {
       const style = document.documentElement.style;
-      for (const [key, variable] of Object.entries(theme)) style.setProperty('--maple-' + variable, data.tokens[key]);
+      for (const [key, variable] of Object.entries(theme)) style.setProperty('--ziegel-' + variable, data.tokens[key]);
       const shadow = data.tokens.shadowPaper?.split(/,(?![^()]*\\))/).map(part => 'drop-shadow(' + part.trim() + ')').join(' ');
-      if (shadow) style.setProperty('--maple-svg-paper-shadow', shadow);
-      if (!data.tokens.dark || !data.tokens.dimPagesInDark) style.setProperty('--maple-page-filter', 'none');
+      if (shadow) style.setProperty('--ziegel-svg-paper-shadow', shadow);
+      if (!data.tokens.dark || !data.tokens.dimPagesInDark) style.setProperty('--ziegel-page-filter', 'none');
       style.colorScheme = data.tokens.dark ? 'dark' : 'light';
     } else if (data.type === 'zoom') {
       clearPinch();

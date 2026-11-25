@@ -11,7 +11,7 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
-import type { SourceItem, TypstDiagnostic } from '@maple/shared';
+import type { SourceItem, TypstDiagnostic } from '@ziegel/shared';
 
 const referenceKey = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u;
 const wordCharacter = /[\p{L}\p{N}_]/u;

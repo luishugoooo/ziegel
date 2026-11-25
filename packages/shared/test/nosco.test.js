@@ -24,7 +24,7 @@ import {
   searchSemanticProject,
   titleSimilarity,
   upsertHighlightInMarkdown,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 function source(id, fields = {}) {
   return {
@@ -70,7 +70,7 @@ test('Nosco header and bibliography fields map all publication data', () => {
       volume: '1',
       issue: '2',
       pages: '10–15',
-      publisher: 'Maple Press',
+      publisher: 'Ziegel Press',
       abstract_text: 'Summary',
       keywords: ['notes'],
       urls: ['https://example.com/paper'],
@@ -86,7 +86,7 @@ test('Nosco header and bibliography fields map all publication data', () => {
     volume: '1',
     issue: '2',
     pages: '10–15',
-    publisher: 'Maple Press',
+    publisher: 'Ziegel Press',
     abstract: 'Summary',
     tags: ['notes'],
     url: 'https://example.com/paper',
@@ -100,9 +100,9 @@ test('Nosco header and bibliography fields map all publication data', () => {
   expect(
     noscoHeaderToSourceFields({ title: 'A book', isbn: '978-0-14-032872-1' }),
   ).toMatchObject({ title: 'A book', isbn: '9780140328721', type: 'book' });
-  expect(noscoPersonToSourceAuthor({ raw_name: 'Maple Group' })).toEqual({
-    last: 'Maple Group',
-    literal: 'Maple Group',
+  expect(noscoPersonToSourceAuthor({ raw_name: 'Ziegel Group' })).toEqual({
+    last: 'Ziegel Group',
+    literal: 'Ziegel Group',
   });
   expect(
     noscoPersonToSourceAuthor({ email: 'author@example.com' }),
@@ -295,7 +295,7 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
   });
   expect(
     detectDuplicateOrPreprint(
-      { arxivId: '2108.12345v3', venue: 'Proceedings of Maple' },
+      { arxivId: '2108.12345v3', venue: 'Proceedings of Ziegel' },
       [preprint],
     ),
   ).toMatchObject({
@@ -813,7 +813,7 @@ test('title consolidation rejects unrelated and wrong-author results and accepts
     volume: '7',
     issue: '2',
     page: '12–18',
-    publisher: 'Maple Press',
+    publisher: 'Ziegel Press',
   };
   const outliers = [
     { ...canonical, title: ['Semantic Retrieval for Biomedical Images'] },
@@ -859,7 +859,7 @@ test('title consolidation rejects unrelated and wrong-author results and accepts
       issue: '2',
       pages: '12–18',
       year: '2015',
-      publisher: 'Maple Press',
+      publisher: 'Ziegel Press',
       abstract: local.abstract,
       tags: local.tags,
     },
@@ -923,9 +923,9 @@ test('section text extends the highlight link without changing Markdown updates'
     text: 'A quotation',
   };
   const withSection = { ...highlight, section: ' Methods\n [Analysis] ' };
-  const link = '[p. 2](maple://source/paper?page=2&hl=h)';
+  const link = '[p. 2](ziegel://source/paper?page=2&hl=h)';
   expect(formatHighlightBlock(highlight)).toBe(
-    `<!-- maple:hl:h -->\n> A quotation\n\n${link}\n<!-- /maple:hl:h -->`,
+    `<!-- ziegel:hl:h -->\n> A quotation\n\n${link}\n<!-- /ziegel:hl:h -->`,
   );
   expect(formatHighlightBlock({ ...highlight, section: ' ' })).toBe(
     formatHighlightBlock(highlight),

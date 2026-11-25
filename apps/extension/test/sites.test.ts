@@ -339,7 +339,8 @@ test('recognizes repository platforms and Amazon Books using page metadata', () 
     pageFromUrl('https://www.amazon.com/dp/B00EXAMPLE')?.detectedAcademic,
   ).toBe(false);
   expect(
-    pageFromUrl('https://scholar.google.com/scholar?q=Maple')?.detectedAcademic,
+    pageFromUrl('https://scholar.google.com/scholar?q=Ziegel')
+      ?.detectedAcademic,
   ).toBe(false);
   expect(
     pageFromUrl('https://github.com/example/10.1234/reference')

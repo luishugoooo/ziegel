@@ -38,13 +38,13 @@ test('extracts contributor names and a book DOI from German front matter', () =>
   expect(
     bookFrontMatter([
       'Forschungsmethoden\nHerausgegeben von Ada Bell und Mina Lee',
-      'Bibliografische Information der Deutschen Nationalbibliothek\n© Maple Verlag 2022\nISBN 978–0–14–032872–1\nDOI: 10.1234/maple',
+      'Bibliografische Information der Deutschen Nationalbibliothek\n© Ziegel Verlag 2022\nISBN 978–0–14–032872–1\nDOI: 10.1234/ziegel',
     ]),
   ).toEqual({
     title: 'Forschungsmethoden',
     isbn: '9780140328721',
     year: 2022,
-    doi: '10.1234/maple',
+    doi: '10.1234/ziegel',
     authors: [
       { first_name: 'Ada', last_name: 'Bell' },
       { first_name: 'Mina', last_name: 'Lee' },

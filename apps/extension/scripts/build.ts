@@ -48,7 +48,7 @@ export function createManifest(base: BaseManifest, target: ExtensionTarget) {
       },
       browser_specific_settings: {
         gecko: {
-          id: 'connector@maple.app',
+          id: 'connector@ziegel.app',
           strict_min_version: '140.0',
           data_collection_permissions: {
             required: ['none'],
@@ -166,7 +166,7 @@ async function buildTarget(
     ),
   ]);
   console.info(
-    `Built Maple Connector (${target}) in apps/extension/dist/${target}`,
+    `Built Ziegel Connector (${target}) in apps/extension/dist/${target}`,
   );
 }
 

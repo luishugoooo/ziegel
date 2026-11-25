@@ -97,7 +97,7 @@
                   ondragstart={(event) => {
                     if (event.dataTransfer) {
                       event.dataTransfer.effectAllowed = 'copy';
-                      event.dataTransfer.setData('application/x-maple-source', row.source.id);
+                      event.dataTransfer.setData('application/x-ziegel-source', row.source.id);
                     }
                     if (row.source.pdfPath) {
                       startNativeFileDrag(event, { kind: 'source', sourceId: row.source.id }, {
@@ -145,7 +145,7 @@
                 <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}>Open PDF</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
-                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => void workbench.run(() => window.maple.sources.revealPdf(row.source.id))}>Reveal in folder</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => void workbench.run(() => window.ziegel.sources.revealPdf(row.source.id))}>Reveal in folder</ContextMenu.Item>
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>

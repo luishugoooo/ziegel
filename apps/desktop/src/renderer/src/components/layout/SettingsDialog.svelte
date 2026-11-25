@@ -27,7 +27,7 @@
     projectsDirBusy = true;
     projectsDirError = '';
     try {
-      const api = window.maple.projects;
+      const api = window.ziegel.projects;
       if (action === 'load') {
         projectsDir = await api.getProjectsDir();
       } else {
@@ -107,7 +107,7 @@
   }
 
   function checkEmbeddings() {
-    return updateEmbeddings(() => window.maple.semantic.checkEmbeddings());
+    return updateEmbeddings(() => window.ziegel.semantic.checkEmbeddings());
   }
 
   async function installEmbeddings() {
@@ -116,7 +116,7 @@
     embeddingsProgress = null;
     embeddingsError = '';
     try {
-      embeddings = await window.maple.toolchains.install('embeddings');
+      embeddings = await window.ziegel.toolchains.install('embeddings');
       if (!embeddings.available && embeddings.error) {
         embeddingsError = embeddings.error;
       }
@@ -129,20 +129,20 @@
   }
 
   function toggleEmbeddings(enabled: boolean) {
-    return updateEmbeddings(() => window.maple.semantic.setEmbeddingsEnabled(enabled));
+    return updateEmbeddings(() => window.ziegel.semantic.setEmbeddingsEnabled(enabled));
   }
 
   function reindexEmbeddings() {
     return updateEmbeddings(async () => {
-      await window.maple.semantic.reindexEmbeddings();
-      return window.maple.semantic.checkEmbeddings();
+      await window.ziegel.semantic.reindexEmbeddings();
+      return window.ziegel.semantic.checkEmbeddings();
     });
   }
 
   function uninstallEmbeddings() {
     return updateEmbeddings(async () => {
-      await window.maple.toolchains.uninstall('embeddings');
-      return window.maple.semantic.checkEmbeddings();
+      await window.ziegel.toolchains.uninstall('embeddings');
+      return window.ziegel.semantic.checkEmbeddings();
     });
   }
 
@@ -150,7 +150,7 @@
     if (copyingToken) return;
     copyingToken = true;
     try {
-      const token = await window.maple.connector.getToken();
+      const token = await window.ziegel.connector.getToken();
       await navigator.clipboard.writeText(token);
       workbench.notify('Connector pairing token copied', 'success');
     } catch {
@@ -164,7 +164,7 @@
     if (checkingPdf || installingNosco) return;
     checkingPdf = true;
     pdfError = '';
-    const api = window.maple.semantic;
+    const api = window.ziegel.semantic;
     try {
       if (action === 'check') {
         [noscoSettings, availability] = await Promise.all([api.getSettings(), api.checkAvailability()]);
@@ -201,8 +201,8 @@
     noscoProgress = null;
     pdfError = '';
     try {
-      availability = await window.maple.toolchains.install('nosco');
-      noscoSettings = await window.maple.semantic.getSettings();
+      availability = await window.ziegel.toolchains.install('nosco');
+      noscoSettings = await window.ziegel.semantic.getSettings();
       if (availability.available) locationsOpen = false;
     } catch (error) {
       pdfError = errorMessage(error);
@@ -217,10 +217,10 @@
     checkingPdf = true;
     pdfError = '';
     try {
-      await window.maple.toolchains.uninstall('nosco');
+      await window.ziegel.toolchains.uninstall('nosco');
       [noscoSettings, availability] = await Promise.all([
-        window.maple.semantic.getSettings(),
-        window.maple.semantic.checkAvailability(),
+        window.ziegel.semantic.getSettings(),
+        window.ziegel.semantic.checkAvailability(),
       ]);
     } catch (error) {
       pdfError = errorMessage(error);
@@ -231,11 +231,11 @@
 
   $effect(() => {
     if (!open) return;
-    const stopProgress = window.maple?.toolchains.onProgress((event) => {
+    const stopProgress = window.ziegel?.toolchains.onProgress((event) => {
       if (event.tool === 'nosco') noscoProgress = event;
       else if (event.tool === 'embeddings') embeddingsProgress = event;
     });
-    const stopEmbeddings = window.maple?.events.onEmbeddingsStatusUpdated(
+    const stopEmbeddings = window.ziegel?.events.onEmbeddingsStatusUpdated(
       (status) => {
         embeddings = status;
       },
@@ -364,7 +364,7 @@
       <span>Browser Connector</span>
       <div class="flex items-center gap-2">
         <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span class="size-1.5 rounded-full" class:bg-maple-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
+          <span class="size-1.5 rounded-full" class:bg-ziegel-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
           127.0.0.1:24816 · {connectorReady === null ? 'Checking…' : connectorReady ? 'Listening' : 'Unavailable'}
         </span>
         <Button size="sm" disabled={copyingToken} onclick={() => void copyConnectorToken()}>Copy pairing token</Button>

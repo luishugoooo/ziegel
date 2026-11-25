@@ -11,7 +11,7 @@ import {
   type EmbeddingPassage,
   type SemanticPdfIndex,
   type SourceItem,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import {
   atomicWrite,
   canonicalJson,
@@ -98,14 +98,14 @@ export function withProjectEmbeddingCacheLock<T>(
     if (transactions.get(key) === settled) transactions.delete(key);
   });
 }
-const directory = '.maple/cache/embeddings';
+const directory = '.ziegel/cache/embeddings';
 const fingerprintPattern = /^[0-9a-f]{64}$/;
 function shardPath(root: string, fingerprint: string) {
   if (!fingerprintPattern.test(fingerprint)) throw Error('Invalid fingerprint');
   return projectPath(root, `${directory}/${fingerprint}.mvec`);
 }
 async function ensureIgnore(root: string) {
-  const path = await projectPath(root, '.maple/cache/.gitignore');
+  const path = await projectPath(root, '.ziegel/cache/.gitignore');
   if (!(await fileInfo(path)) || (await readFile(path, 'utf8')) !== '*\n')
     await atomicWrite(path, '*\n');
 }

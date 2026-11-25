@@ -10,7 +10,7 @@ import {
   type SemanticPdfIndex,
   type SourceItem,
   truncateAndNormalizeEmbedding,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type {
   EmbeddingsAvailability,
   EmbeddingsHardwareCheck,

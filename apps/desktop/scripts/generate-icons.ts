@@ -2,41 +2,11 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
-// Vertices of the design spec §5 path, in its 16 × 16 viewBox.
-const leaf = [
-  [8, 0.5],
-  [9.5, 3.5],
-  [11, 2.75],
-  [10.25, 6.75],
-  [13.25, 4.25],
-  [13.5, 5.75],
-  [15.5, 5.5],
-  [13.75, 8.5],
-  [14.75, 9.25],
-  [11.25, 11],
-  [11.75, 12.25],
-  [8.625, 11.5],
-  [8.625, 15.25],
-  [7.375, 15.25],
-  [7.375, 11.5],
-  [4.25, 12.25],
-  [4.75, 11],
-  [1.25, 9.25],
-  [2.25, 8.5],
-  [0.5, 5.5],
-  [2.5, 5.75],
-  [2.75, 4.25],
-  [5.75, 6.75],
-  [5, 2.75],
-  [6.5, 3.5],
-] as const;
+import { markSize, markSpans, markSvgPaths } from '../../../scripts/brand-mark';
 
 const tile = [0xa7, 0x44, 0x30] as const;
 const paper = [0xfb, 0xf9, 0xf5] as const;
 const radius = 0.22;
-const leafScale = 0.56 / 15;
-const leafX = 0.5 - 8 * leafScale;
-const leafY = 0.48 - 7.875 * leafScale;
 const samples = 8;
 
 function rasterize(size: number): Uint8Array {
@@ -44,32 +14,25 @@ function rasterize(size: number): Uint8Array {
   const pixels = new Uint8Array(stride * size);
   for (let row = 0; row < size; row++) {
     const tileCoverage = new Float64Array(size);
-    const leafCoverage = new Float64Array(size);
+    const markCoverage = new Float64Array(size);
     for (let subrow = 0; subrow < samples; subrow++) {
       const y = (row + (subrow + 0.5) / samples) / size;
       const cornerY = Math.max(radius - y, y - (1 - radius), 0);
       const inset = radius - Math.sqrt(radius ** 2 - cornerY ** 2);
       fillSpan(tileCoverage, inset * size, (1 - inset) * size);
 
-      const leafRow = (y - leafY) / leafScale;
-      const crossings: number[] = [];
-      for (let i = 0; i < leaf.length; i++) {
-        const [x1, y1] = leaf[i];
-        const [x2, y2] = leaf[(i + 1) % leaf.length];
-        if (y1 > leafRow !== y2 > leafRow) {
-          const x = x1 + ((leafRow - y1) * (x2 - x1)) / (y2 - y1);
-          crossings.push((leafX + x * leafScale) * size);
-        }
-      }
-      crossings.sort((a, b) => a - b);
-      for (let i = 0; i < crossings.length; i += 2) {
-        fillSpan(leafCoverage, crossings[i], crossings[i + 1]);
+      for (const [start, end] of markSpans(y * markSize)) {
+        fillSpan(
+          markCoverage,
+          (start * size) / markSize,
+          (end * size) / markSize,
+        );
       }
     }
 
     for (let column = 0; column < size; column++) {
       const offset = row * stride + 1 + column * 4;
-      const ink = leafCoverage[column] / samples;
+      const ink = markCoverage[column] / samples;
       for (let channel = 0; channel < 3; channel++) {
         pixels[offset + channel] = Math.round(
           tile[channel] + (paper[channel] - tile[channel]) * ink,
@@ -181,11 +144,11 @@ export async function generateIcons(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true });
   const sizes = new Set([...icoSizes, ...icnsEntries.map(([, size]) => size)]);
   const images = new Map([...sizes].map((size) => [size, encodePng(size)]));
-  const dimension = 1024;
-  const path = leaf.map(([x, y]) => `${x} ${y}`).join(' ');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="${radius * dimension}" fill="#a74430"/>
-  <path d="M${path}Z" transform="translate(${leafX * dimension} ${leafY * dimension}) scale(${leafScale * dimension})" fill="#fbf9f5"/>
+  <rect width="1024" height="1024" rx="225.28" fill="#a74430"/>
+  <g transform="scale(16)" fill="#fbf9f5">
+${markSvgPaths.map((path) => `    ${path}`).join('\n')}
+  </g>
 </svg>
 `;
   await Promise.all([

@@ -58,7 +58,7 @@ describe('Typst editor LSP helpers', () => {
     expect(completionSnippet('{$1}')).toBe(`\\{\${1}\\}`);
   });
 
-  test('suppresses server completions in Maple citation contexts', () => {
+  test('suppresses server completions in Ziegel citation contexts', () => {
     const suppressed = (doc: string) =>
       suppressLspCompletion(
         EditorState.create({

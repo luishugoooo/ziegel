@@ -9,8 +9,6 @@ import {
   type CitationEnrichmentStatusEvent,
   EMBEDDINGS_STATUS_UPDATED,
   type EmbeddingsAvailability,
-  type MapleApi,
-  type MapleRequests,
   NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
   type NoscoAvailability,
@@ -31,17 +29,19 @@ import {
   type TypstDiagnosticsEvent,
   type TypstPreviewStatusEvent,
   type TypstShowDocumentEvent,
+  type ZiegelApi,
+  type ZiegelRequests,
 } from '../shared/ipc';
 
 function request<
-  N extends keyof MapleRequests,
-  K extends keyof MapleRequests[N] & string,
->(namespace: N, method: K): MapleRequests[N][K] {
+  N extends keyof ZiegelRequests,
+  K extends keyof ZiegelRequests[N] & string,
+>(namespace: N, method: K): ZiegelRequests[N][K] {
   return ((...args: unknown[]) =>
     ipcRenderer.invoke(
-      `maple:${namespace}:${method}`,
+      `ziegel:${namespace}:${method}`,
       ...args,
-    )) as MapleRequests[N][K];
+    )) as ZiegelRequests[N][K];
 }
 
 function subscribe<T>(
@@ -53,7 +53,7 @@ function subscribe<T>(
   return () => ipcRenderer.removeListener(channel, callback);
 }
 
-const maple: MapleApi = {
+const ziegel: ZiegelApi = {
   projects: {
     create: request('projects', 'create'),
     listSources: request('projects', 'listSources'),
@@ -217,4 +217,4 @@ const maple: MapleApi = {
   },
 };
 
-contextBridge.exposeInMainWorld('maple', maple);
+contextBridge.exposeInMainWorld('ziegel', ziegel);

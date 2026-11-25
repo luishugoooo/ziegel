@@ -13,7 +13,7 @@
     balancePdfSearchHits,
     EMBEDDING_MIN_QUERY_LENGTH,
     type SemanticSearchHit,
-  } from "@maple/shared";
+  } from "@ziegel/shared";
   import { Command } from "bits-ui";
   import {
     Book,
@@ -262,7 +262,7 @@
     let live = true;
     searching = true;
     const timer = setTimeout(() => {
-      void window.maple.semantic
+      void window.ziegel.semantic
         .search(query, queryZones)
         .then((results) => {
           if (live) {
@@ -309,7 +309,7 @@
     const timer = setTimeout(() => {
       if (!live) return;
       started = true;
-      void window.maple.semantic
+      void window.ziegel.semantic
         .searchVectors({
           requestId,
           query,
@@ -333,7 +333,7 @@
       live = false;
       clearTimeout(timer);
       if (started) {
-        void window.maple.semantic.cancelVectorSearch(requestId).catch(() => {});
+        void window.ziegel.semantic.cancelVectorSearch(requestId).catch(() => {});
       }
     };
   });
@@ -516,7 +516,7 @@
               <button
                 type="button"
                 tabindex={-1}
-                class="mt-0.5 text-2xs text-maple-link hover:underline"
+                class="mt-0.5 text-2xs text-ziegel-link hover:underline"
                 onmousedown={(event) => event.preventDefault()}
                 onclick={() => setPrefix(undefined)}
               >
@@ -568,7 +568,7 @@
                 void choose(
                   () =>
                     void workbench.changeProject(() =>
-                      window.maple.projects.openRecent(entry.id),
+                      window.ziegel.projects.openRecent(entry.id),
                     ),
                 )}
             >

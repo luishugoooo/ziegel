@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NoteSummary } from '@maple/shared';
+  import type { NoteSummary } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
   import { ChevronRight, Link2, NotebookText } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
@@ -68,7 +68,7 @@
     if (isCitationCollection && linkedSource) {
       if (linkedSource.collectionIds.includes(targetId)) return;
       void workbench.run(() =>
-        window.maple.sources.update(linkedSource.id, {
+        window.ziegel.sources.update(linkedSource.id, {
           collectionIds: [...linkedSource.collectionIds, targetId],
         }),
       );
@@ -76,7 +76,7 @@
     }
     if (note.collectionIds.includes(targetId)) return;
     void workbench.run(() =>
-      window.maple.notes.updateCollections(note.path, [
+      window.ziegel.notes.updateCollections(note.path, [
         ...note.collectionIds,
         targetId,
       ]),
@@ -88,13 +88,13 @@
     const target = collectionId;
     if (isMirroredRemoval && linkedSource) {
       void workbench.run(async () => {
-        await window.maple.sources.update(linkedSource.id, {
+        await window.ziegel.sources.update(linkedSource.id, {
           collectionIds: linkedSource.collectionIds.filter(
             (id) => id !== target,
           ),
         });
         if (note.collectionIds.includes(target)) {
-          await window.maple.notes.updateCollections(
+          await window.ziegel.notes.updateCollections(
             note.path,
             note.collectionIds.filter((id) => id !== target),
           );
@@ -103,7 +103,7 @@
       return;
     }
     void workbench.run(() =>
-      window.maple.notes.updateCollections(
+      window.ziegel.notes.updateCollections(
         note.path,
         note.collectionIds.filter((id) => id !== target),
       ),
@@ -119,7 +119,7 @@
         type="button"
         title={note.title}
         class={cn(
-          'maple-sidebar-row maple-sidebar-leaf',
+          'ziegel-sidebar-row ziegel-sidebar-leaf',
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
         style:--sidebar-depth={level}
@@ -137,7 +137,7 @@
         ondragstart={(event) => {
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.setData('application/x-maple-note', note.path);
+            event.dataTransfer.setData('application/x-ziegel-note', note.path);
           }
           startNativeFileDrag(event, { kind: 'note', path: note.path }, {
             onError: (error) => workbench.notify(errorMessage(error), 'error'),
@@ -223,7 +223,7 @@
       <ContextMenu.Item
         class={menuItem}
         onSelect={() =>
-          void workbench.run(() => window.maple.notes.reveal(note.path))}
+          void workbench.run(() => window.ziegel.notes.reveal(note.path))}
       >
         Reveal in folder
       </ContextMenu.Item>

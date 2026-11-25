@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { NoscoDocument } from '@maple/shared';
+import type { NoscoDocument } from '@ziegel/shared';
 import { CitationEnrichmentService } from '../src/main/citation-enrichment-service';
 import { NoscoService } from '../src/main/nosco-service';
 import { ProjectManager } from '../src/main/project-manager';
@@ -85,7 +85,7 @@ let dir: string;
 let pdfPath: string;
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'maple-graph-test-'));
+  dir = await mkdtemp(join(tmpdir(), 'ziegel-graph-test-'));
   pdfPath = join(dir, 'Seed.pdf');
   await writeFile(pdfPath, '%PDF-1.7\n');
 });

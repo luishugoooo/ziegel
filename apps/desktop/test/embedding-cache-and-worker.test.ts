@@ -19,8 +19,8 @@ import {
 } from '../src/main/vector-search-client';
 
 test('fingerprinted shards copy independently of project mappings and recover from corruption', async () => {
-  const a = await mkdtemp(join(tmpdir(), 'maple-a')),
-    b = await mkdtemp(join(tmpdir(), 'maple-b'));
+  const a = await mkdtemp(join(tmpdir(), 'ziegel-a')),
+    b = await mkdtemp(join(tmpdir(), 'ziegel-b'));
   try {
     const input = [{ formattedInput: 'title: title | text: abstract' }],
       fp = computeEmbeddingFingerprint(input);
@@ -45,9 +45,9 @@ test('fingerprinted shards copy independently of project mappings and recover fr
     expect(await readManifest(b)).toEqual({});
     await pruneUnusedShards(b, []);
     expect(await readShard(b, fp)).toBeNull();
-    await writeFile(join(a, '.maple/cache/embeddings', `${fp}.mvec`), 'bad');
+    await writeFile(join(a, '.ziegel/cache/embeddings', `${fp}.mvec`), 'bad');
     expect(await readShard(a, fp)).toBeNull();
-    await writeFile(join(a, '.maple/cache/embeddings/manifest.json'), '{');
+    await writeFile(join(a, '.ziegel/cache/embeddings/manifest.json'), '{');
     expect(await readManifest(a)).toEqual({});
   } finally {
     await Promise.all(
@@ -56,8 +56,8 @@ test('fingerprinted shards copy independently of project mappings and recover fr
   }
 });
 test('a destination manifest transaction, copy, and prune retain both sources', async () => {
-  const from = await mkdtemp(join(tmpdir(), 'maple-copy-from-'));
-  const to = await mkdtemp(join(tmpdir(), 'maple-copy-to-'));
+  const from = await mkdtemp(join(tmpdir(), 'ziegel-copy-from-'));
+  const to = await mkdtemp(join(tmpdir(), 'ziegel-copy-to-'));
   const writing = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   try {
@@ -100,7 +100,7 @@ test('a destination manifest transaction, copy, and prune retain both sources', 
       writing.resolve();
       await release.promise;
       await writeFile(
-        join(to, '.maple/cache/embeddings/manifest.json'),
+        join(to, '.ziegel/cache/embeddings/manifest.json'),
         JSON.stringify({ ...manifest, local }),
       );
     });

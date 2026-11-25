@@ -2,7 +2,7 @@ import type {
   ConnectorImportPayload,
   ConnectorMatchResponse,
   ConnectorStatusResponse,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { extensionApi, isFirefoxExtension } from './browser';
 import { pageFromUrl } from './extractor-fallback';
 import { type PageDetection, sendPopupMessage } from './messages';
@@ -81,8 +81,8 @@ function updateConnection(connected: boolean, checking = false): void {
   const text = checking
     ? 'Checking connection'
     : connected
-      ? 'Connected to Maple'
-      : 'Maple is offline';
+      ? 'Connected to Ziegel'
+      : 'Ziegel is offline';
   connection.classList.toggle('connected', connected);
   connection.title = text;
   connection.setAttribute('aria-label', text);
@@ -165,7 +165,7 @@ pairingForm.addEventListener('submit', async (event) => {
     settings = { ...settings, token };
     await refreshStatus();
     if (status?.authRequired && !status.authenticated) {
-      setError(pairingError, 'Invalid pairing token. Check Maple Settings.');
+      setError(pairingError, 'Invalid pairing token. Check Ziegel Settings.');
     }
   } catch {
     setError(pairingError, 'Could not save pairing token.');
@@ -181,7 +181,7 @@ async function activePage(): Promise<PageDetection | undefined> {
   try {
     const result = await ext.tabs.sendMessage<PageDetection | null>(
       tab.id,
-      { type: 'MAPLE_EXTRACT_PAGE' },
+      { type: 'ZIEGEL_EXTRACT_PAGE' },
       { frameId: 0 },
     );
     if (result) return result;
@@ -244,7 +244,7 @@ async function refreshMatch(allowProjectSwitch = false): Promise<void> {
   matching = true;
   updateSaveState();
   const response = await sendPopupMessage({
-    type: 'MAPLE_MATCH_SOURCE',
+    type: 'ZIEGEL_MATCH_SOURCE',
     payload: {
       projectId: allowProjectSwitch ? undefined : project.value,
       source: {
@@ -286,7 +286,7 @@ function showProjects(): void {
     project.value === previousProject ? previousCollection : '',
   );
   if (!projects.length)
-    setError(saveError, 'Create a project in Maple to save sources.');
+    setError(saveError, 'Create a project in Ziegel to save sources.');
 }
 
 async function refreshStatus(): Promise<void> {
@@ -299,7 +299,7 @@ async function refreshStatus(): Promise<void> {
   setError(saveError);
   setError(pairingError);
   updateConnection(false, true);
-  const response = await sendPopupMessage({ type: 'MAPLE_GET_STATUS' }).catch(
+  const response = await sendPopupMessage({ type: 'ZIEGEL_GET_STATUS' }).catch(
     () => undefined,
   );
   status = response && 'ok' in response ? response : undefined;
@@ -418,7 +418,7 @@ function updateSaveState(): void {
           ? 'Attach PDF'
           : 'Update source'
         : page?.detectedAcademic
-          ? 'Save to Maple'
+          ? 'Save to Ziegel'
           : 'Save webpage';
 }
 
@@ -454,7 +454,7 @@ sourceForm.addEventListener('submit', async (event) => {
   showSettings(false);
   updateSaveState();
   const result = await sendPopupMessage({
-    type: 'MAPLE_IMPORT_SOURCE',
+    type: 'ZIEGEL_IMPORT_SOURCE',
     payload,
     tabId: activeTabId,
   }).catch(() => undefined);
@@ -465,19 +465,19 @@ sourceForm.addEventListener('submit', async (event) => {
     if (label) {
       label.textContent =
         result.status === 'duplicate'
-          ? 'Already in project · Open in Maple'
+          ? 'Already in project · Open in Ziegel'
           : result.status === 'upgraded' && result.pdfAttached
-            ? 'PDF attached · Open in Maple'
+            ? 'PDF attached · Open in Ziegel'
             : pdfUnavailable
               ? 'Saved · PDF unavailable'
-              : 'Saved · Open in Maple';
+              : 'Saved · Open in Ziegel';
     }
     saved.title = pdfUnavailable ? (result.pdfError ?? '') : '';
     setTitleEditing(false);
     if (settings.autoClose) window.setTimeout(() => window.close(), 2500);
   } else {
     saveState = 'ready';
-    setError(saveError, result?.error ?? 'Could not reach Maple. Try again.');
+    setError(saveError, result?.error ?? 'Could not reach Ziegel. Try again.');
   }
   updateSaveState();
   if (saveState === 'saved') saved.focus();

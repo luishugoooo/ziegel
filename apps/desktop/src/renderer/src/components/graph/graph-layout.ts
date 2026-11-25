@@ -5,7 +5,7 @@ import type {
   VisualCitationGraph,
   VisualCitationNode,
   VisualSimilarityEdge,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import {
   forceCollide,
   forceLink,

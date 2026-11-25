@@ -27,7 +27,7 @@ let manager: ProjectManager;
 let noteEvents: NoteUpdatedEvent[];
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'maple-project-test-'));
+  scratch = await mkdtemp(join(tmpdir(), 'ziegel-project-test-'));
   root = join(scratch, 'project');
   registryDir = join(scratch, 'registry');
   noteEvents = [];
@@ -51,7 +51,7 @@ test('creates and reopens a portable project with collections, unique citekeys, 
   const localPdfPath = join(scratch, 'original.pdf');
   await writeFile(localPdfPath, '%PDF-1.7\n');
   const input = {
-    title: 'The Maple Study',
+    title: 'The Ziegel Study',
     authors: [{ first: 'Ada', last: 'Smith' }],
     year: '2024',
     collectionIds: [collection.id],
@@ -60,20 +60,20 @@ test('creates and reopens a portable project with collections, unique citekeys, 
     manager.addSource({ ...input, localPdfPath }),
     manager.addSource(input),
   ]);
-  expect(source.citekey).toBe('smith2024maple');
-  expect(second.citekey).toBe('smith2024maplea');
+  expect(source.citekey).toBe('smith2024ziegel');
+  expect(second.citekey).toBe('smith2024ziegela');
   expect(
     new TextDecoder().decode((await manager.readPdf(source.id)) ?? undefined),
   ).toBe('%PDF-1.7\n');
 
   await manager.updateSource(source.id, { title: 'Updated title' });
   const bib = await readFile(join(root, 'references.bib'), 'utf8');
-  expect(bib).toContain('@misc{smith2024maple,');
+  expect(bib).toContain('@misc{smith2024ziegel,');
   expect(bib).toContain('title = {{Updated title}}');
-  expect(bib).toContain('@misc{smith2024maplea,');
+  expect(bib).toContain('@misc{smith2024ziegela,');
   await manager.deleteSource(second.id);
   expect(await readFile(join(root, 'references.bib'), 'utf8')).not.toContain(
-    'smith2024maplea',
+    'smith2024ziegela',
   );
 
   const revived = new ProjectManager({ registryDir });
@@ -87,7 +87,7 @@ test('creates and reopens a portable project with collections, unique citekeys, 
 
 test('opens a linked note before highlighting and preserves it on repeated opens', async () => {
   const snapshot = await manager.createProject(root, 'Research');
-  const source = await manager.addSource({ title: 'Maple Study' });
+  const source = await manager.addSource({ title: 'Ziegel Study' });
   const path = `notes/${source.citekey}.md`;
   const [first, second] = await Promise.all([
     manager.ensureLinkedNote(source.id),
@@ -99,7 +99,7 @@ test('opens a linked note before highlighting and preserves it on repeated opens
     source: { id: source.id, notePath: path },
   });
   expect(noteEvents).toHaveLength(1);
-  expect(await manager.readNote(path)).toContain('# Maple Study');
+  expect(await manager.readNote(path)).toContain('# Ziegel Study');
 
   await manager.writeNote(path, '# My notes\n');
   const reopened = new ProjectManager({ registryDir });
@@ -112,7 +112,7 @@ test('opens a linked note before highlighting and preserves it on repeated opens
 
 test('creates a linked note and syncs highlight edits while preserving prose', async () => {
   await manager.createProject(root, 'Research');
-  const source = await manager.addSource({ title: 'Maple Study' });
+  const source = await manager.addSource({ title: 'Ziegel Study' });
   const relative = `notes/${source.citekey}.md`;
   expect((await manager.getActiveProject())?.notes).toEqual([]);
   const highlight = await manager.addHighlight(source.id, {
@@ -124,7 +124,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   const original = await manager.readNote(relative);
   expect(original).toContain('> A result worth keeping');
   expect(original).toContain(
-    `maple://source/${source.id}?page=2&hl=${highlight.id}`,
+    `ziegel://source/${source.id}?page=2&hl=${highlight.id}`,
   );
   expect((await manager.listNotes())[0]).toMatchObject({
     path: relative,
@@ -147,7 +147,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
 
   await manager.deleteHighlight(source.id, highlight.id);
   const final = await manager.readNote(relative);
-  expect(final).not.toContain('maple:hl:');
+  expect(final).not.toContain('ziegel:hl:');
   expect(final).toContain('## Analysis\n\nMy own interpretation.');
   expect(noteEvents.at(-1)).toMatchObject({ path: relative, content: final });
 
@@ -161,7 +161,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   });
   const restoredNote = await manager.readNote(relative);
   expect(restoredNote).toContain(
-    `maple://source/${source.id}?page=2&hl=${highlight.id}`,
+    `ziegel://source/${source.id}?page=2&hl=${highlight.id}`,
   );
   expect(restoredNote).toContain('Compare with Figure 1.');
   expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
@@ -267,8 +267,8 @@ test('autosaves documents without touching metadata and caches note summaries by
   await manager.createProject(root, 'Research');
   const source = await manager.addSource({ title: 'Paper' });
   const path = `notes/${source.citekey}.md`;
-  const metadata = join(root, '.maple/project.json');
-  const sourceMetadata = join(root, `.maple/sources/${source.id}.json`);
+  const metadata = join(root, '.ziegel/project.json');
+  const sourceMetadata = join(root, `.ziegel/sources/${source.id}.json`);
   const metadataBefore = await readFile(metadata, 'utf8');
   const sourceBefore = await readFile(sourceMetadata, 'utf8');
   await manager.createNote(path, '# Original');
@@ -388,7 +388,7 @@ test('reconciles a managed move with the recent timestamp through a symlinked ro
   const [recent] = await projects.listRecentProjects();
   const destination = join(projectsDir, 'moved');
   await rename(created.path, destination);
-  const metadata = join(destination, '.maple/project.json');
+  const metadata = join(destination, '.ziegel/project.json');
   const { sources: _sources, ...projectFile } = created.project;
   await writeFile(
     metadata,
@@ -480,7 +480,7 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
 
 test('stores sources in canonical per-source JSON files with minimal writes', async () => {
   await manager.createProject(root, 'Split');
-  const projectJsonPath = join(root, '.maple/project.json');
+  const projectJsonPath = join(root, '.ziegel/project.json');
   const initialProjectRaw = await readFile(projectJsonPath, 'utf8');
   const initialProject = JSON.parse(initialProjectRaw) as Record<
     string,
@@ -502,14 +502,14 @@ test('stores sources in canonical per-source JSON files with minimal writes', as
   expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
   expect(await readFile(projectJsonPath, 'utf8')).toBe(initialProjectRaw);
 
-  const firstPath = join(root, `.maple/sources/${first.id}.json`);
-  const secondPath = join(root, `.maple/sources/${second.id}.json`);
+  const firstPath = join(root, `.ziegel/sources/${first.id}.json`);
+  const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
   const firstParsed = JSON.parse(await readFile(firstPath, 'utf8')) as Record<
     string,
     unknown
   >;
   expect(Object.keys(firstParsed)).toEqual(Object.keys(firstParsed).sort());
-  expect((await readdir(join(root, '.maple/sources'))).sort()).toEqual(
+  expect((await readdir(join(root, '.ziegel/sources'))).sort()).toEqual(
     [`${first.id}.json`, `${second.id}.json`].sort(),
   );
 
@@ -529,7 +529,7 @@ test('stores sources in canonical per-source JSON files with minimal writes', as
   await utimes(projectJsonPath, sentinel, sentinel);
   await manager.deleteSource(second.id);
   expect((await stat(projectJsonPath)).mtimeMs).toBe(sentinel.getTime());
-  expect(await readdir(join(root, '.maple/sources'))).toEqual([
+  expect(await readdir(join(root, '.ziegel/sources'))).toEqual([
     `${first.id}.json`,
   ]);
 });
@@ -717,12 +717,12 @@ test('ignores dangling collection IDs on load while preserving valid assignments
   await manager.closeProject();
 
   // Simulate an external Git merge leaving dangling IDs in both project.json and per-source JSON.
-  const projectJsonPath = join(root, '.maple/project.json');
+  const projectJsonPath = join(root, '.ziegel/project.json');
   const projectFile = JSON.parse(await readFile(projectJsonPath, 'utf8'));
   projectFile.noteCollectionIds[path] = ['ghost-col', validNoteCol.id];
   await writeFile(projectJsonPath, JSON.stringify(projectFile));
 
-  const sourceJsonPath = join(root, `.maple/sources/${source.id}.json`);
+  const sourceJsonPath = join(root, `.ziegel/sources/${source.id}.json`);
   const sourceFile = JSON.parse(await readFile(sourceJsonPath, 'utf8'));
   sourceFile.collectionIds = ['ghost-cit', validCit.id];
   await writeFile(sourceJsonPath, JSON.stringify(sourceFile));
@@ -759,7 +759,7 @@ test('resolves attached PDFs and rejects missing attachments and unsafe paths', 
   );
 
   await writeFile(
-    join(root, '.maple', 'sources', `${source.id}.json`),
+    join(root, '.ziegel', 'sources', `${source.id}.json`),
     JSON.stringify({ ...source, pdfPath: 'sources/../../original.pdf' }),
   );
   await manager.openProject(root);
@@ -793,7 +793,7 @@ test('creates nested and empty Typst folders and validates all path segments', a
     'typst',
     'typst/../escape',
     'notes/appendix',
-    'typst/.maple-temp',
+    'typst/.ziegel-temp',
     'typst/CON.txt',
     'typst/trailing.',
   ]) {
@@ -945,7 +945,7 @@ test('imports binary and text Typst entries with collision suffixes and preserve
     'Invalid project path',
   );
   await symlink(paths[0], join(root, 'typst', 'linked.png'));
-  await writeFile(join(root, 'typst', '.maple-stage.typ'), 'ignored');
+  await writeFile(join(root, 'typst', '.ziegel-stage.typ'), 'ignored');
   await expect(manager.readTypstAsset('typst/linked.png')).rejects.toThrow(
     'Symbolic links are unsupported',
   );

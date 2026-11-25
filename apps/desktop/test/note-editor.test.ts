@@ -3,7 +3,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import type { DecorationSet, EditorView } from '@codemirror/view';
-import { formatHighlightBlock, type SourceItem } from '@maple/shared';
+import { formatHighlightBlock, type SourceItem } from '@ziegel/shared';
 import { documentSave } from '../src/renderer/src/components/notes/document-save';
 import {
   activeHighlightCommentBlockId,
@@ -165,19 +165,19 @@ describe('note-markdown helpers', () => {
   it('parses highlight blocks with accurate metaEnd and annotations while ignoring fenced code', () => {
     const md = [
       '```md',
-      '<!-- maple:hl:fake -->',
+      '<!-- ziegel:hl:fake -->',
       '> ignored',
-      '<!-- /maple:hl:fake -->',
+      '<!-- /ziegel:hl:fake -->',
       '```',
       '',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Knowledge is situated',
       '> across two lines.',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'My comment here',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
 
     const blocks = highlightBlocks(md);
@@ -189,7 +189,7 @@ describe('note-markdown helpers', () => {
       '> Knowledge is situated\n> across two lines.',
     );
     expect(md.slice(block.metaEnd - 1, block.metaEnd)).toBe(')');
-    expect(md.slice(block.bodyEnd, block.end)).toBe('<!-- /maple:hl:hl-1 -->');
+    expect(md.slice(block.bodyEnd, block.end)).toBe('<!-- /ziegel:hl:hl-1 -->');
   });
 
   it('keeps PDF section headers inside highlight metadata and never duplicates them across edits', () => {
@@ -358,7 +358,7 @@ describe('documentSave concurrency', () => {
 
   it('starts persisting synchronously on close() so an immediate read sees the flushed edit', async () => {
     const events: string[] = [];
-    let disk = '@chen2024maple';
+    let disk = '@chen2024ziegel';
     let queue: Promise<unknown> = Promise.resolve();
     const serialize = <T>(task: () => Promise<T>): Promise<T> => {
       const next = queue.then(task);
@@ -378,15 +378,15 @@ describe('documentSave concurrency', () => {
     );
 
     controller.accept(disk, (_base, _draft, incoming) => incoming);
-    controller.edit('@chen2024maplex');
+    controller.edit('@chen2024ziegelx');
     controller.close();
     const readAfterClose = await serialize(async () => {
       events.push(`read:${disk}`);
       return disk;
     });
 
-    expect(readAfterClose).toBe('@chen2024maplex');
-    expect(events).toEqual(['write:@chen2024maplex', 'read:@chen2024maplex']);
+    expect(readAfterClose).toBe('@chen2024ziegelx');
+    expect(events).toEqual(['write:@chen2024ziegelx', 'read:@chen2024ziegelx']);
   });
 
   it('flushes a corrected draft queued during a rejected write', async () => {
@@ -587,13 +587,13 @@ describe('Obsidian-style Live Preview decorations', () => {
       '',
       '- [ ] Open task',
       '',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> **Quoted** passage with [link](https://example.com) and @smith2021',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'Annotation with *emphasis* and `code`',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       '',
       '> Plain blockquote line',
       '> > Nested quote with **bold** and `code`',
@@ -659,11 +659,11 @@ describe('Obsidian-style Live Preview decorations', () => {
 describe('highlight quote protection & formatting commands', () => {
   it('inserts an editable comment line strictly before the closing highlight marker', () => {
     const doc = [
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
-      '<!-- /maple:hl:hl-1 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
+      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
 
     const state = createNoteState(doc, 0, true);
@@ -691,13 +691,13 @@ describe('highlight quote protection & formatting commands', () => {
     const doc = [
       'Before',
       '',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'My note',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       '',
       'After',
     ].join('\n');
@@ -719,7 +719,7 @@ describe('highlight quote protection & formatting commands', () => {
     }).state;
     expect(blockedLink.doc.toString()).toBe(doc);
 
-    // Blocked: forward-deleting the newline immediately before <!-- /maple:hl:hl-1 -->
+    // Blocked: forward-deleting the newline immediately before <!-- /ziegel:hl:hl-1 -->
     const blockedNewline = state.update({
       changes: { from: block.bodyEnd - 1, to: block.bodyEnd, insert: '' },
     }).state;
@@ -749,7 +749,7 @@ describe('highlight quote protection & formatting commands', () => {
       changes: { from: block.start, to: block.end, insert: '> Quoted text' },
       annotations: noteInternalEdit.of(true),
     }).state;
-    expect(unlinked.doc.toString()).not.toContain('maple:hl:hl-1');
+    expect(unlinked.doc.toString()).not.toContain('ziegel:hl:hl-1');
   });
 
   it('toggles bold/italic wrapping, inserts links, and indents/outdents list items', () => {
@@ -789,14 +789,14 @@ describe('highlight quote protection & formatting commands', () => {
   it('navigates cleanly into, inside, and out of highlight blocks with arrow keys', () => {
     const annotatedDoc = [
       'Before line',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1) · 2 Methods',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1) · 2 Methods',
       '',
       'First note line',
       'Second note line',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       'After line',
     ].join('\n');
 
@@ -904,11 +904,11 @@ describe('highlight quote protection & formatting commands', () => {
     // Annotation-less highlight is skipped completely in a single ArrowDown or ArrowUp
     const plainDoc = [
       'Before line',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
-      '<!-- /maple:hl:hl-1 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
+      '<!-- /ziegel:hl:hl-1 -->',
       'After line',
     ].join('\n');
 
@@ -928,13 +928,13 @@ describe('highlight quote protection & formatting commands', () => {
   it('collapses empty comment lines on exit/Escape/Backspace and prevents marker corruption on boundary edits', () => {
     const emptyCommentDoc = [
       'Before',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       '',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       'After',
     ].join('\n');
 
@@ -967,7 +967,7 @@ describe('highlight quote protection & formatting commands', () => {
     );
     expect(afterBackspace.handled).toBe(true);
     expect(afterBackspace.state.doc.toString()).toContain(
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)\n<!-- /ziegel:hl:hl-1 -->',
     );
     expect(
       afterBackspace.state.doc.lineAt(afterBackspace.state.selection.main.head)
@@ -981,10 +981,10 @@ describe('highlight quote protection & formatting commands', () => {
     );
     expect(afterEscape.handled).toBe(true);
     expect(afterEscape.state.doc.toString()).toContain(
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)\n<!-- /ziegel:hl:hl-1 -->',
     );
 
-    // Backspace right after <!-- /maple:hl:hl-1 --> cannot merge "After" onto the closing marker
+    // Backspace right after <!-- /ziegel:hl:hl-1 --> cannot merge "After" onto the closing marker
     const afterPos = emptyCommentDoc.indexOf('After');
     const stateAtAfter = createNoteState(emptyCommentDoc, afterPos, true);
     expect(runOnState(stateAtAfter, backspaceInHighlight).handled).toBe(true);
@@ -993,7 +993,7 @@ describe('highlight quote protection & formatting commands', () => {
     }).state;
     expect(blockedMergeAfter.doc.toString()).toBe(emptyCommentDoc);
 
-    // Forward Delete at end of "Before" cannot merge "Before" onto <!-- maple:hl:hl-1 -->
+    // Forward Delete at end of "Before" cannot merge "Before" onto <!-- ziegel:hl:hl-1 -->
     const beforeEnd = 'Before'.length;
     const stateAtBefore = createNoteState(emptyCommentDoc, beforeEnd, true);
     expect(runOnState(stateAtBefore, deleteInHighlight).handled).toBe(true);
@@ -1004,13 +1004,13 @@ describe('highlight quote protection & formatting commands', () => {
 
     // Highlight at EOF: Mod-Enter creates a line below and exits cleanly; highlight at start: Enter opens a line above
     const soleBlockDoc = [
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'A note',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
 
     const enteredAbove = runOnState(
@@ -1019,7 +1019,7 @@ describe('highlight quote protection & formatting commands', () => {
     );
     expect(enteredAbove.handled).toBe(true);
     expect(
-      enteredAbove.state.doc.toString().startsWith('\n<!-- maple:hl:'),
+      enteredAbove.state.doc.toString().startsWith('\n<!-- ziegel:hl:'),
     ).toBe(true);
     expect(enteredAbove.state.selection.main.head).toBe(0);
 
@@ -1029,7 +1029,7 @@ describe('highlight quote protection & formatting commands', () => {
     );
     expect(exitedBelow.handled).toBe(true);
     expect(
-      exitedBelow.state.doc.toString().endsWith('<!-- /maple:hl:hl-1 -->\n\n'),
+      exitedBelow.state.doc.toString().endsWith('<!-- /ziegel:hl:hl-1 -->\n\n'),
     ).toBe(true);
     expect(exitedBelow.state.selection.main.head).toBe(
       exitedBelow.state.doc.length,
@@ -1053,14 +1053,14 @@ describe('highlight quote protection & formatting commands', () => {
   it('delegates ArrowUp inside multi-line annotations and avoids vertical margins on CM6 block widgets', async () => {
     const annotatedDoc = [
       'Before line',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'First note line',
       'Second note line',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       'After line',
     ].join('\n');
 
@@ -1125,35 +1125,35 @@ describe('highlight quote protection & formatting commands', () => {
 
   it('canonicalizes highlight comments for disk writes while preserving active editor drafts', () => {
     const withTrailingSpace = [
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       'Hello   ',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
 
     const canonical = canonicalizeHighlightComments(withTrailingSpace);
-    expect(canonical).toContain('\n\nHello\n<!-- /maple:hl:hl-1 -->');
+    expect(canonical).toContain('\n\nHello\n<!-- /ziegel:hl:hl-1 -->');
 
     // Empty open comment padding is stripped before persisting
     const withOpenEmpty = [
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       '',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
     expect(canonicalizeHighlightComments(withOpenEmpty)).toBe(
       [
-        '<!-- maple:hl:hl-1 -->',
+        '<!-- ziegel:hl:hl-1 -->',
         '> Quoted text',
         '',
-        '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
-        '<!-- /maple:hl:hl-1 -->',
+        '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
+        '<!-- /ziegel:hl:hl-1 -->',
       ].join('\n'),
     );
 
@@ -1200,13 +1200,13 @@ describe('highlight quote protection & formatting commands', () => {
     );
 
     const orphanDoc = [
-      '<!-- maple:hl:hl-missing -->',
+      '<!-- ziegel:hl:hl-missing -->',
       '> Removed quote',
       '',
-      '[p. 14](maple://source/src-1?page=14&hl=hl-missing) · 2.3 Discussion',
+      '[p. 14](ziegel://source/src-1?page=14&hl=hl-missing) · 2.3 Discussion',
       '',
       'Still editable comment',
-      '<!-- /maple:hl:hl-missing -->',
+      '<!-- /ziegel:hl:hl-missing -->',
     ].join('\n');
 
     const html = renderNote(orphanDoc, sampleSources, 'src-1');
@@ -1220,16 +1220,16 @@ describe('highlight quote protection & formatting commands', () => {
 
   it('opens highlight comments ephemerally, collapses other empty comments, and inserts lines between adjacent highlights', () => {
     const adjacentDoc = [
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> First quote',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
-      '<!-- /maple:hl:hl-1 -->',
-      '<!-- maple:hl:hl-2 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
+      '<!-- /ziegel:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-2 -->',
       '> Second quote',
       '',
-      '[p. 14](maple://source/src-1?page=14&hl=hl-2)',
-      '<!-- /maple:hl:hl-2 -->',
+      '[p. 14](ziegel://source/src-1?page=14&hl=hl-2)',
+      '<!-- /ziegel:hl:hl-2 -->',
     ].join('\n');
 
     let state = createNoteState(adjacentDoc, 0, true);
@@ -1256,14 +1256,14 @@ describe('highlight quote protection & formatting commands', () => {
     expect(lastEphemeral).toBe(true);
     expect(activeHighlightCommentBlockId(state)).toBe('hl-2');
     expect(state.doc.toString()).toContain(
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)\n<!-- /maple:hl:hl-1 -->',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)\n<!-- /ziegel:hl:hl-1 -->',
     );
 
     // Clicking gap before hl-2 (or after hl-1) inserts an editable blank line between the adjacent blocks
     focusBeforeHighlight(view, 'hl-2');
     const afterBefore = state.doc.toString();
     expect(afterBefore).toContain(
-      '<!-- /maple:hl:hl-1 -->\n\n<!-- maple:hl:hl-2 -->',
+      '<!-- /ziegel:hl:hl-1 -->\n\n<!-- ziegel:hl:hl-2 -->',
     );
     expect(state.doc.lineAt(state.selection.main.head).text).toBe('');
 
@@ -1271,7 +1271,7 @@ describe('highlight quote protection & formatting commands', () => {
     state = createNoteState(adjacentDoc, 0, true);
     focusAfterHighlight(view, 'hl-1');
     expect(state.doc.toString()).toContain(
-      '<!-- /maple:hl:hl-1 -->\n\n<!-- maple:hl:hl-2 -->',
+      '<!-- /ziegel:hl:hl-1 -->\n\n<!-- ziegel:hl:hl-2 -->',
     );
     expect(state.doc.lineAt(state.selection.main.head).text).toBe('');
   });
@@ -1279,14 +1279,14 @@ describe('highlight quote protection & formatting commands', () => {
   it('protects structural separators, blocks pasted highlight markers, clamps Shift-selections, and supports comment-scoped Mod-a and word deletes', () => {
     const doc = [
       'Before',
-      '<!-- maple:hl:hl-1 -->',
+      '<!-- ziegel:hl:hl-1 -->',
       '> Quoted text',
       '',
-      '[p. 12](maple://source/src-1?page=12&hl=hl-1)',
+      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
       '',
       '  First line',
       'Second line  ',
-      '<!-- /maple:hl:hl-1 -->',
+      '<!-- /ziegel:hl:hl-1 -->',
       'After',
     ].join('\n');
 
@@ -1324,7 +1324,7 @@ describe('highlight quote protection & formatting commands', () => {
       changes: {
         from: firstStart,
         to: firstStart,
-        insert: 'bad <!-- /maple:hl:hl-1 --> paste',
+        insert: 'bad <!-- /ziegel:hl:hl-1 --> paste',
       },
     }).state;
     expect(blockedPaste.doc.toString()).toBe(doc);
@@ -1345,7 +1345,7 @@ describe('highlight quote protection & formatting commands', () => {
     );
     expect(wordFwd.handled).toBe(true);
     expect(wordFwd.state.doc.toString()).toContain(
-      '\nSecond line\n<!-- /maple:hl:hl-1 -->',
+      '\nSecond line\n<!-- /ziegel:hl:hl-1 -->',
     );
 
     // Keyboard Shift-selection starting inside comment clamps strictly to [active.from, active.to]
@@ -1384,7 +1384,7 @@ describe('highlight quote protection & formatting commands', () => {
     expect(secondSelectAll.handled).toBe(false);
 
     // clampSelectionOutOfProtected rescues a cursor trapped on a closing marker
-    const closingPos = doc.indexOf('<!-- /maple:hl:hl-1 -->');
+    const closingPos = doc.indexOf('<!-- /ziegel:hl:hl-1 -->');
     const trapped = createNoteState(doc, closingPos, true);
     const rescued = clampSelectionOutOfProtected(trapped);
     expect(rescued).toBe(doc.indexOf('After'));
@@ -1392,7 +1392,7 @@ describe('highlight quote protection & formatting commands', () => {
 
   it('renders data-source on preview @citekey buttons for click and modifier-click routing', () => {
     const html = renderNote(
-      'See @smith2021 and [p. 12](maple://source/src-1?page=12&hl=hl-1).',
+      'See @smith2021 and [p. 12](ziegel://source/src-1?page=12&hl=hl-1).',
       sampleSources,
       'src-1',
     );
@@ -1400,7 +1400,7 @@ describe('highlight quote protection & formatting commands', () => {
       'class="note-citation" data-source="src-1" aria-label="Citation: smith2021"',
     );
     expect(html).toContain(
-      'data-maple="maple://source/src-1?page=12&amp;hl=hl-1"',
+      'data-ziegel="ziegel://source/src-1?page=12&amp;hl=hl-1"',
     );
   });
 });

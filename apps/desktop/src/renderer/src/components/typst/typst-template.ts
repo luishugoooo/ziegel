@@ -930,7 +930,7 @@ function indentTypst(code: string): string {
   return code.replace(/^(?=.)/gm, '  ');
 }
 
-const STORAGE_KEY = 'maple.typstTemplateDefaults.v1';
+const STORAGE_KEY = 'ziegel.typstTemplateDefaults.v1';
 const SAVED_TEXT_KEYS = [
   'author',
   'studentId',

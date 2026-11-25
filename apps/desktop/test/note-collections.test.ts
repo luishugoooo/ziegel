@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { Collection, NoteSummary } from '@maple/shared';
+import type { Collection, NoteSummary } from '@ziegel/shared';
 import {
   noteMembershipIds,
   notesInCollection,

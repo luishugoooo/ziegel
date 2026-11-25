@@ -35,9 +35,9 @@ const fileKinds: Record<ProjectFileKind, [string, string?]> = {
   typstRootOrFolder: ['typst'],
   typstPath: ['typst'],
   sources: ['sources', '.pdf'],
-  sourceData: ['.maple/sources', '.json'],
+  sourceData: ['.ziegel/sources', '.json'],
   assets: ['notes/assets', '.png'],
-  cache: ['.maple/cache', '.json'],
+  cache: ['.ziegel/cache', '.json'],
 };
 
 function canonicalize(value: unknown): unknown {
@@ -80,7 +80,7 @@ export async function projectPath(
         !part ||
         /[. ]$/.test(part) ||
         /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part) ||
-        (kind !== undefined && part.startsWith('.maple-')),
+        (kind !== undefined && part.startsWith('.ziegel-')),
     ) ||
     (directory &&
       !path.startsWith(`${directory}/`) &&
@@ -129,7 +129,7 @@ export async function assertNoSymlinksInTree(
 }
 
 export function sibling(path: string, suffix = '.tmp') {
-  return join(dirname(path), `.maple-${randomUUID()}${suffix}`);
+  return join(dirname(path), `.ziegel-${randomUUID()}${suffix}`);
 }
 
 export async function atomicWrite(

@@ -20,4 +20,4 @@
 - Terra 6.1 Medium
 
 ## Cross-repository
-- If a change belongs into the nosco repository, patch it there instead of working around it in Maple.
+- If a change belongs into the nosco repository, patch it there instead of working around it in Ziegel.

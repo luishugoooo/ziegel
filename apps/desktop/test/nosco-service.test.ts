@@ -25,7 +25,7 @@ let binary: string;
 let models: string;
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'maple-nosco-test-'));
+  dir = await mkdtemp(join(tmpdir(), 'ziegel-nosco-test-'));
   binary = join(dir, 'nosco');
   models = join(dir, 'models');
   await mkdir(models);

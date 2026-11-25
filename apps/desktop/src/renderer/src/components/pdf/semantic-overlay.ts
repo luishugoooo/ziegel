@@ -11,7 +11,7 @@ import {
   resolveBibItems,
   resolveFootnote,
   type SemanticPdfIndex,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import { normalizedRects, rotateRect } from './pdf-model';
 

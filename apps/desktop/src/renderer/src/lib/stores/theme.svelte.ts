@@ -8,22 +8,22 @@ class ThemePreferences {
   dark = $state(false);
 
   connect() {
-    const mode = localStorage.getItem('maple.theme');
+    const mode = localStorage.getItem('ziegel.theme');
     this.mode = mode === 'light' || mode === 'dark' ? mode : 'system';
     this.dimPagesInDark =
-      localStorage.getItem('maple.dimPagesInDark') !== 'false';
+      localStorage.getItem('ziegel.dimPagesInDark') !== 'false';
     this.noteFont =
-      localStorage.getItem('maple.noteFont') === 'sans' ? 'sans' : 'serif';
+      localStorage.getItem('ziegel.noteFont') === 'sans' ? 'sans' : 'serif';
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const stop = $effect.root(() => {
       $effect(() => {
         this.apply(media.matches);
-        localStorage.setItem('maple.theme', this.mode);
+        localStorage.setItem('ziegel.theme', this.mode);
         localStorage.setItem(
-          'maple.dimPagesInDark',
+          'ziegel.dimPagesInDark',
           String(this.dimPagesInDark),
         );
-        localStorage.setItem('maple.noteFont', this.noteFont);
+        localStorage.setItem('ziegel.noteFont', this.noteFont);
       });
     });
     const update = (event: MediaQueryListEvent) => this.apply(event.matches);
@@ -41,7 +41,7 @@ class ThemePreferences {
     root.dataset.dimPages = String(this.dimPagesInDark);
     root.dataset.noteFont = this.noteFont;
     this.dark = dark;
-    void window.maple?.shell.setWindowTheme(dark).catch(console.error);
+    void window.ziegel?.shell.setWindowTheme(dark).catch(console.error);
   }
 
   toggle() {

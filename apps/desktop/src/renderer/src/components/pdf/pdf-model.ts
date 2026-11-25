@@ -1,6 +1,6 @@
-import type { HighlightColor, HighlightRect } from '@maple/shared';
+import type { HighlightColor, HighlightRect } from '@ziegel/shared';
 
-export const colors: HighlightColor[] = ['amber', 'maple', 'sage', 'slate'];
+export const colors: HighlightColor[] = ['amber', 'ziegel', 'sage', 'slate'];
 export const MIN_ZOOM = 50;
 export const MAX_ZOOM = 400;
 export const zoomSteps = [

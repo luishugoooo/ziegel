@@ -39,7 +39,7 @@ export function startNativeFileDrag(
   },
 ): boolean {
   const filesApi =
-    typeof window !== 'undefined' ? window.maple?.files : undefined;
+    typeof window !== 'undefined' ? window.ziegel?.files : undefined;
   if (!filesApi?.canStartDrag) return false;
 
   clearInternalFileDrag();

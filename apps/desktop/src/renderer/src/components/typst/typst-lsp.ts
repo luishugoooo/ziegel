@@ -320,7 +320,7 @@ interface LspOptions {
 }
 
 export function typstLsp({ path, synced, onDefinition }: LspOptions) {
-  const api = window.maple.typst;
+  const api = window.ziegel.typst;
 
   async function goToDefinition(
     view: EditorView,

@@ -34,14 +34,14 @@ let jumps: TypstShowDocumentEvent[];
 let statuses: TypstPreviewStatusEvent[];
 
 beforeEach(async () => {
-  priorOverride = process.env.MAPLE_TINYMIST_BIN;
-  delete process.env.MAPLE_TINYMIST_BIN;
-  root = await realpath(await mkdtemp(join(tmpdir(), 'maple-tinymist-lsp-')));
+  priorOverride = process.env.ZIEGEL_TINYMIST_BIN;
+  delete process.env.ZIEGEL_TINYMIST_BIN;
+  root = await realpath(await mkdtemp(join(tmpdir(), 'ziegel-tinymist-lsp-')));
   await mkdir(join(root, 'typst'));
   await writeFile(join(root, main), '= A paper\n#let answer = 42\n#answer\n');
   await writeFile(
     join(root, 'references.bib'),
-    '@article{maple2026,\n  title={Maple}\n}\n',
+    '@article{ziegel2026,\n  title={Ziegel}\n}\n',
   );
   proxy = new TinymistPreviewProxy();
   diagnostics = [];
@@ -57,8 +57,8 @@ beforeEach(async () => {
 afterEach(async () => {
   lsp.dispose();
   proxy.dispose();
-  if (priorOverride === undefined) delete process.env.MAPLE_TINYMIST_BIN;
-  else process.env.MAPLE_TINYMIST_BIN = priorOverride;
+  if (priorOverride === undefined) delete process.env.ZIEGEL_TINYMIST_BIN;
+  else process.env.ZIEGEL_TINYMIST_BIN = priorOverride;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -160,7 +160,7 @@ process.stdin.on('data', chunk => {
 `,
     { mode: 0o755 },
   );
-  process.env.MAPLE_TINYMIST_BIN = binary;
+  process.env.ZIEGEL_TINYMIST_BIN = binary;
   return async () =>
     (await readFile(log, 'utf8'))
       .trim()
@@ -207,7 +207,7 @@ test.skipIf(process.platform === 'win32')(
     expect(await lsp.definition(main, position)).toEqual({
       kind: 'bib',
       path: 'references.bib',
-      citekey: 'maple2026',
+      citekey: 'ziegel2026',
       line: 2,
       column: 3,
     });
@@ -326,7 +326,7 @@ test.skipIf(!existsSync(bundled))(
     const response = await fetch(preview.url);
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain('maple-preview-bridge');
+    expect(html).toContain('ziegel-preview-bridge');
     expect(html).toContain(
       'const heightMargin = this.isContentPreview ? 6 * scale : 8 * scale;',
     );

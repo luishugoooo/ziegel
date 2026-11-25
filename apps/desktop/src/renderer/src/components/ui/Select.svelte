@@ -10,7 +10,7 @@
 </script>
 
 <Select.Root type="single" bind:value items={options} allowDeselect={false}>
-  <Select.Trigger bind:ref={triggerEl} aria-label={label} class={cn('flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm maple-field-focus', classes)}>
+  <Select.Trigger bind:ref={triggerEl} aria-label={label} class={cn('flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-2 text-left text-sm ziegel-field-focus', classes)}>
     <span class="truncate">{options.find((option) => option.value === value)?.label ?? label}</span>
     <ChevronDown size={12} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
   </Select.Trigger>

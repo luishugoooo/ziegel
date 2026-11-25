@@ -3,7 +3,7 @@ import type {
   SourceAuthor,
   SourceItem,
   SourceType,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 export const sourceTypes: { value: SourceType; label: string }[] = [
   { value: 'article', label: 'Journal article' },

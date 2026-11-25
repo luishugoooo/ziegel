@@ -42,7 +42,7 @@ test('compares valid SHA-256 digests and rejects malformed or mismatched digests
 });
 
 test('requires a pinned marker and complete staged bundle', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'maple-tinymist-test-'));
+  const directory = await mkdtemp(join(tmpdir(), 'ziegel-tinymist-test-'));
   const target = 'linux/x64';
   const expected = {
     version: TINYMIST_VERSION,
@@ -89,7 +89,7 @@ function expectPng(buffer: Buffer, size: number) {
 }
 
 test('generates a 1024px PNG and correctly sized PNG entries in ICO and ICNS', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'maple-icons-test-'));
+  const directory = await mkdtemp(join(tmpdir(), 'ziegel-icons-test-'));
   const readIcon = async (extension: string) =>
     Buffer.from(await Bun.file(join(directory, `icon.${extension}`)).bytes());
   try {

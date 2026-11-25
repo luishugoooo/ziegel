@@ -105,7 +105,7 @@ async function createFullNoscoModelsArchive() {
 }
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'maple-toolchain-test-'));
+  scratch = await mkdtemp(join(tmpdir(), 'ziegel-toolchain-test-'));
   userDataDir = join(scratch, 'userData');
   await mkdir(userDataDir, { recursive: true });
 });
@@ -380,8 +380,8 @@ describe('ToolchainManager', () => {
   });
 });
 
-describe('Discovery precedence with Maple-managed toolchains', () => {
-  test('NoscoService prefers explicit settings and system PATH/models, falls back to Maple-managed, and upgrades header-only models to managed full models', async () => {
+describe('Discovery precedence with Ziegel-managed toolchains', () => {
+  test('NoscoService prefers explicit settings and system PATH/models, falls back to Ziegel-managed, and upgrades header-only models to managed full models', async () => {
     const fakeHome = join(scratch, 'home');
     await mkdir(fakeHome, { recursive: true });
 
@@ -409,7 +409,7 @@ describe('Discovery precedence with Maple-managed toolchains', () => {
 
     const settings = new SettingsStore(userDataDir);
 
-    // 1. No system nosco -> uses Maple-managed binary & models
+    // 1. No system nosco -> uses Ziegel-managed binary & models
     const managedNosco = new NoscoService({
       getSettings: () => settings.get(),
       getManagedBinary: () => managedBinary,
@@ -430,7 +430,7 @@ describe('Discovery precedence with Maple-managed toolchains', () => {
       managedModels: true,
     });
 
-    // 2. System PATH nosco + header-only local models -> system binary + Maple-managed full models
+    // 2. System PATH nosco + header-only local models -> system binary + Ziegel-managed full models
     const sysBinDir = join(scratch, 'sysnosco');
     await mkdir(sysBinDir, { recursive: true });
     await writeFile(

@@ -1,5 +1,5 @@
-appId: app.maple.desktop
-productName: Maple
+appId: app.ziegel.desktop
+productName: Ziegel
 directories:
   buildResources: build
   output: release
@@ -8,7 +8,7 @@ files:
   - package.json
   - '!resources/**'
 asar: true
-# Maple has no native Node dependencies to rebuild per Electron target.
+# Ziegel has no native Node dependencies to rebuild per Electron target.
 npmRebuild: false
 extraResources:
   - from: resources/tinymist
@@ -46,7 +46,7 @@ linux:
     - target: deb
       arch: [x64, arm64]
 deb:
-  packageName: maple
+  packageName: ziegel
 win:
   icon: build/icon.ico
   target:

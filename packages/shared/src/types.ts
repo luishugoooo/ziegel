@@ -39,7 +39,7 @@ export type SourceType =
   | 'webpage'
   | 'misc';
 
-export type HighlightColor = 'amber' | 'maple' | 'sage' | 'slate';
+export type HighlightColor = 'amber' | 'ziegel' | 'sage' | 'slate';
 
 /** Top-left origin, with all dimensions normalized to 0–1 relative to the PDF page. */
 export interface HighlightRect {
@@ -223,7 +223,7 @@ export interface ConnectorImportResponse {
 
 export interface ConnectorStatusResponse {
   ok: boolean;
-  app: 'maple';
+  app: 'ziegel';
   version: string;
   authRequired?: boolean;
   authenticated?: boolean;

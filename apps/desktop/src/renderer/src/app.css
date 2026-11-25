@@ -13,7 +13,7 @@
   --card-foreground: oklch(0.235 0.018 55);
   --popover: oklch(0.994 0.003 85);
   --popover-foreground: oklch(0.235 0.018 55);
-  --primary: oklch(0.515 0.135 33); /* maple red                 #a74430 */
+  --primary: oklch(0.515 0.135 33); /* ziegel red                 #a74430 */
   --primary-foreground: oklch(0.985 0.008 80);
   --secondary: oklch(0.94 0.013 78);
   --secondary-foreground: oklch(0.3 0.02 55);
@@ -21,7 +21,7 @@
   --muted-foreground: oklch(0.505 0.02 60); /* 5.6:1 on background */
   --accent: oklch(0.928 0.016 76); /* hover / selected fill */
   --accent-foreground: oklch(0.235 0.018 55);
-  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from maple rust */
+  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from ziegel rust */
   --border: oklch(0.892 0.014 76);
   --input: oklch(0.865 0.016 74);
   --ring: oklch(0.6 0.12 34);
@@ -43,36 +43,36 @@
   --sidebar-border: oklch(0.885 0.014 76);
   --sidebar-ring: oklch(0.6 0.12 34);
 
-  /* Maple-specific */
-  --maple-leaf: oklch(0.56 0.145 33); /* brand mark */
-  --maple-indicator: var(--primary); /* active tab, focused pane */
-  --maple-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
-  --maple-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
-  --maple-paper: oklch(0.997 0.002 90);
-  --maple-page-filter: none;
-  --maple-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
-  --maple-selection: oklch(0.515 0.135 33 / 0.16);
-  --maple-pdf-selection: oklch(0.45 0.04 60 / 0.24);
+  /* Ziegel-specific */
+  --ziegel-mark: oklch(0.56 0.145 33); /* brand mark */
+  --ziegel-indicator: var(--primary); /* active tab, focused pane */
+  --ziegel-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
+  --ziegel-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
+  --ziegel-paper: oklch(0.997 0.002 90);
+  --ziegel-page-filter: none;
+  --ziegel-link: oklch(0.48 0.12 34); /* page-jump links, @cite keys */
+  --ziegel-selection: oklch(0.515 0.135 33 / 0.16);
+  --ziegel-pdf-selection: oklch(0.45 0.04 60 / 0.24);
   /* Translucent so CodeMirror's selection layer (behind .cm-content) stays visible */
-  --maple-active-line: oklch(0.52 0.06 70 / 0.06);
-  --maple-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
-  --maple-success: oklch(0.56 0.09 145);
-  --maple-warning: oklch(0.66 0.14 70);
-  --maple-info: oklch(0.55 0.07 245);
-  --maple-scrollbar: oklch(0.235 0.018 55 / 0.18);
+  --ziegel-active-line: oklch(0.52 0.06 70 / 0.06);
+  --ziegel-drop: oklch(0.515 0.135 33 / 0.08); /* split / drag drop zones */
+  --ziegel-success: oklch(0.56 0.09 145);
+  --ziegel-warning: oklch(0.66 0.14 70);
+  --ziegel-info: oklch(0.55 0.07 245);
+  --ziegel-scrollbar: oklch(0.235 0.018 55 / 0.18);
 
-  --maple-shadow-popover:
+  --ziegel-shadow-popover:
     0 1px 2px oklch(0.3 0.03 50 / 0.06),
     0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
-  --maple-shadow-dialog:
+  --ziegel-shadow-dialog:
     0 2px 4px oklch(0.3 0.03 50 / 0.06),
     0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
-  --maple-shadow-paper:
+  --ziegel-shadow-paper:
     0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.1);
 
   /* Highlight swatches (UI dots, note-block borders). See §2 for page overlays. */
   --hl-amber: oklch(0.76 0.14 75);
-  --hl-maple: oklch(0.6 0.15 32);
+  --hl-ziegel: oklch(0.6 0.15 32);
   --hl-sage: oklch(0.64 0.08 140);
   --hl-slate: oklch(0.58 0.07 245);
   --hl-tint-mix: 12%;
@@ -97,7 +97,7 @@
   --card-foreground: oklch(0.91 0.016 78);
   --popover: oklch(0.248 0.014 55);
   --popover-foreground: oklch(0.91 0.016 78);
-  --primary: oklch(0.68 0.12 34); /* rosy maple #d87b66 */
+  --primary: oklch(0.68 0.12 34); /* rosy ziegel #d87b66 */
   --primary-foreground: oklch(0.2 0.02 45);
   --secondary: oklch(0.27 0.013 55);
   --secondary-foreground: oklch(0.88 0.014 78);
@@ -125,29 +125,29 @@
   --sidebar-border: oklch(0.27 0.012 58);
   --sidebar-ring: oklch(0.68 0.12 34);
 
-  --maple-leaf: oklch(0.7 0.13 34);
-  --maple-indicator-idle: oklch(0.4 0.015 60);
-  --maple-canvas: oklch(0.155 0.01 55);
-  --maple-paper: oklch(0.997 0.002 90); /* pages stay paper */
-  --maple-page-filter: brightness(0.93); /* gentle dim; user can disable */
-  --maple-link: oklch(0.76 0.11 36);
-  --maple-selection: oklch(0.68 0.12 34 / 0.26);
-  --maple-active-line: oklch(0.91 0.016 78 / 0.035);
-  --maple-drop: oklch(0.68 0.12 34 / 0.1);
-  --maple-success: oklch(0.74 0.09 145);
-  --maple-warning: oklch(0.8 0.13 78);
-  --maple-info: oklch(0.72 0.07 245);
-  --maple-scrollbar: oklch(0.91 0.016 78 / 0.16);
+  --ziegel-mark: oklch(0.7 0.13 34);
+  --ziegel-indicator-idle: oklch(0.4 0.015 60);
+  --ziegel-canvas: oklch(0.155 0.01 55);
+  --ziegel-paper: oklch(0.997 0.002 90); /* pages stay paper */
+  --ziegel-page-filter: brightness(0.93); /* gentle dim; user can disable */
+  --ziegel-link: oklch(0.76 0.11 36);
+  --ziegel-selection: oklch(0.68 0.12 34 / 0.26);
+  --ziegel-active-line: oklch(0.91 0.016 78 / 0.035);
+  --ziegel-drop: oklch(0.68 0.12 34 / 0.1);
+  --ziegel-success: oklch(0.74 0.09 145);
+  --ziegel-warning: oklch(0.8 0.13 78);
+  --ziegel-info: oklch(0.72 0.07 245);
+  --ziegel-scrollbar: oklch(0.91 0.016 78 / 0.16);
 
-  --maple-shadow-popover:
+  --ziegel-shadow-popover:
     0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -6px oklch(0 0 0 / 0.6);
-  --maple-shadow-dialog:
+  --ziegel-shadow-dialog:
     0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.7);
-  --maple-shadow-paper:
+  --ziegel-shadow-paper:
     0 0 0 1px oklch(0 0 0 / 0.4), 0 2px 8px oklch(0 0 0 / 0.45);
 
   --hl-amber: oklch(0.8 0.13 78);
-  --hl-maple: oklch(0.7 0.14 32);
+  --hl-ziegel: oklch(0.7 0.14 32);
   --hl-sage: oklch(0.74 0.08 140);
   --hl-slate: oklch(0.72 0.07 245);
   --hl-tint-mix: 16%;
@@ -163,7 +163,7 @@
 }
 
 :root[data-dim-pages="false"] {
-  --maple-page-filter: none;
+  --ziegel-page-filter: none;
 }
 
 @theme inline {
@@ -199,17 +199,17 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --color-maple-leaf: var(--maple-leaf);
-  --color-maple-indicator: var(--maple-indicator);
-  --color-maple-indicator-idle: var(--maple-indicator-idle);
-  --color-maple-canvas: var(--maple-canvas);
-  --color-maple-paper: var(--maple-paper);
-  --color-maple-link: var(--maple-link);
-  --color-maple-success: var(--maple-success);
-  --color-maple-warning: var(--maple-warning);
-  --color-maple-info: var(--maple-info);
+  --color-ziegel-mark: var(--ziegel-mark);
+  --color-ziegel-indicator: var(--ziegel-indicator);
+  --color-ziegel-indicator-idle: var(--ziegel-indicator-idle);
+  --color-ziegel-canvas: var(--ziegel-canvas);
+  --color-ziegel-paper: var(--ziegel-paper);
+  --color-ziegel-link: var(--ziegel-link);
+  --color-ziegel-success: var(--ziegel-success);
+  --color-ziegel-warning: var(--ziegel-warning);
+  --color-ziegel-info: var(--ziegel-info);
   --color-hl-amber: var(--hl-amber);
-  --color-hl-maple: var(--hl-maple);
+  --color-hl-ziegel: var(--hl-ziegel);
   --color-hl-sage: var(--hl-sage);
   --color-hl-slate: var(--hl-slate);
 
@@ -218,9 +218,9 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --shadow-popover: var(--maple-shadow-popover);
-  --shadow-dialog: var(--maple-shadow-dialog);
-  --shadow-paper: var(--maple-shadow-paper);
+  --shadow-popover: var(--ziegel-shadow-popover);
+  --shadow-dialog: var(--ziegel-shadow-dialog);
+  --shadow-paper: var(--ziegel-shadow-paper);
 }
 
 @layer base {
@@ -236,7 +236,7 @@
     cursor: default;
   }
   ::selection {
-    background: var(--maple-selection);
+    background: var(--ziegel-selection);
   }
   .chrome {
     user-select: none;
@@ -250,7 +250,7 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: var(--maple-scrollbar);
+    background: var(--ziegel-scrollbar);
     border: 3px solid transparent;
     background-clip: content-box;
     border-radius: 999px;
@@ -286,7 +286,7 @@
   --hl-strong: rgba(240, 180, 60, 0.7);
   --hl-ring: rgba(200, 140, 30, 0.55);
 }
-.hl-rect[data-color="maple"] {
+.hl-rect[data-color="ziegel"] {
   --hl-fill: rgba(226, 104, 84, 0.32);
   --hl-strong: rgba(226, 104, 84, 0.58);
   --hl-ring: rgba(190, 70, 50, 0.5);
@@ -305,7 +305,7 @@
 /* Page modes (set on the scroll container). Filter the page CANVAS only. Never filter the
    highlight/text layers, or Night mode would invert the overlays too. */
 .pdf-view[data-page-mode="paper"] .pdf-page > canvas {
-  filter: var(--maple-page-filter);
+  filter: var(--ziegel-page-filter);
 }
 .pdf-view[data-page-mode="sepia"] .pdf-page > canvas {
   filter: sepia(0.22) brightness(0.97);
@@ -314,7 +314,7 @@
   filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
 }
 .pdf-view[data-page-mode="night"] {
-  --maple-pdf-selection: oklch(0.85 0.03 70 / 0.25);
+  --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25);
 }
 .pdf-view[data-page-mode="night"] .hl-layer {
   mix-blend-mode: normal;
@@ -323,7 +323,7 @@
   --hl-fill: rgba(235, 179, 83, 0.3);
   --hl-strong: rgba(235, 179, 83, 0.55);
 }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="maple"] {
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="ziegel"] {
   --hl-fill: rgba(232, 122, 101, 0.3);
   --hl-strong: rgba(232, 122, 101, 0.55);
 }
@@ -336,7 +336,7 @@
   --hl-strong: rgba(128, 170, 206, 0.55);
 }
 .textLayer ::selection {
-  background: var(--maple-pdf-selection);
+  background: var(--ziegel-pdf-selection);
 }
 
 /* Swatch dot (toolbar, popover, side panel) */
@@ -423,8 +423,8 @@
     var(--background)
   );
 }
-.note-prose .hl-block[data-color="maple"] {
-  --hl: var(--hl-maple);
+.note-prose .hl-block[data-color="ziegel"] {
+  --hl: var(--hl-ziegel);
 }
 .note-prose .hl-block[data-color="sage"] {
   --hl: var(--hl-sage);
@@ -441,7 +441,7 @@
 .page-link {
   font: 500 0.8125em / 1 var(--font-sans);
   font-variant-numeric: tabular-nums;
-  color: var(--maple-link);
+  color: var(--ziegel-link);
   padding: 1px 3px;
   border-radius: 4px;
   cursor: pointer;
@@ -449,7 +449,7 @@
   text-underline-offset: 3px;
   text-decoration-color: color-mix(
     in oklab,
-    var(--maple-link) 45%,
+    var(--ziegel-link) 45%,
     transparent
   );
 }
@@ -472,10 +472,10 @@
 
 @layer base {
   :root {
-    --maple-note-font: var(--font-serif);
+    --ziegel-note-font: var(--font-serif);
   }
   :root[data-note-font="sans"] {
-    --maple-note-font: var(--font-sans);
+    --ziegel-note-font: var(--font-sans);
   }
   html,
   body,
@@ -498,7 +498,7 @@
   }
 }
 
-@keyframes maple-pop-in {
+@keyframes ziegel-pop-in {
   from {
     opacity: 0;
     scale: 0.98;
@@ -509,8 +509,8 @@
   }
 }
 
-.maple-pop-in {
-  animation: maple-pop-in 150ms var(--ease-snappy);
+.ziegel-pop-in {
+  animation: ziegel-pop-in 150ms var(--ease-snappy);
 }
 .window-drag {
   -webkit-app-region: drag;
@@ -526,26 +526,26 @@
   );
 }
 @media (prefers-reduced-motion: reduce) {
-  .maple-pop-in {
+  .ziegel-pop-in {
     animation: none;
   }
 }
 
 @layer components {
-  .maple-field-focus {
+  .ziegel-field-focus {
     @apply outline-hidden focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/25;
   }
 
-  .maple-sidebar-row {
+  .ziegel-sidebar-row {
     @apply mx-1 flex h-6.5 w-[calc(100%-0.5rem)] min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-sidebar-accent/60 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60;
     padding-inline-start: calc(8px + var(--sidebar-depth, 0) * 18px);
   }
 
-  .maple-sidebar-branch {
+  .ziegel-sidebar-branch {
     position: relative;
   }
 
-  .maple-sidebar-branch::before {
+  .ziegel-sidebar-branch::before {
     position: absolute;
     inset-block: 0 4px;
     inset-inline-start: calc(18px + var(--sidebar-depth) * 18px);
@@ -556,7 +556,7 @@
     content: "";
   }
 
-  .maple-sidebar-branch .maple-sidebar-leaf {
+  .ziegel-sidebar-branch .ziegel-sidebar-leaf {
     padding-inline-start: calc(18px + var(--sidebar-depth) * 18px);
   }
 }

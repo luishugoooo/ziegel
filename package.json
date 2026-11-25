@@ -1,5 +1,5 @@
 {
-  "name": "maple",
+  "name": "ziegel",
   "private": true,
   "packageManager": "bun@1.4.4",
   "workspaces": [
@@ -7,10 +7,10 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "bun --filter '*' --filter '!maple' --if-present build",
+    "build": "bun --filter '*' --filter '!ziegel' --if-present build",
     "build:shared": "bun run --cwd packages/shared build",
     "test": "bun run build:shared && bun test",
-    "typecheck": "bun run build:shared && bun --filter '*' --filter '!maple' --if-present typecheck",
+    "typecheck": "bun run build:shared && bun --filter '*' --filter '!ziegel' --if-present typecheck",
     "dev:desktop": "bun run build:shared && bun run --cwd apps/desktop dev",
     "dev:ui": "bun run build:shared && bun run --cwd apps/desktop dev:ui",
     "build:desktop": "bun run build:shared && bun run --cwd apps/desktop build",

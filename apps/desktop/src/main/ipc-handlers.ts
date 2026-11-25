@@ -10,11 +10,11 @@ import {
 } from 'electron';
 import type {
   ImportPdfOptions,
-  MapleRequests,
   NoscoAvailability,
   ToolchainId,
   ToolchainInstallResultMap,
   ToolchainProgressEvent,
+  ZiegelRequests,
 } from '../shared/ipc';
 import { needsNoscoInstall } from '../shared/setup';
 import type { CitationEnrichmentService } from './citation-enrichment-service';
@@ -69,7 +69,7 @@ export function registerIpcHandlers(
   const window = () => {
     const owner = getWindow();
     if (!owner || owner.isDestroyed())
-      throw new Error('Maple window is unavailable.');
+      throw new Error('Ziegel window is unavailable.');
     return owner;
   };
   const selectPdf = async () =>
@@ -168,7 +168,7 @@ export function registerIpcHandlers(
     return availability;
   }
 
-  const handlers: MapleRequests = {
+  const handlers: ZiegelRequests = {
     projects: {
       async create(name, options) {
         const folder = options?.customFolder
@@ -209,7 +209,7 @@ export function registerIpcHandlers(
       listSources: (id) => projects.listProjectSources(id),
       async open() {
         const result = await dialog.showOpenDialog(window(), {
-          title: 'Open a Maple project folder',
+          title: 'Open a Ziegel project folder',
           properties: ['openDirectory'],
         });
         if (result.canceled) return null;
@@ -604,14 +604,14 @@ export function registerIpcHandlers(
   for (const [namespace, methods] of Object.entries(handlers)) {
     for (const [name, handler] of Object.entries(methods)) {
       ipcMain.handle(
-        `maple:${namespace}:${name}`,
+        `ziegel:${namespace}:${name}`,
         (event, ...args: unknown[]) => {
           const owner = window();
           if (
             event.sender !== owner.webContents ||
             event.senderFrame !== owner.webContents.mainFrame
           ) {
-            throw new Error('Untrusted Maple IPC sender.');
+            throw new Error('Untrusted Ziegel IPC sender.');
           }
           return handler(...args);
         },

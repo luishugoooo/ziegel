@@ -75,10 +75,10 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
     'new URL(window.location.pathname, window.location.href)',
   );
   expect(html).toContain('#typst-top-toolbar, #typst-help-panel');
-  expect(html).toContain('var(--maple-page-filter, none)');
-  expect(html).toContain('maple-preview-fade 900ms');
-  expect(html).toContain('maple-typst-preview');
-  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+  expect(html).toContain('var(--ziegel-page-filter, none)');
+  expect(html).toContain('ziegel-preview-fade 900ms');
+  expect(html).toContain('ziegel-typst-preview');
+  const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
   expect(script).toBeDefined();
@@ -111,7 +111,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
   listeners.keydown({ ...shortcut, key: 'a' });
   expect(messages).toEqual([
     ...['\\', '=', '-', '0', '2', 'tab'].map((key) => ({
-      source: 'maple-typst-preview',
+      source: 'ziegel-typst-preview',
       type: 'shortcut',
       key,
       code: undefined,
@@ -122,7 +122,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       repeat: undefined,
     })),
     {
-      source: 'maple-typst-preview',
+      source: 'ziegel-typst-preview',
       type: 'shortcut',
       key: 'arrowright',
       code: undefined,
@@ -133,7 +133,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       repeat: undefined,
     },
     {
-      source: 'maple-typst-preview',
+      source: 'ziegel-typst-preview',
       type: 'shortcut',
       key: '\\',
       code: undefined,
@@ -189,7 +189,7 @@ test('proxies bidirectional WebSocket frames with loopback Host and Origin', asy
   const ws = new WebSocket(url.replace(/^http:/, 'ws:'));
   try {
     const echoed = await new Promise((resolve, reject) => {
-      ws.addEventListener('open', () => ws.send('maple'), { once: true });
+      ws.addEventListener('open', () => ws.send('ziegel'), { once: true });
       ws.addEventListener('message', (event) => resolve(event.data), {
         once: true,
       });
@@ -199,7 +199,7 @@ test('proxies bidirectional WebSocket frames with loopback Host and Origin', asy
         { once: true },
       );
     });
-    expect(echoed).toBe('maple');
+    expect(echoed).toBe('ziegel');
     expect(observed).toEqual({
       host: `127.0.0.1:${port}`,
       origin: `http://127.0.0.1:${port}`,
@@ -227,7 +227,7 @@ test('proxies bidirectional WebSocket frames with loopback Host and Origin', asy
 
 test('drives the pinned preview document, theme and scroll sync through the bridge', () => {
   const html = rewritePreviewHtml('<head></head>', '/token/session/');
-  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+  const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
   if (!script) throw new Error('Missing preview bridge');
@@ -301,17 +301,17 @@ test('drives the pinned preview document, theme and scroll sync through the brid
   const send = (type: string, payload: object) =>
     emit('message', {
       source: parent,
-      data: { type, source: 'maple-typst-preview', ...payload },
+      data: { type, source: 'ziegel-typst-preview', ...payload },
     });
   emit('DOMContentLoaded');
   queued.shift()?.();
   expect(impl.cachedDOMState.width).toBe(800);
   expect(messages).toEqual(
     expect.arrayContaining([
-      { source: 'maple-typst-preview', type: 'ready' },
-      { source: 'maple-typst-preview', type: 'render-status', ready: true },
+      { source: 'ziegel-typst-preview', type: 'ready' },
+      { source: 'ziegel-typst-preview', type: 'render-status', ready: true },
       {
-        source: 'maple-typst-preview',
+        source: 'ziegel-typst-preview',
         type: 'state',
         pageNumber: 1,
         totalPages: 1,
@@ -337,9 +337,9 @@ test('drives the pinned preview document, theme and scroll sync through the brid
       pageFilter: 'brightness(.9)',
     },
   });
-  expect(props.get('--maple-canvas')).toBe('#123');
-  expect(props.get('--maple-page-filter')).toBe('none');
-  expect(props.get('--maple-svg-paper-shadow')).toBe(
+  expect(props.get('--ziegel-canvas')).toBe('#123');
+  expect(props.get('--ziegel-page-filter')).toBe('none');
+  expect(props.get('--ziegel-svg-paper-shadow')).toBe(
     'drop-shadow(0 1px 3px rgb(0, 0, 0)) drop-shadow(0 2px 4px #222)',
   );
   expect(style.colorScheme).toBe('dark');
@@ -354,7 +354,7 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   expect(html).toContain('scrollbar-gutter: stable;');
   expect(html).toContain('#typst-container { cursor: auto !important; }');
   expect(html).toContain('#typst-app .tsel span::selection');
-  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+  const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
   if (!script) throw new Error('Missing preview bridge');
@@ -570,7 +570,7 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
 
 test('opens external HTML and SVG links without navigating the iframe', () => {
   const html = rewritePreviewHtml('<head></head>', '/token/session/');
-  const script = /<script id="maple-preview-bridge">([\s\S]*?)<\/script>/.exec(
+  const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
   if (!script) throw new Error('Missing preview bridge');
@@ -619,7 +619,7 @@ test('opens external HTML and SVG links without navigating the iframe', () => {
       'http://example.com',
       'mailto:editor@example.com',
     ].map((url) => ({
-      source: 'maple-typst-preview',
+      source: 'ziegel-typst-preview',
       type: 'open-external',
       url,
     })),

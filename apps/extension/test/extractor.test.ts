@@ -301,7 +301,7 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
       });
       expect(manifest.browser_specific_settings).toEqual({
         gecko: {
-          id: 'connector@maple.app',
+          id: 'connector@ziegel.app',
           strict_min_version: '140.0',
           data_collection_permissions: {
             required: ['none'],
@@ -326,15 +326,15 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
 
     for (const size of [16, 32, 48, 128]) {
       expect(manifest.action.default_icon[size]).toBe(
-        `icons/maple-${size}.png`,
+        `icons/ziegel-${size}.png`,
       );
-      for (const [leaf, alpha] of [
-        ['maple', 255],
-        ['maple-dim', 115],
+      for (const [mark, alpha] of [
+        ['ziegel', 255],
+        ['ziegel-dim', 115],
       ] as const) {
         const png = new Uint8Array(
           await Bun.file(
-            join(dist, 'icons', `${leaf}-${size}.png`),
+            join(dist, 'icons', `${mark}-${size}.png`),
           ).arrayBuffer(),
         );
         const view = new DataView(png.buffer);
@@ -345,14 +345,27 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
         expect(view.getUint32(20)).toBe(size);
         const raw = inflateSync(png.subarray(41, 41 + view.getUint32(33)));
         const stride = 1 + size * 4;
-        const center = Math.floor(size / 2);
-        const offset = center * stride + center * 4 + 1;
-        expect([...raw.subarray(offset, offset + 4)]).toEqual([
-          197,
-          92,
-          70,
-          alpha,
-        ]);
+        const pixelAt = (x: number, y: number) => {
+          const offset =
+            Math.floor((y * size) / 64) * stride +
+            Math.floor((x * size) / 64) * 4 +
+            1;
+          return [...raw.subarray(offset, offset + 4)];
+        };
+        expect(pixelAt(18, 41)).toEqual([197, 92, 70, alpha]);
+        expect(pixelAt(40, 39)).toEqual([197, 92, 70, alpha]);
+        if (size === 128) {
+          for (const [x, y] of [
+            [21.4, 27.7],
+            [28.4, 23.8],
+            [35.4, 19.9],
+            [28.6, 31.7],
+            [35.6, 27.8],
+            [42.6, 23.9],
+          ]) {
+            expect(pixelAt(x, y)[3]).toBe(0);
+          }
+        }
         const alphas = raw.filter((_, index) => (index % stride) % 4 === 0);
         expect(alphas.some((value) => value > 0 && value < alpha)).toBe(true);
         expect(alphas.includes(0)).toBe(true);

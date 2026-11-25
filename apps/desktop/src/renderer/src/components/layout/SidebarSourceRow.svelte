@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { SourceItem } from '@maple/shared';
+  import type { SourceItem } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
   import { Book, File, FileText, Globe } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
@@ -19,10 +19,10 @@
     { label: 'Open PDF', disabled: !source.pdfPath, action: () => workbench.openTab({ kind: 'pdf', sourceId: source.id }) },
     { label: 'Edit metadata', action: () => workbench.openTab({ kind: 'source', sourceId: source.id }) },
     { label: 'Open linked note', action: () => void workbench.openLinkedNote(source.id) },
-    { label: 'Reveal in folder', disabled: !source.pdfPath, action: () => void workbench.run(() => window.maple.sources.revealPdf(source.id)) },
+    { label: 'Reveal in folder', disabled: !source.pdfPath, action: () => void workbench.run(() => window.ziegel.sources.revealPdf(source.id)) },
     ...(collectionId ? [{
       label: 'Remove from collection',
-      action: () => void workbench.run(() => window.maple.sources.update(source.id, {
+      action: () => void workbench.run(() => window.ziegel.sources.update(source.id, {
         collectionIds: source.collectionIds.filter((id) => id !== collectionId),
       })),
     }] : []),
@@ -36,7 +36,7 @@
         {...props}
         type="button"
         title={source.title}
-        class={cn('maple-sidebar-row maple-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+        class={cn('ziegel-sidebar-row ziegel-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
         style:--sidebar-depth={level}
         draggable="true"
         onclick={(event) => {
@@ -52,7 +52,7 @@
         ondragstart={(event) => {
           if (event.dataTransfer) {
             event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.setData('application/x-maple-source', source.id);
+            event.dataTransfer.setData('application/x-ziegel-source', source.id);
           }
           if (source.pdfPath) {
             startNativeFileDrag(event, { kind: 'source', sourceId: source.id }, {

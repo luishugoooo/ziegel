@@ -6,7 +6,7 @@ import { nextSnippetField, snippet } from '@codemirror/autocomplete';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { EditorState, type Transaction } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { PdfHighlight, SourceItem } from '@maple/shared';
+import type { PdfHighlight, SourceItem } from '@ziegel/shared';
 import {
   escapeTypst,
   formatQuote,
@@ -373,7 +373,7 @@ const markdown = [
   'console.log("hi");',
   '```',
   '',
-  '~~removed~~ [web](https://example.com/?a=1&b=2) [email](mailto:a@example.com) [internal](maple://note/a)',
+  '~~removed~~ [web](https://example.com/?a=1&b=2) [email](mailto:a@example.com) [internal](ziegel://note/a)',
 ].join('\n');
 
 describe('Quote and note conversion', () => {
@@ -413,13 +413,13 @@ const bundled = join(
 test.skipIf(!existsSync(bundled))(
   'bundled Tinymist compiles generated quotes and notes',
   () => {
-    const dir = mkdtempSync(join(tmpdir(), 'maple-typst-polish-'));
+    const dir = mkdtempSync(join(tmpdir(), 'ziegel-typst-polish-'));
     try {
       writeFileSync(
         join(dir, 'refs.bib'),
-        '@book{maple, title={Maple}, author={Smith, Alex}, year={2021}}',
+        '@book{ziegel, title={Ziegel}, author={Smith, Alex}, year={2021}}',
       );
-      const source = { citekey: 'maple' } as SourceItem;
+      const source = { citekey: 'ziegel' } as SourceItem;
       const inline = formatQuote(
         source,
         { page: 2, text: 'a // b' } as PdfHighlight,

@@ -2,57 +2,21 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
-// Vertices of the design spec §5 path, in its 16 × 16 viewBox.
-const leaf = [
-  [8, 0.5],
-  [9.5, 3.5],
-  [11, 2.75],
-  [10.25, 6.75],
-  [13.25, 4.25],
-  [13.5, 5.75],
-  [15.5, 5.5],
-  [13.75, 8.5],
-  [14.75, 9.25],
-  [11.25, 11],
-  [11.75, 12.25],
-  [8.625, 11.5],
-  [8.625, 15.25],
-  [7.375, 15.25],
-  [7.375, 11.5],
-  [4.25, 12.25],
-  [4.75, 11],
-  [1.25, 9.25],
-  [2.25, 8.5],
-  [0.5, 5.5],
-  [2.5, 5.75],
-  [2.75, 4.25],
-  [5.75, 6.75],
-  [5, 2.75],
-  [6.5, 3.5],
-] as const;
+import { markSize, markSpans } from '../../../scripts/brand-mark';
 
 const rgb = [0xc5, 0x5c, 0x46] as const;
 const samples = 8;
 
 function rasterize(size: number): Float32Array {
   const coverage = new Float32Array(size * size);
-  const scale = 16 / (size * samples);
+  const scale = markSize / (size * samples);
   // Evaluate polygon intersections once per subpixel row, then fill spans in pairs.
   for (let y = 0; y < size * samples; y++) {
     const sampleY = (y + 0.5) * scale;
-    const crossings: number[] = [];
-    for (let i = 0; i < leaf.length; i++) {
-      const [x1, y1] = leaf[i];
-      const [x2, y2] = leaf[(i + 1) % leaf.length];
-      if (y1 > sampleY !== y2 > sampleY) {
-        crossings.push(x1 + ((sampleY - y1) * (x2 - x1)) / (y2 - y1));
-      }
-    }
-    crossings.sort((a, b) => a - b);
     const row = Math.floor(y / samples) * size;
-    for (let i = 0; i < crossings.length; i += 2) {
-      const start = Math.ceil(crossings[i] / scale - 0.5);
-      const end = Math.ceil(crossings[i + 1] / scale - 0.5);
+    for (const [from, to] of markSpans(sampleY)) {
+      const start = Math.ceil(from / scale - 0.5);
+      const end = Math.ceil(to / scale - 0.5);
       for (let x = start; x < end; x++) {
         coverage[row + Math.floor(x / samples)] += 1 / (samples * samples);
       }
@@ -119,11 +83,11 @@ export async function generateIcons(directory: string): Promise<void> {
       const coverage = rasterize(size);
       return [
         Bun.write(
-          join(directory, `maple-${size}.png`),
+          join(directory, `ziegel-${size}.png`),
           encodePng(size, coverage, 1),
         ),
         Bun.write(
-          join(directory, `maple-dim-${size}.png`),
+          join(directory, `ziegel-dim-${size}.png`),
           encodePng(size, coverage, 0.45),
         ),
       ];

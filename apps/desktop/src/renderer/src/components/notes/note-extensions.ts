@@ -25,9 +25,9 @@ import {
 } from '@codemirror/view';
 import {
   type HighlightColor,
-  parseMapleLink,
+  parseZiegelLink,
   type SourceItem,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import {
   byline,
   citations,
@@ -98,7 +98,7 @@ class PageLinkWidget extends WidgetType {
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const link = parseMapleLink(this.url);
+      const link = parseZiegelLink(this.url);
       if (link)
         this.jump(
           link.sourceId,
@@ -750,7 +750,7 @@ class TableWidget extends WidgetType {
       if (!(event.target instanceof Element)) return;
       if (
         event.target.closest(
-          'a, button, [data-maple], [data-source], [data-external]',
+          'a, button, [data-ziegel], [data-source], [data-external]',
         )
       )
         return;
@@ -950,14 +950,14 @@ function decorate(state: EditorState, context: NoteContext) {
     }
   }
 
-  // 2. Maple page-jump links
+  // 2. Ziegel page-jump links
   let blockIndex = 0;
-  const mapleLinks: { start: number; end: number }[] = [];
+  const ziegelLinks: { start: number; end: number }[] = [];
   for (const match of doc.matchAll(pageLinks)) {
     const from = match.index ?? 0;
     if (inCode(state, from)) continue;
     const url = match[1] ?? match[2];
-    const link = parseMapleLink(url);
+    const link = parseZiegelLink(url);
     if (!link) continue;
     const to = from + match[0].length;
     while (blocks[blockIndex] && blocks[blockIndex].end < from) blockIndex++;
@@ -965,7 +965,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const orphan = Boolean(
       block && block.start <= from && !colors.has(block.id),
     );
-    mapleLinks.push({ start: from, end: to });
+    ziegelLinks.push({ start: from, end: to });
 
     if (live) {
       addReplace(
@@ -984,13 +984,13 @@ function decorate(state: EditorState, context: NoteContext) {
     } else {
       addMark(from, to, {
         class: orphan ? 'note-orphan-label' : 'note-link',
-        attributes: { 'data-maple': url },
+        attributes: { 'data-ziegel': url },
       });
     }
   }
 
-  const overlapsMapleLink = (from: number, to: number) =>
-    mapleLinks.some((link) => from < link.end && to > link.start);
+  const overlapsZiegelLink = (from: number, to: number) =>
+    ziegelLinks.some((link) => from < link.end && to > link.start);
 
   // 3. Markdown AST Live Preview & Syntax Styling
   const tree = syntaxTree(state);
@@ -1400,12 +1400,12 @@ function decorate(state: EditorState, context: NoteContext) {
 
       // Inline Links [label](url)
       if (node.name === 'Link') {
-        if (overlapsMapleLink(node.from, node.to)) return false;
+        if (overlapsZiegelLink(node.from, node.to)) return false;
         const urlNode = node.node.getChild('URL');
         const linkMarks = node.node.getChildren('LinkMark');
         if (!urlNode || linkMarks.length < 2) return true;
         const rawUrl = state.sliceDoc(urlNode.from, urlNode.to).trim();
-        if (parseMapleLink(rawUrl)) return false;
+        if (parseZiegelLink(rawUrl)) return false;
         const openBracket = linkMarks[0];
         const closeBracket = linkMarks.find(
           (mark) =>
@@ -1438,7 +1438,7 @@ function decorate(state: EditorState, context: NoteContext) {
 
       // Autolinks (<https://...>)
       if (node.name === 'Autolink') {
-        if (overlapsMapleLink(node.from, node.to)) return false;
+        if (overlapsZiegelLink(node.from, node.to)) return false;
         const urlNode = node.node.getChild('URL');
         const rawUrl = urlNode
           ? state.sliceDoc(urlNode.from, urlNode.to).trim()
@@ -1505,7 +1505,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const to = from + match[0].length;
     if (
       inCode(state, from) ||
-      overlapsMapleLink(from, to) ||
+      overlapsZiegelLink(from, to) ||
       overlapsReplaced(from, to)
     )
       continue;
@@ -2130,7 +2130,7 @@ export function backspaceInHighlight(view: EditorView): boolean {
 
     if (head === layout.closeLine.to + 1) {
       const nextLine = doc.line(layout.closeLine.number + 1);
-      // Allow deleting an extra blank line when another line follows, but never merge into <!-- /maple:hl:... -->.
+      // Allow deleting an extra blank line when another line follows, but never merge into <!-- /ziegel:hl:... -->.
       if (!nextLine.text && nextLine.number < doc.lines) return false;
       return true;
     }
@@ -2193,7 +2193,7 @@ export function deleteInHighlight(view: EditorView): boolean {
     }
     if (layout.openLine.number > 1 && head === layout.openLine.from - 1) {
       const prevLine = doc.line(layout.openLine.number - 1);
-      // Allow deleting an empty blank line above the block, but never merge text into <!-- maple:hl:... -->.
+      // Allow deleting an empty blank line above the block, but never merge text into <!-- ziegel:hl:... -->.
       if (!prevLine.text) return false;
       return true;
     }
@@ -2451,7 +2451,7 @@ function flashHighlightBlock(view: EditorView, pos: number) {
   );
 }
 
-const highlightMarkerPattern = /<!-- \/?maple:hl:.*? -->/;
+const highlightMarkerPattern = /<!-- \/?ziegel:hl:.*? -->/;
 
 function isProtectedChange(
   doc: EditorState['doc'],
@@ -2489,7 +2489,7 @@ function isProtectedChange(
       }
     } else {
       if (fromA < protectedHeaderEnd && toA > block.start) return true;
-      // Prevent merging preceding line text onto <!-- maple:hl:... -->
+      // Prevent merging preceding line text onto <!-- ziegel:hl:... -->
       if (
         toA === block.start &&
         block.start > 0 &&
@@ -2508,7 +2508,7 @@ function isProtectedChange(
       if (fromA === block.end && !inserted.startsWith('\n')) return true;
     } else {
       if (fromA < block.end && toA > block.bodyEnd) return true;
-      // Prevent forward-deleting the newline immediately before <!-- /maple:hl:... -->
+      // Prevent forward-deleting the newline immediately before <!-- /ziegel:hl:... -->
       if (
         fromA < block.bodyEnd &&
         toA === block.bodyEnd &&
@@ -2518,7 +2518,7 @@ function isProtectedChange(
       ) {
         return true;
       }
-      // Prevent merging following line text onto <!-- /maple:hl:... --> or removing its trailing line at EOF
+      // Prevent merging following line text onto <!-- /ziegel:hl:... --> or removing its trailing line at EOF
       if (
         fromA === block.end &&
         toA > block.end &&
@@ -2709,9 +2709,9 @@ export const noteExtensions = [
       if (!(event.target instanceof Element)) return false;
       const { context } = view.state.field(noteState);
 
-      const mapleEl = event.target.closest<HTMLElement>('[data-maple]');
-      if (mapleEl?.dataset.maple) {
-        const link = parseMapleLink(mapleEl.dataset.maple);
+      const ziegelEl = event.target.closest<HTMLElement>('[data-ziegel]');
+      if (ziegelEl?.dataset.ziegel) {
+        const link = parseZiegelLink(ziegelEl.dataset.ziegel);
         if (link) {
           event.preventDefault();
           context.jump(link.sourceId, link.page, link.highlightId, false);

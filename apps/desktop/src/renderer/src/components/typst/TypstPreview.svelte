@@ -6,7 +6,7 @@
   import { CircleX, Download, Ellipsis, Link2, Minus, Plus, Scan } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import {
-    MAPLE_PREVIEW_SOURCE,
+    ZIEGEL_PREVIEW_SOURCE,
     type HostToPreviewMessage,
     type PreviewToHostMessage,
   } from '../../../../shared/typst-preview-bridge';
@@ -16,7 +16,7 @@
   import DropdownMenu from '../ui/DropdownMenu.svelte';
 
   type HostMessagePayload = HostToPreviewMessage extends infer M
-    ? M extends { source: typeof MAPLE_PREVIEW_SOURCE }
+    ? M extends { source: typeof ZIEGEL_PREVIEW_SOURCE }
       ? Omit<M, 'source'>
       : never
     : never;
@@ -63,7 +63,7 @@
     const isCurrentProject = () => workbench.projectKey === projectKey;
     let active = true;
     let started = false;
-    const api = window.maple.typst;
+    const api = window.ziegel.typst;
     needsReload = false;
     resetView();
     const previousClose = closingPreviews.get(session);
@@ -110,7 +110,7 @@
 
   function post(message: HostMessagePayload) {
     if (previewOrigin)
-      iframe?.contentWindow?.postMessage({ source: MAPLE_PREVIEW_SOURCE, ...message }, previewOrigin);
+      iframe?.contentWindow?.postMessage({ source: ZIEGEL_PREVIEW_SOURCE, ...message }, previewOrigin);
   }
 
   $effect(() => {
@@ -123,12 +123,12 @@
       const token = (name: string) => styles.getPropertyValue(name).trim();
       post({ type: 'theme', tokens: {
         dark, dimPagesInDark,
-        canvas: token('--maple-canvas'),
-        paper: token('--maple-paper'),
-        shadowPaper: token('--maple-shadow-paper'),
-        pageFilter: token('--maple-page-filter'),
-        scrollbar: token('--maple-scrollbar'),
-        pdfSelection: token('--maple-pdf-selection'),
+        canvas: token('--ziegel-canvas'),
+        paper: token('--ziegel-paper'),
+        shadowPaper: token('--ziegel-shadow-paper'),
+        pageFilter: token('--ziegel-page-filter'),
+        scrollbar: token('--ziegel-scrollbar'),
+        pdfSelection: token('--ziegel-pdf-selection'),
         primary: token('--primary'),
       } });
     });
@@ -152,7 +152,7 @@
 
   function receive(event: MessageEvent<PreviewToHostMessage>) {
     if (!iframe || event.source !== iframe.contentWindow || event.origin !== previewOrigin ||
-      event.data?.source !== MAPLE_PREVIEW_SOURCE) return;
+      event.data?.source !== ZIEGEL_PREVIEW_SOURCE) return;
     const message = event.data;
     switch (message.type) {
       case 'ready':
@@ -167,7 +167,7 @@
         break;
       case 'open-external':
         if (typeof message.url === 'string' && /^(https?:|mailto:)/i.test(message.url))
-          void window.maple.shell.openExternal(message.url).catch(console.error);
+          void window.ziegel.shell.openExternal(message.url).catch(console.error);
         break;
       case 'shortcut':
         if (message.key === '=' || message.key === '+') changeZoom(stepZoom(percent, 1));
@@ -208,7 +208,7 @@
     </div>
   </div>
 
-  <div class="relative min-h-0 flex-1 bg-maple-canvas">
+  <div class="relative min-h-0 flex-1 bg-ziegel-canvas">
     {#if previewUrl}
       {#key iframeRevision}
         <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>

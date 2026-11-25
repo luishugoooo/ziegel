@@ -17,7 +17,7 @@ function notifyDetection(): void {
   lastUrl = pageUrl;
   lastDetection = detectedAcademic;
   void ext.runtime
-    .sendMessage({ type: 'MAPLE_PAGE_DETECTION', detectedAcademic, pageUrl })
+    .sendMessage({ type: 'ZIEGEL_PAGE_DETECTION', detectedAcademic, pageUrl })
     .catch(() => {
       // A tab can outlive an extension reload.
     });
@@ -31,12 +31,12 @@ function scheduleDetection(): void {
 ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== ext.runtime.id) return;
   const type = messageType(message);
-  if (type === 'MAPLE_EXTRACT_PAGE') {
+  if (type === 'ZIEGEL_EXTRACT_PAGE') {
     sendResponse(extractPage(document) ?? null);
   }
   if (typeof message !== 'object' || !message) return;
   if (
-    type === 'MAPLE_FETCH_PAGE_PDF' &&
+    type === 'ZIEGEL_FETCH_PAGE_PDF' &&
     'pageUrl' in message &&
     message.pageUrl === location.href
   ) {
@@ -63,7 +63,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (
-    type === 'MAPLE_READ_PDF_CHUNK' &&
+    type === 'ZIEGEL_READ_PDF_CHUNK' &&
     pendingPdf &&
     pendingPdf.url === location.href &&
     'id' in message &&

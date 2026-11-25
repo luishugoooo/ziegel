@@ -10,7 +10,7 @@ import {
   generateBibtex,
   generateCitekey,
   parseBibtex,
-  parseMapleLink,
+  parseZiegelLink,
   removeHighlightFromMarkdown,
   resolveArxiv,
   resolveDoi,
@@ -20,7 +20,7 @@ import {
   sanitizeCitekey,
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 const timestamp = '2026-11-20T12:00:00Z';
 const source = {
@@ -43,7 +43,7 @@ const highlight = {
   page: 3,
   text: 'First line\n\nSecond paragraph.',
   annotation: 'Compare this with the baseline.',
-  color: 'maple',
+  color: 'ziegel',
   rects: [{ x: 0.25, y: 0.4, width: 0.5, height: 0.02 }],
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -162,31 +162,31 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
   ]);
 });
 
-test('Maple links round trip escaped IDs and validate page numbers', () => {
+test('Ziegel links round trip escaped IDs and validate page numbers', () => {
   expect(buildHighlightLink('paper', 3, 'selection')).toBe(
-    'maple://source/paper?page=3&hl=selection',
+    'ziegel://source/paper?page=3&hl=selection',
   );
   expect(
-    parseMapleLink(buildHighlightLink('Source / α', 2, 'mark & (1)')),
+    parseZiegelLink(buildHighlightLink('Source / α', 2, 'mark & (1)')),
   ).toEqual({
     sourceId: 'Source / α',
     page: 2,
     highlightId: 'mark & (1)',
   });
-  expect(parseMapleLink('maple://source/paper?page=1')).toEqual({
+  expect(parseZiegelLink('ziegel://source/paper?page=1')).toEqual({
     sourceId: 'paper',
     page: 1,
   });
   for (const url of [
     'https://source/paper?page=1',
-    'maple://source/a/b?page=1',
-    'maple://source/%A0?page=1',
-    'maple://source/paper?hl=h',
-    'maple://source/paper?page=0',
-    'maple://source/paper?page=2.1',
-    'maple://source/paper?page=9007199254740993',
+    'ziegel://source/a/b?page=1',
+    'ziegel://source/%A0?page=1',
+    'ziegel://source/paper?hl=h',
+    'ziegel://source/paper?page=0',
+    'ziegel://source/paper?page=2.1',
+    'ziegel://source/paper?page=9007199254740993',
   ])
-    expect(parseMapleLink(url)).toBeNull();
+    expect(parseZiegelLink(url)).toBeNull();
 });
 
 test('highlight insertion, replacement and deletion preserve notes and adjacent blocks', () => {
@@ -199,7 +199,7 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
     '> First line\n>\n> Second paragraph.',
   );
   expect(formatHighlightBlock(highlight)).toContain(
-    '[p. 3](maple://source/paper?page=3&hl=selection)',
+    '[p. 3](ziegel://source/paper?page=3&hl=selection)',
   );
   const inserted = upsertHighlightInMarkdown(note, source, highlight);
   expect(inserted).toBe(
@@ -298,7 +298,7 @@ test('HTML extraction combines Highwire, Dublin Core, JSON-LD and OpenGraph', ()
     <link rel="canonical" href="signal">
     <link type="application/pdf" rel="alternate" href="./download?id=123&amp;download=1">
     <script type="application/ld+json">{"@graph":[{"@type":"WebPage"},{"@type":"ScholarlyArticle",
-      "isPartOf":{"name":"Journal of Signals"},"publisher":{"name":"Maple Press"}}]}</script>
+      "isPartOf":{"name":"Journal of Signals"},"publisher":{"name":"Ziegel Press"}}]}</script>
     <title>Fallback</title>
   `;
   expect(extractMetadataFromHtml(html, 'https://example.org/page')).toEqual({
@@ -314,7 +314,7 @@ test('HTML extraction combines Highwire, Dublin Core, JSON-LD and OpenGraph', ()
       venue: 'Journal of Signals',
       year: '2024',
       pages: '10--14',
-      publisher: 'Maple Press',
+      publisher: 'Ziegel Press',
       abstract: 'A study of signal',
     },
     pdfUrl: 'https://example.org/papers/download?id=123&download=1',

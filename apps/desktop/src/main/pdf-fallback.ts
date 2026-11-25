@@ -12,7 +12,7 @@ import {
   type NoscoParagraph,
   normalizeTitle,
   parseSourceAuthor,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 export function usablePdfTitle(value: string | undefined, fileStem: string) {
   const title = value?.trim();

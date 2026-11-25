@@ -11,7 +11,7 @@ import {
   resolveOpenAlexWorkByMetadata,
   type SourceItem,
   sourceEnrichmentFingerprint,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
   ProjectUpdatedEvent,
@@ -41,7 +41,7 @@ export interface CitationEnrichmentServiceOptions {
 }
 
 async function enrichmentCachePath(root: string): Promise<string> {
-  return projectPath(root, '.maple/cache/citation-enrichment.json', 'cache');
+  return projectPath(root, '.ziegel/cache/citation-enrichment.json', 'cache');
 }
 
 function lookupDoiForCandidate(candidate: {
@@ -92,7 +92,7 @@ async function saveCacheToDisk(
   root: string,
   cache: CitationEnrichmentCache,
 ): Promise<void> {
-  const ignorePath = await projectPath(root, '.maple/cache/.gitignore');
+  const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
   if (!(await fileInfo(ignorePath))) {
     await atomicWrite(ignorePath, '*\n');
   }

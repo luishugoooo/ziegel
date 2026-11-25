@@ -1,16 +1,16 @@
-# Maple — Design Specification
+# Ziegel — Design Specification
 
-Status: v1, implementation-ready. Applies to the desktop app (Electron + Svelte 5 + Tailwind v4 + shadcn-svelte) and the Chromium extension ("Maple Connector").
+Status: v1, implementation-ready. Applies to the desktop app (Electron + Svelte 5 + Tailwind v4 + shadcn-svelte) and the Chromium extension ("Ziegel Connector").
 
 ## 0. Principles
 
-1. **Ink on paper.** Warm neutrals do the work. Maple red is a *signal*: active tab, focus, the one primary action, the brand mark. If a screen has more than ~3 red things, something is wrong.
+1. **Ink on paper.** Warm neutrals do the work. Ziegel red is a *signal*: active tab, focus, the one primary action, the brand mark. If a screen has more than ~3 red things, something is wrong.
 2. **One line, one fact.** No subtitles under titles, no counts on folders, no status badges in lists. Secondary info goes in muted text on the same line, or in a tooltip or hover card.
 3. **Chrome is quiet.** Hairline borders, no decorative cards, no gradients. Shadows only on things that float.
 4. **Dense but legible.** 13px UI, 26px rows, a 4px grid. Content (notes, PDFs, Typst) gets the space, not the chrome.
 5. **Paper is truth.** PDF and Typst pages stay paper-white in both themes. Dark mode only dims them a little.
 
-Shared tokens live in a monorepo package (suggested: `packages/ui/src/styles/maple.css`), imported by both the desktop renderer and the extension.
+Shared tokens live in a monorepo package (suggested: `packages/ui/src/styles/ziegel.css`), imported by both the desktop renderer and the extension.
 
 ---
 
@@ -18,7 +18,7 @@ Shared tokens live in a monorepo package (suggested: `packages/ui/src/styles/map
 
 All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
 
-### 1.1 `maple.css` — copy as-is
+### 1.1 `ziegel.css` — copy as-is
 
 ```css
 @import "tailwindcss";
@@ -36,7 +36,7 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --card-foreground: oklch(0.235 0.018 55);
   --popover: oklch(0.994 0.003 85);
   --popover-foreground: oklch(0.235 0.018 55);
-  --primary: oklch(0.515 0.135 33);             /* maple red                 #a74430 */
+  --primary: oklch(0.515 0.135 33);             /* ziegel red                 #a74430 */
   --primary-foreground: oklch(0.985 0.008 80);
   --secondary: oklch(0.94 0.013 78);
   --secondary-foreground: oklch(0.30 0.02 55);
@@ -44,7 +44,7 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --muted-foreground: oklch(0.505 0.02 60);     /* 5.6:1 on background */
   --accent: oklch(0.928 0.016 76);              /* hover / selected fill */
   --accent-foreground: oklch(0.235 0.018 55);
-  --destructive: oklch(0.545 0.19 24);          /* crimson, distinct from maple rust */
+  --destructive: oklch(0.545 0.19 24);          /* crimson, distinct from ziegel rust */
   --border: oklch(0.892 0.014 76);
   --input: oklch(0.865 0.016 74);
   --ring: oklch(0.60 0.12 34);
@@ -64,30 +64,30 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --sidebar-border: oklch(0.885 0.014 76);
   --sidebar-ring: oklch(0.60 0.12 34);
 
-  /* Maple-specific */
-  --maple-leaf: oklch(0.56 0.145 33);           /* brand mark */
-  --maple-indicator: var(--primary);            /* active tab, focused pane */
-  --maple-indicator-idle: oklch(0.80 0.02 70);  /* active tab, unfocused pane */
-  --maple-canvas: oklch(0.925 0.012 75);        /* behind PDF / Typst pages */
-  --maple-paper: oklch(0.997 0.002 90);
-  --maple-page-filter: none;
-  --maple-link: oklch(0.48 0.12 34);            /* page-jump links, @cite keys */
-  --maple-selection: oklch(0.515 0.135 33 / 0.16);
-  --maple-pdf-selection: oklch(0.45 0.04 60 / 0.24);
-  --maple-active-line: oklch(0.955 0.011 78);
-  --maple-drop: oklch(0.515 0.135 33 / 0.08);   /* split / drag drop zones */
-  --maple-success: oklch(0.56 0.09 145);
-  --maple-warning: oklch(0.66 0.14 70);
-  --maple-info: oklch(0.55 0.07 245);
-  --maple-scrollbar: oklch(0.235 0.018 55 / 0.18);
+  /* Ziegel-specific */
+  --ziegel-mark: oklch(0.56 0.145 33);           /* brand mark */
+  --ziegel-indicator: var(--primary);            /* active tab, focused pane */
+  --ziegel-indicator-idle: oklch(0.80 0.02 70);  /* active tab, unfocused pane */
+  --ziegel-canvas: oklch(0.925 0.012 75);        /* behind PDF / Typst pages */
+  --ziegel-paper: oklch(0.997 0.002 90);
+  --ziegel-page-filter: none;
+  --ziegel-link: oklch(0.48 0.12 34);            /* page-jump links, @cite keys */
+  --ziegel-selection: oklch(0.515 0.135 33 / 0.16);
+  --ziegel-pdf-selection: oklch(0.45 0.04 60 / 0.24);
+  --ziegel-active-line: oklch(0.955 0.011 78);
+  --ziegel-drop: oklch(0.515 0.135 33 / 0.08);   /* split / drag drop zones */
+  --ziegel-success: oklch(0.56 0.09 145);
+  --ziegel-warning: oklch(0.66 0.14 70);
+  --ziegel-info: oklch(0.55 0.07 245);
+  --ziegel-scrollbar: oklch(0.235 0.018 55 / 0.18);
 
-  --maple-shadow-popover: 0 1px 2px oklch(0.3 0.03 50 / 0.06), 0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
-  --maple-shadow-dialog:  0 2px 4px oklch(0.3 0.03 50 / 0.06), 0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
-  --maple-shadow-paper:   0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.10);
+  --ziegel-shadow-popover: 0 1px 2px oklch(0.3 0.03 50 / 0.06), 0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
+  --ziegel-shadow-dialog:  0 2px 4px oklch(0.3 0.03 50 / 0.06), 0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
+  --ziegel-shadow-paper:   0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.10);
 
   /* Highlight swatches (UI dots, note-block borders). See §2 for page overlays. */
   --hl-amber: oklch(0.76 0.14 75);
-  --hl-maple: oklch(0.60 0.15 32);
+  --hl-ziegel: oklch(0.60 0.15 32);
   --hl-sage:  oklch(0.64 0.08 140);
   --hl-slate: oklch(0.58 0.07 245);
   --hl-tint-mix: 12%;
@@ -111,7 +111,7 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --card-foreground: oklch(0.91 0.016 78);
   --popover: oklch(0.248 0.014 55);
   --popover-foreground: oklch(0.91 0.016 78);
-  --primary: oklch(0.68 0.12 34);               /* rosy maple #d87b66 */
+  --primary: oklch(0.68 0.12 34);               /* rosy ziegel #d87b66 */
   --primary-foreground: oklch(0.20 0.02 45);
   --secondary: oklch(0.27 0.013 55);
   --secondary-foreground: oklch(0.88 0.014 78);
@@ -139,26 +139,26 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --sidebar-border: oklch(0.27 0.012 58);
   --sidebar-ring: oklch(0.68 0.12 34);
 
-  --maple-leaf: oklch(0.70 0.13 34);
-  --maple-indicator-idle: oklch(0.40 0.015 60);
-  --maple-canvas: oklch(0.155 0.01 55);
-  --maple-paper: oklch(0.997 0.002 90);         /* pages stay paper */
-  --maple-page-filter: brightness(0.93);        /* gentle dim; user can disable */
-  --maple-link: oklch(0.76 0.11 36);
-  --maple-selection: oklch(0.68 0.12 34 / 0.26);
-  --maple-active-line: oklch(0.232 0.013 55);
-  --maple-drop: oklch(0.68 0.12 34 / 0.10);
-  --maple-success: oklch(0.74 0.09 145);
-  --maple-warning: oklch(0.80 0.13 78);
-  --maple-info: oklch(0.72 0.07 245);
-  --maple-scrollbar: oklch(0.91 0.016 78 / 0.16);
+  --ziegel-mark: oklch(0.70 0.13 34);
+  --ziegel-indicator-idle: oklch(0.40 0.015 60);
+  --ziegel-canvas: oklch(0.155 0.01 55);
+  --ziegel-paper: oklch(0.997 0.002 90);         /* pages stay paper */
+  --ziegel-page-filter: brightness(0.93);        /* gentle dim; user can disable */
+  --ziegel-link: oklch(0.76 0.11 36);
+  --ziegel-selection: oklch(0.68 0.12 34 / 0.26);
+  --ziegel-active-line: oklch(0.232 0.013 55);
+  --ziegel-drop: oklch(0.68 0.12 34 / 0.10);
+  --ziegel-success: oklch(0.74 0.09 145);
+  --ziegel-warning: oklch(0.80 0.13 78);
+  --ziegel-info: oklch(0.72 0.07 245);
+  --ziegel-scrollbar: oklch(0.91 0.016 78 / 0.16);
 
-  --maple-shadow-popover: 0 1px 2px oklch(0 0 0 / 0.30), 0 8px 24px -6px oklch(0 0 0 / 0.60);
-  --maple-shadow-dialog:  0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.70);
-  --maple-shadow-paper:   0 0 0 1px oklch(0 0 0 / 0.40), 0 2px 8px oklch(0 0 0 / 0.45);
+  --ziegel-shadow-popover: 0 1px 2px oklch(0 0 0 / 0.30), 0 8px 24px -6px oklch(0 0 0 / 0.60);
+  --ziegel-shadow-dialog:  0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.70);
+  --ziegel-shadow-paper:   0 0 0 1px oklch(0 0 0 / 0.40), 0 2px 8px oklch(0 0 0 / 0.45);
 
   --hl-amber: oklch(0.80 0.13 78);
-  --hl-maple: oklch(0.70 0.14 32);
+  --hl-ziegel: oklch(0.70 0.14 32);
   --hl-sage:  oklch(0.74 0.08 140);
   --hl-slate: oklch(0.72 0.07 245);
   --hl-tint-mix: 16%;
@@ -206,17 +206,17 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  --color-maple-leaf: var(--maple-leaf);
-  --color-maple-indicator: var(--maple-indicator);
-  --color-maple-indicator-idle: var(--maple-indicator-idle);
-  --color-maple-canvas: var(--maple-canvas);
-  --color-maple-paper: var(--maple-paper);
-  --color-maple-link: var(--maple-link);
-  --color-maple-success: var(--maple-success);
-  --color-maple-warning: var(--maple-warning);
-  --color-maple-info: var(--maple-info);
+  --color-ziegel-mark: var(--ziegel-mark);
+  --color-ziegel-indicator: var(--ziegel-indicator);
+  --color-ziegel-indicator-idle: var(--ziegel-indicator-idle);
+  --color-ziegel-canvas: var(--ziegel-canvas);
+  --color-ziegel-paper: var(--ziegel-paper);
+  --color-ziegel-link: var(--ziegel-link);
+  --color-ziegel-success: var(--ziegel-success);
+  --color-ziegel-warning: var(--ziegel-warning);
+  --color-ziegel-info: var(--ziegel-info);
   --color-hl-amber: var(--hl-amber);
-  --color-hl-maple: var(--hl-maple);
+  --color-hl-ziegel: var(--hl-ziegel);
   --color-hl-sage: var(--hl-sage);
   --color-hl-slate: var(--hl-slate);
 
@@ -225,9 +225,9 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --shadow-popover: var(--maple-shadow-popover);
-  --shadow-dialog: var(--maple-shadow-dialog);
-  --shadow-paper: var(--maple-shadow-paper);
+  --shadow-popover: var(--ziegel-shadow-popover);
+  --shadow-dialog: var(--ziegel-shadow-dialog);
+  --shadow-paper: var(--ziegel-shadow-paper);
 }
 ```
 
@@ -244,13 +244,13 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
     font-feature-settings: "cv11";          /* Inter single-storey a: a little softer */
     cursor: default;
   }
-  ::selection { background: var(--maple-selection); }
+  ::selection { background: var(--ziegel-selection); }
   .chrome { user-select: none; }            /* titlebar, tabs, sidebar, toolbars */
 
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb {
-    background: var(--maple-scrollbar);
+    background: var(--ziegel-scrollbar);
     border: 3px solid transparent; background-clip: content-box; border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover { border-width: 2px; }
@@ -265,7 +265,7 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
 | `--sidebar` | All chrome: titlebar, sidebar, tab strips, PDF side panel | Content surfaces |
 | `--background` | Pane content, active tab, toolbars inside panes | — |
 | `--primary` | Active tab indicator, the single primary button per surface, checked controls, caret | Icons in lists, headings, links |
-| `--maple-link` | Page-jump links, `@cite` keys, Markdown links | Buttons |
+| `--ziegel-link` | Page-jump links, `@cite` keys, Markdown links | Buttons |
 | `--accent` / `--sidebar-accent` | Hover (at `/60`) and selected (solid) row fills | Text |
 | `--destructive` | Delete confirmation, errors | Decorative red, highlights |
 
@@ -276,14 +276,14 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
 | `BrowserWindow.backgroundColor` (avoids flash) | `#fbf9f5` | `#1c1612` |
 | `titleBarOverlay.color` (= `--sidebar`) | `#f5f0e9` | `#15100d` |
 | `titleBarOverlay.symbolColor` | `#352c25` | `#d6d0c6` |
-| Brand leaf | `#ba4e38` | `#e37e67` |
+| Brand mark | `#ba4e38` | `#e37e67` |
 | Extension toolbar icon (works on light and dark toolbars) | `#c55c46` | same |
 
 ---
 
 ## 2. PDF highlight palette
 
-There are four colors, in this order: **Amber** (default), **Maple**, **Sage**, **Slate**. The keyboard shortcuts are `1`–`4`.
+There are four colors, in this order: **Amber** (default), **Ziegel**, **Sage**, **Slate**. The keyboard shortcuts are `1`–`4`.
 
 Overlays depend on the **page mode**, not the UI theme. PDF pages are paper in both themes. Swatch dots and note tints follow the **UI theme** (§1.1 `--hl-*`).
 
@@ -292,11 +292,11 @@ Overlays depend on the **page mode**, not the UI theme. PDF pages are paper in b
 | Color | Dot · Light | Dot · Dark | Overlay · Paper/Sepia (multiply) | Strong (pulse) | Overlay · Night page (normal) |
 |---|---|---|---|---|---|
 | Amber | `oklch(0.76 0.14 75)` | `oklch(0.80 0.13 78)` | `rgba(240, 180, 60, 0.40)` | `rgba(240, 180, 60, 0.70)` | `rgba(235, 179, 83, 0.30)` |
-| Maple | `oklch(0.60 0.15 32)` | `oklch(0.70 0.14 32)` | `rgba(226, 104, 84, 0.32)` | `rgba(226, 104, 84, 0.58)` | `rgba(232, 122, 101, 0.30)` |
+| Ziegel | `oklch(0.60 0.15 32)` | `oklch(0.70 0.14 32)` | `rgba(226, 104, 84, 0.32)` | `rgba(226, 104, 84, 0.58)` | `rgba(232, 122, 101, 0.30)` |
 | Sage | `oklch(0.64 0.08 140)` | `oklch(0.74 0.08 140)` | `rgba(120, 170, 105, 0.36)` | `rgba(120, 170, 105, 0.62)` | `rgba(144, 184, 136, 0.28)` |
 | Slate | `oklch(0.58 0.07 245)` | `oklch(0.72 0.07 245)` | `rgba(96, 140, 190, 0.34)` | `rgba(96, 140, 190, 0.60)` | `rgba(128, 170, 206, 0.30)` |
 
-On a white page, multiply gives these results: Amber ≈ `#f9e0b1`, Maple ≈ `#f9cfc8`, Sage ≈ `#cfe0c9`, Slate ≈ `#c9d8e9`. Black text stays black, so contrast holds.
+On a white page, multiply gives these results: Amber ≈ `#f9e0b1`, Ziegel ≈ `#f9cfc8`, Sage ≈ `#cfe0c9`, Slate ≈ `#c9d8e9`. Black text stays black, so contrast holds.
 
 ### 2.2 CSS
 
@@ -307,22 +307,22 @@ On a white page, multiply gives these results: Amber ≈ `#f9e0b1`, Maple ≈ `#
 .hl-rect:hover { box-shadow: 0 0 0 1px var(--hl-ring); }
 
 .hl-rect[data-color="amber"] { --hl-fill: rgba(240,180,60,.40);  --hl-strong: rgba(240,180,60,.70);  --hl-ring: rgba(200,140,30,.55); }
-.hl-rect[data-color="maple"] { --hl-fill: rgba(226,104,84,.32);  --hl-strong: rgba(226,104,84,.58);  --hl-ring: rgba(190,70,50,.50); }
+.hl-rect[data-color="ziegel"] { --hl-fill: rgba(226,104,84,.32);  --hl-strong: rgba(226,104,84,.58);  --hl-ring: rgba(190,70,50,.50); }
 .hl-rect[data-color="sage"]  { --hl-fill: rgba(120,170,105,.36); --hl-strong: rgba(120,170,105,.62); --hl-ring: rgba(80,130,70,.50); }
 .hl-rect[data-color="slate"] { --hl-fill: rgba(96,140,190,.34);  --hl-strong: rgba(96,140,190,.60);  --hl-ring: rgba(60,100,150,.50); }
 
 /* Page modes (set on the scroll container). Filter the page CANVAS only. Never filter the
    highlight/text layers, or Night mode would invert the overlays too. */
-.pdf-view[data-page-mode="paper"] .pdf-page > canvas { filter: var(--maple-page-filter); }
+.pdf-view[data-page-mode="paper"] .pdf-page > canvas { filter: var(--ziegel-page-filter); }
 .pdf-view[data-page-mode="sepia"] .pdf-page > canvas { filter: sepia(0.22) brightness(0.97); }
 .pdf-view[data-page-mode="night"] .pdf-page > canvas { filter: invert(0.88) hue-rotate(180deg) contrast(0.95); }
-.pdf-view[data-page-mode="night"] { --maple-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
+.pdf-view[data-page-mode="night"] { --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
 .pdf-view[data-page-mode="night"] .hl-layer { mix-blend-mode: normal; }
 .pdf-view[data-page-mode="night"] .hl-rect[data-color="amber"] { --hl-fill: rgba(235,179,83,.30);  --hl-strong: rgba(235,179,83,.55); }
-.pdf-view[data-page-mode="night"] .hl-rect[data-color="maple"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
+.pdf-view[data-page-mode="night"] .hl-rect[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
 .pdf-view[data-page-mode="night"] .hl-rect[data-color="sage"]  { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); }
 .pdf-view[data-page-mode="night"] .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); }
-.textLayer ::selection { background: var(--maple-pdf-selection); }
+.textLayer ::selection { background: var(--ziegel-pdf-selection); }
 
 /* Swatch dot (toolbar, popover, side panel) */
 .hl-dot { width: 14px; height: 14px; border-radius: 999px; background: var(--dot);
@@ -405,7 +405,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | Level | Elements | Style |
 |---|---|---|
 | 0 | Panes, sidebar, toolbars | flat, hairline borders |
-| 1 | PDF/Typst pages | `shadow-paper`, on `bg-maple-canvas` |
+| 1 | PDF/Typst pages | `shadow-paper`, on `bg-ziegel-canvas` |
 | 2 | Popovers, menus, autocomplete, selection toolbar, hover cards, tooltips | `bg-popover border shadow-popover rounded-md` |
 | 3 | Dialogs, command palette | `bg-popover border shadow-dialog rounded-lg`; overlay `bg-black/25 dark:bg-black/50`, no blur |
 
@@ -433,7 +433,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 +--------------------------+-----------------------------------------------------------------+
 | * Thesis 2026 v      [|] |        [ Search or run a command...    Ctrl K ]         - [] x  |  36 titlebar (bg-sidebar, drag)
 +--------------------------+--------------------------------+--------------------------------+
-| v Sources          / +   |=============                   |==============                  |  <- 2px maple indicator (focused)
+| v Sources          / +   |=============                   |==============                  |  <- 2px ziegel indicator (focused)
 |   > Methods              | Smith 2021  x | Lee 2019   || ..| Smith 2021 notes  x         .. |  34 tab bars (one per pane)
 |   v Theory               +--------------------------------+--------------------------------+
 |     Situated co… Smith 21| [|]  12 / 34  - 110% +  oooo H / N|                                |  32 pane toolbar (PDF)
@@ -453,7 +453,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 
 - `h-9 bg-sidebar border-b border-sidebar-border chrome`, `-webkit-app-region: drag`. Interactive children use `no-drag`.
 - **Left segment** (same width as the sidebar, `border-r border-sidebar-border`):
-  - **Project switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the leaf mark (16px, `text-maple-leaf`), the project name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent projects (`h-7` rows; the active one has a `check`), then a separator, then *New project…*, *Open project…*, *Settings* `Ctrl ,`.
+  - **Project switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the brick mark (16px, `text-ziegel-mark`), the project name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent projects (`h-7` rows; the active one has a `check`), then a separator, then *New project…*, *Open project…*, *Settings* `Ctrl ,`.
   - **Sidebar toggle:** `panel-left` icon button, right-aligned in the segment. When the sidebar is collapsed, the segment shrinks to fit the switcher and toggle.
 - **Center:** command trigger `h-6.5 w-full max-w-80 rounded-md border bg-background/60 px-2 text-xs text-muted-foreground`. Placeholder "Search or run a command", with a `kbd` hint on the right (`text-2xs`). It opens the command palette (level 3).
 - **Right:** OS window controls only. Theme, settings, and sync live in the palette and the project menu, not in the chrome.
@@ -463,7 +463,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 - Strip: `h-8.5 bg-sidebar border-b border-sidebar-border flex items-stretch`. Overflow scrolls horizontally, with no visible scrollbar and 16px fade masks at the edges.
 - **Tab:** `relative flex items-center gap-1.5 px-2.5 max-w-50 min-w-0 text-xs border-r border-sidebar-border`.
   - Inactive: `text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50`.
-  - Active: `bg-background text-foreground -mb-px` (merges into the pane), plus a **2px top indicator**: `before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-maple-indicator`. In an unfocused pane the indicator uses `before:bg-maple-indicator-idle`. This is the *only* focus cue for panes.
+  - Active: `bg-background text-foreground -mb-px` (merges into the pane), plus a **2px top indicator**: `before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-ziegel-indicator`. In an unfocused pane the indicator uses `before:bg-ziegel-indicator-idle`. This is the *only* focus cue for panes.
   - Contents: type icon 14px, then label (`truncate`), then close button `size-4 rounded-sm`. The close button is visible on the active tab and on hover, otherwise `opacity-0`.
   - Dirty state: a 6px `bg-foreground/50` dot replaces the close button and turns into `x` on hover.
   - Preview tabs (single-click open) have an *italic* label.
@@ -471,9 +471,9 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 - **Tab bar actions** (right side, `px-1 gap-0.5`, icon buttons `size-6`, `text-muted-foreground`): `columns-2` *Split right* (`Ctrl \`) and `ellipsis` (close others, move to other pane, close pane).
 - **Panes:** at most 2, side by side (left/right) in v1.
   - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click resets to 50/50.
-  - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
+  - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
 - **Linked pairs:** opening a source's note, a page-jump link, or a Typst preview always targets the **sibling pane**. If there is only one pane, the app splits first. The tab you came from is never replaced.
-- **Empty pane:** the leaf mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl K` commands). No illustration and no heading.
+- **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl K` commands). No illustration and no heading.
 
 ### 4.4 Sidebar
 
@@ -495,9 +495,9 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
     - hover: `bg-sidebar-accent/60`
     - selected: `bg-sidebar-accent text-sidebar-accent-foreground`
     - open in focused tab: selected + `font-medium`
-    - drag-over collection: `bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40`
+    - drag-over collection: `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40`
     - transient work (fetching metadata, importing): a 12px spinner replaces the trailing text
-- **Empty section:** one line `px-3 py-1 text-xs text-muted-foreground`, e.g. "No notes yet ·" followed by an inline `text-maple-link` action "New note".
+- **Empty section:** one line `px-3 py-1 text-xs text-muted-foreground`, e.g. "No notes yet ·" followed by an inline `text-ziegel-link` action "New note".
 - No footer, no counts, no badges, no item-type labels.
 
 ### 4.5 PDF reader
@@ -516,7 +516,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
   - Annotation rows: `px-2 py-1.5 rounded-sm hover:bg-sidebar-accent/60 flex gap-2`.
   - Each row has a 3px `rounded-full` bar in the dot color, quote text `text-xs line-clamp-2`, comment `text-xs text-muted-foreground line-clamp-2`, and `p. 12` (`text-2xs text-muted-foreground tabular-nums`) top-right.
   - Rows are grouped by page with no group headers (the page refs suffice).
-- **Canvas:** `bg-maple-canvas`, pages centered, 12px gap, 16px scroll padding. Each page is `bg-maple-paper shadow-paper` with the page-mode filter from §2.2. Default page mode is Paper in both themes (dark dims via `--maple-page-filter`).
+- **Canvas:** `bg-ziegel-canvas`, pages centered, 12px gap, 16px scroll padding. Each page is `bg-ziegel-paper shadow-paper` with the page-mode filter from §2.2. Default page mode is Paper in both themes (dark dims via `--ziegel-page-filter`).
 - **Selection popover** (level 2, appears 80ms after mouseup, anchored to the end of the selection; placed on top with an 8px offset, flips to bottom):
   - Layout: `h-8 p-1 flex items-center gap-0.5 rounded-lg`.
   - Contents: `[● ● ● ●] │ [message-square-plus] [copy] [quote]`. That is: 4 swatch buttons `size-6` (dot 14px), a separator `w-px h-4 bg-border mx-0.5`, then *Comment*, *Copy*, and *Copy citation*.
@@ -552,7 +552,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
     border-radius: 0 6px 6px 0;
     background: color-mix(in oklab, var(--hl) var(--hl-tint-mix), var(--background));
   }
-  .hl-block[data-color="maple"] { --hl: var(--hl-maple); }
+  .hl-block[data-color="ziegel"] { --hl: var(--hl-ziegel); }
   .hl-block[data-color="sage"]  { --hl: var(--hl-sage); }
   .hl-block[data-color="slate"] { --hl: var(--hl-slate); }
   .hl-block .hl-quote   { font: inherit; color: var(--foreground); cursor: default; } /* read-only mirror */
@@ -571,9 +571,9 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   ```css
   .page-link {
     font: 500 0.8125em/1 var(--font-sans); font-variant-numeric: tabular-nums;
-    color: var(--maple-link); padding: 1px 3px; border-radius: 4px; cursor: pointer;
+    color: var(--ziegel-link); padding: 1px 3px; border-radius: 4px; cursor: pointer;
     text-decoration: underline dotted; text-underline-offset: 3px;
-    text-decoration-color: color-mix(in oklab, var(--maple-link) 45%, transparent);
+    text-decoration-color: color-mix(in oklab, var(--ziegel-link) 45%, transparent);
   }
   .page-link:hover { background: var(--accent); text-decoration-style: solid; }
   .page-link::after { content: " ↗"; opacity: 0; transition: opacity 100ms; }
@@ -582,9 +582,9 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 
   - Rendered as an atomic widget: "p. 12", or "Smith 2021, p. 12" when it's outside its source's note.
   - Click → reveal the PDF in the sibling pane, scroll, and pulse. `Ctrl/Cmd+click` opens it in a new tab in the same pane (or reveals it in place if already open in another pane). In Source mode (and on editable `@citekey` text in Edit mode), where plain click places the caret, `Ctrl/Cmd+click` follows the link into the sibling pane.
-- **`@citekey` in notes:** `text-maple-link font-sans font-medium text-[0.9em]`, no underline. After 400ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and one ghost button "Open PDF".
+- **`@citekey` in notes:** `text-ziegel-link font-sans font-medium text-[0.9em]`, no underline. After 400ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and one ghost button "Open PDF".
 - **Other Markdown:**
-  - Links: `text-maple-link underline underline-offset-3 decoration-maple-link/40`.
+  - Links: `text-ziegel-link underline underline-offset-3 decoration-ziegel-link/40`.
   - Inline code: `font-mono text-[0.85em] bg-muted px-1 rounded-sm`.
   - Code blocks: `bg-muted rounded-md p-3 font-mono text-[13px]`, using `--syn-*`.
   - Plain blockquote: `border-l-2 border-border pl-3 text-muted-foreground`.
@@ -598,9 +598,9 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 - **Layout:** the editor and the preview are separate tabs. *Open preview* (`Ctrl Shift V`) puts "main.typ — Preview" in the sibling pane.
 - **Editor:** CodeMirror 6, `font-mono text-[13px] leading-[1.6]`.
   - Gutter: line numbers `text-2xs text-muted-foreground/70 tabular-nums`, min 32px wide, 12px right padding. The active line number is `text-foreground`.
-  - Active line: `--maple-active-line`. Caret: 2px `--primary`. Selection: `--maple-selection`.
+  - Active line: `--ziegel-active-line`. Caret: 2px `--primary`. Selection: `--ziegel-selection`.
   - Indent guides: 1px `border-border/60`. Matching bracket: `bg-accent outline outline-1 outline-border`.
-  - Lint: wavy underline (`--destructive` / `--maple-warning`).
+  - Lint: wavy underline (`--destructive` / `--ziegel-warning`).
 - **Syntax mapping:**
 
   | Token | Var | Style |
@@ -618,9 +618,9 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 
 - **Diagnostics bar** (bottom of the editor pane): `h-6 px-2 border-t flex items-center gap-3 text-2xs text-muted-foreground tabular-nums chrome`.
   - Left side, one of three states:
-    - OK: `check` 12px `text-maple-success` and "Compiled · 84 ms".
+    - OK: `check` 12px `text-ziegel-success` and "Compiled · 84 ms".
     - Compiling: 12px spinner and "Compiling…".
-    - Errors: `circle-x` 12px `text-destructive` with "2", and `triangle-alert` 12px `text-maple-warning` with "1".
+    - Errors: `circle-x` 12px `text-destructive` with "2", and `triangle-alert` 12px `text-ziegel-warning` with "1".
   - Right side: "Ln 12, Col 4".
   - Clicking the counts toggles the **diagnostics panel**, which slides up (`h-[min(40%,240px)] border-t`, 200ms) and has no header.
     - Rows: `h-6 px-2 gap-2 text-xs hover:bg-accent/60`, each with icon 12px, message `truncate`, and `main.typ:12:4` (`font-mono text-2xs text-muted-foreground`).
@@ -629,7 +629,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   - Left: `3 / 12` page indicator.
   - Center: zoom `minus · 100% · plus` and `scan` (fit width).
   - Right: `link-2` *Sync scroll* toggle, `download` *Export PDF*, `ellipsis`.
-- **Preview canvas:** `bg-maple-canvas p-6`, pages centered with a 16px gap. Pages are `shadow-paper`, rendered as SVG at true colors, with `filter: var(--maple-page-filter)` (setting: "Dim pages in dark mode").
+- **Preview canvas:** `bg-ziegel-canvas p-6`, pages centered with a 16px gap. Pages are `shadow-paper`, rendered as SVG at true colors, with `filter: var(--ziegel-page-filter)` (setting: "Dim pages in dark mode").
   - Zoom: `Ctrl+wheel` / pinch around the cursor. Steps: 50 · 67 · 80 · 90 · 100 · 110 · 125 · 150 · 175 · 200 · 250 · 300 · 400%.
   - **Compile feedback:** a 2px indeterminate bar `bg-primary/60` at the top of the canvas, shown only for compiles over 300ms. On error the preview keeps the last good render and shows a pill top-center: `h-6 px-2.5 rounded-full bg-popover border shadow-popover text-xs gap-1.5` with `circle-x text-destructive` and "Showing last successful build". Clicking the pill opens the diagnostics panel.
   - **Source ↔ preview:** clicking preview text moves the caret to the source. Moving the caret flashes the matching preview region with `outline: 1.5px solid color-mix(in oklab, var(--primary) 50%, transparent); border-radius: 2px`, fading out over 900ms.
@@ -654,13 +654,13 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
     - Notes insert their text converted to Typst markup.
   - Footer: same style as autocomplete, reading "↵ inline · ⇧↵ block · esc back".
 
-### 4.8 Browser extension popup ("Maple Connector")
+### 4.8 Browser extension popup ("Ziegel Connector")
 
-The popup imports the same `maple.css`. It follows `prefers-color-scheme` by adding `.dark` on `<html>`.
+The popup imports the same `ziegel.css`. It follows `prefers-color-scheme` by adding `.dark` on `<html>`.
 
 ```
 +--------------------------------------+  340px
-| * Maple                      o  [S]  |  h-10, border-b   (o = status dot, S = settings)
+| * Ziegel                      o  [S]  |  h-10, border-b   (o = status dot, S = settings)
 +--------------------------------------+
 | Situated cognition and the           |  p-3
 | culture of learning                  |  text-base semibold, clamp 3
@@ -670,50 +670,65 @@ The popup imports the same `maple.css`. It follows `prefers-color-scheme` by add
 | Collection  [ Theory             v ] |
 | [x] Attach PDF  2.1 MB               |  checkbox row, size muted
 +--------------------------------------+
-| [          Save to Maple           ] |  p-3, h-8 primary, full width
+| [          Save to Ziegel           ] |  p-3, h-8 primary, full width
 +--------------------------------------+
 ```
 
 - `body { width: 340px; max-height: 560px; }`, `bg-background text-sm`. No outer card, no rounded container. Sections are divided by `border-b`.
-- **Header:** `h-10 px-3 flex items-center gap-2`. Leaf 16px `text-maple-leaf`, then "Maple" (`text-sm font-semibold`), then a spacer. Next is a connection dot `size-1.5 rounded-full`: `bg-maple-success` when connected, `bg-muted-foreground/50` when the app is offline. The dot has a tooltip and no label. Last is a `settings` icon button `size-6`.
+- **Header:** `h-10 px-3 flex items-center gap-2`. Brick mark 16px `text-ziegel-mark`, then "Ziegel" (`text-sm font-semibold`), then a spacer. Next is a connection dot `size-1.5 rounded-full`: `bg-ziegel-success` when connected, `bg-muted-foreground/50` when the app is offline. The dot has a tooltip and no label. Last is a `settings` icon button `size-6`.
 - **Item:** `p-3 space-y-1`. Type icon 14px muted, inline-start. Title `text-base font-semibold line-clamp-3`. Meta `text-xs text-muted-foreground truncate`. No identifiers or badges.
 - **Options:** `px-3 pb-3 grid grid-cols-[72px_1fr] items-center gap-x-2 gap-y-2`.
   - Labels `text-xs text-muted-foreground`. Selects `h-7`; the collection select includes "None".
   - Attachment row: checkbox and "Attach PDF", with the size in `text-muted-foreground`. Webpages without a PDF get "Save snapshot" instead.
-- **Footer:** `p-3 border-t`. Primary button `h-8 w-full`, "Save to Maple". `Enter` submits.
+- **Footer:** `p-3 border-t`. Primary button `h-8 w-full`, "Save to Ziegel". `Enter` submits.
 - **States:**
   - Saving: button disabled, with a spinner and "Saving…".
-  - Saved: button becomes `variant="secondary"` with `check text-maple-success` and "Saved · Open in Maple" (deep link `maple://`). Optional auto-close after 2.5s (setting).
+  - Saved: button becomes `variant="secondary"` with `check text-ziegel-success` and "Saved · Open in Ziegel" (deep link `ziegel://`). Optional auto-close after 2.5s (setting).
   - Multiple items: the item section becomes a list (`max-h-60 overflow-auto`). The header line `text-xs text-muted-foreground` reads "5 items · Select all". Rows `h-8 gap-2` have a checkbox, the title (`text-sm truncate`), and the year (`text-2xs text-muted-foreground tabular-nums`). The button reads "Save 3 items".
   - No metadata: the title is the page title, the meta is the domain, and the button reads "Save webpage".
-  - App offline: the item and options are replaced by `p-4 space-y-2`: `plug-zap` 16px muted, "Maple isn't running" (`text-sm font-medium`), "Open the desktop app to save sources." (`text-xs text-muted-foreground`), and an outline button `h-7` "Retry".
+  - App offline: the item and options are replaced by `p-4 space-y-2`: `plug-zap` 16px muted, "Ziegel isn't running" (`text-sm font-medium`), "Open the desktop app to save sources." (`text-xs text-muted-foreground`), and an outline button `h-7` "Retry".
   - Error: one `text-xs text-destructive` line above the button.
-- **Toolbar icon:** leaf PNGs at 16/32/48/128 in `#c55c46`. Use `chrome.action.setIcon` to switch between the solid leaf (a savable item was detected) and a 45%-opacity leaf (nothing detected). No badge text.
+- **Toolbar icon:** brick-mark PNGs at 16/32/48/128 in `#c55c46`. Use `chrome.action.setIcon` to switch between the solid mark (a savable item was detected) and a 45%-opacity mark (nothing detected). No badge text.
 
 ---
 
 ## 5. Brand mark
 
-A five-lobed geometric maple leaf with a straight stem, mirrored about x = 8. Every vertex sits on a 0.25 grid. It was tested at 16, 20, 24, 32, and 160px on both themes.
+The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides.
 
 ```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-  <path d="M8 .5 9.5 3.5 11 2.75 10.25 6.75 13.25 4.25 13.5 5.75 15.5 5.5 13.75 8.5 14.75 9.25 11.25 11 11.75 12.25 8.625 11.5V15.25H7.375V11.5L4.25 12.25 4.75 11 1.25 9.25 2.25 8.5.5 5.5 2.5 5.75 2.75 4.25 5.75 6.75 5 2.75 6.5 3.5Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor">
+  <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
+  <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
+  <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
 </svg>
 ```
 
-Svelte usage (`MapleMark.svelte`):
+Svelte usage (`ZiegelMark.svelte`):
 
 ```svelte
 <script lang="ts">
   let { size = 16, class: cls = "" }: { size?: number; class?: string } = $props();
 </script>
-<svg viewBox="0 0 16 16" width={size} height={size} fill="currentColor" aria-hidden="true" class="text-maple-leaf {cls}">
-  <path d="M8 .5 9.5 3.5 11 2.75 10.25 6.75 13.25 4.25 13.5 5.75 15.5 5.5 13.75 8.5 14.75 9.25 11.25 11 11.75 12.25 8.625 11.5V15.25H7.375V11.5L4.25 12.25 4.75 11 1.25 9.25 2.25 8.5.5 5.5 2.5 5.75 2.75 4.25 5.75 6.75 5 2.75 6.5 3.5Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width={size} height={size} fill="currentColor" aria-hidden="true" class="text-ziegel-mark {cls}">
+  <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
+  <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
+  <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
 </svg>
 ```
 
-- **Sizes:** 16px (titlebar, popup header), 20px (about/onboarding inline), 32px (empty pane, `opacity-10`). Use the same 16-unit viewBox at every size.
-- **Color:** always `currentColor`, using `text-maple-leaf` for brand moments and `text-muted-foreground` for watermark use. Never use gradients, outlines, or multi-color fills.
-- **App icon** (1024px): a rounded square (macOS squircle / 22% radius) filled with `#a74430`, with the leaf in `#fbf9f5` at 56% of the tile width, optically centered (shifted 2% up). No other ornament.
-- **Wordmark:** "Maple" in Inter 600, tracking −0.01em, set beside the mark with a gap of 0.4× the mark size. There is no custom logotype.
+- **Sizes:** 16px (titlebar, popup header), 20px (about/onboarding inline), 32px (empty pane, `opacity-10`). Use the same 64-unit viewBox at every size.
+- **Color:** always `currentColor`, using `text-ziegel-mark` for brand moments and `text-muted-foreground` for watermark use. Never use gradients, outlines, or multi-color fills.
+- **App icon** (1024px): a rounded square with a 225.28px corner radius filled with `#a74430`. The 64-unit mark is scaled by 16 and filled with `#fbf9f5`.
+- **Wordmark:** "Ziegel" in Inter 600, tracking −0.01em, set beside the mark with a gap of 0.4× the mark size. There is no custom logotype.
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="225.28" fill="#a74430"/>
+  <g transform="scale(16)" fill="#fbf9f5">
+    <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
+    <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
+    <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
+  </g>
+</svg>
+```

@@ -4,7 +4,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
-  import MapleMark from '../ui/MapleMark.svelte';
+  import ZiegelMark from '../ui/ZiegelMark.svelte';
 
   let { openProject }: { openProject: () => void } = $props();
   let creating = $state(false);
@@ -15,8 +15,8 @@
     const value = name.trim();
     if (!value || workbench.loading) return;
     void workbench.changeProject(() => customFolder
-      ? window.maple.projects.create(value, { customFolder: true })
-      : window.maple.projects.create(value));
+      ? window.ziegel.projects.create(value, { customFolder: true })
+      : window.ziegel.projects.create(value));
   }
 
   async function startCreate() {
@@ -29,7 +29,7 @@
 <main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
   <div class="grid w-full max-w-88 gap-5">
     <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
-      <MapleMark size={20} /> Maple
+      <ZiegelMark size={20} /> Ziegel
     </h1>
     <div class="grid gap-2">
       {#if creating}
@@ -51,13 +51,13 @@
         <ul>
           {#each workbench.recentProjects as entry (entry.id)}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
-              <button title={entry.path} disabled={workbench.loading} onclick={() => void workbench.changeProject(() => window.maple.projects.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
+              <button title={entry.path} disabled={workbench.loading} onclick={() => void workbench.changeProject(() => window.ziegel.projects.openRecent(entry.id))} class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60">
                 <FolderOpen size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                 <span class="truncate">{entry.name}</span>
               </button>
               <Button size="compact" title={entry.managed ? 'Move to Trash' : 'Forget recent project'} aria-label={entry.managed ? `Move ${entry.name} to Trash` : `Forget ${entry.name}`} disabled={workbench.loading} class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onclick={() => void workbench.run(async () => {
-                if (entry.managed) await window.maple.projects.delete(entry.id);
-                else await window.maple.projects.forget(entry.id);
+                if (entry.managed) await window.ziegel.projects.delete(entry.id);
+                else await window.ziegel.projects.forget(entry.id);
                 await workbench.refreshRecents();
               })}>
                 {#if entry.managed}<Trash2 size={12} strokeWidth={1.75} />{:else}<X size={12} strokeWidth={1.75} />{/if}

@@ -14,7 +14,7 @@
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
   import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
   import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-  import type { NoteSummary, SourceItem, TypstDiagnostic } from '@maple/shared';
+  import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
   import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
@@ -47,7 +47,7 @@
     '.cm-line': { paddingInline: '6px' },
     '.cm-gutters': { background: 'var(--background)', border: 0, color: 'var(--muted-foreground)' },
     '.cm-lineNumbers .cm-gutterElement': { minWidth: '32px', paddingRight: '12px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
-    '.cm-activeLineGutter': { background: 'var(--maple-active-line)', color: 'var(--foreground)' },
+    '.cm-activeLineGutter': { background: 'var(--ziegel-active-line)', color: 'var(--foreground)' },
     '.cm-panels': { background: 'var(--popover)', color: 'var(--popover-foreground)', borderColor: 'var(--border)' },
     '.cm-panel.cm-search': { padding: '6px 26px 6px 8px', font: '12px/1.4 var(--font-sans, sans-serif)' },
     '.cm-panel.cm-search .cm-textfield': { width: '152px', maxWidth: '100%' },
@@ -73,26 +73,26 @@
       background: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '4px',
       color: 'var(--muted-foreground)', paddingInline: '4px',
     },
-    '.cm-activeLine': { background: 'var(--maple-active-line)' },
+    '.cm-activeLine': { background: 'var(--ziegel-active-line)' },
     '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
-    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--maple-selection)' },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--ziegel-selection)' },
     '.cm-selectionMatch': { background: 'color-mix(in oklab, var(--primary) 12%, transparent)', borderRadius: '2px' },
     '.cm-searchMatch': { backgroundColor: 'color-mix(in oklab, var(--hl-amber) 42%, transparent)', borderRadius: '2px' },
     '.cm-searchMatch.cm-searchMatch-selected': {
       backgroundColor: 'color-mix(in oklab, var(--primary) 30%, transparent)',
       outline: '1px solid color-mix(in oklab, var(--primary) 50%, transparent)',
     },
-    '.cm-snippetField': { backgroundColor: 'var(--maple-selection)', borderRadius: '2px' },
+    '.cm-snippetField': { backgroundColor: 'var(--ziegel-selection)', borderRadius: '2px' },
     '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', borderRadius: '2px', outline: '1px solid var(--border)' },
-    '.cm-tooltip': { border: '1px solid var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--maple-shadow-popover)', font: '12px var(--font-sans)' },
+    '.cm-tooltip': { border: '1px solid var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--ziegel-shadow-popover)', font: '12px var(--font-sans)' },
     '.cm-tooltip.cm-tooltip-autocomplete': { padding: '4px', minWidth: '220px', maxWidth: '400px' },
     '.cm-tooltip.cm-tooltip-autocomplete > ul': { maxHeight: '240px', fontFamily: 'var(--font-sans)' },
     '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', borderRadius: '4px', fontSize: '12.5px', lineHeight: '1.35' },
     '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--accent-foreground)' },
     '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete-disabled ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--muted-foreground)' },
-    '.cm-completionMatchedText': { color: 'var(--maple-link)', fontWeight: '600', textDecoration: 'none' },
+    '.cm-completionMatchedText': { color: 'var(--ziegel-link)', fontWeight: '600', textDecoration: 'none' },
     '.cm-completionDetail': { marginLeft: 'auto', fontSize: '11px', fontStyle: 'normal', color: 'var(--muted-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' },
-    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--maple-shadow-popover)', whiteSpace: 'normal' },
+    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--ziegel-shadow-popover)', whiteSpace: 'normal' },
   });
 
   let root: HTMLDivElement;
@@ -132,7 +132,7 @@
     column = 1;
     const projectKey = untrack(() => workbench.projectKey);
     const isCurrentProject = () => workbench.projectKey === projectKey;
-    const api = window.maple.typst;
+    const api = window.ziegel.typst;
     let active = true;
     let opened = false;
     let dirty = false;
@@ -287,7 +287,7 @@
             const cursorLine = state.doc.lineAt(head);
             line = cursorLine.number;
             column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
-            if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'maple.load')) return;
+            if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
             if (update.docChanged) {
               const content = state.doc.toString();
               controller.edit(content);
@@ -295,7 +295,7 @@
             }
             clearTimeout(scrollTimer);
             if (workbench.typstSyncScroll && workbench.hasTypstPreview &&
-              !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'maple.jump')) {
+              !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
               scrollTimer = setTimeout(async () => {
                 if (!(await pending) || !active || !isCurrentProject() ||
                   !workbench.typstSyncScroll || view.state.doc !== state.doc ||
@@ -341,7 +341,7 @@
       view.dispatch({
         changes: { from: 0, insert: initialContent },
         ...(selection ? { selection } : {}),
-        annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('maple.load')],
+        annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('ziegel.load')],
       });
       if (stagedDraft && initialContent !== diskContent) {
         controller.edit(initialContent);
@@ -534,7 +534,7 @@
     editor.dispatch({
       selection: { anchor: position },
       effects: EditorView.scrollIntoView(position, { y: 'center' }),
-      annotations: echo ? undefined : Transaction.userEvent.of('maple.jump'),
+      annotations: echo ? undefined : Transaction.userEvent.of('ziegel.jump'),
     });
     cite = null;
     editor.focus();
@@ -620,7 +620,7 @@
     <div class="h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
       {#each diagnostics as diagnostic, index}
         <button type="button" title={[diagnostic.message, diagnostic.hint].filter(Boolean).join('\n')} aria-current={diagnosticIndex === index ? 'true' : undefined} class="flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/60" class:bg-accent={diagnosticIndex === index} onclick={() => openDiagnostic(diagnostic, index)}>
-          {#if diagnostic.severity === 'error'}<CircleX size={12} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} class="shrink-0 text-maple-warning" />{/if}
+          {#if diagnostic.severity === 'error'}<CircleX size={12} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} class="shrink-0 text-ziegel-warning" />{/if}
           <span class="min-w-0 flex-1 truncate">{diagnostic.message}</span>
           {#if diagnostic.line}<span class="max-w-[42%] truncate font-mono text-2xs text-muted-foreground">{diagnostic.file ?? filePath}:{diagnostic.line}:{diagnostic.column ?? 1}</span>{/if}
         </button>
@@ -634,12 +634,12 @@
     {:else if errors || warnings}
       <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
         {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
-        {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-maple-warning" />{warnings}</span>{/if}
+        {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-ziegel-warning" />{warnings}</span>{/if}
       </button>
     {:else if status?.status === 'error'}
       <span class="flex min-w-0 items-center gap-1.5" role="status" title={status.message || 'Compilation failed'}><CircleX size={12} class="shrink-0 text-destructive" /><span class="truncate">{status.message || 'Compilation failed'}</span></span>
     {:else if ready}
-      <span class="flex items-center gap-1.5"><Check size={12} class="text-maple-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
+      <span class="flex items-center gap-1.5"><Check size={12} class="text-ziegel-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
     {/if}
     <span>Ln {line}, Col {column}</span>
   </div>
@@ -661,7 +661,7 @@
             {#each ranked as source, index (source.id)}
               <button type="button" title={source.title} class="flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent" class:bg-accent={selected === index} data-selected={selected === index ? '' : undefined} onmousedown={(event) => event.preventDefault()} onpointerenter={() => { selected = index; }} onclick={() => insertCitation(source)}>
                 <span class="w-full truncate text-sm">{@render matched(source.title, cite?.query ?? '')}</span>
-                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-maple-link">@{@render matched(source.citekey, cite?.query ?? '')}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), cite?.query ?? '')}{/if}{#if source.year}{' · '}{@render matched(source.year, cite?.query ?? '')}{/if}</span>
+                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-ziegel-link">@{@render matched(source.citekey, cite?.query ?? '')}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), cite?.query ?? '')}{/if}{#if source.year}{' · '}{@render matched(source.year, cite?.query ?? '')}{/if}</span>
               </button>
             {:else}
               <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
@@ -677,7 +677,7 @@
 
 <style>
   .typst-editor :global(.typst-diagnostic-error) { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
-  .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--maple-warning); text-underline-offset: 3px; }
+  .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--ziegel-warning); text-underline-offset: 3px; }
   .typst-editor :global(.typst-lsp-tooltip) { max-width: min(420px, 80vw); max-height: 280px; overflow: auto; padding: 6px 8px; font: 12px/1.5 var(--font-sans, sans-serif); white-space: normal; overflow-wrap: anywhere; }
   .typst-editor :global(.typst-lsp-tooltip pre) { margin-block: 3px; padding: 4px 6px; border-radius: 4px; background: var(--accent); white-space: pre-wrap; }
   .typst-editor :global(.typst-lsp-tooltip code), .typst-editor :global(.typst-signature) { font-family: var(--font-mono, monospace); }
@@ -692,8 +692,8 @@
   .typst-editor :global(.typst-lsp-tooltip :is(th, td)) { border: 1px solid var(--border); padding: 2px 4px; text-align: left; }
   .typst-editor :global(.typst-signature-label) { max-height: min(7.5em, 22vh); overflow: auto; white-space: pre-wrap; }
   .typst-editor :global(.typst-signature-doc) { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); font-family: var(--font-sans, sans-serif); }
-  .typst-editor :global(.typst-signature strong) { background: var(--accent); color: var(--maple-link); }
+  .typst-editor :global(.typst-signature strong) { background: var(--accent); color: var(--ziegel-link); }
   .typst-editor :global(.typst-reference-tooltip) { display: flex; align-items: center; gap: 8px; font: 12px var(--font-sans, sans-serif); }
-  .typst-editor :global(.typst-reference-tooltip button) { padding: 2px 4px; color: var(--maple-link); border-radius: 4px; }
+  .typst-editor :global(.typst-reference-tooltip button) { padding: 2px 4px; color: var(--ziegel-link); border-radius: 4px; }
   .typst-editor :global(.typst-reference-tooltip button:hover) { background: var(--accent); }
 </style>

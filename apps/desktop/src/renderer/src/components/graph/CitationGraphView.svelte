@@ -5,7 +5,7 @@
     VisualCitationContext,
     VisualCitationGraph,
     VisualCitationNode,
-  } from '@maple/shared';
+  } from '@ziegel/shared';
   import {
     BookOpen,
     ChevronDown,
@@ -270,7 +270,7 @@
       return;
     }
     contextLoading = true;
-    void window.maple.semantic
+    void window.ziegel.semantic
       .getCitationContexts(citingProjectIds.slice(0, 12), target.id)
       .catch(() => ({}))
       .then((bySource) => {
@@ -720,7 +720,7 @@
                 <Button
                   size="sm"
                   variant="outline"
-                  onclick={() => void window.maple.shell.openExternal(ext.doi ? `https://doi.org/${ext.doi}` : (ext.url ?? ''))}
+                  onclick={() => void window.ziegel.shell.openExternal(ext.doi ? `https://doi.org/${ext.doi}` : (ext.url ?? ''))}
                 >
                   <ExternalLink size={12} strokeWidth={1.75} /> Open online
                 </Button>
@@ -739,7 +739,7 @@
                   <div class="grid gap-1 rounded-sm border border-border/60 bg-background/60 p-2">
                     <button
                       type="button"
-                      class="truncate text-left font-medium text-maple-link hover:underline"
+                      class="truncate text-left font-medium text-ziegel-link hover:underline"
                       title={paper.title}
                       onclick={() => focusNode(paper.id)}
                     >
@@ -756,7 +756,7 @@
                             class="rounded-sm bg-accent/50 px-1.5 py-1 text-left text-[11px] text-foreground hover:bg-accent"
                             onclick={() => jumpToCitation(ctx)}
                           >
-                            <span class="font-medium text-maple-link">
+                            <span class="font-medium text-ziegel-link">
                               {ctx.page ? `p. ${ctx.page}` : 'Open PDF'}{ctx.section ? ` · ${ctx.section}` : ''}
                             </span>
                             {#if ctx.paragraphText}
@@ -793,7 +793,7 @@
                           : 'border border-dashed border-muted-foreground',
                       )}
                     ></span>
-                    <span class="truncate text-maple-link">{paper.title}</span>
+                    <span class="truncate text-ziegel-link">{paper.title}</span>
                   </button>
                 {/each}
               </section>

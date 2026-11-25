@@ -103,7 +103,7 @@
     busy = true;
     error = '';
     try {
-      const file = await window.maple.typst.create(targetPath, content, components);
+      const file = await window.ziegel.typst.create(targetPath, content, components);
       saveTemplateDefaults(options);
       if (current === session && open) {
         workbench.openTab({ kind: 'typst', filePath: file.path });

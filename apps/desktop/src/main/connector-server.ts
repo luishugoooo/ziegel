@@ -15,7 +15,7 @@ import type {
   ConnectorMatchRequest,
   ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { hasPdfHeader, maxPdfBytes, pdfHeaderBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
 
@@ -334,7 +334,7 @@ export class ConnectorServer {
     if (Number(request.headers['content-length']) > maxPdfBytes)
       throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
     const uploadId = randomUUID();
-    const path = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+    const path = join(tmpdir(), `ziegel-connector-${uploadId}.pdf`);
     const temporary = `${path}.part`;
     this.incomingUploads.add(temporary);
     let bytes = 0;
@@ -425,7 +425,7 @@ export class ConnectorServer {
       );
     if (Number(request.headers['content-length']) > maxPdfBytes)
       throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
-    const path = join(tmpdir(), `maple-connector-job-${randomUUID()}.pdf`);
+    const path = join(tmpdir(), `ziegel-connector-job-${randomUUID()}.pdf`);
     this.incomingUploads.add(path);
     let bytes = 0;
     let prefix = Buffer.alloc(0);
@@ -497,7 +497,7 @@ export class ConnectorServer {
       if (!this.isAuthorized(request)) {
         send(response, 200, {
           ok: this.server.listening,
-          app: 'maple',
+          app: 'ziegel',
           version: this.options.version,
           authRequired: true,
           authenticated: false,

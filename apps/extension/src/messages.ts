@@ -4,7 +4,7 @@ import type {
   ConnectorMatchRequest,
   ConnectorMatchResponse,
   ConnectorStatusResponse,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { extensionApi } from './browser';
 
 export interface PageDetection {
@@ -26,10 +26,10 @@ export type ImportResponse =
   | { ok: false; error: string };
 
 type PopupMessage =
-  | { type: 'MAPLE_GET_STATUS' }
-  | { type: 'MAPLE_MATCH_SOURCE'; payload: ConnectorMatchRequest }
+  | { type: 'ZIEGEL_GET_STATUS' }
+  | { type: 'ZIEGEL_MATCH_SOURCE'; payload: ConnectorMatchRequest }
   | {
-      type: 'MAPLE_IMPORT_SOURCE';
+      type: 'ZIEGEL_IMPORT_SOURCE';
       payload: ConnectorImportPayload;
       tabId?: number;
     };
@@ -43,9 +43,9 @@ export function messageType(message: unknown): unknown {
 export function sendPopupMessage<T extends PopupMessage>(
   message: T,
 ): Promise<
-  T extends { type: 'MAPLE_GET_STATUS' }
+  T extends { type: 'ZIEGEL_GET_STATUS' }
     ? StatusResponse
-    : T extends { type: 'MAPLE_MATCH_SOURCE' }
+    : T extends { type: 'ZIEGEL_MATCH_SOURCE' }
       ? MatchResponse
       : ImportResponse
 > {

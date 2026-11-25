@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LlamaEmbeddingsRuntime } from '../src/main/llama-embeddings-runtime';
 
-const binary = '/tmp/maple-phase0/llama/llama-b12655/llama-server';
-const model = '/tmp/maple-phase0/embeddinggemma-2-Q8_0.gguf';
+const binary = '/tmp/ziegel-phase0/llama/llama-b12655/llama-server';
+const model = '/tmp/ziegel-phase0/embeddinggemma-2-Q8_0.gguf';
 test.skipIf(!existsSync(binary) || !existsSync(model))(
   'cached llama-server projects embeddings to 768 dimensions',
   async () => {
@@ -28,7 +28,7 @@ test.skipIf(!existsSync(binary) || !existsSync(model))(
   40000,
 );
 test('authenticates, orders vectors, cancels requests and reaps idle or crashed servers', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'maple-llama-'));
+  const dir = await mkdtemp(join(tmpdir(), 'ziegel-llama-'));
   const script = join(dir, 'server.cjs');
   await writeFile(
     script,

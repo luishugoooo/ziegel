@@ -13,7 +13,7 @@ export async function resolveTinymistBinary(
   const packaged = options.isPackaged ?? options.resourcesPath !== undefined;
   const testBinary =
     !process.versions.electron && process.env.NODE_ENV === 'test'
-      ? process.env.MAPLE_TINYMIST_BIN
+      ? process.env.ZIEGEL_TINYMIST_BIN
       : undefined;
   const binary = testBinary
     ? resolve(testBinary)
@@ -27,7 +27,7 @@ export async function resolveTinymistBinary(
   } catch {
     throw new Error(
       packaged
-        ? 'Bundled tinymist binary not found or is not executable. Reinstall Maple.'
+        ? 'Bundled tinymist binary not found or is not executable. Reinstall Ziegel.'
         : 'Bundled tinymist binary not found. Run `bun run setup:tinymist`.',
     );
   }

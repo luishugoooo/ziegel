@@ -4,7 +4,7 @@ import {
   extractIsbn,
   type SourceAuthor,
   type SourceType,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type { PageDetection } from './messages';
 
 type Source = PageDetection['source'];

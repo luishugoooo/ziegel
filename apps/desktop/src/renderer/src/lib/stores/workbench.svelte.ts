@@ -10,7 +10,7 @@ import {
   type SemanticPdfIndex,
   type SourceItem,
   type VisualCitationGraph,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
   NoscoAvailability,
@@ -292,7 +292,7 @@ class Workbench {
   }
 
   connect() {
-    const api = window.maple;
+    const api = window.ziegel;
     let connected = true;
     let receivedProject = false;
     const offProject = api.events.onProjectUpdated((event) => {
@@ -827,14 +827,14 @@ class Workbench {
   async refreshRecents() {
     const request = ++this.recentRequest;
     await this.run(async () => {
-      const projects = await window.maple.projects.listRecent();
+      const projects = await window.ziegel.projects.listRecent();
       if (this.recentRequest === request) this.recentProjects = projects;
     });
   }
 
   async closeProject() {
     await this.changeProject(async () => {
-      await window.maple.projects.close();
+      await window.ziegel.projects.close();
       return undefined;
     });
   }
@@ -1223,7 +1223,7 @@ class Workbench {
     if (Object.hasOwn(this.semanticIndices, sourceId)) return;
     if (this.indexRequests.has(sourceId))
       return this.indexRequests.get(sourceId);
-    const request = window.maple.semantic
+    const request = window.ziegel.semantic
       .getIndex(sourceId)
       .then((index) => {
         if (this.indexRequests.get(sourceId) === request)
@@ -1244,7 +1244,7 @@ class Workbench {
     const request = ++this.graphRequest;
     const generation = this.generation;
     try {
-      const graph = await window.maple.semantic.getCitationGraph();
+      const graph = await window.ziegel.semantic.getCitationGraph();
       if (request === this.graphRequest && generation === this.generation)
         this.citationGraph = graph;
     } catch {
@@ -1289,7 +1289,7 @@ class Workbench {
   async refreshNoscoAvailability() {
     const request = ++this.noscoRequest;
     try {
-      const availability = await window.maple.semantic.checkAvailability();
+      const availability = await window.ziegel.semantic.checkAvailability();
       if (request === this.noscoRequest) {
         this.applyNoscoAvailability(availability);
       }
@@ -1305,7 +1305,7 @@ class Workbench {
     const request = ++this.visualGraphRequest;
     const generation = this.generation;
     try {
-      const graph = await window.maple.semantic.getVisualCitationGraph();
+      const graph = await window.ziegel.semantic.getVisualCitationGraph();
       if (
         request === this.visualGraphRequest &&
         generation === this.generation
@@ -1339,7 +1339,7 @@ class Workbench {
       message: 'Enriching citation graph…',
     };
     try {
-      const result = await window.maple.semantic.enrichCitationGraph(options);
+      const result = await window.ziegel.semantic.enrichCitationGraph(options);
       if (generation !== this.generation || !this.noscoFullAvailable) return;
       this.citationEnrichmentStatus = result;
       if (result.state === 'error') {
@@ -1366,7 +1366,7 @@ class Workbench {
     if (!projectId || !this.noscoFullAvailable) return null;
     const generation = this.generation;
     const result = await this.run(() =>
-      window.maple.semantic.promoteGraphNode({
+      window.ziegel.semantic.promoteGraphNode({
         projectId,
         payload,
       }),
@@ -1412,7 +1412,7 @@ class Workbench {
     if (!paths.length || !this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const results = await window.maple.sources.importPdfPaths(paths, {
+      const results = await window.ziegel.sources.importPdfPaths(paths, {
         collectionId: options?.collectionId,
       });
       if (generation === this.generation)
@@ -1428,7 +1428,7 @@ class Workbench {
     if (!this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const results = await window.maple.sources.importPdfs(collectionId);
+      const results = await window.ziegel.sources.importPdfs(collectionId);
       if (generation === this.generation)
         this.acceptPdfImports(results, collectionId);
     });
@@ -1451,7 +1451,7 @@ class Workbench {
     this.resolvingConflict = true;
     try {
       const results = await this.run(() =>
-        window.maple.sources.importPdfPaths(
+        window.ziegel.sources.importPdfPaths(
           [conflict.path],
           action === 'upgrade'
             ? { replaceSourceId: conflict.existingSource.id }
@@ -1474,7 +1474,7 @@ class Workbench {
       bib.raw_citation?.trim() || 'Untitled reference',
     );
     const added = await this.run(() =>
-      window.maple.sources.addReference(fields),
+      window.ziegel.sources.addReference(fields),
     );
     if (!added || generation !== this.generation) return null;
     this.notify('Added reference to project', 'success');
@@ -1485,7 +1485,7 @@ class Workbench {
     const projectId = this.snapshot?.project.meta.id;
     if (!projectId) return;
     const result = await this.run(() =>
-      window.maple.sources.findPdf(sourceId, projectId),
+      window.ziegel.sources.findPdf(sourceId, projectId),
     );
     if (!result || result.projectId !== this.snapshot?.project.meta.id) return;
     this.pdfFetchStatus[sourceId] = result;
@@ -1505,7 +1505,7 @@ class Workbench {
     const projectId = this.snapshot?.project.meta.id;
     if (!projectId) return;
     const opened = await this.run(() =>
-      window.maple.sources.openInBrowser(sourceId, projectId),
+      window.ziegel.sources.openInBrowser(sourceId, projectId),
     );
     if (opened === null && projectId === this.snapshot?.project.meta.id) {
       this.notify('No DOI or URL available for this source.', 'info');
@@ -1537,7 +1537,7 @@ class Workbench {
     const remap = { from, to };
     this.pendingNoteRemaps.push(remap);
     try {
-      const renamed = await window.maple.notes.rename(from, to);
+      const renamed = await window.ziegel.notes.rename(from, to);
       if (generation !== this.generation) return false;
       const idx = this.pendingNoteRemaps.indexOf(remap);
       if (idx >= 0) {
@@ -1560,7 +1560,7 @@ class Workbench {
     const generation = this.generation;
     const originPaneId = this.focusedPaneId;
     const note = await this.run(() =>
-      window.maple.sources.ensureLinkedNote(sourceId),
+      window.ziegel.sources.ensureLinkedNote(sourceId),
     );
     if (!note || generation !== this.generation) return;
     this.openTab(
@@ -1654,7 +1654,7 @@ class Workbench {
     if (isTypstImageAsset(filePath)) {
       this.openTab({ kind: 'typst-asset', filePath }, options);
     } else {
-      void this.run(() => window.maple.typst.openExternal(filePath));
+      void this.run(() => window.ziegel.typst.openExternal(filePath));
     }
   }
 
@@ -1677,7 +1677,7 @@ class Workbench {
     const remap = { from, to };
     this.pendingTypstRemaps.push(remap);
     try {
-      await window.maple.typst.move(from, to);
+      await window.ziegel.typst.move(from, to);
       if (generation !== this.generation) return false;
       const idx = this.pendingTypstRemaps.indexOf(remap);
       if (idx >= 0) {
@@ -1706,7 +1706,7 @@ class Workbench {
       }
     }
     try {
-      await window.maple.typst.delete(targetPath);
+      await window.ziegel.typst.delete(targetPath);
       return true;
     } catch (error) {
       for (const handle of suppressed) handle.setSaveSuppressed(false);
@@ -1718,7 +1718,7 @@ class Workbench {
     if (!paths.length || !this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const imported = await window.maple.typst.importPaths(
+      const imported = await window.ziegel.typst.importPaths(
         paths,
         targetFolder,
       );
@@ -1740,7 +1740,7 @@ class Workbench {
     if (!this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const imported = await window.maple.typst.importFiles(targetFolder);
+      const imported = await window.ziegel.typst.importFiles(targetFolder);
       if (generation !== this.generation || !imported.length) return;
       if (imported.length === 1) {
         const item = imported[0];
@@ -1792,7 +1792,7 @@ class Workbench {
         );
         return;
       }
-      const result = await window.maple.typst.exportPdf(path);
+      const result = await window.ziegel.typst.exportPdf(path);
       if (!result || generation !== this.generation) return;
       if (result.success) this.notify('Typst PDF exported', 'success');
       else {

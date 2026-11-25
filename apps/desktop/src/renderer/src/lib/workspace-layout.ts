@@ -3,7 +3,7 @@ import { isTypstImageAsset } from './typst-tree';
 
 export const MIN_PANE_WIDTH = 320;
 export const SPLITTER_WIDTH = 1;
-export const TAB_DRAG_MIME = 'application/x-maple-tab';
+export const TAB_DRAG_MIME = 'application/x-ziegel-tab';
 
 export type PaneId = string;
 
@@ -358,7 +358,7 @@ interface PersistedWorkspaceLayout {
 }
 
 function storageKey(projectId: string) {
-  return `maple:workspace:v2:${projectId}`;
+  return `ziegel:workspace:v2:${projectId}`;
 }
 
 function persistPane(pane: Pane): PersistedPane {

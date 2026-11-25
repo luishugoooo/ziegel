@@ -9,7 +9,7 @@ import {
   type SourceItem,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type { ProjectSnapshot, SetupState } from '../shared/ipc';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
 
@@ -125,7 +125,7 @@ function buildRichProject(): ScenarioProjectState {
       annotation:
         'Compare this marker design with our highlight reconciliation notes.',
       section: '2. Bidirectional Highlight Synchronization',
-      color: 'maple',
+      color: 'ziegel',
       rects: [
         { x: 0.104, y: 0.455, width: 0.76, height: 0.022 },
         { x: 0.104, y: 0.476, width: 0.74, height: 0.022 },
@@ -287,7 +287,7 @@ Quick questions to verify before submitting the camera-ready draft:
 - Confirm long filenames and wrapped diagnostic messages stay readable in split panes.
 `;
 
-  const mainTypst = `#set document(title: "Unified Academic Workspaces", author: "Maple Field Study")
+  const mainTypst = `#set document(title: "Unified Academic Workspaces", author: "Ziegel Field Study")
 #set page(paper: "a4", margin: 2.5cm, numbering: "1")
 #set text(font: "New Computer Modern", size: 11pt)
 
@@ -641,12 +641,12 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
   };
 
   return {
-    id: 'proj-maple-study',
-    path: '/harness/projects/maple-field-study',
+    id: 'proj-ziegel-study',
+    path: '/harness/projects/ziegel-field-study',
     project: {
       meta: {
-        id: 'proj-maple-study',
-        name: 'Maple Field Study',
+        id: 'proj-ziegel-study',
+        name: 'Ziegel Field Study',
         createdAt: OLDER,
         updatedAt: NOW,
         version: 1,
@@ -675,7 +675,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect x="10" y="10" width="100" height="60" rx="8" fill="#ad543a"/></svg>',
       ),
       'typst/styles/custom.csl': new TextEncoder().encode(
-        '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0"><info><title>Maple Author</title><id>https://example.org/maple-author</id></info><citation><layout><text variable="title"/></layout></citation></style>',
+        '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0"><info><title>Ziegel Author</title><id>https://example.org/ziegel-author</id></info><citation><layout><text variable="title"/></layout></citation></style>',
       ),
     },
     updatedAtByAsset: {},

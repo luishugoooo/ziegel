@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NoteSummary, PdfHighlight, SourceItem } from '@maple/shared';
+  import type { NoteSummary, PdfHighlight, SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { byline } from '../notes/note-markdown';
@@ -72,7 +72,7 @@
     loading = Boolean(note);
     if (!note) return;
     let live = true;
-    void window.maple.notes.read(note.path).then((markdown) => {
+    void window.ziegel.notes.read(note.path).then((markdown) => {
       if (live) excerpts = noteExcerpts(markdown);
     }).catch(() => { if (live) failed = true; })
       .finally(() => { if (live) loading = false; });
@@ -139,7 +139,7 @@
     <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" aria-label="Close inserter" title="Close inserter" onclick={onClose}><X size={14} /></button>
   </div>
   <div class="flex items-center border-b">
-    <input type="search" class="maple-field-focus h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+    <input type="search" class="ziegel-field-focus h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
     {#if !reader && tab === 'Highlights' && (scoped || sections.length >= 2)}
       <select
         class="mr-1 h-6 max-w-[45%] truncate rounded-sm bg-background px-1 text-xs text-muted-foreground focus-visible:ring-1"

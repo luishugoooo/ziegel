@@ -1,4 +1,4 @@
-import type { PdfHighlight, SourceItem } from '@maple/shared';
+import type { PdfHighlight, SourceItem } from '@ziegel/shared';
 import { Marked } from 'marked';
 
 export function escapeTypst(text: string) {
@@ -118,7 +118,7 @@ export function noteExcerpts(markdown: string) {
   return converter.lexer(markdown).flatMap((token) => {
     if (['space', 'heading', 'html', 'def', 'hr'].includes(token.type))
       return [];
-    if (/^\[p\. \d+\]\(maple:\/\/source\//.test(token.raw)) return [];
+    if (/^\[p\. \d+\]\(ziegel:\/\/source\//.test(token.raw)) return [];
     const insertion = converter.parser([token]).trim();
     return insertion
       ? [{ insertion, text: token.raw.trim().replace(/^> ?/gm, '') }]

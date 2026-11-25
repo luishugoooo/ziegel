@@ -20,7 +20,7 @@
     EditorView,
     keymap,
   } from '@codemirror/view';
-  import { parseMapleLink, type SourceItem } from '@maple/shared';
+  import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
   import { BookOpen } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -112,7 +112,7 @@
     },
     '&.cm-focused': { outline: 'none' },
     '.cm-scroller': {
-      fontFamily: 'var(--maple-note-font, Georgia, serif)',
+      fontFamily: 'var(--ziegel-note-font, Georgia, serif)',
       fontSize: '15px',
       lineHeight: '1.65',
       overflow: 'auto',
@@ -132,7 +132,7 @@
     },
     '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
       {
-        background: 'var(--maple-selection)',
+        background: 'var(--ziegel-selection)',
       },
     '.cm-selectionMatch': {
       background: 'color-mix(in oklab, var(--primary) 12%, transparent)',
@@ -146,7 +146,7 @@
       border: '1px solid var(--border)',
       backgroundColor: 'var(--popover)',
       borderRadius: '6px',
-      boxShadow: 'var(--maple-shadow-popover)',
+      boxShadow: 'var(--ziegel-shadow-popover)',
       color: 'var(--popover-foreground)',
       font: '12px var(--font-sans)',
     },
@@ -258,7 +258,7 @@
   }
 
   function openExternal(url: string) {
-    void window.maple.shell
+    void window.ziegel.shell
       .openExternal(url)
       .catch(() => onNotify?.('Could not open the link.', 'error'));
   }
@@ -302,7 +302,7 @@
 
     const controller = documentSave(
       async (draft, previous) => {
-        const latest = (await window.maple.notes.read(path)).replace(
+        const latest = (await window.ziegel.notes.read(path)).replace(
           /\r\n?/g,
           '\n',
         );
@@ -337,12 +337,12 @@
         if (diskNext !== latest) {
           controller.markWriting(diskNext);
           lastPersisted = diskNext;
-          await window.maple.notes.write(path, diskNext);
+          await window.ziegel.notes.write(path, diskNext);
         }
         for (const block of changed) {
           const sourceId = index.get(block.id);
           if (sourceId)
-            await window.maple.highlights.update(sourceId, block.id, {
+            await window.ziegel.highlights.update(sourceId, block.id, {
               annotation: block.annotation,
             });
         }
@@ -436,7 +436,7 @@
     );
     untrack(() => onDirtyChange?.(false));
 
-    void window.maple.notes
+    void window.ziegel.notes
       .read(path)
       .then((initial) => {
         if (!active) return;
@@ -589,12 +589,12 @@
       if (!source) return;
       if (action === 'delete') {
         if (save && !(await save.flush())) return;
-        await window.maple.highlights.delete(source.id, id);
+        await window.ziegel.highlights.delete(source.id, id);
       } else {
         const color = colors.find((candidate) => candidate === action);
         if (color) {
           if (save && !(await save.flush())) return;
-          await window.maple.highlights.update(source.id, id, { color });
+          await window.ziegel.highlights.update(source.id, id, { color });
         }
       }
     } catch {
@@ -624,13 +624,13 @@
     }
 
     const target = event.target.closest<HTMLElement>(
-      '[data-maple], [data-source], [data-external], [data-action]',
+      '[data-ziegel], [data-source], [data-external], [data-action]',
     );
     if (!target) return;
     event.preventDefault();
     const inCurrentPane = event.metaKey || event.ctrlKey;
-    if (target.dataset.maple) {
-      const link = parseMapleLink(target.dataset.maple);
+    if (target.dataset.ziegel) {
+      const link = parseZiegelLink(target.dataset.ziegel);
       if (link)
         onJumpToHighlight(
           link.sourceId,
@@ -851,13 +851,13 @@
     font-size: 0.85em;
   }
   .note-editor :global(.note-link) {
-    color: var(--maple-link);
+    color: var(--ziegel-link);
     text-decoration: underline;
     text-underline-offset: 3px;
-    text-decoration-color: color-mix(in oklab, var(--maple-link) 45%, transparent);
+    text-decoration-color: color-mix(in oklab, var(--ziegel-link) 45%, transparent);
   }
   .note-editor :global(.note-link:hover) {
-    text-decoration-color: var(--maple-link);
+    text-decoration-color: var(--ziegel-link);
   }
 
   /* Lists & interactive task checkboxes */
@@ -1050,7 +1050,7 @@
     font: 0.85em var(--font-mono, monospace);
   }
   .note-editor :global(.note-table-wrap a) {
-    color: var(--maple-link);
+    color: var(--ziegel-link);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -1078,8 +1078,8 @@
       var(--background)
     );
   }
-  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='maple']) {
-    --hl: var(--hl-maple);
+  .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='ziegel']) {
+    --hl: var(--hl-ziegel);
   }
   .note-editor :global(:is(.hl-cap, .hl-foot, .cm-line.hl-block)[data-color='sage']) {
     --hl: var(--hl-sage);
@@ -1205,7 +1205,7 @@
     border-radius: 6px;
     background: var(--popover);
     color: var(--popover-foreground);
-    box-shadow: var(--maple-shadow-popover);
+    box-shadow: var(--ziegel-shadow-popover);
   }
   .note-editor :global(.note-block-actions button) {
     text-align: left;
@@ -1246,7 +1246,7 @@
     font: 500 12px/1.35 var(--font-sans, sans-serif);
   }
   .note-editor :global(.note-citation) {
-    color: var(--maple-link);
+    color: var(--ziegel-link);
     font: 500 0.9em var(--font-sans, sans-serif);
     cursor: pointer;
   }
@@ -1287,7 +1287,7 @@
     z-index: 3;
     visibility: hidden;
     border: 1px solid var(--border);
-    box-shadow: var(--maple-shadow-popover);
+    box-shadow: var(--ziegel-shadow-popover);
   }
   .note-prose :global(.note-citation-wrap:is(:hover, :focus-within) .note-citation-card) {
     visibility: visible;
@@ -1301,7 +1301,7 @@
     justify-self: start;
     border-radius: 4px;
     padding: 2px 6px;
-    color: var(--maple-link);
+    color: var(--ziegel-link);
     font-weight: 500;
     font-size: 12px;
   }
@@ -1311,7 +1311,7 @@
 
   /* ───────────── Preview Mode (.note-prose) ───────────── */
   .note-prose {
-    font: 15px/1.65 var(--maple-note-font, Georgia, serif);
+    font: 15px/1.65 var(--ziegel-note-font, Georgia, serif);
     overflow-wrap: anywhere;
   }
   .note-prose :global(h1) {
@@ -1387,13 +1387,13 @@
     color: var(--muted-foreground);
   }
   .note-prose :global(a) {
-    color: var(--maple-link);
+    color: var(--ziegel-link);
     text-decoration: underline;
     text-underline-offset: 3px;
-    text-decoration-color: color-mix(in oklab, var(--maple-link) 45%, transparent);
+    text-decoration-color: color-mix(in oklab, var(--ziegel-link) 45%, transparent);
   }
   .note-prose :global(a:hover) {
-    text-decoration-color: var(--maple-link);
+    text-decoration-color: var(--ziegel-link);
   }
   .note-prose :global(:is(pre, code)) {
     background: var(--muted);

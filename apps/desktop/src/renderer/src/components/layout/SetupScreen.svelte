@@ -11,7 +11,7 @@
     toolchainProgressPercent,
   } from '../../lib/toolchain-progress';
   import Button from '../ui/Button.svelte';
-  import MapleMark from '../ui/MapleMark.svelte';
+  import ZiegelMark from '../ui/ZiegelMark.svelte';
 
   let {
     availability,
@@ -35,7 +35,7 @@
   );
 
   $effect(() => {
-    const stop = window.maple?.toolchains.onProgress((event) => {
+    const stop = window.ziegel?.toolchains.onProgress((event) => {
       if (event.tool === 'nosco') progress = event;
     });
     return () => stop?.();
@@ -47,14 +47,14 @@
     progress = null;
     error = '';
     try {
-      const next = await window.maple.toolchains.install('nosco');
+      const next = await window.ziegel.toolchains.install('nosco');
       if (needsNoscoInstall(next)) {
         error =
           next.error ??
           'Nosco installed, but full PDF models are still unavailable.';
         return;
       }
-      await window.maple.setup.complete();
+      await window.ziegel.setup.complete();
       onComplete(true);
     } catch (caught) {
       error = errorMessage(caught);
@@ -69,7 +69,7 @@
     skipping = true;
     error = '';
     try {
-      await window.maple.setup.complete();
+      await window.ziegel.setup.complete();
       onComplete(false);
     } catch (caught) {
       error = errorMessage(caught);
@@ -82,7 +82,7 @@
 <main class="grid min-h-0 flex-1 place-items-center overflow-auto px-6 py-8">
   <div class="grid w-full max-w-96 gap-5">
     <h1 class="flex items-center gap-2 text-xl font-semibold tracking-[-0.01em]">
-      <MapleMark size={20} /> Welcome to Maple
+      <ZiegelMark size={20} /> Welcome to Ziegel
     </h1>
     <section
       aria-label="Recommended setup"
@@ -96,7 +96,7 @@
         {#if isHeaderOnly}
           Header models are installed. Install the full Nosco model pack for local section outlines, citation linking, and full-text PDF search.
         {:else}
-          Install Nosco to extract paper metadata, section outlines, and citation links locally. Without it, Maple falls back to basic PDF parsing.
+          Install Nosco to extract paper metadata, section outlines, and citation links locally. Without it, Ziegel falls back to basic PDF parsing.
         {/if}
       </p>
       {#if installing}

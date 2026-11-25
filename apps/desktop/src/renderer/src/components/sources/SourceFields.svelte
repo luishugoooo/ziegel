@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  import type { SourceAuthor, SourceItem } from '@maple/shared';
+  import type { SourceAuthor, SourceItem } from '@ziegel/shared';
   import { authorName } from '../../lib/sources';
   import type { SourceInput } from '../../../../shared/ipc';
 
@@ -107,7 +107,7 @@
     </label>
     <label class="grid gap-1">
       <span class="text-xs text-muted-foreground">Abstract</span>
-      <textarea rows={4} bind:value={draft.abstract} class="w-full rounded-md border border-input bg-background px-2 py-1 maple-field-focus"></textarea>
+      <textarea rows={4} bind:value={draft.abstract} class="w-full rounded-md border border-input bg-background px-2 py-1 ziegel-field-focus"></textarea>
     </label>
   {/if}
 </div>

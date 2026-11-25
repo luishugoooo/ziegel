@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { HighlightRect, PdfHighlight, SemanticPdfIndex } from '@maple/shared';
+  import type { HighlightRect, PdfHighlight, SemanticPdfIndex } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
@@ -231,7 +231,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Text selection stays native. References and figures are also available in the side panel.) -->
 <div
-  class="pdf-page relative isolate shrink-0 bg-maple-paper shadow-paper"
+  class="pdf-page relative isolate shrink-0 bg-ziegel-paper shadow-paper"
   bind:this={element}
   class:callout-hover={!!hovered}
   onpointermove={moveCallout}
@@ -298,23 +298,23 @@
   .hl-rect { position: absolute; border-radius: 2px; background: var(--hl-fill); pointer-events: auto; cursor: pointer; }
   .hl-rect:hover, .hl-rect:focus-visible { box-shadow: 0 0 0 1px var(--hl-ring); }
   .hl-rect[data-color="amber"] { --hl-fill: rgba(240,180,60,.40); --hl-strong: rgba(240,180,60,.70); --hl-ring: rgba(200,140,30,.55); }
-  .hl-rect[data-color="maple"] { --hl-fill: rgba(226,104,84,.32); --hl-strong: rgba(226,104,84,.58); --hl-ring: rgba(190,70,50,.50); }
+  .hl-rect[data-color="ziegel"] { --hl-fill: rgba(226,104,84,.32); --hl-strong: rgba(226,104,84,.58); --hl-ring: rgba(190,70,50,.50); }
   .hl-rect[data-color="sage"] { --hl-fill: rgba(120,170,105,.36); --hl-strong: rgba(120,170,105,.62); --hl-ring: rgba(80,130,70,.50); }
   .hl-rect[data-color="slate"] { --hl-fill: rgba(96,140,190,.34); --hl-strong: rgba(96,140,190,.60); --hl-ring: rgba(60,100,150,.50); }
-  :global(.pdf-view[data-page-mode="paper"]) .pdf-page > canvas { filter: var(--maple-page-filter); }
+  :global(.pdf-view[data-page-mode="paper"]) .pdf-page > canvas { filter: var(--ziegel-page-filter); }
   :global(.pdf-view[data-page-mode="sepia"]) .pdf-page > canvas { filter: sepia(0.22) brightness(0.97); }
   :global(.pdf-view[data-page-mode="night"]) .pdf-page > canvas { filter: invert(0.88) hue-rotate(180deg) contrast(0.95); }
   :global(.pdf-view[data-page-mode="night"]) .hl-layer { mix-blend-mode: normal; }
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="amber"] { --hl-fill: rgba(235,179,83,.30); --hl-strong: rgba(235,179,83,.55); }
-  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="maple"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
+  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="sage"] { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); }
   :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); }
   :global(.pdf-view[data-page-mode="night"]) .target-pulse { --target-pulse-fill: rgba(235, 179, 83, 0.26); --target-pulse-ring: rgba(235, 179, 83, 0.45); }
   .textLayer { z-index: 1; pointer-events: none; }
   .textLayer :global(span) { pointer-events: auto; }
-  .textLayer :global(::selection) { background: var(--maple-pdf-selection); color: transparent; }
+  .textLayer :global(::selection) { background: var(--ziegel-pdf-selection); color: transparent; }
   .callout-hover, .callout-hover .textLayer :global(span) { cursor: pointer; }
-  .callout-underline { position: absolute; pointer-events: none; z-index: 2; border-bottom: 1px dotted var(--maple-link); }
+  .callout-underline { position: absolute; pointer-events: none; z-index: 2; border-bottom: 1px dotted var(--ziegel-link); }
   .target-pulse {
     position: absolute;
     pointer-events: none;
@@ -340,7 +340,7 @@
       transition: opacity 400ms 1200ms;
     }
   }
-  .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; outline: 1px solid var(--maple-info); }
+  .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; outline: 1px solid var(--ziegel-info); }
   @keyframes hl-pulse {
     0% { background: var(--hl-strong); box-shadow: 0 0 0 0 var(--hl-ring); }
     40% { box-shadow: 0 0 0 4px transparent; }

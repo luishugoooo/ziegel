@@ -20,7 +20,7 @@ import type {
   TypstFolderSummary,
   VisualCitationContext,
   VisualCitationGraph,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 export interface ProjectSnapshot {
   project: ProjectData;
@@ -328,7 +328,7 @@ export type NativeDragTarget =
   | { kind: 'note'; path: string }
   | { kind: 'typst'; path: string };
 
-export interface MapleApi {
+export interface ZiegelApi {
   projects: {
     create(
       name: string,
@@ -565,33 +565,33 @@ export interface MapleApi {
   };
 }
 
-export type MapleRequests = Omit<
-  MapleApi,
+export type ZiegelRequests = Omit<
+  ZiegelApi,
   'events' | 'files' | 'toolchains'
 > & {
-  files: Omit<MapleApi['files'], 'getPath' | 'canStartDrag'>;
-  toolchains: Omit<MapleApi['toolchains'], 'onProgress'>;
+  files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
+  toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
 };
-export const PROJECT_UPDATED = 'maple:project-updated';
-export const NOTE_UPDATED = 'maple:note-updated';
+export const PROJECT_UPDATED = 'ziegel:project-updated';
+export const NOTE_UPDATED = 'ziegel:note-updated';
 
-export const SEMANTIC_INDEX_UPDATED = 'maple:semantic-index-updated';
-export const NOSCO_AVAILABILITY_UPDATED = 'maple:nosco-availability-updated';
-export const CITATION_ENRICHMENT_UPDATED = 'maple:citation-enrichment-updated';
-export const SOURCE_UPGRADED = 'maple:source-upgraded';
-export const PDF_FETCH_STATUS = 'maple:pdf-fetch-status';
-export const TOOLCHAIN_PROGRESS = 'maple:toolchain-progress';
-export const TYPST_DIAGNOSTICS = 'maple:typst-diagnostics';
-export const TYPST_SHOW_DOCUMENT = 'maple:typst-show-document';
-export const TYPST_PREVIEW_STATUS = 'maple:typst-preview-status';
+export const SEMANTIC_INDEX_UPDATED = 'ziegel:semantic-index-updated';
+export const NOSCO_AVAILABILITY_UPDATED = 'ziegel:nosco-availability-updated';
+export const CITATION_ENRICHMENT_UPDATED = 'ziegel:citation-enrichment-updated';
+export const SOURCE_UPGRADED = 'ziegel:source-upgraded';
+export const PDF_FETCH_STATUS = 'ziegel:pdf-fetch-status';
+export const TOOLCHAIN_PROGRESS = 'ziegel:toolchain-progress';
+export const TYPST_DIAGNOSTICS = 'ziegel:typst-diagnostics';
+export const TYPST_SHOW_DOCUMENT = 'ziegel:typst-show-document';
+export const TYPST_PREVIEW_STATUS = 'ziegel:typst-preview-status';
 
 declare global {
   interface Window {
-    maple: MapleApi;
+    ziegel: ZiegelApi;
   }
 }
 
-export const EMBEDDINGS_STATUS_UPDATED = 'maple:embeddings-status-updated';
+export const EMBEDDINGS_STATUS_UPDATED = 'ziegel:embeddings-status-updated';
 export interface EmbeddingsHardwareCheck {
   supported: boolean;
   meetsFloor: boolean;

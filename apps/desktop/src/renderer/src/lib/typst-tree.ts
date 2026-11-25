@@ -2,7 +2,7 @@ import type {
   TypstAssetSummary,
   TypstFileSummary,
   TypstFolderSummary,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { compareSidebarEntries, type SidebarSort } from './sidebar-sort';
 
 const IMAGE_MIME_TYPES: Record<string, string> = {

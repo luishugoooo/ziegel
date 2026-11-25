@@ -15,12 +15,12 @@ import {
   startNativeFileDrag,
 } from '../src/renderer/src/lib/native-drag';
 import { hasOsFiles } from '../src/renderer/src/lib/pdf-drop';
-import type { MapleApi, NativeDragTarget } from '../src/shared/ipc';
+import type { NativeDragTarget, ZiegelApi } from '../src/shared/ipc';
 
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'maple-reveal-drag-'));
+  const dir = await mkdtemp(join(tmpdir(), 'ziegel-reveal-drag-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -37,7 +37,7 @@ describe('ProjectManager reveal and drag path resolution', () => {
     const root = await makeTempDir();
     const projectDir = join(root, 'workspace');
     const samplePdf = join(root, 'paper.pdf');
-    await writeFile(samplePdf, '%PDF-1.4\n%maple test\n');
+    await writeFile(samplePdf, '%PDF-1.4\n%ziegel test\n');
 
     const manager = new ProjectManager({ registryDir: join(root, 'registry') });
     await manager.createProject(projectDir, 'Test Project');
@@ -141,13 +141,13 @@ describe('renderer native file drag coordination', () => {
   ) {
     const listeners = new Map<string, Set<EventListener>>();
     const mockWindow = {
-      maple: {
+      ziegel: {
         files: {
           getPath: () => '',
           canStartDrag,
           startDrag: startDragImpl,
         },
-      } as unknown as MapleApi,
+      } as unknown as ZiegelApi,
       addEventListener(type: string, fn: EventListener) {
         let set = listeners.get(type);
         if (!set) {

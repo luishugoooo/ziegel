@@ -55,14 +55,14 @@ test('maps sanitized Nosco metadata and edited books and recognizes chapter and 
       authors: [],
       editors: [{ first_name: 'Ada', last_name: 'Bell ¹ , ²' }],
       isbn: '9780140328721',
-      publisher: 'Maple\u200b Press',
+      publisher: 'Ziegel\u200b Press',
       abstract_text: 'First\u0001\nSecond',
     }),
   ).toMatchObject({
     title: 'A Title Two',
     authors: [{ first: 'Ada', last: 'Bell' }],
     type: 'book',
-    publisher: 'Maple Press',
+    publisher: 'Ziegel Press',
     abstract: 'First Second',
   });
   expect(
@@ -93,7 +93,7 @@ test('retries a throttled Crossref request and uses the print year and clean edi
         published: { 'date-parts': [[2020]] },
         'published-online': { 'date-parts': [[2019]] },
         'published-print': { 'date-parts': [[2021]] },
-        'container-title': ['Maple &amp; Oak'],
+        'container-title': ['Ziegel &amp; Oak'],
         abstract: '<jats:p>A &amp; B.</jats:p><jats:p>C.</jats:p>',
       },
     });
@@ -104,7 +104,7 @@ test('retries a throttled Crossref request and uses the print year and clean edi
     year: '2021',
     type: 'book',
     authors: [{ first: 'Ada', last: 'Smith' }],
-    venue: 'Maple & Oak',
+    venue: 'Ziegel & Oak',
     abstract: 'A & B. C.',
   });
 });
@@ -125,7 +125,7 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
             otherTitleInformation: ['Ein Handbuch'],
             isbn: [isbn],
             contribution: [{ agent: { label: 'Smith, Ada' } }],
-            publication: [{ startDate: '2005', publishedBy: 'Maple Press' }],
+            publication: [{ startDate: '2005', publishedBy: 'Ziegel Press' }],
           },
         ],
       });
@@ -137,17 +137,17 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
     type: 'book',
     year: '2005',
     authors: [{ first: 'Ada', last: 'Smith' }],
-    publisher: 'Maple Press',
+    publisher: 'Ziegel Press',
   });
   const mods = await resolveIsbn(isbn, async (url) => {
     if (!String(url).includes('sru.k10plus.de'))
       return new Response(null, { status: 404 });
     return new Response(
-      '<searchRetrieveResponse><records><record><recordData><mods><titleInfo><title>Maple Manual</title></titleInfo><name><namePart type="family">Smith</namePart><namePart type="given">Ada</namePart></name><originInfo><dateIssued encoding="w3cdtf">2006</dateIssued></originInfo></mods></recordData></record></records></searchRetrieveResponse>',
+      '<searchRetrieveResponse><records><record><recordData><mods><titleInfo><title>Ziegel Manual</title></titleInfo><name><namePart type="family">Smith</namePart><namePart type="given">Ada</namePart></name><originInfo><dateIssued encoding="w3cdtf">2006</dateIssued></originInfo></mods></recordData></record></records></searchRetrieveResponse>',
     );
   });
   expect(mods.source).toMatchObject({
-    title: 'Maple Manual',
+    title: 'Ziegel Manual',
     year: '2006',
     authors: [{ first: 'Ada', last: 'Smith' }],
   });
@@ -155,7 +155,7 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
 
 test('rejects a cited DOI and incompatible proceedings ISBN before matching a two-word title', async () => {
   const local = {
-    title: 'Maple Trees',
+    title: 'Oak Trees',
     authors: [{ last: 'Bell²' }],
     isbn: '9780140328721',
     arxivId: '2401.12345',
@@ -190,9 +190,9 @@ test('rejects a cited DOI and incompatible proceedings ISBN before matching a tw
       return Response.json({
         message: {
           items: [
-            work('Maple Trees', 'Bell', 'posted-content', '10.1234/preprint'),
+            work('Oak Trees', 'Bell', 'posted-content', '10.1234/preprint'),
             work(
-              'Maple Trees: An Introduction',
+              'Oak Trees: An Introduction',
               'Bell',
               'proceedings-article',
               '10.1234/published',
@@ -203,7 +203,7 @@ test('rejects a cited DOI and incompatible proceedings ISBN before matching a tw
     throw new Error('Provider unavailable');
   };
   const result = await consolidateMetadata(
-    { ...local, title: 'Maple Trees: An Introduction', doi: '10.1234/cited' },
+    { ...local, title: 'Oak Trees: An Introduction', doi: '10.1234/cited' },
     fetchImpl,
   );
   expect(result.source).toMatchObject({
@@ -223,8 +223,8 @@ test('extracts scholarly metadata from publisher formats and scopes PDF links', 
   const content = '<p>Résumé &amp; method</p>';
   const html = `
     <meta name="bepress_citation_title" content="A chapter">
-    <meta name="bepress_citation_inbook_title" content="Maple Studies">
-    <meta name="citation_authors" content="Maple Research Consortium; Ada Bell">
+    <meta name="bepress_citation_inbook_title" content="Ziegel Studies">
+    <meta name="citation_authors" content="Ziegel Research Consortium; Ada Bell">
     <meta name="dc.date.issued" content="2024">
     <meta name="dc.identifier.doi" content="10.1234/chapter">
     <meta name="citation_keywords" content="Trees; Forests">
@@ -243,13 +243,13 @@ test('extracts scholarly metadata from publisher formats and scopes PDF links', 
     source: {
       type: 'incollection',
       title: 'A chapter',
-      venue: 'Maple Studies',
+      venue: 'Ziegel Studies',
       year: '2024',
       doi: '10.1234/chapter',
       authors: [
         {
-          last: 'Maple Research Consortium',
-          literal: 'Maple Research Consortium',
+          last: 'Ziegel Research Consortium',
+          literal: 'Ziegel Research Consortium',
         },
         { first: 'Ada', last: 'Bell' },
       ],
@@ -267,10 +267,10 @@ test('extracts scholarly metadata from publisher formats and scopes PDF links', 
 test('classifies generic JSON-LD as a webpage and ignores reference-list COinS', () => {
   const coin =
     '<span class="Z3988" title="rft.atitle=Cited+Work&amp;rft_id=info:doi/10.1234/cited"></span>';
-  const page = `<meta property="og:title" content="Maple Trees"><script type="application/ld+json">{"@type":"Article","headline":"Other Headline"}</script>${coin}`;
+  const page = `<meta property="og:title" content="Oak Trees"><script type="application/ld+json">{"@type":"Article","headline":"Other Headline"}</script>${coin}`;
   expect(
-    extractMetadataFromHtml(page, 'https://en.wikipedia.org/wiki/Maple').source,
-  ).toMatchObject({ type: 'webpage', title: 'Maple Trees' });
+    extractMetadataFromHtml(page, 'https://en.wikipedia.org/wiki/Oak').source,
+  ).toMatchObject({ type: 'webpage', title: 'Oak Trees' });
   expect(
     extractMetadataFromHtml(page + coin.repeat(3), 'https://example.org').source
       .doi,
@@ -296,7 +296,7 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
             source: 'MED',
             pmid: '12345',
             pmcid: 'PMC123',
-            title: 'Maple Study',
+            title: 'Ziegel Study',
             pubYear: '2020',
             abstractText: '<p>Abstract &amp; summary</p>',
             fullTextUrlList: {
@@ -304,7 +304,7 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
                 {
                   documentStyle: 'pdf',
                   availability: 'Open access',
-                  url: 'https://archive.example/maple.pdf',
+                  url: 'https://archive.example/ziegel.pdf',
                 },
               ],
             },
@@ -315,15 +315,18 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
   };
   expect(await resolvePubmed('12345', fetchImpl)).toMatchObject({
     source: {
-      title: 'Maple Study',
+      title: 'Ziegel Study',
       year: '2020',
       pmid: '12345',
       pmcid: 'PMC123',
       abstract: 'Abstract & summary',
     },
-    pdfUrl: 'https://archive.example/maple.pdf',
+    pdfUrl: 'https://archive.example/ziegel.pdf',
   });
   expect(
-    await findOpenAccessPdf({ pmid: '12345', doi: '10.1234/maple' }, fetchImpl),
-  ).toBe('https://archive.example/maple.pdf');
+    await findOpenAccessPdf(
+      { pmid: '12345', doi: '10.1234/ziegel' },
+      fetchImpl,
+    ),
+  ).toBe('https://archive.example/ziegel.pdf');
 });

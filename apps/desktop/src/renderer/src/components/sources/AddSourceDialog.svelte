@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { detectDuplicateOrPreprint, parseBibtex, type SourceItem } from '@maple/shared';
+  import { detectDuplicateOrPreprint, parseBibtex, type SourceItem } from '@ziegel/shared';
   import { Tabs } from 'bits-ui';
   import { FileUp } from 'lucide-svelte';
   import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
@@ -91,7 +91,7 @@
 
     let live = true;
     loadingSources = true;
-    void window.maple.projects.listSources(id).then((sources) => {
+    void window.ziegel.projects.listSources(id).then((sources) => {
       if (live) loadedProject = { id, sources };
     }).catch((failure) => {
       if (live) sourceLoadError = errorMessage(failure);
@@ -133,7 +133,7 @@
 
   async function copySources() {
     const current = session;
-    const { copied, skipped } = await window.maple.sources.copyFromProject({
+    const { copied, skipped } = await window.ziegel.sources.copyFromProject({
       fromProjectId: selectedProjectId,
       sourceIds: [...selectedIds],
       includeHighlights,
@@ -178,7 +178,7 @@
     const input = identifier.trim();
     metadata = null;
     pdfUrl = undefined;
-    const result = await window.maple.sources.lookup(input);
+    const result = await window.ziegel.sources.lookup(input);
     if (current !== session || !open || input !== identifier.trim()) return;
     if (!result) throw new Error('No metadata found. Check the identifier or citation, or enter the source manually.');
     metadata = result.source;
@@ -197,12 +197,12 @@
       const remaining = entries.slice(imported);
       for (const entry of remaining) {
         if (workbench.snapshot?.project.meta.id !== projectId || current !== session || !open) return;
-        await window.maple.sources.add({ ...entry, title: entry.title?.trim() ?? '', collectionIds });
+        await window.ziegel.sources.add({ ...entry, title: entry.title?.trim() ?? '', collectionIds });
         if (current === session) imported++;
       }
       workbench.notify(`Imported ${entries.length} ${entries.length === 1 ? 'source' : 'sources'}`, 'success');
     } else {
-      const source = await window.maple.sources.add({
+      const source = await window.ziegel.sources.add({
         ...sourceInput(draft, metadata ?? undefined),
         tags: metadata?.tags ?? [],
         collectionIds,
@@ -230,7 +230,7 @@
 
   function handleFileDrag(event: DragEvent) {
     if (!open || !hasPdfFiles(event.dataTransfer) ||
-      !(event.target instanceof Element && event.target.closest('.maple-add-source'))) return;
+      !(event.target instanceof Element && event.target.closest('.ziegel-add-source'))) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type !== 'drop' || busy) return;
@@ -241,7 +241,7 @@
 
 <svelte:window ondragovercapture={handleFileDrag} ondropcapture={handleFileDrag} />
 
-<Dialog bind:open title="Add source" {busy} class="maple-add-source">
+<Dialog bind:open title="Add source" {busy} class="ziegel-add-source">
   <Tabs.Root bind:value={mode} onValueChange={() => { error = ''; }} class="grid gap-4">
     <Tabs.List aria-label="Source entry method" class="flex w-fit gap-0.5 rounded-md bg-muted p-0.5">
       {#each modes as item (item.value)}
@@ -263,7 +263,7 @@
                 rows={1}
                 required
                 disabled={busy}
-                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 maple-field-focus"
+                class="field-sizing-content min-h-7 max-h-[calc(4rem+10px)] min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-2 py-1 text-sm leading-4 ziegel-field-focus"
                 oninput={() => { metadata = null; pdfUrl = undefined; }}
                 onkeydown={submitIdentifier}
               ></textarea>
@@ -278,7 +278,7 @@
         {#if mode === 'bibtex'}
         <label class="grid gap-1">
           <span class="text-xs text-muted-foreground">BibTeX entries</span>
-          <textarea rows={7} bind:value={bibtex} disabled={busy} oninput={() => { imported = 0; }} required spellcheck="false" class="rounded-md border border-input bg-background p-2 font-mono text-xs maple-field-focus" placeholder={"@article{…}"}></textarea>
+          <textarea rows={7} bind:value={bibtex} disabled={busy} oninput={() => { imported = 0; }} required spellcheck="false" class="rounded-md border border-input bg-background p-2 font-mono text-xs ziegel-field-focus" placeholder={"@article{…}"}></textarea>
         </label>
         {#if imported}<p class="text-xs text-muted-foreground">{imported} imported. Submit again to continue.</p>{/if}
         {/if}

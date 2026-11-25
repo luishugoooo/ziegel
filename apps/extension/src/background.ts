@@ -5,7 +5,7 @@ import type {
   ConnectorMatchResponse,
   ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { extensionApi } from './browser';
 import { isPdfUrl } from './extractor-fallback';
 import {
@@ -44,7 +44,7 @@ async function getStatus(): Promise<StatusResponse> {
     if (!response.ok) return offline;
     const status = (await response.json()) as ConnectorStatusResponse;
     return status?.ok === true &&
-      status.app === 'maple' &&
+      status.app === 'ziegel' &&
       Array.isArray(status.projects)
       ? status
       : offline;
@@ -73,7 +73,7 @@ async function matchSource(
       ? body
       : { ok: false, error: 'Invalid match response.' };
   } catch {
-    return { ok: false, error: 'Could not reach Maple.' };
+    return { ok: false, error: 'Could not reach Ziegel.' };
   }
 }
 
@@ -83,7 +83,7 @@ async function fetchPagePdf(
 ): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const info = await ext.tabs.sendMessage<{ id: string; size: number } | null>(
     tabId,
-    { type: 'MAPLE_FETCH_PAGE_PDF', pageUrl },
+    { type: 'ZIEGEL_FETCH_PAGE_PDF', pageUrl },
     { frameId: 0 },
   );
   if (
@@ -97,7 +97,7 @@ async function fetchPagePdf(
   for (let offset = 0; offset < bytes.length; offset += pdfChunkBytes) {
     const encoded = await ext.tabs.sendMessage<string>(
       tabId,
-      { type: 'MAPLE_READ_PDF_CHUNK', id: info.id, offset },
+      { type: 'ZIEGEL_READ_PDF_CHUNK', id: info.id, offset },
       { frameId: 0 },
     );
     const chunk = atob(encoded);
@@ -189,27 +189,27 @@ async function importSource(
         error:
           typeof error === 'string' && error
             ? error
-            : `Maple couldn't save this source (HTTP ${response.status}).`,
+            : `Ziegel couldn't save this source (HTTP ${response.status}).`,
       };
     }
     if (body && typeof body === 'object' && 'ok' in body && body.ok === true)
       return body as ConnectorImportResponse;
-    return { ok: false, error: 'Maple returned an invalid save response.' };
+    return { ok: false, error: 'Ziegel returned an invalid save response.' };
   } catch {
     return {
       ok: false,
-      error: 'Could not reach Maple. Check the desktop app and try again.',
+      error: 'Could not reach Ziegel. Check the desktop app and try again.',
     };
   }
 }
 
 function setToolbarIcon(detected: boolean, tabId?: number): void {
-  const leaf = detected ? 'maple' : 'maple-dim';
+  const icon = detected ? 'ziegel' : 'ziegel-dim';
   void ext.action
     .setIcon({
       ...(tabId !== undefined ? { tabId } : {}),
       path: Object.fromEntries(
-        [16, 32, 48, 128].map((size) => [size, `icons/${leaf}-${size}.png`]),
+        [16, 32, 48, 128].map((size) => [size, `icons/${icon}-${size}.png`]),
       ),
     })
     .catch(() => {
@@ -234,7 +234,7 @@ ext.tabs.onUpdated.addListener((tabId, change, tab) => {
 ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = messageType(message);
   if (
-    type === 'MAPLE_PAGE_DETECTION' &&
+    type === 'ZIEGEL_PAGE_DETECTION' &&
     sender.tab?.id !== undefined &&
     sender.frameId === 0 &&
     typeof message === 'object' &&
@@ -250,12 +250,12 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (sender.url !== ext.runtime.getURL('popup.html')) return undefined;
 
-  if (type === 'MAPLE_GET_STATUS') {
+  if (type === 'ZIEGEL_GET_STATUS') {
     void getStatus().then(sendResponse);
     return true;
   }
   if (
-    type === 'MAPLE_MATCH_SOURCE' &&
+    type === 'ZIEGEL_MATCH_SOURCE' &&
     typeof message === 'object' &&
     message &&
     'payload' in message
@@ -266,7 +266,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (
-    type === 'MAPLE_IMPORT_SOURCE' &&
+    type === 'ZIEGEL_IMPORT_SOURCE' &&
     typeof message === 'object' &&
     message &&
     'payload' in message

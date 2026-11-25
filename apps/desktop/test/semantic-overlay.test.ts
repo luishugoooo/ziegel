@@ -3,7 +3,7 @@ import type {
   NoscoCallout,
   PdfHighlight,
   SemanticPdfIndex,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import {
   buildPageCalloutTargets,
   findCalloutsInHighlight,
@@ -305,10 +305,10 @@ test('locates search snippets in page text spans for highlight fallback', () => 
   // Unicode characters whose lowercase expands in UTF-16 (e.g., İ -> i\u0307) must not shift subsequent offsets.
   const unicodeSpans = [
     mockSpan('İstanbul: ', 0.1),
-    mockSpan('Maple reader highlight.', 0.2, [0, 22]),
+    mockSpan('Ziegel reader highlight.', 0.2, [0, 23]),
   ];
   const unicodeRects = locateSnippetRects(
-    'maple reader highlight',
+    'ziegel reader highlight',
     {} as HTMLElement,
     0,
     () => unicodeSpans,

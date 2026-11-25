@@ -13,7 +13,7 @@
     SPLITTER_WIDTH,
     TAB_DRAG_MIME,
   } from '../../lib/workspace-layout';
-  import MapleMark from '../ui/MapleMark.svelte';
+  import ZiegelMark from '../ui/ZiegelMark.svelte';
   import { cn } from '../ui/utils';
   import TabBar from './TabBar.svelte';
 
@@ -209,7 +209,7 @@
 {#snippet emptyPane()}
   <div class="grid h-full place-items-center">
     <div class="grid justify-items-center gap-4 text-xs text-muted-foreground">
-      <MapleMark size={32} class="text-muted-foreground opacity-10" />
+      <ZiegelMark size={32} class="text-muted-foreground opacity-10" />
       <div class="grid grid-cols-[auto_auto] gap-x-3 gap-y-1">
         <span>Open</span><kbd class="text-2xs">{formatShortcut('P')}</kbd>
         <span>New note</span><kbd class="text-2xs">{formatShortcut('N')}</kbd>
@@ -347,7 +347,7 @@
         {#if previewZone}
           <div
             class={cn(
-              'pointer-events-none absolute rounded-md bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40 transition-all duration-120 motion-reduce:transition-none',
+              'pointer-events-none absolute rounded-md bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 transition-all duration-120 motion-reduce:transition-none',
               previewZone === 'left' && 'inset-y-1 left-1 w-[calc(50%-0.25rem)]',
               previewZone === 'right' &&
                 'inset-y-1 right-1 w-[calc(50%-0.25rem)]',

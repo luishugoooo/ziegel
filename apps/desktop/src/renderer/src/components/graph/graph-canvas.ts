@@ -31,7 +31,7 @@ export function readGraphPalette(element: HTMLElement): GraphPalette {
     mutedForeground: read('--muted-foreground', '#7a6c60'),
     border: read('--border', '#ddd6cc'),
     primary: read('--primary', '#a74430'),
-    info: read('--maple-info', '#4f6d9a'),
+    info: read('--ziegel-info', '#4f6d9a'),
     secondary: read('--secondary', '#ede6dc'),
     fontSans:
       style.fontFamily ||

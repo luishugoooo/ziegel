@@ -8,7 +8,7 @@
 </script>
 
 <script lang="ts">
-  import type { Collection, NoteSummary } from '@maple/shared';
+  import type { Collection, NoteSummary } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu } from 'bits-ui';
   import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
@@ -84,14 +84,14 @@
   const sortOptions = Object.keys(sidebarSortOptions) as SidebarSort[];
 
   function readSort(section: Section): SidebarSort {
-    const value = localStorage.getItem(`maple.sidebarSort.${section}`);
+    const value = localStorage.getItem(`ziegel.sidebarSort.${section}`);
     return isSidebarSort(value) ? value : 'ascending';
   }
 
   function setSort(section: Section, value: string) {
     if (!isSidebarSort(value)) return;
     sort[section] = value;
-    localStorage.setItem(`maple.sidebarSort.${section}`, value);
+    localStorage.setItem(`ziegel.sidebarSort.${section}`, value);
   }
 
   const expanded = $state({ sources: true, notes: true, typst: true });
@@ -195,7 +195,7 @@
     if (dropPdf(event, collectionId)) return;
     const activeDrag = getActiveInternalDrag();
     const sourceId =
-      event.dataTransfer?.getData('application/x-maple-source') ||
+      event.dataTransfer?.getData('application/x-ziegel-source') ||
       (activeDrag?.kind === 'source' ? activeDrag.sourceId : '');
     if (activeDrag) {
       event.stopPropagation();
@@ -204,14 +204,14 @@
     const source = sources.find(({ id }) => id === sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
       event.stopPropagation();
-      void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+      void workbench.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
     }
   }
 
   function dragSource(event: DragEvent, collectionId: string) {
     if (dragPdf(event, collectionId)) return;
     const isSource =
-      event.dataTransfer?.types.includes('application/x-maple-source') ||
+      event.dataTransfer?.types.includes('application/x-ziegel-source') ||
       getActiveInternalDrag()?.kind === 'source';
     if (!isSource) return;
     event.preventDefault();
@@ -222,7 +222,7 @@
 
   function dragNote(event: DragEvent, collectionId: string) {
     const isNote =
-      event.dataTransfer?.types.includes('application/x-maple-note') ||
+      event.dataTransfer?.types.includes('application/x-ziegel-note') ||
       getActiveInternalDrag()?.kind === 'note';
     if (!isNote) return;
     event.preventDefault();
@@ -236,7 +236,7 @@
     draggedNoteOver = null;
     const activeDrag = getActiveInternalDrag();
     const notePath =
-      event.dataTransfer?.getData('application/x-maple-note') ||
+      event.dataTransfer?.getData('application/x-ziegel-note') ||
       (activeDrag?.kind === 'note' ? activeDrag.path : '');
     if (activeDrag) {
       event.stopPropagation();
@@ -248,19 +248,19 @@
     if (mirrored && note.sourceId) {
       const source = sources.find(({ id }) => id === note.sourceId);
       if (source && !source.collectionIds.includes(collectionId)) {
-        void workbench.run(() => window.maple.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+        void workbench.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
       }
       return;
     }
     if (!note.collectionIds.includes(collectionId)) {
-      void workbench.run(() => window.maple.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
+      void workbench.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
     }
   }
 
   function startTypstDrag(event: DragEvent, path: string) {
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('application/x-maple-typst', path);
+      event.dataTransfer.setData('application/x-ziegel-typst', path);
     }
     draggedTypstPath = path;
     startNativeFileDrag(
@@ -286,7 +286,7 @@
     }
     const activeDrag = getActiveInternalDrag();
     const isTypstDrag =
-      event.dataTransfer?.types.includes('application/x-maple-typst') ||
+      event.dataTransfer?.types.includes('application/x-ziegel-typst') ||
       activeDrag?.kind === 'typst';
     const candidatePath =
       draggedTypstPath ?? (activeDrag?.kind === 'typst' ? activeDrag.path : null);
@@ -329,7 +329,7 @@
     }
     const activeDrag = getActiveInternalDrag();
     const sourcePath =
-      event.dataTransfer?.getData('application/x-maple-typst') ||
+      event.dataTransfer?.getData('application/x-ziegel-typst') ||
       draggedTypstPath ||
       (activeDrag?.kind === 'typst' ? activeDrag.path : '');
     draggedTypstPath = null;
@@ -364,7 +364,7 @@
           type="button"
           title={collection.name}
           aria-expanded={open}
-          class={cn('maple-sidebar-row', draggedOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
+          class={cn('ziegel-sidebar-row', draggedOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
           style:--sidebar-depth={level}
           onclick={() => { collapsed[collection.id] = open; }}
           ondragover={(event) => dragSource(event, collection.id)}
@@ -389,7 +389,7 @@
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
-    <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+    <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
       {#each sourceCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
         {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
       {/each}
@@ -412,7 +412,7 @@
           type="button"
           title={mirrored ? `${collection.name} (mirrored from Sources)` : collection.name}
           aria-expanded={open}
-          class={cn('maple-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+          class={cn('ziegel-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
           style:--sidebar-depth={level}
           onclick={() => { collapsed[key] = open; }}
           ondragover={(event) => dragNote(event, collection.id)}
@@ -438,7 +438,7 @@
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
-    <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+    <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
       {#if mirrored}
         {#each mirroredCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
           {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], true)}
@@ -469,7 +469,7 @@
             title={node.path}
             aria-expanded={open}
             draggable="true"
-            class={cn('maple-sidebar-row', typstDropTarget === node.path && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40')}
+            class={cn('ziegel-sidebar-row', typstDropTarget === node.path && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
             style:--sidebar-depth={level}
             onclick={() => { collapsed[key] = open; }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
@@ -492,14 +492,14 @@
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete folder…</ContextMenu.Item>
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
     {#if open && node.children.length}
-      <div class="maple-sidebar-branch" style:--sidebar-depth={level}>
+      <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
         {#each node.children as child (child.path)}
           {@render typstNodeRow(child, level + 1)}
         {/each}
@@ -515,7 +515,7 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row maple-sidebar-leaf', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+            class={cn('ziegel-sidebar-row ziegel-sidebar-leaf', node.isMain && 'font-medium', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:--sidebar-depth={level}
             onclick={(event) => {
               if (event.altKey) {
@@ -541,7 +541,7 @@
           <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab(tab)}>Open</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
         </ContextMenu.Content>
@@ -557,7 +557,7 @@
             {...props}
             type="button"
             draggable="true"
-            class={cn('maple-sidebar-row maple-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
+            class={cn('ziegel-sidebar-row ziegel-sidebar-leaf', selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium')}
             style:--sidebar-depth={level}
             onclick={(event) => {
               if (event.altKey) {
@@ -583,8 +583,8 @@
           {#if node.isImage}
             <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstAsset(node.path)}>Open preview</ContextMenu.Item>
           {/if}
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.maple.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
@@ -597,7 +597,7 @@
 
 {#snippet empty(label: string, action: string, callback: () => void)}
   <p class="px-3 py-1 text-xs text-muted-foreground">
-    {label} · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={callback}>{action}</button>
+    {label} · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={callback}>{action}</button>
   </p>
 {/snippet}
 
@@ -608,7 +608,7 @@
         aria-label={section.label}
         class={cn(
           section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass,
-          section.id === 'typst' && typstDropTarget === 'typst' && 'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40',
+          section.id === 'typst' && typstDropTarget === 'typst' && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40',
         )}
         ondragover={section.id === 'sources'
           ? (event) => dragPdf(event, 'sources')
@@ -733,7 +733,7 @@
                 {@render typstNodeRow(node, 0)}
               {:else}
                 <p class="px-3 py-1 text-xs text-muted-foreground">
-                  No Typst files yet · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-maple-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
+                  No Typst files yet · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
                 </p>
               {/each}
             {/if}

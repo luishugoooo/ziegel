@@ -2,7 +2,7 @@ import {
   extractIsbn,
   extractMetadataFromHtml,
   type SourceType,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { pageFromUrl } from './extractor-fallback';
 import type { PageDetection } from './messages';
 import {

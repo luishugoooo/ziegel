@@ -10,7 +10,7 @@ export function buildHighlightLink(
       char === '(' ? '%28' : '%29',
     );
   return (
-    'maple://source/' +
+    'ziegel://source/' +
     encode(sourceId) +
     '?page=' +
     page +
@@ -19,10 +19,10 @@ export function buildHighlightLink(
   );
 }
 
-export function parseMapleLink(
+export function parseZiegelLink(
   url: string,
 ): { sourceId: string; page: number; highlightId?: string } | null {
-  const match = /^maple:\/\/source\/([^/?#\s]+)\?([^#\s]*)$/i.exec(url);
+  const match = /^ziegel:\/\/source\/([^/?#\s]+)\?([^#\s]*)$/i.exec(url);
   if (!match) return null;
   const query = new URLSearchParams(match[2]);
   const rawPage = query.get('page');
@@ -52,7 +52,7 @@ export function formatHighlightBlock(highlight: PdfHighlight): string {
     .join('\n');
   const link = `[p. ${page}](${buildHighlightLink(sourceId, page, id)})`;
   const lines = [
-    `<!-- maple:hl:${id} -->`,
+    `<!-- ziegel:hl:${id} -->`,
     quote,
     '',
     section?.trim() ? `${link} · ${inlineText(section)}` : link,
@@ -61,10 +61,10 @@ export function formatHighlightBlock(highlight: PdfHighlight): string {
     const safeAnnotation = annotation
       .trim()
       .replace(/\r\n?/g, '\n')
-      .replace(/^( {0,3})<(?=!-- \/?maple:hl:)/gm, '$1&lt;');
+      .replace(/^( {0,3})<(?=!-- \/?ziegel:hl:)/gm, '$1&lt;');
     lines.push('', safeAnnotation);
   }
-  lines.push(`<!-- /maple:hl:${id} -->`);
+  lines.push(`<!-- /ziegel:hl:${id} -->`);
   return lines.join('\n');
 }
 
@@ -163,7 +163,7 @@ function inspectMarkdown(
   const closers = new Map<string, number>();
   const blockEnds = new Map<number, number>();
   for (let index = lines.length - 1; index >= 0; index--) {
-    const marker = /^ {0,3}<!-- (\/?)maple:hl:(.*?) -->[ \t]*$/.exec(
+    const marker = /^ {0,3}<!-- (\/?)ziegel:hl:(.*?) -->[ \t]*$/.exec(
       lines[index][0].replace(/\r?\n$|\r$/, ''),
     );
     if (!marker) continue;
@@ -195,7 +195,7 @@ function inspectMarkdown(
       continue;
     }
 
-    const open = /^ {0,3}<!-- maple:hl:(.*?) -->[ \t]*$/.exec(line);
+    const open = /^ {0,3}<!-- ziegel:hl:(.*?) -->[ \t]*$/.exec(line);
     const closeIndex = blockEnds.get(index);
     if (open && typeof closeIndex === 'number' && closeIndex > index) {
       if (open[1] === highlightId) {

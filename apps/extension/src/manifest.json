@@ -1,24 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "Maple Connector",
-  "description": "Save academic sources and PDFs to Maple",
+  "name": "Ziegel Connector",
+  "description": "Save academic sources and PDFs to Ziegel",
   "version": "0.1.0",
   "host_permissions": ["http://*/*", "https://*/*"],
   "permissions": ["activeTab", "storage"],
   "action": {
     "default_popup": "popup.html",
     "default_icon": {
-      "16": "icons/maple-16.png",
-      "32": "icons/maple-32.png",
-      "48": "icons/maple-48.png",
-      "128": "icons/maple-128.png"
+      "16": "icons/ziegel-16.png",
+      "32": "icons/ziegel-32.png",
+      "48": "icons/ziegel-48.png",
+      "128": "icons/ziegel-128.png"
     }
   },
   "icons": {
-    "16": "icons/maple-16.png",
-    "32": "icons/maple-32.png",
-    "48": "icons/maple-48.png",
-    "128": "icons/maple-128.png"
+    "16": "icons/ziegel-16.png",
+    "32": "icons/ziegel-32.png",
+    "48": "icons/ziegel-48.png",
+    "128": "icons/ziegel-128.png"
   },
   "content_scripts": [
     {

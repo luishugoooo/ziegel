@@ -118,7 +118,7 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
   let store: SettingsStore;
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'maple-setup-test-'));
+    dir = await mkdtemp(join(tmpdir(), 'ziegel-setup-test-'));
     store = new SettingsStore(dir);
   });
 
@@ -129,11 +129,11 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
   test('persists setupCompleted alongside other app settings', async () => {
     expect(await store.get()).toEqual({});
 
-    await store.update({ setupCompleted: true, projectsDir: '/tmp/maple' });
+    await store.update({ setupCompleted: true, projectsDir: '/tmp/ziegel' });
     expect(await store.get()).toEqual({
       noscoBinaryPath: undefined,
       noscoModelsPath: undefined,
-      projectsDir: '/tmp/maple',
+      projectsDir: '/tmp/ziegel',
       setupCompleted: true,
     });
 

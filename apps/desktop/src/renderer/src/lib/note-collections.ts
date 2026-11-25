@@ -1,4 +1,4 @@
-import type { Collection, NoteSummary } from '@maple/shared';
+import type { Collection, NoteSummary } from '@ziegel/shared';
 
 /** All effective collection IDs a note appears under (mirrored + explicit). */
 export function noteMembershipIds(note: NoteSummary): string[] {

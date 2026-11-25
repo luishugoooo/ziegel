@@ -222,7 +222,7 @@ async function request(
       ? {
           ...headers,
           'User-Agent':
-            'Maple/0.1 (+https://github.com/luishugoooo/maple; mailto:support@ziegel.app)',
+            'Ziegel/0.1 (+https://github.com/luishugoooo/maple; mailto:support@ziegel.app)',
         }
       : headers,
   };
@@ -1871,7 +1871,7 @@ export async function* listOpenAccessPdfCandidates(
   if (!signal?.aborted && doi) {
     try {
       const response = await request(
-        `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=maple-app@users.noreply.github.com`,
+        `https://api.unpaywall.org/v2/${encodeURIComponent(doi)}?email=ziegel-app@users.noreply.github.com`,
         fetchImpl,
         'application/json',
         signal,

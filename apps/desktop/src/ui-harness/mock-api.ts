@@ -21,11 +21,10 @@ import {
   type TypstEntryKind,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
   EmbeddingsAvailability,
-  MapleApi,
   NoscoAvailability,
   NoscoSettings,
   NoteUpdatedEvent,
@@ -43,6 +42,7 @@ import type {
   TypstMoveResult,
   TypstPreviewStatusEvent,
   TypstShowDocumentEvent,
+  ZiegelApi,
 } from '../shared/ipc';
 import { renameLeadingNoteHeading } from '../shared/note-heading';
 import {
@@ -82,7 +82,7 @@ export interface FailureRule {
   once: boolean;
 }
 
-export interface MapleHarnessController {
+export interface ZiegelHarnessController {
   readonly scenario: HarnessScenarioName;
   loadScenario(name: HarnessScenarioName): void;
   setLatency(ms: number): void;
@@ -129,7 +129,7 @@ export interface MapleHarnessController {
 
 declare global {
   interface Window {
-    __mapleHarness?: MapleHarnessController;
+    __ziegelHarness?: ZiegelHarnessController;
   }
 }
 
@@ -167,7 +167,7 @@ function seedLayoutStorage(
 ): void {
   if (!projectId || !layout) return;
   try {
-    const key = `maple:workspace:v2:${projectId}`;
+    const key = `ziegel:workspace:v2:${projectId}`;
     if (!force && localStorage.getItem(key)) return;
     localStorage.setItem(key, JSON.stringify(layout));
   } catch {
@@ -181,9 +181,9 @@ export interface InstallHarnessOptions {
   forceLayout?: boolean;
 }
 
-export function createMapleHarness(options: InstallHarnessOptions = {}): {
-  api: MapleApi;
-  controller: MapleHarnessController;
+export function createZiegelHarness(options: InstallHarnessOptions = {}): {
+  api: ZiegelApi;
+  controller: ZiegelHarnessController;
 } {
   let scenarioName: HarnessScenarioName = options.scenario ?? 'default';
   let seed = createScenarioSeed(scenarioName);
@@ -315,7 +315,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           (part) =>
             !part ||
             /[. ]$/.test(part) ||
-            part.startsWith('.maple-') ||
+            part.startsWith('.ziegel-') ||
             /[\\:<>"|?*]/.test(part) ||
             /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(
               part,
@@ -509,7 +509,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     ];
   }
 
-  const api: MapleApi = {
+  const api: ZiegelApi = {
     projects: {
       create: (name) =>
         withLatency('projects.create', () => {
@@ -1800,7 +1800,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           current.updatedAtByTypst[path] = nowIso();
           savedLog.push({ kind: 'typst', path, content, at: Date.now() });
           window.dispatchEvent(
-            new CustomEvent('maple-harness:typst-saved', {
+            new CustomEvent('ziegel-harness:typst-saved', {
               detail: { path, content },
             }),
           );
@@ -1946,7 +1946,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
           });
           return {
             contents:
-              '**Typst symbol** (mock LSP hover)\n\nHover info provided by Maple UI harness.',
+              '**Typst symbol** (mock LSP hover)\n\nHover info provided by Ziegel UI harness.',
           };
         }),
 
@@ -2164,7 +2164,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
       status: () =>
         withLatency('connector.status', () => ({
           ok: true,
-          app: 'maple' as const,
+          app: 'ziegel' as const,
           version: '0.1.0-harness',
           activeProjectId: seed.activeProjectId ?? undefined,
           projects: Object.values(seed.projects).map((item) => ({
@@ -2216,7 +2216,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
     },
   };
 
-  const controller: MapleHarnessController = {
+  const controller: ZiegelHarnessController = {
     get scenario() {
       return scenarioName;
     },
@@ -2342,7 +2342,7 @@ export function createMapleHarness(options: InstallHarnessOptions = {}): {
   return { api, controller };
 }
 
-export function installMapleHarness(): MapleHarnessController {
+export function installZiegelHarness(): ZiegelHarnessController {
   const params = new URLSearchParams(window.location.search);
   const rawScenario = params.get('scenario');
   const scenario: HarnessScenarioName = isHarnessScenarioName(rawScenario)
@@ -2361,19 +2361,19 @@ export function installMapleHarness(): MapleHarnessController {
     requestedTheme === 'system'
   ) {
     try {
-      localStorage.setItem('maple.theme', requestedTheme);
+      localStorage.setItem('ziegel.theme', requestedTheme);
     } catch {
       // Ignore storage errors.
     }
   }
 
-  const { api, controller } = createMapleHarness({
+  const { api, controller } = createZiegelHarness({
     scenario,
     latencyMs: parsedLatency,
     forceLayout: rawScenario !== null || params.get('reset') === '1',
   });
 
-  window.maple = api;
-  window.__mapleHarness = controller;
+  window.ziegel = api;
+  window.__ziegelHarness = controller;
   return controller;
 }

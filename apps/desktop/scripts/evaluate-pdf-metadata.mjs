@@ -5,7 +5,7 @@ import {
   consolidateMetadata,
   firstAuthorMatches,
   titleSimilarity,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { NoscoService } from '../src/main/nosco-service';
 import { ProjectManager } from '../src/main/project-manager';
 
@@ -24,9 +24,9 @@ const manifest = JSON.parse(
 const nosco = new NoscoService();
 const manager = new ProjectManager({
   registryDir: directory,
-  nosco: process.env.MAPLE_CORPUS_PDFJS_ONLY ? undefined : nosco,
+  nosco: process.env.ZIEGEL_CORPUS_PDFJS_ONLY ? undefined : nosco,
 });
-if (!process.env.MAPLE_CORPUS_PDFJS_ONLY) {
+if (!process.env.ZIEGEL_CORPUS_PDFJS_ONLY) {
   const availability = await nosco.checkAvailability();
   if (!availability.available) throw new Error(availability.error);
 }
@@ -87,7 +87,7 @@ for (const entry of manifest) {
     local: fields,
     localScores: score(fields, entry.expected),
   };
-  if (process.env.MAPLE_CORPUS_ONLINE) {
+  if (process.env.ZIEGEL_CORPUS_ONLINE) {
     const { source, provider } = await consolidateMetadata(
       fields,
       fetch,

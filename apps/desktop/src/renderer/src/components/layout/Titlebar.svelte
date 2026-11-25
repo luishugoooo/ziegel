@@ -5,7 +5,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
-  import MapleMark from '../ui/MapleMark.svelte';
+  import ZiegelMark from '../ui/ZiegelMark.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
 
   let { newProject, openProject, openSettings, openPalette, connectorReady, setupActive = false }:
@@ -22,12 +22,12 @@
             label: entry.name,
             icon: entry.id === project?.id ? Check : undefined,
             disabled: workbench.loading,
-            action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.maple.projects.openRecent(entry.id)); },
+            action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.ziegel.projects.openRecent(entry.id)); },
           })),
           ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
           { label: 'New project…', action: newProject, disabled: workbench.loading },
           { label: 'Open project…', action: openProject, disabled: workbench.loading },
-          { label: 'Reveal folder', action: () => void workbench.run(() => window.maple.shell.revealProject()), disabled: !project },
+          { label: 'Reveal folder', action: () => void workbench.run(() => window.ziegel.shell.revealProject()), disabled: !project },
           ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
           { separator: true },
           { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
@@ -42,10 +42,10 @@
     class:pl-[70px]={isMac}
     style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label={setupActive ? 'Maple menu' : 'Switch project'} title={project?.name ?? 'Maple'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
+    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
       {#snippet trigger()}
-        <MapleMark class="shrink-0" />
-        <span class="truncate font-medium">{project?.name ?? 'Maple'}</span>
+        <ZiegelMark class="shrink-0" />
+        <span class="truncate font-medium">{project?.name ?? 'Ziegel'}</span>
         <ChevronDown size={12} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
       {/snippet}
     </DropdownMenu>
@@ -72,7 +72,7 @@
     <Tooltip label={connectorReady === null ? 'Checking Browser Connector' : connectorReady ? 'Browser Connector listening on 127.0.0.1:24816' : 'Browser Connector unavailable'}>
       {#snippet trigger(props)}
         <Button {...props} size="compact" aria-label={connectorReady ? 'Browser Connector is listening' : 'Browser Connector unavailable'} onclick={openSettings}>
-          <span class="size-1.5 rounded-full" class:bg-maple-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
+          <span class="size-1.5 rounded-full" class:bg-ziegel-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
         </Button>
       {/snippet}
     </Tooltip>

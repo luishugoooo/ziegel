@@ -1,14 +1,14 @@
 import {
   type HighlightColor,
-  parseMapleLink,
+  parseZiegelLink,
   type SourceItem,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import { Marked } from 'marked';
 import { colors as swatches } from '../pdf/pdf-model';
 import { editorChange } from './document-save';
 
 export const pageLinks =
-  /\[[^\]\n]*\]\((maple:\/\/source\/[^)\s]+)\)|(?<![\w(])<?(maple:\/\/source\/[^\s<>)]+)>?/gi;
+  /\[[^\]\n]*\]\((ziegel:\/\/source\/[^)\s]+)\)|(?<![\w(])<?(ziegel:\/\/source\/[^\s<>)]+)>?/gi;
 export const citations =
   /(?<![\p{L}\p{N}_.@])@([\p{L}\p{N}_][\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_]|[\p{L}\p{N}_])/gu;
 
@@ -39,7 +39,7 @@ export function highlightBlocks(markdown: string): HighlightBlock[] {
       fence = delimiter[1];
       continue;
     }
-    const marker = /^ {0,3}<!-- (\/?)maple:hl:(.*?) -->[ \t]*$/.exec(line);
+    const marker = /^ {0,3}<!-- (\/?)ziegel:hl:(.*?) -->[ \t]*$/.exec(line);
     if (!marker) continue;
     if (!marker[1]) {
       block = { id: marker[2], start: index, bodyStart: index + raw.length };
@@ -49,7 +49,7 @@ export function highlightBlocks(markdown: string): HighlightBlock[] {
       const quoteEnd = block.bodyStart + quote.replace(/\r?\n$/, '').length;
       const afterQuote = body.slice(quote.length);
       const pageLinkMatch =
-        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(maple:\/\/source\/[^)\s]+\)(?:[ \t]*·[^\r\n]*)?[ \t]*/i.exec(
+        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(ziegel:\/\/source\/[^)\s]+\)(?:[ \t]*·[^\r\n]*)?[ \t]*/i.exec(
           afterQuote,
         );
       const metaEnd = pageLinkMatch
@@ -97,7 +97,7 @@ export function byline(source: SourceItem) {
 }
 
 export function pageLabel(
-  link: NonNullable<ReturnType<typeof parseMapleLink>>,
+  link: NonNullable<ReturnType<typeof parseZiegelLink>>,
   sources: SourceItem[],
   linkedSourceId?: string,
 ) {
@@ -428,20 +428,20 @@ function createNoteParser(
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
-    const link = parseMapleLink(url);
+    const link = parseZiegelLink(url);
     if (!link) return '';
     if (onOrphanLink?.()) {
       return '<span class="note-orphan-label">Highlight removed</span>';
     }
-    return `<button type="button" class="page-link" data-maple="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`;
+    return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`;
   }
   return new Marked({
     gfm: true,
     renderer: {
       html: () => '',
       link({ href, tokens }) {
-        const maple = pageButton(href);
-        if (maple) return maple;
+        const ziegel = pageButton(href);
+        if (ziegel) return ziegel;
         const label = this.parser.parseInline(tokens);
         return /^(?:https?:\/\/|mailto:)/i.test(href)
           ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
@@ -480,20 +480,20 @@ function createNoteParser(
     },
     extensions: [
       {
-        name: 'maple-page',
+        name: 'ziegel-page',
         level: 'inline',
         start: (src) => src.matchAll(pageLinks).next().value?.index,
         tokenizer(src) {
           const link = src.matchAll(pageLinks).next().value;
           const url = link?.[2];
-          if (link?.index === 0 && url && parseMapleLink(url)) {
-            return { type: 'maple-page', raw: link[0], url };
+          if (link?.index === 0 && url && parseZiegelLink(url)) {
+            return { type: 'ziegel-page', raw: link[0], url };
           }
         },
         renderer: (token) => pageButton(String(token.url)),
       },
       {
-        name: 'maple-citation',
+        name: 'ziegel-citation',
         level: 'inline',
         start: (src) =>
           Array.from(src.matchAll(citations)).find((match) =>
@@ -502,7 +502,11 @@ function createNoteParser(
         tokenizer(src) {
           const match = src.matchAll(citations).next().value;
           if (match?.index === 0 && index.has(match[1])) {
-            return { type: 'maple-citation', raw: match[0], citekey: match[1] };
+            return {
+              type: 'ziegel-citation',
+              raw: match[0],
+              citekey: match[1],
+            };
           }
         },
         renderer(token) {

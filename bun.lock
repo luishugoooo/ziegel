@@ -3,14 +3,14 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "maple",
+      "name": "ziegel",
       "devDependencies": {
         "@biomejs/biome": "2.6.8",
         "typescript": "^5.9.3",
       },
     },
     "apps/desktop": {
-      "name": "@maple/desktop",
+      "name": "@ziegel/desktop",
       "version": "0.1.0",
       "dependencies": {
         "@codemirror/autocomplete": "^6",
@@ -23,7 +23,7 @@
         "@fontsource-variable/inter": "^5.3.0",
         "@fontsource-variable/jetbrains-mono": "^5.3.0",
         "@fontsource-variable/source-serif-4": "^5.3.1",
-        "@maple/shared": "workspace:*",
+        "@ziegel/shared": "workspace:*",
         "bits-ui": "^2",
         "chokidar": "^4.0.3",
         "clsx": "^2",
@@ -50,15 +50,15 @@
       },
     },
     "apps/extension": {
-      "name": "@maple/extension",
+      "name": "@ziegel/extension",
       "version": "0.1.0",
       "dependencies": {
         "@fontsource-variable/inter": "^5.3.0",
-        "@maple/shared": "workspace:*",
+        "@ziegel/shared": "workspace:*",
       },
     },
     "packages/shared": {
-      "name": "@maple/shared",
+      "name": "@ziegel/shared",
       "version": "0.1.0",
       "dependencies": {
         "fast-xml-parser": "^5.12.1",
@@ -221,12 +221,6 @@
 
     "@malept/flatpak-bundler": ["@malept/flatpak-bundler@0.4.0", "", { "dependencies": { "debug": "^4.1.1", "fs-extra": "^9.0.0", "lodash": "^4.17.15", "tmp-promise": "^3.0.2" } }, "sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q=="],
 
-    "@maple/desktop": ["@maple/desktop@workspace:apps/desktop"],
-
-    "@maple/extension": ["@maple/extension@workspace:apps/extension"],
-
-    "@maple/shared": ["@maple/shared@workspace:packages/shared"],
-
     "@marijn/find-cluster-break": ["@marijn/find-cluster-break@1.0.4", "", {}, "sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ=="],
 
     "@napi-rs/canvas": ["@napi-rs/canvas@1.1.1", "", { "optionalDependencies": { "@napi-rs/canvas-android-arm64": "1.1.1", "@napi-rs/canvas-darwin-arm64": "1.1.1", "@napi-rs/canvas-darwin-x64": "1.1.1", "@napi-rs/canvas-linux-arm-gnueabihf": "1.1.1", "@napi-rs/canvas-linux-arm64-gnu": "1.1.1", "@napi-rs/canvas-linux-arm64-musl": "1.1.1", "@napi-rs/canvas-linux-riscv64-gnu": "1.1.1", "@napi-rs/canvas-linux-x64-gnu": "1.1.1", "@napi-rs/canvas-linux-x64-musl": "1.1.1", "@napi-rs/canvas-win32-arm64-msvc": "1.1.1", "@napi-rs/canvas-win32-x64-msvc": "1.1.1" } }, "sha512-UyNspnx0rXclATMOBXiWgy1xtWUSUDm4UOO6+YO8xzyVKaZRpvK+SlJSCtRoSI9J/mEqklJiPYtroN1B+hgLXg=="],
@@ -368,6 +362,12 @@
     "@types/responselike": ["@types/responselike@1.0.3", "", { "dependencies": { "@types/node": "*" } }, "sha512-H/+L+UkTV33uf49PH5pCAUBVPNj2nDBXTN+qS1dOwyyg24l3CcicicCA7ca+HMvJBZcFgl5r8e+RR6elsb4Lyw=="],
 
     "@xmldom/xmldom": ["@xmldom/xmldom@0.8.15", "", {}, "sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA=="],
+
+    "@ziegel/desktop": ["@ziegel/desktop@workspace:apps/desktop"],
+
+    "@ziegel/extension": ["@ziegel/extension@workspace:apps/extension"],
+
+    "@ziegel/shared": ["@ziegel/shared@workspace:packages/shared"],
 
     "abbrev": ["abbrev@4.0.0", "", {}, "sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA=="],
 

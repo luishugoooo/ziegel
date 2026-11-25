@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
-import type { TypstDiagnostic } from '@maple/shared';
+import type { TypstDiagnostic } from '@ziegel/shared';
 import type { TypstExportResult } from '../shared/ipc';
 import { projectPath, sibling } from './project-files';
 import {

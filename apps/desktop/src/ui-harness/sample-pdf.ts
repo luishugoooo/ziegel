@@ -67,7 +67,7 @@ export function buildSamplePdf(
 
   const infoObjNum = objects.length + 1;
   objects.push(
-    `<< /Title (${escapePdfText(title)}) /Subject (${escapePdfText(subtitle)}) /Producer (Maple UI Harness) >>`,
+    `<< /Title (${escapePdfText(title)}) /Subject (${escapePdfText(subtitle)}) /Producer (Ziegel UI Harness) >>`,
   );
 
   const chunks: string[] = ['%PDF-1.4\n'];
@@ -98,7 +98,7 @@ export function buildSamplePdf(
 
 export const SAMPLE_PDF_PRIMARY: Uint8Array = buildSamplePdf(
   'Literate Academic Workflows in Unified Workspaces',
-  'Maple UI Harness Fixture Paper',
+  'Ziegel UI Harness Fixture Paper',
   [
     [
       {
@@ -184,7 +184,7 @@ export const SAMPLE_PDF_PRIMARY: Uint8Array = buildSamplePdf(
         y: 409,
       },
       {
-        text: 'Page 1 of 2 - Maple Field Study Fixture',
+        text: 'Page 1 of 2 - Ziegel Field Study Fixture',
         size: 9,
         x: 224,
         y: 42,
@@ -249,7 +249,7 @@ export const SAMPLE_PDF_PRIMARY: Uint8Array = buildSamplePdf(
         y: 504,
       },
       {
-        text: 'Page 2 of 2 - Maple Field Study Fixture',
+        text: 'Page 2 of 2 - Ziegel Field Study Fixture',
         size: 9,
         x: 224,
         y: 42,
@@ -290,7 +290,7 @@ export const SAMPLE_PDF_SECONDARY: Uint8Array = buildSamplePdf(
         y: 620,
       },
       {
-        text: 'Page 1 of 1 - Maple Field Study Fixture',
+        text: 'Page 1 of 1 - Ziegel Field Study Fixture',
         size: 9,
         x: 224,
         y: 42,

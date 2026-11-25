@@ -14,7 +14,7 @@ let connector: ConnectorServer;
 let projectEvents: ProjectUpdatedEvent[];
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'maple-connector-test-'));
+  scratch = await mkdtemp(join(tmpdir(), 'ziegel-connector-test-'));
   root = join(scratch, 'project');
   projectEvents = [];
   manager = new ProjectManager({
@@ -57,7 +57,7 @@ test('reports the active project and collections and imports a source with its P
   const status = await response.json();
   expect(status).toMatchObject({
     ok: true,
-    app: 'maple',
+    app: 'ziegel',
     authenticated: true,
     version: '0.1.0',
     activeProjectId: project.project.meta.id,
@@ -191,7 +191,7 @@ function upload(body: BodyInit, type = 'application/pdf') {
 }
 
 function importFromConnector(
-  payload: import('@maple/shared').ConnectorImportPayload,
+  payload: import('@ziegel/shared').ConnectorImportPayload,
 ) {
   return authorizedFetch(endpoint('/api/import'), {
     method: 'POST',
@@ -237,7 +237,7 @@ test('validates binary uploads and consumes each verified upload exactly once', 
     bytes: bytes.length,
   });
   const { uploadId } = receipt;
-  const temporary = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+  const temporary = join(tmpdir(), `ziegel-connector-${uploadId}.pdf`);
   expect(await readFile(temporary)).toEqual(bytes);
   const payload = {
     pdfUploadId: uploadId,
@@ -374,7 +374,7 @@ test('removes unused uploads on stop and closeNow', async () => {
     const response = await upload('%PDF-1.7\n');
     expect(response.status).toBe(201);
     const { uploadId } = await response.json();
-    const path = join(tmpdir(), `maple-connector-${uploadId}.pdf`);
+    const path = join(tmpdir(), `ziegel-connector-${uploadId}.pdf`);
     expect(await readFile(path, 'utf8')).toBe('%PDF-1.7\n');
     await stop();
     await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });

@@ -23,15 +23,15 @@ const bundled = resolve(
 );
 
 beforeEach(async () => {
-  priorOverride = process.env.MAPLE_TINYMIST_BIN;
-  delete process.env.MAPLE_TINYMIST_BIN;
-  root = await realpath(await mkdtemp(join(tmpdir(), 'maple-typst-export-')));
+  priorOverride = process.env.ZIEGEL_TINYMIST_BIN;
+  delete process.env.ZIEGEL_TINYMIST_BIN;
+  root = await realpath(await mkdtemp(join(tmpdir(), 'ziegel-typst-export-')));
   await mkdir(join(root, 'typst'));
   await writeFile(join(root, source), '= A paper');
 });
 afterEach(async () => {
-  if (priorOverride === undefined) delete process.env.MAPLE_TINYMIST_BIN;
-  else process.env.MAPLE_TINYMIST_BIN = priorOverride;
+  if (priorOverride === undefined) delete process.env.ZIEGEL_TINYMIST_BIN;
+  else process.env.ZIEGEL_TINYMIST_BIN = priorOverride;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -83,7 +83,7 @@ writeFileSync(output, '%PDF-1.7');
 `,
       { mode: 0o755 },
     );
-    process.env.MAPLE_TINYMIST_BIN = binary;
+    process.env.ZIEGEL_TINYMIST_BIN = binary;
     const service = new TypstService();
     const output = join(root, 'Paper.pdf');
     expect(await service.exportPdf(root, source, output)).toEqual({
@@ -122,7 +122,7 @@ writeFileSync(output, '%PDF-1.7');
       expect.arrayContaining(['Paper.pdf', 'fake-tinymist', 'typst']),
     );
     expect(
-      (await readdir(root)).some((path) => path.startsWith('.maple-')),
+      (await readdir(root)).some((path) => path.startsWith('.ziegel-')),
     ).toBe(false);
     await expect(
       service.exportPdf(root, '../main.typ', output),

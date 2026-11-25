@@ -8,7 +8,7 @@ import {
   EMBEDDING_DIMENSION,
   type SemanticPdfIndex,
   type SourceItem,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import {
   computeEmbeddingFingerprint,
   copySourceEmbeddingShard,
@@ -257,7 +257,7 @@ function makeMockRuntime(
 }
 
 async function indexedEmbeddingProject() {
-  const dir = await mkdtemp(join(tmpdir(), 'maple-emb-review-fixes-'));
+  const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-review-fixes-'));
   const projectDir = join(dir, 'proj-r');
   await mkdir(projectDir, { recursive: true });
   const settings = new SettingsStore(dir);
@@ -365,7 +365,7 @@ async function indexedEmbeddingProject() {
 
 describe('EmbeddingIndexService', () => {
   test('warm cache loads shards into worker without spawning runtime', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'maple-emb-warm-'));
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-warm-'));
     const projectDir = join(dir, 'proj-a');
     await mkdir(projectDir, { recursive: true });
     const settings = new SettingsStore(dir);
@@ -449,7 +449,7 @@ describe('EmbeddingIndexService', () => {
   });
 
   test('incremental indexing and cross-project copied shard reuse skip re-embedding', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'maple-emb-copy-'));
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-copy-'));
     const projectA = join(dir, 'proj-a');
     const projectB = join(dir, 'proj-b');
     await mkdir(projectA, { recursive: true });
@@ -544,7 +544,7 @@ describe('EmbeddingIndexService', () => {
   });
 
   test('suppresses stale rows on title edit, abstract edit, PDF reparse, deletion, and project switch', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'maple-emb-stale-'));
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-stale-'));
     const projectA = join(dir, 'proj-a');
     const projectB = join(dir, 'proj-b');
     await mkdir(projectA, { recursive: true });
@@ -709,7 +709,7 @@ describe('EmbeddingIndexService', () => {
   });
 
   test('prioritizes foreground search, cancels superseded queries, and skips non-embedding zones', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'maple-emb-prio-'));
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-prio-'));
     const projectDir = join(dir, 'proj-p');
     await mkdir(projectDir, { recursive: true });
     const settings = new SettingsStore(dir);
@@ -859,7 +859,7 @@ describe('EmbeddingIndexService', () => {
   });
 
   test('degrades gracefully on runtime failure, hardware floor failure, and uninstall', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'maple-emb-degrade-'));
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-degrade-'));
     const projectDir = join(dir, 'proj-d');
     await mkdir(projectDir, { recursive: true });
     const settings = new SettingsStore(dir);
@@ -1073,13 +1073,13 @@ describe('EmbeddingIndexService', () => {
     }
   });
 
-  const realBinary = '/tmp/maple-phase0/llama/llama-b12655/llama-server';
-  const realModel = '/tmp/maple-phase0/embeddinggemma-2-Q8_0.gguf';
+  const realBinary = '/tmp/ziegel-phase0/llama/llama-b12655/llama-server';
+  const realModel = '/tmp/ziegel-phase0/embeddinggemma-2-Q8_0.gguf';
 
   test.skipIf(!existsSync(realBinary) || !existsSync(realModel))(
     'end-to-end EmbeddingGemma 2 paraphrase search finds target PDF passage',
     async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'maple-emb-e2e-'));
+      const dir = await mkdtemp(join(tmpdir(), 'ziegel-emb-e2e-'));
       const projectDir = join(dir, 'proj-e2e');
       await mkdir(projectDir, { recursive: true });
       const settings = new SettingsStore(dir);

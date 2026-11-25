@@ -6,12 +6,12 @@ import { defineConfig, type Plugin } from 'vite';
 const desktopDir = import.meta.dirname;
 const bootstrapPath = resolve(desktopDir, 'src/ui-harness/bootstrap.ts');
 const previewPagePath = resolve(desktopDir, 'src/ui-harness/preview-page.ts');
-const VIRTUAL_BOOTSTRAP_URL = '/@maple-harness/bootstrap';
+const VIRTUAL_BOOTSTRAP_URL = '/@ziegel-harness/bootstrap';
 const DEFAULT_PORT = 4179;
 
-function mapleUiHarnessPlugin(): Plugin {
+function ziegelUiHarnessPlugin(): Plugin {
   return {
-    name: 'maple-ui-harness',
+    name: 'ziegel-ui-harness',
     apply: 'serve',
     resolveId(id) {
       if (id === VIRTUAL_BOOTSTRAP_URL) return bootstrapPath;
@@ -54,7 +54,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     svelte({ configFile: resolve(desktopDir, 'svelte.config.js') }),
-    mapleUiHarnessPlugin(),
+    ziegelUiHarnessPlugin(),
   ],
   server: {
     port: Number(process.env.PORT) || DEFAULT_PORT,

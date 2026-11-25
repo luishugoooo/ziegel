@@ -21,7 +21,7 @@ import {
 const installDirectory = join(import.meta.dir, '../resources/tinymist');
 const legalDirectory = join(import.meta.dir, '../build/tinymist');
 const legalFiles = ['LICENSE', 'NOTICE'];
-export const TINYMIST_MARKER = '.maple-tinymist.json';
+export const TINYMIST_MARKER = '.ziegel-tinymist.json';
 
 function binaryName(target: TinymistTarget): string {
   return target.startsWith('win32/') ? 'tinymist.exe' : 'tinymist';

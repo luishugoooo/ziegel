@@ -95,15 +95,15 @@ test.each([undefined, '2025'])(
 test('retries Crossref 429 twice with immediate Retry-After', async () => {
   let calls = 0;
   const response = await searchCrossrefByTitle(
-    'Maple Trees',
+    'Ziegel Trees',
     undefined,
     async () =>
       ++calls < 3
         ? new Response(null, { status: 429, headers: { 'Retry-After': '0' } })
-        : crossref({ items: [work('Maple Trees', 'Bell')] }),
+        : crossref({ items: [work('Ziegel Trees', 'Bell')] }),
   );
   expect(calls).toBe(3);
-  expect(response[0].source.title).toBe('Maple Trees');
+  expect(response[0].source.title).toBe('Ziegel Trees');
 });
 
 const arxivId = '2611.26622';
@@ -244,7 +244,7 @@ test.each([
 
 test('rejects an incompatible book record for a proceedings ISBN', async () => {
   const local = {
-    title: 'A Study of Maple Trees',
+    title: 'A Study of Ziegel Trees',
     isbn: '9780691076768',
     type: 'misc',
     authors: [{ last: 'Bell' }],
@@ -252,7 +252,7 @@ test('rejects an incompatible book record for a proceedings ISBN', async () => {
   const result = await consolidateMetadata(local, async (url) =>
     new URL(url).searchParams.get('filter') === 'isbn:9780691076768'
       ? crossref({
-          items: [work('A Study of Maple Trees', 'Smith', { type: 'book' })],
+          items: [work('A Study of Ziegel Trees', 'Smith', { type: 'book' })],
         })
       : missing(),
   );
@@ -279,7 +279,7 @@ test('protects a clean two-word title from a cited DOI', async () => {
 });
 
 test('requires title evidence for secondary identifiers even with matching authors', async () => {
-  const title = 'A Study of Maple Trees';
+  const title = 'A Study of Ziegel Trees';
   const result = await consolidateMetadata(
     { title, authors: [{ last: 'Bell' }], doi: '10.1234/unrelated' },
     async (url) => {
@@ -288,12 +288,12 @@ test('requires title evidence for secondary identifiers even with matching autho
         return crossref(work('Historical Patterns of Migration', 'Smith'));
       if (path.endsWith('/cited'))
         return crossref(work('Harvesting Rainwater for Gardens', 'Bell'));
-      if (path.endsWith('/maple')) return crossref(work(title, 'Bell'));
+      if (path.endsWith('/ziegel')) return crossref(work(title, 'Bell'));
       return missing();
     },
-    { candidateDois: ['10.1234/cited', '10.1234/maple'] },
+    { candidateDois: ['10.1234/cited', '10.1234/ziegel'] },
   );
-  expect(result.source).toMatchObject({ title, doi: '10.1234/maple' });
+  expect(result.source).toMatchObject({ title, doi: '10.1234/ziegel' });
 });
 
 test('does not upgrade to a preprint cited by the PDF', async () => {
@@ -459,7 +459,7 @@ test('matches full names in surname fields and keeps particle and given-name mat
   ).toBe(true);
   expect(
     firstAuthorMatches(
-      [{ last: 'Maple Research Group', literal: 'Maple Research Group' }],
+      [{ last: 'Ziegel Research Group', literal: 'Ziegel Research Group' }],
       [{ last: 'Group' }],
     ),
   ).toBe(false);

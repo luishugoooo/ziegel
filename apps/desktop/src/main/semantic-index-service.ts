@@ -12,7 +12,7 @@ import {
   type SourceItem,
   type VisualCitationContext,
   type VisualCitationGraph,
-} from '@maple/shared';
+} from '@ziegel/shared';
 import type {
   ClipFigureInput,
   ClipFigureResult,
@@ -82,7 +82,7 @@ function markdownText(value: string) {
 
 async function cachePath(root: string, sha256: string) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid PDF hash.');
-  return projectPath(root, `.maple/cache/${sha256}.json`, 'cache');
+  return projectPath(root, `.ziegel/cache/${sha256}.json`, 'cache');
 }
 
 async function readIndex(
@@ -462,7 +462,7 @@ export class SemanticIndexService {
         )) !== sha256
       )
         throw new Error('The PDF changed during indexing.');
-      const ignorePath = await projectPath(root, '.maple/cache/.gitignore');
+      const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
       if (!(await fileInfo(ignorePath))) {
         await atomicWrite(ignorePath, '*\n');
       }
@@ -722,7 +722,7 @@ export class SemanticIndexService {
       png,
       slug,
       (source, link) =>
-        `![${label}](${link})\n*${caption ? `${label}: ${caption}` : label}* ([p. ${input.page}](maple://source/${encodeURIComponent(source.id)}?page=${input.page}))`,
+        `![${label}](${link})\n*${caption ? `${label}: ${caption}` : label}* ([p. ${input.page}](ziegel://source/${encodeURIComponent(source.id)}?page=${input.page}))`,
     );
   }
 }

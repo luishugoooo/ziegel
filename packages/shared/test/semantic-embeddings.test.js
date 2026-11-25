@@ -10,7 +10,7 @@ import {
   LEXICAL_STRONG_SCORE,
   SEMANTIC_PROMOTE_SCORE,
   truncateAndNormalizeEmbedding,
-} from '@maple/shared';
+} from '@ziegel/shared';
 
 test('prompt and truncated normalized coordinates', () => {
   expect(formatEmbeddingQuery(' a\n b ')).toBe(

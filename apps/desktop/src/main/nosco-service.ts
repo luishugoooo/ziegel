@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { NoscoBibItem, NoscoDocument, NoscoHeader } from '@maple/shared';
+import type { NoscoBibItem, NoscoDocument, NoscoHeader } from '@ziegel/shared';
 import type { NoscoAvailability, NoscoSettings } from '../shared/ipc';
 import { getRuntimeEnv } from './shell-env';
 

@@ -1,8 +1,8 @@
-import { MAPLE_PREVIEW_SOURCE } from '../shared/typst-preview-bridge';
+import { ZIEGEL_PREVIEW_SOURCE } from '../shared/typst-preview-bridge';
 
 /**
  * Self-contained mock Typst preview document served at `/__harness/preview.html`.
- * Implements the real `MAPLE_PREVIEW_SOURCE` postMessage protocol so TypstPreview
+ * Implements the real `ZIEGEL_PREVIEW_SOURCE` postMessage protocol so TypstPreview
  * zoom, page counter, theme tokens, scroll sync, shortcuts, and link clicks work
  * interactively in a normal browser without launching Tinymist.
  */
@@ -12,16 +12,16 @@ export function renderMockPreviewHtml(): string {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Maple Mock Typst Preview</title>
+    <title>Ziegel Mock Typst Preview</title>
     <style>
       :root {
-        --maple-canvas: #ece7df;
-        --maple-paper: #fefdf9;
-        --maple-shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.14);
-        --maple-page-filter: none;
-        --maple-scrollbar: rgba(40, 30, 22, 0.22);
-        --maple-pdf-selection: rgba(167, 68, 48, 0.22);
-        --maple-primary: #a74430;
+        --ziegel-canvas: #ece7df;
+        --ziegel-paper: #fefdf9;
+        --ziegel-shadow-paper: 0 1px 3px rgba(0, 0, 0, 0.14);
+        --ziegel-page-filter: none;
+        --ziegel-scrollbar: rgba(40, 30, 22, 0.22);
+        --ziegel-pdf-selection: rgba(167, 68, 48, 0.22);
+        --ziegel-primary: #a74430;
       }
       * {
         box-sizing: border-box;
@@ -30,7 +30,7 @@ export function renderMockPreviewHtml(): string {
       body {
         margin: 0;
         height: 100%;
-        background: var(--maple-canvas);
+        background: var(--ziegel-canvas);
         color: #1f1915;
         font-family: Georgia, "Times New Roman", serif;
       }
@@ -39,7 +39,7 @@ export function renderMockPreviewHtml(): string {
         overflow: auto;
         padding: 24px;
         scrollbar-width: thin;
-        scrollbar-color: var(--maple-scrollbar) transparent;
+        scrollbar-color: var(--ziegel-scrollbar) transparent;
       }
       #pages {
         display: flex;
@@ -51,9 +51,9 @@ export function renderMockPreviewHtml(): string {
         width: 595px;
         height: 760px;
         padding: 48px 52px 24px;
-        background: var(--maple-paper);
-        box-shadow: var(--maple-shadow-paper);
-        filter: var(--maple-page-filter);
+        background: var(--ziegel-paper);
+        box-shadow: var(--ziegel-shadow-paper);
+        filter: var(--ziegel-page-filter);
         transform-origin: top center;
         display: flex;
         flex-direction: column;
@@ -93,7 +93,7 @@ export function renderMockPreviewHtml(): string {
         overflow: auto;
       }
       .page a {
-        color: var(--maple-primary);
+        color: var(--ziegel-primary);
         text-decoration: underline;
       }
       .jump-block {
@@ -135,7 +135,7 @@ export function renderMockPreviewHtml(): string {
         opacity: 0.78;
       }
       ::selection {
-        background: var(--maple-pdf-selection);
+        background: var(--ziegel-pdf-selection);
       }
     </style>
   </head>
@@ -194,7 +194,7 @@ export function renderMockPreviewHtml(): string {
     <div class="sync-pill" id="sync-pill">scroll-sync: on</div>
     <script>
       (() => {
-        const SOURCE = ${JSON.stringify(MAPLE_PREVIEW_SOURCE)};
+        const SOURCE = ${JSON.stringify(ZIEGEL_PREVIEW_SOURCE)};
         const params = new URLSearchParams(window.location.search);
         const filePath = params.get('path') || 'typst/main.typ';
         const scrollEl = document.getElementById('scroll');
@@ -219,7 +219,7 @@ export function renderMockPreviewHtml(): string {
 
         function refreshContent() {
           try {
-            const harness = window.parent.__mapleHarness;
+            const harness = window.parent.__ziegelHarness;
             const text = harness?.getState?.().typst?.[filePath];
             if (typeof text === 'string') {
               const heading = /^=\\s+(.+)$/m.exec(text)?.[1]?.trim();
@@ -273,19 +273,19 @@ export function renderMockPreviewHtml(): string {
           if (msg.type === 'theme' && msg.tokens) {
             const rootStyle = document.documentElement.style;
             const map = {
-              canvas: '--maple-canvas',
-              paper: '--maple-paper',
-              shadowPaper: '--maple-shadow-paper',
-              pageFilter: '--maple-page-filter',
-              scrollbar: '--maple-scrollbar',
-              pdfSelection: '--maple-pdf-selection',
-              primary: '--maple-primary',
+              canvas: '--ziegel-canvas',
+              paper: '--ziegel-paper',
+              shadowPaper: '--ziegel-shadow-paper',
+              pageFilter: '--ziegel-page-filter',
+              scrollbar: '--ziegel-scrollbar',
+              pdfSelection: '--ziegel-pdf-selection',
+              primary: '--ziegel-primary',
             };
             for (const [k, cssVar] of Object.entries(map)) {
               if (msg.tokens[k]) rootStyle.setProperty(cssVar, msg.tokens[k]);
             }
             if (!msg.tokens.dark || !msg.tokens.dimPagesInDark) {
-              rootStyle.setProperty('--maple-page-filter', 'none');
+              rootStyle.setProperty('--ziegel-page-filter', 'none');
             }
             rootStyle.colorScheme = msg.tokens.dark ? 'dark' : 'light';
           } else if (msg.type === 'zoom') {
@@ -324,18 +324,18 @@ export function renderMockPreviewHtml(): string {
             event.preventDefault();
             const href = link.getAttribute('data-external-link');
             if (href) {
-              void window.parent.maple?.shell.openExternal(href);
+              void window.parent.ziegel?.shell.openExternal(href);
             }
             return;
           }
           const jump = event.target instanceof Element ? event.target.closest('[data-line]') : null;
           if (jump) {
             const line = Number(jump.getAttribute('data-line')) || 1;
-            window.parent.__mapleHarness?.emit.showDocument(filePath, line, 1);
+            window.parent.__ziegelHarness?.emit.showDocument(filePath, line, 1);
           }
         });
 
-        window.parent.addEventListener('maple-harness:typst-saved', (event) => {
+        window.parent.addEventListener('ziegel-harness:typst-saved', (event) => {
           if (!event.detail || event.detail.path === filePath) refreshContent();
         });
 

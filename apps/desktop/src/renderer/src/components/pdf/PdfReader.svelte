@@ -4,8 +4,8 @@
 </script>
 
 <script lang="ts">
-  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@maple/shared';
-  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@maple/shared';
+  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@ziegel/shared';
+  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -212,12 +212,12 @@
     if (!pdfPath || semanticIndex !== undefined) return;
     let current = true;
     let receivedUpdate = false;
-    const unsubscribe = window.maple.events.onSemanticIndexUpdated((event) => {
+    const unsubscribe = window.ziegel.events.onSemanticIndexUpdated((event) => {
       if (event.sourceId !== id) return;
       receivedUpdate = true;
       fetchedIndex = event.index;
     });
-    void window.maple.semantic.getIndex(id).then((index) => {
+    void window.ziegel.semantic.getIndex(id).then((index) => {
       if (current && !receivedUpdate) fetchedIndex = index;
     }).catch(() => {
       if (current && !receivedUpdate) fetchedIndex = null;
@@ -237,8 +237,8 @@
       });
     }
     applyCitedPage();
-    window.addEventListener('maple:cited-page', applyCitedPage);
-    return () => window.removeEventListener('maple:cited-page', applyCitedPage);
+    window.addEventListener('ziegel:cited-page', applyCitedPage);
+    return () => window.removeEventListener('ziegel:cited-page', applyCitedPage);
   });
 
   $effect(() => {
@@ -279,7 +279,7 @@
     let task: PDFDocumentLoadingTask | undefined;
     async function load() {
       try {
-        const bytes = await window.maple.sources.readPdf(id);
+        const bytes = await window.ziegel.sources.readPdf(id);
         if (stopped) return;
         if (!bytes) throw new Error('The attached PDF could not be read.');
         task = getDocument({ data: bytes, disableWorkerRendering: true, BinaryDataFactory: PdfImageDecoder });
@@ -477,7 +477,7 @@
     const id = source.id;
     attaching = true;
     try {
-      const updated = await window.maple.sources.attachPdf(id);
+      const updated = await window.ziegel.sources.attachPdf(id);
       if (source.id === id && updated?.pdfPath) attached = { id, path: updated.pdfPath };
     } catch {
       onNotify?.('Could not attach the PDF.', 'error');
@@ -737,7 +737,7 @@
     } else if (paper.pdfPath && onOpenSourcePdf) {
       if (page !== undefined) citedPageRequest = { sourceId: paper.id, page, expires: Date.now() + 30_000 };
       onOpenSourcePdf(paper.id);
-      if (page !== undefined) window.dispatchEvent(new Event('maple:cited-page'));
+      if (page !== undefined) window.dispatchEvent(new Event('ziegel:cited-page'));
     } else onOpenSourceInspector(paper.id);
     closePeek();
   }
@@ -831,7 +831,7 @@
     peekBusy = true;
     try {
       if (clip) {
-        await window.maple.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
+        await window.ziegel.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
           page: bbox.page, label: visualLabel(visual), caption: visual.item.caption });
       } else {
         const blob = new Blob([Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
@@ -949,12 +949,12 @@
       if (to) {
         const { id: highlightId, createdAt, page, text, rects, section, color, annotation } = to;
         const restored = from
-          ? await window.maple.highlights.update(id, highlightId, { color, annotation })
-          : await window.maple.highlights.add(id, { page, text, rects, section, color, annotation }, { id: highlightId, createdAt });
+          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation })
+          : await window.ziegel.highlights.add(id, { page, text, rects, section, color, annotation }, { id: highlightId, createdAt });
         if (source.id !== id) return;
         edits = new Map(edits).set(highlightId, restored);
       } else if (from) {
-        await window.maple.highlights.delete(id, from.id);
+        await window.ziegel.highlights.delete(id, from.id);
         if (source.id !== id) return;
         edits = new Map(edits).set(from.id, null);
       }
@@ -986,8 +986,8 @@
     const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
     try {
       const highlight = before
-        ? await window.maple.highlights.update(id, before.id, changes)
-        : await window.maple.highlights.add(id, { ...current.passage, ...changes });
+        ? await window.ziegel.highlights.update(id, before.id, changes)
+        : await window.ziegel.highlights.add(id, { ...current.passage, ...changes });
       if (source.id !== id) return;
       edits = new Map(edits).set(highlight.id, highlight);
       recordHighlightChange({ before, after: highlight });
@@ -1013,7 +1013,7 @@
     busy = true;
     workbench.pinOpenTab({ kind: 'pdf', sourceId: highlight.sourceId });
     try {
-      await window.maple.highlights.delete(highlight.sourceId, highlight.id);
+      await window.ziegel.highlights.delete(highlight.sourceId, highlight.id);
       if (source.id !== highlight.sourceId) return;
       edits = new Map(edits).set(highlight.id, null);
       recordHighlightChange({ before: highlight });
@@ -1154,7 +1154,7 @@
       <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
       <div class="flex items-center gap-0.5 text-xs tabular-nums">
         <form class="flex items-center gap-1" onsubmit={(event) => { event.preventDefault(); if (/^\d+$/.test(pageInput)) goTo(Number(pageInput)); pageInput = String(pageNumber); }}>
-          <input aria-label="Page number" inputmode="numeric" class="maple-field-focus page-input h-6 w-8 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = String(pageNumber); }} disabled={!pages.length} />
+          <input aria-label="Page number" inputmode="numeric" class="ziegel-field-focus page-input h-6 w-8 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = String(pageNumber); }} disabled={!pages.length} />
           <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
@@ -1186,13 +1186,13 @@
             <button type="button" class="{paneButton} text-left" onclick={() => { rotation = (rotation + 90) % 360; if (overflow) overflow.open = false; changeZoom(zoom); }}>Rotate clockwise</button>
             <button type="button" class="{paneButton} text-left" onclick={() => {
               if (overflow) overflow.open = false;
-              void window.maple.sources.openPdfExternal(source.id).catch(() => {
+              void window.ziegel.sources.openPdfExternal(source.id).catch(() => {
                 onNotify?.('Could not open the PDF externally.', 'error');
               });
             }}>Open externally</button>
             <button type="button" class="{paneButton} text-left" onclick={() => {
               if (overflow) overflow.open = false;
-              void window.maple.sources.revealPdf(source.id).catch(() => {
+              void window.ziegel.sources.revealPdf(source.id).catch(() => {
                 onNotify?.('Could not reveal the PDF in folder.', 'error');
               });
             }}>Reveal in folder</button>
@@ -1210,7 +1210,7 @@
         </div>
       {:else}
       <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); findNext(1); }}>
-        <input class="maple-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
+        <input class="ziegel-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
         <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">{indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}</span>
         <button type="button" class={icon} aria-label="Previous match" title="Previous match" onclick={() => findNext(-1)}><ChevronUp size={14} /></button>
         <button type="submit" class={icon} aria-label="Next match" title="Next match"><ChevronDown size={14} /></button>
@@ -1273,7 +1273,7 @@
                 <button type="button" class={paneButton} class:bg-background={referenceView === 'references'} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
                 <button type="button" class={paneButton} class:bg-background={referenceView === 'citedBy'} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
               </div>
-              <input type="search" class="maple-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
+              <input type="search" class="ziegel-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
               {#if referenceView === 'references'}
                 {#each references.filter((bib) => matchesFilter(noscoBibItemToSourceFields(bib, bib.raw_citation ?? ''), bib.raw_citation)) as bib}
                   {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
@@ -1295,7 +1295,7 @@
                       <div class="px-2 pb-1 text-2xs text-muted-foreground">
                         {#if citedPages.length}
                           Cited on
-                          {#each citedPages as page}<button type="button" class="mr-1 text-maple-link hover:underline" onclick={() => goTo(page)}>p. {page}</button>{/each}
+                          {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => goTo(page)}>p. {page}</button>{/each}
                         {:else}
                           No citation pages available.
                         {/if}
@@ -1311,7 +1311,7 @@
                     <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
                     <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
                     {#each [...citing.pages].sort((a, b) => a - b) as page}
-                      <button type="button" class="mr-1 text-2xs text-maple-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {page}</button>
+                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {page}</button>
                     {/each}
                   </div>
                 {:else}
@@ -1330,7 +1330,7 @@
         </aside>
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
-      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-maple-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} bind:clientWidth={width} bind:clientHeight={height} onscroll={() => { trackPage(); closePeek(); if (!composer) dismiss(); }}>
+      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} bind:clientWidth={width} bind:clientHeight={height} onscroll={() => { trackPage(); closePeek(); if (!composer) dismiss(); }}>
         {#if loadError}
           <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
         {:else if !pages.length}
@@ -1493,10 +1493,10 @@
   <div class="mt-1 flex flex-wrap items-center gap-2">
     {#if paper.doi}
       {@const doi = paper.doi}
-      <button type="button" class="text-xs text-maple-link hover:underline" title={paper.doi} onclick={() => window.maple.shell.openExternal(`https://doi.org/${encodeURI(doi)}`)}>DOI <span aria-hidden="true">↗</span></button>
+      <button type="button" class="text-xs text-ziegel-link hover:underline" title={paper.doi} onclick={() => window.ziegel.shell.openExternal(`https://doi.org/${encodeURI(doi)}`)}>DOI <span aria-hidden="true">↗</span></button>
     {/if}
     {#if paper.arxivId}
-      <button type="button" class="text-xs text-maple-link hover:underline" onclick={() => window.maple.shell.openExternal(`https://arxiv.org/abs/${paper.arxivId}`)}>arXiv <span aria-hidden="true">↗</span></button>
+      <button type="button" class="text-xs text-ziegel-link hover:underline" onclick={() => window.ziegel.shell.openExternal(`https://arxiv.org/abs/${paper.arxivId}`)}>arXiv <span aria-hidden="true">↗</span></button>
     {/if}
     {#if matched}
       <span class="ml-auto text-2xs text-muted-foreground">In project</span>
@@ -1539,5 +1539,5 @@
   }
   .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
   .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }
-  .pdf-view[data-page-mode="night"] { --maple-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
+  .pdf-view[data-page-mode="night"] { --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
 </style>

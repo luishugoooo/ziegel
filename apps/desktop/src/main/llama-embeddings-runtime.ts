@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { cpus } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { EMBEDDING_DIMENSION, formatEmbeddingQuery } from '@maple/shared';
+import { EMBEDDING_DIMENSION, formatEmbeddingQuery } from '@ziegel/shared';
 
 type PathProvider = () => string | undefined | Promise<string | undefined>;
 interface Options {

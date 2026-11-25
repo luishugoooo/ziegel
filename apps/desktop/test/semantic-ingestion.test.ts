@@ -10,8 +10,8 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { NoscoDocument } from '@maple/shared';
-import { generateCitekey } from '@maple/shared';
+import type { NoscoDocument } from '@ziegel/shared';
+import { generateCitekey } from '@ziegel/shared';
 import { NoscoService } from '../src/main/nosco-service';
 import { extractPdfFallback } from '../src/main/pdf-fallback';
 import { ProjectManager } from '../src/main/project-manager';
@@ -24,17 +24,17 @@ import type {
 
 const document: NoscoDocument = {
   header: {
-    title: 'A Maple Reading Study',
+    title: 'A Ziegel Reading Study',
     authors: [{ first_name: 'Ada', last_name: 'Smith' }],
-    doi: '10.1234/maple',
+    doi: '10.1234/ziegel',
     arxiv_id: '2401.12345',
-    abstract_text: 'Maple appears here.',
+    abstract_text: 'Ziegel appears here.',
   },
   page_count: 1,
   body: [
     {
       title: 'Methods',
-      elements: [{ Paragraph: { text: 'Maple appears in the methods too.' } }],
+      elements: [{ Paragraph: { text: 'Ziegel appears in the methods too.' } }],
     },
   ],
   references: [{ doi: '10.1234/reference', title: 'Earlier research' }],
@@ -74,7 +74,7 @@ let indexEvents: SemanticIndexUpdatedEvent[];
 let upgraded: PromiseWithResolvers<SourceUpgradedEvent>;
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'maple-semantic-test-'));
+  dir = await mkdtemp(join(tmpdir(), 'ziegel-semantic-test-'));
   root = join(dir, 'project');
   pdf = join(dir, 'Paper.pdf');
   await writeFile(pdf, '%PDF-1.7\n');
@@ -160,7 +160,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   expect(
     JSON.parse(
       await readFile(
-        join(root, '.maple', 'cache', `${source.pdfSha256}.json`),
+        join(root, '.ziegel', 'cache', `${source.pdfSha256}.json`),
         'utf8',
       ),
     ),
@@ -170,10 +170,10 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   pending.resolve(
     Response.json({
       message: {
-        DOI: '10.1234/maple',
-        title: ['Canonical Maple title'],
+        DOI: '10.1234/ziegel',
+        title: ['Canonical Ziegel title'],
         author: [{ given: 'Ada', family: 'Smith' }],
-        publisher: 'Maple Press',
+        publisher: 'Ziegel Press',
         published: { 'date-parts': [[2026]] },
         volume: '12',
         type: 'journal-article',
@@ -185,11 +185,11 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
     source: {
       title: 'My edited title',
       volume: '12',
-      publisher: 'Maple Press',
+      publisher: 'Ziegel Press',
     },
   });
   expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
-    'Maple Press',
+    'Ziegel Press',
   );
   const markdown = await projects.readNote(note);
   expect(markdown).toContain('# My edited title');
@@ -207,7 +207,7 @@ test('classifies PDFs with an extracted ISBN as books', async () => {
   await projects.createProject(root, 'Research');
   await writeMetadataPdf(
     'BT /F1 12 Tf 40 100 Td (ISBN 978-0-14-032872-1) Tj ET',
-    '/Title (A Maple Book)',
+    '/Title (A Ziegel Book)',
   );
   const result = await projects.importPdfFromPath(pdf);
   expect(result).toMatchObject({ status: 'imported' });
@@ -217,7 +217,7 @@ test('classifies PDFs with an extracted ISBN as books', async () => {
 test('reports preprint and content conflicts, supports forced duplicates and replacement', async () => {
   const { projects } = await setup();
   const preprint = await projects.addSource({
-    title: 'A Maple Reading Study',
+    title: 'A Ziegel Reading Study',
     type: 'preprint',
     arxivId: '2401.12345',
   });
@@ -234,7 +234,7 @@ test('reports preprint and content conflicts, supports forced duplicates and rep
     source: {
       id: preprint.id,
       citekey: preprint.citekey,
-      doi: '10.1234/maple',
+      doi: '10.1234/ziegel',
       pdfSha256: expect.any(String),
     },
   });
@@ -263,17 +263,17 @@ test('parses raw citations, builds a citation graph, and searches selected zones
   const result = await projects.importPdfFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   await Promise.all(attached);
-  await projects.createNote('notes/reading.md', '# Reading\nMaple in a note.');
+  await projects.createNote('notes/reading.md', '# Reading\nZiegel in a note.');
   expect(
     (await semantic.getCitationGraph()).referencesBySource[result.source.id],
   ).toMatchObject([{ matchedSourceId: reference.id }]);
-  expect(await semantic.search('Maple', ['body'])).toMatchObject([
+  expect(await semantic.search('Ziegel', ['body'])).toMatchObject([
     { zone: 'body', section: 'Methods' },
   ]);
-  expect(await semantic.search('Maple', ['note'])).toMatchObject([
+  expect(await semantic.search('Ziegel', ['note'])).toMatchObject([
     { zone: 'note', notePath: 'notes/reading.md' },
   ]);
-  expect(await semantic.search('Maple', ['reference'])).toEqual([]);
+  expect(await semantic.search('Ziegel', ['reference'])).toEqual([]);
 });
 
 test('clips a PNG into a linked note and rejects invalid PNGs and symlink escapes', async () => {
@@ -285,7 +285,7 @@ test('clips a PNG into a linked note and rejects invalid PNGs and symlink escape
     sourceId: source.id,
     page: 3,
     label: 'Fig. 2',
-    caption: 'Maple leaf',
+    caption: 'Brick diagram',
     pngBase64,
   };
   await expect(
@@ -314,7 +314,7 @@ test('clips a PNG into a linked note and rejects invalid PNGs and symlink escape
     `![Fig. 2](${result.imagePath.slice('notes/'.length)})`,
   );
   expect(markdown).toContain(
-    `*Fig. 2: Maple leaf* ([p. 3](maple://source/${source.id}?page=3))`,
+    `*Fig. 2: Brick diagram* ([p. 3](ziegel://source/${source.id}?page=3))`,
   );
   expect(noteEvents.at(-1)).toMatchObject({
     path: result.notePath,
@@ -357,12 +357,12 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
   });
 
   await writeMetadataPdf(
-    'BT /F1 12 Tf 40 100 Td (Reading Maple with arXiv: 2401.12345) Tj ET',
-    '/Title (Maple Metadata) /Author (Ada Smith; Jane Jones) /Subject (DOI: 10.1234/test)',
+    'BT /F1 12 Tf 40 100 Td (Reading Ziegel with arXiv: 2401.12345) Tj ET',
+    '/Title (Ziegel Metadata) /Author (Ada Smith; Jane Jones) /Subject (DOI: 10.1234/test)',
   );
   expect(await extractPdfFallback(pdf)).toMatchObject({
     header: {
-      title: 'Maple Metadata',
+      title: 'Ziegel Metadata',
       authors: [
         { first_name: 'Ada', last_name: 'Smith' },
         { first_name: 'Jane', last_name: 'Jones' },
@@ -375,7 +375,7 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
       body: [
         {
           elements: [
-            { Paragraph: { text: 'Reading Maple with arXiv: 2401.12345' } },
+            { Paragraph: { text: 'Reading Ziegel with arXiv: 2401.12345' } },
           ],
         },
       ],
@@ -385,10 +385,10 @@ test('extracts real PDF metadata, first-page identifiers and text, and tolerates
 });
 
 test('upgrades a fresh PDF import with a creation year later than publication', async () => {
-  const title = 'A Maple Reading Study';
+  const title = 'A Ziegel Reading Study';
   await writeMetadataPdf(
-    'BT /F1 12 Tf 40 100 Td (A Maple Reading Study) Tj ET',
-    '/Title (A Maple Reading Study) /Author (Ada Smith) /CreationDate (D:20160809)',
+    'BT /F1 12 Tf 40 100 Td (A Ziegel Reading Study) Tj ET',
+    '/Title (A Ziegel Reading Study) /Author (Ada Smith) /CreationDate (D:20160809)',
   );
   class CoverPageNosco extends TestNosco {
     async processHeader() {
@@ -409,7 +409,7 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
               message: {
                 items: [
                   {
-                    DOI: '10.1234/maple',
+                    DOI: '10.1234/ziegel',
                     title: [title],
                     author: [{ given: 'Ada', family: 'Smith' }],
                     published: { 'date-parts': [[1996]] },
@@ -428,7 +428,7 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
   expect(result.source.year).toBeUndefined();
   expect(await upgraded.promise).toMatchObject({
     provider: 'crossref',
-    source: { id: result.source.id, doi: '10.1234/maple', year: '1996' },
+    source: { id: result.source.id, doi: '10.1234/ziegel', year: '1996' },
   });
 });
 
@@ -472,7 +472,7 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
   expect(await semantic.getIndex(sources[0].id)).toMatchObject({
     engine: 'nosco',
   });
-  expect(await readFile(join(root, '.maple/cache/.gitignore'), 'utf8')).toBe(
+  expect(await readFile(join(root, '.ziegel/cache/.gitignore'), 'utf8')).toBe(
     '*\n',
   );
 });
@@ -507,7 +507,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
     title: 'Paper',
     localPdfPath: pdf,
   });
-  const cache = join(root, '.maple/cache', `${source.pdfSha256}.json`);
+  const cache = join(root, '.ziegel/cache', `${source.pdfSha256}.json`);
   const writer = new SemanticIndexService(projects, new TestNosco());
   await writer.reindex(source.id);
   const semantic = new SemanticIndexService(projects, new TestNosco());
@@ -520,9 +520,9 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   await projects.createNote('notes/background.md', '# Notes\nPaleobotany');
   expect(await semantic.getCitationGraph()).toBe(graph);
   expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
-  expect(await semantic.search('Maple', ['body'])).toHaveLength(1);
+  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
 
-  // Removing the backing files outside Maple makes a full rebuild observable.
+  // Removing the backing files outside Ziegel makes a full rebuild observable.
   await rm(join(root, 'notes/background.md'));
   const reference = await projects.addSource({
     title: 'Earlier research',
@@ -609,13 +609,13 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   const semantic = new SemanticIndexService(projects, new CountingNosco());
   const origin = await projects.createManagedProject('Origin');
   const original = await projects.addSource({
-    title: 'A red maple',
+    title: 'A red ziegel',
     doi: '10.1234/origin',
     localPdfPath: pdf,
     tags: ['tree'],
   });
   const edited = await projects.updateSource(original.id, {
-    title: 'A revised red maple',
+    title: 'A revised red ziegel',
     authors: [{ last: 'Example' }],
     year: '2026',
   });
@@ -647,7 +647,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
       `![relative](../assets/${filename})`,
       `[download](<notes/assets/${filename}>)`,
       `<img src="notes/assets/${filename}">`,
-      `[loose](maple://source/${original.id}?page=3&hl=${highlight.id})`,
+      `[loose](ziegel://source/${original.id}?page=3&hl=${highlight.id})`,
     ].join('\n'),
   );
   await Promise.all(attached);
@@ -667,7 +667,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   await writeFile(join(root, occupiedPdf), 'existing PDF');
   await projects.createNote(occupiedNote, '# Existing note');
   await rm(join(registryDir, 'recent-projects.json'));
-  expect(await semantic.search('Maple')).toEqual([]);
+  expect(await semantic.search('Ziegel')).toEqual([]);
 
   const input = {
     fromProjectId: origin.project.meta.id,
@@ -696,15 +696,15 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   expect(await readFile(join(root, source.pdfPath ?? ''), 'utf8')).toBe(
     await readFile(pdf, 'utf8'),
   );
-  const relativeCache = `.maple/cache/${original.pdfSha256}.json`;
+  const relativeCache = `.ziegel/cache/${original.pdfSha256}.json`;
   expect(await readFile(join(root, relativeCache), 'utf8')).toBe(
     await readFile(join(origin.path, relativeCache), 'utf8'),
   );
-  expect(await readFile(join(root, '.maple/cache/.gitignore'), 'utf8')).toBe(
+  expect(await readFile(join(root, '.ziegel/cache/.gitignore'), 'utf8')).toBe(
     '*\n',
   );
   expect(attachedIds).toEqual([original.id]);
-  expect(await semantic.search('Maple', ['body'])).toMatchObject([
+  expect(await semantic.search('Ziegel', ['body'])).toMatchObject([
     { sourceId: source.id },
   ]);
   expect(parses).toBe(1);
@@ -721,10 +721,10 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   );
   expect(markdown).toContain(`Citing @${source.citekey}.`);
   expect(markdown).not.toContain(`@${original.citekey}`);
-  expect(markdown).toContain(`<!-- maple:hl:${copiedHighlight.id} -->`);
-  expect(markdown).toContain(`<!-- /maple:hl:${copiedHighlight.id} -->`);
+  expect(markdown).toContain(`<!-- ziegel:hl:${copiedHighlight.id} -->`);
+  expect(markdown).toContain(`<!-- /ziegel:hl:${copiedHighlight.id} -->`);
   expect(markdown).toContain(
-    `maple://source/${source.id}?page=3&hl=${copiedHighlight.id}`,
+    `ziegel://source/${source.id}?page=3&hl=${copiedHighlight.id}`,
   );
   expect(markdown).not.toContain(original.id);
   const asset = /!\[relative\]\((assets\/[^)]+)\)/.exec(markdown)?.[1];
@@ -777,7 +777,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     })
   ).copied[0];
   expect(await semantic.getCitationGraph()).not.toBe(graph);
-  expect(await semantic.search('Maple', ['body'])).toEqual([]);
+  expect(await semantic.search('Ziegel', ['body'])).toEqual([]);
   expect(await semantic.search('Xylem', ['body'])).toMatchObject([
     { sourceId: source.id },
     { sourceId: withoutHighlights.id },
@@ -786,9 +786,9 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   expect(withoutHighlights.highlights).toEqual([]);
   const stripped = await projects.readNote(withoutHighlights.notePath ?? '');
   expect(stripped).not.toContain('Quoted observation');
-  expect(stripped).not.toContain('maple:hl:');
+  expect(stripped).not.toContain('ziegel:hl:');
   expect(stripped).toContain(
-    `[loose](maple://source/${withoutHighlights.id}?page=3)`,
+    `[loose](ziegel://source/${withoutHighlights.id}?page=3)`,
   );
   const withoutNote = (
     await projects.copySourcesFromProject({
@@ -859,14 +859,14 @@ test('requests indexing after committing a copied PDF with no source cache', asy
 test('joins adjacent PDF title lines, ranks identifiers across pages, and enriches direct PDF imports', async () => {
   await writeMetadataPdf(
     [
-      'BT /F1 24 Tf 30 160 Td (The Maple) Tj 0 -27 Td (Research Handbook) Tj ET BT /F1 10 Tf 30 90 Td (See also 10.1234/cited) Tj ET',
-      'BT /F1 12 Tf 30 160 Td (10.1234/) Tj (maple) Tj 0 -20 Td (ISBN 978-0-14-032872-1) Tj ET',
+      'BT /F1 24 Tf 30 160 Td (The Ziegel) Tj 0 -27 Td (Research Handbook) Tj ET BT /F1 10 Tf 30 90 Td (See also 10.1234/cited) Tj ET',
+      'BT /F1 12 Tf 30 160 Td (10.1234/) Tj (ziegel) Tj 0 -20 Td (ISBN 978-0-14-032872-1) Tj ET',
     ],
     '/Title (Microsoft Word) /Author (Ada Bell)',
   );
   const parsed = await extractPdfFallback(pdf);
-  expect(parsed.header.title).toBe('The Maple Research Handbook');
-  expect(parsed.candidateDois).toEqual(['10.1234/maple', '10.1234/cited']);
+  expect(parsed.header.title).toBe('The Ziegel Research Handbook');
+  expect(parsed.candidateDois).toEqual(['10.1234/ziegel', '10.1234/cited']);
   expect(parsed.candidateIsbns).toEqual(['9780140328721']);
   const manager = new ProjectManager({
     registryDir: join(dir, 'registry'),
@@ -885,8 +885,8 @@ test('joins adjacent PDF title lines, ranks identifiers across pages, and enrich
   expect(imported).toMatchObject({
     pdfAttached: true,
     source: {
-      title: 'The Maple Research Handbook',
-      doi: '10.1234/maple',
+      title: 'The Ziegel Research Handbook',
+      doi: '10.1234/ziegel',
       authors: [{ first: 'Ada', last: 'Bell' }],
     },
   });

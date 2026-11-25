@@ -25,7 +25,7 @@ const exec = promisify(execFile);
 export const NOSCO_VERSION = 'v0.2.4';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
-const MARKER_FILE = '.maple-toolchain.json';
+const MARKER_FILE = '.ziegel-toolchain.json';
 
 export type ArchiveFormat = 'tar.gz' | 'zip' | 'file';
 
@@ -259,7 +259,7 @@ async function replaceDirectoryAtomically(sourceDir: string, finalDir: string) {
     throw error;
   });
   if (existing) {
-    backupDir = join(dirname(finalDir), `.maple-backup-${randomUUID()}`);
+    backupDir = join(dirname(finalDir), `.ziegel-backup-${randomUUID()}`);
     await rename(finalDir, backupDir);
   }
   try {
@@ -804,14 +804,14 @@ export class ToolchainManager {
             '-NoProfile',
             '-NonInteractive',
             '-Command',
-            'Expand-Archive -LiteralPath $env:MAPLE_ARCHIVE_SRC -DestinationPath $env:MAPLE_ARCHIVE_DST -Force',
+            'Expand-Archive -LiteralPath $env:ZIEGEL_ARCHIVE_SRC -DestinationPath $env:ZIEGEL_ARCHIVE_DST -Force',
           ],
           {
             ...options,
             env: {
               ...process.env,
-              MAPLE_ARCHIVE_SRC: archivePath,
-              MAPLE_ARCHIVE_DST: extractDir,
+              ZIEGEL_ARCHIVE_SRC: archivePath,
+              ZIEGEL_ARCHIVE_DST: extractDir,
             },
           },
         );

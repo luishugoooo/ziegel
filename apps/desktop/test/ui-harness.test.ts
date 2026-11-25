@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { MAPLE_PREVIEW_SOURCE } from '../src/shared/typst-preview-bridge';
+import { ZIEGEL_PREVIEW_SOURCE } from '../src/shared/typst-preview-bridge';
 import {
   createScenarioSeed,
   type HarnessScenarioName,
 } from '../src/ui-harness/fixtures';
-import { createMapleHarness } from '../src/ui-harness/mock-api';
+import { createZiegelHarness } from '../src/ui-harness/mock-api';
 import { renderMockPreviewHtml } from '../src/ui-harness/preview-page';
 import {
   SAMPLE_PDF_PRIMARY,
@@ -26,7 +26,7 @@ describe('ui-harness fixtures and mock API', () => {
     for (const scenario of scenarios) {
       const seed = createScenarioSeed(scenario);
       expect(seed.name).toBe(scenario);
-      const { api } = createMapleHarness({ scenario, latencyMs: 0 });
+      const { api } = createZiegelHarness({ scenario, latencyMs: 0 });
       const active = await api.projects.getActive();
       if (scenario === 'welcome') {
         expect(active).toBeNull();
@@ -51,7 +51,7 @@ describe('ui-harness fixtures and mock API', () => {
   });
 
   test('readPdf returns fresh Uint8Array copies per call', async () => {
-    const { api } = createMapleHarness({ scenario: 'pdf', latencyMs: 0 });
+    const { api } = createZiegelHarness({ scenario: 'pdf', latencyMs: 0 });
     const first = await api.sources.readPdf('src-vance-2025');
     const second = await api.sources.readPdf('src-vance-2025');
     expect(first).toBeInstanceOf(Uint8Array);
@@ -61,7 +61,7 @@ describe('ui-harness fixtures and mock API', () => {
   });
 
   test('supports mutations, logs, failure injection, and push events', async () => {
-    const { api, controller } = createMapleHarness({
+    const { api, controller } = createZiegelHarness({
       scenario: 'default',
       latencyMs: 0,
     });
@@ -92,16 +92,16 @@ describe('ui-harness fixtures and mock API', () => {
     ).resolves.toMatchObject({ path: 'notes/scratchpad.md' });
   });
 
-  test('mock preview HTML embeds the real Maple preview bridge protocol', () => {
+  test('mock preview HTML embeds the real Ziegel preview bridge protocol', () => {
     const html = renderMockPreviewHtml();
-    expect(html).toContain(MAPLE_PREVIEW_SOURCE);
+    expect(html).toContain(ZIEGEL_PREVIEW_SOURCE);
     expect(html).toContain("send('ready')");
     expect(html).toContain("send('render-status'");
   });
 });
 
 test('Typst harness supports nested folders, asset reads, imports, moves, and external actions', async () => {
-  const { api, controller } = createMapleHarness({
+  const { api, controller } = createZiegelHarness({
     scenario: 'typst',
     latencyMs: 0,
   });
@@ -169,7 +169,7 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
 });
 
 test('mock API supports optional embeddings install, toggle, vector search, and uninstall', async () => {
-  const { api } = createMapleHarness({ scenario: 'default', latencyMs: 0 });
+  const { api } = createZiegelHarness({ scenario: 'default', latencyMs: 0 });
   const updates: boolean[] = [];
   const off = api.events.onEmbeddingsStatusUpdated((status) => {
     updates.push(status.enabled);

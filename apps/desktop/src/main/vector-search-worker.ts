@@ -1,5 +1,5 @@
 import { parentPort } from 'node:worker_threads';
-import type { EmbeddingZone } from '@maple/shared';
+import type { EmbeddingZone } from '@ziegel/shared';
 export interface VectorPassageMeta {
   id: string;
   sourceId: string;

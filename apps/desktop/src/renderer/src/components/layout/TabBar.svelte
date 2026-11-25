@@ -200,7 +200,7 @@
 
   function revealActionFor(tab: OpenTab): (() => void) | null {
     if (tab.kind === 'note') {
-      return () => void workbench.run(() => window.maple.notes.reveal(tab.notePath));
+      return () => void workbench.run(() => window.ziegel.notes.reveal(tab.notePath));
     }
     if (tab.kind === 'pdf' || tab.kind === 'source') {
       const source = workbench.snapshot?.project.sources.find(
@@ -208,11 +208,11 @@
       );
       if (!source?.pdfPath) return null;
       return () =>
-        void workbench.run(() => window.maple.sources.revealPdf(tab.sourceId));
+        void workbench.run(() => window.ziegel.sources.revealPdf(tab.sourceId));
     }
     if ('filePath' in tab) {
       return () =>
-        void workbench.run(() => window.maple.typst.reveal(tab.filePath));
+        void workbench.run(() => window.ziegel.typst.reveal(tab.filePath));
     }
     return null;
   }
@@ -249,7 +249,7 @@
       'relative min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]',
       pane.tabs.length === 0 &&
         visibleDropIndex === 0 &&
-        'bg-[var(--maple-drop)] ring-1 ring-inset ring-primary/40',
+        'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40',
     )}
     style:mask-image={mask}
   >
@@ -302,8 +302,8 @@
                 {#if active}
                   <span
                     class="absolute inset-x-0 top-0 h-0.5"
-                    class:bg-maple-indicator={focused}
-                    class:bg-maple-indicator-idle={!focused}
+                    class:bg-ziegel-indicator={focused}
+                    class:bg-ziegel-indicator-idle={!focused}
                   ></span>
                 {/if}
                 {#if visibleDropIndex === index}

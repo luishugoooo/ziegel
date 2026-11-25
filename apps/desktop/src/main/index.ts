@@ -185,7 +185,7 @@ if (!app.requestSingleInstanceLock()) {
     .then(async () => {
       installApplicationMenu();
       const registryDir = app.getPath('userData');
-      const defaultProjectsDir = join(app.getPath('documents'), 'Maple');
+      const defaultProjectsDir = join(app.getPath('documents'), 'Ziegel');
       const settings = new SettingsStore(registryDir);
       const emitToolchainProgress = (event: ToolchainProgressEvent) =>
         mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event);
@@ -286,7 +286,7 @@ if (!app.requestSingleInstanceLock()) {
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
         authToken: connectorToken,
-        onError: (error) => console.warn('Maple connector:', error.message),
+        onError: (error) => console.warn('Ziegel connector:', error.message),
       });
       registerIpcHandlers(
         () => mainWindow,
@@ -319,7 +319,7 @@ if (!app.requestSingleInstanceLock()) {
               return semanticIndex.indexProjectInBackground();
           })
           .catch((error: unknown) =>
-            console.warn('Maple Nosco update:', error),
+            console.warn('Ziegel Nosco update:', error),
           );
       }
     })

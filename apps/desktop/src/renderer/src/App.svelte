@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Collection, NoteSummary } from '@maple/shared';
+  import type { Collection, NoteSummary } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
   import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings, Share2 } from 'lucide-svelte';
   import { onMount } from 'svelte';
@@ -77,12 +77,12 @@
   );
 
   function checkConnector() {
-    void window.maple?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
+    void window.ziegel?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
   }
 
   function refreshSetupState() {
     const id = ++setupRequest;
-    void window.maple?.setup
+    void window.ziegel?.setup
       .getState()
       .then((state) => {
         if (id !== setupRequest) return;
@@ -112,7 +112,7 @@
 
   onMount(() => {
     const stopTheme = theme.connect();
-    if (!window.maple) {
+    if (!window.ziegel) {
       setupPhase = 'done';
       workbench.loading = false;
       workbench.error = 'The desktop project service is unavailable.';
@@ -133,14 +133,14 @@
   }
 
   function openProject() {
-    void workbench.changeProject(() => window.maple.projects.open());
+    void workbench.changeProject(() => window.ziegel.projects.open());
   }
 
   function newProject() {
     requestName('New project', 'Project name', 'Create', '', (value) =>
-      workbench.changeProject(() => window.maple.projects.create(value)));
+      workbench.changeProject(() => window.ziegel.projects.create(value)));
     customNameAction = (value) =>
-      workbench.changeProject(() => window.maple.projects.create(value, { customFolder: true }));
+      workbench.changeProject(() => window.ziegel.projects.create(value, { customFolder: true }));
   }
 
   function toggleSidebar() { workbench.sidebarOpen = !workbench.sidebarOpen; }
@@ -200,10 +200,10 @@
       if (isNote) {
         const clean = value.replace(/\.md$/i, '');
         const title = clean.split('/').at(-1);
-        const note = await window.maple.notes.create(`notes/${clean}.md`, `# ${title}\n`, collectionId);
+        const note = await window.ziegel.notes.create(`notes/${clean}.md`, `# ${title}\n`, collectionId);
         workbench.openTab({ kind: 'note', notePath: note.path });
       } else {
-        const file = await window.maple.typst.create(normalizeTypstFilePath(value));
+        const file = await window.ziegel.typst.create(normalizeTypstFilePath(value));
         workbench.openTab({ kind: 'typst', filePath: file.path });
       }
       return true;
@@ -211,7 +211,7 @@
   }
 
   function newCollection({ kind, id, name = '', parentId }: CollectionDialogRequest) {
-    const api = kind === 'notes' ? window.maple.noteCollections : window.maple.collections;
+    const api = kind === 'notes' ? window.ziegel.noteCollections : window.ziegel.collections;
     requestName(id ? 'Rename collection' : 'New collection', 'Collection name', id ? 'Rename' : 'Create', name, async (value) => {
       if (id) await api.update(id, { name: value });
       else await api.create({ name: value, parentId });
@@ -228,7 +228,7 @@
     const target = collectionToDelete;
     if (!target) return;
     deletingCollection = true;
-    const api = target.kind === 'notes' ? window.maple.noteCollections : window.maple.collections;
+    const api = target.kind === 'notes' ? window.ziegel.noteCollections : window.ziegel.collections;
     await workbench.run(async () => {
       await api.delete(target.collection.id);
       confirmCollectionDelete = false;
@@ -256,7 +256,7 @@
     if (!target) return;
     deletingNote = true;
     await workbench.run(async () => {
-      await window.maple.notes.delete(target.path);
+      await window.ziegel.notes.delete(target.path);
       confirmNoteDelete = false;
       workbench.notify('Note deleted', 'success');
     });
@@ -274,7 +274,7 @@
           parentFolder === 'typst'
             ? normalizeTypstFilePath(value)
             : normalizeTypstChildPath(parentFolder, value, 'typst');
-        const file = await window.maple.typst.create(target);
+        const file = await window.ziegel.typst.create(target);
         workbench.openTab({ kind: 'typst', filePath: file.path });
         return true;
       },
@@ -289,7 +289,7 @@
       '',
       async (value) => {
         const target = normalizeTypstChildPath(parentFolder, value, 'folder');
-        await window.maple.typst.createFolder(target);
+        await window.ziegel.typst.createFolder(target);
         return true;
       },
     );

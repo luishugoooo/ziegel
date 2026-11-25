@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listOpenAccessPdfCandidates } from '@maple/shared';
+import { listOpenAccessPdfCandidates } from '@ziegel/shared';
 import { ConnectorServer } from '../src/main/connector-server';
 import {
   assertSafeRemoteUrl,
@@ -17,7 +17,7 @@ import type { PdfFetchStatusEvent } from '../src/shared/ipc';
 let scratch: string;
 
 beforeEach(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'maple-pdf-retrieval-test-'));
+  scratch = await mkdtemp(join(tmpdir(), 'ziegel-pdf-retrieval-test-'));
 });
 
 afterEach(async () => {

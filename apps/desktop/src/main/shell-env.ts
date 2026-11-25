@@ -5,8 +5,8 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-const PATH_START = '__MAPLE_PATH_START__';
-const PATH_END = '__MAPLE_PATH_END__';
+const PATH_START = '__ZIEGEL_PATH_START__';
+const PATH_END = '__ZIEGEL_PATH_END__';
 
 function joinPath(platform: NodeJS.Platform, ...parts: string[]): string {
   return platform === 'win32' ? win32.join(...parts) : posix.join(...parts);

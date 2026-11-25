@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { generateBibtex, sourceOpenUrl, type SourceItem } from '@maple/shared';
+  import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
@@ -74,7 +74,7 @@
         changes.collectionIds = edit.collectionIds;
       }
       if (Object.keys(changes).length) {
-        const updated = await window.maple.sources.update(initial.id, changes);
+        const updated = await window.ziegel.sources.update(initial.id, changes);
         // Leave unrelated fields for the snapshot effect to reconcile with the draft.
         for (const key of Object.keys(changes) as (keyof SourceUpdateFields)[]) {
           original = { ...original, [key]: updated[key] };
@@ -156,13 +156,13 @@
   }
 
   async function consolidate() {
-    const result = await window.maple.sources.consolidate(source.id);
+    const result = await window.ziegel.sources.consolidate(source.id);
     if (!result?.upgraded) workbench.notify('Metadata already up to date');
     else workbench.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
   }
 
   async function remove() {
-    await window.maple.sources.delete(source.id);
+    await window.ziegel.sources.delete(source.id);
     confirmDelete = false;
     workbench.notify('Source deleted', 'success');
   }
@@ -170,11 +170,11 @@
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
   <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
-    <button type="button" class="min-w-0 truncate text-left text-maple-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
+    <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
     {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
     {#if paper.pdfPath && pages.length}
       <span class="text-muted-foreground tabular-nums">
-        p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-maple-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
+        p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-ziegel-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
       </span>
     {/if}
   </div>
@@ -204,9 +204,9 @@
     <div class="flex flex-wrap gap-1 border-t pt-2">
       {#if source.pdfPath}
         <Button onclick={() => workbench.openTab({ kind: 'pdf', sourceId: source.id })}><BookOpen size={14} strokeWidth={1.75} /> Open PDF</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.openPdfExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.revealPdf(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.detachPdf(source.id); })}>Detach PDF</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.openPdfExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.revealPdf(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.detachPdf(source.id); })}>Detach PDF</Button>
       {:else}
         {@const fetchState = workbench.pdfFetchStatus[source.id]}
         {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
@@ -222,7 +222,7 @@
             <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
           </Button>
         {/if}
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.maple.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
       {/if}
       <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id, undefined, 'sibling')}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
     </div>
