@@ -3,6 +3,7 @@
     ExternalGraphNode,
     ProjectGraphNode,
     VisualCitationContext,
+    VisualCitationGraph,
     VisualCitationNode,
   } from '@maple/shared';
   import {
@@ -49,6 +50,11 @@
 
   let collectionId = $state('');
   let thresholdOverride = $state<number | null>(null);
+  let thresholdAfterPromotion = $state.raw<{
+    collectionId: string;
+    roleFilter: GraphRoleFilter;
+    value: number;
+  }>();
   let roleFilter = $state<GraphRoleFilter>('all');
   let sizeMode = $state<GraphSizeMode>('local');
   let searchQuery = $state('');
@@ -56,14 +62,15 @@
 
   let selectedId = $state<string | null>(null);
   let hoveredId = $state<string | null>(null);
-  let promotingId = $state<string | null>(null);
+  let promotion = $state.raw<{
+    id: string;
+    graph: VisualCitationGraph;
+  } | null>(null);
+  let awaitingPromotedId = $state<string | null>(null);
 
   let camera = $state<CameraTransform>({ x: 0, y: 0, scale: 1 });
   let cameraInitialized = false;
-  let positionsById = new Map<string, { x: number; y: number }>();
-  type PromotedPosition = { id: string; x: number; y: number };
-  let promotedPosition = $state.raw<PromotedPosition>();
-  let appliedPromotion: PromotedPosition | undefined;
+  const positionsById = new Map<string, { x: number; y: number }>();
 
   let draggingNode = $state(false);
   let pointerGesture: {
@@ -78,7 +85,7 @@
   let contextsByFromSource = $state<Record<string, VisualCitationContext[]>>({});
   let contextSeq = 0;
 
-  let graph = $derived(workbench.visualCitationGraph);
+  let graph = $derived(promotion?.graph ?? workbench.visualCitationGraph);
   let collections = $derived(workbench.snapshot?.project.collections ?? []);
   let projectSources = $derived(
     new Map(
@@ -88,10 +95,16 @@
   let enrichmentStatus = $derived(workbench.citationEnrichmentStatus);
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
 
-  let effectiveThreshold = $derived(
-    thresholdOverride ??
-      defaultExternalThreshold(graph, collectionId, roleFilter),
-  );
+  let effectiveThreshold = $derived.by(() => {
+    if (thresholdOverride !== null) return thresholdOverride;
+    if (
+      thresholdAfterPromotion?.collectionId === collectionId &&
+      thresholdAfterPromotion.roleFilter === roleFilter
+    ) {
+      return thresholdAfterPromotion.value;
+    }
+    return defaultExternalThreshold(graph, collectionId, roleFilter);
+  });
 
   let hasDerivativeNodes = $derived(
     Boolean(
@@ -123,26 +136,15 @@
         similarityEdges: [],
       };
     }
-    const promotion = promotedPosition;
-    if (
-      promotion &&
-      promotion !== appliedPromotion &&
-      graph.nodes.some(({ id }) => id === promotion.id)
-    ) {
-      positionsById.set(promotion.id, promotion);
-      appliedPromotion = promotion;
-    }
     const next = computeGraphLayout(
       graph,
       { ...graphFilter, pinnedNodeId },
       sizeMode,
       positionsById,
     );
-    const updated = new Map<string, { x: number; y: number }>();
     for (const item of next.nodes) {
-      updated.set(item.id, { x: item.x, y: item.y });
+      positionsById.set(item.id, { x: item.x, y: item.y });
     }
-    positionsById = updated;
     return next;
   });
 
@@ -240,7 +242,12 @@
 
   // Clear selection if selected node vanished from the graph entirely.
   $effect(() => {
-    if (selectedId && graph && !graph.nodes.some((n) => n.id === selectedId)) {
+    if (!selectedId || !graph) return;
+    const present = graph.nodes.some((node) => node.id === selectedId);
+    // A background refresh can supersede the import's own graph request.
+    if (selectedId === awaitingPromotedId) {
+      if (present) awaitingPromotedId = null;
+    } else if (!present) {
       selectedId = null;
     }
   });
@@ -403,19 +410,30 @@
   }
 
   async function promoteExternal(node: ExternalGraphNode) {
-    if (promotingId) return;
-    promotingId = node.id;
-    const priorPos = positionsById.get(node.id);
+    if (promotion || !graph) return;
+    // Project updates can refresh the graph before the import returns its source ID.
+    promotion = { id: node.id, graph };
     try {
       const result = await workbench.promoteGraphNode(node.importPayload);
       if (result) {
-        if (priorPos) {
-          promotedPosition = { id: result.source.id, ...priorPos };
+        const id = result.source.id;
+        const position = positionsById.get(node.id);
+        if (position && !positionsById.has(id)) {
+          positionsById.set(id, position);
         }
-        selectedId = result.source.id;
+        // A change in graph density can otherwise hide papers in the current view.
+        thresholdAfterPromotion = {
+          collectionId,
+          roleFilter,
+          value: effectiveThreshold,
+        };
+        if (selectedId === node.id) {
+          awaitingPromotedId = id;
+          selectedId = id;
+        }
       }
     } finally {
-      promotingId = null;
+      promotion = null;
     }
   }
 
@@ -717,10 +735,10 @@
               <Button
                 size="sm"
                 variant="default"
-                disabled={promotingId === ext.id}
+                disabled={promotion !== null}
                 onclick={() => void promoteExternal(ext)}
               >
-                {#if promotingId === ext.id}
+                {#if promotion?.id === ext.id}
                   <LoaderCircle size={12} class="animate-spin" /> Adding…
                 {:else}
                   <Plus size={12} strokeWidth={1.75} /> Add to project

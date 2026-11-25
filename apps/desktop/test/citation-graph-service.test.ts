@@ -217,7 +217,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(ch2.created).toBe(true);
   expect(ch2.source.id).not.toBe(ch1.source.id);
 
-  // Layout preserves position when external node promotes to project node.
+  // Promotion preserves both the imported paper and its neighbors as new nodes appear.
   const beforeLayout = computeGraphLayout(
     graph,
     { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },
@@ -225,17 +225,46 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   );
   const extPos = beforeLayout.nodeById.get(missing.id);
   if (!extPos) throw new Error('expected external layout position');
+  const seedPos = beforeLayout.nodeById.get(imported.source.id);
+  if (!seedPos) throw new Error('expected seed layout position');
   const afterGraph = await semantic.getVisualCitationGraph();
   if (!afterGraph) throw new Error('expected graph after promotion');
   expect(afterGraph).not.toBe(graph);
+  const positions = new Map(
+    beforeLayout.nodes.map(({ id, x, y }) => [id, { x, y }]),
+  );
+  positions.set(first.source.id, { x: extPos.x, y: extPos.y });
   const afterLayout = computeGraphLayout(
     afterGraph,
-    { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },
+    filters,
     'local',
-    new Map(beforeLayout.nodes.map((n) => [n.id, { x: n.x, y: n.y }])),
-    new Map([[first.source.id, { x: extPos.x, y: extPos.y }]]),
+    positions,
   );
-  expect(afterLayout.nodeById.get(first.source.id)?.node.kind).toBe('project');
+  expect(afterLayout.nodeById.get(first.source.id)).toMatchObject({
+    node: { kind: 'project' },
+    x: extPos.x,
+    y: extPos.y,
+  });
+  expect(afterLayout.nodeById.get(imported.source.id)).toMatchObject({
+    x: seedPos.x,
+    y: seedPos.y,
+  });
+
+  // Imports are unfiled. Keep the selected paper visible in a collection view.
+  const scopedFilters = { ...filters, collectionId: 'collection' };
+  const pinnedNodeId = getPinnedNodeId(
+    afterGraph,
+    scopedFilters,
+    first.source.id,
+  );
+  const scopedLayout = computeGraphLayout(
+    afterGraph,
+    { ...scopedFilters, pinnedNodeId },
+    'local',
+    positions,
+  );
+  expect(scopedLayout.nodes.map(({ id }) => id)).toEqual([first.source.id]);
+  expect(scopedLayout.nodes[0]).toMatchObject({ x: extPos.x, y: extPos.y });
 
   // Switching project prevents a stale click from writing into Project B.
   await projects.createProject(join(dir, 'proj-b'), 'Project B');

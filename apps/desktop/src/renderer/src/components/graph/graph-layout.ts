@@ -205,7 +205,13 @@ export function getPinnedNodeId(
 ): string | null {
   if (!graph || !selectedId) return null;
   const node = graph.nodes.find(({ id }) => id === selectedId);
-  if (node?.kind !== 'external') return null;
+  if (!node) return null;
+  if (node.kind === 'project') {
+    return options.collectionId &&
+      !node.collectionIds.includes(options.collectionId)
+      ? node.id
+      : null;
+  }
   const scope = scopedProjectIds(graph, options.collectionId);
   const links = externalScopedLinkCount(node, scope, options.roleFilter);
   return matchesExternalFilter(node, options, links) ? null : node.id;
@@ -227,7 +233,7 @@ export function filterVisualGraph(
 
   for (const node of graph.nodes) {
     if (node.kind === 'project') {
-      if (!scope.has(node.id)) continue;
+      if (!scope.has(node.id) && node.id !== options.pinnedNodeId) continue;
       visibleNodes.push(node);
       visibleIds.add(node.id);
       continue;
@@ -300,7 +306,6 @@ export function computeGraphLayout(
   filter: GraphFilterOptions,
   sizeMode: GraphSizeMode,
   previousPositions?: ReadonlyMap<string, { x: number; y: number }>,
-  aliasPositions?: ReadonlyMap<string, { x: number; y: number }>,
 ): GraphLayoutResult {
   const { nodes, edges, similarityEdges, scopedDegreeById } = filterVisualGraph(
     graph,
@@ -331,10 +336,12 @@ export function computeGraphLayout(
   const simNodes: SimNode[] = nodes.map((node, index) => {
     const degree = scopedDegreeById.get(node.id) ?? 0;
     const radius = nodeRadius(node, degree, sizeMode);
-    let pos = previousPositions?.get(node.id) ?? aliasPositions?.get(node.id);
+    let pos = previousPositions?.get(node.id);
     if (pos) {
       preservedCount++;
-    } else if (previousPositions?.size) {
+      return { id: node.id, radius, x: pos.x, y: pos.y, fx: pos.x, fy: pos.y };
+    }
+    if (previousPositions?.size) {
       let sumX = 0;
       let sumY = 0;
       let count = 0;
@@ -362,6 +369,31 @@ export function computeGraphLayout(
     return { id: node.id, radius, x: pos.x, y: pos.y };
   });
 
+  if (preservedCount < simNodes.length) {
+    const ticks = preservedCount >= simNodes.length * 0.5 ? 45 : 130;
+    settleNewNodes(simNodes, edges, similarityEdges, ticks);
+  }
+
+  const layoutNodes: LayoutNode[] = nodes.map((node, index) => ({
+    id: node.id,
+    node,
+    x: Number.isFinite(simNodes[index].x) ? simNodes[index].x : 0,
+    y: Number.isFinite(simNodes[index].y) ? simNodes[index].y : 0,
+    radius: simNodes[index].radius,
+    scopedDegree: scopedDegreeById.get(node.id) ?? 0,
+    shortLabel: formatShortLabel(node),
+  }));
+  const nodeById = new Map(layoutNodes.map((entry) => [entry.id, entry]));
+
+  return { nodes: layoutNodes, nodeById, edges, similarityEdges };
+}
+
+function settleNewNodes(
+  simNodes: SimNode[],
+  edges: VisualCitationEdge[],
+  similarityEdges: VisualSimilarityEdge[],
+  ticks: number,
+) {
   // Combine similarity & direct citation links for force positioning.
   const orderedPair = (left: string, right: string): [string, string] =>
     left < right ? [left, right] : [right, left];
@@ -411,23 +443,7 @@ export function computeGraphLayout(
     .force('x', forceX<SimNode>(0).strength(0.035))
     .force('y', forceY<SimNode>(0).strength(0.035));
 
-  // Pre-tick synchronously in a bounded budget so opening feels settled and instant.
-  const ticks =
-    preservedCount > 0 && preservedCount >= simNodes.length * 0.5 ? 45 : 130;
   simulation.tick(ticks);
-
-  const layoutNodes: LayoutNode[] = nodes.map((node, index) => ({
-    id: node.id,
-    node,
-    x: Number.isFinite(simNodes[index].x) ? simNodes[index].x : 0,
-    y: Number.isFinite(simNodes[index].y) ? simNodes[index].y : 0,
-    radius: simNodes[index].radius,
-    scopedDegree: scopedDegreeById.get(node.id) ?? 0,
-    shortLabel: formatShortLabel(node),
-  }));
-  const nodeById = new Map(layoutNodes.map((entry) => [entry.id, entry]));
-
-  return { nodes: layoutNodes, nodeById, edges, similarityEdges };
 }
 
 export function fitCameraToLayout(
