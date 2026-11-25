@@ -65,10 +65,14 @@
   let promotedPosition = $state.raw<PromotedPosition>();
   let appliedPromotion: PromotedPosition | undefined;
 
-  let draggingNode = $state.raw<LayoutNode | null>(null);
-  let panning = false;
-  let pointerMoved = false;
-  let lastPointer = { x: 0, y: 0 };
+  let draggingNode = $state(false);
+  let pointerGesture: {
+    pointerId: number;
+    nodeId: string | null;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null = null;
 
   let contextLoading = $state(false);
   let contextsByFromSource = $state<Record<string, VisualCitationContext[]>>({});
@@ -313,69 +317,65 @@
     }
   }
 
-  function handlePointerDown(event: PointerEvent) {
-    if (event.button !== 0 || !canvas) return;
+  function nodeAtPointer(event: MouseEvent) {
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const sx = event.clientX - rect.left;
-    const sy = event.clientY - rect.top;
-    const world = screenToWorld(sx, sy, camera);
-    const hit = hitTestLayoutNode(layout.nodes, world.x, world.y, camera.scale);
-    lastPointer = { x: event.clientX, y: event.clientY };
-    pointerMoved = false;
+    const world = screenToWorld(
+      event.clientX - rect.left,
+      event.clientY - rect.top,
+      camera,
+    );
+    return hitTestLayoutNode(layout.nodes, world.x, world.y, camera.scale);
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (event.button !== 0 || !canvas || pointerGesture) return;
+    pointerGesture = {
+      pointerId: event.pointerId,
+      nodeId: nodeAtPointer(event)?.id ?? null,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
     canvas.setPointerCapture(event.pointerId);
-    if (hit) {
-      draggingNode = hit;
-    } else {
-      panning = true;
-    }
   }
 
   function handlePointerMove(event: PointerEvent) {
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = event.clientX - rect.left;
-    const sy = event.clientY - rect.top;
-    const dx = event.clientX - lastPointer.x;
-    const dy = event.clientY - lastPointer.y;
-    if (Math.hypot(dx, dy) > 2) pointerMoved = true;
+    const gesture = pointerGesture;
+    if (!gesture) {
+      hoveredId = nodeAtPointer(event)?.id ?? null;
+      return;
+    }
+    if (gesture.pointerId !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    // Keep measuring from pointer-down until there is enough movement to drag.
+    if (!gesture.moved && Math.hypot(dx, dy) <= 2) return;
+    gesture.moved = true;
+    gesture.x = event.clientX;
+    gesture.y = event.clientY;
 
-    if (draggingNode) {
-      const world = screenToWorld(sx, sy, camera);
-      draggingNode.x = world.x;
-      draggingNode.y = world.y;
-      positionsById.set(draggingNode.id, { x: world.x, y: world.y });
-      camera = { ...camera };
-      lastPointer = { x: event.clientX, y: event.clientY };
+    if (gesture.nodeId === null) {
+      camera = { ...camera, x: camera.x + dx, y: camera.y + dy };
       return;
     }
-    if (panning) {
-      camera = {
-        ...camera,
-        x: camera.x + dx,
-        y: camera.y + dy,
-      };
-      lastPointer = { x: event.clientX, y: event.clientY };
-      return;
-    }
-    const world = screenToWorld(sx, sy, camera);
-    const hit = hitTestLayoutNode(layout.nodes, world.x, world.y, camera.scale);
-    hoveredId = hit?.id ?? null;
+    const node = layout.nodeById.get(gesture.nodeId);
+    if (!node) return;
+    draggingNode = true;
+    node.x += dx / camera.scale;
+    node.y += dy / camera.scale;
+    positionsById.set(node.id, { x: node.x, y: node.y });
+    camera = { ...camera };
   }
 
-  function handlePointerUp(event: PointerEvent) {
-    if (!canvas) return;
-    if (canvas.hasPointerCapture(event.pointerId)) {
-      canvas.releasePointerCapture(event.pointerId);
+  function finishPointerGesture(event: PointerEvent) {
+    const gesture = pointerGesture;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (event.type === 'pointerup' && !gesture.moved) {
+      selectedId = gesture.nodeId;
     }
-    if (!pointerMoved) {
-      if (draggingNode) {
-        selectedId = draggingNode.id;
-      } else if (panning) {
-        selectedId = null;
-      }
-    }
-    draggingNode = null;
-    panning = false;
+    pointerGesture = null;
+    draggingNode = false;
   }
 
   function handleWheel(event: WheelEvent) {
@@ -395,14 +395,7 @@
   }
 
   function handleDoubleClick(event: MouseEvent) {
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const world = screenToWorld(
-      event.clientX - rect.left,
-      event.clientY - rect.top,
-      camera,
-    );
-    const hit = hitTestLayoutNode(layout.nodes, world.x, world.y, camera.scale);
+    const hit = nodeAtPointer(event);
     if (hit?.node.kind === 'project') {
       const source = projectSources.get(hit.node.sourceId);
       if (source) workbench.openSource(source, { target: 'sibling' });
@@ -645,8 +638,9 @@
           )}
           onpointerdown={handlePointerDown}
           onpointermove={handlePointerMove}
-          onpointerup={handlePointerUp}
-          onpointercancel={handlePointerUp}
+          onpointerup={finishPointerGesture}
+          onpointercancel={finishPointerGesture}
+          onlostpointercapture={finishPointerGesture}
           onwheel={handleWheel}
           ondblclick={handleDoubleClick}
         ></canvas>
