@@ -183,6 +183,7 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
+      if (quitting) return;
       installApplicationMenu();
       const registryDir = app.getPath('userData');
       const defaultProjectsDir = join(app.getPath('documents'), 'Ziegel');
@@ -198,7 +199,6 @@ if (!app.requestSingleInstanceLock()) {
         getManagedModelsDir: () => toolchains.getInstalledNoscoModelsDir(),
         resourcesPath: process.resourcesPath,
       });
-      if (quitting) return;
       const bundle = {
         isPackaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
@@ -283,6 +283,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       embeddingIndex = embeddings;
       const connectorToken = await settings.ensureConnectorToken();
+      if (quitting) return;
       connector = new ConnectorServer(projects, {
         version: app.getVersion(),
         authToken: connectorToken,
@@ -336,48 +337,33 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  let shutdown: Promise<void> | undefined;
-  let shutdownDone = false;
-  let signalReceived = false;
-  const shutdownAndQuit = () => {
-    if (shutdown) return;
+  const shutdownAndExit = async () => {
+    if (quitting) return;
     quitting = true;
-    connector?.closeNow();
-    tinymistLsp?.dispose();
-    previewProxy?.dispose();
-    typst?.dispose();
-    citationEnrichmentService?.dispose();
-    let deadline: ReturnType<typeof setTimeout>;
-    const timeout = new Promise<void>((resolve) => {
-      deadline = setTimeout(resolve, 2500).unref();
-    });
-    shutdown = Promise.race([
-      Promise.resolve(embeddingIndex?.dispose()).catch(() => {}),
-      timeout,
-    ]).finally(() => {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      connector?.closeNow();
+      tinymistLsp?.dispose();
+      previewProxy?.dispose();
+      typst?.dispose();
+      citationEnrichmentService?.dispose();
+      const timeout = new Promise<void>((resolve) => {
+        deadline = setTimeout(resolve, 2500);
+      });
+      await Promise.race([embeddingIndex?.dispose(), timeout]);
+    } catch (error) {
+      console.warn('Ziegel shutdown:', error);
+    } finally {
       clearTimeout(deadline);
-      shutdownDone = true;
-      if (signalReceived) {
-        for (const window of BrowserWindow.getAllWindows()) window.destroy();
-      }
-      app.quit();
-    });
-  };
-  app.on('before-quit', (event) => {
-    if (shutdownDone) return;
-    event.preventDefault();
-    shutdownAndQuit();
-  });
-
-  const quitFromSignal = () => {
-    signalReceived = true;
-    if (shutdownDone) {
-      for (const window of BrowserWindow.getAllWindows()) window.destroy();
-      app.quit();
-    } else {
-      shutdownAndQuit();
+      app.exit(0);
     }
   };
-  process.once('SIGTERM', quitFromSignal);
-  process.once('SIGINT', quitFromSignal);
+  app.on('will-quit', (event) => {
+    // Electron has closed the windows. Finish cleanup without restarting quit.
+    event.preventDefault();
+    void shutdownAndExit();
+  });
+
+  process.once('SIGTERM', shutdownAndExit);
+  process.once('SIGINT', shutdownAndExit);
 }
