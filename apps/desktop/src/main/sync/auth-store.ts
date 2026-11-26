@@ -4,9 +4,9 @@ import type { BearerSession } from '@ziegel-app/sync-protocol';
 import { atomicWrite, isMissing } from '../project-files';
 
 export interface SecretCipher {
-  isEncryptionAvailable(): boolean;
-  encryptString(value: string): Buffer;
-  decryptString(value: Buffer): string;
+  isEncryptionAvailable(): Promise<boolean> | boolean;
+  encryptString(value: string): Promise<Buffer> | Buffer;
+  decryptString(value: Buffer): Promise<string> | string;
 }
 
 export interface SyncCredential extends BearerSession {
@@ -24,8 +24,8 @@ export class SyncAuthStore {
     this.path = join(userDataDir, 'sync-account.json');
   }
 
-  private assertEncryption() {
-    if (!this.cipher.isEncryptionAvailable())
+  private async assertEncryption() {
+    if (!(await this.cipher.isEncryptionAvailable()))
       throw new Error('Sync requires an available system credential store.');
   }
 
@@ -36,10 +36,12 @@ export class SyncAuthStore {
         await readFile(this.path, 'utf8'),
       ) as SyncCredential;
       if (!(Date.parse(session.expiresAt) > Date.now())) return;
-      this.assertEncryption();
+      await this.assertEncryption();
       return {
         ...session,
-        token: this.cipher.decryptString(Buffer.from(session.token, 'base64')),
+        token: await this.cipher.decryptString(
+          Buffer.from(session.token, 'base64'),
+        ),
       };
     } catch (error) {
       if (!isMissing(error)) throw error;
@@ -47,14 +49,21 @@ export class SyncAuthStore {
   }
 
   save(session: SyncCredential) {
-    this.assertEncryption();
-    const token = this.cipher.encryptString(session.token).toString('base64');
-    return this.write(() =>
-      atomicWrite(this.path, JSON.stringify({ ...session, token }), 0o600, {
-        durable: true,
-        validate: async () => {},
-      }),
-    );
+    return this.write(async () => {
+      await this.assertEncryption();
+      const token = (await this.cipher.encryptString(session.token)).toString(
+        'base64',
+      );
+      await atomicWrite(
+        this.path,
+        JSON.stringify({ ...session, token }),
+        0o600,
+        {
+          durable: true,
+          validate: async () => {},
+        },
+      );
+    });
   }
 
   clear() {

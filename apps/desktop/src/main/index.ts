@@ -398,12 +398,13 @@ if (!app.requestSingleInstanceLock()) {
         manager: projects,
         settings,
         authStore: new SyncAuthStore(registryDir, {
-          isEncryptionAvailable: () =>
-            safeStorage.isEncryptionAvailable() &&
+          isEncryptionAvailable: async () =>
+            (await safeStorage.isAsyncEncryptionAvailable()) &&
             (process.platform !== 'linux' ||
               safeStorage.getSelectedStorageBackend() !== 'basic_text'),
-          encryptString: (value) => safeStorage.encryptString(value),
-          decryptString: (value) => safeStorage.decryptString(value),
+          encryptString: (value) => safeStorage.encryptStringAsync(value),
+          decryptString: async (value) =>
+            (await safeStorage.decryptStringAsync(value)).result,
         }),
         getProjectsDir: async () =>
           (await settings.get()).projectsDir ?? defaultProjectsDir,
