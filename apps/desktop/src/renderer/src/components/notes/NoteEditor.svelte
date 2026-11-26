@@ -290,6 +290,7 @@
   $effect(() => {
     const path = notePath;
     const node = host;
+    const linkedRemoteId = workbench.syncStatus.remoteProjectId;
     void revision;
     if (!node) return;
     let active = true;
@@ -466,9 +467,32 @@
     untrack(() => onDirtyChange?.(false));
 
     void (async () => {
-      const opened = await window.ziegel.sync
-        ?.openMirror?.(path)
-        .catch(() => null);
+      const bufferedDeltas: Array<{ docId: string; delta: Uint8Array }> = [];
+      const bufferedEphemeral: Array<{ docId: string; payload: Uint8Array }> =
+        [];
+      if (linkedRemoteId) {
+        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
+          if (!active) return;
+          if (mirror) {
+            if (event.docId === mirror.docId)
+              mirror.applyRemoteDelta(event.delta);
+          } else {
+            bufferedDeltas.push(event);
+          }
+        });
+        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (!active) return;
+          if (mirror) {
+            if (event.docId === mirror.docId)
+              mirror.applyRemoteEphemeral(event.payload);
+          } else {
+            bufferedEphemeral.push(event);
+          }
+        });
+      }
+      const opened = linkedRemoteId
+        ? await window.ziegel.sync?.openMirror?.(path).catch(() => null)
+        : null;
       if (!active) return;
       if (opened) {
         const instance = createCollabMirror({
@@ -483,6 +507,11 @@
             void window.ziegel.sync
               .sendEphemeral(opened.docId, payload)
               .catch(() => {});
+          },
+          onError: () => {
+            if (!active || !workbench.syncStatus.remoteProjectId) return;
+            status = 'error';
+            onNotify?.('Could not save synced note changes.', 'error');
           },
           onRemoteTextApplied: (nextText) => {
             if (!active) return;
@@ -507,25 +536,28 @@
           effects: collabCompartment.reconfigure(instance.extension),
         });
         applyContent(view, instance.getText().replace(/\r\n?/g, '\n'));
-        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
-          if (active && event.docId === opened.docId) {
+        for (const event of bufferedDeltas) {
+          if (event.docId === opened.docId)
             instance.applyRemoteDelta(event.delta);
-          }
-        });
-        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
-          if (active && event.docId === opened.docId) {
+        }
+        for (const event of bufferedEphemeral) {
+          if (event.docId === opened.docId)
             instance.applyRemoteEphemeral(event.payload);
-          }
-        });
+        }
         offSyncStatus = window.ziegel.events.onSyncStatusUpdated?.((next) => {
           if (!active) return;
           instance.setReadOnly(
             next.role === 'viewer' ||
               next.state === 'fenced-update-required' ||
-              next.state === 'paused',
+              next.state === 'paused' ||
+              next.state === 'revoked',
           );
         });
       } else {
+        offTextDelta?.();
+        offTextDelta = undefined;
+        offEphemeral?.();
+        offEphemeral = undefined;
         const initial = await window.ziegel.notes.read(path);
         if (!active) return;
         accept(initial);
@@ -548,7 +580,7 @@
       offTextDelta?.();
       offEphemeral?.();
       offSyncStatus?.();
-      mirror?.destroy();
+      void mirror?.destroy();
       if (collabMirror === mirror) collabMirror = undefined;
       unregisterNoteEditor();
       resizeObserver.disconnect();

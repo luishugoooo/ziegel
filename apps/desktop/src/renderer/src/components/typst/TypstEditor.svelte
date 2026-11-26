@@ -126,6 +126,7 @@
   $effect(() => {
     const path = filePath;
     const node = host;
+    const linkedRemoteId = workbench.syncStatus.remoteProjectId;
     void revision;
     if (!node) return;
     ready = false;
@@ -346,9 +347,32 @@
     void (async () => {
       await previousClose;
       if (!active || !isCurrentProject()) return;
-      const openedMirror = await window.ziegel.sync
-        ?.openMirror?.(path)
-        .catch(() => null);
+      const bufferedDeltas: Array<{ docId: string; delta: Uint8Array }> = [];
+      const bufferedEphemeral: Array<{ docId: string; payload: Uint8Array }> =
+        [];
+      if (linkedRemoteId) {
+        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
+          if (!active) return;
+          if (mirror) {
+            if (event.docId === mirror.docId)
+              mirror.applyRemoteDelta(event.delta);
+          } else {
+            bufferedDeltas.push(event);
+          }
+        });
+        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (!active) return;
+          if (mirror) {
+            if (event.docId === mirror.docId)
+              mirror.applyRemoteEphemeral(event.payload);
+          } else {
+            bufferedEphemeral.push(event);
+          }
+        });
+      }
+      const openedMirror = linkedRemoteId
+        ? await window.ziegel.sync?.openMirror?.(path).catch(() => null)
+        : null;
       if (!active || !isCurrentProject()) return;
       let initialContent: string;
       let selection: { anchor: number; head: number } | undefined;
@@ -364,6 +388,15 @@
             void window.ziegel.sync
               .sendEphemeral(openedMirror.docId, payload)
               .catch(() => {});
+          },
+          onError: () => {
+            if (
+              !active ||
+              !isCurrentProject() ||
+              !workbench.syncStatus.remoteProjectId
+            )
+              return;
+            onNotify?.('Could not save synced Typst changes.', 'error');
           },
           onRemoteTextApplied: (nextText) => {
             if (!active || !isCurrentProject()) return;
@@ -391,25 +424,29 @@
             Transaction.userEvent.of('ziegel.load'),
           ],
         });
-        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
-          if (active && event.docId === openedMirror.docId) {
+        for (const event of bufferedDeltas) {
+          if (event.docId === openedMirror.docId)
             instance.applyRemoteDelta(event.delta);
-          }
-        });
-        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
-          if (active && event.docId === openedMirror.docId) {
+        }
+        for (const event of bufferedEphemeral) {
+          if (event.docId === openedMirror.docId)
             instance.applyRemoteEphemeral(event.payload);
-          }
-        });
+        }
+        initialContent = view.state.doc.toString();
         offSyncStatus = window.ziegel.events.onSyncStatusUpdated?.((next) => {
           if (!active) return;
           instance.setReadOnly(
             next.role === 'viewer' ||
               next.state === 'fenced-update-required' ||
-              next.state === 'paused',
+              next.state === 'paused' ||
+              next.state === 'revoked',
           );
         });
       } else {
+        offTextDelta?.();
+        offTextDelta = undefined;
+        offEphemeral?.();
+        offEphemeral = undefined;
         const contents = await api.read(path);
         if (!active || !isCurrentProject()) return;
         const diskContent = contents.replace(/\r\n?/g, '\n');
@@ -442,13 +479,14 @@
       offTextDelta?.();
       offEphemeral?.();
       offSyncStatus?.();
-      mirror?.destroy();
+      const mirrorFlushed = mirror?.destroy() ?? Promise.resolve();
       clearTimeout(scrollTimer);
       unregister();
       if (isCurrentProject()) {
         if (saveSuppressed) {
           controller.discard();
-          const closing = pending
+          const closing = mirrorFlushed
+            .then(() => pending)
             .then(async () => {
               if (opened && isCurrentProject()) await api.lspClose(path);
             })
@@ -461,7 +499,7 @@
         } else {
           const flushed = controller.flush();
           controller.close();
-          const closing = flushed.then(async () => {
+          const closing = Promise.all([mirrorFlushed, flushed]).then(async () => {
             await pending;
             if (opened && isCurrentProject()) await api.lspClose(path);
           }).catch(console.error);

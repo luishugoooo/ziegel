@@ -417,7 +417,7 @@ export class LocalSyncSession {
       await this.storage.saveProjectedHashes(hashes);
       return entryPath.startsWith('notes/')
         ? { refreshNotePaths: [entryPath] }
-        : { typstChanged: true };
+        : undefined;
     });
     if (outDelta) onBroadcast?.(outDelta);
   }
@@ -724,6 +724,15 @@ export class LocalSyncSession {
       diffSource(this.meta, manifest, old, undefined);
     if (oldSources.size) paths.add(REFERENCES_FILE_PATH);
     if (!(await this.confirmGitState(versions, paths))) return;
+    const textDeltas = this.collectTextDeltas(versions);
+    if (await this.persist(versions)) {
+      await this.recordLocalProjection(paths, data);
+      this.emitTextDeltas(textDeltas);
+    }
+    this.managerData = structuredClone(data);
+  }
+
+  private collectTextDeltas(versions: Versions) {
     const textDeltas: Array<{ docId: string; delta: Uint8Array }> = [];
     for (const [doc, version] of versions) {
       if (
@@ -736,18 +745,20 @@ export class LocalSyncSession {
         });
       }
     }
-    if (await this.persist(versions)) {
-      await this.recordLocalProjection(paths, data);
-      for (const item of textDeltas) {
-        this.emit({
-          type: 'text-delta',
-          projectId: this.projectId,
-          docId: item.docId,
-          delta: item.delta,
-        });
-      }
+    return textDeltas;
+  }
+
+  private emitTextDeltas(
+    textDeltas: ReadonlyArray<{ docId: string; delta: Uint8Array }>,
+  ) {
+    for (const item of textDeltas) {
+      this.emit({
+        type: 'text-delta',
+        projectId: this.projectId,
+        docId: item.docId,
+        delta: item.delta,
+      });
     }
-    this.managerData = structuredClone(data);
   }
 
   private async recordLocalProjection(paths: Set<string>, data: ProjectData) {
@@ -998,7 +1009,8 @@ export class LocalSyncSession {
         note.noteCollectionIds,
       );
     }
-    await this.persist(versions);
+    const textDeltas = this.collectTextDeltas(versions);
+    if (await this.persist(versions)) this.emitTextDeltas(textDeltas);
     for (const [id, next] of mergedSourceIds)
       this.warn({
         kind: 'source',
@@ -1019,7 +1031,9 @@ export class LocalSyncSession {
     const versions: Versions = new Map();
     const ingested = await this.ingest(versions, paths);
     if (!(await this.confirmGitState(versions, paths))) return;
+    const textDeltas = this.collectTextDeltas(versions);
     if (!(await this.persist(versions))) return;
+    this.emitTextDeltas(textDeltas);
     await this.reconcileOfflineMerges();
     return this.project(false, ingested);
   }

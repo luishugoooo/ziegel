@@ -222,6 +222,7 @@
     let alive = true;
     let client: ReturnType<typeof createPdfPresenceClient> | undefined;
     let offEphemeral: (() => void) | undefined;
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     void window.ziegel.sync
       ?.getAccount()
       .then((account) => {
@@ -243,10 +244,16 @@
           client.applyRemote(event.payload);
           remoteViewers = client.getViewersForSource(id);
         });
+        heartbeatTimer = setInterval(() => {
+          if (!alive || !client) return;
+          client.setViewing(id, untrack(() => pageNumber));
+          remoteViewers = client.getViewersForSource(id);
+        }, 15_000);
       })
       .catch(() => {});
     return () => {
       alive = false;
+      clearInterval(heartbeatTimer);
       offEphemeral?.();
       client?.clear();
       if (activePdfPresence === client) activePdfPresence = undefined;

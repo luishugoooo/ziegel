@@ -360,7 +360,7 @@
               <option value="viewer">Viewer</option>
             </select>
             <Button
-              variant="default"
+              variant={status.state === 'paused' ? 'outline' : 'default'}
               class="ml-auto gap-1.5"
               disabled={busy}
               onclick={() => void run(copyInviteLink)}
@@ -420,10 +420,16 @@
                       value={member.role}
                       disabled={busy}
                       onchange={(event) => {
-                        const nextRole = event.currentTarget.value as MemberRole;
+                        const select = event.currentTarget;
+                        const nextRole = select.value as MemberRole;
                         void run(async () => {
-                          await api.updateMemberRole(member.userId, nextRole);
-                          await refreshRemoteLists();
+                          try {
+                            await api.updateMemberRole(member.userId, nextRole);
+                            await refreshRemoteLists();
+                          } catch (cause) {
+                            select.value = member.role;
+                            throw cause;
+                          }
                         });
                       }}
                     >

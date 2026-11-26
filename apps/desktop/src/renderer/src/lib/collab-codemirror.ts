@@ -145,6 +145,7 @@ export interface CollabMirrorOptions {
   onLocalDelta: (delta: Uint8Array) => void | Promise<void>;
   onLocalEphemeral: (payload: Uint8Array) => void;
   onRemoteTextApplied?: (text: string) => void;
+  onError?: (error: unknown) => void;
 }
 
 export interface CollabMirrorHandle {
@@ -157,7 +158,23 @@ export interface CollabMirrorHandle {
   setReadOnly(readOnly: boolean): void;
   getRemoteCursors(): RemoteCursorState[];
   flush(): Promise<void>;
-  destroy(): void;
+  destroy(): Promise<void>;
+}
+
+/** Maps a CodeMirror LF-normalized UTF-16 offset back to the raw LoroText offset. */
+function lfToRawIndex(raw: string, lfIndex: number): number {
+  if (!raw.includes('\r')) return lfIndex;
+  let lf = 0;
+  let rawIdx = 0;
+  while (rawIdx < raw.length && lf < lfIndex) {
+    if (raw.charCodeAt(rawIdx) === 13 && raw.charCodeAt(rawIdx + 1) === 10) {
+      rawIdx += 2;
+    } else {
+      rawIdx += 1;
+    }
+    lf += 1;
+  }
+  return rawIdx;
 }
 
 function parseCursorEntry(
@@ -202,6 +219,7 @@ export function createCollabMirror(
   let lastSentVersion: VersionVector = doc.oplogVersion();
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let labelHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let staleTimer: ReturnType<typeof setTimeout> | undefined;
   let flushChain = Promise.resolve();
   let destroyed = false;
   let isReadOnly = options.readOnly;
@@ -279,13 +297,17 @@ export function createCollabMirror(
   function sendPendingDelta(): Promise<void> {
     clearTimeout(flushTimer);
     flushTimer = undefined;
-    const current = doc.oplogVersion();
-    if (current.compare(lastSentVersion) === 0) return flushChain;
-    const delta = doc.export({ mode: 'update', from: lastSentVersion });
-    lastSentVersion = current;
-    flushChain = flushChain
-      .then(() => options.onLocalDelta(delta))
-      .catch(() => {});
+    flushChain = flushChain.then(async () => {
+      const current = doc.oplogVersion();
+      if (current.compare(lastSentVersion) === 0) return;
+      const delta = doc.export({ mode: 'update', from: lastSentVersion });
+      try {
+        await options.onLocalDelta(delta);
+        lastSentVersion = current;
+      } catch (error) {
+        if (!destroyed) options.onError?.(error);
+      }
+    });
     return flushChain;
   }
 
@@ -322,10 +344,14 @@ export function createCollabMirror(
       tr.annotation(collabRemoteAnnotation),
     );
     if (update.docChanged && !isRemote && !isReadOnly) {
+      const rawBefore = text.toString();
+      const hasCr = rawBefore.includes('\r');
       let offset = 0;
       update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        const pos = fromA + offset;
-        const delLen = toA - fromA;
+        const rawFrom = hasCr ? lfToRawIndex(rawBefore, fromA) : fromA;
+        const rawTo = hasCr ? lfToRawIndex(rawBefore, toA) : toA;
+        const pos = rawFrom + offset;
+        const delLen = rawTo - rawFrom;
         const ins = inserted.toString();
         if (delLen > 0) text.delete(pos, delLen);
         if (ins.length > 0) text.insert(pos, ins);
@@ -360,19 +386,19 @@ export function createCollabMirror(
     },
     applyRemoteDelta(delta: Uint8Array) {
       if (destroyed || delta.byteLength === 0) return;
-      // Flush any local unsent ops first so lastSentVersion doesn't swallow remote ops.
       const beforeVersion = doc.oplogVersion();
-      if (beforeVersion.compare(lastSentVersion) !== 0) {
-        void sendPendingDelta();
-      }
+      const hasUnsentLocal = beforeVersion.compare(lastSentVersion) !== 0;
       const beforeText = text.toString();
       doc.import(delta);
-      lastSentVersion = doc.oplogVersion();
+      if (!hasUnsentLocal) {
+        lastSentVersion = doc.oplogVersion();
+      }
       const afterText = text.toString();
       if (afterText === beforeText) return;
+      const normalizedAfter = afterText.replace(/\r\n?/g, '\n');
       if (attachedView) {
         const currentViewText = attachedView.state.doc.toString();
-        if (currentViewText !== afterText) {
+        if (currentViewText !== normalizedAfter) {
           const annotations: Annotation<unknown>[] = [
             collabRemoteAnnotation.of(true),
             Transaction.addToHistory.of(false),
@@ -381,13 +407,13 @@ export function createCollabMirror(
             annotations.push(options.remoteAnnotation);
           }
           attachedView.dispatch({
-            changes: editorChange(currentViewText, afterText),
+            changes: editorChange(currentViewText, normalizedAfter),
             annotations,
             effects: attachedView.scrollSnapshot(),
           });
         }
       }
-      options.onRemoteTextApplied?.(afterText);
+      options.onRemoteTextApplied?.(normalizedAfter);
     },
     applyRemoteEphemeral(payload: Uint8Array) {
       if (destroyed || payload.byteLength === 0) return;
@@ -398,6 +424,11 @@ export function createCollabMirror(
         labelHideTimer = undefined;
         refreshPresenceDecorations();
       }, 2600);
+      clearTimeout(staleTimer);
+      staleTimer = setTimeout(() => {
+        staleTimer = undefined;
+        refreshPresenceDecorations();
+      }, 30_500);
     },
     setReadOnly(readOnly: boolean) {
       isReadOnly = readOnly;
@@ -414,16 +445,18 @@ export function createCollabMirror(
       return sendPendingDelta();
     },
     destroy() {
-      if (destroyed) return;
-      void sendPendingDelta();
+      if (destroyed) return flushChain;
+      const flushing = sendPendingDelta();
       destroyed = true;
       clearTimeout(flushTimer);
       clearTimeout(labelHideTimer);
+      clearTimeout(staleTimer);
       if (options.user) {
         ephemeral.delete(clientKey);
         const encoded = ephemeral.encode(clientKey);
         if (encoded.byteLength > 0) options.onLocalEphemeral(encoded);
       }
+      return flushing;
     },
   };
 }

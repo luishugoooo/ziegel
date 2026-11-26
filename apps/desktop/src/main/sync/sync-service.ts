@@ -78,6 +78,8 @@ interface Transport {
   projection: Promise<void>;
 }
 
+const MAX_EPHEMERAL_BYTES = 8 * 1024;
+
 type DocumentListener = (docId: string, bytes: Uint8Array) => void;
 
 export class SyncService {
@@ -436,6 +438,8 @@ export class SyncService {
   }
 
   sendEphemeral(docId: string, payload: Uint8Array) {
+    if (payload.byteLength === 0 || payload.byteLength > MAX_EPHEMERAL_BYTES)
+      return;
     this.active?.transport?.client.sendEphemeral(docId, payload);
   }
 

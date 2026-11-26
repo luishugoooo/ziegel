@@ -59,8 +59,21 @@
       if (status.remoteProjectId !== next.remoteProjectId) copied = false;
       status = next;
     });
+    const offDeepLink = window.ziegel.events.onSyncDeepLink?.((event) => {
+      if (event.kind === 'auth-completed') {
+        account = event.account;
+        method = undefined;
+        code = '';
+        void run(load);
+      } else if (event.kind === 'auth-error') {
+        error = event.message;
+      }
+    });
     void run(load);
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      offDeepLink?.();
+    };
   });
 
   async function signIn() {

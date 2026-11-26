@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LoroDoc } from 'loro-crdt/base64';
@@ -192,6 +192,36 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       const hashes = await storage.loadProjectedHashes();
       expect(hashes.files['notes/draft.md']?.docId).toBe(openedA.docId);
       expect(noteEvents).toEqual([]);
+
+      // External edit on disk emits text-delta so open mirrors stay in sync
+      const externalReceived = new Promise<void>((resolve) => {
+        const off = sync.onTextDelta((docId, externalDelta) => {
+          if (docId !== openedA.docId) return;
+          mirrorB.import(externalDelta);
+          if (mirrorB.getText('text').toString().includes('from disk')) {
+            off();
+            resolve();
+          }
+        });
+      });
+      await writeFile(
+        join(projectDir, 'notes/draft.md'),
+        '# Draft\nHello world! from disk',
+        'utf8',
+      );
+      await Promise.race([
+        externalReceived,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(new Error('Timed out waiting for external text-delta')),
+            5000,
+          ),
+        ),
+      ]);
+      expect(mirrorB.getText('text').toString()).toBe(
+        '# Draft\nHello world! from disk',
+      );
     } finally {
       await sync.dispose();
     }
@@ -254,7 +284,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
 });
 
 describe('renderer collab-codemirror & PDF presence helpers', () => {
-  test('remote Loro deltas update mirror state cleanly and ephemeral cursor state round-trips', () => {
+  test('remote Loro deltas update mirror state cleanly and ephemeral cursor state round-trips', async () => {
     const base = new LoroDoc();
     base.getText('text').insert(0, 'Hello');
     base.commit();
@@ -342,7 +372,42 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
     expect(collaboratorInitials('Ada Lovelace')).toBe('AL');
     expect(collaboratorInitials('grace@navy.mil')).toBe('GR');
 
-    mirrorA.destroy();
-    mirrorB.destroy();
+    await mirrorA.destroy();
+    await mirrorB.destroy();
+  });
+
+  test('normalizes CRLF remote updates without breaking mirror state and surfaces onLocalDelta errors', async () => {
+    const base = new LoroDoc();
+    base.getText('text').insert(0, 'line1\r\nline2');
+    base.commit();
+    const snapshot = base.export({ mode: 'snapshot' });
+
+    const remoteTexts: string[] = [];
+    const errors: unknown[] = [];
+    let shouldFail = true;
+    const mirror = createCollabMirror({
+      docId: 'doc-crlf',
+      initialSnapshot: snapshot,
+      readOnly: false,
+      debounceMs: 0,
+      onLocalDelta: () => {
+        if (shouldFail) throw new Error('temporary failure');
+      },
+      onLocalEphemeral: () => {},
+      onRemoteTextApplied: (t) => remoteTexts.push(t),
+      onError: (err) => errors.push(err),
+    });
+
+    const remote = new LoroDoc();
+    remote.import(snapshot);
+    const before = remote.oplogVersion();
+    remote.getText('text').insert(12, '\r\nline3');
+    remote.commit();
+    mirror.applyRemoteDelta(remote.export({ mode: 'update', from: before }));
+    expect(remoteTexts).toEqual(['line1\nline2\nline3']);
+    expect(errors).toEqual([]);
+
+    shouldFail = false;
+    await mirror.destroy();
   });
 });
