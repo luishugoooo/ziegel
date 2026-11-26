@@ -8,7 +8,6 @@
   } from '@ziegel/shared';
   import {
     BookOpen,
-    ChevronDown,
     CircleAlert,
     ExternalLink,
     Globe,
@@ -26,6 +25,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
+  import Select from '../ui/Select.svelte';
   import { cn } from '../ui/utils';
   import {
     drawGraphCanvas,
@@ -476,48 +476,43 @@
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
   <div class="chrome flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1 text-xs">
     {#if collections.length}
-      <div class="relative flex items-center">
-        <select
-          aria-label="Filter by collection"
-          class="h-6 max-w-44 appearance-none truncate rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          bind:value={collectionId}
-        >
-          <option value="">All sources</option>
-          {#each collections as collection (collection.id)}
-            <option value={collection.id}>{collectionPath(collections, collection.id)}</option>
-          {/each}
-        </select>
-        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
-      </div>
+      <Select
+        label="Filter by collection"
+        class="h-6 w-auto max-w-44 rounded-sm border-border text-xs"
+        bind:value={collectionId}
+        options={[
+          { value: '', label: 'All sources' },
+          ...collections.map((collection) => ({
+            value: collection.id,
+            label: collectionPath(collections, collection.id),
+          })),
+        ]}
+      />
     {/if}
 
     {#if hasDerivativeNodes}
-      <div class="relative flex items-center">
-        <select
-          aria-label="Filter external paper direction"
-          class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          bind:value={roleFilter}
-        >
-          <option value="all">Prior &amp; citing</option>
-          <option value="prior">Prior works</option>
-          <option value="derivative">Citing works</option>
-        </select>
-        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
-      </div>
+      <Select
+        label="Filter external paper direction"
+        class="h-6 w-auto rounded-sm border-border text-xs"
+        bind:value={roleFilter}
+        options={[
+          { value: 'all', label: 'Prior & citing' },
+          { value: 'prior', label: 'Prior works' },
+          { value: 'derivative', label: 'Citing works' },
+        ]}
+      />
     {/if}
 
     {#if hasGlobalCounts}
-      <div class="relative flex items-center">
-        <select
-          aria-label="Node size metric"
-          class="h-6 appearance-none rounded-sm border border-border bg-background pl-2 pr-6 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          bind:value={sizeMode}
-        >
-          <option value="local">Size: Project links</option>
-          <option value="global">Size: Global citations</option>
-        </select>
-        <ChevronDown size={12} strokeWidth={1.75} class="pointer-events-none absolute right-2 text-muted-foreground" />
-      </div>
+      <Select
+        label="Node size metric"
+        class="h-6 w-auto rounded-sm border-border text-xs"
+        bind:value={sizeMode}
+        options={[
+          { value: 'local', label: 'Size: Project links' },
+          { value: 'global', label: 'Size: Global citations' },
+        ]}
+      />
     {/if}
 
     <div class="relative flex items-center">

@@ -3,6 +3,7 @@
   import { formatAssetSize, typstImageMimeType } from '../../lib/typst-tree';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
+  import Select from '../ui/Select.svelte';
 
   interface Props {
     filePath: string;
@@ -90,24 +91,25 @@
         disabled={!blobUrl}
         onclick={() => { zoom = stepZoom(percent, -1); }}
       ><Minus size={14} strokeWidth={1.75} /></button>
-      <select
-        class="h-6 w-auto shrink-0 rounded-sm px-1 hover:bg-accent"
-        aria-label="Image zoom"
+      <Select
+        label="Image zoom"
+        class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
         value={zoom === 'fit' ? 'fit' : String(zoom)}
         disabled={!blobUrl}
-        onchange={(event) => {
-          const value = event.currentTarget.value;
+        options={[
+          { value: 'fit', label: 'Fit' },
+          ...(typeof zoom === 'number' && !zoomSteps.includes(zoom)
+            ? [{ value: String(zoom), label: `${zoom}%` }]
+            : []),
+          ...zoomSteps.map((step) => ({
+            value: String(step),
+            label: `${step}%`,
+          })),
+        ]}
+        onValueChange={(value) => {
           zoom = value === 'fit' ? 'fit' : Number(value);
         }}
-      >
-        <option value="fit">Fit</option>
-        {#if typeof zoom === 'number' && !zoomSteps.includes(zoom)}
-          <option value={String(zoom)}>{zoom}%</option>
-        {/if}
-        {#each zoomSteps as step (step)}
-          <option value={String(step)}>{step}%</option>
-        {/each}
-      </select>
+      />
       <button
         type="button"
         class={icon}

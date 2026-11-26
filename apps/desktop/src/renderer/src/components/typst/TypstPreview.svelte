@@ -14,6 +14,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import Select from '../ui/Select.svelte';
 
   type HostMessagePayload = HostToPreviewMessage extends infer M
     ? M extends { source: typeof ZIEGEL_PREVIEW_SOURCE }
@@ -189,13 +190,25 @@
     <span class="whitespace-nowrap px-1 text-xs tabular-nums text-muted-foreground">{totalPages ? pageNumber : '–'} / {totalPages || '–'}</span>
     <div class="flex items-center gap-0.5 text-xs tabular-nums">
       <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))} disabled={!ready}><Minus size={14} /></button>
-      <select class="h-6 w-auto shrink-0 rounded-sm px-1 hover:bg-accent" aria-label="Preview zoom" value={zoom} onchange={(event) => changeZoom(event.currentTarget.value === 'width' ? 'width' : Number(event.currentTarget.value))} disabled={!ready}>
-        <option value="width">Fit width</option>
-        {#if typeof zoom === 'number' && !zoomSteps.some((step) => step === zoom)}
-          <option value={zoom}>{Math.round(zoom)}%</option>
-        {/if}
-        {#each zoomSteps as step (step)}<option value={step}>{step}%</option>{/each}
-      </select>
+      <Select
+        label="Preview zoom"
+        class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
+        value={String(zoom)}
+        disabled={!ready}
+        options={[
+          { value: 'width', label: 'Fit width' },
+          ...(typeof zoom === 'number' && !zoomSteps.some((step) => step === zoom)
+            ? [{ value: String(zoom), label: `${Math.round(zoom)}%` }]
+            : []),
+          ...zoomSteps.map((step) => ({
+            value: String(step),
+            label: `${step}%`,
+          })),
+        ]}
+        onValueChange={(value) => {
+          changeZoom(value === 'width' ? 'width' : Number(value));
+        }}
+      />
       <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))} disabled={!ready}><Plus size={14} /></button>
       <button type="button" class={icon} title="Fit width" aria-label="Fit width" onclick={() => changeZoom('width')} disabled={!ready}><Scan size={14} /></button>
     </div>

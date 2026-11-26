@@ -16,6 +16,7 @@
   } from '../../lib/collab-codemirror';
   import { formatShortcut } from '../../lib/platform';
   import { type PdfJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
@@ -1235,12 +1236,35 @@
           <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
-        <select aria-label="Zoom" class="h-6 w-auto shrink-0 rounded-sm px-1.5 hover:bg-accent" value={zoom === 'width' || zoom === 'page' ? zoom : String(displayPercent)} onchange={(event) => { const value = event.currentTarget.value; changeZoom(value === 'width' || value === 'page' ? value : Number(value)); }}>
-          <option value="width">{zoom === 'width' ? `${displayPercent}% · Fit width` : 'Fit width'}</option>
-          <option value="page">{zoom === 'page' ? `${displayPercent}% · Fit page` : 'Fit page'}</option>
-          {#if customZoom !== null}<option value={String(customZoom)}>{customZoom}%</option>{/if}
-          {#each zoomSteps as step (step)}<option value={String(step)}>{step}%</option>{/each}
-        </select>
+        <Select
+          label="Zoom"
+          class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
+          value={zoom === 'width' || zoom === 'page' ? zoom : String(displayPercent)}
+          options={[
+            {
+              value: 'width',
+              label: 'Fit width',
+              triggerLabel:
+                zoom === 'width' ? `${displayPercent}% · Fit width` : 'Fit width',
+            },
+            {
+              value: 'page',
+              label: 'Fit page',
+              triggerLabel:
+                zoom === 'page' ? `${displayPercent}% · Fit page` : 'Fit page',
+            },
+            ...(customZoom !== null
+              ? [{ value: String(customZoom), label: `${customZoom}%` }]
+              : []),
+            ...zoomSteps.map((step) => ({
+              value: String(step),
+              label: `${step}%`,
+            })),
+          ]}
+          onValueChange={(value) => {
+            changeZoom(value === 'width' || value === 'page' ? value : Number(value));
+          }}
+        />
         <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
       </div>
       <div class="flex items-center gap-0.5">

@@ -3,6 +3,7 @@
   import { ChevronLeft, Highlighter, NotebookText, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { byline } from '../notes/note-markdown';
+  import Select from '../ui/Select.svelte';
   import { formatQuote, noteExcerpts } from './quote-note';
   import { rankSources } from './typst-language';
 
@@ -141,14 +142,20 @@
   <div class="flex items-center border-b">
     <input type="search" class="ziegel-field-focus h-7 min-w-0 flex-1 bg-transparent px-2.5 text-xs" placeholder={reader ? 'Filter excerpts' : 'Filter'} aria-label="Filter quote or note" bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
     {#if !reader && tab === 'Highlights' && (scoped || sections.length >= 2)}
-      <select
-        class="mr-1 h-6 max-w-[45%] truncate rounded-sm bg-background px-1 text-xs text-muted-foreground focus-visible:ring-1"
-        aria-label="Filter by section"
-        bind:value={() => sectionFilter, (value) => { section = value; active = 0; list?.scrollTo({ top: 0 }); }}
-      >
-        <option value="">All sections</option>
-        {#each sections as title (title)}<option value={title}>{title}</option>{/each}
-      </select>
+      <Select
+        label="Filter by section"
+        class="mr-1 h-6 w-auto max-w-[45%] rounded-sm border-0 bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-accent"
+        value={sectionFilter}
+        options={[
+          { value: '', label: 'All sections' },
+          ...sections.map((title) => ({ value: title, label: title })),
+        ]}
+        onValueChange={(value) => {
+          section = value;
+          active = 0;
+          list?.scrollTo({ top: 0 });
+        }}
+      />
     {/if}
   </div>
   <div class="max-h-[min(240px,35vh)] overflow-auto p-1" bind:this={list}>

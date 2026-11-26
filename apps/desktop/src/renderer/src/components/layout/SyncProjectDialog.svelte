@@ -6,12 +6,19 @@
     ProjectMember,
   } from '@ziegel-app/sync-protocol';
   import { Check, Copy, FolderOpen, Trash2 } from 'lucide-svelte';
+  import { untrack } from 'svelte';
   import type { SyncAccount, SyncStatus } from '../../../../shared/ipc';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Input from '../ui/Input.svelte';
+  import Select from '../ui/Select.svelte';
+
+  const roleOptions: { value: MemberRole; label: string }[] = [
+    { value: 'editor', label: 'Editor' },
+    { value: 'viewer', label: 'Viewer' },
+  ];
 
   interface Props {
     open?: boolean;
@@ -114,13 +121,18 @@
 
   $effect(() => {
     if (!open) return;
-    error = '';
-    copiedInvite = false;
-    if (mode === 'join' && initialToken) {
-      inviteInput = initialToken;
-      preview = undefined;
-      previewedInput = '';
-    }
+    const currentMode = mode;
+    const token = initialToken;
+    untrack(() => {
+      error = '';
+      copiedInvite = false;
+      if (currentMode === 'join' && token) {
+        inviteInput = token;
+        preview = undefined;
+        previewedInput = '';
+      }
+      void run(load);
+    });
     const offStatus = window.ziegel.events.onSyncStatusUpdated((next) => {
       const projectChanged = status.remoteProjectId !== next.remoteProjectId;
       status = next;
@@ -139,7 +151,6 @@
         error = event.message;
       }
     });
-    void run(load);
     return () => {
       offStatus();
       offDeepLink();
@@ -350,15 +361,13 @@
 
         {#if isOwner}
           <div class="flex items-center gap-2 border-t pt-3">
-            <select
-              aria-label="Invite role"
-              class="h-7 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+            <Select
+              label="Invite role"
+              options={roleOptions}
               bind:value={inviteRole}
               disabled={busy}
-            >
-              <option value="editor">Editor</option>
-              <option value="viewer">Viewer</option>
-            </select>
+              class="h-7 w-28 text-xs"
+            />
             <Button
               variant={status.state === 'paused' ? 'outline' : 'default'}
               class="ml-auto gap-1.5"
@@ -414,28 +423,21 @@
                 </span>
                 <div class="flex shrink-0 items-center gap-1">
                   {#if isOwner && !self && member.role !== 'owner'}
-                    <select
-                      aria-label={`Role for ${member.name}`}
-                      class="h-6 rounded-sm border border-input bg-background px-1.5 text-xs outline-none"
+                    <Select
+                      label={`Role for ${member.name}`}
+                      options={roleOptions}
                       value={member.role}
                       disabled={busy}
-                      onchange={(event) => {
-                        const select = event.currentTarget;
-                        const nextRole = select.value as MemberRole;
+                      class="h-6 w-24 rounded-sm text-xs"
+                      onValueChange={(nextValue) => {
+                        const nextRole = nextValue as MemberRole;
+                        if (nextRole === member.role) return;
                         void run(async () => {
-                          try {
-                            await api.updateMemberRole(member.userId, nextRole);
-                            await refreshRemoteLists();
-                          } catch (cause) {
-                            select.value = member.role;
-                            throw cause;
-                          }
+                          await api.updateMemberRole(member.userId, nextRole);
+                          await refreshRemoteLists();
                         });
                       }}
-                    >
-                      <option value="editor">Editor</option>
-                      <option value="viewer">Viewer</option>
-                    </select>
+                    />
                     <Button
                       size="icon"
                       variant="ghost"

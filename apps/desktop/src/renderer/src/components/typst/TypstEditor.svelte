@@ -690,7 +690,14 @@
   }
 
   function dismissOutside(event: PointerEvent) {
-    if (!(event.target instanceof Node) || !root || menu?.contains(event.target)) return;
+    if (
+      !(event.target instanceof Node) ||
+      !root ||
+      menu?.contains(event.target) ||
+      (event.target instanceof Element &&
+        event.target.closest('[data-select-content]'))
+    )
+      return;
     if (quote) closeQuote(false);
     if (!host?.contains(event.target)) cite = null;
   }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { computeLineDiff, type DiffLine } from '@ziegel/sync-core/diff';
+  import { untrack } from 'svelte';
   import type {
     FileHistoryPreview,
     FileRevision,
@@ -139,16 +140,25 @@
 
   $effect(() => {
     if (!open || !filePath) return;
-    viewMode = 'diff';
-    void loadHistory(filePath);
+    const path = filePath;
+    untrack(() => {
+      viewMode = 'diff';
+      void loadHistory(path);
+    });
   });
 
   $effect(() => {
     if (!open || !filePath || !selectedRevision) return;
-    if (isCurrentSelected && viewMode === 'vs-current') {
-      viewMode = 'diff';
-    }
-    void loadPreview(filePath, selectedRevision, previousRevision);
+    const path = filePath;
+    const rev = selectedRevision;
+    const prev = previousRevision;
+    const current = isCurrentSelected;
+    untrack(() => {
+      if (current && viewMode === 'vs-current') {
+        viewMode = 'diff';
+      }
+      void loadPreview(path, rev, prev);
+    });
   });
 
   async function restoreSelected() {
