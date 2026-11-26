@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   app,
@@ -19,7 +19,12 @@ import {
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
+  SYNC_DEEP_LINK,
+  SYNC_EPHEMERAL,
+  SYNC_NOTIFICATION,
   SYNC_STATUS_UPDATED,
+  SYNC_TEXT_DELTA,
+  type SyncDeepLinkEvent,
   TOOLCHAIN_PROGRESS,
   type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
@@ -36,6 +41,11 @@ import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
 import { SyncAuthStore } from './sync/auth-store';
+import {
+  findDeepLinkInArgv,
+  type ParsedDeepLink,
+  parseZiegelDeepLink,
+} from './sync/deep-link';
 import { SyncService } from './sync/sync-service';
 import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
@@ -52,6 +62,57 @@ let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
 let embeddingIndex: EmbeddingIndexService | undefined;
 let citationEnrichmentService: CitationEnrichmentService | undefined;
+let rendererDeepLinkReady = false;
+const pendingRawDeepLinks: ParsedDeepLink[] = [];
+const pendingDeepLinkEvents: SyncDeepLinkEvent[] = [];
+
+function emitDeepLink(event: SyncDeepLinkEvent) {
+  if (mainWindow && !mainWindow.isDestroyed() && rendererDeepLinkReady) {
+    mainWindow.webContents.send(SYNC_DEEP_LINK, event);
+  } else {
+    pendingDeepLinkEvents.push(event);
+  }
+}
+
+function dispatchParsedDeepLink(parsed: ParsedDeepLink) {
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.focus();
+  if (parsed.kind === 'join') {
+    emitDeepLink({ kind: 'join', token: parsed.token });
+    return;
+  }
+  const service = syncService;
+  if (!service) {
+    pendingRawDeepLinks.push(parsed);
+    return;
+  }
+  void service
+    .completePasskeySignIn(parsed.code)
+    .then((account) => emitDeepLink({ kind: 'auth-completed', account }))
+    .catch((error: unknown) =>
+      emitDeepLink({
+        kind: 'auth-error',
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+}
+
+function handleDeepLinkUrl(raw: string) {
+  const parsed = parseZiegelDeepLink(raw);
+  if (parsed) dispatchParsedDeepLink(parsed);
+}
+
+function registerProtocolClient() {
+  if (process.defaultApp) {
+    if (process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient('ziegel', process.execPath, [
+        resolve(process.argv[1]),
+      ]);
+    }
+  } else {
+    app.setAsDefaultProtocolClient('ziegel');
+  }
+}
 
 function installApplicationMenu() {
   const isMac = process.platform === 'darwin';
@@ -170,7 +231,10 @@ function createWindow() {
   mainWindow = window;
   window.once('ready-to-show', () => window.show());
   window.once('closed', () => {
-    if (mainWindow === window) mainWindow = undefined;
+    if (mainWindow === window) {
+      mainWindow = undefined;
+      rendererDeepLinkReady = false;
+    }
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {
@@ -190,9 +254,18 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  registerProtocolClient();
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleDeepLinkUrl(url);
+  });
+
+  app.on('second-instance', (_event, argv) => {
     if (mainWindow?.isMinimized()) mainWindow.restore();
     mainWindow?.focus();
+    const parsed = findDeepLinkInArgv(argv);
+    if (parsed) dispatchParsedDeepLink(parsed);
   });
 
   void app
@@ -279,6 +352,8 @@ if (!app.requestSingleInstanceLock()) {
         appVersion: app.getVersion(),
         onStatus: (status) =>
           mainWindow?.webContents.send(SYNC_STATUS_UPDATED, status),
+        onNotification: (event) =>
+          mainWindow?.webContents.send(SYNC_NOTIFICATION, event),
         onLocalEvent: (event) => {
           if (event.type !== 'git-branch-switched') {
             console.warn('Ziegel sync', event);
@@ -306,6 +381,18 @@ if (!app.requestSingleInstanceLock()) {
         },
       });
       syncService = sync;
+      sync.onTextDelta((docId, delta) => {
+        mainWindow?.webContents.send(SYNC_TEXT_DELTA, { docId, delta });
+      });
+      sync.onEphemeral((docId, payload) => {
+        mainWindow?.webContents.send(SYNC_EPHEMERAL, { docId, payload });
+      });
+      while (pendingRawDeepLinks.length) {
+        const next = pendingRawDeepLinks.shift();
+        if (next) dispatchParsedDeepLink(next);
+      }
+      const initialDeepLink = findDeepLinkInArgv(process.argv);
+      if (initialDeepLink) dispatchParsedDeepLink(initialDeepLink);
       const semanticIndex = new SemanticIndexService(
         projects,
         nosco,
@@ -369,6 +456,10 @@ if (!app.requestSingleInstanceLock()) {
             NOSCO_AVAILABILITY_UPDATED,
             availability,
           ),
+        () => {
+          rendererDeepLinkReady = true;
+          return pendingDeepLinkEvents.splice(0, pendingDeepLinkEvents.length);
+        },
       );
       await connector.start();
       if (!quitting) {

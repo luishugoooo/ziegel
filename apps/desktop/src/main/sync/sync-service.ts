@@ -23,7 +23,12 @@ import {
   type MemberRole,
   routes,
 } from '@ziegel-app/sync-protocol';
-import type { JoinSyncProject, SyncStatus } from '../../shared/ipc';
+import type {
+  JoinSyncProject,
+  SyncMirrorOpenResult,
+  SyncNotificationEvent,
+  SyncStatus,
+} from '../../shared/ipc';
 import type { SyncProjectionUpdate } from '../project-events';
 import { computeFileSha256, fileInfo, projectPath } from '../project-files';
 import { type ProjectManager, slugifyProjectName } from '../project-manager';
@@ -51,6 +56,7 @@ interface SyncServiceOptions {
   endpointOverride?: string;
   onStatus?: (status: SyncStatus) => void;
   onLocalEvent?: (event: LocalSyncEvent) => void;
+  onNotification?: (event: SyncNotificationEvent) => void;
 }
 
 interface ActiveLink {
@@ -95,6 +101,11 @@ export class SyncService {
         if (event.type === 'outbox-changed') {
           if (link?.session.projectId === event.projectId)
             void link.transport?.client.outboxChanged();
+        } else if (event.type === 'text-delta') {
+          if (link?.session.projectId === event.projectId) {
+            for (const listener of this.mirrors)
+              listener(event.docId, event.delta);
+          }
         } else {
           if (
             event.type === 'git-branch-switched' &&
@@ -102,6 +113,16 @@ export class SyncService {
           ) {
             void this.stop(link);
             this.status(link, 'paused');
+          } else if (event.type === 'citekey-collision') {
+            options.onNotification?.({
+              message: `Citekey @${event.previous} collided and was renamed to @${event.next}.`,
+              kind: 'info',
+            });
+          } else if (event.type === 'warning') {
+            options.onNotification?.({
+              message: event.warning.reason,
+              kind: 'info',
+            });
           }
           options.onLocalEvent?.(event);
         }
@@ -427,6 +448,52 @@ export class SyncService {
     return this.active?.session.exportTextSnapshot(docId);
   }
 
+  async openMirror(path: string): Promise<SyncMirrorOpenResult | null> {
+    const link = this.active;
+    if (!link) return null;
+    const docId = link.session.findTextDocId(path);
+    if (!docId) return null;
+    const snapshot = await link.session.exportTextSnapshot(docId);
+    if (!snapshot) return null;
+    const account = await this.getAccount().catch(() => undefined);
+    const user = account?.user
+      ? {
+          id: account.user.id,
+          name: account.user.name || account.user.email,
+        }
+      : undefined;
+    return {
+      docId,
+      snapshot,
+      readOnly: link.session.isReadOnly,
+      ...(user ? { user } : {}),
+    };
+  }
+
+  async applyMirrorDelta(docId: string, delta: Uint8Array): Promise<void> {
+    const link = this.requireLink();
+    await link.session.applyLocalMirrorDelta(
+      this.options.manager,
+      docId,
+      delta,
+      (outDelta) => {
+        for (const listener of this.mirrors) listener(docId, outDelta);
+      },
+    );
+  }
+
+  async getHighlightAuthor(): Promise<
+    { id: string; name: string } | undefined
+  > {
+    if (!this.active) return undefined;
+    const account = await this.getAccount().catch(() => undefined);
+    if (!account?.user) return undefined;
+    return {
+      id: account.user.id,
+      name: account.user.name || account.user.email,
+    };
+  }
+
   onTextDelta(listener: DocumentListener) {
     this.mirrors.add(listener);
     return () => this.mirrors.delete(listener);
@@ -657,16 +724,30 @@ export class SyncService {
       return;
     }
     if (state.status === 'ready') {
-      const changed =
-        link.config.role !== state.role || link.config.updateRequired;
+      const previousRole = link.config.role;
+      const changed = previousRole !== state.role || link.config.updateRequired;
       link.config.role = state.role;
       delete link.config.updateRequired;
       if (changed) this.persistConfig(link);
+      if (previousRole !== 'viewer' && state.role === 'viewer') {
+        this.options.onNotification?.({
+          message: 'Your project role changed to viewer (read-only).',
+          kind: 'info',
+        });
+      }
       this.status(link, 'ready');
       this.downloadPdfs(link, transport);
     } else if (state.status === 'fenced-update-required') {
+      const wasFenced = link.config.updateRequired;
       link.config.updateRequired = true;
       this.persistConfig(link);
+      if (!wasFenced) {
+        this.options.onNotification?.({
+          message:
+            state.reason || 'Update Ziegel to continue syncing this project.',
+          kind: 'error',
+        });
+      }
       this.status(link, state.status, state.reason);
     } else if (state.status !== 'idle') {
       this.status(
@@ -851,6 +932,10 @@ export class SyncService {
 
   private revoke(link: ActiveLink, reason: string) {
     void this.stop(link);
+    this.options.onNotification?.({
+      message: reason || 'Project sync access was removed.',
+      kind: 'error',
+    });
     this.status(link, 'revoked', reason);
     void this.detach(link).catch((error) => this.problem(link, error));
   }

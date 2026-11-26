@@ -18,6 +18,7 @@ import type {
   PdfFetchStatusEvent,
   ProjectSnapshot,
   PromoteGraphNodeResult,
+  SyncStatus,
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
 } from '../../../../shared/ipc';
@@ -177,6 +178,7 @@ class Workbench {
   pendingConflicts = $state<PdfConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
+  syncStatus = $state<SyncStatus>({ state: 'unlinked' });
   private graphRequest = 0;
   private visualGraphRequest = 0;
   private noscoRequest = 0;
@@ -387,6 +389,15 @@ class Workbench {
       if (event.projectId === this.snapshot?.project.meta.id)
         this.typstPreviewStatus[event.path] = event;
     });
+    const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
+      this.syncStatus = status;
+    });
+    void api.sync
+      ?.getStatus()
+      .then((status) => {
+        if (connected) this.syncStatus = status;
+      })
+      .catch(() => {});
     void api.projects
       .getActive()
       .then((snapshot) => {
@@ -416,6 +427,7 @@ class Workbench {
       offDiagnostics();
       offShowDocument();
       offPreview();
+      offSyncStatus?.();
     };
   }
 

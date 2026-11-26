@@ -899,12 +899,18 @@ export class ProjectManager {
           this.noteSummaryCache.delete(note.path);
         }
       }
+      if (update.refreshNotePaths?.length) {
+        for (const notePath of update.refreshNotePaths) {
+          this.noteSummaryCache.delete(notePath);
+        }
+      }
       if (
         this.wantsProjectUpdates &&
         (update.reloadFromDisk ||
           update.data !== undefined ||
           update.typstChanged ||
           Boolean(update.updatedNotes?.length) ||
+          Boolean(update.refreshNotePaths?.length) ||
           Boolean(update.updatedPdfHashes?.size))
       ) {
         this.notifyProject(

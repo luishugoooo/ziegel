@@ -8,9 +8,58 @@
   import ZiegelMark from '../ui/ZiegelMark.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
 
-  let { newProject, openProject, openSettings, openPalette, connectorReady, setupActive = false }:
-    { newProject: () => void; openProject: () => void; openSettings: () => void; openPalette: () => void; connectorReady: boolean | null; setupActive?: boolean } = $props();
+  let {
+    newProject,
+    openProject,
+    openSettings,
+    openPalette,
+    openSyncShare,
+    openSyncJoin,
+    connectorReady,
+    setupActive = false,
+  }: {
+    newProject: () => void;
+    openProject: () => void;
+    openSettings: () => void;
+    openPalette: () => void;
+    openSyncShare: () => void;
+    openSyncJoin: () => void;
+    connectorReady: boolean | null;
+    setupActive?: boolean;
+  } = $props();
   let project = $derived(setupActive ? undefined : workbench.snapshot?.project.meta);
+  let syncStatus = $derived(workbench.syncStatus);
+  let syncLinked = $derived(Boolean(project && syncStatus.remoteProjectId));
+  let syncDotClass = $derived(
+    syncStatus.state === 'ready'
+      ? 'bg-ziegel-success'
+      : syncStatus.state === 'paused' ||
+          syncStatus.state === 'backoff' ||
+          syncStatus.state === 'offline' ||
+          syncStatus.state === 'signed-out'
+        ? 'bg-ziegel-warning'
+        : syncStatus.state === 'revoked' ||
+            syncStatus.state === 'fenced-update-required' ||
+            syncStatus.state === 'failed'
+          ? 'bg-destructive'
+          : 'bg-muted-foreground animate-pulse motion-reduce:animate-none',
+  );
+  let syncTooltip = $derived.by(() => {
+    const label = {
+      unlinked: 'Sync unlinked',
+      offline: 'Sync offline',
+      'signed-out': 'Sign in to sync',
+      paused: 'Sync paused',
+      connecting: 'Sync connecting…',
+      backoff: 'Sync reconnecting…',
+      'catching-up': 'Syncing…',
+      ready: 'Sync connected',
+      revoked: 'Sync access removed',
+      'fenced-update-required': 'Sync update required',
+      failed: 'Sync failed',
+    }[syncStatus.state];
+    return syncStatus.role ? `${label} (${syncStatus.role})` : label;
+  });
   let items = $derived<MenuEntry[]>(
     setupActive
       ? [
@@ -27,6 +76,8 @@
           ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
           { label: 'New project…', action: newProject, disabled: workbench.loading },
           { label: 'Open project…', action: openProject, disabled: workbench.loading },
+          { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.loading },
+          ...(project ? [{ label: 'Share / Sync project…', action: openSyncShare, disabled: workbench.loading }] : []),
           { label: 'Reveal folder', action: () => void workbench.run(() => window.ziegel.shell.revealProject()), disabled: !project },
           ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
           { separator: true },
@@ -68,7 +119,16 @@
       </Button>
     {/if}
   </div>
-  <div class="flex shrink-0 items-center px-2">
+  <div class="flex shrink-0 items-center gap-0.5 px-2">
+    {#if syncLinked}
+      <Tooltip label={syncTooltip}>
+        {#snippet trigger(props)}
+          <Button {...props} size="compact" aria-label={syncTooltip} onclick={openSyncShare}>
+            <span class="size-1.5 rounded-full {syncDotClass}"></span>
+          </Button>
+        {/snippet}
+      </Tooltip>
+    {/if}
     <Tooltip label={connectorReady === null ? 'Checking Browser Connector' : connectorReady ? 'Browser Connector listening on 127.0.0.1:24816' : 'Browser Connector unavailable'}>
       {#snippet trigger(props)}
         <Button {...props} size="compact" aria-label={connectorReady ? 'Browser Connector is listening' : 'Browser Connector unavailable'} onclick={openSettings}>

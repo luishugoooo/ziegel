@@ -11,6 +11,7 @@ import {
 import type {
   ImportPdfOptions,
   NoscoAvailability,
+  SyncDeepLinkEvent,
   ToolchainId,
   ToolchainInstallResultMap,
   ToolchainProgressEvent,
@@ -67,6 +68,7 @@ export function registerIpcHandlers(
   sync: SyncService,
   onToolchainProgress?: (event: ToolchainProgressEvent) => void,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
+  consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
 ) {
   const window = () => {
     const owner = getWindow();
@@ -198,6 +200,26 @@ export function registerIpcHandlers(
       revokeInvite: async (...args) => sync.revokeInvite(...args),
       setBlobPolicy: async (...args) => sync.setBlobPolicy(...args),
       resumePaused: async (...args) => sync.resumePaused(...args),
+      openMirror: async (path) => sync.openMirror(path),
+      applyMirrorDelta: async (docId, delta) =>
+        sync.applyMirrorDelta(
+          docId,
+          delta instanceof Uint8Array ? delta : new Uint8Array(delta),
+        ),
+      sendEphemeral: async (docId, payload) => {
+        sync.sendEphemeral(
+          docId,
+          payload instanceof Uint8Array ? payload : new Uint8Array(payload),
+        );
+      },
+      async pickJoinFolder() {
+        const { filePaths } = await dialog.showOpenDialog(window(), {
+          title: 'Choose a folder for the synced project',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+        return filePaths[0] ?? null;
+      },
+      consumePendingDeepLinks: async () => consumePendingDeepLinks?.() ?? [],
     },
     projects: {
       async create(name, options) {
@@ -452,8 +474,14 @@ export function registerIpcHandlers(
       clipFigure: (input) => semanticIndex.clipFigure(input),
     },
     highlights: {
-      add: (sourceId, input, restore) =>
-        projects.addHighlight(sourceId, input, restore),
+      async add(sourceId, input, restore) {
+        const author = input.author ?? (await sync.getHighlightAuthor());
+        return projects.addHighlight(
+          sourceId,
+          author ? { ...input, author } : input,
+          restore,
+        );
+      },
       update: (sourceId, id, changes) =>
         projects.updateHighlight(sourceId, id, changes),
       delete: (sourceId, id) => projects.deleteHighlight(sourceId, id),

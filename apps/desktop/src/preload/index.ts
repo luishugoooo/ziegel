@@ -21,8 +21,16 @@ import {
   type SemanticIndexUpdatedEvent,
   SOURCE_UPGRADED,
   type SourceUpgradedEvent,
+  SYNC_DEEP_LINK,
+  SYNC_EPHEMERAL,
+  SYNC_NOTIFICATION,
   SYNC_STATUS_UPDATED,
+  SYNC_TEXT_DELTA,
+  type SyncDeepLinkEvent,
+  type SyncEphemeralEvent,
+  type SyncNotificationEvent,
   type SyncStatus,
+  type SyncTextDeltaEvent,
   TOOLCHAIN_PROGRESS,
   type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
@@ -78,6 +86,11 @@ const ziegel: ZiegelApi = {
     revokeInvite: request('sync', 'revokeInvite'),
     setBlobPolicy: request('sync', 'setBlobPolicy'),
     resumePaused: request('sync', 'resumePaused'),
+    openMirror: request('sync', 'openMirror'),
+    applyMirrorDelta: request('sync', 'applyMirrorDelta'),
+    sendEphemeral: request('sync', 'sendEphemeral'),
+    pickJoinFolder: request('sync', 'pickJoinFolder'),
+    consumePendingDeepLinks: request('sync', 'consumePendingDeepLinks'),
   },
   projects: {
     create: request('projects', 'create'),
@@ -216,6 +229,14 @@ const ziegel: ZiegelApi = {
   events: {
     onSyncStatusUpdated: (listener) =>
       subscribe<SyncStatus>(SYNC_STATUS_UPDATED, listener),
+    onSyncTextDelta: (listener) =>
+      subscribe<SyncTextDeltaEvent>(SYNC_TEXT_DELTA, listener),
+    onSyncEphemeral: (listener) =>
+      subscribe<SyncEphemeralEvent>(SYNC_EPHEMERAL, listener),
+    onSyncDeepLink: (listener) =>
+      subscribe<SyncDeepLinkEvent>(SYNC_DEEP_LINK, listener),
+    onSyncNotification: (listener) =>
+      subscribe<SyncNotificationEvent>(SYNC_NOTIFICATION, listener),
     onSemanticIndexUpdated: (listener) =>
       subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
     onNoscoAvailabilityUpdated: (listener) =>

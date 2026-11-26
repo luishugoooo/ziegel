@@ -536,6 +536,11 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       revokeInvite: syncUnavailable,
       setBlobPolicy: syncUnavailable,
       resumePaused: syncUnavailable,
+      openMirror: async () => null,
+      applyMirrorDelta: async () => undefined,
+      sendEphemeral: async () => undefined,
+      pickJoinFolder: async () => null,
+      consumePendingDeepLinks: async () => [],
     },
     projects: {
       create: (name) =>
@@ -2220,6 +2225,10 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
 
     events: {
       onSyncStatusUpdated: () => () => {},
+      onSyncTextDelta: () => () => {},
+      onSyncEphemeral: () => () => {},
+      onSyncDeepLink: () => () => {},
+      onSyncNotification: () => () => {},
       onSemanticIndexUpdated: (listener) =>
         subscribeTo(listeners.semanticIndexUpdated, listener),
       onNoscoAvailabilityUpdated: (listener) =>

@@ -10,8 +10,13 @@
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
+  import {
+    createPdfPresenceClient,
+    type PdfViewerPresence,
+  } from '../../lib/collab-codemirror';
   import { formatShortcut } from '../../lib/platform';
   import { type PdfJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
   import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
@@ -205,6 +210,67 @@
   let targetPulseSeq = 0;
   let jumpedNonce: number | undefined;
   let highlightedJumpNonce: number | undefined;
+  let remoteViewers = $state<PdfViewerPresence[]>([]);
+  let activePdfPresence = $state.raw<ReturnType<typeof createPdfPresenceClient>>();
+
+  $effect(() => {
+    const linkedProject = workbench.syncStatus.remoteProjectId;
+    const id = sourceId;
+    remoteViewers = [];
+    activePdfPresence = undefined;
+    if (!linkedProject) return;
+    let alive = true;
+    let client: ReturnType<typeof createPdfPresenceClient> | undefined;
+    let offEphemeral: (() => void) | undefined;
+    void window.ziegel.sync
+      ?.getAccount()
+      .then((account) => {
+        if (!alive || !account.user) return;
+        const user = {
+          id: account.user.id,
+          name: account.user.name || account.user.email,
+        };
+        client = createPdfPresenceClient({
+          user,
+          onBroadcast: (payload) => {
+            void window.ziegel.sync?.sendEphemeral('meta', payload).catch(() => {});
+          },
+        });
+        activePdfPresence = client;
+        client.setViewing(id, untrack(() => pageNumber));
+        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (!alive || event.docId !== 'meta' || !client) return;
+          client.applyRemote(event.payload);
+          remoteViewers = client.getViewersForSource(id);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      offEphemeral?.();
+      client?.clear();
+      if (activePdfPresence === client) activePdfPresence = undefined;
+      remoteViewers = [];
+    };
+  });
+
+  $effect(() => {
+    const page = pageNumber;
+    const id = sourceId;
+    activePdfPresence?.setViewing(id, page);
+  });
+
+  $effect(() => {
+    const latest = highlights;
+    untrack(() => {
+      if (!popup?.highlight || composer) return;
+      const updated = latest.find((entry) => entry.id === popup?.highlight?.id);
+      if (!updated) dismiss();
+      else if (updated !== popup.highlight) {
+        popup = { ...popup, highlight: updated, passage: updated };
+      }
+    });
+  });
 
   $effect(() => {
     const id = sourceId;
@@ -1171,6 +1237,26 @@
         <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
       </div>
       <div class="flex items-center gap-0.5">
+        {#if remoteViewers.length}
+          <div class="mr-1 flex items-center gap-1" aria-label="Collaborators viewing this PDF">
+            {#each remoteViewers as viewer (viewer.userId)}
+              <Tooltip label={`${viewer.name} · p. ${viewer.page}`}>
+                {#snippet trigger(props)}
+                  <button
+                    {...props}
+                    type="button"
+                    class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-medium text-background focus-visible:ring-2 focus-visible:ring-ring/40"
+                    style:background={viewer.color}
+                    aria-label={`Jump to ${viewer.name} on page ${viewer.page}`}
+                    onclick={() => goTo(viewer.page)}
+                  >
+                    {viewer.initials}
+                  </button>
+                {/snippet}
+              </Tooltip>
+            {/each}
+          </div>
+        {/if}
         {#each colors as swatch, index (swatch)}
           <button type="button" class="swatch-button grid size-5 place-items-center rounded-sm hover:bg-accent" title={`${swatch} (${index + 1})`} aria-label={`Select ${swatch}`} aria-pressed={color === swatch} onclick={() => { color = swatch; }}>
             <span class="swatch size-3" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
@@ -1245,7 +1331,7 @@
                         <span class="line-clamp-2 text-xs">{highlight.text}</span>
                         {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
                       </span>
-                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={highlight.section}>p. {page}{highlight.section ? ` · ${highlight.section}` : ''}</span>
+                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={[highlight.author?.name, highlight.section].filter(Boolean).join(' · ')}>{highlight.author?.name ? `${highlight.author.name} · ` : ''}p. {page}{highlight.section ? ` · ${highlight.section}` : ''}</span>
                     </button>
                   {/each}
                 </div>
@@ -1401,6 +1487,9 @@
           <span class="mx-0.5 h-4 w-px bg-border"></span>
           {#if popup.highlight}
             {@const highlightId = popup.highlight.id}
+            {#if popup.highlight.author?.name}
+              <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={popup.highlight.author.name}>{popup.highlight.author.name}</span>
+            {/if}
             {#if citedRefs.length}
               <button type="button" class={icon} title={`Cites ${citedRefs.length} references`} aria-label={`Cites ${citedRefs.length} references`} aria-expanded={showCitedRefs} onclick={() => { showCitedRefs = !showCitedRefs; }}><BookMarked size={14} /></button>
             {/if}

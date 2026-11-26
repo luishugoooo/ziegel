@@ -32,6 +32,7 @@ import type {
 } from '../project-events';
 import {
   canonicalJson,
+  commitFiles,
   computeFileSha256,
   fileInfo,
   projectPath,
@@ -55,6 +56,7 @@ import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
 
 export type LocalSyncEvent =
   | { type: 'outbox-changed'; projectId: string }
+  | { type: 'text-delta'; projectId: string; docId: string; delta: Uint8Array }
   | { type: 'warning'; projectId: string; warning: ProjectionWarning }
   | {
       type: 'citekey-collision';
@@ -298,6 +300,22 @@ export class LocalSyncSession {
     );
   }
 
+  get isReadOnly() {
+    return !this.canPush;
+  }
+
+  findTextDocId(path: string): string | undefined {
+    return projectMetadata(this.meta).entries.find(
+      (entry) => entry.kind === 'text' && entry.path === path,
+    )?.docId;
+  }
+
+  findTextPath(docId: string): string | undefined {
+    return projectMetadata(this.meta).entries.find(
+      (entry) => entry.kind === 'text' && entry.docId === docId,
+    )?.path;
+  }
+
   assertWritable() {
     if (
       this.config.updateRequired ||
@@ -352,6 +370,56 @@ export class LocalSyncSession {
 
   async exportTextSnapshot(docId: string) {
     return (await this.text(docId))?.exportSnapshot();
+  }
+
+  async applyLocalMirrorDelta(
+    manager: ProjectManager,
+    docId: string,
+    delta: Uint8Array,
+    onBroadcast?: (delta: Uint8Array) => void,
+  ): Promise<void> {
+    if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
+    let outDelta: Uint8Array | undefined;
+    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+      if (path !== this.storage.root) return;
+      if (await this.checkGitHead()) return;
+      this.assertWritable();
+      if (this.paused) throw new Error('Sync is paused for this project.');
+      if (await gitCheckoutPending(path))
+        throw new Error('Git is still updating this project.');
+      const entryPath = this.findTextPath(docId);
+      if (!entryPath) throw new Error('Document is not tracked by sync.');
+      const doc = await this.text(docId, true);
+      if (!doc) return;
+      const before = doc.versionVector();
+      doc.import(delta);
+      if (doc.versionVector().compare(before) === 0) return;
+      const versions: Versions = new Map([[doc, before]]);
+      if (!(await this.confirmGitState(versions, [entryPath]))) return;
+      outDelta = doc.exportUpdates(before);
+      await this.persist(versions);
+      const content = doc.text.toString();
+      const absolute = await syncPath(this.storage.root, entryPath);
+      await commitFiles([
+        {
+          path: absolute,
+          content,
+          validate: () => syncPath(this.storage.root, entryPath),
+        },
+      ]);
+      const hashes = await this.storage.loadProjectedHashes();
+      hashes.files[entryPath] = {
+        sha256: createHash('sha256').update(content).digest('hex'),
+        kind: 'text',
+        docId,
+        frontiers: doc.loro.frontiers(),
+      };
+      await this.storage.saveProjectedHashes(hashes);
+      return entryPath.startsWith('notes/')
+        ? { refreshNotePaths: [entryPath] }
+        : { typstChanged: true };
+    });
+    if (outDelta) onBroadcast?.(outDelta);
   }
 
   async reconcileOnStartup(): Promise<{
@@ -656,8 +724,28 @@ export class LocalSyncSession {
       diffSource(this.meta, manifest, old, undefined);
     if (oldSources.size) paths.add(REFERENCES_FILE_PATH);
     if (!(await this.confirmGitState(versions, paths))) return;
+    const textDeltas: Array<{ docId: string; delta: Uint8Array }> = [];
+    for (const [doc, version] of versions) {
+      if (
+        doc instanceof TextCrdtDoc &&
+        doc.versionVector().compare(version) !== 0
+      ) {
+        textDeltas.push({
+          docId: doc.docId,
+          delta: doc.exportUpdates(version),
+        });
+      }
+    }
     if (await this.persist(versions)) {
       await this.recordLocalProjection(paths, data);
+      for (const item of textDeltas) {
+        this.emit({
+          type: 'text-delta',
+          projectId: this.projectId,
+          docId: item.docId,
+          delta: item.delta,
+        });
+      }
     }
     this.managerData = structuredClone(data);
   }

@@ -379,6 +379,33 @@ export interface SyncStatus {
   reason?: string;
 }
 
+export interface SyncMirrorOpenResult {
+  docId: string;
+  snapshot: Uint8Array;
+  readOnly: boolean;
+  user?: { id: string; name: string };
+}
+
+export interface SyncTextDeltaEvent {
+  docId: string;
+  delta: Uint8Array;
+}
+
+export interface SyncEphemeralEvent {
+  docId: string;
+  payload: Uint8Array;
+}
+
+export type SyncDeepLinkEvent =
+  | { kind: 'join'; token: string }
+  | { kind: 'auth-completed'; account: SyncAccount }
+  | { kind: 'auth-error'; message: string };
+
+export interface SyncNotificationEvent {
+  message: string;
+  kind: 'info' | 'error' | 'success';
+}
+
 export interface ZiegelApi {
   sync: {
     getAccount(): Promise<SyncAccount>;
@@ -402,6 +429,11 @@ export interface ZiegelApi {
     revokeInvite(inviteId: string): Promise<void>;
     setBlobPolicy(policy: BlobDownloadPolicy): Promise<void>;
     resumePaused(): Promise<void>;
+    openMirror(path: string): Promise<SyncMirrorOpenResult | null>;
+    applyMirrorDelta(docId: string, delta: Uint8Array): Promise<void>;
+    sendEphemeral(docId: string, payload: Uint8Array): Promise<void>;
+    pickJoinFolder(): Promise<string | null>;
+    consumePendingDeepLinks(): Promise<SyncDeepLinkEvent[]>;
   };
   projects: {
     create(
@@ -606,6 +638,12 @@ export interface ZiegelApi {
   };
   events: {
     onSyncStatusUpdated(listener: (event: SyncStatus) => void): () => void;
+    onSyncTextDelta(listener: (event: SyncTextDeltaEvent) => void): () => void;
+    onSyncEphemeral(listener: (event: SyncEphemeralEvent) => void): () => void;
+    onSyncDeepLink(listener: (event: SyncDeepLinkEvent) => void): () => void;
+    onSyncNotification(
+      listener: (event: SyncNotificationEvent) => void,
+    ): () => void;
     onSemanticIndexUpdated(
       listener: (event: SemanticIndexUpdatedEvent) => void,
     ): () => void;
@@ -648,6 +686,10 @@ export type ZiegelRequests = Omit<
   toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
 };
 export const SYNC_STATUS_UPDATED = 'ziegel:sync-status-updated';
+export const SYNC_TEXT_DELTA = 'ziegel:sync-text-delta';
+export const SYNC_EPHEMERAL = 'ziegel:sync-ephemeral';
+export const SYNC_DEEP_LINK = 'ziegel:sync-deep-link';
+export const SYNC_NOTIFICATION = 'ziegel:sync-notification';
 export const PROJECT_UPDATED = 'ziegel:project-updated';
 export const NOTE_UPDATED = 'ziegel:note-updated';
 

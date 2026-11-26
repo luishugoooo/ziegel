@@ -1,0 +1,348 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LoroDoc } from 'loro-crdt/base64';
+import { ProjectManager } from '../src/main/project-manager';
+import { SettingsStore } from '../src/main/settings-store';
+import { SyncAuthStore } from '../src/main/sync/auth-store';
+import {
+  findDeepLinkInArgv,
+  parseZiegelDeepLink,
+} from '../src/main/sync/deep-link';
+import { DiskSyncStorage } from '../src/main/sync/storage';
+import { SyncService } from '../src/main/sync/sync-service';
+import {
+  collaboratorColor,
+  collaboratorInitials,
+  createCollabMirror,
+  createPdfPresenceClient,
+} from '../src/renderer/src/lib/collab-codemirror';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeAuthStore(registryDir: string) {
+  return new SyncAuthStore(registryDir, {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from(value, 'utf8'),
+    decryptString: (value) => value.toString('utf8'),
+  });
+}
+
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('deep-link parser', () => {
+  test('parses ziegel://join/<token> and ziegel://auth/callback?code=...', () => {
+    const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde';
+    expect(parseZiegelDeepLink(`ziegel://join/${token}`)).toEqual({
+      kind: 'join',
+      token,
+    });
+    expect(parseZiegelDeepLink(`ziegel://join/${token}/`)).toEqual({
+      kind: 'join',
+      token,
+    });
+    expect(
+      parseZiegelDeepLink('ziegel://auth/callback?code=pkce_code_12345'),
+    ).toEqual({
+      kind: 'auth-callback',
+      code: 'pkce_code_12345',
+    });
+  });
+
+  test('ignores internal ziegel://source/... links and rejects malformed or traversal inputs', () => {
+    expect(parseZiegelDeepLink('ziegel://source/src-1?page=4')).toBeNull();
+    expect(parseZiegelDeepLink('ziegel://join/../../etc/passwd')).toBeNull();
+    expect(parseZiegelDeepLink('ziegel://join/a/b')).toBeNull();
+    expect(parseZiegelDeepLink('ziegel://join/short')).toBeNull();
+    expect(parseZiegelDeepLink('ziegel://auth/callback')).toBeNull();
+    expect(
+      parseZiegelDeepLink('https://example.com/join/abcdef123456'),
+    ).toBeNull();
+    expect(parseZiegelDeepLink('not-a-url')).toBeNull();
+  });
+
+  test('extracts deep link from process argv', () => {
+    expect(
+      findDeepLinkInArgv([
+        '/usr/bin/ziegel',
+        '--allow-file-access-from-files',
+        'ziegel://join/token_1234567890',
+      ]),
+    ).toEqual({ kind: 'join', token: 'token_1234567890' });
+    expect(findDeepLinkInArgv(['/usr/bin/ziegel', '--flag'])).toBeNull();
+  });
+});
+
+describe('main-process CRDT mirror bridge & highlight author attribution', () => {
+  test('openMirror returns null for unsynced projects and syncs two mirrors without NOTE_UPDATED feedback loops', async () => {
+    const root = await makeTempDir('ziegel-p3-mirror-');
+    const registryDir = join(root, 'registry');
+    const projectsDir = join(root, 'projects');
+    const projectDir = join(projectsDir, 'paper');
+    const noteEvents: Array<{ path: string; origin?: string }> = [];
+
+    const manager = new ProjectManager({
+      registryDir,
+      getProjectsDir: () => projectsDir,
+      onNoteUpdated: (event) =>
+        noteEvents.push({ path: event.path, origin: event.origin }),
+    });
+    const settings = new SettingsStore(registryDir);
+    const authStore = makeAuthStore(registryDir);
+    await authStore.save({
+      endpointUrl: 'http://127.0.0.1:41999',
+      token: 'bearer-test-token',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      user: { id: 'user-ada', email: 'ada@example.com', name: 'Ada Lovelace' },
+    });
+    const sync = new SyncService({
+      manager,
+      settings,
+      authStore,
+      getProjectsDir: () => projectsDir,
+      openExternal: async () => {},
+      appVersion: '0.1.0',
+      endpointOverride: 'http://127.0.0.1:41999',
+    });
+    await sync.setOnline(false);
+
+    try {
+      await manager.createProject(projectDir, 'Realtime Paper');
+      await manager.createNote('notes/draft.md', '# Draft\nHello');
+      // Unsynced project -> openMirror returns null
+      expect(await sync.openMirror('notes/draft.md')).toBeNull();
+      expect(await sync.getHighlightAuthor()).toBeUndefined();
+
+      // Link the project locally via DiskSyncStorage + reopen
+      const storage = new DiskSyncStorage(projectDir);
+      await storage.saveConfig({
+        remoteProjectId: 'remote-proj-1',
+        role: 'owner',
+        endpointUrl: 'http://127.0.0.1:41999',
+        blobPolicy: 'lazy',
+      });
+      await manager.closeProject();
+      await manager.openProject(projectDir);
+
+      // Signed in + linked -> highlight author attribution works
+      const author = await sync.getHighlightAuthor();
+      expect(author).toEqual({ id: 'user-ada', name: 'Ada Lovelace' });
+      const source = await manager.addSource({ title: 'Analytical Engine' });
+      const highlight = await manager.addHighlight(source.id, {
+        page: 1,
+        text: 'We may say most aptly',
+        color: 'amber',
+        rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
+        author,
+      });
+      expect(highlight.author).toEqual({
+        id: 'user-ada',
+        name: 'Ada Lovelace',
+      });
+
+      // Open two mirrors for the same note (split panes)
+      const openedA = await sync.openMirror('notes/draft.md');
+      const openedB = await sync.openMirror('notes/draft.md');
+      if (!openedA || !openedB) throw new Error('Expected open mirrors');
+      expect(openedA.docId).toBe(openedB.docId);
+      expect(openedA.readOnly).toBe(false);
+      expect(openedA.user).toEqual({ id: 'user-ada', name: 'Ada Lovelace' });
+
+      const mirrorA = new LoroDoc();
+      mirrorA.import(openedA.snapshot);
+      const mirrorB = new LoroDoc();
+      mirrorB.import(openedB.snapshot);
+
+      const receivedDeltas: Uint8Array[] = [];
+      const offDelta = sync.onTextDelta((docId, delta) => {
+        if (docId === openedA.docId) {
+          receivedDeltas.push(delta);
+          mirrorB.import(delta);
+        }
+      });
+
+      noteEvents.length = 0;
+      const before = mirrorA.oplogVersion();
+      mirrorA.getText('text').insert(mirrorA.getText('text').length, ' world!');
+      mirrorA.commit();
+      const delta = mirrorA.export({ mode: 'update', from: before });
+
+      await sync.applyMirrorDelta(openedA.docId, delta);
+      offDelta();
+
+      // Split pane B received the delta and converged
+      expect(receivedDeltas.length).toBe(1);
+      expect(mirrorB.getText('text').toString()).toBe('# Draft\nHello world!');
+
+      // Disk file & projected-hashes.json were updated without NOTE_UPDATED feedback loop
+      const onDisk = await readFile(join(projectDir, 'notes/draft.md'), 'utf8');
+      expect(onDisk).toBe('# Draft\nHello world!');
+      const hashes = await storage.loadProjectedHashes();
+      expect(hashes.files['notes/draft.md']?.docId).toBe(openedA.docId);
+      expect(noteEvents).toEqual([]);
+    } finally {
+      await sync.dispose();
+    }
+  });
+
+  test('enforces readOnly for viewer role on openMirror and applyMirrorDelta', async () => {
+    const root = await makeTempDir('ziegel-p3-viewer-');
+    const registryDir = join(root, 'registry');
+    const projectsDir = join(root, 'projects');
+    const projectDir = join(projectsDir, 'readonly-paper');
+
+    const manager = new ProjectManager({
+      registryDir,
+      getProjectsDir: () => projectsDir,
+    });
+    const settings = new SettingsStore(registryDir);
+    const authStore = makeAuthStore(registryDir);
+    const sync = new SyncService({
+      manager,
+      settings,
+      authStore,
+      getProjectsDir: () => projectsDir,
+      openExternal: async () => {},
+      appVersion: '0.1.0',
+      endpointOverride: 'http://127.0.0.1:41999',
+    });
+    await sync.setOnline(false);
+
+    try {
+      await manager.createProject(projectDir, 'Viewer Paper');
+      await manager.createNote('notes/view.md', '# View\nLocked');
+      const storage = new DiskSyncStorage(projectDir);
+      await storage.saveConfig({
+        remoteProjectId: 'remote-proj-viewer',
+        role: 'viewer',
+        endpointUrl: 'http://127.0.0.1:41999',
+        blobPolicy: 'lazy',
+      });
+      await manager.closeProject();
+      await manager.openProject(projectDir);
+
+      const opened = await sync.openMirror('notes/view.md');
+      if (!opened) throw new Error('Expected open mirror');
+      expect(opened.readOnly).toBe(true);
+
+      const doc = new LoroDoc();
+      doc.import(opened.snapshot);
+      const before = doc.oplogVersion();
+      doc.getText('text').insert(0, 'x');
+      doc.commit();
+      const delta = doc.export({ mode: 'update', from: before });
+
+      await expect(sync.applyMirrorDelta(opened.docId, delta)).rejects.toThrow(
+        /read-only/i,
+      );
+    } finally {
+      await sync.dispose();
+    }
+  });
+});
+
+describe('renderer collab-codemirror & PDF presence helpers', () => {
+  test('remote Loro deltas update mirror state cleanly and ephemeral cursor state round-trips', () => {
+    const base = new LoroDoc();
+    base.getText('text').insert(0, 'Hello');
+    base.commit();
+    const snapshot = base.export({ mode: 'snapshot' });
+
+    const localDeltas: Uint8Array[] = [];
+    const ephemeralPayloads: Uint8Array[] = [];
+    const remoteTexts: string[] = [];
+
+    const mirrorA = createCollabMirror({
+      docId: 'doc-1',
+      initialSnapshot: snapshot,
+      readOnly: false,
+      user: { id: 'u1', name: 'Ada' },
+      clientKey: 'client-a',
+      debounceMs: 0,
+      onLocalDelta: (d) => {
+        localDeltas.push(d);
+      },
+      onLocalEphemeral: (p) => {
+        ephemeralPayloads.push(p);
+      },
+      onRemoteTextApplied: (t) => {
+        remoteTexts.push(t);
+      },
+    });
+
+    const remoteDoc = new LoroDoc();
+    remoteDoc.import(snapshot);
+    const before = remoteDoc.oplogVersion();
+    remoteDoc.getText('text').insert(5, ' Ziegel');
+    remoteDoc.commit();
+    const remoteDelta = remoteDoc.export({ mode: 'update', from: before });
+
+    mirrorA.applyRemoteDelta(remoteDelta);
+    expect(mirrorA.getText()).toBe('Hello Ziegel');
+    expect(remoteTexts).toEqual(['Hello Ziegel']);
+    // Applying a remote delta must NOT echo back a local delta
+    expect(localDeltas).toEqual([]);
+
+    // Ephemeral cursor presence round-trip between two mirrors
+    const mirrorB = createCollabMirror({
+      docId: 'doc-1',
+      initialSnapshot: snapshot,
+      readOnly: false,
+      user: { id: 'u2', name: 'Grace' },
+      clientKey: 'client-b',
+      debounceMs: 0,
+      onLocalDelta: () => {},
+      onLocalEphemeral: () => {},
+    });
+
+    // Simulate remote cursor payload encoded via EphemeralStore
+    const presenceA = createPdfPresenceClient({
+      user: { id: 'u1', name: 'Ada Lovelace' },
+      clientKey: 'pdf-a',
+      onBroadcast: (payload) => {
+        presenceB.applyRemote(payload);
+      },
+    });
+    const presenceB = createPdfPresenceClient({
+      user: { id: 'u2', name: 'Grace Hopper' },
+      clientKey: 'pdf-b',
+      onBroadcast: (payload) => {
+        presenceA.applyRemote(payload);
+      },
+    });
+
+    presenceA.setViewing('src-42', 12);
+    const viewersOnB = presenceB.getViewersForSource('src-42');
+    expect(viewersOnB).toHaveLength(1);
+    expect(viewersOnB[0]).toMatchObject({
+      userId: 'u1',
+      name: 'Ada Lovelace',
+      initials: 'AL',
+      sourceId: 'src-42',
+      page: 12,
+    });
+    expect(presenceB.getViewersForSource('src-other')).toEqual([]);
+
+    presenceA.clear();
+    expect(presenceB.getViewersForSource('src-42')).toEqual([]);
+
+    expect(collaboratorColor('u1')).toMatch(/^var\(--chart-[1-5]\)$/);
+    expect(collaboratorInitials('Ada Lovelace')).toBe('AL');
+    expect(collaboratorInitials('grace@navy.mil')).toBe('GR');
+
+    mirrorA.destroy();
+    mirrorB.destroy();
+  });
+});

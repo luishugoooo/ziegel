@@ -148,6 +148,8 @@ export interface SyncProjectionUpdate {
   data?: ProjectData;
   reloadFromDisk?: boolean;
   updatedNotes?: Array<{ path: string; content: string | null }>;
+  /** Note paths whose summary cache should be invalidated without emitting NOTE_UPDATED. */
+  refreshNotePaths?: string[];
   typstChanged?: boolean;
   updatedPdfHashes?: ReadonlySet<string>;
 }

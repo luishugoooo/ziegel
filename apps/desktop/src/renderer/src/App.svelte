@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
-  import { Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, Settings, Share2 } from 'lucide-svelte';
+  import { Cloud, Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, Users } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -9,6 +9,7 @@
   import SetupScreen from './components/layout/SetupScreen.svelte';
   import Sidebar, { type CollectionDialogRequest } from './components/layout/Sidebar.svelte';
   import SplitWorkbench from './components/layout/SplitWorkbench.svelte';
+  import SyncProjectDialog from './components/layout/SyncProjectDialog.svelte';
   import Titlebar from './components/layout/Titlebar.svelte';
   import ToastStack from './components/layout/ToastStack.svelte';
   import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
@@ -42,6 +43,9 @@
   let paletteOpen = $state(false);
   let quickOpen = $state(false);
   let settingsOpen = $state(false);
+  let syncDialogOpen = $state(false);
+  let syncDialogMode = $state<'share' | 'join'>('share');
+  let syncJoinToken = $state('');
   let sourceOpen = $state(false);
   let typstTemplateOpen = $state(false);
   let typstTemplateFolder = $state('');
@@ -122,13 +126,50 @@
       return stopTheme;
     }
     const stopWorkbench = workbench.connect();
+    const handleDeepLink = (
+      event: import('../../shared/ipc').SyncDeepLinkEvent,
+    ) => {
+      if (event.kind === 'join') {
+        syncJoinToken = event.token;
+        syncDialogMode = 'join';
+        syncDialogOpen = true;
+      } else if (event.kind === 'auth-completed') {
+        workbench.notify('Signed in to Ziegel Sync', 'success');
+      } else if (event.kind === 'auth-error') {
+        workbench.notify(event.message, 'error');
+      }
+    };
+    const offDeepLink = window.ziegel.events.onSyncDeepLink?.(handleDeepLink);
+    const offSyncNotification = window.ziegel.events.onSyncNotification?.(
+      (event) => workbench.notify(event.message, event.kind),
+    );
+    void window.ziegel.sync
+      ?.consumePendingDeepLinks?.()
+      .then((events) => {
+        for (const event of events) handleDeepLink(event);
+      })
+      .catch(() => {});
     refreshSetupState();
     checkConnector();
     return () => {
       stopTheme();
       stopWorkbench();
+      offDeepLink?.();
+      offSyncNotification?.();
     };
   });
+
+  function openSyncShare() {
+    syncJoinToken = '';
+    syncDialogMode = 'share';
+    syncDialogOpen = true;
+  }
+
+  function openSyncJoin() {
+    syncJoinToken = '';
+    syncDialogMode = 'join';
+    syncDialogOpen = true;
+  }
 
   function openPalette(openFiles = false) {
     quickOpen = openFiles;
@@ -409,8 +450,13 @@
         action: () => { if (activeTab?.kind === 'typst') workbench.requestTypstFormat(activeTab.filePath); },
       }] : []),
       { label: 'Export Typst PDF', icon: Download, action: exportTypst },
+      { label: 'Share / Sync project…', icon: Users, action: openSyncShare },
+      ...(workbench.syncStatus.state === 'paused'
+        ? [{ label: 'Resume sync', icon: RefreshCw, action: () => void workbench.run(() => window.ziegel.sync.resumePaused()) }]
+        : []),
       { label: 'Close project', icon: LogOut, action: () => void workbench.closeProject() },
     ] : []),
+    { label: 'Join synced project…', icon: Cloud, action: openSyncJoin },
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { settingsOpen = true; } },
   ]);
@@ -419,6 +465,7 @@
     return Boolean(
       paletteOpen ||
         settingsOpen ||
+        syncDialogOpen ||
         sourceOpen ||
         typstTemplateOpen ||
         nameOpen ||
@@ -539,6 +586,8 @@
       {openProject}
       openSettings={() => { settingsOpen = true; }}
       openPalette={() => openPalette()}
+      {openSyncShare}
+      {openSyncJoin}
       {connectorReady}
       setupActive={setupPhase !== 'done'}
     />
@@ -653,6 +702,11 @@
     onResolve={(action) => void workbench.resolveConflict(action)}
   />
   <SettingsDialog bind:open={settingsOpen} {connectorReady} {checkConnector} />
+  <SyncProjectDialog
+    bind:open={syncDialogOpen}
+    bind:mode={syncDialogMode}
+    initialToken={syncJoinToken}
+  />
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
     <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submitName(); }}>
       <Input aria-label={nameLabel} placeholder={nameLabel} bind:value={name} required disabled={nameBusy} />

@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { formatShortcut } from '../../lib/platform';
-  import { EditorState, Transaction } from '@codemirror/state';
+  import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import {
     crosshairCursor, drawSelection, dropCursor, EditorView, highlightActiveLine,
     highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection,
@@ -18,6 +18,11 @@
   import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
+  import {
+    collabRemoteAnnotation,
+    type CollabMirrorHandle,
+    createCollabMirror,
+  } from '../../lib/collab-codemirror';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
@@ -137,6 +142,11 @@
     let opened = false;
     let dirty = false;
     let saveSuppressed = false;
+    let mirror: CollabMirrorHandle | undefined;
+    let offTextDelta: (() => void) | undefined;
+    let offEphemeral: (() => void) | undefined;
+    let offSyncStatus: (() => void) | undefined;
+    const collabCompartment = new Compartment();
     let pending: Promise<boolean> = Promise.resolve(false);
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     let formatting: Promise<void> | undefined;
@@ -157,6 +167,13 @@
       },
     );
     async function flushCurrent() {
+      if (mirror) {
+        await mirror.flush();
+        if (await pending && isCurrentProject()) {
+          await api.lspSave(path, view.state.doc.toString()).catch(console.error);
+        }
+        return true;
+      }
       let doc = view.state.doc;
       while (await controller.flush()) {
         if (!active || !isCurrentProject()) return false;
@@ -279,6 +296,7 @@
           EditorView.lineWrapping,
           theme,
           typstExtensions,
+          collabCompartment.of([]),
           typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
@@ -288,9 +306,10 @@
             line = cursorLine.number;
             column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
             if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
-            if (update.docChanged) {
+            const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
+            if (update.docChanged && !isCollabRemote) {
               const content = state.doc.toString();
-              controller.edit(content);
+              if (!mirror) controller.edit(content);
               queue(() => api.lspChange(path, content, ++documentVersion));
             }
             clearTimeout(scrollTimer);
@@ -327,24 +346,89 @@
     void (async () => {
       await previousClose;
       if (!active || !isCurrentProject()) return;
-      const contents = await api.read(path);
+      const openedMirror = await window.ziegel.sync
+        ?.openMirror?.(path)
+        .catch(() => null);
       if (!active || !isCurrentProject()) return;
-      const diskContent = contents.replace(/\r\n?/g, '\n');
-      controller.accept(diskContent, (_base, _draft, incoming) => incoming);
-      const initialContent = stagedDraft ? stagedDraft.content : diskContent;
-      const selection = stagedDraft
-        ? {
-            anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
-            head: Math.min(stagedDraft.selection.head, initialContent.length),
+      let initialContent: string;
+      let selection: { anchor: number; head: number } | undefined;
+      if (openedMirror) {
+        const instance = createCollabMirror({
+          docId: openedMirror.docId,
+          initialSnapshot: openedMirror.snapshot,
+          readOnly: openedMirror.readOnly,
+          user: openedMirror.user,
+          onLocalDelta: (delta) =>
+            window.ziegel.sync.applyMirrorDelta(openedMirror.docId, delta),
+          onLocalEphemeral: (payload) => {
+            void window.ziegel.sync
+              .sendEphemeral(openedMirror.docId, payload)
+              .catch(() => {});
+          },
+          onRemoteTextApplied: (nextText) => {
+            if (!active || !isCurrentProject()) return;
+            queue(() => api.lspChange(path, nextText, ++documentVersion));
+          },
+        });
+        mirror = instance;
+        instance.attach(view);
+        view.dispatch({
+          effects: collabCompartment.reconfigure(instance.extension),
+        });
+        initialContent = instance.getText().replace(/\r\n?/g, '\n');
+        selection = stagedDraft
+          ? {
+              anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
+              head: Math.min(stagedDraft.selection.head, initialContent.length),
+            }
+          : undefined;
+        view.dispatch({
+          changes: { from: 0, insert: initialContent },
+          ...(selection ? { selection } : {}),
+          annotations: [
+            collabRemoteAnnotation.of(true),
+            Transaction.addToHistory.of(false),
+            Transaction.userEvent.of('ziegel.load'),
+          ],
+        });
+        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
+          if (active && event.docId === openedMirror.docId) {
+            instance.applyRemoteDelta(event.delta);
           }
-        : undefined;
-      view.dispatch({
-        changes: { from: 0, insert: initialContent },
-        ...(selection ? { selection } : {}),
-        annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('ziegel.load')],
-      });
-      if (stagedDraft && initialContent !== diskContent) {
-        controller.edit(initialContent);
+        });
+        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (active && event.docId === openedMirror.docId) {
+            instance.applyRemoteEphemeral(event.payload);
+          }
+        });
+        offSyncStatus = window.ziegel.events.onSyncStatusUpdated?.((next) => {
+          if (!active) return;
+          instance.setReadOnly(
+            next.role === 'viewer' ||
+              next.state === 'fenced-update-required' ||
+              next.state === 'paused',
+          );
+        });
+      } else {
+        const contents = await api.read(path);
+        if (!active || !isCurrentProject()) return;
+        const diskContent = contents.replace(/\r\n?/g, '\n');
+        controller.accept(diskContent, (_base, _draft, incoming) => incoming);
+        initialContent = stagedDraft ? stagedDraft.content : diskContent;
+        selection = stagedDraft
+          ? {
+              anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
+              head: Math.min(stagedDraft.selection.head, initialContent.length),
+            }
+          : undefined;
+        view.dispatch({
+          changes: { from: 0, insert: initialContent },
+          ...(selection ? { selection } : {}),
+          annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('ziegel.load')],
+        });
+        if (stagedDraft && initialContent !== diskContent) {
+          controller.edit(initialContent);
+        }
       }
       queue(async () => {
         if (!active || !isCurrentProject()) return;
@@ -355,6 +439,10 @@
     })().catch(() => { if (active) error = true; });
     return () => {
       active = false;
+      offTextDelta?.();
+      offEphemeral?.();
+      offSyncStatus?.();
+      mirror?.destroy();
       clearTimeout(scrollTimer);
       unregister();
       if (isCurrentProject()) {

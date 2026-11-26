@@ -13,7 +13,7 @@
     search,
     searchKeymap,
   } from '@codemirror/search';
-  import { EditorState, Transaction } from '@codemirror/state';
+  import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import {
     drawSelection,
     dropCursor,
@@ -23,6 +23,11 @@
   import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
   import { BookOpen } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
+  import {
+    collabRemoteAnnotation,
+    type CollabMirrorHandle,
+    createCollabMirror,
+  } from '../../lib/collab-codemirror';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
@@ -90,6 +95,7 @@
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
   let save = $state.raw<ReturnType<typeof documentSave>>();
+  let collabMirror = $state.raw<CollabMirrorHandle>();
   let status = $state<'saved' | 'pending' | 'saving' | 'error'>('saved');
   let ready = $state(false);
   let content = $state('');
@@ -244,14 +250,22 @@
     if (next === previous) return;
     view.dispatch({
       changes: editorChange(previous, next),
-      annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)],
+      annotations: [
+        remoteNote.of(true),
+        collabRemoteAnnotation.of(true),
+        Transaction.addToHistory.of(false),
+      ],
       effects: view.scrollSnapshot(),
     });
     const safePos = clampSelectionOutOfProtected(view.state);
     if (safePos !== null) {
       view.dispatch({
         selection: { anchor: safePos },
-        annotations: [remoteNote.of(true), Transaction.addToHistory.of(false)],
+        annotations: [
+          remoteNote.of(true),
+          collabRemoteAnnotation.of(true),
+          Transaction.addToHistory.of(false),
+        ],
       });
     }
     content = next;
@@ -279,9 +293,15 @@
     void revision;
     if (!node) return;
     let active = true;
+    let mirror: CollabMirrorHandle | undefined;
+    let offTextDelta: (() => void) | undefined;
+    let offEphemeral: (() => void) | undefined;
+    let offSyncStatus: (() => void) | undefined;
+    const collabCompartment = new Compartment();
     const initialUpdate = untrack(() => externalUpdate?.nonce);
     consumedUpdate = initialUpdate;
     lastPersisted = '';
+    collabMirror = undefined;
     ready = false;
     status = 'saved';
     error = '';
@@ -375,12 +395,14 @@
           EditorView.lineWrapping,
           theme,
           noteExtensions,
+          collabCompartment.of([]),
           keymap.of([
             {
               key: 'Mod-s',
               preventDefault: true,
               run: () => {
-                void controller.flush();
+                if (mirror) void mirror.flush();
+                else void controller.flush();
                 return true;
               },
             },
@@ -402,8 +424,10 @@
           EditorView.updateListener.of((update) => {
             if (
               !update.docChanged ||
-              update.transactions.some((transaction) =>
-                transaction.annotation(remoteNote),
+              update.transactions.some(
+                (transaction) =>
+                  transaction.annotation(remoteNote) ||
+                  transaction.annotation(collabRemoteAnnotation),
               )
             )
               return;
@@ -414,6 +438,7 @@
               )
             )
               return;
+            if (mirror) return;
             lastPersisted = '';
             controller.edit(content);
           }),
@@ -431,14 +456,77 @@
 
     editor = view;
     save = controller;
-    const unregisterNoteEditor = workbench.registerNoteEditor(path, () =>
-      controller.flush(),
-    );
+    const unregisterNoteEditor = workbench.registerNoteEditor(path, async () => {
+      if (mirror) {
+        await mirror.flush();
+        return true;
+      }
+      return controller.flush();
+    });
     untrack(() => onDirtyChange?.(false));
 
-    void window.ziegel.notes
-      .read(path)
-      .then((initial) => {
+    void (async () => {
+      const opened = await window.ziegel.sync
+        ?.openMirror?.(path)
+        .catch(() => null);
+      if (!active) return;
+      if (opened) {
+        const instance = createCollabMirror({
+          docId: opened.docId,
+          initialSnapshot: opened.snapshot,
+          readOnly: opened.readOnly,
+          user: opened.user,
+          remoteAnnotation: remoteNote.of(true),
+          onLocalDelta: (delta) =>
+            window.ziegel.sync.applyMirrorDelta(opened.docId, delta),
+          onLocalEphemeral: (payload) => {
+            void window.ziegel.sync
+              .sendEphemeral(opened.docId, payload)
+              .catch(() => {});
+          },
+          onRemoteTextApplied: (nextText) => {
+            if (!active) return;
+            content = nextText;
+            const safePos = clampSelectionOutOfProtected(view.state);
+            if (safePos !== null) {
+              view.dispatch({
+                selection: { anchor: safePos },
+                annotations: [
+                  remoteNote.of(true),
+                  collabRemoteAnnotation.of(true),
+                  Transaction.addToHistory.of(false),
+                ],
+              });
+            }
+          },
+        });
+        mirror = instance;
+        collabMirror = instance;
+        instance.attach(view);
+        view.dispatch({
+          effects: collabCompartment.reconfigure(instance.extension),
+        });
+        applyContent(view, instance.getText().replace(/\r\n?/g, '\n'));
+        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
+          if (active && event.docId === opened.docId) {
+            instance.applyRemoteDelta(event.delta);
+          }
+        });
+        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (active && event.docId === opened.docId) {
+            instance.applyRemoteEphemeral(event.payload);
+          }
+        });
+        offSyncStatus = window.ziegel.events.onSyncStatusUpdated?.((next) => {
+          if (!active) return;
+          instance.setReadOnly(
+            next.role === 'viewer' ||
+              next.state === 'fenced-update-required' ||
+              next.state === 'paused',
+          );
+        });
+      } else {
+        const initial = await window.ziegel.notes.read(path);
         if (!active) return;
         accept(initial);
         const update = externalUpdate;
@@ -446,17 +534,22 @@
           accept(update.content);
           consumedUpdate = update.nonce;
         }
-        ready = true;
-        void tick().then(() => {
-          if (active) view.requestMeasure();
-        });
-      })
-      .catch(() => {
-        if (active) error = 'Could not open the note.';
+      }
+      ready = true;
+      void tick().then(() => {
+        if (active) view.requestMeasure();
       });
+    })().catch(() => {
+      if (active) error = 'Could not open the note.';
+    });
 
     return () => {
       active = false;
+      offTextDelta?.();
+      offEphemeral?.();
+      offSyncStatus?.();
+      mirror?.destroy();
+      if (collabMirror === mirror) collabMirror = undefined;
       unregisterNoteEditor();
       resizeObserver.disconnect();
       controller.close();
@@ -488,6 +581,7 @@
       !ready ||
       !view ||
       !controller ||
+      collabMirror ||
       update?.path !== notePath ||
       update.nonce === consumedUpdate
     )
@@ -561,7 +655,7 @@
           annotations: noteInternalEdit.of(true),
           userEvent: 'delete',
         });
-        await save.flush();
+        await (collabMirror ? collabMirror.flush() : save.flush());
         return;
       }
       if (action === 'remove' && editor && save) {
@@ -580,7 +674,7 @@
           annotations: noteInternalEdit.of(true),
           userEvent: 'delete',
         });
-        await save.flush();
+        await (collabMirror ? collabMirror.flush() : save.flush());
         return;
       }
       const source = sources.find((candidate) =>
@@ -588,12 +682,14 @@
       );
       if (!source) return;
       if (action === 'delete') {
-        if (save && !(await save.flush())) return;
+        if (collabMirror) await collabMirror.flush();
+        else if (save && !(await save.flush())) return;
         await window.ziegel.highlights.delete(source.id, id);
       } else {
         const color = colors.find((candidate) => candidate === action);
         if (color) {
-          if (save && !(await save.flush())) return;
+          if (collabMirror) await collabMirror.flush();
+          else if (save && !(await save.flush())) return;
           await window.ziegel.highlights.update(source.id, id, { color });
         }
       }
@@ -666,7 +762,8 @@
     if (event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      void save?.flush();
+      if (collabMirror) void collabMirror.flush();
+      else void save?.flush();
     } else if (
       (event.ctrlKey || event.metaKey) &&
       !event.shiftKey &&

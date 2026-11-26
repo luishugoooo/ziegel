@@ -1,5 +1,9 @@
 appId: app.ziegel.desktop
 productName: Ziegel
+protocols:
+  - name: Ziegel
+    schemes:
+      - ziegel
 directories:
   buildResources: build
   output: release

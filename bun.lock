@@ -31,6 +31,7 @@
         "clsx": "^2",
         "codemirror": "^6",
         "d3-force": "^3.0.1",
+        "loro-crdt": "^1.19.1",
         "lucide-svelte": "^1",
         "marked": "^18",
         "pdfjs-dist": "^6",
