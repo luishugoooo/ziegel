@@ -40,7 +40,20 @@
   let selectedRevision = $derived(
     selectedIndex >= 0 ? revisions[selectedIndex] : null,
   );
+  let previousRevision = $derived(
+    selectedIndex >= 0 && selectedIndex + 1 < revisions.length
+      ? revisions[selectedIndex + 1]
+      : null,
+  );
   let isCurrentSelected = $derived(selectedIndex === 0);
+  let isReadOnly = $derived(
+    readOnly ||
+      !workbench.syncStatus.remoteProjectId ||
+      workbench.syncStatus.role === 'viewer' ||
+      workbench.syncStatus.state === 'paused' ||
+      workbench.syncStatus.state === 'fenced-update-required' ||
+      workbench.syncStatus.state === 'revoked',
+  );
 
   let diffLines = $derived.by<DiffLine[]>(() => {
     if (!preview) return [];
@@ -99,7 +112,11 @@
     }
   }
 
-  async function loadPreview(path: string, rev: FileRevision) {
+  async function loadPreview(
+    path: string,
+    rev: FileRevision,
+    previousRev: FileRevision | null,
+  ) {
     const requestId = ++previewRequest;
     loadingPreview = true;
     error = '';
@@ -107,6 +124,7 @@
       const result = await window.ziegel.sync.previewFileRevision(
         path,
         rev.frontiers,
+        previousRev ? previousRev.frontiers : null,
       );
       if (requestId !== previewRequest) return;
       preview = result;
@@ -130,11 +148,11 @@
     if (isCurrentSelected && viewMode === 'vs-current') {
       viewMode = 'diff';
     }
-    void loadPreview(filePath, selectedRevision);
+    void loadPreview(filePath, selectedRevision, previousRevision);
   });
 
   async function restoreSelected() {
-    if (!selectedRevision || isCurrentSelected || readOnly || restoring) return;
+    if (!selectedRevision || isCurrentSelected || isReadOnly || restoring) return;
     restoring = true;
     error = '';
     try {
@@ -255,14 +273,14 @@
         </div>
 
         <div class="flex items-center gap-2">
-          {#if readOnly}
+          {#if isReadOnly}
             <span class="text-2xs text-muted-foreground">Read-only</span>
           {/if}
           {#if selectedRevision && !isCurrentSelected}
             <Button
               variant="default"
               size="sm"
-              disabled={readOnly || restoring || loadingPreview || !preview}
+              disabled={isReadOnly || restoring || loadingPreview || !preview}
               onclick={() => void restoreSelected()}
             >
               {restoring ? 'Restoring…' : 'Restore'}

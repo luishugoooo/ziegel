@@ -472,6 +472,7 @@ export class LocalSyncSession {
   async previewFileRevision(
     path: string,
     frontiers: readonly FileRevisionFrontier[],
+    previousFrontiers?: readonly FileRevisionFrontier[] | null,
   ): Promise<FileHistoryPreview> {
     const docId = this.findTextDocId(path);
     if (!docId) throw new Error('File is not tracked by sync.');
@@ -479,21 +480,33 @@ export class LocalSyncSession {
     if (!doc) throw new Error('File history is unavailable.');
     const content = readTextRevision(doc, frontiers);
     const currentContent = doc.text.toString();
-    const revisions = listTextRevisions(doc, this.meta.getPeerAuthors());
-    const targetKey = [...frontiers]
-      .sort((a, b) =>
-        a.peer !== b.peer ? (a.peer < b.peer ? -1 : 1) : a.counter - b.counter,
-      )
-      .map((f) => `${f.peer}:${f.counter}`)
-      .join(',');
-    const index = revisions.findIndex((rev) => rev.id === targetKey);
-    const previousRevision =
-      index >= 0 && index + 1 < revisions.length
-        ? revisions[index + 1]
-        : undefined;
-    const previousContent = previousRevision
-      ? readTextRevision(doc, previousRevision.frontiers)
-      : null;
+    let previousContent: string | null;
+    if (previousFrontiers !== undefined) {
+      previousContent =
+        previousFrontiers !== null
+          ? readTextRevision(doc, previousFrontiers)
+          : null;
+    } else {
+      const revisions = listTextRevisions(doc, this.meta.getPeerAuthors());
+      const targetKey = [...frontiers]
+        .sort((a, b) =>
+          a.peer !== b.peer
+            ? a.peer < b.peer
+              ? -1
+              : 1
+            : a.counter - b.counter,
+        )
+        .map((f) => `${f.peer}:${f.counter}`)
+        .join(',');
+      const index = revisions.findIndex((rev) => rev.id === targetKey);
+      const previousRevision =
+        index >= 0 && index + 1 < revisions.length
+          ? revisions[index + 1]
+          : undefined;
+      previousContent = previousRevision
+        ? readTextRevision(doc, previousRevision.frontiers)
+        : null;
+    }
     return { content, previousContent, currentContent };
   }
 

@@ -213,8 +213,8 @@ export function registerIpcHandlers(
         );
       },
       listFileHistory: async (path) => sync.listFileHistory(path),
-      previewFileRevision: async (path, frontiers) =>
-        sync.previewFileRevision(path, frontiers),
+      previewFileRevision: async (path, frontiers, previousFrontiers) =>
+        sync.previewFileRevision(path, frontiers, previousFrontiers),
       restoreFileRevision: async (path, frontiers) =>
         sync.restoreFileRevision(path, frontiers),
       async pickJoinFolder() {

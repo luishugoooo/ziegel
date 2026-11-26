@@ -500,9 +500,10 @@ export class SyncService {
   async previewFileRevision(
     path: string,
     frontiers: FileRevisionFrontier[],
+    previousFrontiers?: FileRevisionFrontier[] | null,
   ): Promise<FileHistoryPreview> {
     const link = this.requireLink();
-    return link.session.previewFileRevision(path, frontiers);
+    return link.session.previewFileRevision(path, frontiers, previousFrontiers);
   }
 
   async restoreFileRevision(

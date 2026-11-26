@@ -459,6 +459,7 @@ export interface ZiegelApi {
     previewFileRevision(
       path: string,
       frontiers: FileRevisionFrontier[],
+      previousFrontiers?: FileRevisionFrontier[] | null,
     ): Promise<FileHistoryPreview>;
     restoreFileRevision(
       path: string,
