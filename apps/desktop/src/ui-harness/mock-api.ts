@@ -509,7 +509,34 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     ];
   }
 
+  const syncUnavailable = async () => {
+    throw new Error('Hosted sync is unavailable in the UI harness.');
+  };
+
   const api: ZiegelApi = {
+    sync: {
+      getAccount: async () => ({ endpointUrl: 'https://sync.ziegel.example' }),
+      getStatus: async () => ({ state: 'unlinked' }),
+      requestOtp: syncUnavailable,
+      verifyOtp: syncUnavailable,
+      startPasskeySignIn: syncUnavailable,
+      completePasskeySignIn: syncUnavailable,
+      signOut: syncUnavailable,
+      setEndpointUrl: syncUnavailable,
+      shareActiveProject: syncUnavailable,
+      previewInvite: syncUnavailable,
+      joinProject: syncUnavailable,
+      leaveActiveProject: syncUnavailable,
+      unlinkActiveProject: syncUnavailable,
+      listMembers: syncUnavailable,
+      updateMemberRole: syncUnavailable,
+      removeMember: syncUnavailable,
+      createInvite: syncUnavailable,
+      listInvites: syncUnavailable,
+      revokeInvite: syncUnavailable,
+      setBlobPolicy: syncUnavailable,
+      resumePaused: syncUnavailable,
+    },
     projects: {
       create: (name) =>
         withLatency('projects.create', () => {
@@ -2192,6 +2219,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
 
     events: {
+      onSyncStatusUpdated: () => () => {},
       onSemanticIndexUpdated: (listener) =>
         subscribeTo(listeners.semanticIndexUpdated, listener),
       onNoscoAvailabilityUpdated: (listener) =>

@@ -1,17 +1,28 @@
+import type { ProjectData } from '@ziegel/shared';
+import type { ProjectMutationObserver } from '../project-events';
 import type { ProjectManager } from '../project-manager';
 import { type LocalSyncEvent, LocalSyncSession } from './local-sync-session';
-import { DiskSyncStorage } from './storage';
+import { type DiskSyncConfig, DiskSyncStorage } from './storage';
 
 export { type LocalSyncEvent, LocalSyncSession } from './local-sync-session';
 export { type DiskSyncConfig, DiskSyncStorage } from './storage';
 
+interface LocalSyncLifecycle {
+  activated?: (session: LocalSyncSession) => void | Promise<void>;
+  closed?: () => void | Promise<void>;
+  renamed?: (name: string) => void;
+  ensurePdfAvailable?: ProjectMutationObserver['ensurePdfAvailable'];
+}
+
 export function installLocalSync(
   manager: ProjectManager,
   emit: (event: LocalSyncEvent) => void,
+  lifecycle: LocalSyncLifecycle = {},
 ) {
   let active: LocalSyncSession | undefined;
   let opening: LocalSyncSession | undefined;
   const remove = manager.addMutationObserver({
+    ensurePdfAvailable: lifecycle.ensurePdfAvailable,
     assertWritable: (id, path) => {
       if (active?.projectId === id && active.storage.root === path)
         active.assertWritable();
@@ -30,8 +41,12 @@ export function installLocalSync(
       if (event.type === 'project:closed') {
         const session = active;
         active = undefined;
-        await session?.close();
-        if (session) manager.setExternalWatcherManaged(false);
+        try {
+          await session?.close(true);
+        } finally {
+          await lifecycle.closed?.();
+          if (session) manager.setExternalWatcherManaged(false);
+        }
       } else if (event.type === 'project:activated') {
         if (
           opening?.storage.root !== event.projectPath ||
@@ -47,11 +62,13 @@ export function installLocalSync(
         opening = undefined;
         manager.setExternalWatcherManaged(true);
         await active.start(manager, data);
+        await lifecycle.activated?.(active);
       } else if (
         active?.projectId === event.projectId &&
         active.storage.root === event.projectPath
       ) {
         await active.onMutation(event, data);
+        if (event.type === 'project:renamed') lifecycle.renamed?.(event.name);
       }
     },
   });
@@ -59,11 +76,52 @@ export function installLocalSync(
     get session() {
       return active;
     },
-    async dispose() {
-      remove();
-      await active?.close();
+    async start(
+      storage: DiskSyncStorage,
+      config: DiskSyncConfig,
+      data: ProjectData,
+    ) {
+      const session = await LocalSyncSession.bootstrapFromDisk(
+        storage,
+        config,
+        emit,
+      );
+      try {
+        manager.setExternalWatcherManaged(true);
+        await session.start(manager, data);
+        active = session;
+        return session;
+      } catch (error) {
+        await session.close();
+        manager.setExternalWatcherManaged(false);
+        throw error;
+      }
+    },
+    async detach() {
+      const session = active;
+      if (!session) return;
+      await session.storage.unlink();
+      await session.close();
       active = undefined;
       manager.setExternalWatcherManaged(false);
+    },
+    async dispose() {
+      remove();
+      const session = active;
+      active = undefined;
+      try {
+        if (session)
+          await manager.applySyncProjection(
+            session.projectId,
+            async ({ path }) => {
+              await session.close(path === session.storage.root);
+              return undefined;
+            },
+          );
+      } finally {
+        await session?.close();
+        manager.setExternalWatcherManaged(false);
+      }
     },
   };
 }

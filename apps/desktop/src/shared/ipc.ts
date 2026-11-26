@@ -21,6 +21,20 @@ import type {
   VisualCitationContext,
   VisualCitationGraph,
 } from '@ziegel/shared';
+import type {
+  Account,
+  BlobDownloadPolicy,
+  CreateInviteRequest,
+  CreateInviteResponse,
+  HostedProject,
+  InvitePreviewResponse,
+  ListInvitesResponse,
+  ListMembersResponse,
+  MemberRole,
+  OtpRequestResponse,
+  ProjectMember,
+  ProjectRole,
+} from '@ziegel-app/sync-protocol';
 
 export interface ProjectSnapshot {
   project: ProjectData;
@@ -198,6 +212,7 @@ export interface NoscoSettings {
 export interface AppSettings extends NoscoSettings {
   embeddingsEnabled?: boolean;
   projectsDir?: string;
+  syncUrl?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
 }
@@ -332,7 +347,62 @@ export type NativeDragTarget =
   | { kind: 'note'; path: string }
   | { kind: 'typst'; path: string };
 
+export interface SyncAccount {
+  endpointUrl: string;
+  user?: Account;
+  expiresAt?: string;
+}
+
+export interface JoinSyncProject {
+  tokenOrUrl: string;
+  customFolderPath?: string;
+  blobPolicy?: BlobDownloadPolicy;
+}
+
+export interface SyncStatus {
+  state:
+    | 'unlinked'
+    | 'offline'
+    | 'signed-out'
+    | 'paused'
+    | 'connecting'
+    | 'backoff'
+    | 'catching-up'
+    | 'ready'
+    | 'revoked'
+    | 'fenced-update-required'
+    | 'failed';
+  projectId?: string;
+  remoteProjectId?: string;
+  role?: ProjectRole;
+  blobPolicy?: BlobDownloadPolicy;
+  reason?: string;
+}
+
 export interface ZiegelApi {
+  sync: {
+    getAccount(): Promise<SyncAccount>;
+    requestOtp(email: string): Promise<OtpRequestResponse>;
+    verifyOtp(email: string, code: string): Promise<SyncAccount>;
+    startPasskeySignIn(): Promise<{ expiresAt: string }>;
+    completePasskeySignIn(code: string): Promise<SyncAccount>;
+    signOut(): Promise<SyncAccount>;
+    setEndpointUrl(value: string | null): Promise<SyncAccount>;
+    getStatus(): Promise<SyncStatus>;
+    shareActiveProject(): Promise<HostedProject>;
+    previewInvite(tokenOrUrl: string): Promise<InvitePreviewResponse>;
+    joinProject(input: JoinSyncProject): Promise<ProjectSnapshot>;
+    leaveActiveProject(): Promise<void>;
+    unlinkActiveProject(): Promise<void>;
+    listMembers(): Promise<ListMembersResponse>;
+    updateMemberRole(userId: string, role: MemberRole): Promise<ProjectMember>;
+    removeMember(userId: string): Promise<void>;
+    createInvite(input: CreateInviteRequest): Promise<CreateInviteResponse>;
+    listInvites(): Promise<ListInvitesResponse>;
+    revokeInvite(inviteId: string): Promise<void>;
+    setBlobPolicy(policy: BlobDownloadPolicy): Promise<void>;
+    resumePaused(): Promise<void>;
+  };
   projects: {
     create(
       name: string,
@@ -535,6 +605,7 @@ export interface ZiegelApi {
     setWindowTheme(dark: boolean): Promise<void>;
   };
   events: {
+    onSyncStatusUpdated(listener: (event: SyncStatus) => void): () => void;
     onSemanticIndexUpdated(
       listener: (event: SemanticIndexUpdatedEvent) => void,
     ): () => void;
@@ -576,6 +647,7 @@ export type ZiegelRequests = Omit<
   files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
   toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
 };
+export const SYNC_STATUS_UPDATED = 'ziegel:sync-status-updated';
 export const PROJECT_UPDATED = 'ziegel:project-updated';
 export const NOTE_UPDATED = 'ziegel:note-updated';
 

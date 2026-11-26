@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   DurableDocument,
@@ -16,6 +16,7 @@ import {
   fileInfo,
   isMissing,
   projectPath,
+  sibling,
 } from '../project-files';
 
 const directory = '.ziegel/sync';
@@ -26,6 +27,7 @@ export interface DiskSyncConfig {
   role: ProjectRole;
   blobPolicy: BlobDownloadPolicy;
   paused?: boolean;
+  updateRequired?: boolean;
   pausedReason?: string;
   lastGitHead?: string | null;
 }
@@ -59,13 +61,14 @@ function documentPath(docId: string) {
   // Hash UTF-16 code units to preserve even unpaired surrogates. Store the
   // original ID in the bucket so a hash collision cannot alias two records.
   const hash = createHash('sha256').update(docId, 'utf16le').digest('hex');
-  return `documents/${hash}.json`;
+  return `${hash}.json`;
 }
 
 export class DiskSyncStorage implements SyncStorageAdapter {
   private initializing?: Promise<void>;
   private outboxQueue = Promise.resolve();
   private documentQueue = Promise.resolve();
+  private configQueue = Promise.resolve();
 
   constructor(readonly root: string) {}
 
@@ -73,9 +76,12 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   async loadDocument(
     _projectId: string,
     docId: string,
+    scope = 'documents',
   ): Promise<DurableDocument | undefined> {
     await this.documentQueue;
-    const records = await this.read<EncodedDocument[]>(documentPath(docId));
+    const records = await this.read<EncodedDocument[]>(
+      `${scope}/${documentPath(docId)}`,
+    );
     const record = records?.find((item) => item.docId === docId);
     if (record)
       return {
@@ -89,9 +95,10 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     _projectId: string,
     docId: string,
     { epoch, seq, snapshot }: DurableDocument,
+    scope = 'documents',
   ) {
     const result = this.documentQueue.then(async () => {
-      const path = documentPath(docId);
+      const path = `${scope}/${documentPath(docId)}`;
       const records = (await this.read<EncodedDocument[]>(path)) ?? [];
       await this.write(path, [
         ...records.filter((record) => record.docId !== docId),
@@ -105,6 +112,30 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     });
     this.documentQueue = result.catch(() => undefined);
     return result;
+  }
+
+  /** The transport cursor must describe server history even after local edits. */
+  get transport(): SyncStorageAdapter {
+    return {
+      loadDocument: (id, doc) => this.loadDocument(id, doc, 'remote-documents'),
+      saveDocument: (id, doc, value) =>
+        this.saveDocument(id, doc, value, 'remote-documents'),
+      appendOutbox: (id, entry) => this.appendOutbox(id, entry),
+      listOutbox: (id) => this.listOutbox(id),
+      removeOutbox: (id, op) => this.removeOutbox(id, op),
+      quarantineOutbox: (id, entry, reason) =>
+        this.quarantineOutbox(id, entry, reason),
+    };
+  }
+
+  async unlink() {
+    const path = await projectPath(this.root, directory, undefined, {
+      directory: true,
+    });
+    if (!(await fileInfo(path))) return;
+    if ((await this.listOutbox('')).length)
+      await rename(path, sibling(path, '.unlinked'));
+    else await rm(path, { recursive: true, force: true });
   }
 
   appendOutbox(projectId: string, entry: OutboxEntry) {
@@ -158,6 +189,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   async loadConfig() {
+    await this.configQueue;
     if (!(await fileInfo(join(this.root, directory, 'config.json')))) return;
     const config = await this.read<DiskSyncConfig>('config.json');
     if (config) await this.ensureInitialized();
@@ -165,7 +197,16 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   saveConfig(config: DiskSyncConfig) {
-    return this.write('config.json', config);
+    const snapshot = { ...config };
+    const result = this.configQueue.then(() =>
+      this.write('config.json', snapshot),
+    );
+    this.configQueue = result.catch(() => {});
+    return result;
+  }
+
+  drainConfig() {
+    return this.configQueue;
   }
 
   async loadProjectedHashes(): Promise<ProjectedHashes> {

@@ -54,6 +54,7 @@ import type { DiskSyncConfig, DiskSyncStorage, ProjectedFile } from './storage';
 import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
 
 export type LocalSyncEvent =
+  | { type: 'outbox-changed'; projectId: string }
   | { type: 'warning'; projectId: string; warning: ProjectionWarning }
   | {
       type: 'citekey-collision';
@@ -241,6 +242,45 @@ export class LocalSyncSession {
     return session;
   }
 
+  static async fromRemote(
+    storage: DiskSyncStorage,
+    config: DiskSyncConfig,
+    snapshots: ReadonlyMap<string, Uint8Array>,
+    emit: (event: LocalSyncEvent) => void,
+  ) {
+    const meta = new MetaCrdtDoc();
+    const snapshot = snapshots.get(META_DOC_ID);
+    if (!snapshot) throw new Error('Hosted project has no metadata.');
+    meta.import(snapshot);
+    const { project } = projectMetadata(meta);
+    const id = project.meta.id;
+    if (!id) throw new Error('Hosted project has no local project ID.');
+    const session = new LocalSyncSession(storage, config, meta, id, emit);
+    await mkdir(await projectPath(storage.root, 'notes'), { recursive: true });
+    await mkdir(await projectPath(storage.root, 'sources'), {
+      recursive: true,
+    });
+    await mkdir(await projectPath(storage.root, 'typst'), { recursive: true });
+    await session.save(meta);
+    for (const [docId, bytes] of snapshots) {
+      if (docId === META_DOC_ID) continue;
+      const doc = new TextCrdtDoc(docId);
+      doc.import(bytes);
+      session.texts.set(docId, doc);
+      await session.save(doc);
+    }
+    await session.project(true);
+    await storage.saveConfig(config);
+  }
+
+  async projectCachedBlobs() {
+    return this.project();
+  }
+
+  get syncConfig() {
+    return this.config;
+  }
+
   get meta() {
     return this.metadata;
   }
@@ -252,13 +292,17 @@ export class LocalSyncSession {
   get canPush() {
     return (
       !this.paused &&
+      !this.config.updateRequired &&
       this.config.role !== 'viewer' &&
       isSupportedAppSchema(this.meta.appSchemaVersion)
     );
   }
 
   assertWritable() {
-    if (!isSupportedAppSchema(this.meta.appSchemaVersion))
+    if (
+      this.config.updateRequired ||
+      !isSupportedAppSchema(this.meta.appSchemaVersion)
+    )
       throw new Error('Project is read-only until Ziegel is updated.');
     if (this.config.role === 'viewer')
       throw new Error('This synced project is read-only.');
@@ -316,6 +360,7 @@ export class LocalSyncSession {
   }> {
     if (
       (await this.checkGitHead()) ||
+      this.config.updateRequired ||
       !isSupportedAppSchema(this.meta.appSchemaVersion)
     )
       return { repaired: false };
@@ -397,10 +442,18 @@ export class LocalSyncSession {
     await watcher.start();
   }
 
-  async close() {
+  async close(flush = false) {
     const watcher = this.watcher;
     this.watcher = undefined;
-    await watcher?.close();
+    const paths = await watcher?.close();
+    if (
+      flush &&
+      paths?.size &&
+      !(await this.checkGitHead()) &&
+      this.canPush &&
+      !(await gitCheckoutPending(this.storage.root))
+    )
+      await this.ingestExternal(paths);
   }
 
   async resume(manager: ProjectManager) {
@@ -684,26 +737,41 @@ export class LocalSyncSession {
     await this.storage.saveProjectedHashes(hashes);
   }
 
-  async applyRemoteMetaUpdate(manager: ProjectManager, payload: Uint8Array) {
-    return this.applyRemote(manager, META_DOC_ID, payload);
+  async applyRemoteMetaUpdate(
+    manager: ProjectManager,
+    payload: Uint8Array,
+    current?: () => boolean,
+  ) {
+    return this.applyRemote(manager, META_DOC_ID, payload, current);
   }
 
   async applyRemoteTextUpdate(
     manager: ProjectManager,
     docId: string,
     payload: Uint8Array,
+    current?: () => boolean,
+    onDelta?: (delta: Uint8Array) => void,
   ) {
     if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
-    return this.applyRemote(manager, docId, payload);
+    return this.applyRemote(manager, docId, payload, current, onDelta);
   }
 
   private async applyRemote(
     manager: ProjectManager,
     docId: string,
     payload: Uint8Array,
+    current?: () => boolean,
+    onDelta?: (delta: Uint8Array) => void,
   ) {
+    let delta: Uint8Array | undefined;
     await manager.applySyncProjection(this.projectId, async ({ path }) => {
-      if (path !== this.storage.root || (await this.checkGitHead())) return;
+      if (
+        current?.() === false ||
+        path !== this.storage.root ||
+        (await this.checkGitHead()) ||
+        this.config.updateRequired
+      )
+        return;
       if (await gitCheckoutPending(path))
         throw new Error('Git is still updating this project.');
       const doc =
@@ -746,7 +814,11 @@ export class LocalSyncSession {
         if (!(await this.confirmGitState(versions, affected))) return;
         await this.persist(versions);
       }
+      const version = onDelta && doc.versionVector();
+      if (current?.() === false || this.config.updateRequired) return;
       doc.import(payload);
+      if (version && doc.versionVector().compare(version) !== 0)
+        delta = doc.exportUpdates(version);
       await this.save(doc);
       if (!isSupportedAppSchema(this.meta.appSchemaVersion)) return;
       if (this.canPush) await this.reconcileOfflineMerges();
@@ -754,6 +826,7 @@ export class LocalSyncSession {
       if (update.data) this.managerData = structuredClone(update.data);
       return update;
     });
+    if (delta && current?.() !== false) onDelta?.(delta);
   }
 
   private async reconcileOfflineMerges() {
@@ -1041,6 +1114,13 @@ export class LocalSyncSession {
         docId: doc.docId,
         clientOpId: crypto.randomUUID(),
         payload: doc.exportUpdates(version),
+        ...(doc instanceof MetaCrdtDoc && {
+          blobIds: projectMetadata(doc).entries.flatMap((entry) =>
+            'blobId' in entry && syncFileKind(entry.path) === 'blob'
+              ? [entry.blobId]
+              : [],
+          ),
+        }),
       });
       docs.push(doc);
     }
@@ -1048,6 +1128,8 @@ export class LocalSyncSession {
     if (this.canPush)
       await this.storage.appendOutboxBatch(this.projectId, entries);
     for (const doc of docs) await this.save(doc);
+    if (this.canPush)
+      this.emit({ type: 'outbox-changed', projectId: this.projectId });
     return true;
   }
 

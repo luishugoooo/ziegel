@@ -15,6 +15,7 @@
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Select from '../ui/Select.svelte';
+  import SyncSettings from './SyncSettings.svelte';
 
   let { open = $bindable(false), connectorReady, checkConnector }:
     { open?: boolean; connectorReady: boolean | null; checkConnector: () => void } = $props();
@@ -269,6 +270,7 @@
       ]} />
     </div>
   </div>
+  {#if open}<SyncSettings />{/if}
   <section aria-label="Projects folder" class="grid gap-2 border-t pt-3">
     <div class="flex items-center justify-between gap-2">
       <div class="min-w-0">

@@ -1,0 +1,185 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { InvitePreviewResponse } from '@ziegel-app/sync-protocol';
+  import type { SyncAccount, SyncStatus } from '../../../../shared/ipc';
+  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Input from '../ui/Input.svelte';
+
+  const api = window.ziegel.sync;
+  let account = $state<SyncAccount>();
+  let status = $state<SyncStatus>({ state: 'unlinked' });
+  let endpoint = $state('');
+  let email = $state('');
+  let code = $state('');
+  let method = $state<'email' | 'passkey'>();
+  let invite = $state('');
+  let preview = $state<InvitePreviewResponse>();
+  let previewedInvite = $state('');
+  let copied = $state(false);
+  let busy = $state(false);
+  let error = $state('');
+  let keepPdfs = $derived(status.blobPolicy === 'offline-all');
+  let linked = $derived(Boolean(status.remoteProjectId));
+  let statusLabel = $derived({
+    unlinked: 'Local project',
+    offline: 'Offline',
+    'signed-out': 'Sign in to sync',
+    paused: 'Paused',
+    connecting: 'Connecting…',
+    backoff: 'Reconnecting…',
+    'catching-up': 'Syncing…',
+    ready: 'Connected',
+    revoked: 'Access removed',
+    'fenced-update-required': 'Update required',
+    failed: 'Sync failed',
+  }[status.state]);
+
+  async function run(action: () => Promise<unknown>) {
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      await action();
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function load() {
+    [account, status] = await Promise.all([api.getAccount(), api.getStatus()]);
+    endpoint = account.endpointUrl;
+  }
+
+  onMount(() => {
+    const unsubscribe = window.ziegel.events.onSyncStatusUpdated((next) => {
+      if (status.remoteProjectId !== next.remoteProjectId) copied = false;
+      status = next;
+    });
+    void run(load);
+    return unsubscribe;
+  });
+
+  async function signIn() {
+    account = method === 'passkey'
+      ? await api.completePasskeySignIn(code)
+      : await api.verifyOtp(email, code);
+    method = undefined;
+    code = '';
+  }
+
+  async function copyInvite() {
+    const result = await api.createInvite({
+      role: 'editor',
+      maxUses: 1,
+      expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    await navigator.clipboard.writeText(new URL('/join/' + result.token, account?.endpointUrl).href);
+    copied = true;
+  }
+</script>
+
+<section aria-label="Account and Sync" class="grid gap-2 border-t pt-3">
+  <div class="flex items-center justify-between gap-2">
+    <span>Account &amp; Sync</span>
+    {#if account?.user}
+      <div class="flex min-w-0 items-center gap-2">
+        <span class="truncate text-xs text-muted-foreground">{account.user.email}</span>
+        <Button size="sm" disabled={busy} onclick={() => void run(async () => {
+          try { account = await api.signOut(); } finally { await load(); }
+        })}>Sign out</Button>
+      </div>
+    {/if}
+  </div>
+
+  {#if account && !account.user}
+    {#if method}
+      <div class="flex items-center gap-2">
+        <Input aria-label={method === 'email' ? 'Email sign-in code' : 'Browser sign-in code'}
+          placeholder={method === 'email' ? 'Six-digit email code' : 'Code from browser'}
+          inputmode={method === 'email' ? 'numeric' : 'text'} autocomplete="one-time-code" bind:value={code} />
+        <Button size="sm" disabled={busy || !code.trim()} onclick={() => void run(signIn)}>Sign in</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onclick={() => { method = undefined; code = ''; }}>Back</Button>
+      </div>
+    {:else}
+      <div class="flex flex-wrap items-center gap-2">
+        <Input aria-label="Sync account email" type="email" placeholder="Email address" autocomplete="email" class="w-auto flex-1" bind:value={email} />
+        <Button size="sm" disabled={busy || !email.trim()} onclick={() => void run(async () => {
+          await api.requestOtp(email);
+          method = 'email';
+        })}>Send code</Button>
+        <Button size="sm" disabled={busy} onclick={() => void run(async () => {
+          await api.startPasskeySignIn();
+          method = 'passkey';
+        })}>Use passkey</Button>
+      </div>
+    {/if}
+  {/if}
+
+  {#if account?.user}
+    {#if workbench.snapshot}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs text-muted-foreground" role="status">{statusLabel}{linked && status.role ? ' · ' + status.role : ''}</span>
+        <div class="flex items-center gap-1.5">
+          {#if linked}
+            {#if status.state === 'paused'}
+              <Button size="sm" disabled={busy} onclick={() => void run(api.resumePaused)}>Resume</Button>
+            {/if}
+            {#if status.role === 'owner'}
+              <Button size="sm" disabled={busy} onclick={() => void run(copyInvite)}>{copied ? 'Invite copied' : 'Copy editor invite'}</Button>
+            {:else}
+              <Button size="sm" disabled={busy} onclick={() => void run(api.leaveActiveProject)}>Leave</Button>
+            {/if}
+            <Button size="sm" variant="ghost" disabled={busy} onclick={() => void run(api.unlinkActiveProject)}>Unlink folder</Button>
+          {:else}
+            <Button size="sm" disabled={busy} onclick={() => void run(api.shareActiveProject)}>Share project</Button>
+          {/if}
+        </div>
+      </div>
+      {#if linked}
+        <Checkbox label="Keep all PDFs offline" disabled={busy}
+          bind:checked={() => keepPdfs, (checked) => void run(() => api.setBlobPolicy(checked ? 'offline-all' : 'lazy'))} />
+      {/if}
+    {/if}
+    <div class="flex items-center gap-2">
+      <Input aria-label="Project invite" placeholder="Invite link or token" bind:value={invite} />
+      {#if preview && invite.trim() === previewedInvite}
+        <Button size="sm" disabled={busy} onclick={() => void run(async () => {
+          if (await workbench.changeProject(() => api.joinProject({ tokenOrUrl: previewedInvite }))) {
+            invite = '';
+            preview = undefined;
+          }
+        })}>Join</Button>
+      {:else}
+        <Button size="sm" disabled={busy || !invite.trim()} onclick={() => void run(async () => {
+          const value = invite.trim();
+          preview = await api.previewInvite(value);
+          previewedInvite = value;
+        })}>Preview invite</Button>
+      {/if}
+    </div>
+    {#if preview && invite.trim() === previewedInvite}
+      <div class="text-xs text-muted-foreground">{preview.projectName} · {preview.role}</div>
+    {/if}
+  {/if}
+
+  {#if account}
+    <details class="text-xs text-muted-foreground">
+      <summary class="w-fit cursor-pointer rounded-sm">Sync server</summary>
+      <div class="mt-2 flex items-center gap-2">
+        <Input aria-label="Sync server URL" type="url" bind:value={endpoint} />
+        <Button size="sm" disabled={busy || endpoint === account.endpointUrl} onclick={() => void run(async () => {
+          account = await api.setEndpointUrl(endpoint);
+          endpoint = account.endpointUrl;
+          method = undefined;
+          code = '';
+          preview = undefined;
+        })}>Save</Button>
+      </div>
+    </details>
+  {/if}
+  {#if error || status.reason}<p role="alert" class="wrap-break-word text-xs text-destructive">{error || status.reason}</p>{/if}
+</section>

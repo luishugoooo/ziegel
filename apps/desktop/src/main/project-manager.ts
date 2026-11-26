@@ -3664,6 +3664,10 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       const source = findById(project.data.sources, id, 'Source');
+      if (source.pdfPath) {
+        for (const observer of this.mutationObservers)
+          await observer.ensurePdfAvailable?.(project.path, source.pdfPath);
+      }
       return source.pdfPath
         ? new Uint8Array(
             await readFile(
@@ -3679,6 +3683,8 @@ export class ProjectManager {
       const project = this.requireActive();
       const source = findById(project.data.sources, sourceId, 'Source');
       if (!source.pdfPath) throw new Error('No PDF attached to this source.');
+      for (const observer of this.mutationObservers)
+        await observer.ensurePdfAvailable?.(project.path, source.pdfPath);
       const absolute = await projectPath(
         project.path,
         source.pdfPath,

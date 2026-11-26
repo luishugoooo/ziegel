@@ -128,6 +128,7 @@ export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
  * queued ProjectManager methods reentrantly.
  */
 export interface ProjectMutationObserver {
+  ensurePdfAvailable?: (projectPath: string, pdfPath: string) => Promise<void>;
   assertWritable?: (projectId: string, projectPath: string) => void;
   /** Runs in the serialized queue before opening reads the project files. */
   onProjectOpening?: (context: {

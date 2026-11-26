@@ -35,6 +35,7 @@ import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
 import { resolveFirstRunSetupState } from './setup-state';
+import type { SyncService } from './sync/sync-service';
 import type { TinymistLspService } from './tinymist-lsp';
 import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
@@ -63,6 +64,7 @@ export function registerIpcHandlers(
   embeddingIndex: EmbeddingIndexService,
   userDataDir: string,
   citationEnrichment: CitationEnrichmentService,
+  sync: SyncService,
   onToolchainProgress?: (event: ToolchainProgressEvent) => void,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
 ) {
@@ -169,6 +171,34 @@ export function registerIpcHandlers(
   }
 
   const handlers: ZiegelRequests = {
+    sync: {
+      getAccount: async (...args) => sync.getAccount(...args),
+      requestOtp: async (...args) => sync.requestOtp(...args),
+      verifyOtp: async (...args) => sync.verifyOtp(...args),
+      startPasskeySignIn: async (...args) => sync.startPasskeySignIn(...args),
+      completePasskeySignIn: async (...args) =>
+        sync.completePasskeySignIn(...args),
+      signOut: async (...args) => sync.signOut(...args),
+      setEndpointUrl: async (...args) => sync.setEndpointUrl(...args),
+      getStatus: async (...args) => sync.getStatus(...args),
+      shareActiveProject: async (...args) => sync.shareActiveProject(...args),
+      previewInvite: async (...args) => sync.previewInvite(...args),
+      joinProject: async (input) => {
+        const project = await sync.joinProject(input);
+        startIndexing();
+        return project;
+      },
+      leaveActiveProject: async (...args) => sync.leaveActiveProject(...args),
+      unlinkActiveProject: async (...args) => sync.unlinkActiveProject(...args),
+      listMembers: async (...args) => sync.listMembers(...args),
+      updateMemberRole: async (...args) => sync.updateMemberRole(...args),
+      removeMember: async (...args) => sync.removeMember(...args),
+      createInvite: async (...args) => sync.createInvite(...args),
+      listInvites: async (...args) => sync.listInvites(...args),
+      revokeInvite: async (...args) => sync.revokeInvite(...args),
+      setBlobPolicy: async (...args) => sync.setBlobPolicy(...args),
+      resumePaused: async (...args) => sync.resumePaused(...args),
+    },
     projects: {
       async create(name, options) {
         const folder = options?.customFolder

@@ -40,6 +40,8 @@ export interface SyncClientOptions {
   onDocument?: (docId: string, snapshot: Uint8Array) => void;
   onEphemeral?: (docId: string, payload: Uint8Array) => void;
   onError?: (error: unknown) => void;
+  canSend?: () => boolean;
+  prepareSend?: (entry: OutboxEntry, signal: AbortSignal) => Promise<void>;
 }
 
 interface Subscription {
@@ -55,6 +57,8 @@ interface Connection {
   subscriptions: Map<string, Subscription>;
   inFlight: Map<string, string>;
   receipts: Map<string, { docId: string; seq: number }>;
+  preparing: Map<string, string>;
+  prepared: Set<string>;
   operationTimers: Map<string, ReturnType<typeof setTimeout>>;
   deadline?: ReturnType<typeof setTimeout>;
 }
@@ -86,6 +90,24 @@ export class SyncClient {
     this.retry = undefined;
     this.disconnect();
     this.publish({ status: 'idle' });
+  }
+
+  /** Flush entries added by a caller using the same durable outbox. */
+  outboxChanged(): Promise<void> {
+    return this.serialize(async () => {
+      const connection = this.connection;
+      if (!connection) return;
+      try {
+        await this.flush(connection);
+      } catch (error) {
+        this.reconnect(connection, error);
+      }
+    });
+  }
+
+  /** Wait for any in-progress durable writes after stop(). */
+  drain(): Promise<void> {
+    return this.serialize(async () => {});
   }
 
   subscribe(docId: string): Promise<void> {
@@ -196,6 +218,8 @@ export class SyncClient {
       subscriptions: new Map(),
       inFlight: new Map(),
       receipts: new Map(),
+      preparing: new Map(),
+      prepared: new Set(),
       operationTimers: new Map(),
     };
     this.connection = connection;
@@ -516,7 +540,8 @@ export class SyncClient {
       this.options.projectId,
     );
     if (this.connection !== connection || this.state.status !== 'ready') return;
-    const writable = this.state.role !== 'viewer';
+    const writable =
+      this.state.role !== 'viewer' && (this.options.canSend?.() ?? true);
     const needed = new Set(this.desired);
     if (writable) for (const entry of entries) needed.add(entry.docId);
     for (const docId of connection.subscriptions.keys()) {
@@ -551,7 +576,8 @@ export class SyncClient {
     if (
       !subscription?.caughtUp ||
       connection.inFlight.has(entry.docId) ||
-      !connection.welcome
+      !connection.welcome ||
+      this.options.canSend?.() === false
     )
       return;
     const frame: Frame<'update'> = {
@@ -585,7 +611,30 @@ export class SyncClient {
       }
       throw error;
     }
+    const prepare = this.options.prepareSend;
+    if (
+      prepare &&
+      entry.docId === META_DOC_ID &&
+      !connection.prepared.has(entry.clientOpId)
+    ) {
+      if (!connection.preparing.has(entry.docId)) {
+        connection.preparing.set(entry.docId, entry.clientOpId);
+        // Keep receiving role changes and revocation while a blob is uploading.
+        void prepare(entry, connection.abort.signal)
+          .then(() =>
+            this.serialize(async () => {
+              if (this.connection !== connection) return;
+              connection.preparing.delete(entry.docId);
+              connection.prepared.add(entry.clientOpId);
+              await this.flush(connection);
+            }),
+          )
+          .catch((error) => this.reconnect(connection, error));
+      }
+      return;
+    }
     if (this.connection !== connection) return;
+    connection.prepared.delete(entry.clientOpId);
     connection.socket?.send(encoded);
     if (this.connection !== connection) return;
     connection.inFlight.set(entry.docId, entry.clientOpId);

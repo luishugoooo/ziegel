@@ -1,0 +1,289 @@
+import type { BlobTransferAdapter } from '@ziegel/sync-core';
+import {
+  type ApiErrorResponse,
+  type BlobMeta,
+  type CreateInviteRequest,
+  type CreateInviteResponse,
+  type CreateProjectResponse,
+  EMAIL_OTP_PATTERN,
+  type GetProjectResponse,
+  type InvitePreviewResponse,
+  type ListInvitesResponse,
+  type ListMembersResponse,
+  type ListProjectsResponse,
+  type MemberRole,
+  type MeResponse,
+  type OtpRequestResponse,
+  type OtpVerifyResponse,
+  type PasskeyExchangeResponse,
+  type PasskeyHandoffResponse,
+  type PatchMemberResponse,
+  type PatchProjectResponse,
+  type PutBlobResponse,
+  type RedeemInviteResponse,
+  routes,
+  type WsTicketResponse,
+} from '@ziegel-app/sync-protocol';
+
+export const DEFAULT_SYNC_URL = 'https://sync.ziegel.example';
+
+export function normalizeSyncUrl(value: string) {
+  const url = new URL(value.trim());
+  if (
+    (url.protocol !== 'https:' &&
+      !(
+        url.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+      )) ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  )
+    throw new Error(
+      'Enter an HTTPS sync server URL or a local development URL.',
+    );
+  return url.origin;
+}
+
+export function parseInviteToken(value: string, endpoint?: string) {
+  let token = value.trim();
+  if (token.includes('://')) {
+    const url = new URL(token);
+    if (
+      endpoint &&
+      ['https:', 'http:'].includes(url.protocol) &&
+      url.origin !== endpoint
+    )
+      throw new Error('This invite belongs to a different sync server.');
+    const match =
+      url.protocol === 'ziegel:' && url.host === 'join'
+        ? /^\/([^/]+)$/.exec(url.pathname)
+        : ['https:', 'http:'].includes(url.protocol)
+          ? /^\/join\/([^/]+)$/.exec(url.pathname)
+          : null;
+    token = match?.[1] ?? '';
+  }
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw new Error('Invalid sync invite.');
+  return token;
+}
+
+export class SyncHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly response?: ApiErrorResponse,
+  ) {
+    super(response?.message ?? `Sync server returned HTTP ${status}`);
+  }
+}
+
+export class SyncHttpClient {
+  constructor(
+    readonly endpointUrl: string,
+    private readonly token?: string,
+  ) {}
+
+  async request(path: string, options: RequestInit, timeout = 20_000) {
+    const headers = new Headers(options.headers);
+    if (this.token) headers.set('authorization', `Bearer ${this.token}`);
+    const deadline = AbortSignal.timeout(timeout);
+    const response = await fetch(new URL(path, this.endpointUrl), {
+      ...options,
+      headers,
+      redirect: 'error',
+      signal: options.signal
+        ? AbortSignal.any([options.signal, deadline])
+        : deadline,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => undefined);
+      throw new SyncHttpError(
+        response.status,
+        error as ApiErrorResponse | undefined,
+      );
+    }
+    return response;
+  }
+
+  private async json<T>(
+    method: string,
+    path: string,
+    data?: object,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const response = await this.request(path, {
+      method,
+      signal,
+      ...(data && {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(data),
+      }),
+    });
+    return response.status === 204
+      ? (undefined as T)
+      : (response.json() as Promise<T>);
+  }
+
+  requestOtp(email: string) {
+    return this.json<OtpRequestResponse>('POST', routes.otpRequest, { email });
+  }
+
+  verifyOtp(email: string, code: string) {
+    if (!EMAIL_OTP_PATTERN.test(code))
+      throw new Error('Enter the six-digit sign-in code.');
+    return this.json<OtpVerifyResponse>('POST', routes.otpVerify, {
+      email,
+      code,
+    });
+  }
+
+  startPasskeyHandoff(challenge: string) {
+    return this.json<PasskeyHandoffResponse>('POST', routes.passkeyHandoff, {
+      challenge,
+    });
+  }
+
+  exchangePasskeyCode(code: string, verifier: string) {
+    return this.json<PasskeyExchangeResponse>('POST', routes.passkeyExchange, {
+      code,
+      verifier,
+    });
+  }
+
+  getMe() {
+    return this.json<MeResponse>('GET', routes.me);
+  }
+  logout() {
+    return this.json<void>('POST', routes.logout);
+  }
+  mintWsTicket(projectId: string, signal?: AbortSignal) {
+    return this.json<WsTicketResponse>(
+      'POST',
+      routes.wsTicket,
+      { projectId },
+      signal,
+    );
+  }
+
+  listProjects() {
+    return this.json<ListProjectsResponse>('GET', routes.projects);
+  }
+  createProject(name: string) {
+    return this.json<CreateProjectResponse>('POST', routes.projects, { name });
+  }
+
+  getProject(id: string) {
+    return this.json<GetProjectResponse>('GET', routes.project(id));
+  }
+  patchProject(id: string, name: string) {
+    return this.json<PatchProjectResponse>('PATCH', routes.project(id), {
+      name,
+    });
+  }
+
+  deleteProject(id: string) {
+    return this.json<void>('DELETE', routes.project(id));
+  }
+  listMembers(id: string) {
+    return this.json<ListMembersResponse>('GET', routes.members(id));
+  }
+  updateMemberRole(id: string, userId: string, role: MemberRole) {
+    return this.json<PatchMemberResponse>('PATCH', routes.member(id, userId), {
+      role,
+    });
+  }
+
+  removeMember(id: string, userId: string) {
+    return this.json<void>('DELETE', routes.member(id, userId));
+  }
+
+  leaveProject(id: string) {
+    return this.json<void>('POST', routes.leave(id));
+  }
+  createInvite(id: string, invite: CreateInviteRequest) {
+    return this.json<CreateInviteResponse>('POST', routes.invites(id), invite);
+  }
+
+  listInvites(id: string) {
+    return this.json<ListInvitesResponse>('GET', routes.invites(id));
+  }
+  revokeInvite(id: string, inviteId: string) {
+    return this.json<void>('DELETE', routes.invite(id, inviteId));
+  }
+
+  previewInvite(token: string) {
+    return this.json<InvitePreviewResponse>(
+      'GET',
+      routes.invitePreview(parseInviteToken(token, this.endpointUrl)),
+    );
+  }
+
+  redeemInvite(token: string) {
+    return this.json<RedeemInviteResponse>(
+      'POST',
+      routes.inviteRedeem(parseInviteToken(token, this.endpointUrl)),
+    );
+  }
+}
+
+export class HttpBlobTransferAdapter implements BlobTransferAdapter {
+  constructor(private readonly http: SyncHttpClient) {}
+
+  async head(
+    projectId: string,
+    blobId: string,
+    signal?: AbortSignal,
+  ): Promise<BlobMeta | undefined> {
+    try {
+      const { headers } = await this.http.request(
+        routes.blob(projectId, blobId),
+        { method: 'HEAD', signal },
+      );
+      return {
+        blobId,
+        sizeBytes: Number(headers.get('content-length')),
+        contentType: headers.get('content-type') ?? undefined,
+      };
+    } catch (error) {
+      if (!(error instanceof SyncHttpError && error.status === 404))
+        throw error;
+    }
+  }
+
+  async upload(
+    projectId: string,
+    blob: BlobMeta,
+    body: ReadableStream<Uint8Array>,
+    signal?: AbortSignal,
+  ) {
+    const init = {
+      method: 'PUT',
+      signal,
+      body,
+      duplex: 'half' as const,
+      headers: {
+        'content-type': blob.contentType ?? 'application/octet-stream',
+        'content-length': String(blob.sizeBytes),
+      },
+    };
+    const response = await this.http.request(
+      routes.blob(projectId, blob.blobId),
+      init,
+      300_000,
+    );
+    return response.json() as Promise<PutBlobResponse>;
+  }
+
+  async download(projectId: string, blobId: string, signal?: AbortSignal) {
+    const response = await this.http.request(
+      routes.blob(projectId, blobId),
+      { method: 'GET', signal },
+      300_000,
+    );
+    if (!response.body)
+      throw new Error('Sync server returned an empty response.');
+    return response.body;
+  }
+}

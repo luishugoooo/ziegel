@@ -10,6 +10,7 @@ export interface OutboxEntry {
   docId: string;
   clientOpId: string;
   payload: Uint8Array;
+  blobIds?: string[];
 }
 
 /** Writes resolve only after durability. Document bytes and cursor are one atomic record. */

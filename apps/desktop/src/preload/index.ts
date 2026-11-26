@@ -21,6 +21,8 @@ import {
   type SemanticIndexUpdatedEvent,
   SOURCE_UPGRADED,
   type SourceUpgradedEvent,
+  SYNC_STATUS_UPDATED,
+  type SyncStatus,
   TOOLCHAIN_PROGRESS,
   type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
@@ -54,6 +56,29 @@ function subscribe<T>(
 }
 
 const ziegel: ZiegelApi = {
+  sync: {
+    getAccount: request('sync', 'getAccount'),
+    requestOtp: request('sync', 'requestOtp'),
+    verifyOtp: request('sync', 'verifyOtp'),
+    startPasskeySignIn: request('sync', 'startPasskeySignIn'),
+    completePasskeySignIn: request('sync', 'completePasskeySignIn'),
+    signOut: request('sync', 'signOut'),
+    setEndpointUrl: request('sync', 'setEndpointUrl'),
+    getStatus: request('sync', 'getStatus'),
+    shareActiveProject: request('sync', 'shareActiveProject'),
+    previewInvite: request('sync', 'previewInvite'),
+    joinProject: request('sync', 'joinProject'),
+    leaveActiveProject: request('sync', 'leaveActiveProject'),
+    unlinkActiveProject: request('sync', 'unlinkActiveProject'),
+    listMembers: request('sync', 'listMembers'),
+    updateMemberRole: request('sync', 'updateMemberRole'),
+    removeMember: request('sync', 'removeMember'),
+    createInvite: request('sync', 'createInvite'),
+    listInvites: request('sync', 'listInvites'),
+    revokeInvite: request('sync', 'revokeInvite'),
+    setBlobPolicy: request('sync', 'setBlobPolicy'),
+    resumePaused: request('sync', 'resumePaused'),
+  },
   projects: {
     create: request('projects', 'create'),
     listSources: request('projects', 'listSources'),
@@ -189,6 +214,8 @@ const ziegel: ZiegelApi = {
     setWindowTheme: request('shell', 'setWindowTheme'),
   },
   events: {
+    onSyncStatusUpdated: (listener) =>
+      subscribe<SyncStatus>(SYNC_STATUS_UPDATED, listener),
     onSemanticIndexUpdated: (listener) =>
       subscribe<SemanticIndexUpdatedEvent>(SEMANTIC_INDEX_UPDATED, listener),
     onNoscoAvailabilityUpdated: (listener) =>

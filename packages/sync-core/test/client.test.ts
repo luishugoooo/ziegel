@@ -73,7 +73,10 @@ class Socket extends EventTarget {
   }
 }
 
-function harness(storage = new MemoryStorage()) {
+function harness(
+  storage = new MemoryStorage(),
+  prepareSend?: ConstructorParameters<typeof SyncClient>[0]['prepareSend'],
+) {
   const sockets: Socket[] = [];
   const projected: string[] = [];
   const states: SyncState[] = [];
@@ -83,6 +86,7 @@ function harness(storage = new MemoryStorage()) {
     clientId: 'test-client',
     appVersion: '0.1.0',
     storage,
+    prepareSend,
     openSocket: () => {
       const socket = new Socket();
       sockets.push(socket);
@@ -451,5 +455,46 @@ test('new projects validate bootstrap metadata before publishing any text', asyn
     } finally {
       h.client.stop();
     }
+  }
+});
+
+test('waits for blob preparation without blocking a live downgrade or losing the queued manifest', async () => {
+  const pending = Promise.withResolvers<void>();
+  const preparing = Promise.withResolvers<void>();
+  const h = harness(new MemoryStorage(), () => {
+    preparing.resolve();
+    return pending.promise;
+  });
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    const version = meta.versionVector();
+    meta.setProjectMeta({ name: 'Unsent manifest' });
+    await h.client.enqueue(
+      META_DOC_ID,
+      meta.exportUpdates(version),
+      'manifest',
+    );
+    await preparing.promise;
+    expect(socket.frames('update')).toHaveLength(0);
+
+    socket.receive({ type: 'role_changed', role: 'viewer' });
+    await until(() =>
+      h.states.some(
+        (state) => state.status === 'ready' && state.role === 'viewer',
+      ),
+    );
+    pending.resolve();
+    await h.client.drain();
+    expect(socket.frames('update')).toHaveLength(0);
+    expect(await h.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+
+    socket.receive({ type: 'role_changed', role: 'editor' });
+    await until(() => socket.frames('update').length === 1);
+    expect(socket.frames('update')[0].clientOpId).toBe('manifest');
+  } finally {
+    pending.resolve();
+    h.client.stop();
   }
 });

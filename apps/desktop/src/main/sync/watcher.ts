@@ -37,6 +37,7 @@ export class ProjectSyncWatcher {
   private watcher?: FSWatcher;
   private timer?: ReturnType<typeof setTimeout>;
   private changed = new Set<string>();
+  private readonly pending = new Set<ReadonlySet<string>>();
   private closed = false;
 
   constructor(
@@ -96,13 +97,19 @@ export class ProjectSyncWatcher {
     this.timer = setTimeout(() => {
       const paths = this.changed;
       this.changed = new Set();
-      void this.onChanges(paths).catch(this.onError);
+      this.pending.add(paths);
+      void this.onChanges(paths)
+        .catch(this.onError)
+        .finally(() => this.pending.delete(paths));
     }, 120);
   }
 
   async close() {
     this.closed = true;
     clearTimeout(this.timer);
+    const paths = new Set(this.changed);
+    for (const batch of this.pending) for (const path of batch) paths.add(path);
     await this.watcher?.close();
+    return paths;
   }
 }
