@@ -1,6 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 
 export function isMissing(error: unknown): boolean {
@@ -43,7 +51,7 @@ const fileKinds: Record<ProjectFileKind, [string, string?]> = {
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
+    const sorted: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
       const entry = (value as Record<string, unknown>)[key];
       if (entry !== undefined) sorted[key] = canonicalize(entry);
@@ -67,6 +75,7 @@ export async function projectPath(
   root: string,
   path: string,
   kind?: ProjectFileKind,
+  options?: { directory?: boolean },
 ) {
   const parts = path.split('/');
   const [directory, extension] = kind ? fileKinds[kind] : [];
@@ -101,6 +110,7 @@ export async function projectPath(
       throw new Error(`Symbolic links are unsupported: ${path}`);
     const directoryRequired =
       index < parts.length - 1 ||
+      options?.directory ||
       kind === 'typstFolder' ||
       kind === 'typstRootOrFolder';
     if (
@@ -136,13 +146,40 @@ export async function atomicWrite(
   path: string,
   content: string | Uint8Array,
   mode?: number,
+  options?: { validate: () => Promise<unknown>; durable?: boolean },
 ) {
   const temporary = sibling(path);
-  await mkdir(dirname(path), { recursive: true });
+  const validate = options?.validate;
+  await validate?.();
+  const created = await mkdir(dirname(path), { recursive: true });
   try {
-    await writeFile(temporary, content, { flag: 'wx', mode });
+    await validate?.();
+    if (options?.durable) {
+      const file = await open(temporary, 'wx', mode);
+      try {
+        await file.writeFile(content);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+    } else await writeFile(temporary, content, { flag: 'wx', mode });
+    await validate?.();
     await rename(temporary, path);
+    if (options?.durable && process.platform !== 'win32') {
+      const last = created ? dirname(created) : dirname(path);
+      for (let directory = dirname(path); ; directory = dirname(directory)) {
+        await validate?.();
+        const handle = await open(directory, 'r');
+        try {
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        if (directory === last) break;
+      }
+    }
   } finally {
+    await validate?.();
     await rm(temporary, { force: true });
   }
 }
@@ -151,6 +188,7 @@ export interface FileChange {
   path: string;
   content?: string | Uint8Array;
   staged?: string;
+  validate?: () => Promise<unknown>;
 }
 
 /** Stage writes beside their destination and restore previous files if any rename fails. */
@@ -160,30 +198,42 @@ export async function commitFiles(changes: FileChange[]) {
     pending?: string;
     backup?: string;
     installed?: boolean;
+    validate?: FileChange['validate'];
   }> = [];
   try {
-    for (const { path, content, staged: pendingFile } of changes) {
+    for (const { path, content, staged: pendingFile, validate } of changes) {
       const pending = content === undefined ? pendingFile : sibling(path);
-      staged.push({ path, pending });
+      staged.push({ path, pending, validate });
       if (content !== undefined && pending) {
+        await validate?.();
         await mkdir(dirname(path), { recursive: true });
+        await validate?.();
         await writeFile(pending, content, { flag: 'wx' });
       }
     }
     for (const entry of staged) {
+      await entry.validate?.();
       if (await fileInfo(entry.path)) {
         const backup = sibling(entry.path);
+        await entry.validate?.();
         await rename(entry.path, backup);
         entry.backup = backup;
       }
       if (entry.pending) {
+        await entry.validate?.();
+        if (entry.validate && !(await fileInfo(entry.pending))?.isFile())
+          throw new Error('Invalid staged project file');
         await rename(entry.pending, entry.path);
         entry.installed = true;
       }
     }
   } catch (error) {
     for (const entry of staged.reverse()) {
+      if (!entry.backup && !entry.installed) continue;
+      await entry.validate?.();
       if (entry.backup) {
+        if (entry.validate && !(await fileInfo(entry.backup))?.isFile())
+          continue;
         await rename(entry.backup, entry.path);
         entry.backup = undefined;
       } else if (entry.installed) {
@@ -193,14 +243,19 @@ export async function commitFiles(changes: FileChange[]) {
     throw error;
   } finally {
     await Promise.allSettled(
-      staged.flatMap(({ pending }) =>
-        pending ? [rm(pending, { force: true })] : [],
+      staged.flatMap(({ pending, validate }) =>
+        pending ? [removeTemporary(pending, validate)] : [],
       ),
     );
   }
   await Promise.allSettled(
-    staged.flatMap(({ backup }) =>
-      backup ? [rm(backup, { force: true })] : [],
+    staged.flatMap(({ backup, validate }) =>
+      backup ? [removeTemporary(backup, validate)] : [],
     ),
   );
+}
+
+async function removeTemporary(path: string, validate: FileChange['validate']) {
+  await validate?.();
+  await rm(path, { force: true });
 }

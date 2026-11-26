@@ -27,6 +27,12 @@ export interface SyncStorageAdapter {
   appendOutbox(projectId: string, entry: OutboxEntry): Promise<void>;
   listOutbox(projectId: string): Promise<OutboxEntry[]>;
   removeOutbox(projectId: string, clientOpId: string): Promise<void>;
+  /** Optional hook to archive an unsendable (e.g. oversized) outbox entry before removing it. */
+  quarantineOutbox?(
+    projectId: string,
+    entry: OutboxEntry,
+    reason: string,
+  ): Promise<void>;
 }
 
 export interface BlobTransferAdapter {

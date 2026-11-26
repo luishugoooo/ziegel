@@ -1,0 +1,1079 @@
+import { COPYFILE_EXCL } from 'node:constants';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  type Collection,
+  generateBibtex,
+  type ProjectData,
+  type SourceItem,
+} from '@ziegel/shared';
+import {
+  applyTextDiffToLoroText,
+  isSupportedAppSchema,
+  type LinkedNote,
+  MetaCrdtDoc,
+  mergeOfflineSources,
+  type OutboxEntry,
+  PROJECT_FILE_PATH,
+  type ProjectionWarning,
+  projectMetadata,
+  REFERENCES_FILE_PATH,
+  removeHighlightInTextDoc,
+  sourceFilePath,
+  spliceHighlightInTextDoc,
+  TextCrdtDoc,
+} from '@ziegel/sync-core';
+import { META_DOC_ID } from '@ziegel-app/sync-protocol';
+import type {
+  ProjectMutationEvent,
+  SyncProjectionUpdate,
+} from '../project-events';
+import {
+  canonicalJson,
+  computeFileSha256,
+  fileInfo,
+  projectPath,
+  sibling,
+} from '../project-files';
+import type { ProjectManager } from '../project-manager';
+import {
+  diffProject,
+  diffSource,
+  isSyncSource,
+  ManifestEditor,
+} from './metadata';
+import {
+  ProjectProjector,
+  scanSyncPaths,
+  syncFileKind,
+  syncPath,
+} from './projector';
+import type { DiskSyncConfig, DiskSyncStorage, ProjectedFile } from './storage';
+import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
+
+export type LocalSyncEvent =
+  | { type: 'warning'; projectId: string; warning: ProjectionWarning }
+  | {
+      type: 'citekey-collision';
+      projectId: string;
+      sourceId: string;
+      previous: string;
+      next: string;
+    }
+  | {
+      type: 'git-branch-switched';
+      projectId: string;
+      previous: string | null;
+      next: string | null;
+    };
+
+type SyncDoc = MetaCrdtDoc | TextCrdtDoc;
+type Versions = Map<SyncDoc, ReturnType<SyncDoc['versionVector']>>;
+
+function isCollectionList(value: unknown): value is Collection[] {
+  if (!Array.isArray(value)) return false;
+  const parents = new Map<string, string | null>();
+  for (const row of value) {
+    if (
+      !row ||
+      typeof row.id !== 'string' ||
+      !row.id ||
+      parents.has(row.id) ||
+      typeof row.name !== 'string' ||
+      typeof row.createdAt !== 'string' ||
+      (row.parentId != null && typeof row.parentId !== 'string')
+    )
+      return false;
+    parents.set(row.id, row.parentId ?? null);
+  }
+  const checked = new Set<string>();
+  for (const id of parents.keys()) {
+    const chain = new Set<string>();
+    let parent: string | null | undefined = id;
+    while (typeof parent === 'string' && !checked.has(parent)) {
+      if (chain.has(parent)) return false;
+      chain.add(parent);
+      parent = parents.get(parent);
+    }
+    if (parent === undefined) return false;
+    for (const id of chain) checked.add(id);
+  }
+  return true;
+}
+
+function isIds(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((id) => typeof id === 'string' && id.length > 0)
+  );
+}
+
+function parseProject(
+  contents: string,
+  projectId?: string,
+): Omit<ProjectData, 'sources'> {
+  const data = JSON.parse(contents) as Omit<ProjectData, 'sources'>;
+  const meta = data?.meta;
+  if (
+    !meta ||
+    typeof meta.id !== 'string' ||
+    !meta.id ||
+    (projectId !== undefined && meta.id !== projectId) ||
+    typeof meta.name !== 'string' ||
+    typeof meta.createdAt !== 'string' ||
+    typeof meta.updatedAt !== 'string' ||
+    !Number.isSafeInteger(meta.version) ||
+    !isCollectionList(data.collections) ||
+    !isCollectionList(data.noteCollections) ||
+    !data.noteCollectionIds ||
+    typeof data.noteCollectionIds !== 'object' ||
+    Array.isArray(data.noteCollectionIds) ||
+    !Object.values(data.noteCollectionIds).every(isIds)
+  ) {
+    throw new Error('Invalid project metadata');
+  }
+  return data;
+}
+
+function parseSource(contents: string, path: string): SourceItem {
+  const source = JSON.parse(contents) as SourceItem;
+  if (
+    !isSyncSource(source) ||
+    sourceFilePath(source.id) !== path ||
+    (source.notePath && syncFileKind(source.notePath) !== 'text') ||
+    (source.pdfPath && syncFileKind(source.pdfPath) !== 'blob')
+  ) {
+    throw new Error('Invalid source metadata');
+  }
+  return source;
+}
+
+function sourceIdFor(path: string) {
+  if (!path.startsWith('.ziegel/sources/') || !path.endsWith('.json')) return;
+  const id = posix.basename(path, '.json');
+  if (sourceFilePath(id) === path) return id;
+}
+
+export class LocalSyncSession {
+  private readonly texts = new Map<string, TextCrdtDoc>();
+  private metadata: MetaCrdtDoc;
+  private readonly projector: ProjectProjector;
+  private readonly warnings = new Set<string>();
+  private watcher?: ProjectSyncWatcher;
+  private managerData?: ProjectData;
+
+  private constructor(
+    readonly storage: DiskSyncStorage,
+    private readonly config: DiskSyncConfig,
+    meta: MetaCrdtDoc,
+    readonly projectId: string,
+    private readonly emit: (event: LocalSyncEvent) => void,
+  ) {
+    this.metadata = meta;
+    this.projector = new ProjectProjector(storage, (warning) =>
+      this.warn(warning),
+    );
+  }
+
+  static async open(
+    storage: DiskSyncStorage,
+    config: DiskSyncConfig,
+    emit: (event: LocalSyncEvent) => void,
+  ) {
+    const record = await storage.loadDocument('', META_DOC_ID);
+    const pending = await storage.listOutbox('');
+    const firstMetaUpdate = pending.find(
+      (entry) => entry.docId === META_DOC_ID,
+    );
+    if (!record && !firstMetaUpdate)
+      return LocalSyncSession.bootstrapFromDisk(storage, config, emit);
+
+    const meta = new MetaCrdtDoc();
+    if (record) meta.import(record.snapshot);
+    for (const entry of pending)
+      if (entry.docId === META_DOC_ID) meta.import(entry.payload);
+    const id = meta.meta.get('id');
+    if (typeof id !== 'string' || !id)
+      throw new Error('Invalid durable sync project ID');
+    const session = new LocalSyncSession(storage, config, meta, id, emit);
+    // The outbox is the write-ahead log for local changes. It can be ahead of
+    // individual snapshots if the process exited between the two writes.
+    for (const entry of pending) {
+      if (entry.docId !== META_DOC_ID)
+        (await session.text(entry.docId, true))?.import(entry.payload);
+    }
+    return session;
+  }
+
+  static async bootstrapFromDisk(
+    storage: DiskSyncStorage,
+    config: DiskSyncConfig,
+    emit: (event: LocalSyncEvent) => void,
+  ) {
+    const paths = await scanSyncPaths(storage.root);
+    const project = parseProject(
+      await readFile(
+        await projectPath(storage.root, PROJECT_FILE_PATH),
+        'utf8',
+      ),
+    );
+    const meta = MetaCrdtDoc.bootstrap({ ...project, sources: [] }, []);
+    const session = new LocalSyncSession(
+      storage,
+      config,
+      meta,
+      project.meta.id,
+      emit,
+    );
+    await session.checkGitHead();
+    const versions: Versions = new Map([
+      [meta, new MetaCrdtDoc().versionVector()],
+    ]);
+    const ingested = await session.ingest(
+      versions,
+      [...paths.keys(), PROJECT_FILE_PATH],
+      true,
+    );
+    await session.persist(versions);
+    await session.project(true, ingested);
+    return session;
+  }
+
+  get meta() {
+    return this.metadata;
+  }
+
+  get paused() {
+    return this.config.paused === true;
+  }
+
+  get canPush() {
+    return (
+      !this.paused &&
+      this.config.role !== 'viewer' &&
+      isSupportedAppSchema(this.meta.appSchemaVersion)
+    );
+  }
+
+  assertWritable() {
+    if (!isSupportedAppSchema(this.meta.appSchemaVersion))
+      throw new Error('Project is read-only until Ziegel is updated.');
+    if (this.config.role === 'viewer')
+      throw new Error('This synced project is read-only.');
+  }
+
+  async checkGitHead() {
+    const next = await readGitHead(this.storage.root);
+    const previous = this.config.lastGitHead;
+    if (previous === undefined) {
+      this.config.lastGitHead = next;
+      await this.storage.saveConfig(this.config);
+    } else if (!this.paused && previous !== next) {
+      this.config.paused = true;
+      this.config.pausedReason = 'git-branch-switched';
+      this.config.lastGitHead = next;
+      await this.storage.saveConfig(this.config);
+      this.emit({
+        type: 'git-branch-switched',
+        projectId: this.projectId,
+        previous,
+        next,
+      });
+    }
+    return this.paused;
+  }
+
+  private warn(warning: ProjectionWarning) {
+    const key = JSON.stringify(warning);
+    if (this.warnings.has(key)) return;
+    this.warnings.add(key);
+    this.emit({ type: 'warning', projectId: this.projectId, warning });
+  }
+
+  private async text(
+    docId: string,
+    create = false,
+  ): Promise<TextCrdtDoc | undefined> {
+    let doc = this.texts.get(docId);
+    if (doc) return doc;
+    const record = await this.storage.loadDocument(this.projectId, docId);
+    if (!record && !create) return;
+    doc = new TextCrdtDoc(docId);
+    if (record) doc.import(record.snapshot);
+    this.texts.set(docId, doc);
+    return doc;
+  }
+
+  async exportTextSnapshot(docId: string) {
+    return (await this.text(docId))?.exportSnapshot();
+  }
+
+  async reconcileOnStartup(): Promise<{
+    repaired: boolean;
+    data?: ProjectData;
+  }> {
+    if (
+      (await this.checkGitHead()) ||
+      !isSupportedAppSchema(this.meta.appSchemaVersion)
+    )
+      return { repaired: false };
+    const paths = await scanSyncPaths(this.storage.root, true);
+    const hashes = await this.storage.loadProjectedHashes();
+    const journal = await this.storage.hasProjectionJournal();
+    const diskMeta = await readFile(
+      await projectPath(this.storage.root, PROJECT_FILE_PATH),
+      'utf8',
+    )
+      .then((value) => parseProject(value).meta)
+      .catch(() => undefined);
+    if (!journal && diskMeta && diskMeta.id !== this.projectId)
+      throw new Error('Sync state belongs to a different project.');
+    const missingBibliography =
+      hashes.files[REFERENCES_FILE_PATH] !== undefined &&
+      !(await fileInfo(
+        await projectPath(this.storage.root, REFERENCES_FILE_PATH),
+      ));
+    if (journal || !diskMeta) {
+      // Persist replayed outbox updates before clearing the journal.
+      await this.save(this.meta);
+      for (const text of this.texts.values()) await this.save(text);
+      const update = await this.project(true);
+      return { repaired: true, data: update.data };
+    }
+    if (!this.canPush || (await gitCheckoutPending(this.storage.root))) {
+      if (missingBibliography && !this.paused) {
+        const update = await this.project(false);
+        return { repaired: false, data: update.data };
+      }
+      return { repaired: false };
+    }
+    const changed = await this.ingestExternal(
+      new Set([
+        ...paths.keys(),
+        ...Object.keys(hashes.files),
+        PROJECT_FILE_PATH,
+      ]),
+    );
+    const update = changed ?? (await this.project());
+    return { repaired: changed !== undefined, data: update.data };
+  }
+
+  async start(manager: ProjectManager, data: ProjectData) {
+    this.managerData = structuredClone(data);
+    const watcher = new ProjectSyncWatcher(
+      this.storage.root,
+      async (paths) => {
+        await manager.applySyncProjection(this.projectId, async ({ path }) => {
+          if (path !== this.storage.root || this.watcher !== watcher) return;
+          if ((await this.checkGitHead()) || !this.canPush || paths.size === 0)
+            return;
+          if (await gitCheckoutPending(path)) {
+            watcher.retry(paths);
+            return;
+          }
+          const result = await this.ingestExternal(paths);
+          if (result?.data) this.managerData = structuredClone(result.data);
+          return result;
+        });
+        if (this.watcher !== watcher) return;
+        const typst = new Set(
+          [...paths].filter(
+            (path) => path === 'typst' || path.startsWith('typst/'),
+          ),
+        );
+        if (typst.size)
+          await manager.notifyTypstFsChanges(this.projectId, { paths: typst });
+      },
+      (error) =>
+        this.warn({
+          kind: 'manifest',
+          id: this.projectId,
+          reason: String(error),
+        }),
+    );
+    this.watcher = watcher;
+    await watcher.start();
+  }
+
+  async close() {
+    const watcher = this.watcher;
+    this.watcher = undefined;
+    await watcher?.close();
+  }
+
+  async resume(manager: ProjectManager) {
+    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+      if (path !== this.storage.root || !this.paused) return;
+      if (await gitCheckoutPending(path))
+        throw new Error('Git is still updating this project.');
+      const hashes = await this.storage.loadProjectedHashes();
+      const paths = await scanSyncPaths(path);
+      this.config.paused = false;
+      delete this.config.pausedReason;
+      this.config.lastGitHead = await readGitHead(path);
+      await this.storage.saveConfig(this.config);
+      if (!this.canPush) return;
+      const update = await this.ingestExternal(
+        new Set([
+          ...paths.keys(),
+          ...Object.keys(hashes.files),
+          PROJECT_FILE_PATH,
+        ]),
+      );
+      if (update?.data) this.managerData = structuredClone(update.data);
+      return update;
+    });
+  }
+
+  async onMutation(event: ProjectMutationEvent, data: ProjectData) {
+    if ((await this.checkGitHead()) || !this.canPush) return;
+    if (await gitCheckoutPending(this.storage.root)) return;
+    const previous = this.managerData ?? projectMetadata(this.meta).project;
+    const versions: Versions = new Map([
+      [this.meta, this.meta.versionVector()],
+    ]);
+    const manifest = new ManifestEditor(this.meta);
+    const paths = new Set<string>();
+
+    const text = async (
+      path: string,
+      content: string,
+      edit?: (doc: TextCrdtDoc) => void,
+    ) => {
+      const node = manifest.ensure(path, 'text');
+      const doc = await this.text(node.docId, true);
+      if (!doc) return;
+      versions.set(doc, doc.versionVector());
+      doc.markInitialized();
+      if (edit) edit(doc);
+      else applyTextDiffToLoroText(doc.text, content);
+      paths.add(path);
+    };
+    const asset = async (path: string) => {
+      const absolute = await syncPath(this.storage.root, path);
+      const blob = await this.cacheBlob(path, absolute);
+      manifest.ensure(path, 'blob', blob.sha256, blob.size);
+      paths.add(path);
+    };
+    switch (event.type) {
+      case 'note:written':
+      case 'typst:fileWritten':
+        await text(event.path, event.content);
+        if (event.type === 'note:written' && event.assetPath)
+          await asset(event.assetPath);
+        if (event.type === 'note:written' && event.collectionIds)
+          manifest.noteMemberships(
+            event.path,
+            previous.noteCollectionIds[event.path] ?? [],
+            event.collectionIds,
+          );
+        break;
+      case 'highlight:upserted':
+      case 'highlight:deleted': {
+        const source = data.sources.find((item) => item.id === event.sourceId);
+        await text(
+          event.notePath,
+          event.noteContent,
+          !event.noteCreated && source
+            ? (doc) => {
+                if (event.type === 'highlight:upserted')
+                  spliceHighlightInTextDoc(doc, source, event.highlight, {
+                    onlyIfPresent: !event.created,
+                  });
+                else removeHighlightInTextDoc(doc, event.highlightId);
+                // Link updates and templates can be combined into the same disk write.
+                applyTextDiffToLoroText(doc.text, event.noteContent);
+              }
+            : undefined,
+        );
+        break;
+      }
+      case 'source:upserted':
+        if (
+          event.source.pdfPath &&
+          (event.pdfChanged || !manifest.get(event.source.pdfPath)) &&
+          (await fileInfo(
+            await syncPath(this.storage.root, event.source.pdfPath),
+          ))
+        )
+          await asset(event.source.pdfPath);
+        if (event.noteUpdated) {
+          await text(event.noteUpdated.path, event.noteUpdated.content);
+          for (const path of event.noteUpdated.assetPaths ?? [])
+            await asset(path);
+        }
+        break;
+      case 'source:deleted':
+        if (event.removedPdfPath) manifest.remove(event.removedPdfPath);
+        break;
+      case 'note:moved':
+      case 'typst:entryMoved':
+        manifest.move(event.path, event.newPath);
+        for (const entry of projectMetadata(this.meta).entries)
+          if (
+            entry.path === event.newPath ||
+            entry.path.startsWith(`${event.newPath}/`)
+          )
+            paths.add(entry.path);
+        if (event.type === 'note:moved') {
+          await text(event.newPath, event.content);
+        } else if (
+          event.kind === 'typst' &&
+          manifest.get(event.newPath)?.kind !== 'text'
+        ) {
+          await text(
+            event.newPath,
+            await readFile(
+              await syncPath(this.storage.root, event.newPath),
+              'utf8',
+            ),
+          );
+        } else if (
+          event.kind === 'asset' &&
+          manifest.get(event.newPath)?.kind !== 'blob'
+        ) {
+          await asset(event.newPath);
+        }
+        break;
+      case 'note:deleted':
+      case 'typst:entryDeleted':
+        manifest.remove(event.path);
+        break;
+      case 'typst:folderCreated':
+        manifest.ensure(event.path, 'folder');
+        break;
+      case 'typst:filesImported':
+        for (const { path, kind } of event.items) {
+          if (kind === 'asset') await asset(path);
+          else
+            await text(
+              path,
+              await readFile(await syncPath(this.storage.root, path), 'utf8'),
+            );
+        }
+        break;
+    }
+    const { sources: oldSourceData, ...oldProject } = previous;
+    const { sources: newSourceData, ...newProject } = data;
+    if (!isDeepStrictEqual(oldProject, newProject)) {
+      if (
+        event.type === 'note:moved' &&
+        oldProject.noteCollectionIds[event.path]
+      ) {
+        const { [event.path]: moved, ...memberships } =
+          oldProject.noteCollectionIds;
+        oldProject.noteCollectionIds = {
+          ...memberships,
+          [event.newPath]: moved,
+        };
+      }
+      diffProject(this.meta, manifest, oldProject, newProject);
+      paths.add(PROJECT_FILE_PATH);
+    }
+    // Moving a note carries its memberships with the document. A newly
+    // created linked note may arrive after its source's commit event.
+    const oldSources = new Map(
+      oldSourceData.map((source) => [source.id, source]),
+    );
+    const livePdfs = new Set(newSourceData.map((source) => source.pdfPath));
+    for (const source of newSourceData) {
+      const old = oldSources.get(source.id);
+      if (
+        old?.pdfPath &&
+        old.pdfPath !== source.pdfPath &&
+        !livePdfs.has(old.pdfPath)
+      )
+        manifest.remove(old.pdfPath);
+      oldSources.delete(source.id);
+      if (!isDeepStrictEqual(old, source)) {
+        diffSource(this.meta, manifest, old, source);
+        const path = sourceFilePath(source.id);
+        if (path) paths.add(path);
+        paths.add(REFERENCES_FILE_PATH);
+      } else if (
+        (source.notePath && paths.has(source.notePath)) ||
+        (source.pdfPath && paths.has(source.pdfPath))
+      ) {
+        manifest.sourceLinks(source);
+      }
+    }
+    for (const old of oldSources.values())
+      diffSource(this.meta, manifest, old, undefined);
+    if (oldSources.size) paths.add(REFERENCES_FILE_PATH);
+    if (!(await this.confirmGitState(versions, paths))) return;
+    if (await this.persist(versions)) {
+      await this.recordLocalProjection(paths, data);
+    }
+    this.managerData = structuredClone(data);
+  }
+
+  private async recordLocalProjection(paths: Set<string>, data: ProjectData) {
+    const hashes = await this.storage.loadProjectedHashes();
+    const { entries, sourceFiles } = projectMetadata(this.meta);
+    const files = new Map(
+      entries
+        .filter((entry) => entry.kind !== 'folder')
+        .map((entry) => [entry.path, entry]),
+    );
+    const sources = new Map(
+      sourceFiles.map(({ path, source }) => [path, source.id]),
+    );
+    for (const [path, file] of Object.entries(hashes.files)) {
+      if (
+        (file.kind === 'source' && !sources.has(path)) ||
+        ((file.kind === 'text' || file.kind === 'blob') && !files.has(path))
+      )
+        delete hashes.files[path];
+    }
+    for (const path of paths) {
+      const entry = files.get(path);
+      const sourceId = sources.get(path);
+      const fixed = path === PROJECT_FILE_PATH || path === REFERENCES_FILE_PATH;
+      if (!entry && !sourceId && !fixed) continue;
+      const absolute = await (fixed
+        ? projectPath(this.storage.root, path)
+        : syncPath(this.storage.root, path));
+      if (!(await fileInfo(absolute))) continue;
+      const sha256 = await computeFileSha256(absolute);
+      let file: ProjectedFile;
+      let content: string;
+      if (entry?.kind === 'text') {
+        const doc = await this.text(entry.docId);
+        if (!doc) continue;
+        file = {
+          sha256,
+          kind: 'text',
+          docId: entry.docId,
+          frontiers: doc.loro.frontiers(),
+        };
+        content = doc.text.toString();
+      } else if (entry?.kind === 'blob' && 'blobId' in entry) {
+        if (sha256 === entry.blobId)
+          hashes.files[path] = { sha256, kind: 'blob', docId: entry.docId };
+        continue;
+      } else if (sourceId) {
+        file = {
+          sha256,
+          kind: 'source',
+          docId: sourceId,
+          frontiers: this.meta.loro.frontiers(),
+        };
+        content = canonicalJson(
+          data.sources.find((source) => source.id === sourceId),
+        );
+      } else if (path === PROJECT_FILE_PATH) {
+        const { sources: _, ...metadata } = data;
+        file = {
+          sha256,
+          kind: 'project',
+          frontiers: this.meta.loro.frontiers(),
+        };
+        content = canonicalJson(metadata);
+      } else {
+        file = { sha256, kind: 'references' };
+        content = generateBibtex(data.sources);
+      }
+      if (createHash('sha256').update(content).digest('hex') === sha256)
+        hashes.files[path] = file;
+    }
+    hashes.folders = entries
+      .filter((entry) => entry.kind === 'folder')
+      .map((entry) => entry.path);
+    await this.storage.saveProjectedHashes(hashes);
+  }
+
+  async applyRemoteMetaUpdate(manager: ProjectManager, payload: Uint8Array) {
+    return this.applyRemote(manager, META_DOC_ID, payload);
+  }
+
+  async applyRemoteTextUpdate(
+    manager: ProjectManager,
+    docId: string,
+    payload: Uint8Array,
+  ) {
+    if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
+    return this.applyRemote(manager, docId, payload);
+  }
+
+  private async applyRemote(
+    manager: ProjectManager,
+    docId: string,
+    payload: Uint8Array,
+  ) {
+    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+      if (path !== this.storage.root || (await this.checkGitHead())) return;
+      if (await gitCheckoutPending(path))
+        throw new Error('Git is still updating this project.');
+      const doc =
+        docId === META_DOC_ID ? this.meta : await this.text(docId, true);
+      if (!doc) return;
+
+      // Validate on a fork. Loro import can leave pending operations when a
+      // payload is incomplete, and an incoming update cannot replace our ID.
+      const candidate =
+        doc instanceof MetaCrdtDoc ? new MetaCrdtDoc() : new TextCrdtDoc(docId);
+      candidate.import(doc.exportSnapshot());
+      candidate.import(payload);
+      if (
+        candidate instanceof MetaCrdtDoc &&
+        candidate.meta.get('id') !== this.projectId
+      )
+        throw new Error('Incoming metadata changes the project ID');
+      if (
+        candidate instanceof MetaCrdtDoc &&
+        isSupportedAppSchema(candidate.appSchemaVersion)
+      )
+        projectMetadata(candidate);
+
+      const versions: Versions = new Map();
+      let ingested: ReadonlySet<string> | undefined;
+      if (
+        this.canPush &&
+        (!(candidate instanceof MetaCrdtDoc) ||
+          isSupportedAppSchema(candidate.appSchemaVersion))
+      ) {
+        const hashes = await this.storage.loadProjectedHashes();
+        const affected = Object.entries(hashes.files)
+          .filter(([, file]) =>
+            docId === META_DOC_ID
+              ? file.kind !== 'references'
+              : file.docId === docId && file.kind === 'text',
+          )
+          .map(([path]) => path);
+        ingested = await this.ingest(versions, affected);
+        if (!(await this.confirmGitState(versions, affected))) return;
+        await this.persist(versions);
+      }
+      doc.import(payload);
+      await this.save(doc);
+      if (!isSupportedAppSchema(this.meta.appSchemaVersion)) return;
+      if (this.canPush) await this.reconcileOfflineMerges();
+      const update = await this.project(false, ingested);
+      if (update.data) this.managerData = structuredClone(update.data);
+      return update;
+    });
+  }
+
+  private async reconcileOfflineMerges() {
+    const { project, entries } = projectMetadata(this.meta);
+    project.sources = project.sources.filter(isSyncSource);
+    const notes = new Map<string, LinkedNote>();
+    const texts = new Map<string, TextCrdtDoc>();
+    const linked = new Set(project.sources.map((source) => source.notePath));
+    for (const entry of entries) {
+      if (entry.kind !== 'text' || !linked.has(entry.path)) continue;
+      const doc = await this.text(entry.docId);
+      if (!doc) continue;
+      texts.set(entry.path, doc);
+      notes.set(entry.path, {
+        text: doc.text.toString(),
+        noteCollectionIds: project.noteCollectionIds[entry.path] ?? [],
+      });
+    }
+    const {
+      sources,
+      notes: mergedNotes,
+      appendedNotes,
+      mergedSourceIds,
+      renames,
+    } = mergeOfflineSources(project.sources, notes);
+    if (!mergedSourceIds.size && !renames.length) return;
+    // A metadata update may precede its independent text update. Preserve all
+    // duplicate notes until every linked text needed by the merge is present.
+    if (
+      mergedSourceIds.size &&
+      [...linked].some((path) => path && !notes.has(path))
+    )
+      return;
+    const manifest = new ManifestEditor(this.meta);
+    const versions: Versions = new Map([
+      [this.meta, this.meta.versionVector()],
+    ]);
+    const previous = new Map(
+      project.sources.map((source) => [source.id, source]),
+    );
+    for (const [id, old] of previous)
+      if (mergedSourceIds.has(id))
+        diffSource(this.meta, manifest, old, undefined);
+    for (const source of sources)
+      diffSource(this.meta, manifest, previous.get(source.id), source);
+    for (const [path, doc] of texts) {
+      const note = mergedNotes.get(path);
+      if (!note) {
+        manifest.remove(path);
+        continue;
+      }
+      versions.set(doc, doc.versionVector());
+      const chunks = appendedNotes.get(path) ?? [];
+      for (const chunk of chunks) {
+        if (!chunk.text) continue;
+        // Perform the append on an empty-frontier fork with a deterministic
+        // high-bit peerId derived solely from the losing note so concurrent
+        // reconciliations deduplicate identically across unrelated edits to
+        // the winning note.
+        const fork = doc.loro.forkAt([]);
+        const hash32 = BigInt(
+          createHash('sha256')
+            .update(
+              JSON.stringify([
+                'ziegel duplicate-note merge',
+                doc.docId,
+                chunk.sourcePath,
+                chunk.text,
+              ]),
+            )
+            .digest()
+            .readUInt32BE(0),
+        );
+        fork.setPeerId((0xffffffffn << 32n) | hash32);
+        fork.getText('text').insert(0, `\n\n${chunk.text}`);
+        doc.import(fork.export({ mode: 'update' }));
+      }
+      manifest.noteMemberships(
+        path,
+        notes.get(path)?.noteCollectionIds ?? [],
+        note.noteCollectionIds,
+      );
+    }
+    await this.persist(versions);
+    for (const [id, next] of mergedSourceIds)
+      this.warn({
+        kind: 'source',
+        id,
+        reason: `Duplicate source merged into ${next}`,
+      });
+    for (const rename of renames)
+      this.emit({
+        type: 'citekey-collision',
+        projectId: this.projectId,
+        ...rename,
+      });
+  }
+
+  private async ingestExternal(
+    paths: ReadonlySet<string>,
+  ): Promise<SyncProjectionUpdate | undefined> {
+    const versions: Versions = new Map();
+    const ingested = await this.ingest(versions, paths);
+    if (!(await this.confirmGitState(versions, paths))) return;
+    if (!(await this.persist(versions))) return;
+    await this.reconcileOfflineMerges();
+    return this.project(false, ingested);
+  }
+
+  private metaAt(file?: ProjectedFile) {
+    if (!file?.frontiers) return projectMetadata(this.meta).project;
+    const snapshot = this.meta.loro.forkAt(file.frontiers);
+    const baseline = new MetaCrdtDoc();
+    baseline.import(snapshot.export({ mode: 'snapshot' }));
+    return projectMetadata(baseline).project;
+  }
+
+  private async ingest(
+    versions: Versions,
+    paths: Iterable<string>,
+    bootstrap = false,
+  ) {
+    if (!versions.has(this.meta))
+      versions.set(this.meta, this.meta.versionVector());
+    const hashes = await this.storage.loadProjectedHashes();
+    const manifest = new ManifestEditor(this.meta);
+    const metadata = new Set<string>();
+    const ingested = new Set<string>();
+    for (const path of paths) {
+      const kind = syncFileKind(path);
+      const previous = Object.hasOwn(hashes.files, path)
+        ? hashes.files[path]
+        : undefined;
+      const id = sourceIdFor(path);
+      if (id || path === PROJECT_FILE_PATH) {
+        metadata.add(path);
+        continue;
+      }
+      if (
+        !kind &&
+        !path.startsWith('typst/') &&
+        !['notes', 'typst', 'sources'].includes(path)
+      )
+        continue;
+      try {
+        let absolute: string;
+        let directory = false;
+        try {
+          absolute = await syncPath(this.storage.root, path, true);
+          directory = Boolean(await fileInfo(absolute));
+        } catch {
+          absolute = await syncPath(this.storage.root, path);
+        }
+        if (directory) {
+          if (bootstrap || path.startsWith('typst/'))
+            manifest.ensure(path, 'folder');
+          continue;
+        }
+        if (!kind) continue;
+        if (!(await fileInfo(absolute))) {
+          // A missing folder is ignored. Missing tracked files are edits.
+          if (previous && previous.docId === manifest.get(path)?.docId)
+            manifest.remove(path);
+          continue;
+        }
+        const hash = await computeFileSha256(absolute);
+        if (hash === previous?.sha256) continue;
+        if (kind === 'blob') {
+          const blob = await this.cacheBlob(path, absolute, hash);
+          manifest.ensure(path, kind, blob.sha256, blob.size);
+        } else {
+          const { docId } = manifest.ensure(path, kind);
+          const doc = await this.text(docId, true);
+          if (!doc) continue;
+          versions.set(doc, doc.versionVector());
+          doc.markInitialized();
+          const content = await readFile(absolute, 'utf8');
+          if (previous?.docId === docId && previous.frontiers) {
+            const fork = doc.loro.forkAt(previous.frontiers);
+            const from = fork.oplogVersion();
+            applyTextDiffToLoroText(fork.getText('text'), content);
+            doc.import(fork.export({ mode: 'update', from }));
+          } else applyTextDiffToLoroText(doc.text, content);
+        }
+        ingested.add(path);
+      } catch (error) {
+        this.warn({ kind: 'manifest', id: path, reason: String(error) });
+      }
+    }
+    for (const path of metadata) {
+      const previous = hashes.files[path];
+      try {
+        const id = sourceIdFor(path);
+        const absolute = await (id
+          ? syncPath(this.storage.root, path)
+          : projectPath(this.storage.root, PROJECT_FILE_PATH));
+        const file = await fileInfo(absolute);
+        if (file && previous?.sha256 === (await computeFileSha256(absolute)))
+          continue;
+        const baseline = this.metaAt(previous);
+        if (id) {
+          const old = baseline.sources.find((source) => source.id === id);
+          const next = file
+            ? parseSource(await readFile(absolute, 'utf8'), path)
+            : undefined;
+          if (previous || next) diffSource(this.meta, manifest, old, next);
+        } else if (file) {
+          const next = parseProject(
+            await readFile(absolute, 'utf8'),
+            this.projectId,
+          );
+          diffProject(
+            this.meta,
+            manifest,
+            bootstrap ? { ...baseline, noteCollectionIds: {} } : baseline,
+            next,
+          );
+        }
+        ingested.add(path);
+      } catch (error) {
+        this.warn({ kind: 'source', id: path, reason: String(error) });
+      }
+    }
+    // Files may arrive after the source linking them, or after a file move.
+    for (const source of projectMetadata(this.meta).project.sources)
+      manifest.sourceLinks(source);
+    return ingested;
+  }
+
+  private async cacheBlob(path: string, absolute: string, hash?: string) {
+    const size = (await fileInfo(absolute))?.size;
+    if (size === undefined) throw new Error(`Blob disappeared: ${path}`);
+    const sha256 = hash ?? (await computeFileSha256(absolute));
+    const destination = await this.storage.blobPath(sha256);
+    if (!(await fileInfo(destination))) {
+      const temporary = sibling(destination);
+      await mkdir(dirname(destination), { recursive: true });
+      try {
+        await this.storage.blobPath(sha256);
+        await copyFile(
+          await syncPath(this.storage.root, path),
+          temporary,
+          COPYFILE_EXCL,
+        );
+        if ((await computeFileSha256(temporary)) !== sha256)
+          throw new Error(`Blob changed during ingestion: ${path}`);
+        await rename(temporary, await this.storage.blobPath(sha256));
+      } finally {
+        await this.storage.blobPath(sha256);
+        await rm(temporary, { force: true });
+      }
+    }
+    return { sha256, size };
+  }
+
+  private async confirmGitState(versions: Versions, paths: Iterable<string>) {
+    const locked = await gitCheckoutPending(this.storage.root);
+    if (!(await this.checkGitHead()) && !locked) return true;
+    // A checkout can start during a filesystem read or while hashing an asset.
+    // Roll back changes that haven't reached the outbox in that window.
+    for (const [doc, version] of versions) {
+      if (doc.versionVector().compare(version) === 0) continue;
+      const before = doc.loro.forkAt(doc.loro.vvToFrontiers(version));
+      const snapshot = before.export({ mode: 'snapshot' });
+      if (doc instanceof MetaCrdtDoc) {
+        const restored = new MetaCrdtDoc();
+        restored.import(snapshot);
+        this.metadata = restored;
+      } else {
+        const restored = new TextCrdtDoc(doc.docId);
+        restored.import(snapshot);
+        this.texts.set(doc.docId, restored);
+      }
+    }
+    if (locked && !this.paused) this.watcher?.retry(paths);
+    return false;
+  }
+
+  private async persist(versions: Versions) {
+    const entries: OutboxEntry[] = [];
+    const docs: SyncDoc[] = [];
+    for (const [doc, version] of versions) {
+      if (doc.versionVector().compare(version) === 0) continue;
+      entries.push({
+        docId: doc.docId,
+        clientOpId: crypto.randomUUID(),
+        payload: doc.exportUpdates(version),
+      });
+      docs.push(doc);
+    }
+    if (!entries.length) return false;
+    if (this.canPush)
+      await this.storage.appendOutboxBatch(this.projectId, entries);
+    for (const doc of docs) await this.save(doc);
+    return true;
+  }
+
+  private async save(doc: SyncDoc) {
+    const record = await this.storage.loadDocument(this.projectId, doc.docId);
+    await this.storage.saveDocument(this.projectId, doc.docId, {
+      epoch: record?.epoch ?? 0,
+      seq: record?.seq ?? 0,
+      snapshot: doc.exportSnapshot(),
+    });
+  }
+
+  private project(repair = false, ingested?: ReadonlySet<string>) {
+    return this.projector.project(
+      projectMetadata(this.meta),
+      this.meta.loro.frontiers(),
+      async (docId) => {
+        const doc = await this.text(docId);
+        if (doc)
+          return {
+            content: doc.text.toString(),
+            frontiers: doc.loro.frontiers(),
+          };
+      },
+      repair,
+      ingested,
+    );
+  }
+}

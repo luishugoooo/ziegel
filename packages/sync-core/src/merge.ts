@@ -17,22 +17,29 @@ export interface CitekeyRename {
   next: string;
 }
 
-function identities(source: SourceItem): string[] {
+function strongIdentities(source: SourceItem) {
   const doi = extractDoi(source.doi ?? '')?.toLowerCase();
   const arxiv = extractArxivId(source.arxivId ?? '')
     ?.toLowerCase()
     .replace(/v\d+$/, '');
+  const pdf = source.pdfSha256?.toLowerCase() || undefined;
+  return { doi, arxiv, pdf };
+}
+
+function titleIdentity(source: SourceItem): string | undefined {
   const title = normalizeTitle(source.title);
-  return [
-    doi && `doi:${doi}`,
-    arxiv && `arxiv:${arxiv}`,
-    source.pdfSha256 && `pdf:${source.pdfSha256.toLowerCase()}`,
-    title && `title:${title}`,
-  ].filter((key): key is string => Boolean(key));
+  if (!title || title.length < 4 || title === 'untitled') return undefined;
+  return `title:${title}`;
 }
 
 function union(values: string[]): string[] {
   return [...new Set(values)].sort();
+}
+
+function setsConflict(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+  if (!left.size || !right.size) return false;
+  for (const value of left) if (right.has(value)) return false;
+  return true;
 }
 
 function suffix(index: number): string {
@@ -49,6 +56,15 @@ export function mergeOfflineSources(
 ) {
   const sources = [...input].sort((a, b) => compareId(a.id, b.id));
   const parents = sources.map((_, index) => index);
+  const groupDois = sources.map((source) => {
+    const { doi } = strongIdentities(source);
+    return new Set(doi ? [doi] : []);
+  });
+  const groupArxivs = sources.map((source) => {
+    const { arxiv } = strongIdentities(source);
+    return new Set(arxiv ? [arxiv] : []);
+  });
+
   function root(index: number): number {
     while (index !== parents[index]) {
       parents[index] = parents[parents[index]];
@@ -57,17 +73,63 @@ export function mergeOfflineSources(
     return index;
   }
 
-  const matches = new Map<string, number>();
-  for (const [index, source] of sources.entries()) {
-    for (const identity of identities(source)) {
-      const previous = matches.get(identity);
-      if (previous === undefined) matches.set(identity, index);
-      else {
-        const left = root(previous);
-        const right = root(index);
-        parents[Math.max(left, right)] = Math.min(left, right);
-      }
+  function tryUnion(a: number, b: number): void {
+    const left = root(a);
+    const right = root(b);
+    if (left === right) return;
+    if (
+      setsConflict(groupDois[left], groupDois[right]) ||
+      setsConflict(groupArxivs[left], groupArxivs[right])
+    ) {
+      return;
     }
+    const target = Math.min(left, right);
+    const merged = Math.max(left, right);
+    parents[merged] = target;
+    for (const doi of groupDois[merged]) groupDois[target].add(doi);
+    for (const arxiv of groupArxivs[merged]) groupArxivs[target].add(arxiv);
+  }
+
+  // Pass 1: strong identifiers (DOI, arXiv ID, PDF SHA-256).
+  const strongBuckets = new Map<string, number[]>();
+  for (const [index, source] of sources.entries()) {
+    const { doi, arxiv, pdf } = strongIdentities(source);
+    for (const key of [
+      doi && `doi:${doi}`,
+      arxiv && `arxiv:${arxiv}`,
+      pdf && `pdf:${pdf}`,
+    ]) {
+      if (!key) continue;
+      const list = strongBuckets.get(key) ?? [];
+      list.push(index);
+      strongBuckets.set(key, list);
+    }
+  }
+  for (const indices of strongBuckets.values()) {
+    for (let i = 1; i < indices.length; i++) tryUnion(indices[0], indices[i]);
+  }
+
+  // Pass 2: normalized title, only when strong identifiers across groups do not conflict.
+  const titleBuckets = new Map<string, number[]>();
+  for (const [index, source] of sources.entries()) {
+    const key = titleIdentity(source);
+    if (!key) continue;
+    const list = titleBuckets.get(key) ?? [];
+    list.push(index);
+    titleBuckets.set(key, list);
+  }
+  for (const indices of titleBuckets.values()) {
+    // Only merge a title bucket if all distinct strong IDs in the bucket are compatible,
+    // or pair compatible records deterministically without letting a title-only record
+    // bridge two conflicting DOIs/arXiv IDs.
+    const distinctDois = new Set<string>();
+    const distinctArxivs = new Set<string>();
+    for (const idx of indices) {
+      for (const doi of groupDois[root(idx)]) distinctDois.add(doi);
+      for (const arxiv of groupArxivs[root(idx)]) distinctArxivs.add(arxiv);
+    }
+    if (distinctDois.size > 1 || distinctArxivs.size > 1) continue;
+    for (let i = 1; i < indices.length; i++) tryUnion(indices[0], indices[i]);
   }
   const groups = new Map<number, SourceItem[]>();
   for (const [index, source] of sources.entries()) {
@@ -78,6 +140,10 @@ export function mergeOfflineSources(
   }
 
   const mergedNotes = new Map(notes);
+  const appendedNotes = new Map<
+    string,
+    Array<{ sourcePath: string; text: string }>
+  >();
   const mergedSourceIds = new Map<string, string>();
   const result: SourceItem[] = [];
   const pathOwners = new Map<string, Set<number>>();
@@ -132,6 +198,7 @@ export function mergeOfflineSources(
     ];
     const noteTexts: string[] = [];
     const noteCollectionIds: string[] = [];
+    const appended: Array<{ sourcePath: string; text: string }> = [];
     for (const path of paths) {
       const note = notes.get(path);
       if (!note) continue;
@@ -147,10 +214,12 @@ export function mergeOfflineSources(
       }
       noteTexts.push(text);
       noteCollectionIds.push(...note.noteCollectionIds);
-      if (path !== notePath && pathOwners.get(path)?.size === 1) {
-        mergedNotes.delete(path);
+      if (path !== notePath) {
+        appended.push({ sourcePath: path, text });
+        if (pathOwners.get(path)?.size === 1) mergedNotes.delete(path);
       }
     }
+    if (appended.length) appendedNotes.set(notePath, appended);
     if (noteTexts.length)
       mergedNotes.set(notePath, {
         text: noteTexts.join('\n\n'),
@@ -174,5 +243,11 @@ export function mergeOfflineSources(
     reserved.add(source.citekey);
     renames.push({ sourceId: source.id, previous, next: source.citekey });
   }
-  return { sources: result, notes: mergedNotes, mergedSourceIds, renames };
+  return {
+    sources: result,
+    notes: mergedNotes,
+    appendedNotes,
+    mergedSourceIds,
+    renames,
+  };
 }

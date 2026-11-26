@@ -81,6 +81,7 @@ import type {
   ImportPdfOptions,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
+  ProjectMutationOrigin,
   ProjectSnapshot,
   ProjectUpdatedEvent,
   PromoteGraphNodeInput,
@@ -103,6 +104,11 @@ import {
 } from './pdf-download';
 import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import { validatePdfStream, verifyPdfHeader } from './pdf-header';
+import type {
+  ProjectMutationObserver,
+  ProjectMutationPayload,
+  SyncProjectionUpdate,
+} from './project-events';
 import {
   assertNoSymlinksInTree,
   atomicWrite,
@@ -317,6 +323,23 @@ function validateHighlight(highlight: PdfHighlight) {
     )
   )
     throw new Error('Highlight rectangles must use normalized coordinates.');
+  if (highlight.author !== undefined) {
+    if (
+      typeof highlight.author !== 'object' ||
+      highlight.author === null ||
+      Array.isArray(highlight.author) ||
+      typeof highlight.author.id !== 'string' ||
+      !highlight.author.id.trim() ||
+      typeof highlight.author.name !== 'string' ||
+      !highlight.author.name.trim()
+    ) {
+      throw new Error('Highlight author must include a non-empty id and name.');
+    }
+    highlight.author = {
+      id: highlight.author.id.trim(),
+      name: highlight.author.name.trim(),
+    };
+  }
 }
 
 async function stagePdf(
@@ -507,6 +530,7 @@ async function copyNoteAssets(
   toNote: string,
   files: FileChange[],
   usedPaths: Set<string>,
+  copiedAssetPaths?: string[],
 ) {
   const images =
     /(!?\[[^\]\r\n]*\]\(\s*)(?:<([^<>\r\n]+)>|([^\s<>()]+))(?=\s|\))|(<img\b[^>]*?\s+src\s*=\s*)(["'])([^"']+)\5/gi;
@@ -543,6 +567,7 @@ async function copyNoteAssets(
       files.push({ path: destination.absolute, content: bytes });
       copied = destination.path;
       assets.set(path, copied);
+      copiedAssetPaths?.push(copied);
     }
     replacements.set(
       target,
@@ -594,8 +619,11 @@ function byTypstPath(left: { path: string }, right: { path: string }) {
 export class ProjectManager {
   private active?: OpenProject;
   private stopTypstWatcher?: () => void;
+  private externalWatcherManaged = false;
+  private activating = false;
   private publishedTypstEntries?: TypstEntries;
   private readonly listeners = new Set<ProjectListener>();
+  private readonly mutationObservers = new Set<ProjectMutationObserver>();
   private readonly noteSummaryCache = new Map<
     string,
     { mtimeMs: number; title: string; updatedAt: string }
@@ -751,6 +779,147 @@ export class ProjectManager {
   addListener(listener: ProjectListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  addMutationObserver(observer: ProjectMutationObserver): () => void {
+    this.mutationObservers.add(observer);
+    return () => this.mutationObservers.delete(observer);
+  }
+
+  private assertWritable(project: OpenProject): void {
+    const projectId = project.data.meta.id;
+    for (const observer of this.mutationObservers) {
+      observer.assertWritable?.(projectId, project.path);
+    }
+  }
+
+  private isWritable(project: OpenProject): boolean {
+    try {
+      this.assertWritable(project);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async emitMutation(
+    project: OpenProject,
+    payload: ProjectMutationPayload,
+  ): Promise<void> {
+    const event = {
+      projectId: project.data.meta.id,
+      projectPath: project.path,
+      ...payload,
+    };
+    for (const observer of this.mutationObservers) {
+      try {
+        await observer.onProjectMutation?.(event, project.data);
+      } catch (error) {
+        console.warn('Ziegel project mutation observer:', error);
+      }
+    }
+  }
+
+  setExternalWatcherManaged(managed: boolean): void {
+    if (this.externalWatcherManaged === managed) return;
+    this.externalWatcherManaged = managed;
+    if (managed) {
+      this.stopTypstWatcher?.();
+    } else if (this.active && !this.activating) {
+      this.watchTypstWorkspace(this.active);
+    }
+  }
+
+  notifyTypstFsChanges(
+    projectId: string,
+    changes: { paths?: ReadonlySet<string>; fullScan?: boolean },
+  ): Promise<void> {
+    return this.run(async () => {
+      const project = this.active;
+      if (!project || project.data.meta.id !== projectId) return;
+      if (!this.wantsProjectUpdates) return;
+      const previous = this.publishedTypstEntries;
+      let fullScan = changes.fullScan === true || !previous;
+      const filtered = new Set<string>();
+      for (const rawPath of changes.paths ?? []) {
+        const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+        if (normalized === 'typst') {
+          fullScan = true;
+          continue;
+        }
+        if (!normalized.startsWith('typst/')) continue;
+        const parts = normalized.split('/');
+        if (parts.some((part) => !part || part.startsWith('.ziegel-')))
+          continue;
+        filtered.add(normalized);
+      }
+      if (!fullScan && !filtered.size) return;
+      const entries =
+        fullScan || !previous
+          ? await this.typstEntries(project)
+          : await this.refreshTypstFiles(project, previous, filtered);
+      if (previous === entries || isDeepStrictEqual(previous, entries)) return;
+      this.notifyProject(project, await this.snapshot(project, entries));
+    });
+  }
+
+  applySyncProjection(
+    projectId: string,
+    updateOrProjector:
+      | SyncProjectionUpdate
+      | ((context: {
+          path: string;
+          data: ProjectData;
+        }) =>
+          | Promise<SyncProjectionUpdate | undefined>
+          | SyncProjectionUpdate
+          | undefined),
+  ): Promise<void> {
+    return this.run(async () => {
+      const project = this.active;
+      if (!project || project.data.meta.id !== projectId) return;
+      const update =
+        typeof updateOrProjector === 'function'
+          ? await updateOrProjector({
+              path: project.path,
+              data: structuredClone(project.data),
+            })
+          : updateOrProjector;
+      if (!update) return;
+      if (update.reloadFromDisk) {
+        const reloaded = await this.load(project.path);
+        if (reloaded.data.meta.id !== projectId) return;
+        project.data = reloaded.data;
+        this.noteSummaryCache.clear();
+      } else if (update.data) {
+        project.data = structuredClone(update.data);
+      }
+      if (update.updatedNotes?.length) {
+        for (const note of update.updatedNotes) {
+          this.noteSummaryCache.delete(note.path);
+        }
+      }
+      if (
+        this.wantsProjectUpdates &&
+        (update.reloadFromDisk ||
+          update.data !== undefined ||
+          update.typstChanged ||
+          Boolean(update.updatedNotes?.length) ||
+          Boolean(update.updatedPdfHashes?.size))
+      ) {
+        this.notifyProject(
+          project,
+          await this.snapshot(project),
+          update.updatedPdfHashes,
+          'sync',
+        );
+      }
+      if (update.updatedNotes?.length) {
+        for (const note of update.updatedNotes) {
+          this.notifyNote(project, note.path, note.content, 'sync');
+        }
+      }
+    });
   }
 
   private get wantsProjectUpdates() {
@@ -1171,16 +1340,18 @@ export class ProjectManager {
     project: OpenProject | undefined,
     snapshot: ProjectSnapshot | null,
     updatedPdfHashes?: ReadonlySet<string>,
+    origin?: ProjectMutationOrigin,
   ) {
     if (!snapshot) this.publishedTypstEntries = undefined;
     else if (project === this.active) {
       const { typstFiles, typstAssets, typstFolders } = snapshot;
       this.publishedTypstEntries = { typstFiles, typstAssets, typstFolders };
     }
-    const event = {
+    const event: ProjectUpdatedEvent = {
       projectId: project?.data.meta.id ?? null,
       activeProjectId: this.active?.data.meta.id ?? null,
       snapshot,
+      ...(origin === 'sync' ? { origin } : {}),
     };
     this.options.onProjectUpdated?.(event);
     for (const listener of this.listeners)
@@ -1191,11 +1362,13 @@ export class ProjectManager {
     project: OpenProject,
     path: string,
     content: string | null,
+    origin?: ProjectMutationOrigin,
   ) {
-    const event = {
+    const event: NoteUpdatedEvent = {
       projectId: project.data.meta.id,
       path,
       content,
+      ...(origin === 'sync' ? { origin } : {}),
     };
     this.options.onNoteUpdated?.(event);
     for (const listener of this.listeners) listener.onNoteUpdated?.(event);
@@ -1209,6 +1382,7 @@ export class ProjectManager {
     changes?: {
       note?: { path: string; content: string };
       updatedPdfHashes?: ReadonlySet<string>;
+      onCommitted?: () => Promise<void> | void;
     },
   ) {
     data.noteCollectionIds = normalizeNoteCollectionIds(data.noteCollectionIds);
@@ -1266,6 +1440,7 @@ export class ProjectManager {
       });
     if (pending.length) await commitFiles(pending);
     project.data = data;
+    await changes?.onCommitted?.();
     if (changes?.note)
       await this.noteSummary(project, changes.note.path, changes.note.content);
     if (this.wantsProjectUpdates)
@@ -1358,38 +1533,94 @@ export class ProjectManager {
 
   private async activate(project: OpenProject, remember = true) {
     const previous = this.active;
-    if (previous !== project) this.noteSummaryCache.clear();
-    this.active = project;
-    let snapshot: ProjectSnapshot;
+    const isSameProject =
+      previous !== undefined &&
+      previous.path === project.path &&
+      previous.data.meta.id === project.data.meta.id;
+    this.activating = true;
     try {
-      snapshot = await this.snapshot(project);
-      if (remember) {
-        await atomicWrite(
-          this.registryPath,
-          await this.registryWithProject(project.path, project.data.meta),
-        );
+      if (previous && !isSameProject) {
+        this.stopTypstWatcher?.();
+        this.active = undefined;
+        this.noteSummaryCache.clear();
+        await this.emitMutation(previous, { type: 'project:closed' });
       }
-    } catch (error) {
-      this.active = previous;
-      this.noteSummaryCache.clear();
-      throw error;
+      this.active = project;
+      let snapshot: ProjectSnapshot;
+      try {
+        snapshot = await this.snapshot(project);
+        if (remember) {
+          await atomicWrite(
+            this.registryPath,
+            await this.registryWithProject(project.path, project.data.meta),
+          );
+        }
+      } catch (error) {
+        this.active = previous;
+        this.noteSummaryCache.clear();
+        if (previous && !isSameProject) {
+          if (!this.externalWatcherManaged) this.watchTypstWorkspace(previous);
+          await this.emitMutation(previous, {
+            type: 'project:activated',
+            data: structuredClone(previous.data),
+          });
+        }
+        throw error;
+      }
+      if (!isSameProject) {
+        await this.emitMutation(project, {
+          type: 'project:activated',
+          data: structuredClone(project.data),
+        });
+      }
+      if (
+        !this.externalWatcherManaged &&
+        (!isSameProject || !this.stopTypstWatcher)
+      ) {
+        this.watchTypstWorkspace(project);
+      }
+      this.notifyProject(project, snapshot);
+      return snapshot;
+    } finally {
+      this.activating = false;
     }
-    this.watchTypstWorkspace(project);
-    this.notifyProject(project, snapshot);
-    return snapshot;
   }
 
   openProject(path: string): Promise<ProjectSnapshot> {
-    return this.run(async () => this.activate(await this.load(path)));
+    return this.run(async () => this.activate(await this.loadForOpening(path)));
   }
 
   openRecent(projectId: string): Promise<ProjectSnapshot> {
     return this.run(async () =>
-      this.activate(await this.resolveProject(projectId)),
+      this.activate(await this.resolveProject(projectId, true)),
     );
   }
 
-  private async resolveProject(projectId?: string): Promise<OpenProject> {
+  private async loadForOpening(
+    path: string,
+    projectId?: string,
+  ): Promise<OpenProject> {
+    const root = await realpath(path);
+    if (this.active?.path === root) return this.load(root);
+    for (const observer of this.mutationObservers) {
+      const outcome = await observer.onProjectOpening?.({
+        projectId,
+        projectPath: root,
+      });
+      if (outcome?.data) {
+        if (!outcome.reload) return { path: root, data: outcome.data };
+        const reloaded = await this.load(root, false);
+        reloaded.data.sources = outcome.data.sources;
+        return reloaded;
+      }
+    }
+    return this.load(root);
+  }
+
+  private async resolveProject(
+    projectId?: string,
+    opening = false,
+  ): Promise<OpenProject> {
     if (!projectId || this.active?.data.meta.id === projectId)
       return this.requireActive();
     const entry = (await this.registry()).find(({ id }) => id === projectId);
@@ -1397,7 +1628,9 @@ export class ProjectManager {
     let loadError: unknown;
     if (entry) {
       try {
-        project = await this.load(entry.path);
+        project = await (opening
+          ? this.loadForOpening(entry.path, projectId)
+          : this.load(entry.path));
         if (project.data.meta.id === projectId) return project;
       } catch (error) {
         loadError = error;
@@ -1406,7 +1639,10 @@ export class ProjectManager {
     const discovered = (await this.discoverManagedProjects()).find(
       ({ data }) => data.meta.id === projectId,
     );
-    if (discovered) return this.load(discovered.path);
+    if (discovered)
+      return opening
+        ? this.loadForOpening(discovered.path, projectId)
+        : this.load(discovered.path);
     if (project) throw new Error('The project in this folder has changed.');
     if (loadError && !isMissing(loadError)) throw loadError;
     throw new Error('Recent project not found.');
@@ -1489,23 +1725,40 @@ export class ProjectManager {
   renameProject(name: string): Promise<ProjectSnapshot> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       data.meta.name = requiredName(name);
-      await this.save(project, data, [
+      await this.save(
+        project,
+        data,
+        [
+          {
+            path: this.registryPath,
+            content: await this.registryWithProject(project.path, data.meta),
+          },
+        ],
+        false,
         {
-          path: this.registryPath,
-          content: await this.registryWithProject(project.path, data.meta),
+          onCommitted: () =>
+            this.emitMutation(project, {
+              type: 'project:renamed',
+              name: data.meta.name,
+            }),
         },
-      ]);
+      );
       return this.snapshot(project);
     });
   }
 
   closeProject(): Promise<void> {
-    return this.run(() => {
+    return this.run(async () => {
+      const previous = this.active;
       this.stopTypstWatcher?.();
       this.active = undefined;
       this.noteSummaryCache.clear();
+      if (previous) {
+        await this.emitMutation(previous, { type: 'project:closed' });
+      }
       this.notifyProject(undefined, null);
     });
   }
@@ -1529,9 +1782,38 @@ export class ProjectManager {
       const entries = (await this.registry()).filter(
         ({ id }) => id !== projectId,
       );
-      if (!(await dispose(project.path))) return;
-      if (this.active?.data.meta.id === projectId) {
+      const deletingActive = this.active?.data.meta.id === projectId;
+      const activeBeforeDelete = deletingActive ? this.active : undefined;
+      if (activeBeforeDelete) {
         this.stopTypstWatcher?.();
+        await this.emitMutation(activeBeforeDelete, { type: 'project:closed' });
+      }
+      let disposed = false;
+      try {
+        disposed = await dispose(project.path);
+      } catch (error) {
+        if (activeBeforeDelete) {
+          await this.emitMutation(activeBeforeDelete, {
+            type: 'project:activated',
+            data: structuredClone(activeBeforeDelete.data),
+          });
+          if (!this.externalWatcherManaged)
+            this.watchTypstWorkspace(activeBeforeDelete);
+        }
+        throw error;
+      }
+      if (!disposed) {
+        if (activeBeforeDelete) {
+          await this.emitMutation(activeBeforeDelete, {
+            type: 'project:activated',
+            data: structuredClone(activeBeforeDelete.data),
+          });
+          if (!this.externalWatcherManaged)
+            this.watchTypstWorkspace(activeBeforeDelete);
+        }
+        return;
+      }
+      if (activeBeforeDelete) {
         this.active = undefined;
         this.noteSummaryCache.clear();
         this.notifyProject(undefined, null);
@@ -1608,6 +1890,7 @@ export class ProjectManager {
   addCollection(input: CollectionInput): Promise<Collection> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       this.validateParent(data.collections, input.parentId);
       const collection = {
@@ -1617,7 +1900,14 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.collections.push(collection);
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:upserted',
+            kind: 'source',
+            collection: structuredClone(collection),
+          }),
+      });
       return structuredClone(collection);
     });
   }
@@ -1628,6 +1918,7 @@ export class ProjectManager {
   ): Promise<Collection> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const collection = findById(data.collections, id, 'Collection');
       if (changes.name !== undefined)
@@ -1636,7 +1927,14 @@ export class ProjectManager {
         this.validateParent(data.collections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:upserted',
+            kind: 'source',
+            collection: structuredClone(collection),
+          }),
+      });
       return structuredClone(collection);
     });
   }
@@ -1644,6 +1942,7 @@ export class ProjectManager {
   deleteCollection(id: string): Promise<void> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const collection = findById(data.collections, id, 'Collection');
       data.collections = data.collections.filter((entry) => entry.id !== id);
@@ -1658,13 +1957,22 @@ export class ProjectManager {
         }
       }
       this.removeNoteCollectionRefs(data, id);
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:deleted',
+            kind: 'source',
+            id,
+            reparentedTo: collection.parentId,
+          }),
+      });
     });
   }
 
   addNoteCollection(input: CollectionInput): Promise<Collection> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       this.validateParent(data.noteCollections, input.parentId);
       const collection = {
@@ -1674,7 +1982,14 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.noteCollections.push(collection);
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:upserted',
+            kind: 'note',
+            collection: structuredClone(collection),
+          }),
+      });
       return structuredClone(collection);
     });
   }
@@ -1685,6 +2000,7 @@ export class ProjectManager {
   ): Promise<Collection> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const collection = findById(data.noteCollections, id, 'Note collection');
       if (changes.name !== undefined)
@@ -1693,7 +2009,14 @@ export class ProjectManager {
         this.validateParent(data.noteCollections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:upserted',
+            kind: 'note',
+            collection: structuredClone(collection),
+          }),
+      });
       return structuredClone(collection);
     });
   }
@@ -1701,6 +2024,7 @@ export class ProjectManager {
   deleteNoteCollection(id: string): Promise<void> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const collection = findById(data.noteCollections, id, 'Note collection');
       data.noteCollections = data.noteCollections.filter(
@@ -1709,7 +2033,15 @@ export class ProjectManager {
       for (const child of data.noteCollections)
         if (child.parentId === id) child.parentId = collection.parentId;
       this.removeNoteCollectionRefs(data, id);
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'collection:deleted',
+            kind: 'note',
+            id,
+            reparentedTo: collection.parentId,
+          }),
+      });
     });
   }
 
@@ -1741,9 +2073,11 @@ export class ProjectManager {
     options: ImportPdfOptions = {},
     expectedProjectId?: string,
   ): Promise<PdfImportResult> {
-    const project = await this.run(() => this.requireActive());
-    if (expectedProjectId && project.data.meta.id !== expectedProjectId)
-      throw new Error('The active project has changed.');
+    const project = await this.run(() => {
+      const active = this.requireActive(expectedProjectId);
+      this.assertWritable(active);
+      return active;
+    });
     if (
       !isAbsolute(localPdfPath) ||
       extname(localPdfPath).toLowerCase() !== '.pdf' ||
@@ -1768,6 +2102,7 @@ export class ProjectManager {
     const result = await this.run(async (): Promise<PdfImportResult> => {
       if (this.active !== project)
         throw new Error('The active project has changed.');
+      this.assertWritable(project);
       if (options.replaceSourceId) {
         const data = structuredClone(project.data);
         const source = findById(
@@ -2049,6 +2384,7 @@ export class ProjectManager {
   ): Promise<PdfFetchStatusEvent> {
     const target = await this.run(() => {
       const project = this.requireActive(projectId);
+      this.assertWritable(project);
       const source = findById(project.data.sources, id, 'Source');
       return {
         project: { path: project.path, data: structuredClone(project.data) },
@@ -2073,6 +2409,7 @@ export class ProjectManager {
   ): Promise<{ url: string; jobId: string } | null> {
     return this.run(() => {
       const project = this.requireActive(projectId);
+      this.assertWritable(project);
       const source = findById(project.data.sources, id, 'Source');
       const url = sourceOpenUrl(source);
       if (!url) return null;
@@ -2145,7 +2482,8 @@ export class ProjectManager {
             pageUrl?: string,
           ): Promise<'attached' | 'stale' | 'failed'> => {
             if (
-              this.getSourceGeneration(projectId, initial.id) !== generation
+              this.getSourceGeneration(projectId, initial.id) !== generation ||
+              !this.isWritable(project)
             ) {
               return 'stale';
             }
@@ -2392,8 +2730,15 @@ export class ProjectManager {
       )
         return;
       if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid PDF hash.');
+      if (!this.isWritable(project)) return;
       source.pdfSha256 = sha256;
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(source),
+          }),
+      });
     });
   }
 
@@ -2408,6 +2753,7 @@ export class ProjectManager {
   ): Promise<CopySourcesFromProjectResult> {
     return this.run(async () => {
       const destination = this.requireActive();
+      this.assertWritable(destination);
       if (input.fromProjectId === destination.data.meta.id)
         throw new Error('Choose a different source project.');
       const fromProject = await this.resolveProject(input.fromProjectId);
@@ -2420,7 +2766,11 @@ export class ProjectManager {
         findById(data.collections, targetCollectionId, 'Collection');
       const files: FileChange[] = [];
       const stagedPaths: string[] = [];
-      const copiedNotes: Array<{ path: string; content: string }> = [];
+      const copiedNotes: Array<{
+        path: string;
+        content: string;
+        assetPaths: string[];
+      }> = [];
       const copiedPdfSourceIdsWithoutCache: string[] = [];
       const copied: SourceItem[] = [];
       const skipped: SkippedCopySource[] = [];
@@ -2618,6 +2968,7 @@ export class ProjectManager {
                   return `ziegel://source/${encodeURIComponent(source.id)}?${query}`;
                 },
               );
+              const assetPaths: string[] = [];
               content = await copyNoteAssets(
                 content,
                 fromProject.path,
@@ -2626,10 +2977,11 @@ export class ProjectManager {
                 target.path,
                 files,
                 usedPaths,
+                assetPaths,
               );
               source.notePath = target.path;
               files.push({ path: target.absolute, content });
-              copiedNotes.push({ path: target.path, content });
+              copiedNotes.push({ path: target.path, content, assetPaths });
             }
           }
 
@@ -2637,7 +2989,36 @@ export class ProjectManager {
           copied.push(structuredClone(source));
         }
         if (copied.length) {
-          await this.save(destination, data, files, true, { updatedPdfHashes });
+          const copiedNoteMap = new Map(
+            copiedNotes.map((note) => [note.path, note]),
+          );
+          await this.save(destination, data, files, true, {
+            updatedPdfHashes,
+            onCommitted: async () => {
+              for (const source of copied) {
+                const note = source.notePath
+                  ? copiedNoteMap.get(source.notePath)
+                  : undefined;
+                await this.emitMutation(destination, {
+                  type: 'source:upserted',
+                  source: structuredClone(source),
+                  pdfChanged: Boolean(source.pdfPath),
+                  ...(note
+                    ? {
+                        noteUpdated: {
+                          path: note.path,
+                          content: note.content,
+                          created: true,
+                          ...(note.assetPaths.length
+                            ? { assetPaths: [...note.assetPaths] }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                });
+              }
+            },
+          });
           for (const note of copiedNotes)
             this.notifyNote(destination, note.path, note.content);
           for (const sourceId of copiedPdfSourceIdsWithoutCache)
@@ -2731,6 +3112,7 @@ export class ProjectManager {
         );
       }
       const project = await this.resolveProject(currentJob.projectId);
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = data.sources.find(
         (entry) => entry.id === currentJob.sourceId,
@@ -2780,9 +3162,11 @@ export class ProjectManager {
     payload: ConnectorImportPayload,
     uploadPath?: string,
   ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
-    const project = await this.run(() =>
-      this.resolveProject(payload.projectId),
-    );
+    const project = await this.run(async () => {
+      const resolved = await this.resolveProject(payload.projectId);
+      this.assertWritable(resolved);
+      return resolved;
+    });
     const metadata = {
       ...sourceFields(payload.source),
       title: payload.source.title,
@@ -2877,6 +3261,7 @@ export class ProjectManager {
           status: 'imported' | 'upgraded' | 'duplicate';
         }> => {
           const target = await this.resolveProject(project.data.meta.id);
+          this.assertWritable(target);
           const data = structuredClone(target.data);
 
           let existing: SourceItem | undefined;
@@ -3068,6 +3453,7 @@ export class ProjectManager {
     before: SourceItem,
     source: SourceItem,
   ) {
+    this.assertWritable(project);
     const relative = source.notePath;
     if (
       relative &&
@@ -3083,18 +3469,31 @@ export class ProjectManager {
         if (content !== existing) {
           await this.save(project, data, [{ path, content }], true, {
             note: { path: relative, content },
+            onCommitted: () =>
+              this.emitMutation(project, {
+                type: 'source:upserted',
+                source: structuredClone(source),
+                noteUpdated: { path: relative, content },
+              }),
           });
           this.notifyNote(project, relative, content);
           return;
         }
       }
     }
-    await this.save(project, data, [], true);
+    await this.save(project, data, [], true, {
+      onCommitted: () =>
+        this.emitMutation(project, {
+          type: 'source:upserted',
+          source: structuredClone(source),
+        }),
+    });
   }
 
   updateSource(id: string, changes: SourceUpdateFields): Promise<SourceItem> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
       const before = structuredClone(source);
@@ -3145,16 +3544,22 @@ export class ProjectManager {
   deleteSource(id: string): Promise<void> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
       this.bumpSourceGeneration(data.meta.id, source.id);
       data.sources = data.sources.filter((entry) => entry.id !== id);
-      await this.save(
-        project,
-        data,
-        await this.removePdf(project, data, source),
-        true,
-      );
+      const removedFiles = await this.removePdf(project, data, source);
+      await this.save(project, data, removedFiles, true, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'source:deleted',
+            sourceId: id,
+            ...(removedFiles.length && source.pdfPath
+              ? { removedPdfPath: source.pdfPath }
+              : {}),
+          }),
+      });
     });
   }
 
@@ -3166,22 +3571,30 @@ export class ProjectManager {
     expectedSha256?: string,
     stagedPdf?: string,
   ) {
-    if (!stagedPdf && !input.localPdfPath && !input.pdfUrl)
-      return this.save(project, data, [], true);
-    const previous = await this.removePdf(project, data, source);
-    let relative = `sources/${source.citekey}.pdf`;
-    let path = await projectPath(project.path, relative, 'sources');
-    if ((await fileInfo(path)) && previous[0]?.path !== path) {
-      relative = `sources/${source.citekey}-${source.id}.pdf`;
-      path = await projectPath(project.path, relative, 'sources');
-    }
-    const staged =
-      stagedPdf ??
-      (await stagePdf(path, input, this.options.fetchImpl, {
+    let staged = stagedPdf;
+    try {
+      this.assertWritable(project);
+      if (!staged && !input.localPdfPath && !input.pdfUrl) {
+        await this.save(project, data, [], true, {
+          onCommitted: () =>
+            this.emitMutation(project, {
+              type: 'source:upserted',
+              source: structuredClone(source),
+            }),
+        });
+        return;
+      }
+      const previous = await this.removePdf(project, data, source);
+      let relative = `sources/${source.citekey}.pdf`;
+      let path = await projectPath(project.path, relative, 'sources');
+      if ((await fileInfo(path)) && previous[0]?.path !== path) {
+        relative = `sources/${source.citekey}-${source.id}.pdf`;
+        path = await projectPath(project.path, relative, 'sources');
+      }
+      staged ??= await stagePdf(path, input, this.options.fetchImpl, {
         allowPrivateHosts: this.options.allowPrivatePdfHosts,
         lookupImpl: this.options.dnsLookup,
-      }));
-    try {
+      });
       source.pdfPath = relative;
       source.pdfSha256 = await computeFileSha256(staged);
       if (expectedSha256 && source.pdfSha256 !== expectedSha256)
@@ -3196,9 +3609,17 @@ export class ProjectManager {
           { path, staged },
         ],
         true,
+        {
+          onCommitted: () =>
+            this.emitMutation(project, {
+              type: 'source:upserted',
+              source: structuredClone(source),
+              pdfChanged: true,
+            }),
+        },
       );
     } finally {
-      await rm(staged, { force: true });
+      if (staged) await rm(staged, { force: true });
     }
     this.options.onPdfAttached?.(data.meta.id, source.id);
   }
@@ -3206,6 +3627,7 @@ export class ProjectManager {
   attachPdf(id: string, localPdfPath: string): Promise<SourceItem> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
       source.updatedAt = now();
@@ -3218,6 +3640,7 @@ export class ProjectManager {
   detachPdf(id: string): Promise<SourceItem> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, id, 'Source');
       const files = await this.removePdf(project, data, source);
@@ -3225,7 +3648,14 @@ export class ProjectManager {
       delete source.pdfSha256;
       source.updatedAt = now();
       this.bumpSourceGeneration(data.meta.id, source.id);
-      await this.save(project, data, files, true);
+      await this.save(project, data, files, true, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(source),
+            pdfChanged: true,
+          }),
+      });
       return structuredClone(source);
     });
   }
@@ -3299,6 +3729,7 @@ export class ProjectManager {
     const existing = await readIfPresent(path);
     if (!figure && existing !== undefined && source.notePath === relative)
       return { path: relative, source };
+    this.assertWritable(project);
 
     const files: FileChange[] = [];
     let content =
@@ -3321,9 +3752,29 @@ export class ProjectManager {
       content = `${content.trimEnd()}\n\n${figure.figureBlock(source, link)}\n`;
     }
     if (content !== existing) files.push({ path, content });
+    const noteLinkChanged = source.notePath !== relative;
     source.notePath = relative;
     source.updatedAt = now();
-    await this.save(project, data, files);
+    await this.save(project, data, files, false, {
+      onCommitted: async () => {
+        if (noteLinkChanged) {
+          await this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(source),
+          });
+        }
+        if (content !== existing) {
+          await this.emitMutation(project, {
+            type: 'note:written',
+            path: relative,
+            content,
+            created: existing === undefined,
+            ...(imagePath ? { assetPath: imagePath } : {}),
+            linkedSourceId: source.id,
+          });
+        }
+      },
+    });
     if (content !== existing) this.notifyNote(project, relative, content);
     return { path: relative, source, imagePath };
   }
@@ -3333,22 +3784,28 @@ export class ProjectManager {
     edit: (source: SourceItem) => {
       highlight: PdfHighlight;
       result: T;
+      created?: boolean;
       removed?: boolean;
     },
   ): Promise<T> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, sourceId, 'Source');
-      const { highlight, result, removed } = edit(source);
+      const { highlight, result, created = false, removed } = edit(source);
       const relative = source.notePath ?? `notes/${source.citekey}.md`;
       const path = await projectPath(project.path, relative, 'notes');
       const previous = await readIfPresent(path);
+      const noteCreated = previous === undefined;
       let content = previous ?? createSourceNoteTemplate(source);
       if (removed) content = removeHighlightFromMarkdown(content, highlight.id);
-      else content = upsertHighlightInMarkdown(content, source, highlight);
+      else
+        content = upsertHighlightInMarkdown(content, source, highlight, {
+          onlyIfPresent: !created && !noteCreated,
+        });
 
-      if (previous === undefined) {
+      if (noteCreated) {
         for (const entry of source.highlights) {
           if (entry.id !== highlight.id)
             content = upsertHighlightInMarkdown(content, source, entry);
@@ -3356,8 +3813,30 @@ export class ProjectManager {
       }
       source.notePath = relative;
       source.updatedAt = now();
-      await this.save(project, data, [{ path, content }]);
-      this.notifyNote(project, relative, content);
+      const files =
+        content !== previous || noteCreated ? [{ path, content }] : [];
+      await this.save(project, data, files, false, {
+        onCommitted: () =>
+          removed
+            ? this.emitMutation(project, {
+                type: 'highlight:deleted',
+                sourceId,
+                highlightId: highlight.id,
+                notePath: relative,
+                noteContent: content,
+                noteCreated,
+              })
+            : this.emitMutation(project, {
+                type: 'highlight:upserted',
+                sourceId,
+                highlight: structuredClone(highlight),
+                created,
+                notePath: relative,
+                noteContent: content,
+                noteCreated,
+              }),
+      });
+      if (files.length) this.notifyNote(project, relative, content);
       return structuredClone(result);
     });
   }
@@ -3387,7 +3866,7 @@ export class ProjectManager {
       };
       validateHighlight(highlight);
       source.highlights.push(highlight);
-      return { highlight, result: highlight };
+      return { highlight, result: highlight, created: true };
     });
   }
 
@@ -3398,7 +3877,7 @@ export class ProjectManager {
   ): Promise<PdfHighlight> {
     return this.editHighlight(sourceId, (source) => {
       const highlight = findById(source.highlights, id, 'Highlight');
-      const { page, text, annotation, section, color, rects } = {
+      const { page, text, annotation, section, color, rects, author } = {
         ...highlight,
         ...changes,
       };
@@ -3409,8 +3888,12 @@ export class ProjectManager {
         section,
         color,
         rects,
+        ...(author !== undefined ? { author } : {}),
         updatedAt: now(),
       });
+      if (Object.hasOwn(changes, 'author') && changes.author === undefined) {
+        delete highlight.author;
+      }
       validateHighlight(highlight);
       return { highlight, result: highlight };
     });
@@ -3459,6 +3942,7 @@ export class ProjectManager {
     create: boolean,
     collectionId?: string,
   ) {
+    this.assertWritable(project);
     const absolute = await projectPath(project.path, path, kind);
     const exists = Boolean(await fileInfo(absolute));
     if (create === exists)
@@ -3474,9 +3958,41 @@ export class ProjectManager {
           )
         : -1;
     const files = [{ path: absolute, content }];
+    let linkedSource: SourceItem | undefined;
+    let assignedNoteCollections: string[] | undefined;
+    const emitDocMutation = async () => {
+      if (kind === 'notes') {
+        if (linkedSource) {
+          await this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(linkedSource),
+          });
+        }
+        await this.emitMutation(project, {
+          type: 'note:written',
+          path,
+          content,
+          created: create,
+          ...(linkedSource ? { linkedSourceId: linkedSource.id } : {}),
+          ...(assignedNoteCollections
+            ? { collectionIds: [...assignedNoteCollections] }
+            : {}),
+        });
+      } else {
+        await this.emitMutation(project, {
+          type: 'typst:fileWritten',
+          path,
+          content,
+          created: create,
+        });
+      }
+    };
     if (sourceIndex >= 0 || (create && kind === 'notes' && collectionId)) {
       const data = structuredClone(project.data);
-      if (sourceIndex >= 0) data.sources[sourceIndex].notePath = path;
+      if (sourceIndex >= 0) {
+        data.sources[sourceIndex].notePath = path;
+        linkedSource = data.sources[sourceIndex];
+      }
       if (create && kind === 'notes' && collectionId) {
         const isCitationCollection = data.collections.some(
           (entry) => entry.id === collectionId,
@@ -3487,16 +4003,22 @@ export class ProjectManager {
             collectionId,
           ]);
           data.sources[sourceIndex].updatedAt = now();
+          linkedSource = data.sources[sourceIndex];
         } else {
-          data.noteCollectionIds[path] = sortedUniqueIds([
+          assignedNoteCollections = sortedUniqueIds([
             ...(data.noteCollectionIds[path] ?? []),
             collectionId,
           ]);
+          data.noteCollectionIds[path] = assignedNoteCollections;
         }
       }
-      await this.save(project, data, files, false, { note: { path, content } });
+      await this.save(project, data, files, false, {
+        note: { path, content },
+        onCommitted: emitDocMutation,
+      });
     } else {
       await commitFiles(files);
+      await emitDocMutation();
       if (kind === 'notes') await this.noteSummary(project, path, content);
       if (this.wantsProjectUpdates)
         this.notifyProject(project, await this.snapshot(project));
@@ -3538,6 +4060,7 @@ export class ProjectManager {
   ): Promise<NoteSummary> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const absolute = await projectPath(project.path, path, 'notes');
       if (!(await fileInfo(absolute)))
         throw new Error(`Note not found: ${path}`);
@@ -3545,7 +4068,14 @@ export class ProjectManager {
       const validIds = validateNoteCollectionIds(data, collectionIds);
       if (validIds.length) data.noteCollectionIds[path] = validIds;
       else delete data.noteCollectionIds[path];
-      await this.save(project, data);
+      await this.save(project, data, [], false, {
+        onCommitted: () =>
+          this.emitMutation(project, {
+            type: 'note:collectionsUpdated',
+            path,
+            collectionIds: [...validIds],
+          }),
+      });
       return this.noteSummary(project, path);
     });
   }
@@ -3557,9 +4087,11 @@ export class ProjectManager {
   ): Promise<TypstFileSummary> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const files: FileChange[] = [];
+      const createdFiles = [...components, { path, content }];
       const seen = new Set<string>();
-      for (const file of [...components, { path, content }]) {
+      for (const file of createdFiles) {
         const absolute = await projectPath(project.path, file.path, 'typst');
         const key = absolute.toLowerCase();
         if (seen.has(key) || (await fileInfo(absolute)))
@@ -3568,6 +4100,14 @@ export class ProjectManager {
         files.push({ path: absolute, content: file.content });
       }
       await commitFiles(files);
+      for (const file of createdFiles) {
+        await this.emitMutation(project, {
+          type: 'typst:fileWritten',
+          path: file.path,
+          content: file.content,
+          created: true,
+        });
+      }
       await this.notifyTypstUpdated(project);
       return this.typstSummary(project, path);
     });
@@ -3582,6 +4122,7 @@ export class ProjectManager {
   }
 
   private async moveNote(project: OpenProject, path: string, newPath?: string) {
+    this.assertWritable(project);
     const absolute = await projectPath(project.path, path, 'notes');
     if (!(await fileInfo(absolute))) throw new Error(`File not found: ${path}`);
     const files: FileChange[] = [{ path: absolute }];
@@ -3598,10 +4139,12 @@ export class ProjectManager {
       files.push({ path: destination, content });
     }
     const data = structuredClone(project.data);
+    const updatedSources: SourceItem[] = [];
     for (const source of data.sources) {
       if (source.notePath === path) {
         if (newPath === undefined) delete source.notePath;
         else source.notePath = newPath;
+        updatedSources.push(source);
       }
     }
     if (Object.hasOwn(data.noteCollectionIds, path)) {
@@ -3610,7 +4153,29 @@ export class ProjectManager {
       if (newPath !== undefined && existingIds.length)
         data.noteCollectionIds[newPath] = existingIds;
     }
-    await this.save(project, data, files);
+    await this.save(project, data, files, false, {
+      onCommitted: async () => {
+        for (const source of updatedSources) {
+          await this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(source),
+          });
+        }
+        if (newPath !== undefined && content !== undefined) {
+          await this.emitMutation(project, {
+            type: 'note:moved',
+            path,
+            newPath,
+            content,
+          });
+        } else {
+          await this.emitMutation(project, {
+            type: 'note:deleted',
+            path,
+          });
+        }
+      },
+    });
     this.notifyNote(project, path, null);
     if (newPath !== undefined && content !== undefined)
       this.notifyNote(project, newPath, content);
@@ -3649,10 +4214,15 @@ export class ProjectManager {
   createTypstFolder(path: string): Promise<TypstFolderSummary> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const absolute = await projectPath(project.path, path, 'typstFolder');
       if (await fileInfo(absolute))
         throw new Error(`Folder already exists: ${path}`);
       await mkdir(absolute, { recursive: true });
+      await this.emitMutation(project, {
+        type: 'typst:folderCreated',
+        path,
+      });
       await this.notifyTypstUpdated(project);
       return { path, name: basename(path) };
     });
@@ -3690,6 +4260,7 @@ export class ProjectManager {
     newPath: string,
     kind: 'typst' | 'typstPath',
   ): Promise<TypstMoveResult> {
+    this.assertWritable(project);
     const source = await projectPath(project.path, path, kind);
     const info = await fileInfo(source);
     if (!info) throw new Error(`File not found: ${path}`);
@@ -3739,6 +4310,12 @@ export class ProjectManager {
     } else {
       await rename(source, destination);
     }
+    await this.emitMutation(project, {
+      type: 'typst:entryMoved',
+      path,
+      newPath,
+      kind: entryKind,
+    });
     await this.notifyTypstUpdated(project);
     return { path: newPath, kind: entryKind };
   }
@@ -3760,11 +4337,18 @@ export class ProjectManager {
   deleteTypstFile(path: string): Promise<void> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const absolute = await projectPath(project.path, path, 'typstPath');
       const info = await fileInfo(absolute);
       if (!info) throw new Error(`File not found: ${path}`);
       if (info.isDirectory()) await assertNoSymlinksInTree(absolute, path);
-      await rm(absolute, { recursive: info.isDirectory() });
+      const isDirectory = info.isDirectory();
+      await rm(absolute, { recursive: isDirectory });
+      await this.emitMutation(project, {
+        type: 'typst:entryDeleted',
+        path,
+        isDirectory,
+      });
       await this.notifyTypstUpdated(project);
     });
   }
@@ -3775,6 +4359,7 @@ export class ProjectManager {
   ): Promise<TypstImportItem[]> {
     return this.run(async () => {
       const project = this.requireActive();
+      this.assertWritable(project);
       const folder = await projectPath(
         project.path,
         targetFolder,
@@ -3826,7 +4411,13 @@ export class ProjectManager {
           });
         }
       } finally {
-        if (imported.length) await this.notifyTypstUpdated(project);
+        if (imported.length) {
+          await this.emitMutation(project, {
+            type: 'typst:filesImported',
+            items: structuredClone(imported),
+          });
+          await this.notifyTypstUpdated(project);
+        }
       }
       return imported;
     });

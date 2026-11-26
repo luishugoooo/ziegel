@@ -1,0 +1,152 @@
+import type {
+  Collection,
+  PdfHighlight,
+  ProjectData,
+  SourceItem,
+  TypstEntryKind,
+} from '@ziegel/shared';
+import type { ProjectMutationOrigin, TypstImportItem } from '../shared/ipc';
+
+export type { ProjectMutationOrigin };
+
+export interface ProjectMutationBase {
+  projectId: string;
+  projectPath: string;
+}
+
+export type ProjectMutationPayload =
+  | {
+      type: 'project:activated';
+      data: ProjectData;
+    }
+  | {
+      type: 'project:closed';
+    }
+  | {
+      type: 'project:renamed';
+      name: string;
+    }
+  | {
+      type: 'collection:upserted';
+      kind: 'source' | 'note';
+      collection: Collection;
+    }
+  | {
+      type: 'collection:deleted';
+      kind: 'source' | 'note';
+      id: string;
+      reparentedTo?: string | null;
+    }
+  | {
+      type: 'source:upserted';
+      source: SourceItem;
+      pdfChanged?: boolean;
+      noteUpdated?: {
+        path: string;
+        content: string;
+        created?: boolean;
+        assetPaths?: string[];
+      };
+    }
+  | {
+      type: 'source:deleted';
+      sourceId: string;
+      removedPdfPath?: string;
+    }
+  | {
+      type: 'highlight:upserted';
+      sourceId: string;
+      highlight: PdfHighlight;
+      created: boolean;
+      notePath: string;
+      noteContent: string;
+      noteCreated: boolean;
+    }
+  | {
+      type: 'highlight:deleted';
+      sourceId: string;
+      highlightId: string;
+      notePath: string;
+      noteContent: string;
+      noteCreated: boolean;
+    }
+  | {
+      type: 'note:written';
+      path: string;
+      content: string;
+      created: boolean;
+      assetPath?: string;
+      linkedSourceId?: string;
+      collectionIds?: string[];
+    }
+  | {
+      type: 'note:collectionsUpdated';
+      path: string;
+      collectionIds: string[];
+    }
+  | {
+      type: 'note:moved';
+      path: string;
+      newPath: string;
+      content: string;
+    }
+  | {
+      type: 'note:deleted';
+      path: string;
+    }
+  | {
+      type: 'typst:folderCreated';
+      path: string;
+    }
+  | {
+      type: 'typst:fileWritten';
+      path: string;
+      content: string;
+      created: boolean;
+    }
+  | {
+      type: 'typst:entryMoved';
+      path: string;
+      newPath: string;
+      kind: TypstEntryKind;
+    }
+  | {
+      type: 'typst:entryDeleted';
+      path: string;
+      isDirectory: boolean;
+    }
+  | {
+      type: 'typst:filesImported';
+      items: TypstImportItem[];
+    };
+
+export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
+
+/**
+ * Observer callbacks run inside ProjectManager's serialized queue immediately
+ * after disk commits (before renderer notifications). Callbacks must NOT invoke
+ * queued ProjectManager methods reentrantly.
+ */
+export interface ProjectMutationObserver {
+  assertWritable?: (projectId: string, projectPath: string) => void;
+  /** Runs in the serialized queue before opening reads the project files. */
+  onProjectOpening?: (context: {
+    projectId?: string;
+    projectPath: string;
+  }) =>
+    | undefined
+    | { reload?: boolean; data?: ProjectData }
+    | Promise<undefined | { reload?: boolean; data?: ProjectData }>;
+  onProjectMutation?: (
+    event: ProjectMutationEvent,
+    data: ProjectData,
+  ) => void | Promise<void>;
+}
+
+export interface SyncProjectionUpdate {
+  data?: ProjectData;
+  reloadFromDisk?: boolean;
+  updatedNotes?: Array<{ path: string; content: string | null }>;
+  typstChanged?: boolean;
+  updatedPdfHashes?: ReadonlySet<string>;
+}

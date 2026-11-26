@@ -10,6 +10,12 @@ import { SyncDocument } from './document.js';
 
 export class TextCrdtDoc extends SyncDocument {
   readonly text = this.loro.getText('text');
+  readonly meta = this.loro.getMap('meta');
+
+  /** Marks an empty newly created document so it produces a durable Loro op/snapshot. */
+  markInitialized(): void {
+    if (this.meta.get('created') !== true) this.meta.set('created', true);
+  }
 }
 
 function applyEdit(text: LoroText, edit: HighlightMarkdownEdit): void {
@@ -23,11 +29,15 @@ export function spliceHighlightInTextDoc(
   doc: TextCrdtDoc,
   source: SourceItem,
   highlight: PdfHighlight,
+  options?: { onlyIfPresent?: boolean },
 ): void {
-  applyEdit(
-    doc.text,
-    highlightUpsertEdit(doc.text.toString(), source, highlight),
+  const edit = highlightUpsertEdit(
+    doc.text.toString(),
+    source,
+    highlight,
+    options,
   );
+  if (edit) applyEdit(doc.text, edit);
 }
 
 export function removeHighlightInTextDoc(

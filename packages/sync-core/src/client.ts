@@ -121,6 +121,22 @@ export class SyncClient {
       ) {
         throw new Error('Sync project is fenced or revoked');
       }
+      const limit = Math.min(
+        this.connection?.welcome?.limits.maxFrameBytes ??
+          DEFAULT_MAX_FRAME_BYTES,
+        DEFAULT_MAX_FRAME_BYTES,
+      );
+      // Validate encoded frame size before durably appending to the outbox.
+      encodeFrame(
+        {
+          type: 'update',
+          encryption: this.connection?.welcome?.encryption ?? 'none',
+          epoch: this.connection?.welcome?.epoch ?? 0,
+          seq: 0,
+          ...entry,
+        },
+        limit,
+      );
       await this.options.storage.appendOutbox(this.options.projectId, entry);
       const connection = this.connection;
       if (connection && this.state.status === 'ready') {
@@ -523,11 +539,14 @@ export class SyncClient {
           return;
         }
       }
-      this.sendEntry(connection, entry);
+      await this.sendEntry(connection, entry);
     }
   }
 
-  private sendEntry(connection: Connection, entry: OutboxEntry): void {
+  private async sendEntry(
+    connection: Connection,
+    entry: OutboxEntry,
+  ): Promise<void> {
     const subscription = connection.subscriptions.get(entry.docId);
     if (
       !subscription?.caughtUp ||
@@ -535,13 +554,39 @@ export class SyncClient {
       !connection.welcome
     )
       return;
-    this.send(connection, {
+    const frame: Frame<'update'> = {
       type: 'update',
       encryption: connection.welcome.encryption,
       epoch: connection.welcome.epoch,
       seq: 0,
       ...entry,
-    });
+    };
+    const limit = Math.min(
+      connection.welcome.limits.maxFrameBytes,
+      DEFAULT_MAX_FRAME_BYTES,
+    );
+    let encoded: Uint8Array;
+    try {
+      encoded = encodeFrame(frame, limit);
+    } catch (error) {
+      if (error instanceof RangeError) {
+        const reason = error.message;
+        await this.options.storage.quarantineOutbox?.(
+          this.options.projectId,
+          entry,
+          reason,
+        );
+        await this.options.storage.removeOutbox(
+          this.options.projectId,
+          entry.clientOpId,
+        );
+        this.options.onError?.(error);
+        return;
+      }
+      throw error;
+    }
+    if (this.connection !== connection) return;
+    connection.socket?.send(encoded);
     if (this.connection !== connection) return;
     connection.inFlight.set(entry.docId, entry.clientOpId);
     connection.operationTimers.set(

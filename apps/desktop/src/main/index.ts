@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import {
   app,
   BrowserWindow,
+  dialog,
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
@@ -31,6 +32,7 @@ import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
+import { installLocalSync } from './sync';
 import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
@@ -40,6 +42,8 @@ import { VectorSearchClient } from './vector-search-client';
 let mainWindow: BrowserWindow | undefined;
 let connector: ConnectorServer | undefined;
 let quitting = false;
+let projectsManager: ProjectManager | undefined;
+let localSync: ReturnType<typeof installLocalSync> | undefined;
 let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
@@ -70,6 +74,17 @@ function installApplicationMenu() {
     {
       label: 'File',
       submenu: [
+        {
+          label: 'Resume Sync',
+          click: () => {
+            if (projectsManager && localSync?.session?.paused) {
+              void localSync.session
+                .resume(projectsManager)
+                .catch(console.warn);
+            }
+          },
+        },
+        { type: 'separator' },
         {
           role: 'close',
           accelerator: 'CmdOrCtrl+Shift+W',
@@ -247,6 +262,30 @@ if (!app.requestSingleInstanceLock()) {
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
       });
+      projectsManager = projects;
+      localSync = installLocalSync(projects, (event) => {
+        if (event.type !== 'git-branch-switched') {
+          console.warn('Ziegel sync', event);
+          return;
+        }
+        const window = mainWindow;
+        if (!window || quitting) return;
+        void dialog
+          .showMessageBox(window, {
+            type: 'info',
+            message: 'Sync paused after Git HEAD changed',
+            detail: 'Resume to sync the files from the current checkout.',
+            buttons: ['Keep Paused', 'Resume Sync'],
+            defaultId: 0,
+            cancelId: 0,
+          })
+          .then(async ({ response }) => {
+            const session = localSync?.session;
+            if (response === 1 && session?.projectId === event.projectId)
+              await session.resume(projects);
+          })
+          .catch(console.warn);
+      });
       const semanticIndex = new SemanticIndexService(
         projects,
         nosco,
@@ -343,6 +382,7 @@ if (!app.requestSingleInstanceLock()) {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       connector?.closeNow();
+      await localSync?.dispose();
       tinymistLsp?.dispose();
       previewProxy?.dispose();
       typst?.dispose();

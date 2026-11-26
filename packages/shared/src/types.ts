@@ -49,6 +49,11 @@ export interface HighlightRect {
   height: number;
 }
 
+export interface HighlightAuthor {
+  id: string;
+  name: string;
+}
+
 export interface PdfHighlight {
   id: string;
   sourceId: string;
@@ -59,6 +64,7 @@ export interface PdfHighlight {
   section?: string;
   color: HighlightColor;
   rects: HighlightRect[];
+  author?: HighlightAuthor;
   createdAt: string;
   updatedAt: string;
 }

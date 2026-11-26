@@ -947,10 +947,14 @@
     scroll?.focus({ preventScroll: true });
     try {
       if (to) {
-        const { id: highlightId, createdAt, page, text, rects, section, color, annotation } = to;
+        const { id: highlightId, createdAt, page, text, rects, section, color, annotation, author } = to;
         const restored = from
           ? await window.ziegel.highlights.update(id, highlightId, { color, annotation })
-          : await window.ziegel.highlights.add(id, { page, text, rects, section, color, annotation }, { id: highlightId, createdAt });
+          : await window.ziegel.highlights.add(
+              id,
+              { page, text, rects, section, color, annotation, ...(author ? { author } : {}) },
+              { id: highlightId, createdAt },
+            );
         if (source.id !== id) return;
         edits = new Map(edits).set(highlightId, restored);
       } else if (from) {

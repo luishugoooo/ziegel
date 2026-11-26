@@ -41,16 +41,20 @@ export interface TypstMoveResult {
   kind: TypstEntryKind;
 }
 
+export type ProjectMutationOrigin = 'local' | 'sync';
+
 export interface ProjectUpdatedEvent {
   projectId: string | null;
   activeProjectId: string | null;
   snapshot: ProjectSnapshot | null;
+  origin?: ProjectMutationOrigin;
 }
 
 export interface NoteUpdatedEvent {
   projectId: string;
   path: string;
   content: string | null;
+  origin?: ProjectMutationOrigin;
 }
 
 export type SourceFields = Omit<

@@ -234,8 +234,10 @@ export function upsertHighlightInMarkdown(
   markdown: string,
   source: SourceItem,
   highlight: PdfHighlight,
+  options?: { onlyIfPresent?: boolean },
 ): string {
-  const edit = highlightUpsertEdit(markdown, source, highlight);
+  const edit = highlightUpsertEdit(markdown, source, highlight, options);
+  if (!edit) return markdown;
   return markdown.slice(0, edit.start) + edit.text + markdown.slice(edit.end);
 }
 
@@ -243,12 +245,25 @@ export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
   highlight: PdfHighlight,
-): HighlightMarkdownEdit {
+): HighlightMarkdownEdit;
+export function highlightUpsertEdit(
+  markdown: string,
+  source: SourceItem,
+  highlight: PdfHighlight,
+  options?: { onlyIfPresent?: boolean },
+): HighlightMarkdownEdit | undefined;
+export function highlightUpsertEdit(
+  markdown: string,
+  source: SourceItem,
+  highlight: PdfHighlight,
+  options?: { onlyIfPresent?: boolean },
+): HighlightMarkdownEdit | undefined {
   const note = markdown || createSourceNoteTemplate(source);
   const { block, insertion } = inspectMarkdown(note, highlight.id);
   const eol = note.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const formatted = formatHighlightBlock(highlight).replace(/\n/g, eol);
   if (block) return { ...block, text: formatted };
+  if (options?.onlyIfPresent) return undefined;
   const before = note.slice(0, insertion);
   const after = note.slice(insertion);
   const trailingBreaks =

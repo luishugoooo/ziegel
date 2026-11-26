@@ -276,6 +276,26 @@ test('offline duplicates merge transitively with note text, author and collectio
   ]);
 });
 
+test('does not merge same-title sources with conflicting DOIs even via a title-only bridge', () => {
+  const first = source('s1', {
+    citekey: 'smith2024',
+    title: 'Shared Generic Title',
+    doi: '10.1000/first',
+  });
+  const bridge = source('s2', {
+    citekey: 'smith2024b',
+    title: 'Shared Generic Title',
+  });
+  const second = source('s3', {
+    citekey: 'smith2024c',
+    title: 'Shared Generic Title',
+    doi: '10.1000/second',
+  });
+  const merged = mergeOfflineSources([first, bridge, second]);
+  expect(merged.mergedSourceIds.size).toBe(0);
+  expect(merged.sources.map((s) => s.id)).toEqual(['s1', 's2', 's3']);
+});
+
 test('platform-agnostic package sources have no Node or Electron imports', async () => {
   for (const folder of ['../../sync-protocol/src/', '../src/']) {
     const root = new URL(folder, import.meta.url);
