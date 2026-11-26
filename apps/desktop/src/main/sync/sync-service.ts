@@ -83,7 +83,8 @@ interface Transport {
   subscribed: Set<string>;
   remoteMeta?: Uint8Array;
   background?: Promise<void>;
-  projection: Promise<void>;
+  pendingDocs: Map<string, Uint8Array>;
+  draining?: Promise<void>;
 }
 
 const MAX_EPHEMERAL_BYTES = 8 * 1024;
@@ -262,33 +263,23 @@ export class SyncService {
     if (trimmed.length > 80 || /\p{Cc}/u.test(trimmed)) {
       throw new Error('Nickname must be 80 characters or fewer.');
     }
+    const revision = this.authRevision;
     const endpoint = await this.endpoint();
     const credential = await this.credential(endpoint);
     if (!credential) throw new Error('Sign in to Ziegel Sync first.');
-    const fallbackName =
-      credential.user.email.split('@')[0] || credential.user.email;
     const requested = trimmed || null;
     const http = new SyncHttpClient(endpoint, credential.token);
-    let updatedUser = {
-      ...credential.user,
-      name: requested ?? fallbackName,
-    };
-    try {
-      updatedUser = await http.updateMe(requested);
-    } catch (error) {
-      if (
-        !(
-          error instanceof SyncHttpError &&
-          (error.status === 404 || error.status === 405)
-        )
-      ) {
-        throw error;
-      }
+    const updatedUser = await http.updateMe(requested);
+    if (
+      revision !== this.authRevision ||
+      !(await this.options.authStore.updateUser(
+        endpoint,
+        credential.token,
+        updatedUser,
+      ))
+    ) {
+      throw new Error('Sign-in was superseded.');
     }
-    await this.options.authStore.save({
-      ...credential,
-      user: updatedUser,
-    });
     const account = await this.getAccount();
     this.emitAccount(account);
     return account;
@@ -812,7 +803,7 @@ export class SyncService {
       abort,
       blobs,
       subscribed: new Set(),
-      projection: Promise.resolve(),
+      pendingDocs: new Map(),
       client: this.makeClient(session.storage, config, http, {
         canSend: () => this.active === link && session.canPush,
         prepareSend: (entry, signal) =>
@@ -945,22 +936,43 @@ export class SyncService {
     docId: string,
     snapshot: Uint8Array,
   ) {
-    const { session } = link;
     if (link.transport !== transport) return;
-    const current = () =>
-      link.transport === transport && !link.config.updateRequired;
+    transport.pendingDocs.set(docId, snapshot);
     if (docId === META_DOC_ID) {
       transport.remoteMeta = snapshot;
-      const merged = new MetaCrdtDoc();
-      merged.import(session.meta.exportSnapshot());
-      merged.import(snapshot);
-      this.subscribe(transport, merged);
+      // Subscribe to any newly added text documents immediately without cloning
+      // the full local metadata document. Removals unsubscribe after merge.
+      try {
+        const remote = new MetaCrdtDoc();
+        remote.import(snapshot);
+        for (const entry of projectMetadata(remote).entries) {
+          if (entry.kind === 'text' && !transport.subscribed.has(entry.docId)) {
+            transport.subscribed.add(entry.docId);
+            void transport.client.subscribe(entry.docId);
+          }
+        }
+      } catch {
+        // Invalid metadata will be caught and surfaced inside drainProjection.
+      }
     }
-    // Asset transfers run outside the manager's mutation queue so local edits
-    // can continue while incoming documents wait to be projected in order.
-    transport.projection = transport.projection
-      .then(async () => {
-        if (!current()) return;
+    this.drainProjection(link, transport);
+  }
+
+  private drainProjection(link: ActiveLink, transport: Transport) {
+    if (transport.draining) return;
+    const { session } = link;
+    const current = () =>
+      link.transport === transport && !link.config.updateRequired;
+    // Coalesce superseded snapshots per document so slow asset downloads never
+    // retain an unbounded chain of full snapshots in memory.
+    transport.draining = (async () => {
+      while (transport.pendingDocs.size > 0 && current()) {
+        const docId = transport.pendingDocs.has(META_DOC_ID)
+          ? META_DOC_ID
+          : (transport.pendingDocs.keys().next().value as string);
+        const snapshot = transport.pendingDocs.get(docId);
+        transport.pendingDocs.delete(docId);
+        if (!snapshot) continue;
         if (docId === META_DOC_ID) {
           const remote = new MetaCrdtDoc();
           remote.import(snapshot);
@@ -975,7 +987,10 @@ export class SyncService {
             snapshot,
             current,
           );
-          if (current()) this.downloadPdfs(link, transport);
+          if (current()) {
+            this.subscribe(transport, session.meta);
+            this.downloadPdfs(link, transport);
+          }
         } else {
           await session.applyRemoteTextUpdate(
             this.options.manager,
@@ -987,12 +1002,19 @@ export class SyncService {
             },
           );
         }
-      })
+      }
+    })()
       .catch((error) => {
         if (!current()) return;
         this.problem(link, error);
         // Reapply the durable remote snapshot on reconnect.
         void this.retryProjection(link);
+      })
+      .finally(() => {
+        transport.draining = undefined;
+        if (transport.pendingDocs.size > 0 && current()) {
+          this.drainProjection(link, transport);
+        }
       });
   }
 
@@ -1172,10 +1194,24 @@ export class SyncService {
       rejectReady = reject;
     });
     let manifest: MetaCrdtDoc | undefined;
+    let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+    const resetInactivity = () => {
+      clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        rejectReady(
+          !manifest
+            ? new Error(
+                'This synced project has not finished uploading from its original device yet.',
+              )
+            : new Error('Timed out waiting for project documents.'),
+        );
+      }, 30_000);
+    };
     const subscription = {
       subscribed: new Set<string>(),
       client: this.makeClient(storage, config, http, {
         onDocument: (docId, bytes) => {
+          resetInactivity();
           snapshots.set(docId, bytes);
           if (docId === META_DOC_ID) {
             manifest = new MetaCrdtDoc();
@@ -1195,21 +1231,14 @@ export class SyncService {
         onTicketDenied: rejectReady,
       }),
     };
-    const timeout = AbortSignal.timeout(30_000);
-    const signal = AbortSignal.any([abort.signal, timeout]);
-    const cancel = () =>
-      rejectReady(
-        timeout.aborted && !manifest
-          ? new Error(
-              'This synced project has not finished uploading from its original device yet.',
-            )
-          : signal.reason,
-      );
-    signal.addEventListener('abort', cancel, { once: true });
-    if (signal.aborted) cancel();
+    const cancel = () => rejectReady(abort.signal.reason);
+    abort.signal.addEventListener('abort', cancel, { once: true });
+    if (abort.signal.aborted) cancel();
+    resetInactivity();
     subscription.client.start();
     try {
       await ready;
+      clearTimeout(inactivityTimer);
       subscription.client.stop();
       await subscription.client.drain();
       if (!manifest) throw new Error('Hosted project has no metadata.');
@@ -1229,7 +1258,8 @@ export class SyncService {
       }
       await LocalSyncSession.fromRemote(storage, config, snapshots, () => {});
     } finally {
-      signal.removeEventListener('abort', cancel);
+      clearTimeout(inactivityTimer);
+      abort.signal.removeEventListener('abort', cancel);
       subscription.client.stop();
       await subscription.client.drain();
     }

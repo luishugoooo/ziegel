@@ -17,6 +17,7 @@ export function manifestBlobs(meta: MetaCrdtDoc) {
 
 export class ProjectBlobs {
   private readonly uploaded = new Set<string>();
+  private readonly verified = new Set<string>();
   private readonly downloads = new Map<string, Promise<void>>();
 
   constructor(
@@ -63,11 +64,14 @@ export class ProjectBlobs {
 
   private async cache(blobId: string) {
     const path = await this.storage.blobPath(blobId);
-    if (
-      (await fileInfo(path))?.isFile() &&
-      (await computeFileSha256(path)) === blobId
-    )
-      return;
+    const info = await fileInfo(path);
+    if (info?.isFile()) {
+      if (this.verified.has(blobId)) return;
+      if ((await computeFileSha256(path)) === blobId) {
+        this.verified.add(blobId);
+        return;
+      }
+    }
     await mkdir(dirname(path), { recursive: true });
     const temporary = sibling(path);
     try {
@@ -84,6 +88,7 @@ export class ProjectBlobs {
       if ((await computeFileSha256(temporary)) !== blobId)
         throw new Error('Downloaded sync blob failed its SHA-256 check.');
       await rename(temporary, await this.storage.blobPath(blobId));
+      this.verified.add(blobId);
     } finally {
       await rm(temporary, { force: true });
     }

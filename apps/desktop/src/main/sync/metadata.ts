@@ -338,12 +338,7 @@ export function diffSource(
     ...before
   } = previous ?? {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
-    if (
-      key === 'noteDocId' ||
-      key === 'pdfDocId' ||
-      key === 'collectionIdsAdds'
-    )
-      continue;
+    if (key === 'noteDocId' || key === 'pdfDocId') continue;
     const old = Object.hasOwn(before, key)
       ? Reflect.get(before, key)
       : undefined;

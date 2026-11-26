@@ -67,16 +67,23 @@ function projectCollections(
 }
 
 function readEntry(node: LoroTreeNode): ManifestEntry | undefined {
-  const { docId, name, kind, blob, blobId, sizeBytes } = node.data.toJSON();
+  const { docId, name, kind, blob } = node.data.toJSON();
   if (!isLogicalName(docId) || docId === META_DOC_ID || !isLogicalName(name))
     return;
   if (kind === 'folder' || kind === 'text') return { docId, name, kind };
-  if (kind !== 'blob') return;
-  const id = blob === undefined ? blobId : blob?.blobId;
-  const size = blob === undefined ? sizeBytes : (blob?.sizeBytes ?? undefined);
-  if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return;
-  if (size !== undefined && (!Number.isSafeInteger(size) || size < 0)) return;
-  return { docId, name, kind, blobId: id, sizeBytes: size };
+  if (kind !== 'blob' || !blob || typeof blob !== 'object') return;
+  const { blobId, sizeBytes } = blob as {
+    blobId?: unknown;
+    sizeBytes?: unknown;
+  };
+  const size = sizeBytes ?? undefined;
+  if (typeof blobId !== 'string' || !/^[a-f0-9]{64}$/.test(blobId)) return;
+  if (
+    size !== undefined &&
+    (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0)
+  )
+    return;
+  return { docId, name, kind, blobId, sizeBytes: size };
 }
 
 function suffixedName(name: string, docId: string, index: number): string {
@@ -257,13 +264,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       });
       continue;
     }
-    const {
-      collectionIds: _,
-      collectionIdsAdds: _adds,
-      noteDocId,
-      pdfDocId,
-      ...fields
-    } = data.toJSON();
+    const { collectionIds: _, noteDocId, pdfDocId, ...fields } = data.toJSON();
     if (
       typeof fields.title !== 'string' ||
       typeof fields.citekey !== 'string' ||

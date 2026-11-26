@@ -28,6 +28,7 @@ import type {
   DiskSyncStorage,
   ProjectedFile,
   ProjectedHashes,
+  ProjectionJournal,
 } from './storage';
 
 export const syncedRoots = ['notes', 'typst', 'sources', '.ziegel/sources'];
@@ -111,13 +112,14 @@ export class ProjectProjector {
     projection: ProjectProjection,
     metaFrontiers: Frontiers,
     readText: (docId: string) => Promise<TextProjection | undefined>,
-    repair = false,
+    repair: boolean | ProjectionJournal = false,
     ingested: ReadonlySet<string> = new Set(),
   ): Promise<SyncProjectionUpdate> {
     const { root } = this.storage;
     const previous = await this.storage.loadProjectedHashes();
     const next: ProjectedHashes = { files: Object.create(null), folders: [] };
     const changes: FileChange[] = [];
+    const journalFiles: NonNullable<ProjectionJournal['files']> = {};
     const updatedNotes: NonNullable<SyncProjectionUpdate['updatedNotes']> = [];
     const updatedPdfHashes = new Set<string>();
     const staged: Array<{
@@ -127,6 +129,10 @@ export class ProjectProjector {
     const data = structuredClone(projection.project);
     data.sources = [];
     let typstChanged = false;
+    const repairAll =
+      repair === true || (typeof repair === 'object' && repair.all === true);
+    const repairMap =
+      typeof repair === 'object' && !repair.all ? repair.files : undefined;
 
     for (const warning of projection.warnings) this.warn(warning);
     const quarantine = (
@@ -147,17 +153,29 @@ export class ProjectProjector {
       const before = Object.hasOwn(previous.files, path)
         ? previous.files[path]
         : undefined;
-      if (!repair && before?.sha256 === hash) return false;
+      const journaled =
+        repairMap && Object.hasOwn(repairMap, path)
+          ? repairMap[path]
+          : undefined;
+      const repairPath = repairAll || journaled !== undefined;
+      if (!repairPath && before?.sha256 === hash) return false;
       const actual = await computeFileSha256(absolute);
       if (actual === hash) return false;
       if (
         path !== PROJECT_FILE_PATH &&
         path !== REFERENCES_FILE_PATH &&
         !ingested.has(path) &&
-        (!repair || !before) &&
         before?.sha256 !== actual
       ) {
-        throw new Error(`Local file conflicts with projection: ${path}`);
+        const knownJournalState =
+          journaled !== undefined &&
+          (actual === journaled.previous || actual === journaled.next);
+        if (!repairAll && !knownJournalState) {
+          throw new Error(`Local file conflicts with projection: ${path}`);
+        }
+        if (repairAll && !before) {
+          throw new Error(`Local file conflicts with projection: ${path}`);
+        }
       }
       return true;
     };
@@ -171,14 +189,19 @@ export class ProjectProjector {
       const hash = sha256(content);
       const changed = await needsWrite(path, absolute, hash);
       track(path, { ...file, sha256: hash });
-      if (changed) changes.push({ path: absolute, content, validate });
+      if (changed) {
+        changes.push({ path: absolute, content, validate });
+        journalFiles[path] = {
+          previous: previous.files[path]?.sha256,
+          next: hash,
+        };
+      }
       if (!changed && !ingested.has(path)) return;
       if (file.kind === 'text' && path.startsWith('notes/'))
         updatedNotes.push({ path, content });
       if (path.startsWith('typst/')) typstChanged = true;
     };
 
-    await this.storage.beginProjection();
     try {
       for (const entry of projection.entries) {
         const { path, docId, kind } = entry;
@@ -225,6 +248,10 @@ export class ProjectProjector {
               await copyFile(blob, temporary, COPYFILE_EXCL);
               staged.push({ temporary, validate });
               changes.push({ path: absolute, staged: temporary, validate });
+              journalFiles[path] = {
+                previous: previous.files[path]?.sha256,
+                next: blobId,
+              };
               if (path.startsWith('typst/')) typstChanged = true;
               if (path.startsWith('sources/')) updatedPdfHashes.add(blobId);
             }
@@ -326,6 +353,7 @@ export class ProjectProjector {
             // An untracked replacement at an old path belongs to the user.
             if ((await computeFileSha256(absolute)) !== file.sha256) continue;
             changes.push({ path: absolute, validate });
+            journalFiles[path] = { previous: file.sha256 };
           }
           if (file.kind === 'text' && path.startsWith('notes/'))
             updatedNotes.push({ path, content: null });
@@ -336,7 +364,11 @@ export class ProjectProjector {
           quarantine('manifest', file.docId ?? path, error);
         }
       }
-      await commitFiles(changes);
+      const hasJournaledChanges = changes.length > 0;
+      if (hasJournaledChanges) {
+        await this.storage.beginProjection({ files: journalFiles });
+        await commitFiles(changes);
+      }
 
       const folders = new Set(next.folders);
       for (const path of [...previous.folders].sort(

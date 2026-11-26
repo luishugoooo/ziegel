@@ -31,6 +31,42 @@ export class SyncAuthStore {
 
   async load(): Promise<SyncCredential | undefined> {
     await this.writes;
+    return this.loadUnqueued();
+  }
+
+  save(session: SyncCredential) {
+    return this.write(async () => {
+      await this.saveUnqueued(session);
+    });
+  }
+
+  /** Serialized compare-and-update for profile fields so stale HTTP responses cannot resurrect an old session. */
+  async updateUser(
+    endpointUrl: string,
+    token: string,
+    user: SyncCredential['user'],
+  ): Promise<boolean> {
+    let updated = false;
+    await this.write(async () => {
+      const current = await this.loadUnqueued();
+      if (
+        !current ||
+        current.endpointUrl !== endpointUrl ||
+        current.token !== token
+      ) {
+        return;
+      }
+      await this.saveUnqueued({ ...current, user });
+      updated = true;
+    });
+    return updated;
+  }
+
+  clear() {
+    return this.write(() => rm(this.path, { force: true }));
+  }
+
+  private async loadUnqueued(): Promise<SyncCredential | undefined> {
     try {
       const session = JSON.parse(
         await readFile(this.path, 'utf8'),
@@ -48,26 +84,15 @@ export class SyncAuthStore {
     }
   }
 
-  save(session: SyncCredential) {
-    return this.write(async () => {
-      await this.assertEncryption();
-      const token = (await this.cipher.encryptString(session.token)).toString(
-        'base64',
-      );
-      await atomicWrite(
-        this.path,
-        JSON.stringify({ ...session, token }),
-        0o600,
-        {
-          durable: true,
-          validate: async () => {},
-        },
-      );
+  private async saveUnqueued(session: SyncCredential) {
+    await this.assertEncryption();
+    const token = (await this.cipher.encryptString(session.token)).toString(
+      'base64',
+    );
+    await atomicWrite(this.path, JSON.stringify({ ...session, token }), 0o600, {
+      durable: true,
+      validate: async () => {},
     });
-  }
-
-  clear() {
-    return this.write(() => rm(this.path, { force: true }));
   }
 
   private write(action: () => Promise<void>) {

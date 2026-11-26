@@ -158,8 +158,8 @@ export interface CollabMirrorHandle {
   setReadOnly(readOnly: boolean): void;
   setUserName(name: string): void;
   getRemoteCursors(): RemoteCursorState[];
-  flush(): Promise<void>;
-  destroy(): Promise<void>;
+  flush(): Promise<boolean>;
+  destroy(): Promise<boolean>;
 }
 
 /** Maps a CodeMirror LF-normalized UTF-16 offset back to the raw LoroText offset. */
@@ -298,21 +298,28 @@ export function createCollabMirror(
     });
   }
 
-  function sendPendingDelta(): Promise<void> {
+  function sendPendingDelta(): Promise<boolean> {
     clearTimeout(flushTimer);
     flushTimer = undefined;
-    flushChain = flushChain.then(async () => {
-      const current = doc.oplogVersion();
-      if (current.compare(lastSentVersion) === 0) return;
-      const delta = doc.export({ mode: 'update', from: lastSentVersion });
-      try {
-        await options.onLocalDelta(delta);
-        lastSentVersion = current;
-      } catch (error) {
-        if (!destroyed) options.onError?.(error);
+    const run = flushChain.then(async (): Promise<boolean> => {
+      while (true) {
+        const current = doc.oplogVersion();
+        if (current.compare(lastSentVersion) === 0) return true;
+        const delta = doc.export({ mode: 'update', from: lastSentVersion });
+        try {
+          await options.onLocalDelta(delta);
+          lastSentVersion = current;
+        } catch (error) {
+          options.onError?.(error);
+          return false;
+        }
       }
     });
-    return flushChain;
+    flushChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   function scheduleDeltaFlush() {
@@ -455,12 +462,15 @@ export function createCollabMirror(
       return sendPendingDelta();
     },
     destroy() {
-      if (destroyed) return flushChain;
-      const flushing = sendPendingDelta();
+      if (destroyed)
+        return flushChain.then(
+          () => doc.oplogVersion().compare(lastSentVersion) === 0,
+        );
       destroyed = true;
       clearTimeout(flushTimer);
       clearTimeout(labelHideTimer);
       clearTimeout(staleTimer);
+      const flushing = sendPendingDelta();
       if (options.user) {
         ephemeral.delete(clientKey);
         const encoded = ephemeral.encode(clientKey);

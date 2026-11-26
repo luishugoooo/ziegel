@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, rename, rm } from 'node:fs/promises';
+import { readdir, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   DurableDocument,
@@ -20,6 +20,8 @@ import {
 } from '../project-files';
 
 const directory = '.ziegel/sync';
+const DOC_MAGIC = Buffer.from('ZDOC');
+const OUTBOX_MAGIC = Buffer.from('ZOUT');
 
 export interface DiskSyncConfig {
   remoteProjectId: string;
@@ -48,20 +50,82 @@ export interface ProjectedHashes {
   folders: string[];
 }
 
-interface EncodedOutbox extends Omit<OutboxEntry, 'payload'> {
-  payload: string;
+export interface ProjectionJournal {
+  all?: boolean;
+  files?: Record<string, { previous?: string; next?: string }>;
 }
 
-type EncodedDocument = Omit<DurableDocument, 'snapshot'> & {
-  docId: string;
-  snapshot: string;
-};
+function hashId(id: string) {
+  // Hash UTF-16 code units to preserve even unpaired surrogates.
+  return createHash('sha256').update(id, 'utf16le').digest('hex');
+}
 
-function documentPath(docId: string) {
-  // Hash UTF-16 code units to preserve even unpaired surrogates. Store the
-  // original ID in the bucket so a hash collision cannot alias two records.
-  const hash = createHash('sha256').update(docId, 'utf16le').digest('hex');
-  return `${hash}.json`;
+function encodeDocument(docId: string, doc: DurableDocument): Buffer {
+  const idBytes = Buffer.from(docId, 'utf16le');
+  const header = Buffer.allocUnsafe(24);
+  DOC_MAGIC.copy(header, 0);
+  header.writeBigUInt64BE(BigInt(doc.epoch), 4);
+  header.writeBigUInt64BE(BigInt(doc.seq), 12);
+  header.writeUInt32BE(idBytes.length, 20);
+  return Buffer.concat([header, idBytes, doc.snapshot]);
+}
+
+function decodeDocument(
+  buf: Buffer,
+  expectedDocId: string,
+): DurableDocument | undefined {
+  if (buf.length < 24 || !buf.subarray(0, 4).equals(DOC_MAGIC)) return;
+  const epoch = Number(buf.readBigUInt64BE(4));
+  const seq = Number(buf.readBigUInt64BE(12));
+  const idLen = buf.readUInt32BE(20);
+  if (24 + idLen > buf.length) return;
+  const docId = buf.subarray(24, 24 + idLen).toString('utf16le');
+  if (docId !== expectedDocId) return;
+  return { epoch, seq, snapshot: new Uint8Array(buf.subarray(24 + idLen)) };
+}
+
+function encodeOutboxEntry(entry: OutboxEntry): Buffer {
+  const docIdBytes = Buffer.from(entry.docId, 'utf16le');
+  const opIdBytes = Buffer.from(entry.clientOpId, 'utf16le');
+  const blobsBytes = entry.blobIds
+    ? Buffer.from(JSON.stringify(entry.blobIds), 'utf8')
+    : Buffer.alloc(0);
+  const header = Buffer.allocUnsafe(16);
+  OUTBOX_MAGIC.copy(header, 0);
+  header.writeUInt32BE(docIdBytes.length, 4);
+  header.writeUInt32BE(opIdBytes.length, 8);
+  header.writeUInt32BE(blobsBytes.length, 12);
+  return Buffer.concat([
+    header,
+    docIdBytes,
+    opIdBytes,
+    blobsBytes,
+    entry.payload,
+  ]);
+}
+
+function decodeOutboxEntry(buf: Buffer): OutboxEntry | undefined {
+  if (buf.length < 16 || !buf.subarray(0, 4).equals(OUTBOX_MAGIC)) return;
+  const docIdLen = buf.readUInt32BE(4);
+  const opIdLen = buf.readUInt32BE(8);
+  const blobsLen = buf.readUInt32BE(12);
+  const offset = 16 + docIdLen + opIdLen + blobsLen;
+  if (offset > buf.length) return;
+  const docId = buf.subarray(16, 16 + docIdLen).toString('utf16le');
+  const clientOpId = buf
+    .subarray(16 + docIdLen, 16 + docIdLen + opIdLen)
+    .toString('utf16le');
+  const blobIds = blobsLen
+    ? (JSON.parse(
+        buf.subarray(16 + docIdLen + opIdLen, offset).toString('utf8'),
+      ) as string[])
+    : undefined;
+  return {
+    docId,
+    clientOpId,
+    ...(blobIds ? { blobIds } : {}),
+    payload: new Uint8Array(buf.subarray(offset)),
+  };
 }
 
 export class DiskSyncStorage implements SyncStorageAdapter {
@@ -69,6 +133,14 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   private outboxQueue = Promise.resolve();
   private documentQueue = Promise.resolve();
   private configQueue = Promise.resolve();
+  private readonly outboxCache = new Map<string, OutboxEntry>();
+  private outboxSeq = 0;
+  private hashesCache?: {
+    mtimeMs: number;
+    size: number;
+    ino: number;
+    value: ProjectedHashes;
+  };
 
   constructor(readonly root: string) {}
 
@@ -79,37 +151,20 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     scope = 'documents',
   ): Promise<DurableDocument | undefined> {
     await this.documentQueue;
-    const records = await this.read<EncodedDocument[]>(
-      `${scope}/${documentPath(docId)}`,
-    );
-    const record = records?.find((item) => item.docId === docId);
-    if (record)
-      return {
-        epoch: record.epoch,
-        seq: record.seq,
-        snapshot: Buffer.from(record.snapshot, 'base64'),
-      };
+    const buf = await this.readBinary(`${scope}/${hashId(docId)}.bin`);
+    return buf ? decodeDocument(buf, docId) : undefined;
   }
 
   saveDocument(
     _projectId: string,
     docId: string,
-    { epoch, seq, snapshot }: DurableDocument,
+    document: DurableDocument,
     scope = 'documents',
   ) {
-    const result = this.documentQueue.then(async () => {
-      const path = `${scope}/${documentPath(docId)}`;
-      const records = (await this.read<EncodedDocument[]>(path)) ?? [];
-      await this.write(path, [
-        ...records.filter((record) => record.docId !== docId),
-        {
-          docId,
-          epoch,
-          seq,
-          snapshot: Buffer.from(snapshot).toString('base64'),
-        },
-      ]);
-    });
+    const encoded = encodeDocument(docId, document);
+    const result = this.documentQueue.then(() =>
+      this.writeBinary(`${scope}/${hashId(docId)}.bin`, encoded),
+    );
     this.documentQueue = result.catch(() => undefined);
     return result;
   }
@@ -121,10 +176,9 @@ export class DiskSyncStorage implements SyncStorageAdapter {
       saveDocument: (id, doc, value) =>
         this.saveDocument(id, doc, value, 'remote-documents'),
       appendOutbox: (id, entry) => this.appendOutbox(id, entry),
+      appendOutboxBatch: (id, entries) => this.appendOutboxBatch(id, entries),
       listOutbox: (id) => this.listOutbox(id),
       removeOutbox: (id, op) => this.removeOutbox(id, op),
-      quarantineOutbox: (id, entry, reason) =>
-        this.quarantineOutbox(id, entry, reason),
     };
   }
 
@@ -133,8 +187,10 @@ export class DiskSyncStorage implements SyncStorageAdapter {
       directory: true,
     });
     if (!(await fileInfo(path))) return;
-    if ((await this.listOutbox('')).length)
-      await rename(path, sibling(path, '.unlinked'));
+    const hasPending = (await this.listOutbox('')).length > 0;
+    this.outboxCache.clear();
+    this.hashesCache = undefined;
+    if (hasPending) await rename(path, sibling(path, '.unlinked'));
     else await rm(path, { recursive: true, force: true });
   }
 
@@ -143,48 +199,38 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   appendOutboxBatch(_projectId: string, entries: readonly OutboxEntry[]) {
-    return this.changeOutbox((previous) => {
-      const ids = new Set(previous.map((entry) => entry.clientOpId));
+    return this.queueOutbox(async () => {
+      const existing = await this.readOutboxFiles();
+      const ids = new Set(existing.map(({ entry }) => entry.clientOpId));
       for (const entry of entries) {
         if (ids.has(entry.clientOpId)) continue;
         ids.add(entry.clientOpId);
-        previous.push({
+        const seq = (++this.outboxSeq).toString(16).padStart(16, '0');
+        const file = `${seq}-${hashId(entry.clientOpId).slice(0, 16)}.bin`;
+        const copy: OutboxEntry = {
           ...entry,
-          payload: Buffer.from(entry.payload).toString('base64'),
-        });
+          payload: entry.payload.slice(),
+          ...(entry.blobIds ? { blobIds: [...entry.blobIds] } : {}),
+        };
+        await this.writeBinary(`outbox/${file}`, encodeOutboxEntry(copy));
+        this.outboxCache.set(file, copy);
       }
-      return previous;
     });
   }
 
   async listOutbox(_projectId: string): Promise<OutboxEntry[]> {
     await this.outboxQueue;
-    return (await this.readOutbox()).map((entry) => ({
-      ...entry,
-      payload: Buffer.from(entry.payload, 'base64'),
-    }));
+    return (await this.readOutboxFiles()).map(({ entry }) => entry);
   }
 
   removeOutbox(_projectId: string, clientOpId: string) {
-    return this.changeOutbox((entries) =>
-      entries.filter((entry) => entry.clientOpId !== clientOpId),
-    );
-  }
-
-  async quarantineOutbox(
-    _projectId: string,
-    entry: OutboxEntry,
-    reason: string,
-  ) {
-    const hash = createHash('sha256')
-      .update(entry.clientOpId, 'utf16le')
-      .digest('hex');
-    await this.write(`quarantine/${hash}.json`, {
-      docId: entry.docId,
-      clientOpId: entry.clientOpId,
-      reason,
-      quarantinedAt: new Date().toISOString(),
-      payload: Buffer.from(entry.payload).toString('base64'),
+    return this.queueOutbox(async () => {
+      const existing = await this.readOutboxFiles();
+      for (const { file, entry } of existing) {
+        if (entry.clientOpId !== clientOpId) continue;
+        await rm(await this.path(`outbox/${file}`), { force: true });
+        this.outboxCache.delete(file);
+      }
     });
   }
 
@@ -216,24 +262,55 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   async loadProjectedHashes(): Promise<ProjectedHashes> {
-    return (
-      (await this.read<ProjectedHashes>('projected-hashes.json')) ?? {
-        files: {},
-        folders: [],
-      }
-    );
+    const absolute = await this.path('projected-hashes.json');
+    const info = await fileInfo(absolute);
+    if (!info) {
+      this.hashesCache = undefined;
+      return { files: Object.create(null), folders: [] };
+    }
+    if (
+      this.hashesCache &&
+      this.hashesCache.mtimeMs === info.mtimeMs &&
+      this.hashesCache.size === info.size &&
+      this.hashesCache.ino === info.ino
+    ) {
+      return {
+        files: Object.assign(Object.create(null), this.hashesCache.value.files),
+        folders: [...this.hashesCache.value.folders],
+      };
+    }
+    const parsed = await this.read<ProjectedHashes>('projected-hashes.json');
+    const value: ProjectedHashes = parsed ?? {
+      files: Object.create(null),
+      folders: [],
+    };
+    this.hashesCache = {
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+      ino: info.ino,
+      value,
+    };
+    return {
+      files: Object.assign(Object.create(null), value.files),
+      folders: [...value.folders],
+    };
   }
 
-  saveProjectedHashes(hashes: ProjectedHashes) {
-    return this.write('projected-hashes.json', hashes);
+  async saveProjectedHashes(hashes: ProjectedHashes) {
+    await this.write('projected-hashes.json', hashes);
+    this.hashesCache = undefined;
+  }
+
+  loadProjectionJournal() {
+    return this.read<ProjectionJournal>('projection-journal.json');
   }
 
   async hasProjectionJournal() {
-    return (await this.read<unknown>('projection-journal.json')) !== undefined;
+    return (await this.loadProjectionJournal()) !== undefined;
   }
 
-  beginProjection() {
-    return this.write('projection-journal.json', { pending: true });
+  beginProjection(journal: ProjectionJournal = { all: true }) {
+    return this.write('projection-journal.json', journal);
   }
 
   async endProjection() {
@@ -247,6 +324,24 @@ export class DiskSyncStorage implements SyncStorageAdapter {
 
   private path(path: string) {
     return projectPath(this.root, `${directory}/${path}`);
+  }
+
+  private async readBinary(path: string): Promise<Buffer | undefined> {
+    const absolute = await this.path(path);
+    try {
+      return await readFile(absolute);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+
+  private async writeBinary(path: string, content: Uint8Array) {
+    await this.ensureInitialized();
+    const validate = () => this.path(path);
+    await atomicWrite(await validate(), content, undefined, {
+      validate,
+      durable: true,
+    });
   }
 
   private async read<T>(path: string): Promise<T | undefined> {
@@ -282,14 +377,46 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     return this.initializing;
   }
 
-  private async readOutbox() {
-    return (await this.read<EncodedOutbox[]>('outbox.json')) ?? [];
+  private async readOutboxFiles(): Promise<
+    Array<{ file: string; entry: OutboxEntry }>
+  > {
+    const dir = await projectPath(this.root, `${directory}/outbox`, undefined, {
+      directory: true,
+    });
+    let names: string[];
+    try {
+      names = (await readdir(dir)).filter((name) => name.endsWith('.bin'));
+    } catch (error) {
+      if (isMissing(error)) {
+        this.outboxCache.clear();
+        return [];
+      }
+      throw error;
+    }
+    names.sort();
+    const present = new Set(names);
+    for (const cached of this.outboxCache.keys()) {
+      if (!present.has(cached)) this.outboxCache.delete(cached);
+    }
+    const items: Array<{ file: string; entry: OutboxEntry }> = [];
+    for (const file of names) {
+      const prefix = Number.parseInt(file.slice(0, 16), 16);
+      if (Number.isSafeInteger(prefix) && prefix > this.outboxSeq)
+        this.outboxSeq = prefix;
+      let entry = this.outboxCache.get(file);
+      if (!entry) {
+        const buf = await this.readBinary(`outbox/${file}`);
+        entry = buf ? decodeOutboxEntry(buf) : undefined;
+        if (!entry) continue;
+        this.outboxCache.set(file, entry);
+      }
+      items.push({ file, entry });
+    }
+    return items;
   }
 
-  private changeOutbox(change: (entries: EncodedOutbox[]) => EncodedOutbox[]) {
-    const result = this.outboxQueue.then(async () => {
-      await this.write('outbox.json', change(await this.readOutbox()));
-    });
+  private queueOutbox(action: () => Promise<void>) {
+    const result = this.outboxQueue.then(action);
     this.outboxQueue = result.catch(() => undefined);
     return result;
   }

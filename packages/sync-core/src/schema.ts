@@ -36,40 +36,29 @@ function changeMembership(
   present: boolean,
 ): void {
   if (!id) throw new Error('Empty collection ID');
-  const memberships = parent.ensureMergeableMap(field);
-  const additions = parent.ensureMergeableMap(`${field}Adds`);
-  const tags = additions.ensureMergeableMap(id);
+  const tags = parent.ensureMergeableMap(field).ensureMergeableMap(id);
   if (present) {
-    memberships.set(id, true);
     tags.set(crypto.randomUUID(), true);
   } else {
-    memberships.delete(id);
-    // Remove only additions visible to this replica. Concurrent additions
-    // survive even when the direct membership key loses its LWW conflict.
+    // OR-Set remove: clear only tags visible to this replica so concurrent adds win.
     tags.clear();
   }
 }
 
 export function readMemberships(parent: LoroMap, field: string): string[] {
   const memberships = parent.get(field);
-  const additions = parent.get(`${field}Adds`);
-  const ids = new Set<string>(
-    memberships instanceof LoroMap
-      ? memberships.keys().filter((id) => memberships.get(id) === true)
-      : [],
-  );
-  if (additions instanceof LoroMap) {
-    for (const id of additions.keys()) {
-      const tags = additions.get(id);
-      if (
-        tags instanceof LoroMap &&
-        tags.values().some((value) => value === true)
-      )
-        ids.add(id);
-      else ids.delete(id);
+  if (!(memberships instanceof LoroMap)) return [];
+  const ids: string[] = [];
+  for (const id of memberships.keys()) {
+    const tags = memberships.get(id);
+    if (
+      tags instanceof LoroMap &&
+      tags.values().some((value) => value === true)
+    ) {
+      ids.push(id);
     }
   }
-  return [...ids].sort();
+  return ids.sort();
 }
 
 export class MetaCrdtDoc extends SyncDocument {
@@ -124,7 +113,16 @@ export class MetaCrdtDoc extends SyncDocument {
       throw new Error('Invalid manifest name or document ID');
     }
     const node = this.manifest.createNode(parent);
-    setFields(node.data, entry);
+    if (entry.kind === 'blob') {
+      setFields(node.data, {
+        docId: entry.docId,
+        name: entry.name,
+        kind: 'blob',
+        blob: { blobId: entry.blobId, sizeBytes: entry.sizeBytes ?? null },
+      });
+    } else {
+      setFields(node.data, entry);
+    }
     return node.id;
   }
 

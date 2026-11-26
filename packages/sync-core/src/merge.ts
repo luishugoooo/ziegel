@@ -144,6 +144,7 @@ export function mergeOfflineSources(
     string,
     Array<{ sourcePath: string; text: string }>
   >();
+  const linkRewrites = new Map<string, Array<{ from: string; to: string }>>();
   const mergedSourceIds = new Map<string, string>();
   const result: SourceItem[] = [];
   const pathOwners = new Map<string, Set<number>>();
@@ -203,18 +204,31 @@ export function mergeOfflineSources(
       const note = notes.get(path);
       if (!note) continue;
       let text = note.text;
+      const rewrites: Array<{ from: string; to: string }> = [];
       for (const source of group) {
         if (source.notePath !== path || source === first) continue;
         for (const highlight of source.highlights) {
-          text = text.replaceAll(
-            buildHighlightLink(source.id, highlight.page, highlight.id),
-            buildHighlightLink(first.id, highlight.page, highlight.id),
+          const from = buildHighlightLink(
+            source.id,
+            highlight.page,
+            highlight.id,
           );
+          const to = buildHighlightLink(first.id, highlight.page, highlight.id);
+          if (from !== to && text.includes(from)) {
+            rewrites.push({ from, to });
+            text = text.replaceAll(from, to);
+          }
         }
       }
       noteTexts.push(text);
       noteCollectionIds.push(...note.noteCollectionIds);
-      if (path !== notePath) {
+      if (path === notePath) {
+        if (rewrites.length) {
+          const existing = linkRewrites.get(notePath) ?? [];
+          existing.push(...rewrites);
+          linkRewrites.set(notePath, existing);
+        }
+      } else {
         appended.push({ sourcePath: path, text });
         if (pathOwners.get(path)?.size === 1) mergedNotes.delete(path);
       }
@@ -247,6 +261,7 @@ export function mergeOfflineSources(
     sources: result,
     notes: mergedNotes,
     appendedNotes,
+    linkRewrites,
     mergedSourceIds,
     renames,
   };

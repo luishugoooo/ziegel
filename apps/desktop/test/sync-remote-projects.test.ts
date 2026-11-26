@@ -464,7 +464,7 @@ describe('remote synced project discovery & opening across devices', () => {
     expect(second.project.meta.name).toBe('Beta Paper');
   });
 
-  test('updateNickname persists custom nickname, resets to email default, and falls back when server lacks PATCH /v1/auth/me', async () => {
+  test('updateNickname persists custom nickname, resets to email default, and surfaces server errors', async () => {
     const server = startMockSyncServer({ supportPatchMe: true });
     const root = await makeTempDir('ziegel-nickname-');
     const device = await makeDevice(root, 'device-a', server.url);
@@ -480,17 +480,58 @@ describe('remote synced project discovery & opening across devices', () => {
     expect(reset.user?.name).toBe('ada.lovelace');
     expect(device.accounts.at(-1)?.user?.name).toBe('ada.lovelace');
 
-    // Older server without PATCH /v1/auth/me falls back to updating local stored profile
-    const legacyServer = startMockSyncServer({ supportPatchMe: false });
-    const legacyDevice = await makeDevice(
+    // Missing PATCH /v1/auth/me must fail rather than inventing local-only state.
+    const brokenServer = startMockSyncServer({ supportPatchMe: false });
+    const brokenDevice = await makeDevice(
       root,
-      'device-legacy',
-      legacyServer.url,
+      'device-broken',
+      brokenServer.url,
     );
-    await legacyDevice.sync.verifyOtp('grace@example.com', '123456');
-    const localRenamed = await legacyDevice.sync.updateNickname('Grace H.');
-    expect(localRenamed.user?.name).toBe('Grace H.');
-    const localReset = await legacyDevice.sync.updateNickname(null);
-    expect(localReset.user?.name).toBe('grace');
+    await brokenDevice.sync.verifyOtp('grace@example.com', '123456');
+    await expect(
+      brokenDevice.sync.updateNickname('Grace H.'),
+    ).rejects.toThrow();
+    expect((await brokenDevice.sync.getAccount()).user?.name).toBe('grace');
+
+    // A delayed updateNickname response must not resurrect a signed-out session.
+    const slow = Promise.withResolvers<void>();
+    const slowServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === 'POST' && url.pathname === '/v1/auth/otp/verify') {
+          return Response.json({
+            token: 'slow-token',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
+          });
+        }
+        if (req.method === 'PATCH' && url.pathname === '/v1/auth/me') {
+          await slow.promise;
+          return Response.json({
+            id: 'u-slow',
+            email: 'slow@example.com',
+            name: 'Delayed',
+          });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    try {
+      const slowDevice = await makeDevice(
+        root,
+        'device-slow',
+        `http://127.0.0.1:${slowServer.port}`,
+      );
+      await slowDevice.sync.verifyOtp('slow@example.com', '123456');
+      const pendingRename = slowDevice.sync.updateNickname('Delayed');
+      await slowDevice.sync.signOut();
+      slow.resolve();
+      await expect(pendingRename).rejects.toThrow('superseded');
+      expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
+    } finally {
+      slowServer.stop(true);
+    }
   });
 });

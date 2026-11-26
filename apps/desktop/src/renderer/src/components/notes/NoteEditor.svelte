@@ -460,10 +460,7 @@
     editor = view;
     save = controller;
     const unregisterNoteEditor = workbench.registerNoteEditor(path, async () => {
-      if (mirror) {
-        await mirror.flush();
-        return true;
-      }
+      if (mirror) return mirror.flush();
       return controller.flush();
     });
     untrack(() => onDirtyChange?.(false));

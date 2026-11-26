@@ -44,10 +44,34 @@ export interface SyncClientOptions {
   prepareSend?: (entry: OutboxEntry, signal: AbortSignal) => Promise<void>;
 }
 
+const MAX_CONCURRENT_CATCHUPS = 4;
+const CATCHUP_CHECKPOINT_UPDATES = 64;
+const QUOTA_RETRY_COOLDOWN_MS = 30_000;
+
+export function validateOutboxEntry(
+  entry: OutboxEntry,
+  maxFrameBytes = DEFAULT_MAX_FRAME_BYTES,
+): void {
+  encodeFrame(
+    {
+      type: 'update',
+      encryption: 'none',
+      epoch: 0,
+      seq: 0,
+      docId: entry.docId,
+      clientOpId: entry.clientOpId,
+      payload: entry.payload,
+    },
+    Math.min(maxFrameBytes, DEFAULT_MAX_FRAME_BYTES),
+  );
+}
+
 interface Subscription {
   document: SyncDocument;
   seq: number;
   caughtUp: boolean;
+  dirty?: boolean;
+  unsavedUpdates?: number;
 }
 
 interface Connection {
@@ -59,7 +83,11 @@ interface Connection {
   receipts: Map<string, { docId: string; seq: number }>;
   preparing: Map<string, string>;
   prepared: Set<string>;
+  blockedDocs: Set<string>;
   operationTimers: Map<string, ReturnType<typeof setTimeout>>;
+  quotaRetryTimer?: ReturnType<typeof setTimeout>;
+  quotaPaused?: boolean;
+  forbiddenPaused?: boolean;
   deadline?: ReturnType<typeof setTimeout>;
 }
 
@@ -148,17 +176,7 @@ export class SyncClient {
           DEFAULT_MAX_FRAME_BYTES,
         DEFAULT_MAX_FRAME_BYTES,
       );
-      // Validate encoded frame size before durably appending to the outbox.
-      encodeFrame(
-        {
-          type: 'update',
-          encryption: this.connection?.welcome?.encryption ?? 'none',
-          epoch: this.connection?.welcome?.epoch ?? 0,
-          seq: 0,
-          ...entry,
-        },
-        limit,
-      );
+      validateOutboxEntry(entry, limit);
       await this.options.storage.appendOutbox(this.options.projectId, entry);
       const connection = this.connection;
       if (connection && this.state.status === 'ready') {
@@ -220,6 +238,7 @@ export class SyncClient {
       receipts: new Map(),
       preparing: new Map(),
       prepared: new Set(),
+      blockedDocs: new Set(),
       operationTimers: new Map(),
     };
     this.connection = connection;
@@ -301,6 +320,7 @@ export class SyncClient {
     this.connection = undefined;
     if (!connection) return;
     clearTimeout(connection.deadline);
+    clearTimeout(connection.quotaRetryTimer);
     for (const timer of connection.operationTimers.values())
       clearTimeout(timer);
     connection.abort.abort();
@@ -390,10 +410,26 @@ export class SyncClient {
         this.options.onError?.(new Error(frame.message));
         if (
           frame.docId &&
+          frame.clientOpId &&
           frame.clientOpId === connection.inFlight.get(frame.docId)
         ) {
+          clearTimeout(connection.operationTimers.get(frame.clientOpId));
+          connection.operationTimers.delete(frame.clientOpId);
           connection.inFlight.delete(frame.docId);
-          this.reconnect(connection);
+          if (frame.code === 'quota_exceeded') {
+            connection.quotaPaused = true;
+            clearTimeout(connection.quotaRetryTimer);
+            connection.quotaRetryTimer = setTimeout(() => {
+              if (this.connection !== connection) return;
+              connection.quotaPaused = false;
+              connection.quotaRetryTimer = undefined;
+              void this.outboxChanged();
+            }, QUOTA_RETRY_COOLDOWN_MS);
+          } else if (frame.code === 'forbidden') {
+            connection.forbiddenPaused = true;
+          } else {
+            this.reconnect(connection);
+          }
         }
       }
       return;
@@ -426,6 +462,22 @@ export class SyncClient {
         if (!subscription) return;
         if (subscription.seq !== frame.highWaterSeq)
           throw new Error('Catch-up sequence gap');
+        let snapshot: Uint8Array | undefined;
+        if (subscription.dirty) {
+          snapshot = subscription.document.exportSnapshot();
+          await this.options.storage.saveDocument(
+            this.options.projectId,
+            frame.docId,
+            {
+              seq: subscription.seq,
+              epoch: connection.welcome.epoch,
+              snapshot,
+            },
+          );
+          if (this.connection !== connection) return;
+          subscription.dirty = false;
+          subscription.unsavedUpdates = 0;
+        }
         subscription.caughtUp = true;
         if (frame.docId === META_DOC_ID) {
           if (!this.checkSchema(subscription)) return;
@@ -433,7 +485,7 @@ export class SyncClient {
           this.failures = 0;
           this.publish({ status: 'ready', role: connection.welcome.role });
         }
-        this.project(connection, frame.docId, subscription);
+        this.project(connection, frame.docId, subscription, snapshot);
         await this.flush(connection);
         break;
       }
@@ -448,6 +500,7 @@ export class SyncClient {
       }
       case 'role_changed':
         connection.welcome.role = frame.role;
+        connection.forbiddenPaused = false;
         if (this.state.status === 'ready') {
           this.publish({ status: 'ready', role: frame.role });
           await this.flush(connection);
@@ -494,19 +547,32 @@ export class SyncClient {
       if (!isSupportedAppSchema(meta.appSchemaVersion))
         this.fence('Unsupported app schema');
     }
-    const record: DurableDocument = {
-      seq,
-      epoch: frame.epoch,
-      snapshot: subscription.document.exportSnapshot(),
-    };
-    await this.options.storage.saveDocument(
-      this.options.projectId,
-      frame.docId,
-      record,
-    );
-    if (this.connection !== connection) return;
+    const shouldPersist =
+      frame.type === 'snapshot' ||
+      subscription.caughtUp ||
+      (subscription.unsavedUpdates ?? 0) + 1 >= CATCHUP_CHECKPOINT_UPDATES;
+    let snapshot: Uint8Array | undefined;
+    if (shouldPersist) {
+      snapshot = subscription.document.exportSnapshot();
+      const record: DurableDocument = {
+        seq,
+        epoch: frame.epoch,
+        snapshot,
+      };
+      await this.options.storage.saveDocument(
+        this.options.projectId,
+        frame.docId,
+        record,
+      );
+      if (this.connection !== connection) return;
+      subscription.dirty = false;
+      subscription.unsavedUpdates = 0;
+    } else {
+      subscription.dirty = true;
+      subscription.unsavedUpdates = (subscription.unsavedUpdates ?? 0) + 1;
+    }
     subscription.seq = seq;
-    this.project(connection, frame.docId, subscription);
+    this.project(connection, frame.docId, subscription, snapshot);
     if (subscription.caughtUp) await this.flush(connection);
   }
 
@@ -514,6 +580,7 @@ export class SyncClient {
     connection: Connection,
     docId: string,
     subscription: Subscription,
+    snapshot?: Uint8Array,
   ): void {
     if (
       this.connection === connection &&
@@ -522,7 +589,10 @@ export class SyncClient {
       this.desired.has(docId) &&
       (docId !== META_DOC_ID || subscription.seq > 0)
     ) {
-      this.options.onDocument?.(docId, subscription.document.exportSnapshot());
+      this.options.onDocument?.(
+        docId,
+        snapshot ?? subscription.document.exportSnapshot(),
+      );
     }
   }
 
@@ -541,7 +611,10 @@ export class SyncClient {
     );
     if (this.connection !== connection || this.state.status !== 'ready') return;
     const writable =
-      this.state.role !== 'viewer' && (this.options.canSend?.() ?? true);
+      this.state.role !== 'viewer' &&
+      !connection.quotaPaused &&
+      !connection.forbiddenPaused &&
+      (this.options.canSend?.() ?? true);
     const needed = new Set(this.desired);
     if (writable) for (const entry of entries) needed.add(entry.docId);
     for (const docId of connection.subscriptions.keys()) {
@@ -549,7 +622,16 @@ export class SyncClient {
       this.send(connection, { type: 'unsubscribe', docId });
       connection.subscriptions.delete(docId);
     }
-    for (const docId of needed) await this.openDocument(connection, docId);
+    let catchingUp = 0;
+    for (const sub of connection.subscriptions.values()) {
+      if (!sub.caughtUp) catchingUp += 1;
+    }
+    for (const docId of needed) {
+      if (connection.subscriptions.has(docId)) continue;
+      if (catchingUp >= MAX_CONCURRENT_CATCHUPS) break;
+      await this.openDocument(connection, docId);
+      catchingUp += 1;
+    }
     if (!writable) return;
     // The first publication for a new project must establish its metadata.
     const meta = connection.subscriptions.get(META_DOC_ID);
@@ -576,6 +658,7 @@ export class SyncClient {
     if (
       !subscription?.caughtUp ||
       connection.inFlight.has(entry.docId) ||
+      connection.blockedDocs.has(entry.docId) ||
       !connection.welcome ||
       this.options.canSend?.() === false
     )
@@ -596,16 +679,9 @@ export class SyncClient {
       encoded = encodeFrame(frame, limit);
     } catch (error) {
       if (error instanceof RangeError) {
-        const reason = error.message;
-        await this.options.storage.quarantineOutbox?.(
-          this.options.projectId,
-          entry,
-          reason,
-        );
-        await this.options.storage.removeOutbox(
-          this.options.projectId,
-          entry.clientOpId,
-        );
+        // Block this document's outgoing queue rather than dropping the entry
+        // and sending causally dependent later updates.
+        connection.blockedDocs.add(entry.docId);
         this.options.onError?.(error);
         return;
       }

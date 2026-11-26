@@ -29,6 +29,7 @@ import {
   sourceFilePath,
   spliceHighlightInTextDoc,
   TextCrdtDoc,
+  validateOutboxEntry,
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import type {
@@ -61,7 +62,12 @@ import {
   syncFileKind,
   syncPath,
 } from './projector';
-import type { DiskSyncConfig, DiskSyncStorage, ProjectedFile } from './storage';
+import type {
+  DiskSyncConfig,
+  DiskSyncStorage,
+  ProjectedFile,
+  ProjectionJournal,
+} from './storage';
 import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
 
 export type LocalSyncEvent =
@@ -176,6 +182,7 @@ export class LocalSyncSession {
   private readonly warnings = new Set<string>();
   private watcher?: ProjectSyncWatcher;
   private managerData?: ProjectData;
+  private pendingOfflineMerge = false;
 
   private constructor(
     readonly storage: DiskSyncStorage,
@@ -407,6 +414,30 @@ export class LocalSyncSession {
     return (await this.text(docId))?.exportSnapshot();
   }
 
+  private async commitTextFile(
+    entryPath: string,
+    docId: string,
+    doc: TextCrdtDoc,
+    content: string,
+  ): Promise<void> {
+    const absolute = await syncPath(this.storage.root, entryPath);
+    await commitFiles([
+      {
+        path: absolute,
+        content,
+        validate: () => syncPath(this.storage.root, entryPath),
+      },
+    ]);
+    const hashes = await this.storage.loadProjectedHashes();
+    hashes.files[entryPath] = {
+      sha256: createHash('sha256').update(content).digest('hex'),
+      kind: 'text',
+      docId,
+      frontiers: doc.loro.frontiers(),
+    };
+    await this.storage.saveProjectedHashes(hashes);
+  }
+
   async applyLocalMirrorDelta(
     manager: ProjectManager,
     docId: string,
@@ -415,9 +446,12 @@ export class LocalSyncSession {
   ): Promise<void> {
     if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
     let outDelta: Uint8Array | undefined;
+    let applied = false;
     await manager.applySyncProjection(this.projectId, async ({ path }) => {
-      if (path !== this.storage.root) return;
-      if (await this.checkGitHead()) return;
+      if (path !== this.storage.root)
+        throw new Error('Project is no longer active.');
+      if (await this.checkGitHead())
+        throw new Error('Sync is paused for this project.');
       this.assertWritable();
       if (this.paused) throw new Error('Sync is paused for this project.');
       if (await gitCheckoutPending(path))
@@ -425,36 +459,32 @@ export class LocalSyncSession {
       const entryPath = this.findTextPath(docId);
       if (!entryPath) throw new Error('Document is not tracked by sync.');
       const doc = await this.text(docId, true);
-      if (!doc) return;
+      if (!doc) throw new Error('Document is unavailable.');
       const before = doc.versionVector();
-      doc.import(delta);
-      if (doc.versionVector().compare(before) === 0) return;
       const versions: Versions = new Map([[doc, before]]);
+      // Ingest any concurrent external filesystem edit before importing the
+      // mirror delta so an external save within the watcher debounce window is
+      // CRDT-merged rather than overwritten.
+      await this.ingest(versions, [entryPath]);
+      versions.set(doc, before);
+      doc.import(delta);
+      if (doc.versionVector().compare(before) === 0) {
+        applied = true;
+        return;
+      }
       await this.recordTextPeerAuthors(versions);
-      if (!(await this.confirmGitState(versions, [entryPath]))) return;
+      if (!(await this.confirmGitState(versions, [entryPath]))) {
+        throw new Error('Sync is paused for this project.');
+      }
       outDelta = doc.exportUpdates(before);
       await this.persist(versions);
-      const content = doc.text.toString();
-      const absolute = await syncPath(this.storage.root, entryPath);
-      await commitFiles([
-        {
-          path: absolute,
-          content,
-          validate: () => syncPath(this.storage.root, entryPath),
-        },
-      ]);
-      const hashes = await this.storage.loadProjectedHashes();
-      hashes.files[entryPath] = {
-        sha256: createHash('sha256').update(content).digest('hex'),
-        kind: 'text',
-        docId,
-        frontiers: doc.loro.frontiers(),
-      };
-      await this.storage.saveProjectedHashes(hashes);
+      await this.commitTextFile(entryPath, docId, doc, doc.text.toString());
+      applied = true;
       return entryPath.startsWith('notes/')
         ? { refreshNotePaths: [entryPath] }
         : undefined;
     });
+    if (!applied) throw new Error('Project is no longer active.');
     if (outDelta) onBroadcast?.(outDelta);
   }
 
@@ -517,6 +547,7 @@ export class LocalSyncSession {
   ): Promise<FileHistoryRestoreResult> {
     let result: FileHistoryRestoreResult = { restored: false, content: '' };
     let outDelta: { docId: string; delta: Uint8Array } | undefined;
+    let applied = false;
     await manager.applySyncProjection(this.projectId, async ({ path }) => {
       if (path !== this.storage.root)
         throw new Error('Project is no longer active.');
@@ -531,39 +562,29 @@ export class LocalSyncSession {
       const doc = await this.text(docId);
       if (!doc) throw new Error('File history is unavailable.');
       const before = doc.versionVector();
+      const versions: Versions = new Map([[doc, before]]);
+      await this.ingest(versions, [entryPath]);
+      versions.set(doc, before);
       const { changed, content } = restoreTextRevision(doc, frontiers);
-      if (!changed) {
+      if (!changed && doc.versionVector().compare(before) === 0) {
         result = { restored: false, content };
+        applied = true;
         return undefined;
       }
-      const versions: Versions = new Map([[doc, before]]);
       await this.recordTextPeerAuthors(versions);
       if (!(await this.confirmGitState(versions, [entryPath]))) {
         throw new Error('Sync is paused for this project.');
       }
       outDelta = { docId, delta: doc.exportUpdates(before) };
       await this.persist(versions);
-      const absolute = await syncPath(this.storage.root, entryPath);
-      await commitFiles([
-        {
-          path: absolute,
-          content,
-          validate: () => syncPath(this.storage.root, entryPath),
-        },
-      ]);
-      const hashes = await this.storage.loadProjectedHashes();
-      hashes.files[entryPath] = {
-        sha256: createHash('sha256').update(content).digest('hex'),
-        kind: 'text',
-        docId,
-        frontiers: doc.loro.frontiers(),
-      };
-      await this.storage.saveProjectedHashes(hashes);
-      result = { restored: true, content };
+      await this.commitTextFile(entryPath, docId, doc, content);
+      result = { restored: changed, content };
+      applied = true;
       return entryPath.startsWith('notes/')
         ? { refreshNotePaths: [entryPath] }
         : undefined;
     });
+    if (!applied) throw new Error('Project is no longer active.');
     if (outDelta) {
       this.emit({
         type: 'text-delta',
@@ -617,7 +638,7 @@ export class LocalSyncSession {
       return { repaired: false };
     const paths = await scanSyncPaths(this.storage.root, true);
     const hashes = await this.storage.loadProjectedHashes();
-    const journal = await this.storage.hasProjectionJournal();
+    const journal = await this.storage.loadProjectionJournal();
     const diskMeta = await readFile(
       await projectPath(this.storage.root, PROJECT_FILE_PATH),
       'utf8',
@@ -635,7 +656,36 @@ export class LocalSyncSession {
       // Persist replayed outbox updates before clearing the journal.
       await this.save(this.meta);
       for (const text of this.texts.values()) await this.save(text);
-      const update = await this.project(true);
+      if (journal?.all) {
+        const update = await this.project(true);
+        return { repaired: true, data: update.data };
+      }
+      const repairJournal: ProjectionJournal = {
+        files: {
+          ...journal?.files,
+          ...(!diskMeta ? { [PROJECT_FILE_PATH]: {} } : {}),
+        },
+      };
+      // Ingest unrelated offline edits outside the interrupted journal paths so
+      // crash recovery never overwrites offline edits to other files.
+      let ingested: ReadonlySet<string> | undefined;
+      if (this.canPush && !(await gitCheckoutPending(this.storage.root))) {
+        const candidatePaths = new Set([
+          ...paths.keys(),
+          ...Object.keys(hashes.files),
+          ...(diskMeta ? [PROJECT_FILE_PATH] : []),
+        ]);
+        for (const journalPath of Object.keys(repairJournal.files ?? {})) {
+          candidatePaths.delete(journalPath);
+        }
+        const versions: Versions = new Map();
+        ingested = await this.ingest(versions, candidatePaths);
+        await this.recordTextPeerAuthors(versions);
+        if (await this.confirmGitState(versions, candidatePaths)) {
+          await this.persist(versions);
+        }
+      }
+      const update = await this.project(repairJournal, ingested);
       return { repaired: true, data: update.data };
     }
     if (!this.canPush || (await gitCheckoutPending(this.storage.root))) {
@@ -1061,41 +1111,38 @@ export class LocalSyncSession {
         docId === META_DOC_ID ? this.meta : await this.text(docId, true);
       if (!doc) return;
 
-      // Validate on a fork. Loro import can leave pending operations when a
-      // payload is incomplete, and an incoming update cannot replace our ID.
-      const candidate =
-        doc instanceof MetaCrdtDoc ? new MetaCrdtDoc() : new TextCrdtDoc(docId);
-      candidate.import(doc.exportSnapshot());
-      candidate.import(payload);
-      if (
-        candidate instanceof MetaCrdtDoc &&
-        candidate.meta.get('id') !== this.projectId
-      )
-        throw new Error('Incoming metadata changes the project ID');
-      if (
-        candidate instanceof MetaCrdtDoc &&
-        isSupportedAppSchema(candidate.appSchemaVersion)
-      )
-        projectMetadata(candidate);
+      // Validate metadata on a fork so an incoming update cannot replace our ID
+      // or break projection before entering the live document.
+      let supportedSchema = isSupportedAppSchema(this.meta.appSchemaVersion);
+      if (doc instanceof MetaCrdtDoc) {
+        const candidate = new MetaCrdtDoc();
+        candidate.import(doc.exportSnapshot());
+        candidate.import(payload);
+        if (candidate.meta.get('id') !== this.projectId)
+          throw new Error('Incoming metadata changes the project ID');
+        supportedSchema = isSupportedAppSchema(candidate.appSchemaVersion);
+        if (supportedSchema) projectMetadata(candidate);
+      }
 
+      const entryPath =
+        docId === META_DOC_ID ? undefined : this.findTextPath(docId);
       const versions: Versions = new Map();
       let ingested: ReadonlySet<string> | undefined;
-      if (
-        this.canPush &&
-        (!(candidate instanceof MetaCrdtDoc) ||
-          isSupportedAppSchema(candidate.appSchemaVersion))
-      ) {
-        const hashes = await this.storage.loadProjectedHashes();
-        const affected = Object.entries(hashes.files)
-          .filter(([, file]) =>
-            docId === META_DOC_ID
-              ? file.kind !== 'references'
-              : file.docId === docId && file.kind === 'text',
-          )
-          .map(([path]) => path);
-        ingested = await this.ingest(versions, affected);
-        if (!(await this.confirmGitState(versions, affected))) return;
-        await this.persist(versions);
+      if (this.canPush && supportedSchema) {
+        let affected: string[];
+        if (docId === META_DOC_ID) {
+          const hashes = await this.storage.loadProjectedHashes();
+          affected = Object.entries(hashes.files)
+            .filter(([, file]) => file.kind !== 'references')
+            .map(([filePath]) => filePath);
+        } else {
+          affected = entryPath ? [entryPath] : [];
+        }
+        if (affected.length) {
+          ingested = await this.ingest(versions, affected);
+          if (!(await this.confirmGitState(versions, affected))) return;
+          await this.persist(versions);
+        }
       }
       const beforeImport = doc.versionVector();
       if (current?.() === false || this.config.updateRequired) return;
@@ -1111,6 +1158,56 @@ export class LocalSyncSession {
       }
       await this.save(doc);
       if (!isSupportedAppSchema(this.meta.appSchemaVersion)) return;
+
+      // Fast path for single text document updates: write only the affected file
+      // instead of re-projecting the entire manifest, sources, and references.bib.
+      if (
+        doc instanceof TextCrdtDoc &&
+        !this.pendingOfflineMerge &&
+        !(await this.storage.hasProjectionJournal())
+      ) {
+        if (!entryPath) return;
+        const content = doc.text.toString();
+        const hash = createHash('sha256').update(content).digest('hex');
+        const absolute = await syncPath(this.storage.root, entryPath);
+        const hashes = await this.storage.loadProjectedHashes();
+        const previous = Object.hasOwn(hashes.files, entryPath)
+          ? hashes.files[entryPath]
+          : undefined;
+        const exists = Boolean(await fileInfo(absolute));
+        let needsWrite = !exists || previous?.sha256 !== hash;
+        if (needsWrite && exists) {
+          const actual = await computeFileSha256(absolute);
+          if (actual === hash) {
+            needsWrite = false;
+            hashes.files[entryPath] = {
+              sha256: hash,
+              kind: 'text',
+              docId,
+              frontiers: doc.loro.frontiers(),
+            };
+            await this.storage.saveProjectedHashes(hashes);
+          } else if (!ingested?.has(entryPath) && previous?.sha256 !== actual) {
+            this.warn({
+              kind: 'manifest',
+              id: docId,
+              reason: `Local file conflicts with projection: ${entryPath}`,
+            });
+            return;
+          }
+        }
+        if (needsWrite) {
+          await this.commitTextFile(entryPath, docId, doc, content);
+        }
+        if (!needsWrite && !ingested?.has(entryPath)) return;
+        return {
+          ...(entryPath.startsWith('notes/')
+            ? { updatedNotes: [{ path: entryPath, content }] }
+            : {}),
+          ...(entryPath.startsWith('typst/') ? { typstChanged: true } : {}),
+        };
+      }
+
       if (this.canPush) await this.reconcileOfflineMerges();
       const update = await this.project(false, ingested);
       if (update.data) this.managerData = structuredClone(update.data);
@@ -1139,17 +1236,24 @@ export class LocalSyncSession {
       sources,
       notes: mergedNotes,
       appendedNotes,
+      linkRewrites,
       mergedSourceIds,
       renames,
     } = mergeOfflineSources(project.sources, notes);
-    if (!mergedSourceIds.size && !renames.length) return;
+    if (!mergedSourceIds.size && !renames.length) {
+      this.pendingOfflineMerge = false;
+      return;
+    }
     // A metadata update may precede its independent text update. Preserve all
     // duplicate notes until every linked text needed by the merge is present.
     if (
       mergedSourceIds.size &&
       [...linked].some((path) => path && !notes.has(path))
-    )
+    ) {
+      this.pendingOfflineMerge = true;
       return;
+    }
+    this.pendingOfflineMerge = false;
     const manifest = new ManifestEditor(this.meta);
     const versions: Versions = new Map([
       [this.meta, this.meta.versionVector()],
@@ -1169,6 +1273,14 @@ export class LocalSyncSession {
         continue;
       }
       versions.set(doc, doc.versionVector());
+      const rewrites = linkRewrites.get(path);
+      if (rewrites?.length) {
+        let updated = doc.text.toString();
+        for (const { from, to } of rewrites) {
+          updated = updated.replaceAll(from, to);
+        }
+        applyTextDiffToLoroText(doc.text, updated);
+      }
       const chunks = appendedNotes.get(path) ?? [];
       for (const chunk of chunks) {
         if (!chunk.text) continue;
@@ -1376,11 +1488,7 @@ export class LocalSyncSession {
     return { sha256, size };
   }
 
-  private async confirmGitState(versions: Versions, paths: Iterable<string>) {
-    const locked = await gitCheckoutPending(this.storage.root);
-    if (!(await this.checkGitHead()) && !locked) return true;
-    // A checkout can start during a filesystem read or while hashing an asset.
-    // Roll back changes that haven't reached the outbox in that window.
+  private rollback(versions: Versions) {
     for (const [doc, version] of versions) {
       if (doc.versionVector().compare(version) === 0) continue;
       const before = doc.loro.forkAt(doc.loro.vvToFrontiers(version));
@@ -1395,6 +1503,14 @@ export class LocalSyncSession {
         this.texts.set(doc.docId, restored);
       }
     }
+  }
+
+  private async confirmGitState(versions: Versions, paths: Iterable<string>) {
+    const locked = await gitCheckoutPending(this.storage.root);
+    if (!(await this.checkGitHead()) && !locked) return true;
+    // A checkout can start during a filesystem read or while hashing an asset.
+    // Roll back changes that haven't reached the outbox in that window.
+    this.rollback(versions);
     if (locked && !this.paused) this.watcher?.retry(paths);
     return false;
   }
@@ -1419,8 +1535,15 @@ export class LocalSyncSession {
       docs.push(doc);
     }
     if (!entries.length) return false;
-    if (this.canPush)
-      await this.storage.appendOutboxBatch(this.projectId, entries);
+    if (this.canPush) {
+      try {
+        for (const entry of entries) validateOutboxEntry(entry);
+        await this.storage.appendOutboxBatch(this.projectId, entries);
+      } catch (error) {
+        this.rollback(versions);
+        throw error;
+      }
+    }
     for (const doc of docs) await this.save(doc);
     if (this.canPush)
       this.emit({ type: 'outbox-changed', projectId: this.projectId });
@@ -1428,15 +1551,17 @@ export class LocalSyncSession {
   }
 
   private async save(doc: SyncDoc) {
-    const record = await this.storage.loadDocument(this.projectId, doc.docId);
     await this.storage.saveDocument(this.projectId, doc.docId, {
-      epoch: record?.epoch ?? 0,
-      seq: record?.seq ?? 0,
+      epoch: 0,
+      seq: 0,
       snapshot: doc.exportSnapshot(),
     });
   }
 
-  private project(repair = false, ingested?: ReadonlySet<string>) {
+  private project(
+    repair: boolean | ProjectionJournal = false,
+    ingested?: ReadonlySet<string>,
+  ) {
     return this.projector.project(
       projectMetadata(this.meta),
       this.meta.loro.frontiers(),

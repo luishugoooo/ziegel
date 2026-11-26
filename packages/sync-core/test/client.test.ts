@@ -498,3 +498,67 @@ test('waits for blob preparation without blocking a live downgrade or losing the
     h.client.stop();
   }
 });
+
+test('pipelines catch-up subscriptions, avoids quota_exceeded reconnect loops, and blocks causal chains on oversized ops', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  for (let i = 0; i < 10; i++) await h.client.subscribe(`doc-${i}`);
+  try {
+    const socket = await connect(h, {
+      limits: { maxFrameBytes: 4096, maxBlobBytes: 100_000 },
+    });
+    await catchUpMeta(socket, meta);
+    await until(() => socket.frames('subscribe').length === 5);
+    // Only 4 text docs should be catching up concurrently (+ meta).
+    expect(
+      socket.frames('subscribe').filter((frame) => frame.docId !== META_DOC_ID),
+    ).toHaveLength(4);
+    for (let i = 0; i < 10; i++) {
+      await until(() =>
+        socket.frames('subscribe').some((frame) => frame.docId === `doc-${i}`),
+      );
+      socket.receive(done(`doc-${i}`, 0));
+    }
+    await until(() => socket.frames('subscribe').length === 11);
+
+    // Oversized op for doc-0 blocks doc-0's subsequent op while doc-1 still sends.
+    const big = new Uint8Array(5000);
+    await h.storage.appendOutbox(welcome.projectId, {
+      docId: 'doc-0',
+      clientOpId: 'too-big',
+      payload: big,
+    });
+    await h.storage.appendOutbox(welcome.projectId, {
+      docId: 'doc-0',
+      clientOpId: 'dependent',
+      payload: Uint8Array.of(1),
+    });
+    await h.storage.appendOutbox(welcome.projectId, {
+      docId: 'doc-1',
+      clientOpId: 'ok-op',
+      payload: Uint8Array.of(2),
+    });
+    await h.client.outboxChanged();
+    await until(() => socket.frames('update').length === 1);
+    expect(socket.frames('update')[0].clientOpId).toBe('ok-op');
+    expect(
+      (await h.storage.listOutbox(welcome.projectId)).map((e) => e.clientOpId),
+    ).toEqual(['too-big', 'dependent', 'ok-op']);
+
+    // quota_exceeded keeps the socket connected instead of reconnecting in a loop.
+    socket.receive({
+      type: 'error',
+      code: 'quota_exceeded',
+      message: 'Quota exceeded',
+      docId: 'doc-1',
+      clientOpId: 'ok-op',
+      fatal: false,
+    });
+    await until(() => h.errors.length >= 2);
+    expect(h.sockets).toHaveLength(1);
+    expect(h.client.state.status).toBe('ready');
+    expect(socket.frames('update')).toHaveLength(1);
+  } finally {
+    h.client.stop();
+  }
+});

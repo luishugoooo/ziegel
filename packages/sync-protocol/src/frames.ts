@@ -94,6 +94,8 @@ const roles = ['owner', 'editor', 'viewer'] as const;
 const magic = [0x5a, 0x47, 0x53];
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const loneSurrogate =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function fail(message: string): never {
   throw new RangeError(message);
@@ -137,9 +139,8 @@ export function encodeFrame(
   const string = (value: unknown) => {
     if (typeof value !== 'string' || value.length > maxFrameBytes - length)
       fail('Invalid or oversized string');
-    const bytes = utf8.encode(value);
-    if (decoder.decode(bytes) !== value) fail('Invalid Unicode string');
-    buffer(bytes);
+    if (loneSurrogate.test(value)) fail('Invalid Unicode string');
+    buffer(utf8.encode(value));
   };
   const encryption = (value: unknown) => {
     if (value !== 'none')

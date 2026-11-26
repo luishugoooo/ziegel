@@ -26,14 +26,13 @@ export interface SyncStorageAdapter {
   ): Promise<void>;
   /** Appends an immutable operation. Reads return operations in enqueue order. */
   appendOutbox(projectId: string, entry: OutboxEntry): Promise<void>;
+  /** Optional atomic batch append for multi-document local commits. */
+  appendOutboxBatch?(
+    projectId: string,
+    entries: readonly OutboxEntry[],
+  ): Promise<void>;
   listOutbox(projectId: string): Promise<OutboxEntry[]>;
   removeOutbox(projectId: string, clientOpId: string): Promise<void>;
-  /** Optional hook to archive an unsendable (e.g. oversized) outbox entry before removing it. */
-  quarantineOutbox?(
-    projectId: string,
-    entry: OutboxEntry,
-    reason: string,
-  ): Promise<void>;
 }
 
 export interface BlobTransferAdapter {

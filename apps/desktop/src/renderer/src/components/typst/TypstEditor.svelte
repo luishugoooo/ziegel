@@ -171,7 +171,8 @@
     );
     async function flushCurrent() {
       if (mirror) {
-        await mirror.flush();
+        const saved = await mirror.flush();
+        if (!saved) return false;
         if (await pending && isCurrentProject()) {
           await api.lspSave(path, view.state.doc.toString()).catch(console.error);
         }

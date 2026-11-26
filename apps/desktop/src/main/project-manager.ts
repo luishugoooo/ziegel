@@ -878,11 +878,15 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.active;
       if (!project || project.data.meta.id !== projectId) return;
+      let clonedData: ProjectData | undefined;
       const update =
         typeof updateOrProjector === 'function'
           ? await updateOrProjector({
               path: project.path,
-              data: structuredClone(project.data),
+              get data() {
+                if (!clonedData) clonedData = structuredClone(project.data);
+                return clonedData;
+              },
             })
           : updateOrProjector;
       if (!update) return;

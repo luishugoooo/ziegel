@@ -586,3 +586,56 @@ test('missing references.bib does not erase offline note edits, empty text files
   );
   expect(await readFile(join(root, 'typst/empty.typ'), 'utf8')).toBe('');
 });
+
+test('scoped crash recovery repairs only journaled paths and preserves unrelated offline edits', async () => {
+  await manager.createNote('notes/a.md', 'Original A\n');
+  await manager.createNote('notes/b.md', 'Original B\n');
+  const snapshot = await enable();
+  await manager.closeProject();
+  const hashes = await storage.loadProjectedHashes();
+  await storage.beginProjection({
+    files: {
+      'notes/a.md': {
+        previous: hashes.files['notes/a.md']?.sha256,
+        next: '0'.repeat(64),
+      },
+    },
+  });
+  await writeFile(join(root, 'notes/b.md'), 'Offline edit to B\n');
+  await manager.openRecent(snapshot.project.meta.id);
+  expect(await readFile(join(root, 'notes/a.md'), 'utf8')).toBe('Original A\n');
+  expect(await readFile(join(root, 'notes/b.md'), 'utf8')).toBe(
+    'Offline edit to B\n',
+  );
+  expect((await textReplica('notes/b.md')).text.toString()).toBe(
+    'Offline edit to B\n',
+  );
+  expect(await storage.hasProjectionJournal()).toBe(false);
+});
+
+test('duplicate-source reconciliation rewrites highlight links in an inherited retained note', async () => {
+  const losing = await manager.addSource({
+    title: 'Shared Study',
+    doi: '10.1000/inherited-note',
+  });
+  const hl = await manager.addHighlight(losing.id, {
+    page: 2,
+    text: 'Key finding',
+    color: 'amber',
+    rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+  });
+  const { path } = await manager.ensureLinkedNote(losing.id);
+  await enable();
+  const remote = replica();
+  // Winning source has lexicographically smaller ID and NO notePath, so it inherits `path`.
+  remote.setSource({
+    ...losing,
+    id: '000-winner',
+    citekey: 'winner2026',
+    notePath: undefined,
+  });
+  await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
+  const content = await readFile(join(root, path), 'utf8');
+  expect(content).toContain(`ziegel://source/000-winner?page=2&hl=${hl.id}`);
+  expect(content).not.toContain(`ziegel://source/${losing.id}?`);
+});

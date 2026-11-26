@@ -228,18 +228,16 @@ export function listTextRevisions(
 
   const vvMap = new Map<PeerID, number>();
   const groups: PendingGroup[] = [];
+  const finalizeFrontiers = (group: PendingGroup) => {
+    group.frontiers = loro
+      .vvToFrontiers(new VersionVector(vvMap))
+      .map((entry) => ({
+        peer: String(entry.peer),
+        counter: entry.counter,
+      }));
+  };
 
   for (const change of orderedChanges) {
-    const nextCounter = change.counter + change.length;
-    const prevCounter = vvMap.get(change.peer) ?? 0;
-    if (nextCounter > prevCounter) {
-      vvMap.set(change.peer, nextCounter);
-    }
-    const rawFrontiers = loro.vvToFrontiers(new VersionVector(vvMap));
-    const frontiers: FileRevisionFrontier[] = rawFrontiers.map((entry) => ({
-      peer: String(entry.peer),
-      counter: entry.counter,
-    }));
     const timestamp = normalizeTimestamp(change.timestamp);
     const author = peerAuthors?.[change.peer];
     const authorKey = author?.id ?? change.peer;
@@ -255,14 +253,23 @@ export function listTextRevisions(
       previous.lastTimestamp !== null &&
       Math.abs(timestamp - previous.lastTimestamp) <= groupWindowSeconds;
 
+    if (!canMerge && previous) {
+      finalizeFrontiers(previous);
+    }
+
+    const nextCounter = change.counter + change.length;
+    const prevCounter = vvMap.get(change.peer) ?? 0;
+    if (nextCounter > prevCounter) {
+      vvMap.set(change.peer, nextCounter);
+    }
+
     if (canMerge && previous) {
-      previous.frontiers = frontiers;
       previous.lastTimestamp = timestamp;
       previous.timestamp = timestamp;
       previous.changeCount += 1;
     } else {
       groups.push({
-        frontiers,
+        frontiers: [],
         timestamp,
         lastTimestamp: timestamp,
         author,
@@ -272,12 +279,22 @@ export function listTextRevisions(
       });
     }
   }
+  const lastGroup = groups.at(-1);
+  if (lastGroup) finalizeFrontiers(lastGroup);
 
   const revisions: FileRevision[] = [];
+  const cursor = loro.fork();
+  const cursorText = cursor.getText('text');
   let previousText: string | undefined;
 
   for (const group of groups) {
-    const text = readTextRevision(loro, group.frontiers);
+    cursor.checkout(
+      group.frontiers.map((entry) => ({
+        peer: entry.peer as PeerID,
+        counter: entry.counter,
+      })),
+    );
+    const text = cursorText.toString();
     if (previousText !== undefined && text === previousText) {
       continue;
     }
