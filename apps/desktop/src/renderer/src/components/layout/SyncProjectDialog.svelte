@@ -88,6 +88,14 @@
     }
   }
 
+  function isInviteActive(invite: ProjectInvite, now = Date.now()) {
+    return (
+      !invite.revokedAt &&
+      invite.uses < invite.maxUses &&
+      Date.parse(invite.expiresAt) > now
+    );
+  }
+
   async function refreshRemoteLists() {
     if (!account?.user || !status.remoteProjectId) {
       members = [];
@@ -100,8 +108,9 @@
         ? api.listInvites().catch(() => ({ invites: [] }))
         : Promise.resolve({ invites: [] }),
     ]);
+    const now = Date.now();
     members = memberRes.members;
-    invites = inviteRes.invites;
+    invites = inviteRes.invites.filter((invite) => isInviteActive(invite, now));
   }
 
   async function load() {
