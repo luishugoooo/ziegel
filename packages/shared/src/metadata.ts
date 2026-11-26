@@ -222,7 +222,7 @@ async function request(
       ? {
           ...headers,
           'User-Agent':
-            'Ziegel/0.1 (+https://github.com/luishugoooo/maple; mailto:support@ziegel.app)',
+            'Ziegel/0.1 (+https://github.com/luishugoooo/ziegel; mailto:support@ziegel.app)',
         }
       : headers,
   };

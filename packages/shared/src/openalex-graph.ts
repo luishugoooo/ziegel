@@ -148,7 +148,7 @@ async function fetchOpenAlexJson(
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'User-Agent':
-      'Ziegel/0.1 (+https://github.com/luishugoooo/maple; mailto:support@ziegel.app)',
+      'Ziegel/0.1 (+https://github.com/luishugoooo/ziegel; mailto:support@ziegel.app)',
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
 

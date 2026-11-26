@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "An academic workspace for citations, notes, and Typst.",
-  "homepage": "https://github.com/luishugoooo/maple",
+  "homepage": "https://github.com/luishugoooo/ziegel",
   "author": "Luis Abeler <support@ziegel.app>",
   "type": "module",
   "main": "./out/main/index.js",
