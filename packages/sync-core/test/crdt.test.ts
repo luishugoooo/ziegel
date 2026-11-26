@@ -1,0 +1,289 @@
+import { expect, test } from 'bun:test';
+import { buildHighlightLink, formatHighlightBlock } from '@ziegel/shared';
+import {
+  applyTextDiffToLoroText,
+  isLogicalName,
+  isManifestPath,
+  MetaCrdtDoc,
+  mergeOfflineSources,
+  projectMetadata,
+  removeHighlightInTextDoc,
+  spliceHighlightInTextDoc,
+  TextCrdtDoc,
+} from '../src/index.js';
+import { highlight, project, source, time } from './data.js';
+
+test('two replicas converge on trees, memberships, highlights, names and deleted subtrees', () => {
+  const left = MetaCrdtDoc.bootstrap(
+    { ...project, sources: [source('a', { notePath: 'notes/Linked.md' })] },
+    [
+      { path: 'notes', docId: 'notes', kind: 'folder' },
+      { path: 'notes/Linked.md', docId: 'linked', kind: 'text' },
+      { path: 'notes/archive', docId: 'archive', kind: 'folder' },
+      { path: 'notes/archive/child.md', docId: 'child', kind: 'text' },
+    ],
+  );
+  const node = (id: string) => {
+    const match = left.manifest
+      .nodes()
+      .find((node) => node.data.get('docId') === id);
+    if (!match) throw new Error(`Missing manifest node ${id}`);
+    return match.id;
+  };
+  const notes = node('notes');
+  const linked = node('linked');
+  const archive = node('archive');
+  const child = node('child');
+  const papers = left.createCollection('collections', {
+    id: 'papers',
+    name: 'Papers',
+    createdAt: time,
+  });
+  const discarded = left.createCollection(
+    'collections',
+    { id: 'discarded', name: 'Discarded', createdAt: time },
+    papers,
+  );
+  left.setSourceMembership('a', 'papers', true);
+  left.setNoteMembership(linked, 'papers', true);
+  left.setNoteMembership(linked, 'discarded', true);
+  const right = new MetaCrdtDoc();
+  right.import(left.exportSnapshot());
+  const common = left.versionVector();
+  left.setSourceMembership('a', 'papers', false);
+  left.setNoteMembership(linked, 'papers', false);
+  left.deleteCollection('collections', discarded);
+  left.deleteManifestEntry(archive);
+  left.renameManifestEntry(linked, 'Renamed.md');
+  left.createManifestEntry(
+    { name: 'Same.md', docId: 'a-file', kind: 'text' },
+    notes,
+  );
+  left.createManifestEntry(
+    { name: 'same~b-file.md', docId: 'preset', kind: 'text' },
+    notes,
+  );
+  right.setSourceMembership('a', 'papers', true);
+  right.setNoteMembership(linked, 'papers', true);
+  right.renameManifestEntry(child, 'edited.md');
+  right.createManifestEntry(
+    { name: 'same.md', docId: 'b-file', kind: 'text' },
+    notes,
+  );
+  const ideas = right.createCollection('noteCollections', {
+    id: 'ideas',
+    name: 'Ideas',
+    createdAt: time,
+  });
+  right.createCollection(
+    'noteCollections',
+    { id: 'drafts', name: 'Drafts', createdAt: time },
+    ideas,
+  );
+  right.setNoteMembership(linked, 'ideas', true);
+  right.setHighlight(highlight);
+  const leftUpdate = left.exportUpdates(common);
+  left.import(right.exportUpdates(common));
+  right.import(leftUpdate);
+  const result = projectMetadata(left);
+  expect(projectMetadata(right)).toEqual(result);
+  expect(result.entries.map((entry) => entry.path)).toEqual([
+    'notes',
+    'notes/Renamed.md',
+    'notes/Same.md',
+    'notes/same~b-file.md',
+    'notes/same~b-file~2.md',
+  ]);
+  expect(result.project.noteCollectionIds).toEqual({
+    'notes/Renamed.md': ['ideas', 'papers'],
+  });
+  expect(result.project.collections.map((item) => item.id)).toEqual(['papers']);
+  expect(result.project.noteCollections.map((item) => item.parentId)).toEqual([
+    null,
+    'ideas',
+  ]);
+  expect(result.project.sources[0]).toMatchObject({
+    notePath: 'notes/Renamed.md',
+    collectionIds: ['papers'],
+    highlights: [highlight],
+  });
+  left.setSourceMembership('a', 'papers', false);
+  left.setNoteMembership(linked, 'papers', false);
+  expect(projectMetadata(left).project.noteCollectionIds).toEqual({
+    'notes/Renamed.md': ['ideas'],
+  });
+  expect(projectMetadata(left).project.sources[0].collectionIds).toEqual([]);
+});
+
+test('remote paths and collisions are quarantined without blocking valid projection', () => {
+  const doc = MetaCrdtDoc.bootstrap(project, [
+    { path: 'notes/good.md', docId: 'good', kind: 'text' },
+  ]);
+  const notes = doc.manifest.roots()[0];
+  const badNames = [
+    '../escape',
+    '..',
+    'a\\b',
+    'CON.txt',
+    'LPT¹',
+    'nul .ext',
+    'file.',
+    'a\u0000',
+    '.ziegel-atomic',
+    '.git',
+  ];
+  for (const [index, name] of badNames.entries()) {
+    expect(isLogicalName(name)).toBe(false);
+    const node = doc.manifest.createNode(notes.id);
+    node.data.set('docId', `invalid-${index}`);
+    node.data.set('name', name);
+    node.data.set('kind', 'folder');
+  }
+  for (const name of ['.ziegel', 'references.bib', 'outside']) {
+    const node = doc.manifest.createNode();
+    node.data.set('docId', name);
+    node.data.set('name', name);
+    node.data.set('kind', 'folder');
+  }
+  for (const path of [
+    'notes/../../outside',
+    '.ziegel/sources/a.json',
+    'references.bib',
+    'notes//ok',
+  ]) {
+    expect(isManifestPath(path)).toBe(false);
+  }
+  doc.setSource(source('A'));
+  doc.setSource(source('a'));
+  doc.sources.set('../bad', {});
+  doc.setSource(source('safe', { notePath: 'notes/../private' }));
+  const replica = new MetaCrdtDoc();
+  replica.import(doc.exportSnapshot());
+  const output = projectMetadata(replica);
+  expect(output.entries.map((entry) => entry.path)).toEqual([
+    'notes',
+    'notes/good.md',
+  ]);
+  expect(output.sourceFiles.map((file) => file.path)).toEqual([
+    '.ziegel/sources/A.json',
+    '.ziegel/sources/safe.json',
+  ]);
+  expect(output.project.sources[1].notePath).toBeUndefined();
+  expect(output.warnings).toHaveLength(badNames.length + 6);
+});
+
+test('highlight splicing preserves concurrent typing and uses the actual Markdown range', () => {
+  const left = new TextCrdtDoc('note');
+  const paper = source('a');
+  left.text.insert(0, '# 📓\n\n## Highlights\n\n## Other\n\nKeep me');
+  const right = new TextCrdtDoc('note');
+  right.import(left.exportSnapshot());
+  const base = left.versionVector();
+  spliceHighlightInTextDoc(left, paper, highlight);
+  right.text.insert(right.text.length, ' and my edit');
+  const delta = left.exportUpdates(base);
+  left.import(right.exportUpdates(base));
+  right.import(delta);
+  expect(left.text.toString()).toBe(right.text.toString());
+  expect(left.text.toString()).toContain(
+    `${formatHighlightBlock(highlight)}\n\n## Other`,
+  );
+  expect(left.text.toString()).toEndWith('Keep me and my edit');
+  spliceHighlightInTextDoc(left, paper, {
+    ...highlight,
+    annotation: 'Updated',
+  });
+  expect(left.text.toString().match(/<!-- ziegel:hl:/g)).toHaveLength(1);
+  removeHighlightInTextDoc(left, highlight.id);
+  expect(left.text.toString()).toBe(
+    '# 📓\n\n## Highlights\n\n## Other\n\nKeep me and my edit',
+  );
+});
+
+test('Myers ingestion preserves unchanged CRDT ranges across Unicode edits', () => {
+  const left = new TextCrdtDoc('note');
+  left.text.insert(0, '🧱 blue MIDDLE green fin');
+  const right = new TextCrdtDoc('note');
+  right.import(left.exportSnapshot());
+  const base = right.versionVector();
+  applyTextDiffToLoroText(left.text, '🧱 red MIDDLE gold fin!');
+  right.text.insert('🧱 blue MID'.length, ' insert ');
+  const delta = right.exportUpdates(base);
+  right.import(left.exportUpdates(base));
+  left.import(delta);
+  expect(left.text.toString()).toBe('🧱 red MID insert DLE gold fin!');
+  expect(right.text.toString()).toBe(left.text.toString());
+});
+
+test('offline duplicates merge transitively with note text, author and collection assignments', () => {
+  const pdfSha256 = 'a'.repeat(64);
+  const papers = [
+    source('a', {
+      title: 'Unique A',
+      doi: '10.1234/sample',
+      notePath: 'notes/a.md',
+      collectionIds: ['one'],
+    }),
+    source('b', {
+      title: 'The Unique B',
+      doi: 'https://doi.org/10.1234/SAMPLE',
+      notePath: 'notes/b.md',
+      tags: ['tag'],
+      pdfSha256,
+      highlights: [{ ...highlight, sourceId: 'b' }],
+    }),
+    source('c', {
+      title: 'Unique C',
+      pdfSha256,
+      arxivId: '2401.12345v1',
+      collectionIds: ['two'],
+    }),
+    source('d', {
+      title: 'Unique D',
+      arxivId: 'https://arxiv.org/abs/2401.12345v2',
+    }),
+    source('e', { title: 'unique b' }),
+    source('f', { title: 'Distinct paper' }),
+    source('g', { title: 'Distinct second', citekey: 'smith2024b' }),
+  ];
+  const notes = new Map([
+    ['notes/a.md', { text: 'First note', noteCollectionIds: ['ideas'] }],
+    [
+      'notes/b.md',
+      {
+        text: formatHighlightBlock({ ...highlight, sourceId: 'b' }),
+        noteCollectionIds: ['drafts'],
+      },
+    ],
+  ]);
+  const merged = mergeOfflineSources(papers, notes);
+  expect(mergeOfflineSources([...papers].reverse(), notes)).toEqual(merged);
+  expect(merged.sources[0]).toMatchObject({
+    id: 'a',
+    collectionIds: ['one', 'two'],
+    tags: ['tag'],
+    highlights: [highlight],
+  });
+  expect(merged.notes.get('notes/a.md')).toMatchObject({
+    noteCollectionIds: ['drafts', 'ideas'],
+  });
+  expect(merged.notes.get('notes/a.md')?.text).toContain(
+    buildHighlightLink('a', 1, highlight.id),
+  );
+  expect(merged.notes.has('notes/b.md')).toBe(false);
+  expect(merged.renames).toEqual([
+    { sourceId: 'f', previous: 'smith2024', next: 'smith2024c' },
+  ]);
+});
+
+test('platform-agnostic package sources have no Node or Electron imports', async () => {
+  for (const folder of ['../../sync-protocol/src/', '../src/']) {
+    const root = new URL(folder, import.meta.url);
+    for await (const file of new Bun.Glob('**/*.ts').scan({
+      cwd: decodeURIComponent(root.pathname),
+    })) {
+      const text = await Bun.file(new URL(file, root)).text();
+      expect(text).not.toMatch(/['"](?:node:|electron(?:[/ '"]))/);
+    }
+  }
+});

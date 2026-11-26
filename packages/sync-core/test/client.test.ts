@@ -1,0 +1,455 @@
+import { expect, test } from 'bun:test';
+import {
+  decodeFrame,
+  encodeFrame,
+  type Frame,
+  META_DOC_ID,
+} from '@ziegel-app/sync-protocol';
+import {
+  type DurableDocument,
+  MetaCrdtDoc,
+  type OutboxEntry,
+  SyncClient,
+  type SyncState,
+  type SyncStorageAdapter,
+  TextCrdtDoc,
+} from '../src/index.js';
+import { project } from './data.js';
+
+const note = 'note';
+const key = (projectId: string, docId: string) =>
+  JSON.stringify([projectId, docId]);
+
+class MemoryStorage implements SyncStorageAdapter {
+  readonly documents = new Map<string, DurableDocument>();
+  readonly outbox = new Map<string, OutboxEntry[]>();
+  beforeSave?: (docId: string) => Promise<void>;
+
+  async loadDocument(projectId: string, docId: string) {
+    return this.documents.get(key(projectId, docId));
+  }
+
+  async saveDocument(projectId: string, docId: string, value: DurableDocument) {
+    await this.beforeSave?.(docId);
+    this.documents.set(key(projectId, docId), value);
+  }
+
+  async appendOutbox(projectId: string, entry: OutboxEntry) {
+    this.outbox.set(projectId, [...(this.outbox.get(projectId) ?? []), entry]);
+  }
+
+  async listOutbox(projectId: string) {
+    return [...(this.outbox.get(projectId) ?? [])];
+  }
+
+  async removeOutbox(projectId: string, id: string) {
+    this.outbox.set(
+      projectId,
+      (this.outbox.get(projectId) ?? []).filter(
+        (entry) => entry.clientOpId !== id,
+      ),
+    );
+  }
+}
+
+class Socket extends EventTarget {
+  binaryType: BinaryType = 'blob';
+  readyState = 0;
+  sent: Frame[] = [];
+  send(data: Uint8Array) {
+    this.sent.push(decodeFrame(data));
+  }
+  close() {
+    this.dispatchEvent(new Event('close'));
+  }
+  receive(...frames: Frame[]) {
+    for (const frame of frames)
+      this.dispatchEvent(
+        new MessageEvent('message', { data: encodeFrame(frame) }),
+      );
+  }
+  frames<T extends Frame['type']>(type: T): Frame<T>[] {
+    return this.sent.filter((frame): frame is Frame<T> => frame.type === type);
+  }
+}
+
+function harness(storage = new MemoryStorage()) {
+  const sockets: Socket[] = [];
+  const projected: string[] = [];
+  const states: SyncState[] = [];
+  const errors: unknown[] = [];
+  const client = new SyncClient({
+    projectId: project.meta.id,
+    clientId: 'test-client',
+    appVersion: '0.1.0',
+    storage,
+    openSocket: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket;
+    },
+    onState: (state) => states.push(state),
+    onDocument: (id) => projected.push(id),
+    onError: (error) => errors.push(error),
+  });
+  return { client, storage, sockets, states, errors, projected };
+}
+
+async function until(predicate: () => boolean) {
+  const deadline = Date.now() + 2000;
+  while (!predicate() && Date.now() < deadline) await Bun.sleep(2);
+  expect(predicate()).toBe(true);
+}
+
+const welcome: Frame<'welcome'> = {
+  type: 'welcome',
+  wireVersion: 1,
+  loroFormatVersion: 1,
+  encryption: 'none',
+  epoch: 1,
+  role: 'editor',
+  projectId: project.meta.id,
+  serverTime: 1,
+  limits: { maxFrameBytes: 100_000, maxBlobBytes: 100_000 },
+};
+const snapshot = (
+  docId: string,
+  cutoffSeq: number,
+  payload: Uint8Array,
+): Frame<'snapshot'> => ({
+  type: 'snapshot',
+  encryption: 'none',
+  epoch: 1,
+  docId,
+  cutoffSeq,
+  payload,
+});
+const update = (
+  docId: string,
+  seq: number,
+  payload: Uint8Array,
+  clientOpId = 'remote',
+): Frame<'update'> => ({
+  type: 'update',
+  encryption: 'none',
+  epoch: 1,
+  docId,
+  seq,
+  payload,
+  clientOpId,
+});
+const done = (docId: string, highWaterSeq: number): Frame<'catchup_done'> => ({
+  type: 'catchup_done',
+  docId,
+  highWaterSeq,
+});
+
+async function connect(
+  h: ReturnType<typeof harness>,
+  options: Partial<Frame<'welcome'>> = {},
+) {
+  h.client.start();
+  await until(() => h.sockets.length > 0);
+  await Promise.resolve();
+  const socket = h.sockets.at(-1);
+  if (!socket) throw new Error('Missing socket');
+  socket.dispatchEvent(new Event('open'));
+  expect(socket.frames('hello')).toHaveLength(1);
+  socket.receive({ ...welcome, ...options });
+  return socket;
+}
+
+async function catchUpMeta(socket: Socket, meta: MetaCrdtDoc, afterSeq = 0) {
+  await until(() =>
+    socket.frames('subscribe').some((frame) => frame.docId === META_DOC_ID),
+  );
+  expect(socket.frames('subscribe')[0].afterSeq).toBe(afterSeq);
+  if (afterSeq === 0)
+    socket.receive(snapshot(META_DOC_ID, 1, meta.exportSnapshot()));
+  socket.receive(done(META_DOC_ID, 1));
+}
+
+test('catches up server metadata before flushing or projecting, and fences newer schemas', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const base = meta.versionVector();
+  meta.setProjectMeta({ name: 'My offline edit' });
+  await h.client.enqueue(META_DOC_ID, meta.exportUpdates(base), 'offline');
+  const serverMeta = MetaCrdtDoc.bootstrap(project, []);
+  const serverBase = serverMeta.versionVector();
+  try {
+    const socket = await connect(h);
+    await until(() => socket.frames('subscribe').length === 1);
+    socket.receive(snapshot(META_DOC_ID, 1, serverMeta.exportSnapshot()));
+    await until(
+      () =>
+        h.storage.documents.get(key(welcome.projectId, META_DOC_ID))?.seq === 1,
+    );
+    expect(h.client.state.status).toBe('catching-up');
+    expect(socket.frames('update')).toHaveLength(0);
+    expect(h.projected).toEqual([]);
+    serverMeta.meta.set('appSchemaVersion', 2);
+    socket.receive(
+      update(META_DOC_ID, 2, serverMeta.exportUpdates(serverBase)),
+      done(META_DOC_ID, 2),
+    );
+    await until(() => h.client.state.status === 'fenced-update-required');
+    expect(socket.frames('update')).toHaveLength(0);
+    expect(h.projected).toEqual([]);
+    expect(
+      (await h.storage.listOutbox(welcome.projectId)).map(
+        (entry) => entry.clientOpId,
+      ),
+    ).toEqual(['offline']);
+  } finally {
+    h.client.stop();
+  }
+});
+
+test('live schema fencing persists the cursor but suppresses projection and further writes', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => h.projected.length === 1);
+    const base = meta.versionVector();
+    meta.meta.set('appSchemaVersion', 2);
+    socket.receive(update(META_DOC_ID, 2, meta.exportUpdates(base)));
+    await until(() => h.client.state.status === 'fenced-update-required');
+    expect(h.projected).toEqual([META_DOC_ID]);
+    await until(
+      () =>
+        h.storage.documents.get(key(welcome.projectId, META_DOC_ID))?.seq === 2,
+    );
+    await expect(
+      h.client.enqueue(META_DOC_ID, meta.exportUpdates(base)),
+    ).rejects.toThrow('fenced');
+    expect(socket.frames('update')).toHaveLength(0);
+  } finally {
+    h.client.stop();
+  }
+});
+
+test('wire and Loro compatibility are checked before any subscription', async () => {
+  for (const options of [{ wireVersion: 2 }, { loroFormatVersion: 2 }]) {
+    const h = harness();
+    try {
+      const socket = await connect(h, options);
+      await until(() => h.client.state.status === 'fenced-update-required');
+      expect(socket.frames('subscribe')).toHaveLength(0);
+    } finally {
+      h.client.stop();
+    }
+  }
+});
+
+test('persists cursors only after durable contiguity and resumes after a gap', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const base = meta.versionVector();
+  meta.setProjectMeta({ name: 'Changed' });
+  let release: (() => void) | undefined;
+  let entered = false;
+  h.storage.beforeSave = async () => {
+    entered = true;
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  };
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => entered);
+    expect(h.projected).toEqual([]);
+    expect(
+      await h.storage.loadDocument(welcome.projectId, META_DOC_ID),
+    ).toBeUndefined();
+    release?.();
+    await until(() => h.client.state.status === 'ready');
+    socket.receive(update(META_DOC_ID, 3, meta.exportUpdates(base)));
+    await until(() => h.errors.length === 1);
+    expect(String(h.errors[0])).toContain('sequence gap');
+    expect(
+      (await h.storage.loadDocument(welcome.projectId, META_DOC_ID))?.seq,
+    ).toBe(1);
+    await until(() => h.sockets.length === 2);
+    const reconnect = h.sockets[1];
+    reconnect.dispatchEvent(new Event('open'));
+    reconnect.receive(welcome);
+    await catchUpMeta(reconnect, meta, 1);
+    await until(() => h.projected.length === 2);
+  } finally {
+    release?.();
+    h.client.stop();
+  }
+});
+
+test('lazy subscriptions, role downgrade, and revocation preserve unsent edits', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const local = new TextCrdtDoc(note);
+  local.text.insert(0, 'retained');
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => h.client.state.status === 'ready');
+    expect(socket.frames('subscribe').map((frame) => frame.docId)).toEqual([
+      META_DOC_ID,
+    ]);
+    await h.client.subscribe(note);
+    socket.receive(done(note, 0), { type: 'role_changed', role: 'viewer' });
+    await until(() =>
+      h.states.some(
+        (state) => state.status === 'ready' && state.role === 'viewer',
+      ),
+    );
+    await h.client.enqueue(note, local.exportUpdates(), 'viewer-edit');
+    expect(socket.frames('update')).toHaveLength(0);
+    await h.client.unsubscribe(note);
+    expect(socket.frames('unsubscribe')).toEqual([
+      { type: 'unsubscribe', docId: note },
+    ]);
+    socket.receive({ type: 'revoked', reason: 'Removed' });
+    await until(() => h.client.state.status === 'revoked');
+    const reconstructed = (await h.client.loadLocalDocument(
+      note,
+    )) as TextCrdtDoc;
+    expect(reconstructed.text.toString()).toBe('retained');
+    expect(await h.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+  } finally {
+    h.client.stop();
+  }
+});
+
+test('offline edits and idempotent retries converge across history-preserving server compaction', async () => {
+  const a = harness();
+  const b = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const server = new TextCrdtDoc(note);
+  server.text.insert(0, 'Shared');
+  const initial = server.exportSnapshot();
+  for (const h of [a, b]) {
+    await h.storage.saveDocument(welcome.projectId, note, {
+      epoch: 1,
+      seq: 1,
+      snapshot: initial,
+    });
+    await h.client.subscribe(note);
+  }
+  const aLocal = (await a.client.loadLocalDocument(note)) as TextCrdtDoc;
+  const bLocal = (await b.client.loadLocalDocument(note)) as TextCrdtDoc;
+  const base = aLocal.versionVector();
+  aLocal.text.insert(0, 'A ');
+  bLocal.text.insert(bLocal.text.length, ' B');
+  await a.client.enqueue(note, aLocal.exportUpdates(base), 'offline-a');
+  await b.client.enqueue(note, bLocal.exportUpdates(base), 'online-b');
+  try {
+    const bSocket = await connect(b);
+    await catchUpMeta(bSocket, meta);
+    await until(() =>
+      bSocket
+        .frames('subscribe')
+        .some((frame) => frame.docId === note && frame.afterSeq === 1),
+    );
+    bSocket.receive(done(note, 1));
+    await until(() => bSocket.frames('update').length === 1);
+    const bEdit = bSocket.frames('update')[0];
+    server.import(bEdit.payload);
+    bSocket.receive({
+      type: 'ack',
+      docId: note,
+      seq: 2,
+      clientOpId: bEdit.clientOpId,
+      duplicate: false,
+    });
+    // ACK can precede the echo. Simulate losing the connection and ACK's in-memory receipt.
+    await b.client.subscribe(note);
+    expect(await b.storage.listOutbox(welcome.projectId)).toHaveLength(1);
+    b.client.stop();
+    const compacted = server.exportSnapshot();
+
+    const aSocket = await connect(a);
+    await catchUpMeta(aSocket, meta);
+    await until(() =>
+      aSocket.frames('subscribe').some((frame) => frame.docId === note),
+    );
+    aSocket.receive(snapshot(note, 2, compacted), done(note, 2));
+    await until(() => aSocket.frames('update').length === 1);
+    const aEdit = aSocket.frames('update')[0];
+    expect(aEdit.clientOpId).toBe('offline-a');
+    expect(aEdit.seq).toBe(0);
+    server.import(aEdit.payload);
+    const committed = update(note, 3, aEdit.payload, aEdit.clientOpId);
+    aSocket.receive(committed, {
+      type: 'ack',
+      docId: note,
+      seq: 3,
+      clientOpId: aEdit.clientOpId,
+      duplicate: false,
+    });
+
+    b.sockets.length = 0;
+    const bReconnect = await connect(b);
+    await catchUpMeta(bReconnect, meta, 1);
+    await until(() =>
+      bReconnect.frames('subscribe').some((frame) => frame.docId === note),
+    );
+    bReconnect.receive(snapshot(note, 2, compacted), committed, done(note, 3));
+    await until(() => bReconnect.frames('update').length === 1);
+    expect(bReconnect.frames('update')[0].clientOpId).toBe('online-b');
+    bReconnect.receive({
+      type: 'ack',
+      docId: note,
+      seq: 2,
+      clientOpId: 'online-b',
+      duplicate: true,
+    });
+    for (const h of [a, b]) {
+      await until(() => h.storage.outbox.get(welcome.projectId)?.length === 0);
+      const local = (await h.client.loadLocalDocument(note)) as TextCrdtDoc;
+      expect(local.text.toString()).toBe('A Shared B');
+      expect((await h.storage.loadDocument(welcome.projectId, note))?.seq).toBe(
+        3,
+      );
+    }
+    expect(server.text.toString()).toBe('A Shared B');
+  } finally {
+    a.client.stop();
+    b.client.stop();
+  }
+});
+
+test('new projects validate bootstrap metadata before publishing any text', async () => {
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  for (const schema of [1, 2]) {
+    meta.meta.set('appSchemaVersion', schema);
+    const h = harness();
+    const text = new TextCrdtDoc(note);
+    text.text.insert(0, 'First note');
+    await h.client.enqueue(note, text.exportUpdates(), 'initial-text');
+    await h.client.enqueue(META_DOC_ID, meta.exportUpdates(), 'initial-meta');
+    try {
+      const socket = await connect(h);
+      await until(() => socket.frames('subscribe').length === 1);
+      socket.receive(done(META_DOC_ID, 0));
+      if (schema === 2) {
+        await until(() => h.client.state.status === 'fenced-update-required');
+        expect(socket.frames('update')).toHaveLength(0);
+        continue;
+      }
+      await until(() => socket.frames('update').length === 1);
+      expect(socket.frames('update')[0].docId).toBe(META_DOC_ID);
+      socket.receive(done(note, 0));
+      await h.client.subscribe(note);
+      expect(socket.frames('update')).toHaveLength(1);
+      socket.receive(
+        update(META_DOC_ID, 1, meta.exportUpdates(), 'initial-meta'),
+      );
+      await until(() => socket.frames('update').length === 2);
+      expect(socket.frames('update')[1].docId).toBe(note);
+    } finally {
+      h.client.stop();
+    }
+  }
+});

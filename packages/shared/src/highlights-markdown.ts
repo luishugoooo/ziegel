@@ -150,6 +150,10 @@ export function syncSourceNoteMetadata(
   return lines.join('');
 }
 
+export interface HighlightMarkdownEdit extends Span {
+  text: string;
+}
+
 interface Span {
   start: number;
   end: number;
@@ -231,31 +235,59 @@ export function upsertHighlightInMarkdown(
   source: SourceItem,
   highlight: PdfHighlight,
 ): string {
+  const edit = highlightUpsertEdit(markdown, source, highlight);
+  return markdown.slice(0, edit.start) + edit.text + markdown.slice(edit.end);
+}
+
+export function highlightUpsertEdit(
+  markdown: string,
+  source: SourceItem,
+  highlight: PdfHighlight,
+): HighlightMarkdownEdit {
   const note = markdown || createSourceNoteTemplate(source);
   const { block, insertion } = inspectMarkdown(note, highlight.id);
   const eol = note.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const formatted = formatHighlightBlock(highlight).replace(/\n/g, eol);
-  if (block)
-    return note.slice(0, block.start) + formatted + note.slice(block.end);
+  if (block) return { ...block, text: formatted };
   const before = note.slice(0, insertion);
   const after = note.slice(insertion);
   const trailingBreaks =
     before.match(/(?:(?:\r\n|\r|\n)[ \t]*)+$/)?.[0].match(/\r\n|\r|\n/g)
       ?.length ?? 0;
   const gap = before ? eol.repeat(Math.max(0, 2 - trailingBreaks)) : '';
-  return before + gap + formatted + eol + (after ? eol + after : '');
+  return markdown
+    ? {
+        start: insertion,
+        end: insertion,
+        text: gap + formatted + eol + (after ? eol : ''),
+      }
+    : {
+        start: 0,
+        end: 0,
+        text: before + gap + formatted + eol + (after ? eol + after : ''),
+      };
 }
 
 export function removeHighlightFromMarkdown(
   markdown: string,
   highlightId: string,
 ): string {
+  const edit = highlightRemovalEdit(markdown, highlightId);
+  return edit
+    ? markdown.slice(0, edit.start) + markdown.slice(edit.end)
+    : markdown;
+}
+
+export function highlightRemovalEdit(
+  markdown: string,
+  highlightId: string,
+): HighlightMarkdownEdit | undefined {
   const { block } = inspectMarkdown(markdown, highlightId);
-  if (!block) return markdown;
+  if (!block) return undefined;
   const before = markdown.slice(0, block.start);
   let after = markdown.slice(block.end).replace(/^(?:\r\n|\n|\r)/, '');
   if (/(?:\r\n|\n|\r(?!\n))[ \t]*(?:\r\n|\n|\r)$/.test(before)) {
     after = after.replace(/^[ \t]*(?:\r\n|\n|\r)/, '');
   }
-  return before + after;
+  return { start: block.start, end: markdown.length - after.length, text: '' };
 }

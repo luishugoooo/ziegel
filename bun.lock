@@ -65,6 +65,19 @@
         "parse5": "^8.1.1",
       },
     },
+    "packages/sync-core": {
+      "name": "@ziegel/sync-core",
+      "version": "0.1.0",
+      "dependencies": {
+        "@ziegel-app/sync-protocol": "workspace:*",
+        "@ziegel/shared": "workspace:*",
+        "loro-crdt": "^1.19.1",
+      },
+    },
+    "packages/sync-protocol": {
+      "name": "@ziegel-app/sync-protocol",
+      "version": "0.1.0",
+    },
   },
   "trustedDependencies": [
     "electron",
@@ -363,11 +376,15 @@
 
     "@xmldom/xmldom": ["@xmldom/xmldom@0.8.15", "", {}, "sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA=="],
 
+    "@ziegel-app/sync-protocol": ["@ziegel-app/sync-protocol@workspace:packages/sync-protocol"],
+
     "@ziegel/desktop": ["@ziegel/desktop@workspace:apps/desktop"],
 
     "@ziegel/extension": ["@ziegel/extension@workspace:apps/extension"],
 
     "@ziegel/shared": ["@ziegel/shared@workspace:packages/shared"],
+
+    "@ziegel/sync-core": ["@ziegel/sync-core@workspace:packages/sync-core"],
 
     "abbrev": ["abbrev@4.0.0", "", {}, "sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA=="],
 
@@ -700,6 +717,8 @@
     "locate-character": ["locate-character@3.0.0", "", {}, "sha512-SW13ws7BjaeJ6p7Q6CO2nchbYEc3X3J6WrmTTDto7yMPqVSZTUyY5Tjbid+Ab8gLnATtygYtiDIJGQRRn2ZOiA=="],
 
     "lodash": ["lodash@4.18.1", "", {}, "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q=="],
+
+    "loro-crdt": ["loro-crdt@1.19.1", "", {}, "sha512-i0CO94+fJEbmdsl2FrJQXmH/5MzvsTmzH8nrHK6BU0IZSZlbnFaWQ7nzZPKAGxUW3avTzxCVN8w1MJ6lrtIkmQ=="],
 
     "lowercase-keys": ["lowercase-keys@2.0.0", "", {}, "sha512-tqNXrS78oMOE73NMxK4EMLQsQowWf8jKooH9g7xPavRT706R6bkQJ6DY2Te7QukaZsulxa30wQ7bk0pm4XiHmA=="],
 

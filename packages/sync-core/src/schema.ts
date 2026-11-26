@@ -1,0 +1,286 @@
+import type {
+  Collection,
+  PdfHighlight,
+  ProjectData,
+  ProjectMeta,
+  SourceItem,
+} from '@ziegel/shared';
+import { META_DOC_ID } from '@ziegel-app/sync-protocol';
+import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
+import { SyncDocument } from './document.js';
+import { isLogicalName, isManifestPath, sourceFilePath } from './paths.js';
+
+export const CURRENT_APP_SCHEMA_VERSION = 1;
+export const MAX_SUPPORTED_APP_SCHEMA_VERSION = 1;
+
+export type ManifestEntry = { docId: string; name: string } & (
+  | { kind: 'folder' | 'text' }
+  | { kind: 'blob'; blobId: string; sizeBytes?: number }
+);
+type BootstrapEntry =
+  | (Omit<Extract<ManifestEntry, { kind: 'blob' }>, 'name'> & { path: string })
+  | { path: string; docId: string; kind: 'folder' | 'text' };
+type CollectionTree = 'collections' | 'noteCollections';
+
+function setFields(map: LoroMap, fields: object): void {
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) map.delete(key);
+    else map.set(key, value);
+  }
+}
+
+function changeMembership(
+  parent: LoroMap,
+  field: string,
+  id: string,
+  present: boolean,
+): void {
+  if (!id) throw new Error('Empty collection ID');
+  const memberships = parent.ensureMergeableMap(field);
+  const additions = parent.ensureMergeableMap(`${field}Adds`);
+  const tags = additions.ensureMergeableMap(id);
+  if (present) {
+    memberships.set(id, true);
+    tags.set(crypto.randomUUID(), true);
+  } else {
+    memberships.delete(id);
+    // Remove only additions visible to this replica. Concurrent additions
+    // survive even when the direct membership key loses its LWW conflict.
+    tags.clear();
+  }
+}
+
+export function readMemberships(parent: LoroMap, field: string): string[] {
+  const memberships = parent.get(field);
+  const additions = parent.get(`${field}Adds`);
+  const ids = new Set<string>(
+    memberships instanceof LoroMap
+      ? memberships.keys().filter((id) => memberships.get(id) === true)
+      : [],
+  );
+  if (additions instanceof LoroMap) {
+    for (const id of additions.keys()) {
+      const tags = additions.get(id);
+      if (
+        tags instanceof LoroMap &&
+        tags.values().some((value) => value === true)
+      )
+        ids.add(id);
+      else ids.delete(id);
+    }
+  }
+  return [...ids].sort();
+}
+
+export class MetaCrdtDoc extends SyncDocument {
+  readonly meta = this.loro.getMap('meta');
+  readonly collections = this.loro.getTree('collections');
+  readonly noteCollections = this.loro.getTree('noteCollections');
+  readonly manifest = this.loro.getTree('manifest');
+  readonly sources = this.loro.getMap('sources');
+  readonly highlights = this.loro.getMap('highlights');
+
+  constructor() {
+    super(META_DOC_ID);
+  }
+
+  get appSchemaVersion(): unknown {
+    return this.meta.get('appSchemaVersion');
+  }
+
+  setProjectMeta(fields: Partial<ProjectMeta>): void {
+    setFields(this.meta, fields);
+  }
+
+  createCollection(
+    tree: CollectionTree,
+    collection: Omit<Collection, 'parentId'>,
+    parent?: TreeID,
+  ): TreeID {
+    const node = this[tree].createNode(parent);
+    setFields(node.data, collection);
+    return node.id;
+  }
+
+  renameCollection(tree: CollectionTree, id: TreeID, name: string): void {
+    nodeData(this[tree], id).set('name', name);
+  }
+
+  moveCollection(tree: CollectionTree, id: TreeID, parent?: TreeID): void {
+    this[tree].move(id, parent);
+  }
+
+  deleteCollection(tree: CollectionTree, id: TreeID): void {
+    this[tree].delete(id);
+  }
+
+  createManifestEntry(entry: ManifestEntry, parent?: TreeID): TreeID {
+    if (
+      !isLogicalName(entry.name) ||
+      !isLogicalName(entry.docId) ||
+      entry.docId === META_DOC_ID
+    ) {
+      throw new Error('Invalid manifest name or document ID');
+    }
+    const node = this.manifest.createNode(parent);
+    setFields(node.data, entry);
+    return node.id;
+  }
+
+  renameManifestEntry(id: TreeID, name: string): void {
+    if (!isLogicalName(name)) throw new Error('Invalid manifest name');
+    nodeData(this.manifest, id).set('name', name);
+  }
+
+  moveManifestEntry(id: TreeID, parent?: TreeID): void {
+    this.manifest.move(id, parent);
+  }
+
+  deleteManifestEntry(id: TreeID): void {
+    this.manifest.delete(id);
+  }
+
+  setManifestBlob(id: TreeID, blobId: string, sizeBytes?: number): void {
+    const data = nodeData(this.manifest, id);
+    if (data.get('kind') !== 'blob')
+      throw new Error('Expected blob manifest node');
+    // Store the reference as one register so concurrent replacements keep the size with its blob.
+    data.set('blob', { blobId, sizeBytes: sizeBytes ?? null });
+  }
+
+  setNoteMembership(id: TreeID, collectionId: string, present: boolean): void {
+    const node = nodeData(this.manifest, id);
+    if (node.get('kind') !== 'text')
+      throw new Error('Expected text manifest node');
+    changeMembership(node, 'noteCollectionIds', collectionId, present);
+  }
+
+  setSource(source: Omit<SourceItem, 'highlights' | 'collectionIds'>): void {
+    if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
+    const { id, ...fields } = source;
+    setFields(this.sources.ensureMergeableMap(id), fields);
+  }
+
+  setSourceDocuments(
+    sourceId: string,
+    fields: { noteDocId?: string; pdfDocId?: string },
+  ): void {
+    const source = this.sources.get(sourceId);
+    if (!(source instanceof LoroMap)) throw new Error('Unknown source');
+    setFields(source, fields);
+  }
+
+  setSourceMembership(
+    sourceId: string,
+    collectionId: string,
+    present: boolean,
+  ): void {
+    const source = this.sources.get(sourceId);
+    if (!(source instanceof LoroMap)) throw new Error('Unknown source');
+    changeMembership(source, 'collectionIds', collectionId, present);
+  }
+
+  deleteSource(id: string): void {
+    this.sources.delete(id);
+  }
+
+  setHighlight(highlight: PdfHighlight): void {
+    this.highlights.set(highlight.id, highlight);
+  }
+
+  deleteHighlight(id: string): void {
+    this.highlights.delete(id);
+  }
+
+  static bootstrap(
+    project: ProjectData,
+    files: readonly BootstrapEntry[],
+  ): MetaCrdtDoc {
+    const doc = new MetaCrdtDoc();
+    doc.setProjectMeta(project.meta);
+    doc.meta.set('appSchemaVersion', CURRENT_APP_SCHEMA_VERSION);
+    for (const tree of ['collections', 'noteCollections'] as const) {
+      const pending = new Map(
+        project[tree].map((collection) => [collection.id, collection]),
+      );
+      const created = new Map<string, TreeID>();
+      while (pending.size) {
+        const before = pending.size;
+        for (const { parentId, ...collection } of pending.values()) {
+          if (parentId && !created.has(parentId)) continue;
+          created.set(
+            collection.id,
+            doc.createCollection(
+              tree,
+              collection,
+              parentId ? created.get(parentId) : undefined,
+            ),
+          );
+          pending.delete(collection.id);
+        }
+        if (before === pending.size)
+          throw new Error('Missing or cyclic collection parent');
+      }
+    }
+
+    const nodes = new Map<
+      string,
+      { id: TreeID; docId: string; kind: ManifestEntry['kind'] }
+    >();
+    const entries = new Map(files.map((file) => [file.path, file]));
+    for (const { path } of files) {
+      if (!isManifestPath(path))
+        throw new Error(`Invalid manifest path: ${path}`);
+      let parent = path.split('/').slice(0, -1).join('/');
+      while (parent && !entries.has(parent)) {
+        entries.set(parent, {
+          path: parent,
+          kind: 'folder',
+          docId: crypto.randomUUID(),
+        });
+        parent = parent.split('/').slice(0, -1).join('/');
+      }
+    }
+    const usedIds = new Set<string>();
+    for (const [path, { path: _, ...file }] of [...entries].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    )) {
+      const segments = path.split('/');
+      const name = segments.pop() ?? '';
+      const parent = nodes.get(segments.join('/'));
+      if (
+        (!parent && file.kind !== 'folder') ||
+        (parent && parent.kind !== 'folder') ||
+        usedIds.has(file.docId)
+      ) {
+        throw new Error(`Invalid manifest file tree: ${path}`);
+      }
+      usedIds.add(file.docId);
+      const id = doc.createManifestEntry({ ...file, name }, parent?.id);
+      nodes.set(path, { id, docId: file.docId, kind: file.kind });
+      if (file.kind === 'text' && path.startsWith('notes/')) {
+        for (const collectionId of project.noteCollectionIds[path] ?? [])
+          doc.setNoteMembership(id, collectionId, true);
+      }
+    }
+    for (const { highlights, collectionIds, ...source } of project.sources) {
+      doc.setSource(source);
+      doc.setSourceDocuments(source.id, {
+        noteDocId: source.notePath
+          ? nodes.get(source.notePath)?.docId
+          : undefined,
+        pdfDocId: source.pdfPath ? nodes.get(source.pdfPath)?.docId : undefined,
+      });
+      for (const id of collectionIds)
+        doc.setSourceMembership(source.id, id, true);
+      for (const highlight of highlights) doc.setHighlight(highlight);
+    }
+    return doc;
+  }
+}
+
+function nodeData(tree: LoroTree, id: TreeID): LoroMap {
+  const node = tree.getNodeByID(id);
+  if (!node || node.isDeleted()) throw new Error('Unknown tree node');
+  return node.data;
+}

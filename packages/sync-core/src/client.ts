@@ -1,0 +1,555 @@
+import {
+  DEFAULT_MAX_FRAME_BYTES,
+  decodeFrame,
+  encodeFrame,
+  type Frame,
+  FrameCompatibilityError,
+  LORO_BINARY_FORMAT_VERSION,
+  META_DOC_ID,
+  type ProjectRole,
+  SUPPORTED_ENCRYPTION_MODES,
+  SUPPORTED_LORO_BINARY_FORMAT_VERSIONS,
+  WIRE_PROTOCOL_VERSION,
+} from '@ziegel-app/sync-protocol';
+import type {
+  DurableDocument,
+  OutboxEntry,
+  SyncSocket,
+  SyncStorageAdapter,
+  WebSocketFactory,
+} from './adapters.js';
+import type { SyncDocument } from './document.js';
+import { isSupportedAppSchema } from './projection.js';
+import { MetaCrdtDoc } from './schema.js';
+import { TextCrdtDoc } from './text-doc.js';
+
+export type SyncState =
+  | { status: 'idle' | 'connecting' | 'backoff' | 'catching-up' }
+  | { status: 'ready'; role: ProjectRole }
+  | { status: 'fenced-update-required' | 'revoked' | 'failed'; reason: string };
+
+export interface SyncClientOptions {
+  projectId: string;
+  clientId: string;
+  appVersion: string;
+  storage: SyncStorageAdapter;
+  openSocket: WebSocketFactory;
+  onState?: (state: SyncState) => void;
+  /** A durable server snapshot for the local replica. Import into the local document
+   * (including outbox edits) before projecting it to disk. */
+  onDocument?: (docId: string, snapshot: Uint8Array) => void;
+  onEphemeral?: (docId: string, payload: Uint8Array) => void;
+  onError?: (error: unknown) => void;
+}
+
+interface Subscription {
+  document: SyncDocument;
+  seq: number;
+  caughtUp: boolean;
+}
+
+interface Connection {
+  abort: AbortController;
+  socket?: SyncSocket;
+  welcome?: Frame<'welcome'>;
+  subscriptions: Map<string, Subscription>;
+  inFlight: Map<string, string>;
+  receipts: Map<string, { docId: string; seq: number }>;
+  operationTimers: Map<string, ReturnType<typeof setTimeout>>;
+  deadline?: ReturnType<typeof setTimeout>;
+}
+
+function makeDocument(docId: string): SyncDocument {
+  return docId === META_DOC_ID ? new MetaCrdtDoc() : new TextCrdtDoc(docId);
+}
+
+export class SyncClient {
+  private currentState: SyncState = { status: 'idle' };
+  private connection?: Connection;
+  private desired = new Set<string>([META_DOC_ID]);
+  private queue: Promise<unknown> = Promise.resolve();
+  private retry?: ReturnType<typeof setTimeout>;
+  private failures = 0;
+
+  constructor(private readonly options: SyncClientOptions) {}
+
+  get state(): SyncState {
+    return this.currentState;
+  }
+
+  start(): void {
+    if (this.state.status === 'idle') this.connect();
+  }
+
+  stop(): void {
+    if (this.retry !== undefined) clearTimeout(this.retry);
+    this.retry = undefined;
+    this.disconnect();
+    this.publish({ status: 'idle' });
+  }
+
+  subscribe(docId: string): Promise<void> {
+    this.desired.add(docId);
+    return this.serialize(async () => {
+      const connection = this.connection;
+      if (connection && this.state.status === 'ready')
+        await this.openDocument(connection, docId);
+    });
+  }
+
+  unsubscribe(docId: string): Promise<void> {
+    if (docId === META_DOC_ID) return Promise.resolve();
+    this.desired.delete(docId);
+    return this.serialize(async () => {
+      const connection = this.connection;
+      if (connection && this.state.status === 'ready')
+        await this.flush(connection);
+    });
+  }
+
+  /** The caller can acknowledge a local edit once its delta has been queued durably. */
+  enqueue(
+    docId: string,
+    payload: Uint8Array,
+    clientOpId: string = crypto.randomUUID(),
+  ): Promise<string> {
+    const entry = { docId, clientOpId, payload: payload.slice() };
+    return this.serialize(async () => {
+      if (
+        this.state.status === 'fenced-update-required' ||
+        this.state.status === 'revoked'
+      ) {
+        throw new Error('Sync project is fenced or revoked');
+      }
+      await this.options.storage.appendOutbox(this.options.projectId, entry);
+      const connection = this.connection;
+      if (connection && this.state.status === 'ready') {
+        try {
+          await this.flush(connection);
+        } catch (error) {
+          this.reconnect(connection, error);
+        }
+      }
+      return clientOpId;
+    });
+  }
+
+  /** Reconstructs the local replica, including edits queued before a restart. */
+  loadLocalDocument(docId: string): Promise<SyncDocument> {
+    return this.serialize(async () => {
+      const document = makeDocument(docId);
+      const record = await this.options.storage.loadDocument(
+        this.options.projectId,
+        docId,
+      );
+      if (record) document.import(record.snapshot);
+      for (const entry of await this.options.storage.listOutbox(
+        this.options.projectId,
+      )) {
+        if (entry.docId === docId) document.import(entry.payload);
+      }
+      return document;
+    });
+  }
+
+  sendEphemeral(docId: string, payload: Uint8Array): void {
+    const connection = this.connection;
+    if (
+      connection &&
+      this.state.status === 'ready' &&
+      connection.subscriptions.get(docId)?.caughtUp
+    ) {
+      this.send(connection, { type: 'ephemeral', docId, payload });
+    }
+  }
+
+  private publish(state: SyncState): void {
+    this.currentState = state;
+    this.options.onState?.(state);
+  }
+
+  private serialize<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(action);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  private connect(): void {
+    const connection: Connection = {
+      abort: new AbortController(),
+      subscriptions: new Map(),
+      inFlight: new Map(),
+      receipts: new Map(),
+      operationTimers: new Map(),
+    };
+    this.connection = connection;
+    this.publish({ status: 'connecting' });
+    connection.deadline = setTimeout(
+      () => this.reconnect(connection, new Error('Sync handshake timed out')),
+      30_000,
+    );
+    void this.open(connection).catch((error) =>
+      this.reconnect(connection, error),
+    );
+  }
+
+  private async open(connection: Connection): Promise<void> {
+    const socket = await this.options.openSocket(
+      this.options.projectId,
+      connection.abort.signal,
+    );
+    if (this.connection !== connection) {
+      socket.close();
+      return;
+    }
+    connection.socket = socket;
+    socket.binaryType = 'arraybuffer';
+    const hello = () => {
+      if (this.connection !== connection) return;
+      try {
+        this.send(connection, {
+          type: 'hello',
+          wireVersion: WIRE_PROTOCOL_VERSION,
+          loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
+          supportedEncryption: [...SUPPORTED_ENCRYPTION_MODES],
+          clientId: this.options.clientId,
+          appVersion: this.options.appVersion,
+        });
+      } catch (error) {
+        this.reconnect(connection, error);
+      }
+    };
+    socket.addEventListener('message', (event) => {
+      void this.serialize(async () => {
+        if (this.connection !== connection) return;
+        try {
+          const data: unknown = event.data;
+          if (!(data instanceof ArrayBuffer) && !(data instanceof Uint8Array))
+            throw new Error('Expected binary frame');
+          const frame = decodeFrame(
+            data instanceof Uint8Array ? data : new Uint8Array(data),
+            Math.min(
+              connection.welcome?.limits.maxFrameBytes ??
+                DEFAULT_MAX_FRAME_BYTES,
+              DEFAULT_MAX_FRAME_BYTES,
+            ),
+          );
+          await this.receive(connection, frame);
+        } catch (error) {
+          if (error instanceof FrameCompatibilityError)
+            this.fence(error.message);
+          else this.reconnect(connection, error);
+        }
+      });
+    });
+    socket.addEventListener('close', () => this.reconnect(connection));
+    socket.addEventListener('error', () =>
+      this.reconnect(connection, new Error('WebSocket error')),
+    );
+    if (socket.readyState === 1) hello();
+    else if (socket.readyState === 0)
+      socket.addEventListener('open', hello, { once: true });
+    else
+      this.reconnect(
+        connection,
+        new Error('Socket closed during connection setup'),
+      );
+  }
+
+  private disconnect(): void {
+    const connection = this.connection;
+    this.connection = undefined;
+    if (!connection) return;
+    clearTimeout(connection.deadline);
+    for (const timer of connection.operationTimers.values())
+      clearTimeout(timer);
+    connection.abort.abort();
+    connection.socket?.close();
+  }
+
+  private reconnect(connection: Connection, error?: unknown): void {
+    if (this.connection !== connection) return;
+    this.disconnect();
+    if (error !== undefined) this.options.onError?.(error);
+    const delay = Math.min(30_000, 250 * 2 ** Math.min(this.failures++, 8));
+    this.retry = setTimeout(
+      () => {
+        this.retry = undefined;
+        this.connect();
+      },
+      delay * (0.5 + Math.random() * 0.5),
+    );
+    this.publish({ status: 'backoff' });
+  }
+
+  private fence(reason: string): void {
+    this.disconnect();
+    this.publish({ status: 'fenced-update-required', reason });
+  }
+
+  private send(connection: Connection, frame: Frame): void {
+    if (this.connection !== connection) return;
+    connection.socket?.send(
+      encodeFrame(
+        frame,
+        Math.min(
+          connection.welcome?.limits.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES,
+          DEFAULT_MAX_FRAME_BYTES,
+        ),
+      ),
+    );
+  }
+
+  private async openDocument(
+    connection: Connection,
+    docId: string,
+  ): Promise<void> {
+    if (connection.subscriptions.has(docId) || this.connection !== connection)
+      return;
+    const record = await this.options.storage.loadDocument(
+      this.options.projectId,
+      docId,
+    );
+    if (this.connection !== connection) return;
+    const document = makeDocument(docId);
+    const durable =
+      record?.epoch === connection.welcome?.epoch ? record : undefined;
+    if (durable) document.import(durable.snapshot);
+    connection.subscriptions.set(docId, {
+      document,
+      seq: durable?.seq ?? 0,
+      caughtUp: false,
+    });
+    this.send(connection, {
+      type: 'subscribe',
+      docId,
+      afterSeq: durable?.seq ?? 0,
+    });
+  }
+
+  private async receive(connection: Connection, frame: Frame): Promise<void> {
+    if (frame.type === 'revoked') {
+      this.disconnect();
+      this.publish({ status: 'revoked', reason: frame.reason });
+      return;
+    }
+    if (frame.type === 'ping') {
+      this.send(connection, { type: 'pong', ts: frame.ts });
+      return;
+    }
+    if (frame.type === 'error') {
+      if (
+        frame.code === 'incompatible_version' ||
+        frame.code === 'unsupported_encryption'
+      )
+        this.fence(frame.message);
+      else if (frame.fatal) {
+        this.disconnect();
+        this.publish({ status: 'failed', reason: frame.message });
+      } else {
+        this.options.onError?.(new Error(frame.message));
+        if (
+          frame.docId &&
+          frame.clientOpId === connection.inFlight.get(frame.docId)
+        ) {
+          connection.inFlight.delete(frame.docId);
+          this.reconnect(connection);
+        }
+      }
+      return;
+    }
+    if (!connection.welcome) {
+      if (frame.type !== 'welcome') throw new Error('Expected welcome');
+      if (frame.projectId !== this.options.projectId)
+        throw new Error('Unexpected project');
+      if (
+        frame.wireVersion !== WIRE_PROTOCOL_VERSION ||
+        !SUPPORTED_LORO_BINARY_FORMAT_VERSIONS.some(
+          (version) => version === frame.loroFormatVersion,
+        )
+      ) {
+        this.fence('Incompatible wire or Loro format version');
+        return;
+      }
+      connection.welcome = frame;
+      this.publish({ status: 'catching-up' });
+      await this.openDocument(connection, META_DOC_ID);
+      return;
+    }
+    switch (frame.type) {
+      case 'snapshot':
+      case 'update':
+        await this.apply(connection, frame);
+        break;
+      case 'catchup_done': {
+        const subscription = connection.subscriptions.get(frame.docId);
+        if (!subscription) return;
+        if (subscription.seq !== frame.highWaterSeq)
+          throw new Error('Catch-up sequence gap');
+        subscription.caughtUp = true;
+        if (frame.docId === META_DOC_ID) {
+          if (!this.checkSchema(subscription)) return;
+          clearTimeout(connection.deadline);
+          this.failures = 0;
+          this.publish({ status: 'ready', role: connection.welcome.role });
+        }
+        this.project(connection, frame.docId, subscription);
+        await this.flush(connection);
+        break;
+      }
+      case 'ack': {
+        if (connection.inFlight.get(frame.docId) !== frame.clientOpId) return;
+        connection.receipts.set(frame.clientOpId, {
+          docId: frame.docId,
+          seq: frame.seq,
+        });
+        await this.flush(connection);
+        break;
+      }
+      case 'role_changed':
+        connection.welcome.role = frame.role;
+        if (this.state.status === 'ready') {
+          this.publish({ status: 'ready', role: frame.role });
+          await this.flush(connection);
+        }
+        break;
+      case 'ephemeral':
+        if (this.state.status === 'ready' && this.desired.has(frame.docId))
+          this.options.onEphemeral?.(frame.docId, frame.payload);
+        break;
+      case 'pong':
+        break;
+      default:
+        throw new Error(`Unexpected server frame: ${frame.type}`);
+    }
+  }
+
+  private checkSchema(subscription: Subscription): boolean {
+    const document = subscription.document as MetaCrdtDoc;
+    if (subscription.seq === 0 && document.appSchemaVersion === undefined)
+      return true;
+    if (isSupportedAppSchema(document.appSchemaVersion)) return true;
+    this.fence('Unsupported app schema');
+    return false;
+  }
+
+  private async apply(
+    connection: Connection,
+    frame: Frame<'update' | 'snapshot'>,
+  ): Promise<void> {
+    const subscription = connection.subscriptions.get(frame.docId);
+    if (!subscription) return;
+    if (frame.epoch !== connection.welcome?.epoch)
+      throw new Error('Unexpected document epoch');
+    const seq = frame.type === 'snapshot' ? frame.cutoffSeq : frame.seq;
+    if (seq <= subscription.seq) return;
+    if (frame.type === 'update' && seq !== subscription.seq + 1)
+      throw new Error('Document sequence gap');
+    if (frame.type === 'snapshot' && subscription.caughtUp)
+      throw new Error('Unexpected live snapshot');
+    subscription.document.import(frame.payload);
+    // Fence before awaiting disk I/O so callbacks and sends stop immediately.
+    if (frame.docId === META_DOC_ID && subscription.caughtUp) {
+      const meta = subscription.document as MetaCrdtDoc;
+      if (!isSupportedAppSchema(meta.appSchemaVersion))
+        this.fence('Unsupported app schema');
+    }
+    const record: DurableDocument = {
+      seq,
+      epoch: frame.epoch,
+      snapshot: subscription.document.exportSnapshot(),
+    };
+    await this.options.storage.saveDocument(
+      this.options.projectId,
+      frame.docId,
+      record,
+    );
+    if (this.connection !== connection) return;
+    subscription.seq = seq;
+    this.project(connection, frame.docId, subscription);
+    if (subscription.caughtUp) await this.flush(connection);
+  }
+
+  private project(
+    connection: Connection,
+    docId: string,
+    subscription: Subscription,
+  ): void {
+    if (
+      this.connection === connection &&
+      this.state.status === 'ready' &&
+      subscription.caughtUp &&
+      this.desired.has(docId) &&
+      (docId !== META_DOC_ID || subscription.seq > 0)
+    ) {
+      this.options.onDocument?.(docId, subscription.document.exportSnapshot());
+    }
+  }
+
+  private async flush(connection: Connection): Promise<void> {
+    if (this.connection !== connection || this.state.status !== 'ready') return;
+    for (const [id, { docId, seq }] of connection.receipts) {
+      if ((connection.subscriptions.get(docId)?.seq ?? -1) < seq) continue;
+      await this.options.storage.removeOutbox(this.options.projectId, id);
+      connection.receipts.delete(id);
+      clearTimeout(connection.operationTimers.get(id));
+      connection.operationTimers.delete(id);
+      connection.inFlight.delete(docId);
+    }
+    const entries = await this.options.storage.listOutbox(
+      this.options.projectId,
+    );
+    if (this.connection !== connection || this.state.status !== 'ready') return;
+    const writable = this.state.role !== 'viewer';
+    const needed = new Set(this.desired);
+    if (writable) for (const entry of entries) needed.add(entry.docId);
+    for (const docId of connection.subscriptions.keys()) {
+      if (needed.has(docId) || connection.inFlight.has(docId)) continue;
+      this.send(connection, { type: 'unsubscribe', docId });
+      connection.subscriptions.delete(docId);
+    }
+    for (const docId of needed) await this.openDocument(connection, docId);
+    if (!writable) return;
+    // The first publication for a new project must establish its metadata.
+    const meta = connection.subscriptions.get(META_DOC_ID);
+    for (const entry of entries) {
+      if ((meta?.seq ?? 0) === 0) {
+        if (entry.docId !== META_DOC_ID || connection.inFlight.has(META_DOC_ID))
+          continue;
+        const bootstrap = new MetaCrdtDoc();
+        bootstrap.import(entry.payload);
+        if (!isSupportedAppSchema(bootstrap.appSchemaVersion)) {
+          this.fence('Unsupported bootstrap app schema');
+          return;
+        }
+      }
+      this.sendEntry(connection, entry);
+    }
+  }
+
+  private sendEntry(connection: Connection, entry: OutboxEntry): void {
+    const subscription = connection.subscriptions.get(entry.docId);
+    if (
+      !subscription?.caughtUp ||
+      connection.inFlight.has(entry.docId) ||
+      !connection.welcome
+    )
+      return;
+    this.send(connection, {
+      type: 'update',
+      encryption: connection.welcome.encryption,
+      epoch: connection.welcome.epoch,
+      seq: 0,
+      ...entry,
+    });
+    if (this.connection !== connection) return;
+    connection.inFlight.set(entry.docId, entry.clientOpId);
+    connection.operationTimers.set(
+      entry.clientOpId,
+      setTimeout(
+        () => this.reconnect(connection, new Error('Sync operation timed out')),
+        30_000,
+      ),
+    );
+  }
+}

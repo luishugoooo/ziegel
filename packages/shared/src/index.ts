@@ -9,6 +9,7 @@ export * from './search-index.js';
 export * from './semantic-embeddings.js';
 export {
   isCorruptedOrPlaceholderTitle,
+  normalizeTitle,
   subtitleAwareTitleSimilarity,
 } from './title-matching.js';
 export type * from './types.js';

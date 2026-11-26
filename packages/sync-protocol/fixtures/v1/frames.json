@@ -1,0 +1,162 @@
+{
+  "vectors": [
+    {
+      "base64": "WkdTAQAAAAAAAAAAAQAAAAAAAAABAQAAAAAJZGVza3RvcC0xAAAABTAuMS4w",
+      "decoded": {
+        "type": "hello",
+        "wireVersion": 1,
+        "loroFormatVersion": 1,
+        "supportedEncryption": ["none"],
+        "clientId": "desktop-1",
+        "appVersion": "0.1.0"
+      }
+    },
+    {
+      "base64": "WkdTAQEAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAACAAAAAAlwcm9qZWN0LTEAAAGLz+VoAAAAAAABAAAAAAAAAEAAAAA=",
+      "decoded": {
+        "type": "welcome",
+        "wireVersion": 1,
+        "loroFormatVersion": 1,
+        "encryption": "none",
+        "epoch": 2,
+        "role": "owner",
+        "projectId": "project-1",
+        "serverTime": 1700000000000,
+        "limits": {
+          "maxFrameBytes": 16777216,
+          "maxBlobBytes": 1073741824
+        }
+      }
+    },
+    {
+      "base64": "WkdTAQIAAAAHbm90ZXMtMQAAAAAAAAAE",
+      "decoded": {
+        "type": "subscribe",
+        "docId": "notes-1",
+        "afterSeq": 4
+      }
+    },
+    {
+      "base64": "WkdTAQMAAAAHbm90ZXMtMQ==",
+      "decoded": {
+        "type": "unsubscribe",
+        "docId": "notes-1"
+      }
+    },
+    {
+      "base64": "WkdTAQQAAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAEAAAAAwD/QQ==",
+      "decoded": {
+        "type": "snapshot",
+        "encryption": "none",
+        "epoch": 2,
+        "docId": "notes-1",
+        "cutoffSeq": 4,
+        "payload": "AP9B"
+      }
+    },
+    {
+      "base64": "WkdTAQUAAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAFAAAABG9wLTEAAAADAP9B",
+      "decoded": {
+        "type": "update",
+        "encryption": "none",
+        "epoch": 2,
+        "docId": "notes-1",
+        "seq": 5,
+        "clientOpId": "op-1",
+        "payload": "AP9B"
+      }
+    },
+    {
+      "base64": "WkdTAQYAAAAHbm90ZXMtMQAAAAAAAAAF",
+      "decoded": {
+        "type": "catchup_done",
+        "docId": "notes-1",
+        "highWaterSeq": 5
+      }
+    },
+    {
+      "base64": "WkdTAQcAAAAHbm90ZXMtMQAAAARvcC0xAAAAAAAAAAUB",
+      "decoded": {
+        "type": "ack",
+        "docId": "notes-1",
+        "clientOpId": "op-1",
+        "seq": 5,
+        "duplicate": true
+      }
+    },
+    {
+      "base64": "WkdTAQgAAAAHbm90ZXMtMQAAAAMA/0E=",
+      "decoded": {
+        "type": "ephemeral",
+        "docId": "notes-1",
+        "payload": "AP9B"
+      }
+    },
+    {
+      "base64": "WkdTAQkC",
+      "decoded": {
+        "type": "role_changed",
+        "role": "viewer"
+      }
+    },
+    {
+      "base64": "WkdTAQoAAAAXTWl0Z2xpZWRzY2hhZnQgZW50ZmVybnQ=",
+      "decoded": {
+        "type": "revoked",
+        "reason": "Mitgliedschaft entfernt"
+      }
+    },
+    {
+      "base64": "WkdTAQsAAAAJZm9yYmlkZGVuAAAACVJlYWQgb25seQEAAAAHbm90ZXMtMQEAAAAEb3AtMQA=",
+      "decoded": {
+        "type": "error",
+        "code": "forbidden",
+        "message": "Read only",
+        "docId": "notes-1",
+        "clientOpId": "op-1",
+        "fatal": false
+      }
+    },
+    {
+      "base64": "WkdTAQsAAAAOaW50ZXJuYWxfZXJyb3IAAAAJVHJ5IGxhdGVyAAAB",
+      "decoded": {
+        "type": "error",
+        "code": "internal_error",
+        "message": "Try later",
+        "fatal": true
+      }
+    },
+    {
+      "base64": "WkdTAQwAH////////w==",
+      "decoded": {
+        "type": "ping",
+        "ts": 9007199254740991
+      }
+    },
+    {
+      "base64": "WkdTAQ0AAAGLz+VoAA==",
+      "decoded": {
+        "type": "pong",
+        "ts": 1700000000000
+      }
+    }
+  ],
+  "negatives": [
+    {
+      "name": "bad-magic",
+      "base64": "AEdTAQQAAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAEAAAAAwD/QQ=="
+    },
+    {
+      "name": "unsupported-encryption",
+      "base64": "WkdTAQQBAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAEAAAAAwD/QQ=="
+    },
+    {
+      "name": "truncated-frame",
+      "base64": "WkdTAQQAAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAEAAAAAwD/"
+    },
+    {
+      "name": "trailing-bytes",
+      "base64": "WkdTAQQAAAAAAAAAAAIAAAAHbm90ZXMtMQAAAAAAAAAEAAAAAwD/QQA="
+    }
+  ]
+}

@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "build": "bun --filter '*' --filter '!ziegel' --if-present build",
-    "build:shared": "bun run --cwd packages/shared build",
+    "build:shared": "bun run --cwd packages/shared build && bun run --cwd packages/sync-protocol build && bun run --cwd packages/sync-core build",
     "test": "bun run build:shared && bun test",
     "typecheck": "bun run build:shared && bun --filter '*' --filter '!ziegel' --if-present typecheck",
     "dev:desktop": "bun run build:shared && bun run --cwd apps/desktop dev",

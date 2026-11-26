@@ -1,0 +1,286 @@
+{
+  "cases": [
+    {
+      "method": "POST",
+      "path": "/v1/auth/otp/request",
+      "request": {
+        "email": "ada@example.test"
+      },
+      "response": {
+        "expiresAt": "2026-11-26T18:00:00.000Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/otp/verify",
+      "request": {
+        "email": "ada@example.test",
+        "code": "010203"
+      },
+      "response": {
+        "token": "example-bearer-token",
+        "expiresAt": "2026-11-26T18:00:00.000Z",
+        "user": {
+          "id": "user-1",
+          "name": "Ada",
+          "email": "ada@example.test"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/passkey/handoff",
+      "request": {
+        "challenge": "example-challenge"
+      },
+      "response": {
+        "browserUrl": "https://sync.example.test/passkey",
+        "expiresAt": "2026-11-26T18:00:00.000Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/passkey/exchange",
+      "request": {
+        "code": "example-once",
+        "verifier": "example-verifier"
+      },
+      "response": {
+        "token": "example-bearer-token",
+        "expiresAt": "2026-11-26T18:00:00.000Z",
+        "user": {
+          "id": "user-1",
+          "name": "Ada",
+          "email": "ada@example.test"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/auth/me",
+      "request": null,
+      "response": {
+        "id": "user-1",
+        "name": "Ada",
+        "email": "ada@example.test"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/ws-ticket",
+      "request": {
+        "projectId": "project-1"
+      },
+      "response": {
+        "ticket": "example-signed-ticket",
+        "expiresAt": "2026-11-26T18:00:00.000Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/logout",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "POST",
+      "path": "/v1/projects",
+      "request": {
+        "name": "Research"
+      },
+      "response": {
+        "id": "project-1",
+        "name": "Research",
+        "role": "owner",
+        "createdAt": "2026-11-26T18:00:00.000Z",
+        "updatedAt": "2026-11-26T18:00:00.000Z",
+        "encryption": "none"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects",
+      "request": null,
+      "response": {
+        "projects": [
+          {
+            "id": "project-1",
+            "name": "Research",
+            "role": "owner",
+            "createdAt": "2026-11-26T18:00:00.000Z",
+            "updatedAt": "2026-11-26T18:00:00.000Z",
+            "encryption": "none"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/project-1",
+      "request": null,
+      "response": {
+        "id": "project-1",
+        "name": "Research",
+        "role": "owner",
+        "createdAt": "2026-11-26T18:00:00.000Z",
+        "updatedAt": "2026-11-26T18:00:00.000Z",
+        "encryption": "none"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/projects/project-1",
+      "request": {
+        "name": "Research"
+      },
+      "response": {
+        "id": "project-1",
+        "name": "Research",
+        "role": "owner",
+        "createdAt": "2026-11-26T18:00:00.000Z",
+        "updatedAt": "2026-11-26T18:00:00.000Z",
+        "encryption": "none"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/projects/project-1",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/project-1/members",
+      "request": null,
+      "response": {
+        "members": [
+          {
+            "userId": "user-2",
+            "name": "Grace",
+            "role": "editor"
+          }
+        ]
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/projects/project-1/members/user-2",
+      "request": {
+        "role": "editor"
+      },
+      "response": {
+        "userId": "user-2",
+        "name": "Grace",
+        "role": "editor"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/projects/project-1/members/user-2",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "POST",
+      "path": "/v1/projects/project-1/leave",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "POST",
+      "path": "/v1/projects/project-1/invites",
+      "request": {
+        "role": "editor",
+        "expiresAt": "2026-11-26T18:00:00.000Z",
+        "maxUses": 2
+      },
+      "response": {
+        "id": "invite-1",
+        "role": "editor",
+        "expiresAt": "2026-11-26T18:00:00.000Z",
+        "maxUses": 2,
+        "uses": 0,
+        "token": "example-invite"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/project-1/invites",
+      "request": null,
+      "response": {
+        "invites": [
+          {
+            "id": "invite-1",
+            "role": "editor",
+            "expiresAt": "2026-11-26T18:00:00.000Z",
+            "maxUses": 2,
+            "uses": 0
+          }
+        ]
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/projects/project-1/invites/invite-1",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "GET",
+      "path": "/v1/invites/example-invite/preview",
+      "request": null,
+      "response": {
+        "projectName": "Research",
+        "role": "editor",
+        "expiresAt": "2026-11-26T18:00:00.000Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/invites/example-invite/redeem",
+      "request": null,
+      "response": {
+        "project": {
+          "id": "project-1",
+          "name": "Research",
+          "role": "editor",
+          "createdAt": "2026-11-26T18:00:00.000Z",
+          "updatedAt": "2026-11-26T18:00:00.000Z",
+          "encryption": "none"
+        }
+      }
+    },
+    {
+      "method": "HEAD",
+      "path": "/v1/projects/project-1/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/projects/project-1/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "request": null,
+      "response": {
+        "blobId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sizeBytes": 1200,
+        "contentType": "application/pdf"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/project-1/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "request": null,
+      "response": null
+    },
+    {
+      "method": "GET",
+      "path": "/v1/auth/me",
+      "request": null,
+      "response": {
+        "code": "unauthenticated",
+        "message": "Session required"
+      },
+      "status": 401
+    }
+  ]
+}
