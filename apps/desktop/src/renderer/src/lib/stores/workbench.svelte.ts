@@ -11,6 +11,7 @@ import {
   type SourceItem,
   type VisualCitationGraph,
 } from '@ziegel/shared';
+import type { HostedProject } from '@ziegel-app/sync-protocol';
 import type {
   CitationEnrichmentStatusEvent,
   NoscoAvailability,
@@ -18,6 +19,7 @@ import type {
   PdfFetchStatusEvent,
   ProjectSnapshot,
   PromoteGraphNodeResult,
+  SyncAccount,
   SyncStatus,
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
@@ -178,7 +180,10 @@ class Workbench {
   pendingConflicts = $state<PdfConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
+  syncAccount = $state.raw<SyncAccount | null>(null);
   syncStatus = $state<SyncStatus>({ state: 'unlinked' });
+  remoteProjects = $state.raw<HostedProject[]>([]);
+  openingRemoteProjectId = $state<string | null>(null);
   private graphRequest = 0;
   private visualGraphRequest = 0;
   private noscoRequest = 0;
@@ -186,6 +191,8 @@ class Workbench {
   private nonce = 0;
   private generation = 0;
   private recentRequest = 0;
+  private remoteProjectRequest = 0;
+  private lastRemoteProjectsFetch = 0;
   private nextPaneSeq = 2;
 
   get projectKey() {
@@ -389,9 +396,43 @@ class Workbench {
       if (event.projectId === this.snapshot?.project.meta.id)
         this.typstPreviewStatus[event.path] = event;
     });
-    const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
-      this.syncStatus = status;
+    const offSyncAccount = api.events.onSyncAccountUpdated?.((account) => {
+      this.syncAccount = account;
+      if (account.user) void this.refreshRemoteProjects(true);
+      else {
+        this.remoteProjectRequest++;
+        this.remoteProjects = [];
+      }
     });
+    const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
+      const linkChanged =
+        this.syncStatus.remoteProjectId !== status.remoteProjectId;
+      this.syncStatus = status;
+      if (linkChanged && this.syncAccount?.user) {
+        void this.refreshRemoteProjects(true);
+      }
+    });
+    const onFocus = () => {
+      if (this.syncAccount?.user) void this.refreshRemoteProjects();
+    };
+    const onVisibility = () => {
+      if (!document.hidden && this.syncAccount?.user)
+        void this.refreshRemoteProjects();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const remoteRefreshTimer = setInterval(() => {
+      if (!document.hidden && this.syncAccount?.user)
+        void this.refreshRemoteProjects(true);
+    }, 30_000);
+    void api.sync
+      ?.getAccount()
+      .then((account) => {
+        if (!connected) return;
+        this.syncAccount = account;
+        if (account.user) void this.refreshRemoteProjects(true);
+      })
+      .catch(() => {});
     void api.sync
       ?.getStatus()
       .then((status) => {
@@ -423,11 +464,16 @@ class Workbench {
       this.graphRequest++;
       this.visualGraphRequest++;
       this.noscoRequest++;
+      this.remoteProjectRequest++;
       this.indexRequests.clear();
       offDiagnostics();
       offShowDocument();
       offPreview();
+      offSyncAccount?.();
       offSyncStatus?.();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(remoteRefreshTimer);
     };
   }
 
@@ -842,6 +888,52 @@ class Workbench {
       const projects = await window.ziegel.projects.listRecent();
       if (this.recentRequest === request) this.recentProjects = projects;
     });
+    if (this.syncAccount?.user) void this.refreshRemoteProjects(true);
+  }
+
+  async refreshRemoteProjects(force = false) {
+    if (!this.syncAccount?.user) {
+      this.remoteProjectRequest++;
+      this.remoteProjects = [];
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - this.lastRemoteProjectsFetch < 3_000) return;
+    this.lastRemoteProjectsFetch = now;
+    const request = ++this.remoteProjectRequest;
+    try {
+      const projects = await window.ziegel.sync?.listRemoteProjects?.();
+      if (
+        this.remoteProjectRequest === request &&
+        this.syncAccount?.user &&
+        Array.isArray(projects)
+      ) {
+        this.remoteProjects = projects;
+      }
+    } catch {
+      // Keep the last known list while offline or transiently unreachable.
+    }
+  }
+
+  async openRemoteProject(remoteProjectId: string) {
+    if (this.loading) return false;
+    this.openingRemoteProjectId = remoteProjectId;
+    try {
+      const opened = await this.changeProject(() =>
+        window.ziegel.sync.openRemoteProject({ remoteProjectId }),
+      );
+      if (opened) {
+        this.remoteProjects = this.remoteProjects.filter(
+          (entry) => entry.id !== remoteProjectId,
+        );
+      }
+      void this.refreshRemoteProjects(true);
+      return opened;
+    } finally {
+      if (this.openingRemoteProjectId === remoteProjectId) {
+        this.openingRemoteProjectId = null;
+      }
+    }
   }
 
   async closeProject() {

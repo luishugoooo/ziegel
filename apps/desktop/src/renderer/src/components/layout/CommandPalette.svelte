@@ -18,6 +18,7 @@
   import {
     Book,
     BookOpen,
+    Cloud,
     FileCode2,
     FileText,
     FolderOpen,
@@ -138,6 +139,13 @@
             matches(words, `${entry.name} ${entry.path}`),
         ),
   );
+  let remoteProjects = $derived(
+    quickOpen || actionsOnly || prefix
+      ? []
+      : workbench.remoteProjects.filter((entry) =>
+          matches(words, `${entry.name} synced cloud`),
+        ),
+  );
   let sources = $derived(
     actionsOnly || prefix
       ? []
@@ -203,6 +211,7 @@
   let visibleValues = $derived([
     ...filteredCommands.map((item) => `cmd:${item.label}`),
     ...projects.map((entry) => `project:${entry.id}`),
+    ...remoteProjects.map((entry) => `remote-project:${entry.id}`),
     ...visibleSources.map((source) => `source:${source.id}`),
     ...notes.map((note) => `note:${note.path}`),
     ...typstFiles.map((file) => `typst:${file.path}`),
@@ -223,6 +232,9 @@
       lastSearch = "";
       pointerSelectionDisabled = true;
       lastPointer = null;
+      untrack(() => {
+        void workbench.refreshRemoteProjects();
+      });
     }
   });
 
@@ -555,7 +567,7 @@
         </Command.Group>
       {/if}
 
-      {#if projects.length}
+      {#if projects.length || remoteProjects.length}
         <Command.Group class={groupClass}>
           <Command.GroupHeading class={headingClass}
             >Projects</Command.GroupHeading
@@ -578,6 +590,21 @@
                 title={entry.path}
                 class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
                 >{entry.managed ? "Managed" : entry.path}</span
+              >
+            </Command.Item>
+          {/each}
+          {#each remoteProjects as entry (entry.id)}
+            <Command.Item
+              value={`remote-project:${entry.id}`}
+              class={row}
+              onSelect={() =>
+                void choose(() => void workbench.openRemoteProject(entry.id))}
+            >
+              <Cloud size={14} strokeWidth={1.75} class={iconClass} />
+              <span class="min-w-0 flex-1 truncate">{entry.name}</span>
+              <span
+                class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
+                >Synced</span
               >
             </Command.Item>
           {/each}

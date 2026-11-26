@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, ChevronDown, PanelLeft, Search } from 'lucide-svelte';
+  import { Check, ChevronDown, Cloud, PanelLeft, Search } from 'lucide-svelte';
   import { formatShortcut, isMac } from '../../lib/platform';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -73,7 +73,18 @@
             disabled: workbench.loading,
             action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.ziegel.projects.openRecent(entry.id)); },
           })),
-          ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
+          ...(workbench.remoteProjects.length
+            ? [
+                ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
+                ...workbench.remoteProjects.map((entry): MenuEntry => ({
+                  label: entry.name,
+                  icon: Cloud,
+                  disabled: workbench.loading,
+                  action: () => { void workbench.openRemoteProject(entry.id); },
+                })),
+              ]
+            : []),
+          ...(workbench.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),
           { label: 'New project…', action: newProject, disabled: workbench.loading },
           { label: 'Open project…', action: openProject, disabled: workbench.loading },
           { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.loading },
@@ -93,7 +104,7 @@
     class:pl-[76px]={isMac}
     style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
+    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
       {#snippet trigger()}
         <ZiegelMark class="shrink-0" />
         <span class="truncate font-medium">{project?.name ?? 'Ziegel'}</span>

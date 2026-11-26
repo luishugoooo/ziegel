@@ -517,6 +517,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     sync: {
       getAccount: async () => ({ endpointUrl: 'https://sync.ziegel.example' }),
       getStatus: async () => ({ state: 'unlinked' }),
+      listRemoteProjects: async () => [],
+      openRemoteProject: syncUnavailable,
       requestOtp: syncUnavailable,
       verifyOtp: syncUnavailable,
       startPasskeySignIn: syncUnavailable,
@@ -2227,6 +2229,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
 
     events: {
+      onSyncAccountUpdated: () => () => {},
       onSyncStatusUpdated: () => () => {},
       onSyncTextDelta: () => () => {},
       onSyncEphemeral: () => () => {},

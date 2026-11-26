@@ -20,6 +20,7 @@ import {
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
+  SYNC_ACCOUNT_UPDATED,
   SYNC_DEEP_LINK,
   SYNC_EPHEMERAL,
   SYNC_NOTIFICATION,
@@ -410,6 +411,8 @@ if (!app.requestSingleInstanceLock()) {
           (await settings.get()).projectsDir ?? defaultProjectsDir,
         openExternal: (url) => shell.openExternal(url),
         appVersion: app.getVersion(),
+        onAccount: (account) =>
+          mainWindow?.webContents.send(SYNC_ACCOUNT_UPDATED, account),
         onStatus: (status) =>
           mainWindow?.webContents.send(SYNC_STATUS_UPDATED, status),
         onNotification: (event) =>

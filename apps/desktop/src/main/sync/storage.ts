@@ -188,6 +188,12 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     });
   }
 
+  async peekConfig() {
+    await this.configQueue;
+    if (!(await fileInfo(join(this.root, directory, 'config.json')))) return;
+    return this.read<DiskSyncConfig>('config.json');
+  }
+
   async loadConfig() {
     await this.configQueue;
     if (!(await fileInfo(join(this.root, directory, 'config.json')))) return;

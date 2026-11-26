@@ -21,11 +21,13 @@ import {
   type SemanticIndexUpdatedEvent,
   SOURCE_UPGRADED,
   type SourceUpgradedEvent,
+  SYNC_ACCOUNT_UPDATED,
   SYNC_DEEP_LINK,
   SYNC_EPHEMERAL,
   SYNC_NOTIFICATION,
   SYNC_STATUS_UPDATED,
   SYNC_TEXT_DELTA,
+  type SyncAccount,
   type SyncDeepLinkEvent,
   type SyncEphemeralEvent,
   type SyncNotificationEvent,
@@ -73,6 +75,8 @@ const ziegel: ZiegelApi = {
     signOut: request('sync', 'signOut'),
     setEndpointUrl: request('sync', 'setEndpointUrl'),
     getStatus: request('sync', 'getStatus'),
+    listRemoteProjects: request('sync', 'listRemoteProjects'),
+    openRemoteProject: request('sync', 'openRemoteProject'),
     shareActiveProject: request('sync', 'shareActiveProject'),
     previewInvite: request('sync', 'previewInvite'),
     joinProject: request('sync', 'joinProject'),
@@ -230,6 +234,8 @@ const ziegel: ZiegelApi = {
     setWindowTheme: request('shell', 'setWindowTheme'),
   },
   events: {
+    onSyncAccountUpdated: (listener) =>
+      subscribe<SyncAccount>(SYNC_ACCOUNT_UPDATED, listener),
     onSyncStatusUpdated: (listener) =>
       subscribe<SyncStatus>(SYNC_STATUS_UPDATED, listener),
     onSyncTextDelta: (listener) =>

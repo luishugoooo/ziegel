@@ -183,6 +183,12 @@ export function registerIpcHandlers(
       signOut: async (...args) => sync.signOut(...args),
       setEndpointUrl: async (...args) => sync.setEndpointUrl(...args),
       getStatus: async (...args) => sync.getStatus(...args),
+      listRemoteProjects: async () => sync.listRemoteProjects(),
+      openRemoteProject: async (input) => {
+        const project = await sync.openRemoteProject(input);
+        startIndexing();
+        return project;
+      },
       shareActiveProject: async (...args) => sync.shareActiveProject(...args),
       previewInvite: async (...args) => sync.previewInvite(...args),
       joinProject: async (input) => {
@@ -241,6 +247,18 @@ export function registerIpcHandlers(
           ? await projects.createProject(folder, name)
           : await projects.createManagedProject(name);
         startIndexing();
+        if (options?.sync) {
+          try {
+            await sync.shareActiveProject();
+          } catch (error) {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            sync.notify(
+              `Project created locally, but sync could not be enabled: ${detail}`,
+              'error',
+            );
+          }
+        }
         return project;
       },
       async getProjectsDir() {

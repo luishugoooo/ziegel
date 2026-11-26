@@ -10,11 +10,11 @@
   import type { Snippet } from 'svelte';
   import { cn, menuItem, menuSurface } from './utils';
 
-  let { label, trigger, items, align = 'start', class: classes, title }:
-    { label: string; trigger: Snippet; items: MenuEntry[]; align?: 'start' | 'end'; class?: string; title?: string } = $props();
+  let { label, trigger, items, align = 'start', class: classes, title, onOpenChange }:
+    { label: string; trigger: Snippet; items: MenuEntry[]; align?: 'start' | 'end'; class?: string; title?: string; onOpenChange?: (open: boolean) => void } = $props();
 </script>
 
-<DropdownMenu.Root>
+<DropdownMenu.Root {onOpenChange}>
   <DropdownMenu.Trigger aria-label={label} {title} class={cn('window-no-drag inline-flex size-6 shrink-0 items-center justify-center gap-1.5 rounded-md outline-none transition-colors duration-100 motion-reduce:transition-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60', classes)}>
     {@render trigger()}
   </DropdownMenu.Trigger>

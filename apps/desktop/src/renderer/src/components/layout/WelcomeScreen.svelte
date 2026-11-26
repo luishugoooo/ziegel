@@ -1,26 +1,35 @@
 <script lang="ts">
-  import { FolderOpen, Plus, Trash2, X } from 'lucide-svelte';
+  import { Cloud, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
   import Input from '../ui/Input.svelte';
   import ZiegelMark from '../ui/ZiegelMark.svelte';
 
   let { openProject }: { openProject: () => void } = $props();
   let creating = $state(false);
   let name = $state('');
+  let syncNewProject = $state(true);
   let nameInput = $state<HTMLInputElement | null>(null);
+  let syncSignedIn = $derived(Boolean(workbench.syncAccount?.user));
 
   function createProject(customFolder = false) {
     const value = name.trim();
     if (!value || workbench.loading) return;
-    void workbench.changeProject(() => customFolder
-      ? window.ziegel.projects.create(value, { customFolder: true })
-      : window.ziegel.projects.create(value));
+    const options = {
+      ...(customFolder ? { customFolder: true } : {}),
+      ...(syncSignedIn ? { sync: syncNewProject } : {}),
+    };
+    void workbench.changeProject(() =>
+      Object.keys(options).length
+        ? window.ziegel.projects.create(value, options)
+        : window.ziegel.projects.create(value));
   }
 
   async function startCreate() {
     creating = true;
+    syncNewProject = true;
     await tick();
     nameInput?.focus();
   }
@@ -38,6 +47,11 @@
           <Button type="submit" variant="default" disabled={workbench.loading || !name.trim()}>Create</Button>
           <Button size="icon" aria-label="Cancel new project" onclick={() => { creating = false; }}><X size={14} strokeWidth={1.75} /></Button>
         </form>
+        {#if syncSignedIn}
+          <div class="px-0.5 text-xs text-muted-foreground">
+            <Checkbox label="Sync project" bind:checked={syncNewProject} disabled={workbench.loading} />
+          </div>
+        {/if}
         <Button variant="outline" class="justify-start" disabled={workbench.loading || !name.trim()} onclick={() => createProject(true)}>Choose custom folder…</Button>
       {:else}
         <Button variant="default" disabled={workbench.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new project</Button>
@@ -62,6 +76,31 @@
               })}>
                 {#if entry.managed}<Trash2 size={12} strokeWidth={1.75} />{:else}<X size={12} strokeWidth={1.75} />{/if}
               </Button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+    {#if workbench.remoteProjects.length}
+      <section class="grid gap-1" aria-label="Synced projects">
+        <h2 class="text-xs font-semibold text-muted-foreground">Synced projects</h2>
+        <ul>
+          {#each workbench.remoteProjects as entry (entry.id)}
+            {@const opening = workbench.openingRemoteProjectId === entry.id}
+            <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
+              <button
+                title={entry.role !== 'owner' ? `${entry.name} (${entry.role})` : entry.name}
+                disabled={workbench.loading}
+                onclick={() => void workbench.openRemoteProject(entry.id)}
+                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
+              >
+                {#if opening}
+                  <Loader2 size={14} strokeWidth={1.75} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />
+                {:else}
+                  <Cloud size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+                {/if}
+                <span class="truncate">{entry.name}</span>
+              </button>
             </li>
           {/each}
         </ul>

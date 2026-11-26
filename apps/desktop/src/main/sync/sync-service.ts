@@ -19,6 +19,7 @@ import {
   type BearerSession,
   type BlobDownloadPolicy,
   type CreateInviteRequest,
+  type HostedProject,
   META_DOC_ID,
   type MemberRole,
   routes,
@@ -29,6 +30,8 @@ import type {
   FileHistoryRestoreResult,
   FileRevisionFrontier,
   JoinSyncProject,
+  OpenRemoteProject,
+  SyncAccount,
   SyncMirrorOpenResult,
   SyncNotificationEvent,
   SyncStatus,
@@ -58,6 +61,7 @@ interface SyncServiceOptions {
   openExternal: (url: string) => Promise<void>;
   appVersion: string;
   endpointOverride?: string;
+  onAccount?: (account: SyncAccount) => void;
   onStatus?: (status: SyncStatus) => void;
   onLocalEvent?: (event: LocalSyncEvent) => void;
   onNotification?: (event: SyncNotificationEvent) => void;
@@ -232,7 +236,9 @@ export class SyncService {
       await new SyncHttpClient(credential.endpointUrl, credential.token)
         .logout()
         .catch(() => {});
-    return this.getAccount();
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    return account;
   }
 
   async setEndpointUrl(value: string | null) {
@@ -246,7 +252,13 @@ export class SyncService {
       await this.stop(link);
       await this.connect(link);
     }
-    return this.getAccount();
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    return account;
+  }
+
+  notify(message: string, kind: SyncNotificationEvent['kind'] = 'info') {
+    this.options.onNotification?.({ message, kind });
   }
 
   getStatus(): SyncStatus {
@@ -304,64 +316,148 @@ export class SyncService {
     });
   }
 
+  async listRemoteProjects(): Promise<HostedProject[]> {
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) return [];
+    const http = new SyncHttpClient(endpoint, credential.token);
+    const [{ projects }, localLinked] = await Promise.all([
+      http.listProjects(),
+      this.localLinkedProjects(endpoint),
+    ]);
+    return projects
+      .filter((project) => !localLinked.has(project.id))
+      .sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.createdAt.localeCompare(left.createdAt) ||
+          left.name.localeCompare(right.name),
+      );
+  }
+
+  openRemoteProject(input: OpenRemoteProject) {
+    return this.withProjectAction(async () => {
+      const { policy, custom } = await this.prepareCloneDestination(input);
+      const http = await this.accountHttp();
+      if (!custom) {
+        const localLinked = await this.localLinkedProjects(http.endpointUrl);
+        const existingPath = localLinked.get(input.remoteProjectId);
+        if (existingPath) {
+          try {
+            return await this.options.manager.openProject(existingPath);
+          } catch {
+            // Fall through to clone from server if the local folder is gone.
+          }
+        }
+      }
+      const project = await http.getProject(input.remoteProjectId);
+      return this.cloneHostedProject(project, http, { policy, custom });
+    });
+  }
+
   async previewInvite(tokenOrUrl: string) {
     return (await this.accountHttp()).previewInvite(tokenOrUrl);
   }
 
   joinProject(input: JoinSyncProject) {
     return this.withProjectAction(async () => {
-      const policy = input.blobPolicy ?? 'lazy';
-      if (policy !== 'lazy' && policy !== 'offline-all')
-        throw new Error('Invalid PDF download policy.');
-      const custom = input.customFolderPath && resolve(input.customFolderPath);
-      if (custom && (await fileInfo(custom))) {
-        const info = await fileInfo(custom);
-        if (!info?.isDirectory() || (await readdir(custom)).length)
-          throw new Error('Choose an empty folder for the synced project.');
-      }
+      const { policy, custom } = await this.prepareCloneDestination(input);
       const http = await this.accountHttp();
       const { project } = await http.redeemInvite(input.tokenOrUrl);
-      const parent = custom
-        ? dirname(custom)
-        : await this.options.getProjectsDir();
-      await mkdir(parent, { recursive: true });
-      const root = await realpath(await mkdtemp(join(parent, '.ziegel-join-')));
-      const storage = new DiskSyncStorage(root);
-      const config: DiskSyncConfig = {
-        remoteProjectId: project.id,
-        role: project.role,
-        endpointUrl: http.endpointUrl,
-        blobPolicy: policy,
-      };
-      const abort = new AbortController();
-      this.staging = abort;
-      const prior = this.active;
-      if (prior) await this.stop(prior);
-      try {
-        await this.initialProjection(storage, config, http, abort);
-        abort.signal.throwIfAborted();
-        const destination =
-          custom || (await this.reserveManagedFolder(parent, project.name));
-        const destinationInfo = await fileInfo(destination);
-        if (destinationInfo) {
-          if (!destinationInfo.isDirectory())
-            throw new Error('Choose an empty folder for the synced project.');
-          await rmdir(destination);
-        }
-        try {
-          await rename(root, destination);
-        } catch (error) {
-          if (destinationInfo) await mkdir(destination).catch(() => {});
-          throw error;
-        }
-        this.staging = undefined;
-        return await this.options.manager.openProject(destination);
-      } finally {
-        if (this.staging === abort) this.staging = undefined;
-        await rm(root, { recursive: true, force: true });
-        if (prior && this.active === prior) await this.connect(prior);
-      }
+      return this.cloneHostedProject(project, http, { policy, custom });
     });
+  }
+
+  private async prepareCloneDestination(input: {
+    customFolderPath?: string;
+    blobPolicy?: BlobDownloadPolicy;
+  }) {
+    const policy = input.blobPolicy ?? 'lazy';
+    if (policy !== 'lazy' && policy !== 'offline-all')
+      throw new Error('Invalid PDF download policy.');
+    const custom = input.customFolderPath
+      ? resolve(input.customFolderPath)
+      : undefined;
+    if (custom && (await fileInfo(custom))) {
+      const info = await fileInfo(custom);
+      if (!info?.isDirectory() || (await readdir(custom)).length)
+        throw new Error('Choose an empty folder for the synced project.');
+    }
+    return { policy, custom };
+  }
+
+  private async cloneHostedProject(
+    project: HostedProject,
+    http: SyncHttpClient,
+    { policy, custom }: { policy: BlobDownloadPolicy; custom?: string },
+  ) {
+    const parent = custom
+      ? dirname(custom)
+      : await this.options.getProjectsDir();
+    await mkdir(parent, { recursive: true });
+    const root = await realpath(await mkdtemp(join(parent, '.ziegel-join-')));
+    const storage = new DiskSyncStorage(root);
+    const config: DiskSyncConfig = {
+      remoteProjectId: project.id,
+      role: project.role,
+      endpointUrl: http.endpointUrl,
+      blobPolicy: policy,
+    };
+    const abort = new AbortController();
+    this.staging = abort;
+    const prior = this.active;
+    if (prior) await this.stop(prior);
+    try {
+      await this.initialProjection(storage, config, http, abort);
+      abort.signal.throwIfAborted();
+      const destination =
+        custom || (await this.reserveManagedFolder(parent, project.name));
+      const destinationInfo = await fileInfo(destination);
+      if (destinationInfo) {
+        if (!destinationInfo.isDirectory())
+          throw new Error('Choose an empty folder for the synced project.');
+        await rmdir(destination);
+      }
+      try {
+        await rename(root, destination);
+      } catch (error) {
+        if (destinationInfo) await mkdir(destination).catch(() => {});
+        throw error;
+      }
+      this.staging = undefined;
+      return await this.options.manager.openProject(destination);
+    } finally {
+      if (this.staging === abort) this.staging = undefined;
+      await rm(root, { recursive: true, force: true });
+      if (prior && this.active === prior) await this.connect(prior);
+    }
+  }
+
+  private async localLinkedProjects(
+    endpointUrl: string,
+  ): Promise<Map<string, string>> {
+    const linked = new Map<string, string>();
+    const active = this.active;
+    if (active && active.config.endpointUrl === endpointUrl) {
+      linked.set(active.config.remoteProjectId, active.session.storage.root);
+    }
+    const recents = await this.options.manager
+      .listRecentProjects()
+      .catch(() => []);
+    await Promise.all(
+      recents.map(async (entry) => {
+        const config = await new DiskSyncStorage(entry.path)
+          .peekConfig()
+          .catch(() => undefined);
+        if (
+          config?.endpointUrl === endpointUrl &&
+          !linked.has(config.remoteProjectId)
+        ) {
+          linked.set(config.remoteProjectId, entry.path);
+        }
+      }),
+    );
+    return linked;
   }
 
   leaveActiveProject() {
@@ -591,7 +687,9 @@ export class SyncService {
       await this.stop(link);
       await this.connect(link);
     }
-    return this.getAccount();
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    return account;
   }
 
   private requireLink() {
@@ -986,6 +1084,10 @@ export class SyncService {
     });
   }
 
+  private emitAccount(account: SyncAccount) {
+    this.options.onAccount?.(account);
+  }
+
   private emit() {
     this.options.onStatus?.(this.getStatus());
   }
@@ -1055,8 +1157,16 @@ export class SyncService {
         onTicketDenied: rejectReady,
       }),
     };
-    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]);
-    const cancel = () => rejectReady(signal.reason);
+    const timeout = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.any([abort.signal, timeout]);
+    const cancel = () =>
+      rejectReady(
+        timeout.aborted && !manifest
+          ? new Error(
+              'This synced project has not finished uploading from its original device yet.',
+            )
+          : signal.reason,
+      );
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
     subscription.client.start();

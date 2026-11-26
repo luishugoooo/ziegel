@@ -235,6 +235,7 @@ export interface ProjectsDirInfo {
 
 export interface CreateProjectOptions {
   customFolder?: boolean;
+  sync?: boolean;
 }
 
 export interface CopySourcesFromProjectInput {
@@ -364,6 +365,12 @@ export interface JoinSyncProject {
   blobPolicy?: BlobDownloadPolicy;
 }
 
+export interface OpenRemoteProject {
+  remoteProjectId: string;
+  customFolderPath?: string;
+  blobPolicy?: BlobDownloadPolicy;
+}
+
 export interface SyncStatus {
   state:
     | 'unlinked'
@@ -439,6 +446,8 @@ export interface ZiegelApi {
     signOut(): Promise<SyncAccount>;
     setEndpointUrl(value: string | null): Promise<SyncAccount>;
     getStatus(): Promise<SyncStatus>;
+    listRemoteProjects(): Promise<HostedProject[]>;
+    openRemoteProject(input: OpenRemoteProject): Promise<ProjectSnapshot>;
     shareActiveProject(): Promise<HostedProject>;
     previewInvite(tokenOrUrl: string): Promise<InvitePreviewResponse>;
     joinProject(input: JoinSyncProject): Promise<ProjectSnapshot>;
@@ -670,6 +679,7 @@ export interface ZiegelApi {
     setWindowTheme(dark: boolean): Promise<void>;
   };
   events: {
+    onSyncAccountUpdated(listener: (event: SyncAccount) => void): () => void;
     onSyncStatusUpdated(listener: (event: SyncStatus) => void): () => void;
     onSyncTextDelta(listener: (event: SyncTextDeltaEvent) => void): () => void;
     onSyncEphemeral(listener: (event: SyncEphemeralEvent) => void): () => void;
@@ -718,6 +728,7 @@ export type ZiegelRequests = Omit<
   files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
   toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
 };
+export const SYNC_ACCOUNT_UPDATED = 'ziegel:sync-account-updated';
 export const SYNC_STATUS_UPDATED = 'ziegel:sync-status-updated';
 export const SYNC_TEXT_DELTA = 'ziegel:sync-text-delta';
 export const SYNC_EPHEMERAL = 'ziegel:sync-ephemeral';

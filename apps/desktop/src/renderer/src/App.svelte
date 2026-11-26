@@ -29,6 +29,7 @@
   import { shouldShowFirstRunSetup } from '../../shared/setup';
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import Button from './components/ui/Button.svelte';
+  import Checkbox from './components/ui/Checkbox.svelte';
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
   import { extractPdfPaths, hasPdfFiles } from './lib/pdf-drop';
@@ -66,6 +67,9 @@
   let nameActionLabel = $state('');
   let nameError = $state('');
   let nameBusy = $state(false);
+  let nameSyncAvailable = $state(false);
+  let nameSync = $state(true);
+  let showNameSync = $derived(nameSyncAvailable && Boolean(workbench.syncAccount?.user));
   let customNameAction = $state<((name: string) => Promise<boolean>) | undefined>();
   let saveName: (name: string) => Promise<boolean>;
   let collectionToDelete = $state<{ collection: Collection; kind: 'sources' | 'notes' } | null>(null);
@@ -191,10 +195,19 @@
   }
 
   function newProject() {
+    nameSync = true;
     requestName('New project', 'Project name', 'Create', '', (value) =>
-      workbench.changeProject(() => window.ziegel.projects.create(value)));
+      workbench.changeProject(() =>
+        showNameSync
+          ? window.ziegel.projects.create(value, { sync: nameSync })
+          : window.ziegel.projects.create(value)));
+    nameSyncAvailable = true;
     customNameAction = (value) =>
-      workbench.changeProject(() => window.ziegel.projects.create(value, { customFolder: true }));
+      workbench.changeProject(() =>
+        window.ziegel.projects.create(value, {
+          customFolder: true,
+          ...(showNameSync ? { sync: nameSync } : {}),
+        }));
   }
 
   function toggleSidebar() { workbench.sidebarOpen = !workbench.sidebarOpen; }
@@ -231,6 +244,7 @@
     nameError = '';
     name = initial;
     saveName = action;
+    nameSyncAvailable = false;
     customNameAction = undefined;
     nameOpen = true;
   }
@@ -731,6 +745,11 @@
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
     <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submitName(); }}>
       <Input aria-label={nameLabel} placeholder={nameLabel} bind:value={name} required disabled={nameBusy} />
+      {#if showNameSync}
+        <div class="text-xs text-muted-foreground">
+          <Checkbox label="Sync project" bind:checked={nameSync} disabled={nameBusy} />
+        </div>
+      {/if}
       {#if nameError}<p role="alert" class="text-xs text-destructive">{nameError}</p>{/if}
       <div class="flex justify-end gap-2">
         <Button variant="outline" disabled={nameBusy} onclick={() => { nameOpen = false; }}>Cancel</Button>
