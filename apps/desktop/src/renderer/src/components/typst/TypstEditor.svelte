@@ -15,7 +15,7 @@
   import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
   import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
-  import { AtSign, Check, CircleX, Columns2, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
+  import { AtSign, Check, CircleX, Columns2, History, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import {
@@ -40,9 +40,10 @@
     onOpenPreview: (path: string) => void;
     onAddSource?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
+    onOpenHistory?: (path: string) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
-  let { filePath, sources, notes, diagnostics = [], openDiagnosticsNonce, jumpToLine, onOpenPreview, onAddSource, onDirtyChange, onNotify }: Props = $props();
+  let { filePath, sources, notes, diagnostics = [], openDiagnosticsNonce, jumpToLine, onOpenPreview, onAddSource, onDirtyChange, onOpenHistory, onNotify }: Props = $props();
   const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const theme = EditorView.theme({
     '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
@@ -731,7 +732,21 @@
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
     <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
     <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
-    <button type="button" class="{tool} ml-auto" title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
+    <div class="ml-auto flex shrink-0 items-center gap-1">
+      {#if workbench.syncStatus.remoteProjectId && onOpenHistory}
+        <button
+          type="button"
+          class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          title="File history"
+          aria-label="File history"
+          disabled={!ready}
+          onclick={() => onOpenHistory?.(filePath)}
+        >
+          <History size={14} strokeWidth={1.75} />
+        </button>
+      {/if}
+      <button type="button" class={tool} title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
+    </div>
   </div>
 
   <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>

@@ -1535,6 +1535,18 @@ class Workbench {
     };
   }
 
+  async flushEditor(path: string): Promise<void> {
+    const noteFlush = this.noteEditors.get(path);
+    if (noteFlush) {
+      await noteFlush().catch(() => {});
+      return;
+    }
+    const typstEditor = this.typstEditors.get(path);
+    if (typstEditor) {
+      await typstEditor.flush().catch(() => {});
+    }
+  }
+
   async renameNote(from: string, to: string): Promise<boolean> {
     if (from === to || !this.snapshot || this.loading) return false;
     const generation = this.generation;

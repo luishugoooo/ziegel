@@ -206,6 +206,8 @@ export function createCollabMirror(
   options: CollabMirrorOptions,
 ): CollabMirrorHandle {
   const doc = new LoroDoc();
+  doc.setRecordTimestamp(true);
+  doc.setChangeMergeInterval(60);
   if (options.initialSnapshot.byteLength > 0) {
     doc.import(options.initialSnapshot);
   }

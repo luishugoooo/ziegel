@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
-  import { Cloud, Columns2, Copy, Download, FileCode2, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, Users } from 'lucide-svelte';
+  import { Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, Users } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
+  import FileHistoryDialog from './components/layout/FileHistoryDialog.svelte';
   import SettingsDialog from './components/layout/SettingsDialog.svelte';
   import SetupScreen from './components/layout/SetupScreen.svelte';
   import Sidebar, { type CollectionDialogRequest } from './components/layout/Sidebar.svelte';
@@ -46,6 +47,8 @@
   let syncDialogOpen = $state(false);
   let syncDialogMode = $state<'share' | 'join'>('share');
   let syncJoinToken = $state('');
+  let historyDialogOpen = $state(false);
+  let historyFilePath = $state('');
   let sourceOpen = $state(false);
   let typstTemplateOpen = $state(false);
   let typstTemplateFolder = $state('');
@@ -169,6 +172,13 @@
     syncJoinToken = '';
     syncDialogMode = 'join';
     syncDialogOpen = true;
+  }
+
+  async function openFileHistory(path: string) {
+    if (!workbench.syncStatus.remoteProjectId) return;
+    await workbench.flushEditor(path);
+    historyFilePath = path;
+    historyDialogOpen = true;
   }
 
   function openPalette(openFiles = false) {
@@ -449,6 +459,13 @@
         label: 'Format Typst document', icon: FileCode2,
         action: () => { if (activeTab?.kind === 'typst') workbench.requestTypstFormat(activeTab.filePath); },
       }] : []),
+      ...(workbench.syncStatus.remoteProjectId && (activeTab?.kind === 'note' || activeTab?.kind === 'typst') ? [{
+        label: 'File history…', icon: History,
+        action: () => {
+          if (activeTab?.kind === 'note') void openFileHistory(activeTab.notePath);
+          else if (activeTab?.kind === 'typst') void openFileHistory(activeTab.filePath);
+        },
+      }] : []),
       { label: 'Export Typst PDF', icon: Download, action: exportTypst },
       { label: 'Share / Sync project…', icon: Users, action: openSyncShare },
       ...(workbench.syncStatus.state === 'paused'
@@ -466,6 +483,7 @@
       paletteOpen ||
         settingsOpen ||
         syncDialogOpen ||
+        historyDialogOpen ||
         sourceOpen ||
         typstTemplateOpen ||
         nameOpen ||
@@ -652,6 +670,7 @@
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
                 onOpenSourcePdf={(sourceId, inCurrentPane) => workbench.openTab({ kind: 'pdf', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`note:${notePath}`, dirty)}
+                onOpenHistory={(path) => void openFileHistory(path)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}
               />
             {/snippet}
@@ -666,6 +685,7 @@
                 onOpenPreview={(path) => workbench.openTypstPreview(path)}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`typst:${filePath}`, dirty)}
+                onOpenHistory={(path) => void openFileHistory(path)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}
               />
             {/snippet}
@@ -707,6 +727,7 @@
     bind:mode={syncDialogMode}
     initialToken={syncJoinToken}
   />
+  <FileHistoryDialog bind:open={historyDialogOpen} filePath={historyFilePath} />
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>
     <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submitName(); }}>
       <Input aria-label={nameLabel} placeholder={nameLabel} bind:value={name} required disabled={nameBusy} />

@@ -79,6 +79,7 @@ export class MetaCrdtDoc extends SyncDocument {
   readonly manifest = this.loro.getTree('manifest');
   readonly sources = this.loro.getMap('sources');
   readonly highlights = this.loro.getMap('highlights');
+  readonly peers = this.loro.getMap('peers');
 
   constructor() {
     super(META_DOC_ID);
@@ -190,6 +191,51 @@ export class MetaCrdtDoc extends SyncDocument {
 
   deleteHighlight(id: string): void {
     this.highlights.delete(id);
+  }
+
+  recordPeerAuthor(
+    peerId: string,
+    author: { id: string; name: string },
+  ): boolean {
+    const trimmedPeer = peerId.trim();
+    const id = author.id.trim();
+    const name = author.name.trim();
+    if (!trimmedPeer || !id || !name) return false;
+    const existing = this.peers.get(trimmedPeer);
+    if (
+      existing &&
+      typeof existing === 'object' &&
+      !Array.isArray(existing) &&
+      (existing as Record<string, unknown>).id === id &&
+      (existing as Record<string, unknown>).name === name
+    ) {
+      return false;
+    }
+    this.peers.set(trimmedPeer, { id, name });
+    return true;
+  }
+
+  getPeerAuthors(): Record<string, { id: string; name: string }> {
+    const result: Record<string, { id: string; name: string }> = {};
+    for (const [peerId, value] of this.peers.entries()) {
+      if (
+        typeof peerId === 'string' &&
+        value &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+      ) {
+        const record = value as Record<string, unknown>;
+        if (
+          typeof record.id === 'string' &&
+          record.id.trim() &&
+          typeof record.name === 'string' &&
+          record.name.trim()
+        ) {
+          result[peerId] = { id: record.id, name: record.name };
+        }
+      }
+    }
+    return result;
   }
 
   static bootstrap(

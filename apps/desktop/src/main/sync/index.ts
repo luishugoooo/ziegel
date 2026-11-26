@@ -1,4 +1,5 @@
 import type { ProjectData } from '@ziegel/shared';
+import type { FileRevisionAuthor } from '@ziegel/sync-core';
 import type { ProjectMutationObserver } from '../project-events';
 import type { ProjectManager } from '../project-manager';
 import { type LocalSyncEvent, LocalSyncSession } from './local-sync-session';
@@ -12,6 +13,7 @@ interface LocalSyncLifecycle {
   closed?: () => void | Promise<void>;
   renamed?: (name: string) => void;
   ensurePdfAvailable?: ProjectMutationObserver['ensurePdfAvailable'];
+  getAuthor?: () => Promise<FileRevisionAuthor | undefined>;
 }
 
 export function installLocalSync(
@@ -32,7 +34,12 @@ export function installLocalSync(
       const storage = new DiskSyncStorage(projectPath);
       const config = await storage.loadConfig();
       if (!config) return;
-      const session = await LocalSyncSession.open(storage, config, emit);
+      const session = await LocalSyncSession.open(
+        storage,
+        config,
+        emit,
+        lifecycle.getAuthor,
+      );
       const { repaired, data } = await session.reconcileOnStartup();
       opening = session;
       return { reload: repaired, data };
@@ -56,7 +63,12 @@ export function installLocalSync(
           const storage = new DiskSyncStorage(event.projectPath);
           const config = await storage.loadConfig();
           if (!config) return;
-          opening = await LocalSyncSession.open(storage, config, emit);
+          opening = await LocalSyncSession.open(
+            storage,
+            config,
+            emit,
+            lifecycle.getAuthor,
+          );
         }
         active = opening;
         opening = undefined;
@@ -85,6 +97,7 @@ export function installLocalSync(
         storage,
         config,
         emit,
+        lifecycle.getAuthor,
       );
       try {
         manager.setExternalWatcherManaged(true);

@@ -212,6 +212,11 @@ export function registerIpcHandlers(
           payload instanceof Uint8Array ? payload : new Uint8Array(payload),
         );
       },
+      listFileHistory: async (path) => sync.listFileHistory(path),
+      previewFileRevision: async (path, frontiers) =>
+        sync.previewFileRevision(path, frontiers),
+      restoreFileRevision: async (path, frontiers) =>
+        sync.restoreFileRevision(path, frontiers),
       async pickJoinFolder() {
         const { filePaths } = await dialog.showOpenDialog(window(), {
           title: 'Choose a folder for the synced project',

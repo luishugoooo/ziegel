@@ -24,6 +24,10 @@ import {
   routes,
 } from '@ziegel-app/sync-protocol';
 import type {
+  FileHistoryListResult,
+  FileHistoryPreview,
+  FileHistoryRestoreResult,
+  FileRevisionFrontier,
   JoinSyncProject,
   SyncMirrorOpenResult,
   SyncNotificationEvent,
@@ -151,6 +155,7 @@ export class SyncService {
           if (link?.session.storage.root === path)
             return this.ensurePdf(link, pdf);
         },
+        getAuthor: () => this.getHighlightAuthor(),
       },
     );
   }
@@ -483,6 +488,32 @@ export class SyncService {
       (outDelta) => {
         for (const listener of this.mirrors) listener(docId, outDelta);
       },
+    );
+  }
+
+  async listFileHistory(path: string): Promise<FileHistoryListResult> {
+    const link = this.active;
+    if (!link) return { revisions: [], readOnly: true };
+    return link.session.listFileHistory(path);
+  }
+
+  async previewFileRevision(
+    path: string,
+    frontiers: FileRevisionFrontier[],
+  ): Promise<FileHistoryPreview> {
+    const link = this.requireLink();
+    return link.session.previewFileRevision(path, frontiers);
+  }
+
+  async restoreFileRevision(
+    path: string,
+    frontiers: FileRevisionFrontier[],
+  ): Promise<FileHistoryRestoreResult> {
+    const link = this.requireLink();
+    return link.session.restoreFileRevision(
+      this.options.manager,
+      path,
+      frontiers,
     );
   }
 

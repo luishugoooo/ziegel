@@ -21,7 +21,7 @@
     keymap,
   } from '@codemirror/view';
   import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
-  import { BookOpen } from 'lucide-svelte';
+  import { BookOpen, History } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import {
     collabRemoteAnnotation,
@@ -66,6 +66,7 @@
     ) => void;
     onOpenSourcePdf: (sourceId: string, inCurrentPane?: boolean) => void;
     onDirtyChange?: (dirty: boolean) => void;
+    onOpenHistory?: (path: string) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
@@ -79,6 +80,7 @@
     onJumpToHighlight,
     onOpenSourcePdf,
     onDirtyChange,
+    onOpenHistory,
     onNotify,
   }: Props = $props();
 
@@ -834,6 +836,18 @@
               : 'Saving…'
           : ''}</span
       >
+      {#if workbench.syncStatus.remoteProjectId && onOpenHistory}
+        <button
+          type="button"
+          class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          title="File history"
+          aria-label="File history"
+          disabled={!ready}
+          onclick={() => onOpenHistory?.(notePath)}
+        >
+          <History size={14} strokeWidth={1.75} />
+        </button>
+      {/if}
       <div class="flex items-center gap-0.5 rounded-sm bg-muted/60 p-0.5">
         {#each modes as choice (choice.value)}
           <button

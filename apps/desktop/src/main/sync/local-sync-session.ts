@@ -11,8 +11,11 @@ import {
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
+  type FileRevisionAuthor,
+  type FileRevisionFrontier,
   isSupportedAppSchema,
   type LinkedNote,
+  listTextRevisions,
   MetaCrdtDoc,
   mergeOfflineSources,
   type OutboxEntry,
@@ -20,12 +23,19 @@ import {
   type ProjectionWarning,
   projectMetadata,
   REFERENCES_FILE_PATH,
+  readTextRevision,
   removeHighlightInTextDoc,
+  restoreTextRevision,
   sourceFilePath,
   spliceHighlightInTextDoc,
   TextCrdtDoc,
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
+import type {
+  FileHistoryListResult,
+  FileHistoryPreview,
+  FileHistoryRestoreResult,
+} from '../../shared/ipc';
 import type {
   ProjectMutationEvent,
   SyncProjectionUpdate,
@@ -173,6 +183,7 @@ export class LocalSyncSession {
     meta: MetaCrdtDoc,
     readonly projectId: string,
     private readonly emit: (event: LocalSyncEvent) => void,
+    private readonly getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     this.metadata = meta;
     this.projector = new ProjectProjector(storage, (warning) =>
@@ -184,6 +195,7 @@ export class LocalSyncSession {
     storage: DiskSyncStorage,
     config: DiskSyncConfig,
     emit: (event: LocalSyncEvent) => void,
+    getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     const record = await storage.loadDocument('', META_DOC_ID);
     const pending = await storage.listOutbox('');
@@ -191,7 +203,12 @@ export class LocalSyncSession {
       (entry) => entry.docId === META_DOC_ID,
     );
     if (!record && !firstMetaUpdate)
-      return LocalSyncSession.bootstrapFromDisk(storage, config, emit);
+      return LocalSyncSession.bootstrapFromDisk(
+        storage,
+        config,
+        emit,
+        getAuthor,
+      );
 
     const meta = new MetaCrdtDoc();
     if (record) meta.import(record.snapshot);
@@ -200,7 +217,14 @@ export class LocalSyncSession {
     const id = meta.meta.get('id');
     if (typeof id !== 'string' || !id)
       throw new Error('Invalid durable sync project ID');
-    const session = new LocalSyncSession(storage, config, meta, id, emit);
+    const session = new LocalSyncSession(
+      storage,
+      config,
+      meta,
+      id,
+      emit,
+      getAuthor,
+    );
     // The outbox is the write-ahead log for local changes. It can be ahead of
     // individual snapshots if the process exited between the two writes.
     for (const entry of pending) {
@@ -214,6 +238,7 @@ export class LocalSyncSession {
     storage: DiskSyncStorage,
     config: DiskSyncConfig,
     emit: (event: LocalSyncEvent) => void,
+    getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     const paths = await scanSyncPaths(storage.root);
     const project = parseProject(
@@ -229,6 +254,7 @@ export class LocalSyncSession {
       meta,
       project.meta.id,
       emit,
+      getAuthor,
     );
     await session.checkGitHead();
     const versions: Versions = new Map([
@@ -239,6 +265,7 @@ export class LocalSyncSession {
       [...paths.keys(), PROJECT_FILE_PATH],
       true,
     );
+    await session.recordTextPeerAuthors(versions);
     await session.persist(versions);
     await session.project(true, ingested);
     return session;
@@ -249,6 +276,7 @@ export class LocalSyncSession {
     config: DiskSyncConfig,
     snapshots: ReadonlyMap<string, Uint8Array>,
     emit: (event: LocalSyncEvent) => void,
+    getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
     const meta = new MetaCrdtDoc();
     const snapshot = snapshots.get(META_DOC_ID);
@@ -257,7 +285,14 @@ export class LocalSyncSession {
     const { project } = projectMetadata(meta);
     const id = project.meta.id;
     if (!id) throw new Error('Hosted project has no local project ID.');
-    const session = new LocalSyncSession(storage, config, meta, id, emit);
+    const session = new LocalSyncSession(
+      storage,
+      config,
+      meta,
+      id,
+      emit,
+      getAuthor,
+    );
     await mkdir(await projectPath(storage.root, 'notes'), { recursive: true });
     await mkdir(await projectPath(storage.root, 'sources'), {
       recursive: true,
@@ -395,6 +430,7 @@ export class LocalSyncSession {
       doc.import(delta);
       if (doc.versionVector().compare(before) === 0) return;
       const versions: Versions = new Map([[doc, before]]);
+      await this.recordTextPeerAuthors(versions);
       if (!(await this.confirmGitState(versions, [entryPath]))) return;
       outDelta = doc.exportUpdates(before);
       await this.persist(versions);
@@ -420,6 +456,140 @@ export class LocalSyncSession {
         : undefined;
     });
     if (outDelta) onBroadcast?.(outDelta);
+  }
+
+  async listFileHistory(path: string): Promise<FileHistoryListResult> {
+    const docId = this.findTextDocId(path);
+    if (!docId) return { revisions: [], readOnly: this.isReadOnly };
+    const doc = await this.text(docId);
+    if (!doc) return { revisions: [], readOnly: this.isReadOnly };
+    return {
+      revisions: listTextRevisions(doc, this.meta.getPeerAuthors()),
+      readOnly: this.isReadOnly,
+    };
+  }
+
+  async previewFileRevision(
+    path: string,
+    frontiers: readonly FileRevisionFrontier[],
+  ): Promise<FileHistoryPreview> {
+    const docId = this.findTextDocId(path);
+    if (!docId) throw new Error('File is not tracked by sync.');
+    const doc = await this.text(docId);
+    if (!doc) throw new Error('File history is unavailable.');
+    const content = readTextRevision(doc, frontiers);
+    const currentContent = doc.text.toString();
+    const revisions = listTextRevisions(doc, this.meta.getPeerAuthors());
+    const targetKey = [...frontiers]
+      .sort((a, b) =>
+        a.peer !== b.peer ? (a.peer < b.peer ? -1 : 1) : a.counter - b.counter,
+      )
+      .map((f) => `${f.peer}:${f.counter}`)
+      .join(',');
+    const index = revisions.findIndex((rev) => rev.id === targetKey);
+    const previousRevision =
+      index >= 0 && index + 1 < revisions.length
+        ? revisions[index + 1]
+        : undefined;
+    const previousContent = previousRevision
+      ? readTextRevision(doc, previousRevision.frontiers)
+      : null;
+    return { content, previousContent, currentContent };
+  }
+
+  async restoreFileRevision(
+    manager: ProjectManager,
+    entryPath: string,
+    frontiers: readonly FileRevisionFrontier[],
+  ): Promise<FileHistoryRestoreResult> {
+    let result: FileHistoryRestoreResult = { restored: false, content: '' };
+    let outDelta: { docId: string; delta: Uint8Array } | undefined;
+    await manager.applySyncProjection(this.projectId, async ({ path }) => {
+      if (path !== this.storage.root)
+        throw new Error('Project is no longer active.');
+      if (await this.checkGitHead())
+        throw new Error('Sync is paused for this project.');
+      this.assertWritable();
+      if (this.paused) throw new Error('Sync is paused for this project.');
+      if (await gitCheckoutPending(path))
+        throw new Error('Git is still updating this project.');
+      const docId = this.findTextDocId(entryPath);
+      if (!docId) throw new Error('File is not tracked by sync.');
+      const doc = await this.text(docId);
+      if (!doc) throw new Error('File history is unavailable.');
+      const before = doc.versionVector();
+      const { changed, content } = restoreTextRevision(doc, frontiers);
+      if (!changed) {
+        result = { restored: false, content };
+        return undefined;
+      }
+      const versions: Versions = new Map([[doc, before]]);
+      await this.recordTextPeerAuthors(versions);
+      if (!(await this.confirmGitState(versions, [entryPath]))) {
+        throw new Error('Sync is paused for this project.');
+      }
+      outDelta = { docId, delta: doc.exportUpdates(before) };
+      await this.persist(versions);
+      const absolute = await syncPath(this.storage.root, entryPath);
+      await commitFiles([
+        {
+          path: absolute,
+          content,
+          validate: () => syncPath(this.storage.root, entryPath),
+        },
+      ]);
+      const hashes = await this.storage.loadProjectedHashes();
+      hashes.files[entryPath] = {
+        sha256: createHash('sha256').update(content).digest('hex'),
+        kind: 'text',
+        docId,
+        frontiers: doc.loro.frontiers(),
+      };
+      await this.storage.saveProjectedHashes(hashes);
+      result = { restored: true, content };
+      return entryPath.startsWith('notes/')
+        ? { refreshNotePaths: [entryPath] }
+        : undefined;
+    });
+    if (outDelta) {
+      this.emit({
+        type: 'text-delta',
+        projectId: this.projectId,
+        docId: outDelta.docId,
+        delta: outDelta.delta,
+      });
+    }
+    return result;
+  }
+
+  private async recordTextPeerAuthors(versions: Versions): Promise<void> {
+    if (!this.getAuthor) return;
+    const newPeers = new Set<string>();
+    for (const [doc, before] of versions) {
+      if (!(doc instanceof TextCrdtDoc)) continue;
+      const after = doc.versionVector();
+      if (after.compare(before) === 0) continue;
+      const beforeMap = before.toJSON();
+      const afterMap = after.toJSON();
+      for (const [peerId, counter] of afterMap.entries()) {
+        if (counter > (beforeMap.get(peerId) ?? 0)) {
+          newPeers.add(peerId);
+        }
+      }
+    }
+    if (newPeers.size === 0) return;
+    const author = await this.getAuthor().catch(() => undefined);
+    if (!author) return;
+    const metaBefore = versions.get(this.meta) ?? this.meta.versionVector();
+    let mutated = false;
+    for (const peerId of newPeers) {
+      if (this.meta.recordPeerAuthor(peerId, author)) {
+        mutated = true;
+      }
+    }
+    if (mutated && !versions.has(this.meta)) {
+      versions.set(this.meta, metaBefore);
+    }
   }
 
   async reconcileOnStartup(): Promise<{
@@ -723,6 +893,7 @@ export class LocalSyncSession {
     for (const old of oldSources.values())
       diffSource(this.meta, manifest, old, undefined);
     if (oldSources.size) paths.add(REFERENCES_FILE_PATH);
+    await this.recordTextPeerAuthors(versions);
     if (!(await this.confirmGitState(versions, paths))) return;
     const textDeltas = this.collectTextDeltas(versions);
     if (await this.persist(versions)) {
@@ -1030,6 +1201,7 @@ export class LocalSyncSession {
   ): Promise<SyncProjectionUpdate | undefined> {
     const versions: Versions = new Map();
     const ingested = await this.ingest(versions, paths);
+    await this.recordTextPeerAuthors(versions);
     if (!(await this.confirmGitState(versions, paths))) return;
     const textDeltas = this.collectTextDeltas(versions);
     if (!(await this.persist(versions))) return;

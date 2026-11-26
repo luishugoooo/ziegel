@@ -3,7 +3,10 @@ import { LoroDoc, type VersionVector } from 'loro-crdt';
 export class SyncDocument {
   readonly loro = new LoroDoc();
 
-  constructor(readonly docId: string) {}
+  constructor(readonly docId: string) {
+    this.loro.setRecordTimestamp(true);
+    this.loro.setChangeMergeInterval(60);
+  }
 
   import(bytes: Uint8Array): void {
     if (this.loro.import(bytes).pending?.size) {

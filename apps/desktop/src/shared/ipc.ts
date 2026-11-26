@@ -22,6 +22,11 @@ import type {
   VisualCitationGraph,
 } from '@ziegel/shared';
 import type {
+  FileRevision,
+  FileRevisionAuthor,
+  FileRevisionFrontier,
+} from '@ziegel/sync-core';
+import type {
   Account,
   BlobDownloadPolicy,
   CreateInviteRequest,
@@ -406,6 +411,24 @@ export interface SyncNotificationEvent {
   kind: 'info' | 'error' | 'success';
 }
 
+export type { FileRevision, FileRevisionAuthor, FileRevisionFrontier };
+
+export interface FileHistoryListResult {
+  revisions: FileRevision[];
+  readOnly: boolean;
+}
+
+export interface FileHistoryPreview {
+  content: string;
+  previousContent: string | null;
+  currentContent: string;
+}
+
+export interface FileHistoryRestoreResult {
+  restored: boolean;
+  content: string;
+}
+
 export interface ZiegelApi {
   sync: {
     getAccount(): Promise<SyncAccount>;
@@ -432,6 +455,15 @@ export interface ZiegelApi {
     openMirror(path: string): Promise<SyncMirrorOpenResult | null>;
     applyMirrorDelta(docId: string, delta: Uint8Array): Promise<void>;
     sendEphemeral(docId: string, payload: Uint8Array): Promise<void>;
+    listFileHistory(path: string): Promise<FileHistoryListResult>;
+    previewFileRevision(
+      path: string,
+      frontiers: FileRevisionFrontier[],
+    ): Promise<FileHistoryPreview>;
+    restoreFileRevision(
+      path: string,
+      frontiers: FileRevisionFrontier[],
+    ): Promise<FileHistoryRestoreResult>;
     pickJoinFolder(): Promise<string | null>;
     consumePendingDeepLinks(): Promise<SyncDeepLinkEvent[]>;
   };
