@@ -201,10 +201,9 @@ export class SyncService {
       if (this.active) this.status(this.active, 'signed-out');
     }
     if (credential)
-      await new SyncHttpClient(
-        credential.endpointUrl,
-        credential.token,
-      ).logout();
+      await new SyncHttpClient(credential.endpointUrl, credential.token)
+        .logout()
+        .catch(() => {});
     return this.getAccount();
   }
 
@@ -822,7 +821,7 @@ export class SyncService {
       if ((await computeFileSha256(absolute)) === entry.blobId) return;
     }
     await this.cacheBlob(link, entry.blobId);
-    await link.session.projectCachedBlobs();
+    await this.onProject(link, () => link.session.projectCachedBlobs());
   }
 
   private async cacheBlob(link: ActiveLink, blobId: string) {

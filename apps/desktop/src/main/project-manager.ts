@@ -3660,14 +3660,25 @@ export class ProjectManager {
     });
   }
 
-  readPdf(id: string): Promise<Uint8Array | null> {
+  private async ensurePdfReady(id: string) {
+    const target = await this.run(() => {
+      const project = this.requireActive();
+      const source = findById(project.data.sources, id, 'Source');
+      return source.pdfPath
+        ? { path: project.path, pdfPath: source.pdfPath }
+        : null;
+    });
+    if (!target) return;
+    for (const observer of this.mutationObservers) {
+      await observer.ensurePdfAvailable?.(target.path, target.pdfPath);
+    }
+  }
+
+  async readPdf(id: string): Promise<Uint8Array | null> {
+    await this.ensurePdfReady(id);
     return this.run(async () => {
       const project = this.requireActive();
       const source = findById(project.data.sources, id, 'Source');
-      if (source.pdfPath) {
-        for (const observer of this.mutationObservers)
-          await observer.ensurePdfAvailable?.(project.path, source.pdfPath);
-      }
       return source.pdfPath
         ? new Uint8Array(
             await readFile(
@@ -3678,13 +3689,12 @@ export class ProjectManager {
     });
   }
 
-  resolvePdfPath(sourceId: string): Promise<string> {
+  async resolvePdfPath(sourceId: string): Promise<string> {
+    await this.ensurePdfReady(sourceId);
     return this.run(async () => {
       const project = this.requireActive();
       const source = findById(project.data.sources, sourceId, 'Source');
       if (!source.pdfPath) throw new Error('No PDF attached to this source.');
-      for (const observer of this.mutationObservers)
-        await observer.ensurePdfAvailable?.(project.path, source.pdfPath);
       const absolute = await projectPath(
         project.path,
         source.pdfPath,
