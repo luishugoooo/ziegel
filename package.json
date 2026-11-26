@@ -12,6 +12,7 @@
     "test": "bun run build:shared && bun test",
     "typecheck": "bun run build:shared && bun --filter '*' --filter '!ziegel' --if-present typecheck",
     "dev:desktop": "bun run build:shared && bun run --cwd apps/desktop dev",
+    "dev:desktop:sandbox": "bun run build:shared && bun run --cwd apps/desktop dev:sandbox",
     "dev:ui": "bun run build:shared && bun run --cwd apps/desktop dev:ui",
     "build:desktop": "bun run build:shared && bun run --cwd apps/desktop build",
     "dev:extension": "bun run build:shared && bun run --cwd apps/extension dev",

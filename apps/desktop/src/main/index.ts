@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -33,6 +34,7 @@ import {
 } from '../shared/ipc';
 import { CitationEnrichmentService } from './citation-enrichment-service';
 import { ConnectorServer } from './connector-server';
+import { resolveDevSandbox } from './dev-sandbox';
 import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
 import { LlamaEmbeddingsRuntime } from './llama-embeddings-runtime';
@@ -53,8 +55,19 @@ import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 import { VectorSearchClient } from './vector-search-client';
 
+const devSandbox = resolveDevSandbox({
+  isPackaged: app.isPackaged,
+  argv: process.argv,
+  env: process.env,
+});
+if (devSandbox) {
+  app.setPath('userData', devSandbox.userDataDir);
+  console.info('Ziegel dev sandbox:', devSandbox.root);
+}
+
 let mainWindow: BrowserWindow | undefined;
 let connector: ConnectorServer | undefined;
+let settingsStore: SettingsStore | undefined;
 let quitting = false;
 let syncService: SyncService | undefined;
 let tinymistLsp: TinymistLspService | undefined;
@@ -114,6 +127,30 @@ function registerProtocolClient() {
   }
 }
 
+async function spawnThrowawayDevInstance() {
+  if (app.isPackaged) return;
+  const currentSettings = await settingsStore?.get().catch(() => undefined);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ZIEGEL_DEV_SANDBOX: '1',
+  };
+  delete env.ZIEGEL_DEV_SANDBOX_DIR;
+  delete env.ELECTRON_RUN_AS_NODE;
+  if (!env.ZIEGEL_SYNC_URL && currentSettings?.syncUrl) {
+    env.ZIEGEL_SYNC_URL = currentSettings.syncUrl;
+  }
+  const args =
+    process.defaultApp && process.argv[1]
+      ? [resolve(process.argv[1]), '--dev-sandbox']
+      : ['--dev-sandbox'];
+  const child = spawn(process.execPath, args, {
+    env,
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+}
+
 function installApplicationMenu() {
   const isMac = process.platform === 'darwin';
   const template: MenuItemConstructorOptions[] = [
@@ -138,6 +175,17 @@ function installApplicationMenu() {
     {
       label: 'File',
       submenu: [
+        ...(!app.isPackaged
+          ? [
+              {
+                label: 'New Throwaway Instance',
+                click: () => {
+                  void spawnThrowawayDevInstance().catch(console.warn);
+                },
+              },
+              { type: 'separator' as const },
+            ]
+          : []),
         {
           label: 'Resume Sync',
           click: () => {
@@ -215,6 +263,7 @@ function createWindow() {
     height: 860,
     minWidth: 1041,
     minHeight: 640,
+    ...(devSandbox ? { title: `Ziegel · ${devSandbox.label}` } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'darwin'
       ? { trafficLightPosition: { x: 14, y: 10 } }
@@ -229,6 +278,9 @@ function createWindow() {
     },
   });
   mainWindow = window;
+  if (devSandbox) {
+    window.on('page-title-updated', (event) => event.preventDefault());
+  }
   window.once('ready-to-show', () => window.show());
   window.once('closed', () => {
     if (mainWindow === window) {
@@ -252,9 +304,10 @@ function createWindow() {
 }
 
 if (!app.requestSingleInstanceLock()) {
+  devSandbox?.cleanup();
   app.quit();
 } else {
-  registerProtocolClient();
+  if (!devSandbox) registerProtocolClient();
 
   app.on('open-url', (event, url) => {
     event.preventDefault();
@@ -274,8 +327,14 @@ if (!app.requestSingleInstanceLock()) {
       if (quitting) return;
       installApplicationMenu();
       const registryDir = app.getPath('userData');
-      const defaultProjectsDir = join(app.getPath('documents'), 'Ziegel');
+      const defaultProjectsDir = devSandbox
+        ? devSandbox.projectsDir
+        : join(app.getPath('documents'), 'Ziegel');
       const settings = new SettingsStore(registryDir);
+      settingsStore = settings;
+      if (devSandbox && !(await settings.get()).setupCompleted) {
+        await settings.update({ setupCompleted: true });
+      }
       const emitToolchainProgress = (event: ToolchainProgressEvent) =>
         mainWindow?.webContents.send(TOOLCHAIN_PROGRESS, event);
       const toolchains = new ToolchainManager(registryDir, {
@@ -431,6 +490,7 @@ if (!app.requestSingleInstanceLock()) {
       const connectorToken = await settings.ensureConnectorToken();
       if (quitting) return;
       connector = new ConnectorServer(projects, {
+        ...(devSandbox ? { port: 0 } : {}),
         version: app.getVersion(),
         authToken: connectorToken,
         onError: (error) => console.warn('Ziegel connector:', error.message),
@@ -464,15 +524,17 @@ if (!app.requestSingleInstanceLock()) {
       await connector.start();
       if (!quitting) {
         createWindow();
-        void toolchains
-          .updateInstalledNosco()
-          .then((updated) => {
-            if (updated && !quitting)
-              return semanticIndex.indexProjectInBackground();
-          })
-          .catch((error: unknown) =>
-            console.warn('Ziegel Nosco update:', error),
-          );
+        if (!devSandbox) {
+          void toolchains
+            .updateInstalledNosco()
+            .then((updated) => {
+              if (updated && !quitting)
+                return semanticIndex.indexProjectInBackground();
+            })
+            .catch((error: unknown) =>
+              console.warn('Ziegel Nosco update:', error),
+            );
+        }
       }
     })
     .catch((error: unknown) => {
@@ -507,6 +569,7 @@ if (!app.requestSingleInstanceLock()) {
       console.warn('Ziegel shutdown:', error);
     } finally {
       clearTimeout(deadline);
+      devSandbox?.cleanup();
       app.exit(0);
     }
   };
