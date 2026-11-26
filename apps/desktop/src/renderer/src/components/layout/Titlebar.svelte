@@ -15,7 +15,6 @@
     openPalette,
     openSyncShare,
     openSyncJoin,
-    connectorReady,
     setupActive = false,
   }: {
     newProject: () => void;
@@ -24,7 +23,6 @@
     openPalette: () => void;
     openSyncShare: () => void;
     openSyncJoin: () => void;
-    connectorReady: boolean | null;
     setupActive?: boolean;
   } = $props();
   let project = $derived(setupActive ? undefined : workbench.snapshot?.project.meta);
@@ -58,7 +56,10 @@
       'fenced-update-required': 'Sync update required',
       failed: 'Sync failed',
     }[syncStatus.state];
-    return syncStatus.role ? `${label} (${syncStatus.role})` : label;
+    const role = syncStatus.role
+      ? syncStatus.role[0].toUpperCase() + syncStatus.role.slice(1)
+      : undefined;
+    return role ? `${label} (${role})` : label;
   });
   let items = $derived<MenuEntry[]>(
     setupActive
@@ -104,7 +105,7 @@
     class:pl-[76px]={isMac}
     style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
   >
-    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-[13px]">
+    <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">
       {#snippet trigger()}
         <ZiegelMark class="shrink-0" />
         <span class="truncate font-medium">{project?.name ?? 'Ziegel'}</span>
@@ -130,8 +131,8 @@
       </Button>
     {/if}
   </div>
-  <div class="flex shrink-0 items-center gap-0.5 px-2">
-    {#if syncLinked}
+  {#if syncLinked}
+    <div class="flex shrink-0 items-center px-2">
       <Tooltip label={syncTooltip}>
         {#snippet trigger(props)}
           <Button {...props} size="compact" aria-label={syncTooltip} onclick={openSyncShare}>
@@ -139,14 +140,7 @@
           </Button>
         {/snippet}
       </Tooltip>
-    {/if}
-    <Tooltip label={connectorReady === null ? 'Checking Browser Connector' : connectorReady ? 'Browser Connector listening on 127.0.0.1:24816' : 'Browser Connector unavailable'}>
-      {#snippet trigger(props)}
-        <Button {...props} size="compact" aria-label={connectorReady ? 'Browser Connector is listening' : 'Browser Connector unavailable'} onclick={openSettings}>
-          <span class="size-1.5 rounded-full" class:bg-ziegel-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
-        </Button>
-      {/snippet}
-    </Tooltip>
-  </div>
+    </div>
+  {/if}
   <div class="window-controls-space shrink-0"></div>
 </header>

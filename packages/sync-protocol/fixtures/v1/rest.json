@@ -66,6 +66,18 @@
       }
     },
     {
+      "method": "PATCH",
+      "path": "/v1/auth/me",
+      "request": {
+        "name": "Ada Lovelace"
+      },
+      "response": {
+        "id": "user-1",
+        "name": "Ada Lovelace",
+        "email": "ada@example.test"
+      }
+    },
+    {
       "method": "POST",
       "path": "/v1/auth/ws-ticket",
       "request": {

@@ -182,6 +182,7 @@ export function registerIpcHandlers(
         sync.completePasskeySignIn(...args),
       signOut: async (...args) => sync.signOut(...args),
       setEndpointUrl: async (...args) => sync.setEndpointUrl(...args),
+      updateNickname: async (...args) => sync.updateNickname(...args),
       getStatus: async (...args) => sync.getStatus(...args),
       listRemoteProjects: async () => sync.listRemoteProjects(),
       openRemoteProject: async (input) => {
@@ -678,6 +679,13 @@ export function registerIpcHandlers(
       },
       async revealProject() {
         shell.showItemInFolder(await projects.getActivePath());
+      },
+      async getAppInfo() {
+        return {
+          version: app.getVersion(),
+          electron: process.versions.electron,
+          platform: process.platform,
+        };
       },
     },
   };

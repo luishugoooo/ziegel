@@ -886,13 +886,16 @@ export class ProjectManager {
             })
           : updateOrProjector;
       if (!update) return;
+      let dataChanged = false;
       if (update.reloadFromDisk) {
         const reloaded = await this.load(project.path);
         if (reloaded.data.meta.id !== projectId) return;
         project.data = reloaded.data;
         this.noteSummaryCache.clear();
+        dataChanged = true;
       } else if (update.data) {
-        project.data = structuredClone(update.data);
+        dataChanged = !isDeepStrictEqual(project.data, update.data);
+        if (dataChanged) project.data = structuredClone(update.data);
       }
       if (update.updatedNotes?.length) {
         for (const note of update.updatedNotes) {
@@ -907,7 +910,7 @@ export class ProjectManager {
       if (
         this.wantsProjectUpdates &&
         (update.reloadFromDisk ||
-          update.data !== undefined ||
+          dataChanged ||
           update.typstChanged ||
           Boolean(update.updatedNotes?.length) ||
           Boolean(update.refreshNotePaths?.length) ||

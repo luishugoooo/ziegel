@@ -53,10 +53,12 @@ interface MockDocUpdate {
   payload: Uint8Array;
 }
 
-function startMockSyncServer() {
+function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
+  const supportPatchMe = options?.supportPatchMe ?? true;
   const projects = new Map<string, HostedProject>();
   const docUpdates = new Map<string, Map<string, MockDocUpdate[]>>();
   const tickets = new Map<string, string>();
+  let currentUser = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
   const sockets = new Set<{
     ws: Bun.ServerWebSocket<{ projectId: string }>;
     projectId: string;
@@ -94,10 +96,15 @@ function startMockSyncServer() {
       }
       if (url.pathname === '/v1/auth/otp/verify' && request.method === 'POST') {
         const body = (await request.json()) as { email: string; code: string };
+        currentUser = {
+          id: 'user-1',
+          email: body.email,
+          name: body.email.split('@')[0] || body.email,
+        };
         return Response.json({
           token: 'test-session-token',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          user: { id: 'user-1', email: body.email, name: 'Ada Lovelace' },
+          user: currentUser,
         });
       }
       if (url.pathname === '/v1/auth/logout' && request.method === 'POST') {
@@ -110,6 +117,22 @@ function startMockSyncServer() {
           { code: 'unauthenticated', message: 'Unauthorized' },
           { status: 401 },
         );
+      }
+      if (url.pathname === '/v1/auth/me' && request.method === 'GET') {
+        return Response.json(currentUser);
+      }
+      if (
+        supportPatchMe &&
+        url.pathname === '/v1/auth/me' &&
+        request.method === 'PATCH'
+      ) {
+        const body = (await request.json()) as { name?: string | null };
+        const trimmed = typeof body.name === 'string' ? body.name.trim() : '';
+        currentUser = {
+          ...currentUser,
+          name: trimmed || currentUser.email.split('@')[0] || currentUser.email,
+        };
+        return Response.json(currentUser);
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
         const body = (await request.json()) as { projectId: string };
@@ -439,5 +462,35 @@ describe('remote synced project discovery & opening across devices', () => {
       hostedBeta.id,
     );
     expect(second.project.meta.name).toBe('Beta Paper');
+  });
+
+  test('updateNickname persists custom nickname, resets to email default, and falls back when server lacks PATCH /v1/auth/me', async () => {
+    const server = startMockSyncServer({ supportPatchMe: true });
+    const root = await makeTempDir('ziegel-nickname-');
+    const device = await makeDevice(root, 'device-a', server.url);
+
+    await device.sync.verifyOtp('ada.lovelace@example.com', '123456');
+    expect((await device.sync.getAccount()).user?.name).toBe('ada.lovelace');
+
+    const renamed = await device.sync.updateNickname('  Ada L.  ');
+    expect(renamed.user?.name).toBe('Ada L.');
+    expect(device.accounts.at(-1)?.user?.name).toBe('Ada L.');
+
+    const reset = await device.sync.updateNickname('');
+    expect(reset.user?.name).toBe('ada.lovelace');
+    expect(device.accounts.at(-1)?.user?.name).toBe('ada.lovelace');
+
+    // Older server without PATCH /v1/auth/me falls back to updating local stored profile
+    const legacyServer = startMockSyncServer({ supportPatchMe: false });
+    const legacyDevice = await makeDevice(
+      root,
+      'device-legacy',
+      legacyServer.url,
+    );
+    await legacyDevice.sync.verifyOtp('grace@example.com', '123456');
+    const localRenamed = await legacyDevice.sync.updateNickname('Grace H.');
+    expect(localRenamed.user?.name).toBe('Grace H.');
+    const localReset = await legacyDevice.sync.updateNickname(null);
+    expect(localReset.user?.name).toBe('grace');
   });
 });

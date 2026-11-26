@@ -210,3 +210,25 @@ test('runs serialized sync projection callback, pre-snapshot opening hook, and p
   expect(reopened.project.meta.name).toBe('Repaired On Open');
   disposeOpening();
 });
+
+test('applySyncProjection skips redundant PROJECT_UPDATED events when projection is a no-op', async () => {
+  const snapshot = await manager.createProject(root, 'Steady Project');
+  const projectId = snapshot.project.meta.id;
+  await manager.addSource({ title: 'Stable Paper' });
+  const current = await manager.getActiveProject();
+  if (!current) throw new Error('Expected active project');
+
+  projectEvents = [];
+  await manager.applySyncProjection(projectId, {
+    data: structuredClone(current.project),
+  });
+  expect(projectEvents).toHaveLength(0);
+
+  const changed = structuredClone(current.project);
+  changed.meta.name = 'Actually Changed';
+  await manager.applySyncProjection(projectId, { data: changed });
+  expect(projectEvents).toHaveLength(1);
+  expect(projectEvents[0]?.snapshot?.project.meta.name).toBe(
+    'Actually Changed',
+  );
+});

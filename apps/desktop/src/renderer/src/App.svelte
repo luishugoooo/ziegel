@@ -55,7 +55,6 @@
   let typstTemplateFolder = $state('');
   let addMode = $state<AddMode>('identifier');
   let sourceCollection = $state('');
-  let connectorReady = $state<boolean | null>(null);
   let setupPhase = $state<'checking' | 'setup' | 'done'>('checking');
   let setupNosco = $state<NoscoAvailability | null>(null);
   let setupRequest = 0;
@@ -89,10 +88,6 @@
       ? workbench.dirtyTypstTabsUnder(typstEntryToDelete.path)
       : [],
   );
-
-  function checkConnector() {
-    void window.ziegel?.connector.status().then(({ ok }) => { connectorReady = ok; }).catch(() => { connectorReady = false; });
-  }
 
   function refreshSetupState() {
     const id = ++setupRequest;
@@ -157,7 +152,6 @@
       })
       .catch(() => {});
     refreshSetupState();
-    checkConnector();
     return () => {
       stopTheme();
       stopWorkbench();
@@ -620,7 +614,6 @@
       openPalette={() => openPalette()}
       {openSyncShare}
       {openSyncJoin}
-      {connectorReady}
       setupActive={setupPhase !== 'done'}
     />
     {#if setupPhase === 'checking'}
@@ -735,7 +728,7 @@
     busy={workbench.resolvingConflict}
     onResolve={(action) => void workbench.resolveConflict(action)}
   />
-  <SettingsDialog bind:open={settingsOpen} {connectorReady} {checkConnector} />
+  <SettingsDialog bind:open={settingsOpen} />
   <SyncProjectDialog
     bind:open={syncDialogOpen}
     bind:mode={syncDialogMode}

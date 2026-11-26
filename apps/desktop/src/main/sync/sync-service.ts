@@ -257,6 +257,43 @@ export class SyncService {
     return account;
   }
 
+  async updateNickname(value: string | null) {
+    const trimmed = value?.trim() ?? '';
+    if (trimmed.length > 80 || /\p{Cc}/u.test(trimmed)) {
+      throw new Error('Nickname must be 80 characters or fewer.');
+    }
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
+    const fallbackName =
+      credential.user.email.split('@')[0] || credential.user.email;
+    const requested = trimmed || null;
+    const http = new SyncHttpClient(endpoint, credential.token);
+    let updatedUser = {
+      ...credential.user,
+      name: requested ?? fallbackName,
+    };
+    try {
+      updatedUser = await http.updateMe(requested);
+    } catch (error) {
+      if (
+        !(
+          error instanceof SyncHttpError &&
+          (error.status === 404 || error.status === 405)
+        )
+      ) {
+        throw error;
+      }
+    }
+    await this.options.authStore.save({
+      ...credential,
+      user: updatedUser,
+    });
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    return account;
+  }
+
   notify(message: string, kind: SyncNotificationEvent['kind'] = 'info') {
     this.options.onNotification?.({ message, kind });
   }
@@ -1098,6 +1135,7 @@ export class SyncService {
     reason?: string,
   ) {
     if (this.active !== link) return;
+    if (link.state === state && link.reason === reason) return;
     link.state = state;
     link.reason = reason;
     this.emit();

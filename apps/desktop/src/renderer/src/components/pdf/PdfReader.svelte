@@ -6,7 +6,7 @@
 <script lang="ts">
   import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@ziegel/shared';
   import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
+  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
@@ -16,6 +16,7 @@
   } from '../../lib/collab-codemirror';
   import { formatShortcut } from '../../lib/platform';
   import { type PdfJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
@@ -81,7 +82,6 @@
   let mode = $state<'paper' | 'sepia' | 'night'>('paper');
   let panel = $state(false);
   let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
-  let overflow = $state<HTMLDetailsElement>();
   let color = $state<HighlightColor>('amber');
   let autoHighlight = $state(false);
   let popup = $state.raw<Popup>();
@@ -215,7 +215,7 @@
   let activePdfPresence = $state.raw<ReturnType<typeof createPdfPresenceClient>>();
 
   $effect(() => {
-    const linkedProject = workbench.syncStatus.remoteProjectId;
+    const linkedProject = workbench.syncRemoteProjectId;
     const id = sourceId;
     remoteViewers = [];
     activePdfPresence = undefined;
@@ -266,6 +266,12 @@
     const page = pageNumber;
     const id = sourceId;
     activePdfPresence?.setViewing(id, page);
+  });
+
+  $effect(() => {
+    const name =
+      workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
+    if (name) activePdfPresence?.setUserName(name);
   });
 
   $effect(() => {
@@ -921,7 +927,6 @@
 
   function closeOutside(event: PointerEvent) {
     if (!(event.target instanceof Node)) return;
-    if (overflow && !overflow.contains(event.target)) overflow.open = false;
     if (peek && !peekElement?.contains(event.target)) closePeek();
     const inPopup =
       event.target instanceof Element &&
@@ -1244,14 +1249,12 @@
             {
               value: 'width',
               label: 'Fit width',
-              triggerLabel:
-                zoom === 'width' ? `${displayPercent}% · Fit width` : 'Fit width',
+              triggerLabel: `${displayPercent}%`,
             },
             {
               value: 'page',
               label: 'Fit page',
-              triggerLabel:
-                zoom === 'page' ? `${displayPercent}% · Fit page` : 'Fit page',
+              triggerLabel: `${displayPercent}%`,
             },
             ...(customZoom !== null
               ? [{ value: String(customZoom), label: `${customZoom}%` }]
@@ -1298,28 +1301,38 @@
         <button type="button" class="{icon} disabled:opacity-40" title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`} aria-label="Redo highlight change" disabled={busy || !redo.length} onclick={() => replayHighlight('redo')}><Redo2 size={14} /></button>
         <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
         <button type="button" class={icon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={() => onOpenLinkedNote(source.id)}><NotebookText size={14} /></button>
-        <details class="relative z-20" bind:this={overflow}>
-          <summary class={icon} title="Reader options" aria-label="Reader options"><Ellipsis size={14} /></summary>
-          <div class="absolute right-0 top-7 grid w-36 rounded-md border bg-popover p-1 shadow-popover">
-            {#each ['paper', 'sepia', 'night'] as theme (theme)}
-              <button type="button" class="{paneButton} text-left capitalize" class:bg-accent={mode === theme} onclick={() => { if (theme === 'paper' || theme === 'sepia' || theme === 'night') mode = theme; if (overflow) overflow.open = false; }}>{theme}</button>
-            {/each}
-            <button type="button" class="{paneButton} text-left" onclick={() => { rotation = (rotation + 90) % 360; if (overflow) overflow.open = false; changeZoom(zoom); }}>Rotate clockwise</button>
-            <button type="button" class="{paneButton} text-left" onclick={() => {
-              if (overflow) overflow.open = false;
-              void window.ziegel.sources.openPdfExternal(source.id).catch(() => {
-                onNotify?.('Could not open the PDF externally.', 'error');
-              });
-            }}>Open externally</button>
-            <button type="button" class="{paneButton} text-left" onclick={() => {
-              if (overflow) overflow.open = false;
-              void window.ziegel.sources.revealPdf(source.id).catch(() => {
-                onNotify?.('Could not reveal the PDF in folder.', 'error');
-              });
-            }}>Reveal in folder</button>
-            <button type="button" class="{paneButton} text-left" onclick={() => { if (overflow) overflow.open = false; onOpenSourceInspector(source.id); }}>Edit metadata</button>
-          </div>
-        </details>
+        <DropdownMenu
+          label="Reader options"
+          title="Reader options"
+          align="end"
+          class="reader-icon"
+          items={[
+            { label: 'Paper', icon: mode === 'paper' ? Check : undefined, action: () => { mode = 'paper'; } },
+            { label: 'Sepia', icon: mode === 'sepia' ? Check : undefined, action: () => { mode = 'sepia'; } },
+            { label: 'Night', icon: mode === 'night' ? Check : undefined, action: () => { mode = 'night'; } },
+            { separator: true },
+            { label: 'Rotate clockwise', action: () => { rotation = (rotation + 90) % 360; changeZoom(zoom); } },
+            {
+              label: 'Open externally',
+              action: () => {
+                void window.ziegel.sources.openPdfExternal(source.id).catch(() => {
+                  onNotify?.('Could not open the PDF externally.', 'error');
+                });
+              },
+            },
+            {
+              label: 'Reveal in folder',
+              action: () => {
+                void window.ziegel.sources.revealPdf(source.id).catch(() => {
+                  onNotify?.('Could not reveal the PDF in folder.', 'error');
+                });
+              },
+            },
+            { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
+          ]}
+        >
+          {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
+        </DropdownMenu>
       </div>
     </div>
 

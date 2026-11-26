@@ -105,6 +105,7 @@
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+  let collabMirror = $state.raw<CollabMirrorHandle>();
   let format: ((save: boolean) => Promise<void>) | undefined;
   let ready = $state(false);
   let error = $state(false);
@@ -127,7 +128,7 @@
   $effect(() => {
     const path = filePath;
     const node = host;
-    const linkedRemoteId = workbench.syncStatus.remoteProjectId;
+    const linkedRemoteId = workbench.syncRemoteProjectId;
     void revision;
     if (!node) return;
     ready = false;
@@ -394,7 +395,7 @@
             if (
               !active ||
               !isCurrentProject() ||
-              !workbench.syncStatus.remoteProjectId
+              !workbench.syncRemoteProjectId
             )
               return;
             onNotify?.('Could not save synced Typst changes.', 'error');
@@ -405,6 +406,7 @@
           },
         });
         mirror = instance;
+        collabMirror = instance;
         instance.attach(view);
         view.dispatch({
           effects: collabCompartment.reconfigure(instance.extension),
@@ -481,6 +483,7 @@
       offEphemeral?.();
       offSyncStatus?.();
       const mirrorFlushed = mirror?.destroy() ?? Promise.resolve();
+      if (collabMirror === mirror) collabMirror = undefined;
       clearTimeout(scrollTimer);
       unregister();
       if (isCurrentProject()) {
@@ -512,6 +515,12 @@
       } else controller.discard();
       view.destroy();
     };
+  });
+
+  $effect(() => {
+    const name =
+      workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
+    if (name && collabMirror) collabMirror.setUserName(name);
   });
 
   $effect(() => {
@@ -737,10 +746,10 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} /><span>Insert quote / note</span></button>
-    <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} /><span class="hidden sm:inline">Citation</span></button>
+    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} strokeWidth={1.75} /><span>Insert quote / note</span></button>
+    <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} strokeWidth={1.75} /><span class="hidden sm:inline">Citation</span></button>
     <div class="ml-auto flex shrink-0 items-center gap-1">
-      {#if workbench.syncStatus.remoteProjectId && onOpenHistory}
+      {#if workbench.syncRemoteProjectId && onOpenHistory}
         <button
           type="button"
           class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -752,7 +761,7 @@
           <History size={14} strokeWidth={1.75} />
         </button>
       {/if}
-      <button type="button" class={tool} title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} />Preview</button>
+      <button type="button" class={tool} title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} strokeWidth={1.75} />Preview</button>
     </div>
   </div>
 
@@ -768,7 +777,7 @@
     <div class="h-[min(40%,240px)] shrink-0 overflow-auto border-t p-1" aria-label="Diagnostics" transition:slide={{ duration: 200 }}>
       {#each diagnostics as diagnostic, index}
         <button type="button" title={[diagnostic.message, diagnostic.hint].filter(Boolean).join('\n')} aria-current={diagnosticIndex === index ? 'true' : undefined} class="flex h-6 w-full items-center gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/60" class:bg-accent={diagnosticIndex === index} onclick={() => openDiagnostic(diagnostic, index)}>
-          {#if diagnostic.severity === 'error'}<CircleX size={12} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} class="shrink-0 text-ziegel-warning" />{/if}
+          {#if diagnostic.severity === 'error'}<CircleX size={12} strokeWidth={1.75} class="shrink-0 text-destructive" />{:else}<TriangleAlert size={12} strokeWidth={1.75} class="shrink-0 text-ziegel-warning" />{/if}
           <span class="min-w-0 flex-1 truncate">{diagnostic.message}</span>
           {#if diagnostic.line}<span class="max-w-[42%] truncate font-mono text-2xs text-muted-foreground">{diagnostic.file ?? filePath}:{diagnostic.line}:{diagnostic.column ?? 1}</span>{/if}
         </button>
@@ -778,16 +787,16 @@
 
   <div class="chrome flex h-6 shrink-0 items-center justify-between border-t px-2 text-2xs tabular-nums text-muted-foreground">
     {#if checking}
-      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} class="animate-spin motion-reduce:animate-none" />{ready ? 'Compiling…' : 'Opening…'}</span>
+      <span class="flex items-center gap-1.5" role="status"><LoaderCircle size={12} strokeWidth={1.75} class="animate-spin motion-reduce:animate-none" />{ready ? 'Compiling…' : 'Opening…'}</span>
     {:else if errors || warnings}
       <button type="button" class="flex h-5 items-center gap-2 rounded-sm px-1 hover:bg-accent" aria-expanded={panel} title="Toggle diagnostics (F8 to jump)" onclick={() => { panel = !panel; }}>
-        {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} class="text-destructive" />{errors}</span>{/if}
-        {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} class="text-ziegel-warning" />{warnings}</span>{/if}
+        {#if errors}<span class="flex items-center gap-1" aria-label={`${errors} errors`}><CircleX size={12} strokeWidth={1.75} class="text-destructive" />{errors}</span>{/if}
+        {#if warnings}<span class="flex items-center gap-1" aria-label={`${warnings} warnings`}><TriangleAlert size={12} strokeWidth={1.75} class="text-ziegel-warning" />{warnings}</span>{/if}
       </button>
     {:else if status?.status === 'error'}
-      <span class="flex min-w-0 items-center gap-1.5" role="status" title={status.message || 'Compilation failed'}><CircleX size={12} class="shrink-0 text-destructive" /><span class="truncate">{status.message || 'Compilation failed'}</span></span>
+      <span class="flex min-w-0 items-center gap-1.5" role="status" title={status.message || 'Compilation failed'}><CircleX size={12} strokeWidth={1.75} class="shrink-0 text-destructive" /><span class="truncate">{status.message || 'Compilation failed'}</span></span>
     {:else if ready}
-      <span class="flex items-center gap-1.5"><Check size={12} class="text-ziegel-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
+      <span class="flex items-center gap-1.5"><Check size={12} strokeWidth={1.75} class="text-ziegel-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
     {/if}
     <span>Ln {line}, Col {column}</span>
   </div>

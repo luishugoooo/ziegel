@@ -181,7 +181,8 @@ class Workbench {
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   syncAccount = $state.raw<SyncAccount | null>(null);
-  syncStatus = $state<SyncStatus>({ state: 'unlinked' });
+  syncStatus = $state.raw<SyncStatus>({ state: 'unlinked' });
+  syncRemoteProjectId = $derived(this.syncStatus.remoteProjectId);
   remoteProjects = $state.raw<HostedProject[]>([]);
   openingRemoteProjectId = $state<string | null>(null);
   private graphRequest = 0;
@@ -407,7 +408,7 @@ class Workbench {
     const offSyncStatus = api.events.onSyncStatusUpdated?.((status) => {
       const linkChanged =
         this.syncStatus.remoteProjectId !== status.remoteProjectId;
-      this.syncStatus = status;
+      this.applySyncStatus(status);
       if (linkChanged && this.syncAccount?.user) {
         void this.refreshRemoteProjects(true);
       }
@@ -436,7 +437,7 @@ class Workbench {
     void api.sync
       ?.getStatus()
       .then((status) => {
-        if (connected) this.syncStatus = status;
+        if (connected) this.applySyncStatus(status);
       })
       .catch(() => {});
     void api.projects
@@ -475,6 +476,21 @@ class Workbench {
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(remoteRefreshTimer);
     };
+  }
+
+  private applySyncStatus(next: SyncStatus) {
+    const prev = this.syncStatus;
+    if (
+      prev.state === next.state &&
+      prev.reason === next.reason &&
+      prev.projectId === next.projectId &&
+      prev.remoteProjectId === next.remoteProjectId &&
+      prev.role === next.role &&
+      prev.blobPolicy === next.blobPolicy
+    ) {
+      return;
+    }
+    this.syncStatus = next;
   }
 
   private acceptSnapshot(snapshot: ProjectSnapshot | null) {

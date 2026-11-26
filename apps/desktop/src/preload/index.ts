@@ -74,6 +74,7 @@ const ziegel: ZiegelApi = {
     completePasskeySignIn: request('sync', 'completePasskeySignIn'),
     signOut: request('sync', 'signOut'),
     setEndpointUrl: request('sync', 'setEndpointUrl'),
+    updateNickname: request('sync', 'updateNickname'),
     getStatus: request('sync', 'getStatus'),
     listRemoteProjects: request('sync', 'listRemoteProjects'),
     openRemoteProject: request('sync', 'openRemoteProject'),
@@ -232,6 +233,7 @@ const ziegel: ZiegelApi = {
     openExternal: request('shell', 'openExternal'),
     revealProject: request('shell', 'revealProject'),
     setWindowTheme: request('shell', 'setWindowTheme'),
+    getAppInfo: request('shell', 'getAppInfo'),
   },
   events: {
     onSyncAccountUpdated: (listener) =>

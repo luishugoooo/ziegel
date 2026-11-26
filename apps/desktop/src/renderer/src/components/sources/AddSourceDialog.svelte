@@ -311,7 +311,7 @@
                   {#each filteredSources as { source, duplicate } (source.id)}
                     <li class="border-b last:border-b-0">
                       <label class="flex cursor-pointer items-start gap-2 px-2 py-1.5 hover:bg-accent/60">
-                        <input type="checkbox" class="mt-0.5 shrink-0" checked={selectedIds.has(source.id)} disabled={busy}
+                        <input type="checkbox" class="mt-0.5 size-3.5 shrink-0 accent-primary" checked={selectedIds.has(source.id)} disabled={busy}
                           onchange={(event) => setSourceSelected(source.id, event.currentTarget.checked, duplicate)} />
                         <span class="grid min-w-0 flex-1 gap-0.5">
                           <span class="truncate text-xs" title={source.title}>{source.title}</span>
@@ -320,7 +320,7 @@
                             {#if source.pdfPath}<span>PDF</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
                             {#if source.notePath}<span>Note</span>{/if}
-                            {#if duplicate}<span class="rounded-full bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-300">Already in project</span>{/if}
+                            {#if duplicate}<span class="text-ziegel-warning">Already in project</span>{/if}
                           </span>
                         </span>
                       </label>

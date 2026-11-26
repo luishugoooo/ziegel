@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { Cloud, Info, Plug, SlidersHorizontal } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import type {
+    AppInfo,
     EmbeddingsAvailability,
     NoscoAvailability,
     NoscoSettings,
@@ -8,20 +10,64 @@
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
-  import { type NoteFont, theme, type ThemeMode } from '../../lib/stores/theme.svelte';
+  import {
+    type NoteFont,
+    theme,
+    type ThemeMode,
+  } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { formatToolchainProgress } from '../../lib/toolchain-progress';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Select from '../ui/Select.svelte';
+  import ZiegelMark from '../ui/ZiegelMark.svelte';
   import SyncSettings from './SyncSettings.svelte';
 
-  let { open = $bindable(false), connectorReady, checkConnector }:
-    { open?: boolean; connectorReady: boolean | null; checkConnector: () => void } = $props();
+  type SettingsTab = 'general' | 'connector' | 'sync' | 'about';
+
+  const tabs: { id: SettingsTab; label: string; icon: typeof SlidersHorizontal }[] =
+    [
+      { id: 'general', label: 'General', icon: SlidersHorizontal },
+      { id: 'connector', label: 'Connector', icon: Plug },
+      { id: 'sync', label: 'Account & Sync', icon: Cloud },
+      { id: 'about', label: 'About', icon: Info },
+    ];
+
+  let { open = $bindable(false) }: { open?: boolean } = $props();
+
+  let activeTab = $state<SettingsTab>('general');
+  let connectorReady = $state<boolean | null>(null);
+  let checkingConnector = $state(false);
+  let appInfo = $state<AppInfo | null>(null);
   let projectsDir = $state<ProjectsDirInfo | null>(null);
   let projectsDirBusy = $state(false);
   let projectsDirError = $state('');
+
+  function checkConnector() {
+    if (checkingConnector) return;
+    checkingConnector = true;
+    void window.ziegel?.connector
+      .status()
+      .then(({ ok }) => {
+        connectorReady = ok;
+      })
+      .catch(() => {
+        connectorReady = false;
+      })
+      .finally(() => {
+        checkingConnector = false;
+      });
+  }
+
+  function loadAppInfo() {
+    void window.ziegel?.shell
+      .getAppInfo?.()
+      .then((info) => {
+        appInfo = info;
+      })
+      .catch(() => {});
+  }
 
   async function updateProjectsDir(action: 'load' | 'browse' | 'reset') {
     if (projectsDirBusy) return;
@@ -58,10 +104,20 @@
   let embeddingsError = $state('');
   let copyingToken = $state(false);
   let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
+  let activeTabLabel = $derived(
+    tabs.find((tab) => tab.id === activeTab)?.label ?? 'Settings',
+  );
 
   function formatDownloadSize(bytes?: number) {
     if (!bytes || bytes <= 0) return '~333 MB';
     return `~${Math.round(bytes / 1_000_000)} MB`;
+  }
+
+  function formatPlatform(platform?: string) {
+    if (platform === 'darwin') return 'macOS';
+    if (platform === 'win32') return 'Windows';
+    if (platform === 'linux') return 'Linux';
+    return platform ?? '';
   }
 
   let embeddingsStatus = $derived.by(() => {
@@ -94,7 +150,9 @@
       .join(' · ');
   });
 
-  async function updateEmbeddings(action: () => Promise<EmbeddingsAvailability>) {
+  async function updateEmbeddings(
+    action: () => Promise<EmbeddingsAvailability>,
+  ) {
     if (embeddingsBusy || installingEmbeddings) return;
     embeddingsBusy = true;
     embeddingsError = '';
@@ -130,7 +188,9 @@
   }
 
   function toggleEmbeddings(enabled: boolean) {
-    return updateEmbeddings(() => window.ziegel.semantic.setEmbeddingsEnabled(enabled));
+    return updateEmbeddings(() =>
+      window.ziegel.semantic.setEmbeddingsEnabled(enabled),
+    );
   }
 
   function reindexEmbeddings() {
@@ -161,14 +221,19 @@
     }
   }
 
-  async function updatePdfEngine(action: 'check' | 'binary' | 'models' | 'reset') {
+  async function updatePdfEngine(
+    action: 'check' | 'binary' | 'models' | 'reset',
+  ) {
     if (checkingPdf || installingNosco) return;
     checkingPdf = true;
     pdfError = '';
     const api = window.ziegel.semantic;
     try {
       if (action === 'check') {
-        [noscoSettings, availability] = await Promise.all([api.getSettings(), api.checkAvailability()]);
+        [noscoSettings, availability] = await Promise.all([
+          api.getSettings(),
+          api.checkAvailability(),
+        ]);
         if (
           !availability.available &&
           (noscoSettings.noscoBinaryPath || noscoSettings.noscoModelsPath)
@@ -178,11 +243,19 @@
       } else {
         let settings: NoscoSettings;
         if (action === 'reset') {
-          settings = { noscoBinaryPath: undefined, noscoModelsPath: undefined };
+          settings = {
+            noscoBinaryPath: undefined,
+            noscoModelsPath: undefined,
+          };
         } else {
-          const path = await (action === 'binary' ? api.pickBinary() : api.pickModelsDir());
+          const path = await (action === 'binary'
+            ? api.pickBinary()
+            : api.pickModelsDir());
           if (!path) return;
-          settings = { ...noscoSettings, [action === 'binary' ? 'noscoBinaryPath' : 'noscoModelsPath']: path };
+          settings = {
+            ...noscoSettings,
+            [action === 'binary' ? 'noscoBinaryPath' : 'noscoModelsPath']: path,
+          };
         }
         availability = await api.configure(settings);
         noscoSettings = settings;
@@ -246,6 +319,7 @@
       void checkEmbeddings();
       void updateProjectsDir('load');
       checkConnector();
+      loadAppInfo();
     });
     return () => {
       stopProgress?.();
@@ -254,122 +328,366 @@
   });
 </script>
 
-<Dialog bind:open title="Settings">
-  <div class="grid gap-3">
-    <div class="flex items-center justify-between gap-4">
-      <span>Appearance</span>
-      <Select label="Appearance" class="w-32" bind:value={() => theme.mode, (value) => { theme.mode = value as ThemeMode; }} options={[
-        { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System' },
-      ]} />
-    </div>
-    <Checkbox label="Dim PDF and Typst pages in dark mode" bind:checked={theme.dimPagesInDark} />
-    <div class="flex items-center justify-between gap-4">
-      <span>Note font</span>
-      <Select label="Note font" class="w-32" bind:value={() => theme.noteFont, (value) => { theme.noteFont = value as NoteFont; }} options={[
-        { value: 'serif', label: 'Serif' }, { value: 'sans', label: 'Sans' },
-      ]} />
-    </div>
-  </div>
-  {#if open}<SyncSettings />{/if}
-  <section aria-label="Projects folder" class="grid gap-2 border-t pt-3">
-    <div class="flex items-center justify-between gap-2">
-      <div class="min-w-0">
-        <div>Projects folder {#if projectsDir && !projectsDir.custom}<span class="text-2xs text-muted-foreground">Default</span>{/if}</div>
-        {#if projectsDir}<div class="wrap-break-word font-mono text-2xs text-muted-foreground">{projectsDir.current}</div>{/if}
+<Dialog bind:open title="Settings" flush class="max-w-2xl">
+  <div class="grid h-[min(72vh,460px)] min-h-0 grid-cols-[168px_1fr] overflow-hidden rounded-[inherit]">
+    <nav
+      aria-label="Settings sections"
+      class="chrome flex min-h-0 flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2"
+    >
+      <div class="px-2 pt-1 pb-2 text-base font-semibold text-foreground">
+        Settings
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        <Button size="sm" disabled={projectsDirBusy} aria-label="Browse for projects folder" onclick={() => void updateProjectsDir('browse')}>Browse…</Button>
-        {#if projectsDir?.custom}
-          <Button size="sm" disabled={projectsDirBusy} aria-label="Reset projects folder" onclick={() => void updateProjectsDir('reset')}>Reset</Button>
-        {/if}
-      </div>
-    </div>
-    {#if projectsDirError}<p role="alert" class="wrap-break-word text-xs text-destructive">{projectsDirError}</p>{/if}
-  </section>
-  <div class="grid gap-2 border-t pt-3">
-    <div class="flex items-center justify-between gap-2">
-      <span>PDF engine</span>
-      <div class="flex items-center gap-1.5">
-        <span class="text-xs tabular-nums text-muted-foreground" role="status">
-          {installingNosco
-            ? formatToolchainProgress(noscoProgress, 'Installing Nosco…')
-            : checkingPdf
-              ? 'Checking…'
-              : availability?.available
-                ? ['Nosco', availability.version].filter(Boolean).join(' ') + (availability.modelMode === 'header' ? ' · Header only' : '')
-                : 'Not found · Fallback active'}
-        </span>
-        {#if !installingNosco && needsNoscoInstall}
-          <Button size="sm" variant="outline" disabled={checkingPdf} onclick={() => void installNosco()}>Install Nosco</Button>
-        {/if}
-        <Button size="sm" disabled={checkingPdf || installingNosco} onclick={() => void updatePdfEngine('check')}>Check again</Button>
-      </div>
-    </div>
-    <details bind:open={locationsOpen} class="text-xs text-muted-foreground">
-      <summary class="w-fit cursor-pointer rounded-sm">Locations</summary>
-      <div class="mt-2 grid gap-2 pl-3">
-        {#each [
-          { key: 'binary' as const, label: 'Binary', path: noscoSettings.noscoBinaryPath ?? availability?.binaryPath },
-          { key: 'models' as const, label: 'Models folder', path: noscoSettings.noscoModelsPath ?? availability?.modelsPath },
-        ] as location (location.key)}
-          <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <div>{location.label}</div>
-              <div class="wrap-break-word font-mono text-2xs">{location.path ?? 'Automatic'}</div>
-            </div>
-            <Button size="sm" disabled={checkingPdf || installingNosco} aria-label={`Browse for ${location.label.toLowerCase()}`} onclick={() => void updatePdfEngine(location.key)}>Browse…</Button>
-          </div>
+      <div role="tablist" aria-orientation="vertical" class="flex flex-col gap-0.5">
+        {#each tabs as tab (tab.id)}
+          {@const selected = activeTab === tab.id}
+          {@const Icon = tab.icon}
+          <button
+            type="button"
+            role="tab"
+            id={`settings-tab-${tab.id}`}
+            aria-selected={selected}
+            aria-controls={`settings-panel-${tab.id}`}
+            class={[
+              'flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60',
+              selected
+                ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                : 'text-sidebar-foreground hover:bg-sidebar-accent/60',
+            ]}
+            onclick={() => {
+              activeTab = tab.id;
+            }}
+          >
+            <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+            <span class="truncate">{tab.label}</span>
+          </button>
         {/each}
-        <div class="flex items-center justify-end gap-1.5">
-          {#if availability?.managed}
-            <Button size="sm" disabled={checkingPdf || installingNosco} aria-label="Remove managed Nosco" onclick={() => void uninstallNosco()}>Remove</Button>
-          {/if}
-          <Button size="sm" disabled={checkingPdf || installingNosco} onclick={() => void updatePdfEngine('reset')}>Reset</Button>
-        </div>
       </div>
-    </details>
-    {#if pdfError}<p role="alert" class="wrap-break-word text-xs text-destructive">{pdfError}</p>{/if}
-    <div class="flex items-center justify-between gap-2">
-      <span>Semantic search</span>
-      <div class="flex items-center gap-1.5">
-        <span class="text-xs tabular-nums text-muted-foreground" role="status">
-          {embeddingsStatus}
-        </span>
-        {#if !installingEmbeddings && embeddings && !embeddings.installed && embeddings.hardware.supported && embeddings.hardware.meetsFloor}
-          <Button size="sm" variant="outline" disabled={embeddingsBusy} onclick={() => void installEmbeddings()}>Install</Button>
-        {:else if !installingEmbeddings && embeddings?.installed}
-          <Button
-            size="sm"
-            variant={embeddings.enabled ? 'ghost' : 'outline'}
-            disabled={embeddingsBusy}
-            onclick={() => void toggleEmbeddings(!embeddings?.enabled)}
-          >{embeddings.enabled ? 'Disable' : 'Enable'}</Button>
-        {/if}
-      </div>
-    </div>
-    {#if embeddings?.installed}
-      <details class="text-xs text-muted-foreground">
-        <summary class="w-fit cursor-pointer rounded-sm">Details</summary>
-        <div class="mt-2 flex items-center justify-between gap-2 pl-3">
-          <span class="min-w-0 truncate font-mono text-2xs">
-            {[embeddings.modelId, embeddings.runtimeVersion].filter(Boolean).join(' · ') || 'EmbeddingGemma 2'}
-          </span>
-          <div class="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" disabled={embeddingsBusy || installingEmbeddings || !embeddings.enabled} onclick={() => void reindexEmbeddings()}>Reindex</Button>
-            <Button size="sm" disabled={embeddingsBusy || installingEmbeddings} aria-label="Remove semantic search" onclick={() => void uninstallEmbeddings()}>Remove</Button>
+    </nav>
+
+    <div class="flex min-h-0 min-w-0 flex-col bg-popover">
+      <header class="chrome flex h-10 shrink-0 items-center border-b px-5 pr-10">
+        <h2 class="text-base font-semibold">{activeTabLabel}</h2>
+      </header>
+
+      <div
+        role="tabpanel"
+        id={`settings-panel-${activeTab}`}
+        aria-labelledby={`settings-tab-${activeTab}`}
+        class="min-h-0 flex-1 overflow-y-auto p-5"
+      >
+        {#if activeTab === 'general'}
+          <div class="grid gap-4">
+            <div class="grid gap-3">
+              <div class="flex items-center justify-between gap-4">
+                <span>Appearance</span>
+                <Select
+                  label="Appearance"
+                  class="w-32"
+                  bind:value={
+                    () => theme.mode,
+                    (value) => {
+                      theme.mode = value as ThemeMode;
+                    }
+                  }
+                  options={[
+                    { value: 'light', label: 'Light' },
+                    { value: 'dark', label: 'Dark' },
+                    { value: 'system', label: 'System' },
+                  ]}
+                />
+              </div>
+              <Checkbox
+                label="Dim PDF and Typst pages in dark mode"
+                bind:checked={theme.dimPagesInDark}
+              />
+              <div class="flex items-center justify-between gap-4">
+                <span>Note font</span>
+                <Select
+                  label="Note font"
+                  class="w-32"
+                  bind:value={
+                    () => theme.noteFont,
+                    (value) => {
+                      theme.noteFont = value as NoteFont;
+                    }
+                  }
+                  options={[
+                    { value: 'serif', label: 'Serif' },
+                    { value: 'sans', label: 'Sans' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <section aria-label="Projects folder" class="grid gap-2 border-t pt-4">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div>
+                    Projects folder
+                    {#if projectsDir && !projectsDir.custom}
+                      <span class="ml-1 text-2xs text-muted-foreground">Default</span>
+                    {/if}
+                  </div>
+                  {#if projectsDir}
+                    <div class="wrap-break-word font-mono text-2xs text-muted-foreground">
+                      {projectsDir.current}
+                    </div>
+                  {/if}
+                </div>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    disabled={projectsDirBusy}
+                    aria-label="Browse for projects folder"
+                    onclick={() => void updateProjectsDir('browse')}
+                  >
+                    Browse…
+                  </Button>
+                  {#if projectsDir?.custom}
+                    <Button
+                      size="sm"
+                      disabled={projectsDirBusy}
+                      aria-label="Reset projects folder"
+                      onclick={() => void updateProjectsDir('reset')}
+                    >
+                      Reset
+                    </Button>
+                  {/if}
+                </div>
+              </div>
+              {#if projectsDirError}
+                <p role="alert" class="wrap-break-word text-xs text-destructive">
+                  {projectsDirError}
+                </p>
+              {/if}
+            </section>
+
+            <section aria-label="Indexing and PDF engine" class="grid gap-2.5 border-t pt-4">
+              <div class="flex items-center justify-between gap-2">
+                <span>PDF engine</span>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs tabular-nums text-muted-foreground" role="status">
+                    {installingNosco
+                      ? formatToolchainProgress(noscoProgress, 'Installing Nosco…')
+                      : checkingPdf
+                        ? 'Checking…'
+                        : availability?.available
+                          ? ['Nosco', availability.version].filter(Boolean).join(' ') +
+                            (availability.modelMode === 'header' ? ' · Header only' : '')
+                          : 'Not found · Fallback active'}
+                  </span>
+                  {#if !installingNosco && needsNoscoInstall}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={checkingPdf}
+                      onclick={() => void installNosco()}
+                    >
+                      Install Nosco
+                    </Button>
+                  {/if}
+                  <Button
+                    size="sm"
+                    disabled={checkingPdf || installingNosco}
+                    onclick={() => void updatePdfEngine('check')}
+                  >
+                    Check again
+                  </Button>
+                </div>
+              </div>
+              <details bind:open={locationsOpen} class="text-xs text-muted-foreground">
+                <summary class="w-fit cursor-pointer rounded-sm">Locations</summary>
+                <div class="mt-2 grid gap-2 pl-3">
+                  {#each [
+                    {
+                      key: 'binary' as const,
+                      label: 'Binary',
+                      path: noscoSettings.noscoBinaryPath ?? availability?.binaryPath,
+                    },
+                    {
+                      key: 'models' as const,
+                      label: 'Models folder',
+                      path: noscoSettings.noscoModelsPath ?? availability?.modelsPath,
+                    },
+                  ] as location (location.key)}
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div>{location.label}</div>
+                        <div class="wrap-break-word font-mono text-2xs">
+                          {location.path ?? 'Automatic'}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={checkingPdf || installingNosco}
+                        aria-label={`Browse for ${location.label.toLowerCase()}`}
+                        onclick={() => void updatePdfEngine(location.key)}
+                      >
+                        Browse…
+                      </Button>
+                    </div>
+                  {/each}
+                  <div class="flex items-center justify-end gap-1.5">
+                    {#if availability?.managed}
+                      <Button
+                        size="sm"
+                        disabled={checkingPdf || installingNosco}
+                        aria-label="Remove managed Nosco"
+                        onclick={() => void uninstallNosco()}
+                      >
+                        Remove
+                      </Button>
+                    {/if}
+                    <Button
+                      size="sm"
+                      disabled={checkingPdf || installingNosco}
+                      onclick={() => void updatePdfEngine('reset')}
+                    >
+                      Reset
+                    </Button>
+                  </div>
+                </div>
+              </details>
+              {#if pdfError}
+                <p role="alert" class="wrap-break-word text-xs text-destructive">
+                  {pdfError}
+                </p>
+              {/if}
+
+              <div class="flex items-center justify-between gap-2 pt-1">
+                <span>Semantic search</span>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs tabular-nums text-muted-foreground" role="status">
+                    {embeddingsStatus}
+                  </span>
+                  {#if !installingEmbeddings && embeddings && !embeddings.installed && embeddings.hardware.supported && embeddings.hardware.meetsFloor}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={embeddingsBusy}
+                      onclick={() => void installEmbeddings()}
+                    >
+                      Install
+                    </Button>
+                  {:else if !installingEmbeddings && embeddings?.installed}
+                    <Button
+                      size="sm"
+                      variant={embeddings.enabled ? 'ghost' : 'outline'}
+                      disabled={embeddingsBusy}
+                      onclick={() => void toggleEmbeddings(!embeddings?.enabled)}
+                    >
+                      {embeddings.enabled ? 'Disable' : 'Enable'}
+                    </Button>
+                  {/if}
+                </div>
+              </div>
+              {#if embeddings?.installed}
+                <details class="text-xs text-muted-foreground">
+                  <summary class="w-fit cursor-pointer rounded-sm">Details</summary>
+                  <div class="mt-2 flex items-center justify-between gap-2 pl-3">
+                    <span class="min-w-0 truncate font-mono text-2xs">
+                      {[embeddings.modelId, embeddings.runtimeVersion]
+                        .filter(Boolean)
+                        .join(' · ') || 'EmbeddingGemma 2'}
+                    </span>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        disabled={embeddingsBusy || installingEmbeddings || !embeddings.enabled}
+                        onclick={() => void reindexEmbeddings()}
+                      >
+                        Reindex
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={embeddingsBusy || installingEmbeddings}
+                        aria-label="Remove semantic search"
+                        onclick={() => void uninstallEmbeddings()}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                </details>
+              {/if}
+              {#if embeddingsError}
+                <p role="alert" class="wrap-break-word text-xs text-destructive">
+                  {embeddingsError}
+                </p>
+              {/if}
+            </section>
           </div>
-        </div>
-      </details>
-    {/if}
-    {#if embeddingsError}<p role="alert" class="wrap-break-word text-xs text-destructive">{embeddingsError}</p>{/if}
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <span>Browser Connector</span>
-      <div class="flex items-center gap-2">
-        <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span class="size-1.5 rounded-full" class:bg-ziegel-success={connectorReady} class:bg-muted-foreground={!connectorReady}></span>
-          127.0.0.1:24816 · {connectorReady === null ? 'Checking…' : connectorReady ? 'Listening' : 'Unavailable'}
-        </span>
-        <Button size="sm" disabled={copyingToken} onclick={() => void copyConnectorToken()}>Copy pairing token</Button>
+        {:else if activeTab === 'connector'}
+          <div class="grid gap-4">
+            <div class="flex items-center justify-between gap-2">
+              <span>Status</span>
+              <div class="flex items-center gap-2">
+                <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
+                  <span
+                    class="size-1.5 rounded-full"
+                    class:bg-ziegel-success={connectorReady}
+                    class:bg-muted-foreground={!connectorReady}
+                  ></span>
+                  {connectorReady === null
+                    ? 'Checking…'
+                    : connectorReady
+                      ? 'Listening'
+                      : 'Unavailable'}
+                </span>
+                <Button size="sm" disabled={checkingConnector} onclick={checkConnector}>
+                  Check again
+                </Button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 border-t pt-4">
+              <span>Local endpoint</span>
+              <span class="font-mono text-xs text-muted-foreground">127.0.0.1:24816</span>
+            </div>
+            <div class="flex items-center justify-between gap-2 border-t pt-4">
+              <span>Pairing token</span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={copyingToken}
+                onclick={() => void copyConnectorToken()}
+              >
+                Copy pairing token
+              </Button>
+            </div>
+          </div>
+        {:else if activeTab === 'sync'}
+          <SyncSettings />
+        {:else}
+          <div class="grid gap-4">
+            <div class="flex items-center gap-2.5">
+              <ZiegelMark size={20} />
+              <div class="flex items-baseline gap-2">
+                <span class="text-base font-semibold tracking-[-0.01em]">Ziegel</span>
+                {#if appInfo?.version}
+                  <span class="font-mono text-xs text-muted-foreground tabular-nums">
+                    v{appInfo.version}
+                  </span>
+                {/if}
+              </div>
+            </div>
+            <div class="grid gap-2 border-t pt-4 text-xs">
+              {#if appInfo?.electron}
+                <div class="flex items-center justify-between gap-4">
+                  <span class="text-muted-foreground">Runtime</span>
+                  <span class="font-mono tabular-nums text-foreground">
+                    Electron {appInfo.electron}
+                  </span>
+                </div>
+              {/if}
+              {#if appInfo?.platform}
+                <div class="flex items-center justify-between gap-4">
+                  <span class="text-muted-foreground">Platform</span>
+                  <span class="text-foreground">{formatPlatform(appInfo.platform)}</span>
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
       </div>
     </div>
   </div>

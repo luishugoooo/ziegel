@@ -4,8 +4,8 @@
   import { X } from 'lucide-svelte';
   import { cn } from './utils';
 
-  let { open = $bindable(false), title, children, class: classes, compact = false, busy = false }:
-    { open?: boolean; title: string; children: Snippet; class?: string; compact?: boolean; busy?: boolean } = $props();
+  let { open = $bindable(false), title, children, class: classes, compact = false, flush = false, busy = false }:
+    { open?: boolean; title: string; children: Snippet; class?: string; compact?: boolean; flush?: boolean; busy?: boolean } = $props();
 </script>
 
 <Dialog.Root bind:open>
@@ -20,6 +20,12 @@
       {#if compact}
         <Dialog.Title class="sr-only">{title}</Dialog.Title>
         {@render children()}
+      {:else if flush}
+        <Dialog.Title class="sr-only">{title}</Dialog.Title>
+        {@render children()}
+        <Dialog.Close disabled={busy} aria-label="Close dialog" class="absolute top-2 right-2.5 z-10 grid size-6 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40">
+          <X size={14} strokeWidth={1.75} />
+        </Dialog.Close>
       {:else}
         <div class="grid max-h-[calc(100dvh-2rem)] grid-cols-1 gap-4 overflow-auto p-5">
           <Dialog.Title class="pr-6 text-base font-semibold">{title}</Dialog.Title>

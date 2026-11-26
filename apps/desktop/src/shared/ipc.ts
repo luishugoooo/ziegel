@@ -359,6 +359,12 @@ export interface SyncAccount {
   expiresAt?: string;
 }
 
+export interface AppInfo {
+  version: string;
+  electron: string;
+  platform: string;
+}
+
 export interface JoinSyncProject {
   tokenOrUrl: string;
   customFolderPath?: string;
@@ -445,6 +451,7 @@ export interface ZiegelApi {
     completePasskeySignIn(code: string): Promise<SyncAccount>;
     signOut(): Promise<SyncAccount>;
     setEndpointUrl(value: string | null): Promise<SyncAccount>;
+    updateNickname(name: string | null): Promise<SyncAccount>;
     getStatus(): Promise<SyncStatus>;
     listRemoteProjects(): Promise<HostedProject[]>;
     openRemoteProject(input: OpenRemoteProject): Promise<ProjectSnapshot>;
@@ -677,6 +684,7 @@ export interface ZiegelApi {
     openExternal(url: string): Promise<void>;
     revealProject(): Promise<void>;
     setWindowTheme(dark: boolean): Promise<void>;
+    getAppInfo(): Promise<AppInfo>;
   };
   events: {
     onSyncAccountUpdated(listener: (event: SyncAccount) => void): () => void;

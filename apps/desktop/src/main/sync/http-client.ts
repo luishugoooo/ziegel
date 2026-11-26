@@ -18,6 +18,7 @@ import {
   type PasskeyExchangeResponse,
   type PasskeyHandoffResponse,
   type PatchMemberResponse,
+  type PatchMeResponse,
   type PatchProjectResponse,
   type PutBlobResponse,
   type RedeemInviteResponse,
@@ -154,6 +155,9 @@ export class SyncHttpClient {
 
   getMe() {
     return this.json<MeResponse>('GET', routes.me);
+  }
+  updateMe(name: string | null) {
+    return this.json<PatchMeResponse>('PATCH', routes.me, { name });
   }
   logout() {
     return this.json<void>('POST', routes.logout);

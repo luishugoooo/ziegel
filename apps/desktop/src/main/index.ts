@@ -262,7 +262,7 @@ function createWindow() {
   const window = new BrowserWindow({
     width: 1360,
     height: 860,
-    minWidth: 1041,
+    minWidth: 760,
     minHeight: 640,
     ...(devSandbox ? { title: `Ziegel · ${devSandbox.label}` } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',

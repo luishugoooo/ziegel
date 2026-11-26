@@ -354,7 +354,7 @@
       {:else}
         <div class="flex items-center justify-between gap-2 border-t pt-3">
           <span class="text-xs text-muted-foreground" role="status">
-            {statusLabel}{status.role ? ` · ${status.role}` : ''}
+            {statusLabel}{status.role ? ` · ${status.role[0].toUpperCase()}${status.role.slice(1)}` : ''}
           </span>
           {#if status.state === 'paused'}
             <Button
@@ -461,7 +461,9 @@
                       <Trash2 size={13} strokeWidth={1.75} />
                     </Button>
                   {:else}
-                    <span class="text-muted-foreground">{member.role}</span>
+                    <span class="text-muted-foreground">
+                      {member.role[0].toUpperCase()}{member.role.slice(1)}
+                    </span>
                   {/if}
                 </div>
               </div>
@@ -471,7 +473,7 @@
 
         <div class="border-t pt-3">
           <Checkbox
-            label="Keep all PDFs offline"
+            label="Download all synced PDFs automatically"
             disabled={busy}
             bind:checked={
               () => keepPdfs,
@@ -550,7 +552,9 @@
         {#if preview && inviteInput.trim() === previewedInput}
           <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs">
             <span class="truncate font-medium">{preview.projectName}</span>
-            <span class="shrink-0 text-muted-foreground">{preview.role}</span>
+            <span class="shrink-0 text-muted-foreground">
+              {preview.role === 'editor' ? 'Editor' : 'Viewer'}
+            </span>
           </div>
 
           <div class="grid gap-1.5">
@@ -584,7 +588,7 @@
           </div>
 
           <Checkbox
-            label="Keep all PDFs offline"
+            label="Download all synced PDFs automatically"
             disabled={busy}
             bind:checked={joinOfflinePdfs}
           />

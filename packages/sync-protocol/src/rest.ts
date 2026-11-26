@@ -34,6 +34,10 @@ export interface BearerSession {
 export type OtpVerifyResponse = BearerSession;
 export type PasskeyExchangeResponse = BearerSession;
 export type MeResponse = Account;
+export interface PatchMeRequest {
+  name: string | null;
+}
+export type PatchMeResponse = Account;
 export interface WsTicketRequest {
   projectId: string;
 }

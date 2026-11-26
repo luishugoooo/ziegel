@@ -156,6 +156,7 @@ export interface CollabMirrorHandle {
   applyRemoteDelta(delta: Uint8Array): void;
   applyRemoteEphemeral(payload: Uint8Array): void;
   setReadOnly(readOnly: boolean): void;
+  setUserName(name: string): void;
   getRemoteCursors(): RemoteCursorState[];
   flush(): Promise<void>;
   destroy(): Promise<void>;
@@ -225,6 +226,7 @@ export function createCollabMirror(
   let flushChain = Promise.resolve();
   let destroyed = false;
   let isReadOnly = options.readOnly;
+  let userName = options.user?.name ?? '';
   let presenceTick = 0;
 
   function getRemoteCursors(): RemoteCursorState[] {
@@ -330,7 +332,7 @@ export function createCollabMirror(
     const { anchor, head } = view.state.selection.main;
     ephemeral.set(clientKey, {
       userId: options.user.id,
-      name: options.user.name,
+      name: userName || options.user.name,
       anchor,
       head,
       updatedAt: Date.now(),
@@ -442,6 +444,12 @@ export function createCollabMirror(
         });
       }
     },
+    setUserName(name: string) {
+      const next = name.trim();
+      if (!next || next === userName) return;
+      userName = next;
+      if (attachedView && !destroyed) broadcastSelection(attachedView);
+    },
     getRemoteCursors,
     flush() {
       return sendPendingDelta();
@@ -480,6 +488,8 @@ export function createPdfPresenceClient(options: {
 }) {
   const store = new EphemeralStore(30_000);
   const clientKey = `pdf:${options.clientKey ?? crypto.randomUUID()}`;
+  let userName = options.user.name;
+  let lastViewing: { sourceId: string; page: number } | undefined;
 
   function broadcastKey() {
     const encoded = store.encode(clientKey);
@@ -488,15 +498,32 @@ export function createPdfPresenceClient(options: {
 
   return {
     setViewing(sourceId: string, page: number) {
+      lastViewing = { sourceId, page };
       store.set(clientKey, {
         kind: 'pdf',
         userId: options.user.id,
-        name: options.user.name,
+        name: userName,
         sourceId,
         page,
         updatedAt: Date.now(),
       });
       broadcastKey();
+    },
+    setUserName(name: string) {
+      const next = name.trim();
+      if (!next || next === userName) return;
+      userName = next;
+      if (lastViewing) {
+        store.set(clientKey, {
+          kind: 'pdf',
+          userId: options.user.id,
+          name: userName,
+          sourceId: lastViewing.sourceId,
+          page: lastViewing.page,
+          updatedAt: Date.now(),
+        });
+        broadcastKey();
+      }
     },
     clear() {
       store.delete(clientKey);

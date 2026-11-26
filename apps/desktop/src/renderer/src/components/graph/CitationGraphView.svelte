@@ -474,7 +474,7 @@
 </script>
 
 <div class="relative flex h-full min-h-0 min-w-0 flex-col bg-background">
-  <div class="chrome flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2.5 py-1 text-xs">
+  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 text-xs">
     {#if collections.length}
       <Select
         label="Filter by collection"
@@ -588,7 +588,7 @@
             <button
               type="button"
               class={cn(
-                'flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/70 focus-visible:ring-1 focus-visible:ring-ring',
+                'flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-ring',
                 active && 'bg-accent text-foreground font-medium',
               )}
               onclick={() => focusNode(item.id)}
@@ -603,7 +603,7 @@
               ></span>
               <span class="min-w-0 flex-1">
                 <span class="line-clamp-2 leading-snug">{item.node.title}</span>
-                <span class="block truncate text-[11px] text-muted-foreground">
+                <span class="block truncate text-2xs text-muted-foreground">
                   {authorYear(item.node)}{item.scopedDegree ? ` · ${item.scopedDegree} link${item.scopedDegree === 1 ? '' : 's'}` : ''}
                 </span>
               </span>
@@ -653,7 +653,7 @@
         >
           <div class="flex items-start justify-between gap-2 border-b border-border p-3">
             <div class="min-w-0">
-              <p class="text-[11px] text-muted-foreground">{nodeRoleLabel(selectedNode)}</p>
+              <p class="text-2xs text-muted-foreground">{nodeRoleLabel(selectedNode)}</p>
               <h2 class="mt-0.5 text-sm font-medium leading-snug text-foreground">{selectedNode.title}</h2>
               {#if authorYear(selectedNode) || selectedNode.venue}
                 <p class="mt-1 text-muted-foreground">
@@ -661,7 +661,7 @@
                 </p>
               {/if}
               {#if selectedNode.globalCitedByCount !== undefined}
-                <p class="mt-0.5 text-[11px] text-muted-foreground">
+                <p class="mt-0.5 text-2xs text-muted-foreground tabular-nums">
                   {selectedNode.globalCitedByCount.toLocaleString()} global citations
                 </p>
               {/if}
@@ -726,12 +726,12 @@
           <div class="grid min-h-0 flex-1 gap-3 overflow-auto p-3">
             {#if selectedEdges.citedBy.length}
               <section class="grid gap-1.5">
-                <h3 class="text-[11px] font-medium text-muted-foreground">
+                <h3 class="text-2xs font-medium text-muted-foreground">
                   Cited by ({selectedEdges.citedBy.length})
                 </h3>
                 {#each selectedEdges.citedBy as paper (paper.id)}
                   {@const contexts = paper.kind === 'project' ? (contextsByFromSource[paper.sourceId] ?? []) : []}
-                  <div class="grid gap-1 rounded-sm border border-border/60 bg-background/60 p-2">
+                  <div class="grid gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
                     <button
                       type="button"
                       class="truncate text-left font-medium text-ziegel-link hover:underline"
@@ -741,14 +741,14 @@
                       {paper.title}
                     </button>
                     {#if authorYear(paper)}
-                      <span class="text-[11px] text-muted-foreground">{authorYear(paper)}</span>
+                      <span class="text-2xs text-muted-foreground">{authorYear(paper)}</span>
                     {/if}
                     {#if contexts.length}
                       <div class="grid gap-1 pt-0.5">
                         {#each contexts.slice(0, 2) as ctx, idx (`${ctx.fromSourceId}:${idx}`)}
                           <button
                             type="button"
-                            class="rounded-sm bg-accent/50 px-1.5 py-1 text-left text-[11px] text-foreground hover:bg-accent"
+                            class="rounded-sm bg-accent/50 px-1.5 py-1 text-left text-2xs text-foreground hover:bg-accent"
                             onclick={() => jumpToCitation(ctx)}
                           >
                             <span class="font-medium text-ziegel-link">
@@ -761,7 +761,7 @@
                         {/each}
                       </div>
                     {:else if paper.kind === 'project' && contextLoading}
-                      <span class="text-[11px] text-muted-foreground">Loading citation context…</span>
+                      <span class="text-2xs text-muted-foreground">Loading citation context…</span>
                     {/if}
                   </div>
                 {/each}
@@ -770,7 +770,7 @@
 
             {#if selectedEdges.cites.length}
               <section class="grid gap-1">
-                <h3 class="text-[11px] font-medium text-muted-foreground">
+                <h3 class="text-2xs font-medium text-muted-foreground">
                   References in view ({selectedEdges.cites.length})
                 </h3>
                 {#each selectedEdges.cites.slice(0, 25) as paper (paper.id)}

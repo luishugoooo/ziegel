@@ -145,7 +145,7 @@
   );
   let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
   const sectionControl = 'flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-semibold text-sidebar-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60';
-  const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100';
+  const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100';
 
   function resize(width: number) {
     workbench.sidebarWidth = Math.round(Math.max(200, Math.min(400, width)));
@@ -665,30 +665,30 @@
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
             {/if}
+            <SortMenu.Root>
+              <SortMenu.Trigger
+                aria-label={`Sort ${section.label}`}
+                title={`Sort ${section.label} · ${sidebarSortOptions[sort[section.id]]}`}
+                class="window-no-drag flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60"
+              >
+                <ArrowDownUp size={12} strokeWidth={1.75} />
+              </SortMenu.Trigger>
+              <SortMenu.Portal>
+                <SortMenu.Content align="end" sideOffset={4} loop class={menuSurface}>
+                  <SortMenu.RadioGroup value={sort[section.id]} onValueChange={(value) => setSort(section.id, value)}>
+                    {#each sortOptions as option (option)}
+                      <SortMenu.RadioItem value={option} class={menuItem}>
+                        <span class="size-3.5 shrink-0">
+                          {#if sort[section.id] === option}<Check size={14} strokeWidth={1.75} />{/if}
+                        </span>
+                        {sidebarSortOptions[option]}
+                      </SortMenu.RadioItem>
+                    {/each}
+                  </SortMenu.RadioGroup>
+                </SortMenu.Content>
+              </SortMenu.Portal>
+            </SortMenu.Root>
           </div>
-          <SortMenu.Root>
-            <SortMenu.Trigger
-              aria-label={`Sort ${section.label}`}
-              title={`Sort ${section.label} · ${sidebarSortOptions[sort[section.id]]}`}
-              class="window-no-drag flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60"
-            >
-              <ArrowDownUp size={12} strokeWidth={1.75} />
-            </SortMenu.Trigger>
-            <SortMenu.Portal>
-              <SortMenu.Content align="end" sideOffset={4} loop class={menuSurface}>
-                <SortMenu.RadioGroup value={sort[section.id]} onValueChange={(value) => setSort(section.id, value)}>
-                  {#each sortOptions as option (option)}
-                    <SortMenu.RadioItem value={option} class={menuItem}>
-                      <span class="size-3.5 shrink-0">
-                        {#if sort[section.id] === option}<Check size={14} strokeWidth={1.75} />{/if}
-                      </span>
-                      {sidebarSortOptions[option]}
-                    </SortMenu.RadioItem>
-                  {/each}
-                </SortMenu.RadioGroup>
-              </SortMenu.Content>
-            </SortMenu.Portal>
-          </SortMenu.Root>
         </div>
         {#if expanded[section.id]}
           <div id={`sidebar-${section.id}`} transition:slide={{ duration: collapseDuration() }}>

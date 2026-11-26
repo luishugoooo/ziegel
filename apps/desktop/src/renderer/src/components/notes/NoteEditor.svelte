@@ -292,7 +292,7 @@
   $effect(() => {
     const path = notePath;
     const node = host;
-    const linkedRemoteId = workbench.syncStatus.remoteProjectId;
+    const linkedRemoteId = workbench.syncRemoteProjectId;
     void revision;
     if (!node) return;
     let active = true;
@@ -511,7 +511,7 @@
               .catch(() => {});
           },
           onError: () => {
-            if (!active || !workbench.syncStatus.remoteProjectId) return;
+            if (!active || !workbench.syncRemoteProjectId) return;
             status = 'error';
             onNotify?.('Could not save synced note changes.', 'error');
           },
@@ -589,6 +589,12 @@
       controller.close();
       view.destroy();
     };
+  });
+
+  $effect(() => {
+    const name =
+      workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
+    if (name && collabMirror) collabMirror.setUserName(name);
   });
 
   $effect(() => {
@@ -820,23 +826,25 @@
         title={source.title}
         onclick={(event) => onOpenSourcePdf(source.id, event.metaKey || event.ctrlKey)}
       >
-        <BookOpen class="shrink-0" size={12} />
+        <BookOpen class="shrink-0" size={12} strokeWidth={1.75} />
         <span class="truncate"
           >{[byline(source), source.title].filter(Boolean).join(' · ')}</span
         >
       </button>
     {/if}
     <div class="ml-auto flex shrink-0 items-center gap-1">
-      <span class="pr-1.5 text-2xs text-muted-foreground" aria-live="polite"
+      <span
+        class="pr-1.5 text-2xs {status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
+        aria-live="polite"
         >{ready
-          ? status === 'saved'
-            ? 'Saved'
-            : status === 'error'
-              ? 'Save failed'
-              : 'Saving…'
+          ? status === 'error'
+            ? 'Save failed'
+            : status === 'saving' || status === 'pending'
+              ? 'Saving…'
+              : ''
           : ''}</span
       >
-      {#if workbench.syncStatus.remoteProjectId && onOpenHistory}
+      {#if workbench.syncRemoteProjectId && onOpenHistory}
         <button
           type="button"
           class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -848,7 +856,7 @@
           <History size={14} strokeWidth={1.75} />
         </button>
       {/if}
-      <div class="flex items-center gap-0.5 rounded-sm bg-muted/60 p-0.5">
+      <div class="flex items-center gap-0.5 rounded-md bg-muted p-0.5">
         {#each modes as choice (choice.value)}
           <button
             type="button"

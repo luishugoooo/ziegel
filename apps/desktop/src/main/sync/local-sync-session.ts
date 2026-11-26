@@ -1097,11 +1097,18 @@ export class LocalSyncSession {
         if (!(await this.confirmGitState(versions, affected))) return;
         await this.persist(versions);
       }
-      const version = onDelta && doc.versionVector();
+      const beforeImport = doc.versionVector();
       if (current?.() === false || this.config.updateRequired) return;
       doc.import(payload);
-      if (version && doc.versionVector().compare(version) !== 0)
-        delta = doc.exportUpdates(version);
+      const changed = doc.versionVector().compare(beforeImport) !== 0;
+      if (onDelta && changed) delta = doc.exportUpdates(beforeImport);
+      if (
+        !changed &&
+        (!ingested || ingested.size === 0) &&
+        !(await this.storage.hasProjectionJournal())
+      ) {
+        return;
+      }
       await this.save(doc);
       if (!isSupportedAppSchema(this.meta.appSchemaVersion)) return;
       if (this.canPush) await this.reconcileOfflineMerges();

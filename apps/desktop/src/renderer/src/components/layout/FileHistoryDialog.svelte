@@ -4,6 +4,7 @@
   import type {
     FileHistoryPreview,
     FileRevision,
+    FileRevisionFrontier,
   } from '../../../../shared/ipc';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -18,7 +19,7 @@
 
   type ViewMode = 'diff' | 'vs-current' | 'raw';
 
-  let revisions = $state<FileRevision[]>([]);
+  let revisions = $state.raw<FileRevision[]>([]);
   let readOnly = $state(false);
   let selectedId = $state<string | null>(null);
   let viewMode = $state<ViewMode>('diff');
@@ -26,9 +27,15 @@
   let loadingPreview = $state(false);
   let restoring = $state(false);
   let error = $state('');
-  let preview = $state<FileHistoryPreview | null>(null);
+  let preview = $state.raw<FileHistoryPreview | null>(null);
   let loadRequest = 0;
   let previewRequest = 0;
+
+  function cloneFrontiers(
+    frontiers: readonly FileRevisionFrontier[],
+  ): FileRevisionFrontier[] {
+    return frontiers.map(({ peer, counter }) => ({ peer, counter }));
+  }
 
   let fileLabel = $derived(
     filePath
@@ -124,8 +131,8 @@
     try {
       const result = await window.ziegel.sync.previewFileRevision(
         path,
-        rev.frontiers,
-        previousRev ? previousRev.frontiers : null,
+        cloneFrontiers(rev.frontiers),
+        previousRev ? cloneFrontiers(previousRev.frontiers) : null,
       );
       if (requestId !== previewRequest) return;
       preview = result;
@@ -168,7 +175,7 @@
     try {
       const result = await window.ziegel.sync.restoreFileRevision(
         filePath,
-        selectedRevision.frontiers,
+        cloneFrontiers(selectedRevision.frontiers),
       );
       workbench.notify(
         result.restored ? 'Revision restored' : 'File already matches this revision',
@@ -187,158 +194,166 @@
   bind:open
   title={`History · ${fileLabel || 'File'}`}
   busy={restoring}
+  flush
   class="max-w-3xl"
 >
-  <div class="grid h-[min(64vh,480px)] min-h-0 grid-cols-1 overflow-hidden rounded-md border md:grid-cols-[224px_1fr]">
-    <div
-      class="flex min-h-0 flex-col overflow-y-auto border-b bg-sidebar/40 p-1 md:border-r md:border-b-0"
-      role="listbox"
-      aria-label="File revisions"
-    >
-      {#if loading}
-        <p class="px-2 py-3 text-xs text-muted-foreground">Loading history…</p>
-      {:else if revisions.length === 0}
-        <p class="px-2 py-3 text-xs text-muted-foreground">No revisions yet.</p>
-      {:else}
-        {#each revisions as rev, index (rev.id)}
-          {@const selected = rev.id === selectedId}
-          <button
-            type="button"
-            role="option"
-            aria-selected={selected}
-            class="flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left transition-colors duration-100"
-            class:bg-sidebar-accent={selected}
-            class:text-sidebar-accent-foreground={selected}
-            class:font-medium={selected}
-            class:hover:bg-sidebar-accent={!selected}
-            onclick={() => {
-              selectedId = rev.id;
-            }}
-          >
-            <div class="flex items-center justify-between gap-1.5 text-xs tabular-nums">
-              <span class="truncate">{formatTimestamp(rev.timestamp)}</span>
-              {#if index === 0}
-                <span class="shrink-0 text-2xs font-normal text-muted-foreground">Current</span>
-              {:else if rev.isRestore}
-                <span class="shrink-0 text-2xs font-normal text-muted-foreground">Restored</span>
-              {/if}
-            </div>
-            {#if rev.author?.name}
-              <span class="truncate text-2xs font-normal text-muted-foreground">
-                {rev.author.name}
-              </span>
-            {/if}
-          </button>
-        {/each}
-      {/if}
-    </div>
+  <div class="flex h-[min(68vh,500px)] min-h-0 flex-col overflow-hidden rounded-[inherit]">
+    <header class="chrome flex h-10 shrink-0 items-center border-b px-4 pr-10">
+      <h2 class="truncate text-base font-semibold">History · {fileLabel || 'File'}</h2>
+    </header>
 
-    <div class="flex min-h-0 min-w-0 flex-col bg-background">
-      <div class="chrome flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5">
-        <div class="flex items-center gap-0.5 rounded-sm bg-muted/60 p-0.5 text-xs">
-          <button
-            type="button"
-            class="rounded-sm px-2 py-0.5 transition-colors duration-100 hover:text-foreground"
-            class:bg-background={viewMode === 'diff'}
-            class:text-foreground={viewMode === 'diff'}
-            class:font-medium={viewMode === 'diff'}
-            class:text-muted-foreground={viewMode !== 'diff'}
-            aria-pressed={viewMode === 'diff'}
-            onclick={() => {
-              viewMode = 'diff';
-            }}
-          >
-            Diff
-          </button>
-          {#if !isCurrentSelected && selectedRevision}
+    <div class="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[208px_1fr]">
+      <div
+        class="chrome flex min-h-0 flex-col gap-0.5 overflow-y-auto border-b border-sidebar-border bg-sidebar p-1.5 md:border-r md:border-b-0"
+        role="listbox"
+        aria-label="File revisions"
+      >
+        {#if loading}
+          <p class="px-2 py-2 text-xs text-muted-foreground">Loading history…</p>
+        {:else if revisions.length === 0}
+          <p class="px-2 py-2 text-xs text-muted-foreground">No revisions yet.</p>
+        {:else}
+          {#each revisions as rev, index (rev.id)}
+            {@const selected = rev.id === selectedId}
             <button
               type="button"
-              class="rounded-sm px-2 py-0.5 transition-colors duration-100 hover:text-foreground"
-              class:bg-background={viewMode === 'vs-current'}
-              class:text-foreground={viewMode === 'vs-current'}
-              class:font-medium={viewMode === 'vs-current'}
-              class:text-muted-foreground={viewMode !== 'vs-current'}
-              aria-pressed={viewMode === 'vs-current'}
+              role="option"
+              aria-selected={selected}
+              class={[
+                'flex w-full flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left outline-none transition-colors duration-100 motion-reduce:transition-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60',
+                selected
+                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                  : 'hover:bg-sidebar-accent/60',
+              ]}
               onclick={() => {
-                viewMode = 'vs-current';
+                selectedId = rev.id;
               }}
             >
-              Vs current
+              <div class="flex items-center justify-between gap-1.5 text-xs tabular-nums">
+                <span class="truncate">{formatTimestamp(rev.timestamp)}</span>
+                {#if index === 0}
+                  <span class="shrink-0 text-2xs font-normal text-muted-foreground">Current</span>
+                {:else if rev.isRestore}
+                  <span class="shrink-0 text-2xs font-normal text-muted-foreground">Restored</span>
+                {/if}
+              </div>
+              {#if rev.author?.name}
+                <span class="truncate text-2xs font-normal text-muted-foreground">
+                  {rev.author.name}
+                </span>
+              {/if}
             </button>
-          {/if}
-          <button
-            type="button"
-            class="rounded-sm px-2 py-0.5 transition-colors duration-100 hover:text-foreground"
-            class:bg-background={viewMode === 'raw'}
-            class:text-foreground={viewMode === 'raw'}
-            class:font-medium={viewMode === 'raw'}
-            class:text-muted-foreground={viewMode !== 'raw'}
-            aria-pressed={viewMode === 'raw'}
-            onclick={() => {
-              viewMode = 'raw';
-            }}
-          >
-            Raw
-          </button>
-        </div>
-
-        <div class="flex items-center gap-2">
-          {#if isReadOnly}
-            <span class="text-2xs text-muted-foreground">Read-only</span>
-          {/if}
-          {#if selectedRevision && !isCurrentSelected}
-            <Button
-              variant="default"
-              size="sm"
-              disabled={isReadOnly || restoring || loadingPreview || !preview}
-              onclick={() => void restoreSelected()}
-            >
-              {restoring ? 'Restoring…' : 'Restore'}
-            </Button>
-          {/if}
-        </div>
+          {/each}
+        {/if}
       </div>
 
-      <div class="min-h-0 flex-1 overflow-auto">
-        {#if error}
-          <p role="alert" class="p-3 text-xs text-destructive">{error}</p>
-        {:else if loading || loadingPreview}
-          <p class="p-3 text-xs text-muted-foreground">Loading…</p>
-        {:else if !preview}
-          <p class="p-3 text-xs text-muted-foreground">Select a revision to inspect.</p>
-        {:else if viewMode === 'raw'}
-          {#if preview.content === ''}
+      <div class="flex min-h-0 min-w-0 flex-col bg-background">
+        <div class="chrome flex h-8 shrink-0 items-center justify-between gap-2 border-b px-2.5">
+          <div class="flex items-center gap-0.5 rounded-md bg-muted p-0.5 text-xs">
+            <button
+              type="button"
+              class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              class:bg-background={viewMode === 'diff'}
+              class:text-foreground={viewMode === 'diff'}
+              class:font-medium={viewMode === 'diff'}
+              class:text-muted-foreground={viewMode !== 'diff'}
+              aria-pressed={viewMode === 'diff'}
+              onclick={() => {
+                viewMode = 'diff';
+              }}
+            >
+              Diff
+            </button>
+            {#if !isCurrentSelected && selectedRevision}
+              <button
+                type="button"
+                class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+                class:bg-background={viewMode === 'vs-current'}
+                class:text-foreground={viewMode === 'vs-current'}
+                class:font-medium={viewMode === 'vs-current'}
+                class:text-muted-foreground={viewMode !== 'vs-current'}
+                aria-pressed={viewMode === 'vs-current'}
+                onclick={() => {
+                  viewMode = 'vs-current';
+                }}
+              >
+                Vs current
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+              class:bg-background={viewMode === 'raw'}
+              class:text-foreground={viewMode === 'raw'}
+              class:font-medium={viewMode === 'raw'}
+              class:text-muted-foreground={viewMode !== 'raw'}
+              aria-pressed={viewMode === 'raw'}
+              onclick={() => {
+                viewMode = 'raw';
+              }}
+            >
+              Raw
+            </button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            {#if isReadOnly}
+              <span class="text-2xs text-muted-foreground">Read-only</span>
+            {/if}
+            {#if selectedRevision && !isCurrentSelected}
+              <Button
+                variant="default"
+                size="sm"
+                disabled={isReadOnly || restoring || loadingPreview || !preview}
+                onclick={() => void restoreSelected()}
+              >
+                {restoring ? 'Restoring…' : 'Restore'}
+              </Button>
+            {/if}
+          </div>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-auto">
+          {#if error}
+            <p role="alert" class="p-3 text-xs text-destructive">{error}</p>
+          {:else if loading || loadingPreview}
+            <p class="p-3 text-xs text-muted-foreground">Loading…</p>
+          {:else if !preview}
+            <p class="p-3 text-xs text-muted-foreground">Select a revision to inspect.</p>
+          {:else if viewMode === 'raw'}
+            {#if preview.content === ''}
+              <p class="p-3 text-xs text-muted-foreground">Empty file.</p>
+            {:else}
+              <pre class="p-3 font-mono text-xs leading-[1.6] whitespace-pre-wrap break-words text-foreground">{preview.content}</pre>
+            {/if}
+          {:else if diffLines.length === 0}
             <p class="p-3 text-xs text-muted-foreground">Empty file.</p>
           {:else}
-            <pre class="p-3 font-mono text-xs leading-[1.6] whitespace-pre-wrap break-words text-foreground">{preview.content}</pre>
-          {/if}
-        {:else if diffLines.length === 0}
-          <p class="p-3 text-xs text-muted-foreground">Empty file.</p>
-        {:else}
-          <div class="py-1 font-mono text-xs leading-[1.6]">
-            {#each diffLines as line, idx (idx)}
-              <div
-                class="flex px-2 whitespace-pre-wrap break-words {line.kind === 'added'
-                  ? 'bg-ziegel-success/12 text-foreground'
-                  : line.kind === 'removed'
-                    ? 'bg-destructive/10 text-foreground'
-                    : 'text-muted-foreground'}"
-              >
-                <span
-                  class="w-4 shrink-0 select-none"
-                  class:text-ziegel-success={line.kind === 'added'}
-                  class:text-destructive={line.kind === 'removed'}
-                  >{line.kind === 'added'
-                    ? '+'
+            <div class="py-1 font-mono text-xs leading-[1.6]">
+              {#each diffLines as line, idx (idx)}
+                <div
+                  class="flex px-2.5 whitespace-pre-wrap break-words {line.kind === 'added'
+                    ? 'bg-ziegel-success/12 text-foreground'
                     : line.kind === 'removed'
-                      ? '-'
-                      : ' '}</span
+                      ? 'bg-destructive/10 text-foreground'
+                      : 'text-muted-foreground'}"
                 >
-                <span class="min-w-0 flex-1">{line.text || ' '}</span>
-              </div>
-            {/each}
-          </div>
-        {/if}
+                  <span
+                    class="w-4 shrink-0 select-none"
+                    class:text-ziegel-success={line.kind === 'added'}
+                    class:text-destructive={line.kind === 'removed'}
+                    >{line.kind === 'added'
+                      ? '+'
+                      : line.kind === 'removed'
+                        ? '-'
+                        : ' '}</span
+                  >
+                  <span class="min-w-0 flex-1">{line.text || ' '}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
   </div>

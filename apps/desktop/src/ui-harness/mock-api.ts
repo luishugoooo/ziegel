@@ -525,6 +525,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       completePasskeySignIn: syncUnavailable,
       signOut: syncUnavailable,
       setEndpointUrl: syncUnavailable,
+      updateNickname: syncUnavailable,
       shareActiveProject: syncUnavailable,
       previewInvite: syncUnavailable,
       joinProject: syncUnavailable,
@@ -2226,6 +2227,12 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       revealProject: () => withLatency('shell.revealProject', () => undefined),
       setWindowTheme: () =>
         withLatency('shell.setWindowTheme', () => undefined),
+      getAppInfo: () =>
+        withLatency('shell.getAppInfo', () => ({
+          version: '0.1.0-harness',
+          electron: 'harness',
+          platform: 'linux',
+        })),
     },
 
     events: {
