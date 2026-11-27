@@ -61,6 +61,7 @@ import {
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceItem,
+  shouldSyncHighlightToNote,
   sourceIdentifiers,
   sourceOpenUrl,
   syncSourceNoteMetadata,
@@ -323,6 +324,38 @@ function validateHighlight(highlight: PdfHighlight) {
     )
   )
     throw new Error('Highlight rectangles must use normalized coordinates.');
+  if (highlight.strokes !== undefined) {
+    if (
+      !Array.isArray(highlight.strokes) ||
+      highlight.strokes.length === 0 ||
+      highlight.strokes.some(
+        (stroke) =>
+          !stroke ||
+          typeof stroke !== 'object' ||
+          !Array.isArray(stroke.points) ||
+          stroke.points.length === 0 ||
+          stroke.points.some(
+            (point) =>
+              !point ||
+              typeof point !== 'object' ||
+              !Number.isFinite(point.x) ||
+              !Number.isFinite(point.y) ||
+              point.x < 0 ||
+              point.x > 1 ||
+              point.y < 0 ||
+              point.y > 1,
+          ) ||
+          !Number.isFinite(stroke.width) ||
+          stroke.width <= 0 ||
+          stroke.width > 0.2 ||
+          (stroke.style !== undefined &&
+            stroke.style !== 'highlighter' &&
+            stroke.style !== 'pen'),
+      )
+    ) {
+      throw new Error('Highlight strokes must use normalized coordinates.');
+    }
+  }
   if (highlight.author !== undefined) {
     if (
       typeof highlight.author !== 'object' ||
@@ -3765,7 +3798,9 @@ export class ProjectManager {
       existing ??
       source.highlights.reduce(
         (markdown, highlight) =>
-          upsertHighlightInMarkdown(markdown, source, highlight),
+          shouldSyncHighlightToNote(highlight)
+            ? upsertHighlightInMarkdown(markdown, source, highlight)
+            : markdown,
         createSourceNoteTemplate(source),
       );
     let imagePath: string | undefined;
@@ -3815,6 +3850,7 @@ export class ProjectManager {
       result: T;
       created?: boolean;
       removed?: boolean;
+      insertInNote?: boolean;
     },
   ): Promise<T> {
     return this.run(async () => {
@@ -3822,28 +3858,62 @@ export class ProjectManager {
       this.assertWritable(project);
       const data = structuredClone(project.data);
       const source = findById(data.sources, sourceId, 'Source');
-      const { highlight, result, created = false, removed } = edit(source);
+      const {
+        highlight,
+        result,
+        created = false,
+        removed,
+        insertInNote = created,
+      } = edit(source);
+      const syncToNote = shouldSyncHighlightToNote(highlight);
       const relative = source.notePath ?? `notes/${source.citekey}.md`;
       const path = await projectPath(project.path, relative, 'notes');
       const previous = await readIfPresent(path);
-      const noteCreated = previous === undefined;
-      let content = previous ?? createSourceNoteTemplate(source);
-      if (removed) content = removeHighlightFromMarkdown(content, highlight.id);
-      else
-        content = upsertHighlightInMarkdown(content, source, highlight, {
-          onlyIfPresent: !created && !noteCreated,
-        });
-
-      if (noteCreated) {
-        for (const entry of source.highlights) {
-          if (entry.id !== highlight.id)
-            content = upsertHighlightInMarkdown(content, source, entry);
+      let noteCreated = false;
+      let noteTouched = false;
+      let content = previous;
+      if (removed) {
+        if (previous !== undefined) {
+          content = removeHighlightFromMarkdown(previous, highlight.id);
+          noteTouched = content !== previous;
         }
+      } else if (syncToNote) {
+        noteCreated = previous === undefined;
+        let nextContent = previous ?? createSourceNoteTemplate(source);
+        nextContent = upsertHighlightInMarkdown(
+          nextContent,
+          source,
+          highlight,
+          {
+            onlyIfPresent: !insertInNote && !noteCreated,
+          },
+        );
+        if (noteCreated) {
+          for (const entry of source.highlights) {
+            if (entry.id !== highlight.id && shouldSyncHighlightToNote(entry))
+              nextContent = upsertHighlightInMarkdown(
+                nextContent,
+                source,
+                entry,
+              );
+          }
+        }
+        content = nextContent;
+        noteTouched = content !== previous || noteCreated;
+        source.notePath = relative;
+      } else if (previous !== undefined) {
+        content = upsertHighlightInMarkdown(previous, source, highlight, {
+          onlyIfPresent: true,
+        });
+        noteTouched = content !== previous;
       }
-      source.notePath = relative;
       source.updatedAt = now();
       const files =
-        content !== previous || noteCreated ? [{ path, content }] : [];
+        noteTouched && content !== undefined ? [{ path, content }] : [];
+      const noteEvent =
+        noteTouched && content !== undefined
+          ? { notePath: relative, noteContent: content, noteCreated }
+          : {};
       await this.save(project, data, files, false, {
         onCommitted: () =>
           removed
@@ -3851,21 +3921,18 @@ export class ProjectManager {
                 type: 'highlight:deleted',
                 sourceId,
                 highlightId: highlight.id,
-                notePath: relative,
-                noteContent: content,
-                noteCreated,
+                ...noteEvent,
               })
             : this.emitMutation(project, {
                 type: 'highlight:upserted',
                 sourceId,
                 highlight: structuredClone(highlight),
-                created,
-                notePath: relative,
-                noteContent: content,
-                noteCreated,
+                created: insertInNote,
+                ...noteEvent,
               }),
       });
-      if (files.length) this.notifyNote(project, relative, content);
+      if (files.length && content !== undefined)
+        this.notifyNote(project, relative, content);
       return structuredClone(result);
     });
   }
@@ -3906,10 +3973,12 @@ export class ProjectManager {
   ): Promise<PdfHighlight> {
     return this.editHighlight(sourceId, (source) => {
       const highlight = findById(source.highlights, id, 'Highlight');
-      const { page, text, annotation, section, color, rects, author } = {
-        ...highlight,
-        ...changes,
-      };
+      const wasSynced = shouldSyncHighlightToNote(highlight);
+      const { page, text, annotation, section, color, rects, strokes, author } =
+        {
+          ...highlight,
+          ...changes,
+        };
       Object.assign(highlight, {
         page,
         text,
@@ -3917,14 +3986,22 @@ export class ProjectManager {
         section,
         color,
         rects,
+        ...(strokes !== undefined ? { strokes } : {}),
         ...(author !== undefined ? { author } : {}),
         updatedAt: now(),
       });
+      if (Object.hasOwn(changes, 'strokes') && changes.strokes === undefined) {
+        delete highlight.strokes;
+      }
       if (Object.hasOwn(changes, 'author') && changes.author === undefined) {
         delete highlight.author;
       }
       validateHighlight(highlight);
-      return { highlight, result: highlight };
+      return {
+        highlight,
+        result: highlight,
+        insertInNote: !wasSynced && shouldSyncHighlightToNote(highlight),
+      };
     });
   }
 

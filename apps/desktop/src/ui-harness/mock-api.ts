@@ -15,6 +15,7 @@ import {
   type SemanticPdfIndex,
   SemanticSearchIndex,
   type SourceItem,
+  shouldSyncHighlightToNote,
   sourceIdentifiers,
   syncSourceNoteMetadata,
   type TypstDiagnostic,
@@ -1607,16 +1608,18 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             throw new Error('Could not restore the highlight identity.');
           }
           source.highlights.push(highlight);
-          const notePath = source.notePath ?? `notes/${source.citekey}.md`;
-          source.notePath = notePath;
-          const updated = upsertHighlightInMarkdown(
-            current.noteContents[notePath] ?? '',
-            source,
-            highlight,
-          );
-          current.noteContents[notePath] = updated;
-          current.updatedAtByNote[notePath] = timestamp;
-          emitNoteUpdated(notePath, updated);
+          if (shouldSyncHighlightToNote(highlight)) {
+            const notePath = source.notePath ?? `notes/${source.citekey}.md`;
+            source.notePath = notePath;
+            const updated = upsertHighlightInMarkdown(
+              current.noteContents[notePath] ?? '',
+              source,
+              highlight,
+            );
+            current.noteContents[notePath] = updated;
+            current.updatedAtByNote[notePath] = timestamp;
+            emitNoteUpdated(notePath, updated);
+          }
           emitProjectUpdated();
           return structuredClone(highlight);
         }),
@@ -1630,17 +1633,41 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           if (!source) throw new Error(`Source not found: ${sourceId}`);
           const highlight = source.highlights.find((item) => item.id === id);
           if (!highlight) throw new Error(`Highlight not found: ${id}`);
+          const wasSynced = shouldSyncHighlightToNote(highlight);
           const timestamp = nowIso();
           Object.assign(highlight, changes, { updatedAt: timestamp });
-          if (source.notePath && source.notePath in current.noteContents) {
+          const syncToNote = shouldSyncHighlightToNote(highlight);
+          if (syncToNote) {
+            const notePath = source.notePath ?? `notes/${source.citekey}.md`;
+            source.notePath = notePath;
+            const previous = current.noteContents[notePath] ?? '';
             const updated = upsertHighlightInMarkdown(
-              current.noteContents[source.notePath],
+              previous,
               source,
               highlight,
+              { onlyIfPresent: wasSynced && Boolean(previous) },
             );
-            current.noteContents[source.notePath] = updated;
-            current.updatedAtByNote[source.notePath] = timestamp;
-            emitNoteUpdated(source.notePath, updated);
+            if (updated !== previous) {
+              current.noteContents[notePath] = updated;
+              current.updatedAtByNote[notePath] = timestamp;
+              emitNoteUpdated(notePath, updated);
+            }
+          } else if (
+            source.notePath &&
+            source.notePath in current.noteContents
+          ) {
+            const previous = current.noteContents[source.notePath];
+            const updated = upsertHighlightInMarkdown(
+              previous,
+              source,
+              highlight,
+              { onlyIfPresent: true },
+            );
+            if (updated !== previous) {
+              current.noteContents[source.notePath] = updated;
+              current.updatedAtByNote[source.notePath] = timestamp;
+              emitNoteUpdated(source.notePath, updated);
+            }
           }
           emitProjectUpdated();
           return structuredClone(highlight);

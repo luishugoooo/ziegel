@@ -9,6 +9,7 @@ import {
   formatHighlightBlock,
   generateBibtex,
   generateCitekey,
+  isFreehandHighlight,
   parseBibtex,
   parseZiegelLink,
   removeHighlightFromMarkdown,
@@ -18,6 +19,7 @@ import {
   resolveIsbn,
   resolveUrl,
   sanitizeCitekey,
+  shouldSyncHighlightToNote,
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
@@ -227,6 +229,38 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
   );
   expect(removeHighlightFromMarkdown(inserted, highlight.id)).toBe(note);
   expect(removeHighlightFromMarkdown(note, 'missing')).toBe(note);
+
+  const freehand = {
+    ...highlight,
+    id: 'freehand-1',
+    text: '',
+    annotation: undefined,
+    strokes: [
+      {
+        points: [
+          { x: 0.1, y: 0.2 },
+          { x: 0.4, y: 0.25 },
+        ],
+        width: 0.026,
+        style: 'highlighter',
+      },
+    ],
+  };
+  expect(isFreehandHighlight(highlight)).toBe(false);
+  expect(isFreehandHighlight(freehand)).toBe(true);
+  expect(shouldSyncHighlightToNote(highlight)).toBe(true);
+  expect(shouldSyncHighlightToNote(freehand)).toBe(false);
+  const annotatedFreehand = { ...freehand, annotation: 'Check denominator' };
+  expect(shouldSyncHighlightToNote(annotatedFreehand)).toBe(true);
+  expect(formatHighlightBlock(annotatedFreehand)).toBe(
+    [
+      '<!-- ziegel:hl:freehand-1 -->',
+      '[p. 3](ziegel://source/paper?page=3&hl=freehand-1)',
+      '',
+      'Check denominator',
+      '<!-- /ziegel:hl:freehand-1 -->',
+    ].join('\n'),
+  );
 });
 
 test('Markdown updates ignore fenced examples and preserve CRLF', () => {

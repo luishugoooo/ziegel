@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'bun:test';
 import {
   clampZoom,
+  FREEHAND_STROKE_WIDTHS,
+  freehandPathLength,
   highlightLineRects,
+  hitTestFreehandHighlight,
   MAX_ZOOM,
   MIN_ZOOM,
+  rotatePoint,
+  simplifyFreehandPoints,
   stepZoom,
+  strokeSvgPath,
+  strokesBoundingRect,
   zoomFromWheel,
 } from '../src/renderer/src/components/pdf/pdf-model';
 
@@ -75,5 +82,98 @@ describe('PDF highlight geometry', () => {
       left,
       nextLine,
     ]);
+  });
+});
+
+describe('freehand highlight geometry', () => {
+  it('rotates normalized points and inverts cleanly across quarter turns', () => {
+    const point = { x: 0.25, y: 0.7 };
+    for (const angle of [0, 90, 180, 270]) {
+      const rotated = rotatePoint(point, angle);
+      const restored = rotatePoint(rotated, -angle);
+      expect(restored.x).toBeCloseTo(point.x, 6);
+      expect(restored.y).toBeCloseTo(point.y, 6);
+    }
+    expect(rotatePoint({ x: 0.2, y: 0.3 }, 90)).toEqual({ x: 0.7, y: 0.2 });
+  });
+
+  it('simplifies collinear points while keeping sharp corners', () => {
+    const straight = [
+      { x: 0.1, y: 0.2 },
+      { x: 0.2, y: 0.2 },
+      { x: 0.3, y: 0.2001 },
+      { x: 0.4, y: 0.2 },
+      { x: 0.5, y: 0.2 },
+    ];
+    expect(simplifyFreehandPoints(straight, 0.0012, 1.4)).toEqual([
+      { x: 0.1, y: 0.2 },
+      { x: 0.5, y: 0.2 },
+    ]);
+
+    const corner = [
+      { x: 0.1, y: 0.1 },
+      { x: 0.3, y: 0.1 },
+      { x: 0.5, y: 0.1 },
+      { x: 0.5, y: 0.5 },
+    ];
+    expect(simplifyFreehandPoints(corner, 0.0012, 1.4)).toEqual([
+      { x: 0.1, y: 0.1 },
+      { x: 0.5, y: 0.1 },
+      { x: 0.5, y: 0.5 },
+    ]);
+  });
+
+  it('computes clamped bounding rects and smooth SVG paths', () => {
+    const stroke = {
+      points: [
+        { x: 0.01, y: 0.5 },
+        { x: 0.5, y: 0.5 },
+        { x: 0.99, y: 0.5 },
+      ],
+      width: FREEHAND_STROKE_WIDTHS.highlighter,
+      style: 'highlighter' as const,
+    };
+    const bounds = strokesBoundingRect([stroke], 1.4);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(1);
+    expect(bounds.y).toBeLessThan(0.5);
+    expect(bounds.y + bounds.height).toBeGreaterThan(0.5);
+
+    const path = strokeSvgPath(stroke.points, 0, 600, 840);
+    expect(path).toContain('M 6 420');
+    expect(path).toContain('Q 300 420');
+    expect(path).toContain('L 594 420');
+    expect(freehandPathLength(stroke.points, 600, 840, 0)).toBeCloseTo(588, 1);
+  });
+
+  it('hit-tests stroke paths accurately without matching empty interiors', () => {
+    const squareLoop = {
+      strokes: [
+        {
+          points: [
+            { x: 0.2, y: 0.2 },
+            { x: 0.8, y: 0.2 },
+            { x: 0.8, y: 0.8 },
+            { x: 0.2, y: 0.8 },
+            { x: 0.2, y: 0.2 },
+          ],
+          width: FREEHAND_STROKE_WIDTHS.pen,
+          style: 'pen' as const,
+        },
+      ],
+    };
+
+    // On top edge (x=500, y=200 on 1000x1000 viewport)
+    expect(hitTestFreehandHighlight(500, 200, squareLoop, 0, 1000, 1000)).toBe(
+      true,
+    );
+    // Inside empty center (x=500, y=500) must NOT match
+    expect(hitTestFreehandHighlight(500, 500, squareLoop, 0, 1000, 1000)).toBe(
+      false,
+    );
+    // Rotated 90deg clockwise: original top edge y=0.2 moves to right edge x=0.8
+    expect(hitTestFreehandHighlight(800, 500, squareLoop, 90, 1000, 1000)).toBe(
+      true,
+    );
   });
 });

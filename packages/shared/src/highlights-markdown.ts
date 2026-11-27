@@ -43,20 +43,34 @@ export function parseZiegelLink(
   }
 }
 
+export function isFreehandHighlight(
+  highlight: Pick<PdfHighlight, 'strokes'>,
+): boolean {
+  return Boolean(highlight.strokes?.length);
+}
+
+export function shouldSyncHighlightToNote(
+  highlight: Pick<PdfHighlight, 'text' | 'annotation' | 'strokes'>,
+): boolean {
+  if (!isFreehandHighlight(highlight)) return true;
+  return Boolean(highlight.text.trim() || highlight.annotation?.trim());
+}
+
 export function formatHighlightBlock(highlight: PdfHighlight): string {
   const { id, sourceId, page, text, annotation, section } = highlight;
-  const quote = text
-    .trim()
-    .split(/\r\n?|\n/)
-    .map((line) => (line ? `> ${line}` : '>'))
-    .join('\n');
+  const trimmedText = text.trim();
   const link = `[p. ${page}](${buildHighlightLink(sourceId, page, id)})`;
-  const lines = [
-    `<!-- ziegel:hl:${id} -->`,
-    quote,
-    '',
-    section?.trim() ? `${link} · ${inlineText(section)}` : link,
-  ];
+  const meta = section?.trim() ? `${link} · ${inlineText(section)}` : link;
+  const lines = [`<!-- ziegel:hl:${id} -->`];
+  if (trimmedText) {
+    const quote = trimmedText
+      .split(/\r\n?|\n/)
+      .map((line) => (line ? `> ${line}` : '>'))
+      .join('\n');
+    lines.push(quote, '', meta);
+  } else {
+    lines.push(meta);
+  }
   if (annotation?.trim()) {
     const safeAnnotation = annotation
       .trim()

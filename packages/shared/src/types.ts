@@ -41,6 +41,22 @@ export type SourceType =
 
 export type HighlightColor = 'amber' | 'ziegel' | 'sage' | 'slate';
 
+export type FreehandTool = 'highlighter' | 'pen';
+
+/** Top-left origin, normalized to 0–1 relative to the unrotated PDF page. */
+export interface FreehandPoint {
+  x: number;
+  y: number;
+}
+
+/** A single freehand stroke on a PDF page in normalized 0–1 coordinates. */
+export interface FreehandStroke {
+  points: FreehandPoint[];
+  /** Stroke thickness normalized to the page's short edge (rotation-invariant). */
+  width: number;
+  style?: FreehandTool;
+}
+
 /** Top-left origin, with all dimensions normalized to 0–1 relative to the PDF page. */
 export interface HighlightRect {
   x: number;
@@ -64,6 +80,8 @@ export interface PdfHighlight {
   section?: string;
   color: HighlightColor;
   rects: HighlightRect[];
+  /** Present on freehand highlights/annotations. */
+  strokes?: FreehandStroke[];
   author?: HighlightAuthor;
   createdAt: string;
   updatedAt: string;

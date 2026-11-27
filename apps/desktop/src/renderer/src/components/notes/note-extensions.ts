@@ -859,6 +859,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const layout = highlightLayout(state.doc, block);
     const { openLine, closeLine, metaEndLine, separatorLine } = layout;
     const quoteEndLine = state.doc.lineAt(block.quoteEnd);
+    const hasQuote = block.quoteEnd > block.bodyStart;
     const hasCommentArea = activeCommentFor(state, layout) !== null;
 
     if (live) {
@@ -904,7 +905,7 @@ function decorate(state: EditorState, context: NoteContext) {
       let roleClass: string;
       if (isMarker) {
         roleClass = 'hl-marker';
-      } else if (lineNumber <= quoteEndLine.number) {
+      } else if (hasQuote && lineNumber <= quoteEndLine.number) {
         roleClass = 'hl-quote';
         highlightQuoteLines.add(lineNumber);
         if (live) {

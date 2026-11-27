@@ -420,6 +420,7 @@ export function findCalloutsInHighlight(
   index: SemanticPdfIndex,
   targets: CalloutTarget[] = [],
 ): NoscoBibItem[] {
+  if (highlight.strokes?.length) return [];
   const document = index.document;
   const callouts = targets
     .filter(

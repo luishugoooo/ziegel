@@ -826,10 +826,12 @@ export class LocalSyncSession {
         break;
       case 'highlight:upserted':
       case 'highlight:deleted': {
+        if (!event.notePath || event.noteContent === undefined) break;
+        const noteContent = event.noteContent;
         const source = data.sources.find((item) => item.id === event.sourceId);
         await text(
           event.notePath,
-          event.noteContent,
+          noteContent,
           !event.noteCreated && source
             ? (doc) => {
                 if (event.type === 'highlight:upserted')
@@ -838,7 +840,7 @@ export class LocalSyncSession {
                   });
                 else removeHighlightInTextDoc(doc, event.highlightId);
                 // Link updates and templates can be combined into the same disk write.
-                applyTextDiffToLoroText(doc.text, event.noteContent);
+                applyTextDiffToLoroText(doc.text, noteContent);
               }
             : undefined,
         );

@@ -1,6 +1,17 @@
-import type { HighlightColor, HighlightRect } from '@ziegel/shared';
+import type {
+  FreehandPoint,
+  FreehandStroke,
+  FreehandTool,
+  HighlightColor,
+  HighlightRect,
+  PdfHighlight,
+} from '@ziegel/shared';
 
 export const colors: HighlightColor[] = ['amber', 'ziegel', 'sage', 'slate'];
+export const FREEHAND_STROKE_WIDTHS: Record<FreehandTool, number> = {
+  highlighter: 0.026,
+  pen: 0.0036,
+};
 export const MIN_ZOOM = 50;
 export const MAX_ZOOM = 400;
 export const zoomSteps = [
@@ -108,6 +119,248 @@ export function rotateRect(
     default:
       return rect;
   }
+}
+
+function clamp01(value: number) {
+  return Math.max(0, Math.min(1, value));
+}
+
+function roundCoord(value: number) {
+  return Math.round(clamp01(value) * 10_000) / 10_000;
+}
+
+export function rotatePoint(
+  point: FreehandPoint,
+  rotation: number,
+): FreehandPoint {
+  const x = clamp01(point.x);
+  const y = clamp01(point.y);
+  switch ((rotation + 360) % 360) {
+    case 90:
+      return { x: clamp01(1 - y), y: x };
+    case 180:
+      return { x: clamp01(1 - x), y: clamp01(1 - y) };
+    case 270:
+      return { x: y, y: clamp01(1 - x) };
+    default:
+      return { x, y };
+  }
+}
+
+function pointToSegmentDistSq(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    const ex = px - ax;
+    const ey = py - ay;
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  const ex = px - cx;
+  const ey = py - cy;
+  return ex * ex + ey * ey;
+}
+
+export function simplifyFreehandPoints(
+  points: FreehandPoint[],
+  epsilon = 0.0012,
+  pageHeightToWidth = 1,
+): FreehandPoint[] {
+  if (points.length <= 2) {
+    return points.map(({ x, y }) => ({ x: roundCoord(x), y: roundCoord(y) }));
+  }
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const epsSq = epsilon * epsilon;
+  const scaleY = pageHeightToWidth > 0 ? pageHeightToWidth : 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+
+  while (stack.length) {
+    const segment = stack.pop();
+    if (!segment) break;
+    const [start, end] = segment;
+    const a = points[start];
+    const b = points[end];
+    let maxDistSq = -1;
+    let maxIndex = -1;
+    for (let i = start + 1; i < end; i++) {
+      const p = points[i];
+      const distSq = pointToSegmentDistSq(
+        p.x,
+        p.y * scaleY,
+        a.x,
+        a.y * scaleY,
+        b.x,
+        b.y * scaleY,
+      );
+      if (distSq > maxDistSq) {
+        maxDistSq = distSq;
+        maxIndex = i;
+      }
+    }
+    if (maxDistSq > epsSq && maxIndex !== -1) {
+      keep[maxIndex] = 1;
+      stack.push([start, maxIndex], [maxIndex, end]);
+    }
+  }
+
+  const simplified: FreehandPoint[] = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) {
+      simplified.push({
+        x: roundCoord(points[i].x),
+        y: roundCoord(points[i].y),
+      });
+    }
+  }
+  return simplified;
+}
+
+export function freehandPathLength(
+  points: FreehandPoint[],
+  viewportWidth: number,
+  viewportHeight: number,
+  rotation = 0,
+): number {
+  if (points.length < 2) return 0;
+  let total = 0;
+  let prev = rotatePoint(points[0], rotation);
+  for (let i = 1; i < points.length; i++) {
+    const curr = rotatePoint(points[i], rotation);
+    total += Math.hypot(
+      (curr.x - prev.x) * viewportWidth,
+      (curr.y - prev.y) * viewportHeight,
+    );
+    prev = curr;
+  }
+  return total;
+}
+
+export function strokesBoundingRect(
+  strokes: FreehandStroke[],
+  pageHeightToWidth: number,
+): HighlightRect {
+  const ratio = pageHeightToWidth > 0 ? pageHeightToWidth : 1;
+  const shortToWidth = Math.min(1, ratio);
+  const shortToHeight = Math.min(1, 1 / ratio);
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  let hasPoint = false;
+  for (const stroke of strokes) {
+    const padX = (stroke.width / 2) * shortToWidth;
+    const padY = (stroke.width / 2) * shortToHeight;
+    for (const point of stroke.points) {
+      hasPoint = true;
+      minX = Math.min(minX, point.x - padX);
+      minY = Math.min(minY, point.y - padY);
+      maxX = Math.max(maxX, point.x + padX);
+      maxY = Math.max(maxY, point.y + padY);
+    }
+  }
+  if (!hasPoint) return { x: 0, y: 0, width: 0.001, height: 0.001 };
+  const x = clamp01(minX);
+  const y = clamp01(minY);
+  const right = clamp01(maxX);
+  const bottom = clamp01(maxY);
+  const width = Math.min(1 - x, Math.max(0.001, right - x));
+  const height = Math.min(1 - y, Math.max(0.001, bottom - y));
+  return {
+    x: roundCoord(x),
+    y: roundCoord(y),
+    width: roundCoord(width),
+    height: roundCoord(height),
+  };
+}
+
+function fmtPx(value: number) {
+  return String(Math.round(value * 10) / 10);
+}
+
+export function strokeSvgPath(
+  points: FreehandPoint[],
+  rotation: number,
+  width: number,
+  height: number,
+): string {
+  if (!points.length) return '';
+  const mapped = points.map((point) => {
+    const rotated = rotatePoint(point, rotation);
+    return { x: rotated.x * width, y: rotated.y * height };
+  });
+  if (mapped.length === 1) {
+    const p = mapped[0];
+    return `M ${fmtPx(p.x)} ${fmtPx(p.y)} L ${fmtPx(p.x)} ${fmtPx(p.y)}`;
+  }
+  if (mapped.length === 2) {
+    return `M ${fmtPx(mapped[0].x)} ${fmtPx(mapped[0].y)} L ${fmtPx(mapped[1].x)} ${fmtPx(mapped[1].y)}`;
+  }
+  let d = `M ${fmtPx(mapped[0].x)} ${fmtPx(mapped[0].y)}`;
+  d += ` L ${fmtPx((mapped[0].x + mapped[1].x) / 2)} ${fmtPx((mapped[0].y + mapped[1].y) / 2)}`;
+  for (let i = 1; i < mapped.length - 1; i++) {
+    const midX = (mapped[i].x + mapped[i + 1].x) / 2;
+    const midY = (mapped[i].y + mapped[i + 1].y) / 2;
+    d += ` Q ${fmtPx(mapped[i].x)} ${fmtPx(mapped[i].y)} ${fmtPx(midX)} ${fmtPx(midY)}`;
+  }
+  const last = mapped[mapped.length - 1];
+  d += ` L ${fmtPx(last.x)} ${fmtPx(last.y)}`;
+  return d;
+}
+
+export function hitTestFreehandHighlight(
+  x: number,
+  y: number,
+  highlight: Pick<PdfHighlight, 'strokes'>,
+  rotation: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  minHitRadius = 7,
+): boolean {
+  const strokes = highlight.strokes;
+  if (!strokes?.length || viewportWidth <= 0 || viewportHeight <= 0)
+    return false;
+  const shortEdge = Math.min(viewportWidth, viewportHeight);
+  for (const stroke of strokes) {
+    const radius = Math.max(minHitRadius, (stroke.width * shortEdge) / 2 + 3);
+    const radiusSq = radius * radius;
+    const pts = stroke.points.map((point) => {
+      const rotated = rotatePoint(point, rotation);
+      return { x: rotated.x * viewportWidth, y: rotated.y * viewportHeight };
+    });
+    if (pts.length === 1) {
+      const dx = x - pts[0].x;
+      const dy = y - pts[0].y;
+      if (dx * dx + dy * dy <= radiusSq) return true;
+      continue;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (
+        pointToSegmentDistSq(
+          x,
+          y,
+          pts[i].x,
+          pts[i].y,
+          pts[i + 1].x,
+          pts[i + 1].y,
+        ) <= radiusSq
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function rectStyle({ x, y, width, height }: HighlightRect) {

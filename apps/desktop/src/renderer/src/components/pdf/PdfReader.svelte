@@ -4,9 +4,9 @@
 </script>
 
 <script lang="ts">
-  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@ziegel/shared';
-  import type { HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
+  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@ziegel/shared';
+  import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
+  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
   import { flushSync, tick, untrack } from 'svelte';
@@ -21,7 +21,7 @@
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
-  import { colors, type FindHit, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { colors, type FindHit, hitTestFreehandHighlight, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -84,6 +84,9 @@
   let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
   let color = $state<HighlightColor>('amber');
   let autoHighlight = $state(false);
+  let drawMode = $state(false);
+  let drawStyle = $state<FreehandTool>('highlighter');
+  let freehandTempSeq = 0;
   let popup = $state.raw<Popup>();
   let composer = $state(false);
   let popupWidth = $state(0);
@@ -345,6 +348,7 @@
     fitPage = 1;
     pageInput = '1';
     rotation = 0;
+    drawMode = false;
     clearPinch();
     dismiss();
     closePeek();
@@ -957,6 +961,7 @@
   }
 
   function openHighlight(highlight: PdfHighlight, anchor: ReaderAnchor) {
+    if (highlight.id.startsWith('__freehand_')) return;
     getSelection()?.removeAllRanges();
     composer = false;
     showCitedRefs = false;
@@ -964,7 +969,7 @@
   }
 
   function inspectSelection(event: PointerEvent) {
-    if (!(event.target instanceof Element) || !scroll?.contains(event.target) || event.button !== 0) return;
+    if (drawMode || !(event.target instanceof Element) || !scroll?.contains(event.target) || event.button !== 0) return;
     const { clientX, clientY } = event;
     clearTimeout(selectTimer);
     selectTimer = setTimeout(() => {
@@ -975,13 +980,30 @@
       if (!selection?.rangeCount || !text) {
         if (event.target instanceof Element && event.target.closest('[data-highlight]')) return;
         const page = (event.target as Element).closest<HTMLElement>('[data-pdf-page]');
-        const hit = page ? Array.from(page.querySelectorAll<HTMLElement>('[data-highlight]')).reverse().find((node) => {
+        const hit = page ? Array.from(page.querySelectorAll<HTMLElement>('.hl-rect[data-highlight]')).reverse().find((node) => {
           const rect = node.getBoundingClientRect();
           return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
         }) : undefined;
         const entry = highlights.find((highlight) => highlight.id === hit?.dataset.highlight);
-        if (entry && hit) openHighlight(entry, readerAnchor(hit.getBoundingClientRect()));
-        else dismiss();
+        if (entry && hit) {
+          openHighlight(entry, readerAnchor(hit.getBoundingClientRect()));
+          return;
+        }
+        if (page) {
+          const number = Number(page.dataset.pdfPage);
+          const pageBounds = page.getBoundingClientRect();
+          const localX = clientX - pageBounds.left;
+          const localY = clientY - pageBounds.top;
+          const pageEntries = byPage.get(number) ?? [];
+          for (let i = pageEntries.length - 1; i >= 0; i--) {
+            const candidate = pageEntries[i];
+            if (isFreehandHighlight(candidate) && hitTestFreehandHighlight(localX, localY, candidate, rotation, pageBounds.width, pageBounds.height)) {
+              openHighlight(candidate, readerAnchor(new DOMRect(clientX - 6, clientY - 6, 12, 12)));
+              return;
+            }
+          }
+        }
+        dismiss();
         return;
       }
       if (!startPage || startPage !== endPage || !scroll?.contains(startPage)) return;
@@ -1010,6 +1032,47 @@
     redo = [];
   }
 
+  async function createFreehand(page: number, strokes: FreehandStroke[], rects: HighlightRect[]) {
+    const id = source.id;
+    const selectedColor = color;
+    const tempId = `__freehand_${++freehandTempSeq}`;
+    const timestamp = new Date().toISOString();
+    const optimistic: PdfHighlight = {
+      id: tempId,
+      sourceId: id,
+      page,
+      text: '',
+      color: selectedColor,
+      rects,
+      strokes,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    edits = new Map(edits).set(tempId, optimistic);
+    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
+    try {
+      const created = await window.ziegel.highlights.add(id, {
+        page,
+        text: '',
+        color: selectedColor,
+        rects,
+        strokes,
+      });
+      if (source.id !== id) return;
+      const next = new Map(edits);
+      next.delete(tempId);
+      next.set(created.id, created);
+      edits = next;
+      recordHighlightChange({ after: created });
+      onHighlightCreated?.(created);
+    } catch {
+      const next = new Map(edits);
+      next.delete(tempId);
+      edits = next;
+      onNotify?.('Could not save the annotation.', 'error');
+    }
+  }
+
   async function replayHighlight(direction: 'undo' | 'redo') {
     const history = direction === 'undo' ? undo : redo;
     const change = history.at(-1);
@@ -1026,12 +1089,12 @@
     scroll?.focus({ preventScroll: true });
     try {
       if (to) {
-        const { id: highlightId, createdAt, page, text, rects, section, color, annotation, author } = to;
+        const { id: highlightId, createdAt, page, text, rects, strokes, section, color, annotation, author } = to;
         const restored = from
-          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation })
+          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation, ...(strokes ? { strokes } : {}) })
           : await window.ziegel.highlights.add(
               id,
-              { page, text, rects, section, color, annotation, ...(author ? { author } : {}) },
+              { page, text, rects, ...(strokes ? { strokes } : {}), section, color, annotation, ...(author ? { author } : {}) },
               { id: highlightId, createdAt },
             );
         if (source.id !== id) return;
@@ -1165,7 +1228,7 @@
 
   function keydown(event: KeyboardEvent) {
     if (!(event.target instanceof Node) || !root?.contains(event.target)) {
-      if (event.target !== document.body || (!popup && !peek && !(event.key === 'Escape' && findOpen))) return;
+      if (event.target !== document.body || (!popup && !peek && !drawMode && !(event.key === 'Escape' && findOpen))) return;
     }
     const target = event.target;
     if (
@@ -1200,16 +1263,23 @@
           dismiss();
         }
       } else if (findOpen) toggleFind(false);
+      else if (drawMode) drawMode = false;
       return;
     }
-    if (!popup || composer || event.ctrlKey || event.metaKey || event.target instanceof HTMLInputElement) return;
+    if (composer || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
     const selected = colors[Number(event.key) - 1];
-    if (selected) {
+    if (popup) {
+      if (selected) {
+        event.preventDefault();
+        void saveHighlight(selected);
+      } else if (event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        editComment();
+      }
+    } else if (drawMode && selected) {
       event.preventDefault();
-      void saveHighlight(selected);
-    } else if (event.key.toLowerCase() === 'c') {
-      event.preventDefault();
-      editComment();
+      color = selected;
     }
   }
 </script>
@@ -1296,7 +1366,35 @@
             <span class="swatch size-3" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
           </button>
         {/each}
-        <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; }}><Highlighter size={14} /></button>
+        <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; if (autoHighlight) drawMode = false; }}><Highlighter size={14} /></button>
+        <button
+          type="button"
+          class={icon}
+          title="Freehand annotate"
+          aria-label="Freehand annotate"
+          aria-pressed={drawMode}
+          class:bg-accent={drawMode}
+          onclick={() => {
+            drawMode = !drawMode;
+            if (drawMode) {
+              autoHighlight = false;
+              getSelection()?.removeAllRanges();
+              dismiss();
+              closePeek();
+            }
+          }}
+        ><Pencil size={14} /></button>
+        {#if drawMode}
+          <button
+            type="button"
+            class={icon}
+            title={drawStyle === 'highlighter' ? 'Stroke: Highlighter (click for pen)' : 'Stroke: Pen (click for highlighter)'}
+            aria-label={drawStyle === 'highlighter' ? 'Switch to pen stroke' : 'Switch to highlighter stroke'}
+            onclick={() => { drawStyle = drawStyle === 'highlighter' ? 'pen' : 'highlighter'; }}
+          >
+            <span class="stroke-indicator" data-style={drawStyle} style:--dot={`var(--hl-${color})`}></span>
+          </button>
+        {/if}
         <button type="button" class="{icon} disabled:opacity-40" title={`Undo highlight change (${formatShortcut('Z')})`} aria-label="Undo highlight change" disabled={busy || !undo.length} onclick={() => replayHighlight('undo')}><Undo2 size={14} /></button>
         <button type="button" class="{icon} disabled:opacity-40" title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`} aria-label="Redo highlight change" disabled={busy || !redo.length} onclick={() => replayHighlight('redo')}><Redo2 size={14} /></button>
         <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
@@ -1369,11 +1467,20 @@
               {#each byPage as [page, entries] (page)}
                 <div class="mb-1">
                   {#each entries as highlight (highlight.id)}
+                    {@const freehand = isFreehandHighlight(highlight)}
                     <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-sidebar-accent/60" onclick={() => goTo(page, highlight.id, true)}>
                       <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
                       <span class="min-w-0 flex-1">
-                        <span class="line-clamp-2 text-xs">{highlight.text}</span>
-                        {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
+                        {#if freehand}
+                          {#if highlight.annotation}
+                            <span class="line-clamp-2 text-xs">{highlight.annotation}</span>
+                          {:else}
+                            <span class="line-clamp-1 text-xs text-muted-foreground">{highlight.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight'}</span>
+                          {/if}
+                        {:else}
+                          <span class="line-clamp-2 text-xs">{highlight.text}</span>
+                          {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
+                        {/if}
                       </span>
                       <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={[highlight.author?.name, highlight.section].filter(Boolean).join(' · ')}>{highlight.author?.name ? `${highlight.author.name} · ` : ''}p. {page}{highlight.section ? ` · ${highlight.section}` : ''}</span>
                     </button>
@@ -1473,6 +1580,9 @@
           <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
             {#each pages as page (page.pageNumber)}
               <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex ?? null}
+                {drawMode} drawColor={color} {drawStyle}
+                onDrawStart={() => { if (composer) saveComment(); dismiss(); closePeek(); scroll?.focus({ preventScroll: true }); }}
+                onFreehandCreate={createFreehand}
                 targetPulse={targetPulse?.rectsByPage.has(page.pageNumber) ? { rects: targetPulse.rectsByPage.get(page.pageNumber)!, nonce: targetPulse.nonce } : undefined}
                 onTargetPulseEnd={targetPulse?.primaryPage === page.pageNumber ? clearTargetPulse : undefined}
                 snippetTarget={pendingSnippet?.page === page.pageNumber ? pendingSnippet : undefined}
@@ -1531,16 +1641,21 @@
           <span class="mx-0.5 h-4 w-px bg-border"></span>
           {#if popup.highlight}
             {@const highlightId = popup.highlight.id}
+            {@const freehand = isFreehandHighlight(popup.highlight)}
             {#if popup.highlight.author?.name}
               <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={popup.highlight.author.name}>{popup.highlight.author.name}</span>
             {/if}
             {#if citedRefs.length}
               <button type="button" class={icon} title={`Cites ${citedRefs.length} references`} aria-label={`Cites ${citedRefs.length} references`} aria-expanded={showCitedRefs} onclick={() => { showCitedRefs = !showCitedRefs; }}><BookMarked size={14} /></button>
             {/if}
-            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
+            {#if !freehand}
+              <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
+            {/if}
             <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
             <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
-            <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
+            {#if !freehand || popup.highlight.annotation?.trim()}
+              <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
+            {/if}
             <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={removeHighlight}><Trash2 size={14} /></button>
           {:else}
             <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>
@@ -1676,5 +1791,8 @@
   }
   .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
   .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }
+  .stroke-indicator { display: block; border-radius: 999px; background: var(--dot); transform: rotate(-28deg); }
+  .stroke-indicator[data-style="highlighter"] { width: 12px; height: 5px; opacity: 0.6; }
+  .stroke-indicator[data-style="pen"] { width: 12px; height: 2px; opacity: 0.95; }
   .pdf-view[data-page-mode="night"] { --ziegel-pdf-selection: oklch(0.85 0.03 70 / 0.25); }
 </style>

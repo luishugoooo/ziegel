@@ -1,9 +1,23 @@
 <script lang="ts">
-  import type { HighlightRect, PdfHighlight, SemanticPdfIndex } from '@ziegel/shared';
+  import type { FreehandPoint, FreehandStroke, FreehandTool, HighlightColor, HighlightRect, PdfHighlight, SemanticPdfIndex } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
-  import { type FindHit, highlightLineRects, normalizedRects, observeNear, rectStyle, rotateRect } from './pdf-model';
+  import {
+    type FindHit,
+    FREEHAND_STROKE_WIDTHS,
+    freehandPathLength,
+    highlightLineRects,
+    hitTestFreehandHighlight,
+    normalizedRects,
+    observeNear,
+    rectStyle,
+    rotatePoint,
+    rotateRect,
+    simplifyFreehandPoints,
+    strokeSvgPath,
+    strokesBoundingRect,
+  } from './pdf-model';
 
   import { buildPageCalloutTargets, type CalloutTarget, hitTestCalloutTargets, locateSnippetRects, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -16,6 +30,11 @@
     pulse?: string;
     findHit?: FindHit;
     thumbnail?: boolean;
+    drawMode?: boolean;
+    drawColor?: HighlightColor;
+    drawStyle?: FreehandTool;
+    onDrawStart?: () => void;
+    onFreehandCreate?: (page: number, strokes: FreehandStroke[], rects: HighlightRect[]) => void;
     onHighlight?: (highlight: PdfHighlight, anchor: DOMRect) => void;
     onRendered?: () => void;
     semanticIndex?: SemanticPdfIndex | null;
@@ -29,13 +48,16 @@
     onCalloutTargets?: (page: number, targets: CalloutTarget[]) => void;
   }
 
-  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
+  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, drawMode = false, drawColor = 'amber', drawStyle = 'highlighter', onDrawStart, onFreehandCreate, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
   let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
+  let shortEdge = $derived(Math.min(viewport.width, viewport.height));
   let pageHeightToWidth = $derived.by(() => {
     const { width, height } = page.getViewport({ scale: 1 });
     return height / width;
   });
+  let rectHighlights = $derived(highlights.filter((highlight) => !highlight.strokes?.length));
+  let freehandHighlights = $derived(highlights.filter((highlight) => Boolean(highlight.strokes?.length)));
   let visible = $state(false);
   let canvasReady = $state(false);
   let canvas = $state<HTMLCanvasElement>();
@@ -45,12 +67,26 @@
   let hitRects = $state<HighlightRect[]>([]);
   let element: HTMLDivElement;
 
+  let draftPoints = $state<FreehandPoint[]>([]);
+  let activePointerId: number | null = null;
+  let lastClient = { x: 0, y: 0 };
+
   let targets = $state.raw<CalloutTarget[]>([]);
   let hovered = $state.raw<{ target: CalloutTarget; rect: HighlightRect }>();
   let hoverTimer: ReturnType<typeof setTimeout>;
   let pressedTarget: CalloutTarget | undefined;
   let pressPoint: { x: number; y: number };
   let cached: { index: SemanticPdfIndex; page: PDFPageProxy; targets: CalloutTarget[] } | undefined;
+
+  $effect(() => {
+    if (!drawMode) {
+      draftPoints = [];
+      activePointerId = null;
+      return;
+    }
+    pressedTarget = undefined;
+    leaveCallout();
+  });
 
   $effect(() => {
     const index = semanticIndex;
@@ -103,6 +139,7 @@
   }
 
   function moveCallout(event: PointerEvent) {
+    if (drawMode) return;
     if (event.buttons) {
       if (pressedTarget && Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > 4) pressedTarget = undefined;
       leaveCallout();
@@ -118,6 +155,7 @@
   }
 
   function clickCallout(event: MouseEvent) {
+    if (drawMode) return;
     const pressed = pressedTarget;
     pressedTarget = undefined;
     if (!pressed || window.getSelection()?.isCollapsed === false) return;
@@ -125,6 +163,107 @@
     if (hit?.target !== pressed) return;
     hovered = hit;
     onCalloutClick?.(hit.target, anchorFor(hit.rect));
+  }
+
+  function pointerToPagePoint(event: PointerEvent): FreehandPoint | null {
+    const bounds = element?.getBoundingClientRect();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null;
+    const nx = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+    const ny = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height));
+    return rotatePoint({ x: nx, y: ny }, -rotation);
+  }
+
+  function hitHighlightAt(clientX: number, clientY: number): PdfHighlight | undefined {
+    const bounds = element?.getBoundingClientRect();
+    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return undefined;
+    const localX = clientX - bounds.left;
+    const localY = clientY - bounds.top;
+    for (let i = freehandHighlights.length - 1; i >= 0; i--) {
+      const candidate = freehandHighlights[i];
+      if (hitTestFreehandHighlight(localX, localY, candidate, rotation, bounds.width, bounds.height)) {
+        return candidate;
+      }
+    }
+    const nx = localX / bounds.width;
+    const ny = localY / bounds.height;
+    for (let i = rectHighlights.length - 1; i >= 0; i--) {
+      const candidate = rectHighlights[i];
+      const hit = candidate.rects.some((rect) => {
+        const rotated = rotateRect(rect, rotation);
+        return nx >= rotated.x && nx <= rotated.x + rotated.width && ny >= rotated.y && ny <= rotated.y + rotated.height;
+      });
+      if (hit) return candidate;
+    }
+    return undefined;
+  }
+
+  function startDraw(event: PointerEvent) {
+    if (!drawMode || event.button !== 0 || activePointerId !== null) return;
+    const point = pointerToPagePoint(event);
+    if (!point) return;
+    event.preventDefault();
+    event.stopPropagation();
+    activePointerId = event.pointerId;
+    lastClient = { x: event.clientX, y: event.clientY };
+    draftPoints = [point];
+    onDrawStart?.();
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic events or unsupported environments may not support pointer capture.
+    }
+  }
+
+  function moveDraw(event: PointerEvent) {
+    if (event.pointerId !== activePointerId) return;
+    if (Math.hypot(event.clientX - lastClient.x, event.clientY - lastClient.y) < 2.5) return;
+    const point = pointerToPagePoint(event);
+    if (!point) return;
+    lastClient = { x: event.clientX, y: event.clientY };
+    draftPoints = [...draftPoints, point];
+  }
+
+  function finishDraw(event: PointerEvent, commit: boolean) {
+    if (event.pointerId !== activePointerId) return;
+    activePointerId = null;
+    try {
+      (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore if capture was already released.
+    }
+    const collected = draftPoints;
+    draftPoints = [];
+    if (!commit || !collected.length) return;
+    const endPoint = pointerToPagePoint(event);
+    const points = endPoint ? [...collected, endPoint] : collected;
+    if (freehandPathLength(points, viewport.width, viewport.height, rotation) < 3) {
+      const existing = hitHighlightAt(event.clientX, event.clientY);
+      if (existing) {
+        onHighlight?.(existing, new DOMRect(event.clientX - 6, event.clientY - 6, 12, 12));
+      }
+      return;
+    }
+    const simplified = simplifyFreehandPoints(points, 0.0012, pageHeightToWidth);
+    const stroke: FreehandStroke = {
+      points: simplified,
+      width: FREEHAND_STROKE_WIDTHS[drawStyle],
+      style: drawStyle,
+    };
+    const bounds = strokesBoundingRect([stroke], pageHeightToWidth);
+    onFreehandCreate?.(page.pageNumber, [stroke], [bounds]);
+  }
+
+  function openStrokeHighlight(highlight: PdfHighlight, event: MouseEvent | KeyboardEvent) {
+    event.stopPropagation();
+    const anchor = event instanceof MouseEvent && (event.clientX || event.clientY)
+      ? new DOMRect(event.clientX - 6, event.clientY - 6, 12, 12)
+      : (event.currentTarget as Element).getBoundingClientRect();
+    onHighlight?.(highlight, anchor);
+  }
+
+  function strokeLabel(highlight: PdfHighlight) {
+    if (highlight.annotation?.trim()) return `Annotation: ${highlight.annotation.trim()}`;
+    return highlight.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight';
   }
 
   $effect(() => {
@@ -232,12 +371,14 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Text selection stays native. References and figures are also available in the side panel.) -->
 <div
   class="pdf-page relative isolate shrink-0 bg-ziegel-paper shadow-paper"
+  class:draw-active={drawMode}
   bind:this={element}
-  class:callout-hover={!!hovered}
+  class:callout-hover={!drawMode && !!hovered}
   onpointermove={moveCallout}
   onpointerleave={() => { pressedTarget = undefined; leaveCallout(); }}
   onpointercancel={() => { pressedTarget = undefined; leaveCallout(); }}
   onpointerdown={(event) => {
+    if (drawMode) return;
     pressPoint = { x: event.clientX, y: event.clientY };
     pressedTarget = event.button === 0 ? calloutAt(event)?.target : undefined;
     leaveCallout();
@@ -255,7 +396,7 @@
     <canvas bind:this={canvas} class="absolute inset-0 size-full" aria-hidden="true"></canvas>
     {#if !thumbnail}
       <div class="hl-layer">
-        {#each highlights as highlight (highlight.id)}
+        {#each rectHighlights as highlight (highlight.id)}
           {@const lineRects = highlightLineRects(highlight.rects, pageHeightToWidth)}
           {#each lineRects as rect, index}
             <button
@@ -271,6 +412,50 @@
             ></button>
           {/each}
         {/each}
+        {#if freehandHighlights.some((h) => h.strokes?.some((s) => (s.style ?? 'highlighter') === 'highlighter')) || (draftPoints.length > 0 && drawStyle === 'highlighter')}
+          <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>
+            {#each freehandHighlights as highlight (highlight.id)}
+              {#each highlight.strokes ?? [] as stroke, index}
+                {#if (stroke.style ?? 'highlighter') === 'highlighter'}
+                  {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
+                  {@const strokeWidth = stroke.width * shortEdge}
+                  <g
+                    class="hl-stroke-group"
+                    data-highlight={highlight.id}
+                    data-color={highlight.color}
+                    data-pulse={pulse === highlight.id ? '' : undefined}
+                  >
+                    <path class="hl-stroke" d={pathD} stroke-width={strokeWidth} />
+                    <path
+                      class="stroke-hit"
+                      d={pathD}
+                      stroke-width={Math.max(14, strokeWidth + 6)}
+                      role="button"
+                      tabindex={index === 0 ? 0 : -1}
+                      aria-label={strokeLabel(highlight)}
+                      onclick={(event) => openStrokeHighlight(highlight, event)}
+                      onkeydown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          openStrokeHighlight(highlight, event);
+                        }
+                      }}
+                    />
+                  </g>
+                {/if}
+              {/each}
+            {/each}
+            {#if draftPoints.length > 0 && drawStyle === 'highlighter'}
+              <g class="hl-stroke-group" data-color={drawColor}>
+                <path
+                  class="hl-stroke"
+                  d={strokeSvgPath(draftPoints, rotation, viewport.width, viewport.height)}
+                  stroke-width={FREEHAND_STROKE_WIDTHS.highlighter * shortEdge}
+                />
+              </g>
+            {/if}
+          </svg>
+        {/if}
         {#each hitRects as rect}
           <span class="find-hit" style={rectStyle(rect)}></span>
         {/each}
@@ -283,6 +468,61 @@
         {/if}
       </div>
       <div class="textLayer" bind:this={text}></div>
+      {#if freehandHighlights.some((h) => h.strokes?.some((s) => s.style === 'pen')) || (draftPoints.length > 0 && drawStyle === 'pen')}
+        <div class="ink-layer">
+          <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>
+            {#each freehandHighlights as highlight (highlight.id)}
+              {#each highlight.strokes ?? [] as stroke, index}
+                {#if stroke.style === 'pen'}
+                  {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
+                  {@const strokeWidth = stroke.width * shortEdge}
+                  <g
+                    class="ink-stroke-group"
+                    data-highlight={highlight.id}
+                    data-color={highlight.color}
+                    data-pulse={pulse === highlight.id ? '' : undefined}
+                  >
+                    <path class="ink-stroke" d={pathD} stroke-width={strokeWidth} />
+                    <path
+                      class="stroke-hit"
+                      d={pathD}
+                      stroke-width={Math.max(14, strokeWidth + 8)}
+                      role="button"
+                      tabindex={index === 0 ? 0 : -1}
+                      aria-label={strokeLabel(highlight)}
+                      onclick={(event) => openStrokeHighlight(highlight, event)}
+                      onkeydown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          openStrokeHighlight(highlight, event);
+                        }
+                      }}
+                    />
+                  </g>
+                {/if}
+              {/each}
+            {/each}
+            {#if draftPoints.length > 0 && drawStyle === 'pen'}
+              <g class="ink-stroke-group" data-color={drawColor}>
+                <path
+                  class="ink-stroke"
+                  d={strokeSvgPath(draftPoints, rotation, viewport.width, viewport.height)}
+                  stroke-width={FREEHAND_STROKE_WIDTHS.pen * shortEdge}
+                />
+              </g>
+            {/if}
+          </svg>
+        </div>
+      {/if}
+      {#if drawMode}
+        <div
+          class="draw-layer"
+          onpointerdown={startDraw}
+          onpointermove={moveDraw}
+          onpointerup={(event) => finishDraw(event, true)}
+          onpointercancel={(event) => finishDraw(event, false)}
+        ></div>
+      {/if}
       {#if hovered}
         <span class="callout-underline" style={rectStyle(hovered.rect)}></span>
       {/if}
@@ -295,20 +535,30 @@
 
 <style>
   .hl-layer { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; }
+  .ink-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+  .draw-layer { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none; }
+  .draw-active { user-select: none; }
+  .draw-active .textLayer :global(span) { pointer-events: none; }
+  .stroke-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .hl-stroke { fill: none; stroke: var(--hl-fill); stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+  .ink-stroke { fill: none; stroke: var(--hl-ink); stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+  .stroke-hit { fill: none; stroke: transparent; stroke-linecap: round; stroke-linejoin: round; pointer-events: stroke; cursor: pointer; outline: none; }
+  .hl-stroke-group:hover .hl-stroke, .hl-stroke-group:focus-within .hl-stroke { filter: drop-shadow(0 0 1.5px var(--hl-ring)); }
+  .ink-stroke-group:hover .ink-stroke, .ink-stroke-group:focus-within .ink-stroke { filter: drop-shadow(0 0 2px var(--hl-ring)); }
   .hl-rect { position: absolute; border-radius: 2px; background: var(--hl-fill); pointer-events: auto; cursor: pointer; }
   .hl-rect:hover, .hl-rect:focus-visible { box-shadow: 0 0 0 1px var(--hl-ring); }
-  .hl-rect[data-color="amber"] { --hl-fill: rgba(240,180,60,.40); --hl-strong: rgba(240,180,60,.70); --hl-ring: rgba(200,140,30,.55); }
-  .hl-rect[data-color="ziegel"] { --hl-fill: rgba(226,104,84,.32); --hl-strong: rgba(226,104,84,.58); --hl-ring: rgba(190,70,50,.50); }
-  .hl-rect[data-color="sage"] { --hl-fill: rgba(120,170,105,.36); --hl-strong: rgba(120,170,105,.62); --hl-ring: rgba(80,130,70,.50); }
-  .hl-rect[data-color="slate"] { --hl-fill: rgba(96,140,190,.34); --hl-strong: rgba(96,140,190,.60); --hl-ring: rgba(60,100,150,.50); }
+  .hl-rect[data-color="amber"], .hl-stroke-group[data-color="amber"], .ink-stroke-group[data-color="amber"] { --hl-fill: rgba(240,180,60,.40); --hl-strong: rgba(240,180,60,.70); --hl-ring: rgba(200,140,30,.55); --hl-ink: rgba(204,138,22,.88); }
+  .hl-rect[data-color="ziegel"], .hl-stroke-group[data-color="ziegel"], .ink-stroke-group[data-color="ziegel"] { --hl-fill: rgba(226,104,84,.32); --hl-strong: rgba(226,104,84,.58); --hl-ring: rgba(190,70,50,.50); --hl-ink: rgba(186,68,48,.88); }
+  .hl-rect[data-color="sage"], .hl-stroke-group[data-color="sage"], .ink-stroke-group[data-color="sage"] { --hl-fill: rgba(120,170,105,.36); --hl-strong: rgba(120,170,105,.62); --hl-ring: rgba(80,130,70,.50); --hl-ink: rgba(74,128,68,.88); }
+  .hl-rect[data-color="slate"], .hl-stroke-group[data-color="slate"], .ink-stroke-group[data-color="slate"] { --hl-fill: rgba(96,140,190,.34); --hl-strong: rgba(96,140,190,.60); --hl-ring: rgba(60,100,150,.50); --hl-ink: rgba(62,106,158,.88); }
   :global(.pdf-view[data-page-mode="paper"]) .pdf-page > canvas { filter: var(--ziegel-page-filter); }
   :global(.pdf-view[data-page-mode="sepia"]) .pdf-page > canvas { filter: sepia(0.22) brightness(0.97); }
   :global(.pdf-view[data-page-mode="night"]) .pdf-page > canvas { filter: invert(0.88) hue-rotate(180deg) contrast(0.95); }
   :global(.pdf-view[data-page-mode="night"]) .hl-layer { mix-blend-mode: normal; }
-  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="amber"] { --hl-fill: rgba(235,179,83,.30); --hl-strong: rgba(235,179,83,.55); }
-  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); }
-  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="sage"] { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); }
-  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); }
+  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="amber"], :global(.pdf-view[data-page-mode="night"]) .hl-stroke-group[data-color="amber"], :global(.pdf-view[data-page-mode="night"]) .ink-stroke-group[data-color="amber"] { --hl-fill: rgba(235,179,83,.30); --hl-strong: rgba(235,179,83,.55); --hl-ink: rgba(240,186,86,.90); }
+  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="ziegel"], :global(.pdf-view[data-page-mode="night"]) .hl-stroke-group[data-color="ziegel"], :global(.pdf-view[data-page-mode="night"]) .ink-stroke-group[data-color="ziegel"] { --hl-fill: rgba(232,122,101,.30); --hl-strong: rgba(232,122,101,.55); --hl-ink: rgba(235,126,105,.90); }
+  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="sage"], :global(.pdf-view[data-page-mode="night"]) .hl-stroke-group[data-color="sage"], :global(.pdf-view[data-page-mode="night"]) .ink-stroke-group[data-color="sage"] { --hl-fill: rgba(144,184,136,.28); --hl-strong: rgba(144,184,136,.52); --hl-ink: rgba(148,192,138,.90); }
+  :global(.pdf-view[data-page-mode="night"]) .hl-rect[data-color="slate"], :global(.pdf-view[data-page-mode="night"]) .hl-stroke-group[data-color="slate"], :global(.pdf-view[data-page-mode="night"]) .ink-stroke-group[data-color="slate"] { --hl-fill: rgba(128,170,206,.30); --hl-strong: rgba(128,170,206,.55); --hl-ink: rgba(132,176,214,.90); }
   :global(.pdf-view[data-page-mode="night"]) .target-pulse { --target-pulse-fill: rgba(235, 179, 83, 0.26); --target-pulse-ring: rgba(235, 179, 83, 0.45); }
   .textLayer { z-index: 1; pointer-events: none; }
   .textLayer :global(span) { pointer-events: auto; }
@@ -346,8 +596,20 @@
     40% { box-shadow: 0 0 0 4px transparent; }
     100% { background: var(--hl-fill); box-shadow: 0 0 0 0 transparent; }
   }
+  @keyframes hl-stroke-pulse {
+    0% { stroke: var(--hl-strong); filter: drop-shadow(0 0 3px var(--hl-ring)); }
+    100% { stroke: var(--hl-fill); filter: none; }
+  }
+  @keyframes ink-stroke-pulse {
+    0% { filter: drop-shadow(0 0 4px var(--hl-ring)); }
+    100% { filter: none; }
+  }
   .hl-rect[data-pulse] { animation: hl-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
+  .hl-stroke-group[data-pulse] .hl-stroke { animation: hl-stroke-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
+  .ink-stroke-group[data-pulse] .ink-stroke { animation: ink-stroke-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
   @media (prefers-reduced-motion: reduce) {
     .hl-rect[data-pulse] { animation: none; background: var(--hl-strong); }
+    .hl-stroke-group[data-pulse] .hl-stroke { animation: none; stroke: var(--hl-strong); }
+    .ink-stroke-group[data-pulse] .ink-stroke { animation: none; filter: drop-shadow(0 0 2px var(--hl-ring)); }
   }
 </style>

@@ -58,17 +58,17 @@ export type ProjectMutationPayload =
       sourceId: string;
       highlight: PdfHighlight;
       created: boolean;
-      notePath: string;
-      noteContent: string;
-      noteCreated: boolean;
+      notePath?: string;
+      noteContent?: string;
+      noteCreated?: boolean;
     }
   | {
       type: 'highlight:deleted';
       sourceId: string;
       highlightId: string;
-      notePath: string;
-      noteContent: string;
-      noteCreated: boolean;
+      notePath?: string;
+      noteContent?: string;
+      noteCreated?: boolean;
     }
   | {
       type: 'note:written';

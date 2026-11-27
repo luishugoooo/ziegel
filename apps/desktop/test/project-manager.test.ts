@@ -178,6 +178,55 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   );
 });
 
+test('persists freehand highlights quietly and syncs them to notes only when annotated', async () => {
+  await manager.createProject(root, 'Research');
+  const source = await manager.addSource({ title: 'Sketch Study' });
+  const relative = `notes/${source.citekey}.md`;
+  const strokes = [
+    {
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.4, y: 0.22 },
+      ],
+      width: 0.026,
+      style: 'highlighter' as const,
+    },
+  ];
+  const freehand = await manager.addHighlight(source.id, {
+    page: 4,
+    text: '',
+    color: 'ziegel',
+    rects: [{ x: 0.08, y: 0.19, width: 0.34, height: 0.05 }],
+    strokes,
+  });
+  expect(freehand.strokes).toEqual(strokes);
+  expect((await manager.getActiveProject())?.notes).toEqual([]);
+
+  const annotated = await manager.updateHighlight(source.id, freehand.id, {
+    annotation: 'Key derivation step',
+  });
+  expect(annotated.strokes).toEqual(strokes);
+  const note = await manager.readNote(relative);
+  expect(note).toContain(
+    `[p. 4](ziegel://source/${source.id}?page=4&hl=${freehand.id})`,
+  );
+  expect(note).toContain('Key derivation step');
+  expect(note).not.toContain('\n>\n');
+
+  await manager.deleteHighlight(source.id, freehand.id);
+  expect(await manager.readNote(relative)).not.toContain(freehand.id);
+
+  await expect(
+    manager.addHighlight(source.id, {
+      page: 1,
+      text: '',
+      color: 'amber',
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }],
+      strokes: [{ points: [{ x: 1.5, y: 0.2 }], width: 0.02 }],
+    }),
+  ).rejects.toThrow('Highlight strokes must use normalized coordinates.');
+});
+
 test('rejects traversal, wrong document types, and symlinks outside the project', async () => {
   await manager.createProject(root, 'Research');
   const outside = join(scratch, 'outside.md');

@@ -54,6 +54,7 @@
     ).map((note) => ({ key: note.path, text: note.title || note.name, detail: note.path, note }));
     const sourceMatches = new Set(rankSources(pool, query).map(({ id }) => id));
     return pool.flatMap((candidate) => candidate.highlights.filter((highlight) =>
+      highlight.text.trim().length > 0 &&
       (!sectionFilter || highlight.section === sectionFilter) &&
       (sourceMatches.has(candidate.id) || `${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`.toLowerCase().includes(query)),
     ).map((highlight) => ({
