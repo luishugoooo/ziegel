@@ -40,12 +40,19 @@ afterEach(async () => {
 
 test('persists highlight author attribution and preserves it across highlight updates', async () => {
   await manager.createProject(root, 'Collaboration');
-  const source = await manager.addSource({ title: 'Distributed Systems' });
+  const record = await manager.addSource({ title: 'Distributed Systems' });
+  const localFilePath = join(scratch, 'consensus.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.attachFile(record.id, localFilePath);
   const highlight = await manager.addHighlight(source.id, {
-    page: 1,
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.2, width: 0.4, height: 0.05 }],
+    },
     text: 'Consensus requires quorum',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.2, width: 0.4, height: 0.05 }],
     author: { id: 'user-1', name: 'Ada Lovelace' },
   });
   expect(highlight.author).toEqual({ id: 'user-1', name: 'Ada Lovelace' });
@@ -62,6 +69,9 @@ test('persists highlight author attribution and preserves it across highlight up
     id: 'user-1',
     name: 'Ada Lovelace',
   });
+  const detached = await manager.detachAttachment(source.id);
+  expect(detached.attachment).toBeUndefined();
+  expect(detached.highlights).toEqual([updated]);
 });
 
 test('separates local mutation events from sync-originated projections and enforces assertWritable', async () => {

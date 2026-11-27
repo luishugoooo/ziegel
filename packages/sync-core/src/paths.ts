@@ -1,3 +1,5 @@
+import { storedAttachmentKindForPath } from '@ziegel/shared';
+
 export const PROJECT_FILE_PATH = '.ziegel/project.json';
 export const REFERENCES_FILE_PATH = 'references.bib';
 
@@ -38,3 +40,5 @@ export function foldedName(value: string): string {
 export function compareId(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
+
+export const attachmentKindForPath = storedAttachmentKindForPath;

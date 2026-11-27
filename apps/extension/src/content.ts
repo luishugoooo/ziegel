@@ -1,7 +1,12 @@
 import { extensionApi } from './browser';
 import { extractPage } from './extractor';
-import { messageType, pdfChunkBytes } from './messages';
+import { messageType, pdfChunkBytes, snapshotChunkBytes } from './messages';
 import { fetchPdfBytes } from './pdf-fetch';
+import {
+  bytesToBase64,
+  captureDocumentSnapshot,
+  snapshotHtmlLimit,
+} from './snapshot';
 
 const ext = extensionApi();
 let lastUrl = '';
@@ -9,11 +14,16 @@ let lastDetection: boolean | undefined;
 let timer: number;
 let pendingPdf: { id: string; bytes: Uint8Array; url: string } | undefined;
 
+let pendingSnapshot: typeof pendingPdf;
+
 function notifyDetection(): void {
   const pageUrl = location.href;
   const detectedAcademic = extractPage(document)?.detectedAcademic ?? false;
   if (pageUrl === lastUrl && detectedAcademic === lastDetection) return;
-  if (pageUrl !== lastUrl) pendingPdf = undefined;
+  if (pageUrl !== lastUrl) {
+    pendingPdf = undefined;
+    pendingSnapshot = undefined;
+  }
   lastUrl = pageUrl;
   lastDetection = detectedAcademic;
   void ext.runtime
@@ -35,6 +45,50 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse(extractPage(document) ?? null);
   }
   if (typeof message !== 'object' || !message) return;
+  if (
+    type === 'ZIEGEL_CAPTURE_SNAPSHOT' &&
+    'pageUrl' in message &&
+    message.pageUrl === location.href &&
+    document.contentType === 'text/html'
+  ) {
+    try {
+      const snapshot = captureDocumentSnapshot(document, document.baseURI);
+      const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
+      if (bytes.length > snapshotHtmlLimit) {
+        sendResponse({
+          error: 'This webpage exceeds the 25 MiB snapshot transfer limit.',
+        });
+        return;
+      }
+      const id = crypto.randomUUID();
+      pendingSnapshot = { id, bytes, url: location.href };
+      window.setTimeout(() => {
+        if (pendingSnapshot?.id === id) pendingSnapshot = undefined;
+      }, 30_000);
+      sendResponse({ id, size: bytes.length });
+    } catch {
+      sendResponse(null);
+    }
+    return;
+  }
+  if (
+    type === 'ZIEGEL_READ_SNAPSHOT_CHUNK' &&
+    pendingSnapshot?.url === location.href &&
+    'id' in message &&
+    message.id === pendingSnapshot.id &&
+    'offset' in message &&
+    typeof message.offset === 'number' &&
+    Number.isInteger(message.offset) &&
+    message.offset >= 0 &&
+    message.offset < pendingSnapshot.bytes.length
+  ) {
+    const end = message.offset + snapshotChunkBytes;
+    sendResponse(
+      bytesToBase64(pendingSnapshot.bytes.subarray(message.offset, end)),
+    );
+    if (end >= pendingSnapshot.bytes.length) pendingSnapshot = undefined;
+    return;
+  }
   if (
     type === 'ZIEGEL_FETCH_PAGE_PDF' &&
     'pageUrl' in message &&
@@ -76,12 +130,7 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   ) {
     const end = message.offset + pdfChunkBytes;
     const chunk = pendingPdf.bytes.subarray(message.offset, end);
-    // Only the page-context fallback needs IPC. Keep each message small in Chromium.
-    let binary = '';
-    for (let offset = 0; offset < chunk.length; offset += 8192) {
-      binary += String.fromCharCode(...chunk.subarray(offset, offset + 8192));
-    }
-    sendResponse(btoa(binary));
+    sendResponse(bytesToBase64(chunk));
     if (end >= pendingPdf.bytes.length) pendingPdf = undefined;
   }
   return undefined;

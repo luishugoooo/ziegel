@@ -8,7 +8,7 @@ export const TAB_DRAG_MIME = 'application/x-ziegel-tab';
 export type PaneId = string;
 
 export type Tab =
-  | { kind: 'pdf' | 'source'; sourceId: string }
+  | { kind: 'reader' | 'source'; sourceId: string }
   | { kind: 'note'; notePath: string }
   | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
   | { kind: 'library' }
@@ -347,7 +347,9 @@ export function reorderTabIndex(
 
 interface PersistedPane {
   id: string;
-  tabs: Array<Tab & { preview?: boolean }>;
+  tabs: Array<
+    (Tab | { kind: 'pdf'; sourceId: string }) & { preview?: boolean }
+  >;
   activeId: string | null;
   weight: number;
 }
@@ -408,7 +410,7 @@ export function loadWorkspaceLayout(
       { kind: 'library' },
       ...(options?.includeGraph === false ? [] : [{ kind: 'graph' as const }]),
       ...snapshot.project.sources.flatMap<Tab>(({ id }) => [
-        { kind: 'pdf', sourceId: id },
+        { kind: 'reader', sourceId: id },
         { kind: 'source', sourceId: id },
       ]),
       ...snapshot.notes.map<Tab>(({ path }) => ({
@@ -437,9 +439,13 @@ export function loadWorkspaceLayout(
             ('filePath' in entry && typeof entry.filePath !== 'string')
           )
             continue;
-          const id = tabId(entry);
+          const restored =
+            entry.kind === 'pdf'
+              ? { ...entry, kind: 'reader' as const }
+              : entry;
+          const id = tabId(restored);
           const tab = tabsById.get(id);
-          if (!tab || tab.kind !== entry.kind || seen.has(id)) continue;
+          if (!tab || tab.kind !== restored.kind || seen.has(id)) continue;
           seen.add(id);
           tabs.push({
             ...tab,
@@ -449,12 +455,14 @@ export function loadWorkspaceLayout(
           });
         }
       }
+      const activeId =
+        typeof saved?.activeId === 'string'
+          ? saved.activeId.replace(/^pdf:/, 'reader:')
+          : undefined;
       return {
         tabs,
         activeId:
-          tabs.find(({ id }) => id === saved?.activeId)?.id ??
-          tabs[0]?.id ??
-          null,
+          tabs.find(({ id }) => id === activeId)?.id ?? tabs[0]?.id ?? null,
       };
     }
 

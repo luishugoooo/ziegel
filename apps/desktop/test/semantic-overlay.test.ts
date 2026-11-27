@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type {
   NoscoCallout,
-  PdfHighlight,
   SemanticPdfIndex,
+  SourceHighlight,
 } from '@ziegel/shared';
 import {
   buildPageCalloutTargets,
@@ -156,10 +156,13 @@ test('resolves bibliography IDs and falls back to the printed marker', () => {
 
 test('deduplicates citations found through text and geometry and respects page boundaries', () => {
   const highlight = {
-    page: 2,
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [matchRect],
+    },
     text: 'then [7] again.',
-    rects: [matchRect],
-  } as PdfHighlight;
+  } as SourceHighlight;
   const target = { id: 'target', page: 2, callout, rects: [matchRect] };
   expect(findCalloutsInHighlight(highlight, index)).toEqual([bib]);
   expect(findCalloutsInHighlight(highlight, index, [target])).toEqual([bib]);
@@ -169,7 +172,14 @@ test('deduplicates citations found through text and geometry and respects page b
     ]),
   ).toEqual([bib]);
   expect(
-    findCalloutsInHighlight({ ...highlight, page: 1 }, index, [target]),
+    findCalloutsInHighlight(
+      {
+        ...highlight,
+        anchor: { kind: 'pdf', page: 1, rects: [matchRect] },
+      },
+      index,
+      [target],
+    ),
   ).toEqual([]);
   expect(
     findCalloutsInHighlight({ ...highlight, text: 'first [7],' }, index),

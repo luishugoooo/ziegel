@@ -168,16 +168,23 @@ function passageKeys(
   return passages.map((passage) => passage.passageKey);
 }
 
+function pdfSha256Of(source: SourceItem): string | undefined {
+  return source.attachment?.kind === 'pdf'
+    ? source.attachment.sha256
+    : undefined;
+}
+
 function toManifestEntry(
   fingerprint: string,
   inputDigest: string,
   source: SourceItem,
   passages: readonly EmbeddingPassage[],
 ): EmbeddingManifestEntry {
+  const pdfSha256 = pdfSha256Of(source);
   return {
     fingerprint,
     inputDigest,
-    ...(source.pdfSha256 ? { pdfSha256: source.pdfSha256 } : {}),
+    ...(pdfSha256 ? { pdfSha256 } : {}),
     updatedAt: new Date().toISOString(),
     passages: passages.map((passage, row) => ({
       row,
@@ -653,13 +660,17 @@ export class EmbeddingIndexService {
     }
     for (const source of project.sources.values()) {
       const before = previous.get(source.id);
+      const beforePdf =
+        before?.attachment?.kind === 'pdf' ? before.attachment : undefined;
+      const nextPdf =
+        source.attachment?.kind === 'pdf' ? source.attachment : undefined;
       if (
         !before ||
         before.title !== source.title ||
         before.abstract !== source.abstract ||
-        before.pdfPath !== source.pdfPath ||
-        before.pdfSha256 !== source.pdfSha256 ||
-        (source.pdfSha256 && updatedPdfHashes?.has(source.pdfSha256))
+        beforePdf?.path !== nextPdf?.path ||
+        beforePdf?.sha256 !== nextPdf?.sha256 ||
+        (nextPdf?.sha256 && updatedPdfHashes?.has(nextPdf.sha256))
       ) {
         this.invalidateSource(session, project, source.id);
         session.queue.set(source.id, null);
@@ -814,9 +825,10 @@ export class EmbeddingIndexService {
     project: ActiveProjectState,
     source: SourceItem,
   ): Promise<PreparedSource> {
-    const pdfIndex = source.pdfSha256
+    const sha = pdfSha256Of(source);
+    const pdfIndex = sha
       ? await this.options
-          .readCachedPdfIndex(project.path, source.pdfSha256)
+          .readCachedPdfIndex(project.path, sha)
           .catch(() => null)
       : null;
     return {

@@ -155,10 +155,10 @@ export class SyncService {
               )
               .catch(() => {});
         },
-        ensurePdfAvailable: async (path, pdf) => {
+        ensureAttachmentAvailable: async (path, attachmentPath) => {
           const link = this.active;
           if (link?.session.storage.root === path)
-            return this.ensurePdf(link, pdf);
+            return this.ensureAttachment(link, attachmentPath);
         },
         getAuthor: () => this.getHighlightAuthor(),
       },
@@ -568,7 +568,7 @@ export class SyncService {
       link.config.blobPolicy = policy;
       await link.session.storage.saveConfig(link.config);
       this.emit();
-      if (link.transport) this.downloadPdfs(link, link.transport);
+      if (link.transport) this.downloadAttachments(link, link.transport);
       return undefined;
     });
   }
@@ -935,7 +935,7 @@ export class SyncService {
         });
       }
       this.status(link, 'ready');
-      this.downloadPdfs(link, transport);
+      this.downloadAttachments(link, transport);
     } else if (state.status === 'fenced-update-required') {
       const wasFenced = link.config.updateRequired;
       link.config.updateRequired = true;
@@ -1026,7 +1026,7 @@ export class SyncService {
           );
           if (current()) {
             this.subscribe(transport, session.meta);
-            this.downloadPdfs(link, transport);
+            this.downloadAttachments(link, transport);
           }
         } else {
           await session.applyRemoteTextUpdate(
@@ -1079,7 +1079,7 @@ export class SyncService {
     transport.subscribed = next;
   }
 
-  private downloadPdfs(link: ActiveLink, transport: Transport) {
+  private downloadAttachments(link: ActiveLink, transport: Transport) {
     if (
       link.config.blobPolicy !== 'offline-all' ||
       !transport.remoteMeta ||
@@ -1114,11 +1114,11 @@ export class SyncService {
       .finally(() => {
         transport.background = undefined;
         if (link.transport === transport && transport.remoteMeta !== snapshot)
-          this.downloadPdfs(link, transport);
+          this.downloadAttachments(link, transport);
       });
   }
 
-  private async ensurePdf(link: ActiveLink, path: string) {
+  private async ensureAttachment(link: ActiveLink, path: string) {
     const entry = manifestBlobs(link.session.meta).find(
       (blob) => blob.path === path,
     );

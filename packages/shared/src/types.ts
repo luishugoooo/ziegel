@@ -65,23 +65,70 @@ export interface HighlightRect {
   height: number;
 }
 
+export type AttachmentKind = 'pdf' | 'epub' | 'snapshot';
+
+export interface SourceAttachment {
+  kind: AttachmentKind;
+  /** Relative to the project root, e.g. sources/foo.pdf, sources/book.epub, sources/page.html. */
+  path: string;
+  /** Lowercase 64-char hex SHA-256 of the stored attachment bytes. */
+  sha256: string;
+}
+
+export interface TextQuoteAnchor {
+  exact: string;
+  prefix: string;
+  suffix: string;
+  /** UTF-16 start offset in canonical section text. */
+  start: number;
+  /** UTF-16 exclusive end offset in canonical section text. */
+  end: number;
+}
+
+export interface PdfHighlightAnchor {
+  kind: 'pdf';
+  /** One-indexed PDF page number. */
+  page: number;
+  rects: HighlightRect[];
+  /** Present on freehand highlights/annotations. */
+  strokes?: FreehandStroke[];
+}
+
+export interface SnapshotHighlightAnchor {
+  kind: 'snapshot';
+  sectionIndex: 0;
+  quote: TextQuoteAnchor;
+}
+
+export interface EpubHighlightAnchor {
+  kind: 'epub';
+  /** Zero-based spine occurrence index. */
+  sectionIndex: number;
+  /** Canonical archive-root-relative resource path. */
+  spineHref: string;
+  quote: TextQuoteAnchor;
+}
+
+export type HighlightAnchor =
+  | PdfHighlightAnchor
+  | SnapshotHighlightAnchor
+  | EpubHighlightAnchor;
+
 export interface HighlightAuthor {
   id: string;
   name: string;
 }
 
-export interface PdfHighlight {
+export interface SourceHighlight {
   id: string;
   sourceId: string;
-  /** One-indexed PDF page number. */
-  page: number;
+  /** Lowercase SHA-256 of the stored attachment bytes this highlight belongs to. */
+  attachmentSha256: string;
+  anchor: HighlightAnchor;
   text: string;
   annotation?: string;
   section?: string;
   color: HighlightColor;
-  rects: HighlightRect[];
-  /** Present on freehand highlights/annotations. */
-  strokes?: FreehandStroke[];
   author?: HighlightAuthor;
   createdAt: string;
   updatedAt: string;
@@ -108,12 +155,10 @@ export interface SourceItem {
   abstract?: string;
   tags: string[];
   collectionIds: string[];
-  /** Relative to the project root, e.g. sources/foo.pdf. */
-  pdfPath?: string;
-  pdfSha256?: string;
+  attachment?: SourceAttachment;
   /** Relative to the project root, e.g. notes/smith2024.md. */
   notePath?: string;
-  highlights: PdfHighlight[];
+  highlights: SourceHighlight[];
   createdAt: string;
   updatedAt: string;
 }
@@ -211,7 +256,7 @@ export interface ConnectorMatchRequest {
 
 export interface ConnectorMatchResponse {
   ok: true;
-  status: 'none' | 'exists_with_pdf' | 'exists_without_pdf';
+  status: 'none' | 'exists_with_attachment' | 'exists_without_attachment';
   source?: SourceItem;
   reason?: string;
   confidence?: 'exact' | 'high' | 'fuzzy';
@@ -226,23 +271,25 @@ export interface ConnectorImportPayload {
   source: Partial<SourceItem> & { title: string };
   pdfUrl?: string;
   pdfFallbackUrls?: string[];
-  pdfUploadId?: string;
+  attachmentUploadId?: string;
+  attachmentKind?: 'pdf' | 'snapshot';
   pageUrl?: string;
   isDirectPdf?: boolean;
 }
 
-export interface ConnectorPdfUploadResponse {
+export interface ConnectorAttachmentUploadResponse {
   ok: true;
   uploadId: string;
+  kind: 'pdf' | 'snapshot';
   bytes: number;
 }
 
 export interface ConnectorImportResponse {
   ok: true;
   source: SourceItem;
-  pdfAttached: boolean;
+  attachedKind: AttachmentKind | null;
   status?: 'imported' | 'upgraded' | 'duplicate';
-  pdfError?: string;
+  attachmentError?: string;
 }
 
 export interface ConnectorStatusResponse {
@@ -286,7 +333,7 @@ export interface DuplicateMatch {
   matchCount?: number;
 }
 
-export type PdfImportResult =
+export type AttachmentImportResult =
   | { status: 'imported'; source: SourceItem }
   | { status: 'upgraded'; source: SourceItem }
   | {
@@ -294,7 +341,8 @@ export type PdfImportResult =
       match: DuplicateMatch;
       existingSource: SourceItem;
       candidate: Partial<SourceItem> & { title: string };
-      localPdfPath: string;
+      localFilePath: string;
+      attachmentKind: AttachmentKind;
     };
 
 export interface MetadataConsolidationResult {

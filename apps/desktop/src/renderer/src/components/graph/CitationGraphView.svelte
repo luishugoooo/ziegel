@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { attachmentLabel } from '@ziegel/shared';
   import type {
     ExternalGraphNode,
     ProjectGraphNode,
@@ -445,7 +446,7 @@
   function jumpToCitation(context: VisualCitationContext) {
     if (!context.page) {
       workbench.openTab(
-        { kind: 'pdf', sourceId: context.fromSourceId },
+        { kind: 'reader', sourceId: context.fromSourceId },
         { target: 'sibling' },
       );
       return;
@@ -679,9 +680,9 @@
           <div class="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
             {#if selectedNode.kind === 'project'}
               {@const source = projectSources.get(selectedNode.sourceId)}
-              {#if source?.pdfPath}
-                <Button size="sm" variant="default" onclick={() => workbench.openTab({ kind: 'pdf', sourceId: source.id }, { target: 'sibling' })}>
-                  <BookOpen size={12} strokeWidth={1.75} /> Open PDF
+              {#if source?.attachment}
+                <Button size="sm" variant="default" onclick={() => workbench.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
+                  {#if source.attachment.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}
                 </Button>
               {/if}
               {#if source}

@@ -48,12 +48,20 @@ test('deduplicates shared missing references across multiple project papers by D
   const srcA = makeSource({
     id: 'src-a',
     title: 'Paper A',
-    pdfPath: 'sources/a.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/a.pdf',
+      sha256: 'a'.repeat(64),
+    },
   });
   const srcB = makeSource({
     id: 'src-b',
     title: 'Paper B',
-    pdfPath: 'sources/b.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/b.pdf',
+      sha256: 'b'.repeat(64),
+    },
   });
   const srcC = makeSource({
     id: 'src-c',
@@ -134,7 +142,11 @@ test('prevents false merges on shared proceedings ISBNs, conflicting DOIs, and p
   const srcA = makeSource({
     id: 'src-a',
     title: 'Review A',
-    pdfPath: 'sources/a.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/a.pdf',
+      sha256: 'a'.repeat(64),
+    },
   });
   const graph = buildVisualCitationGraph([srcA], {
     'src-a': makeNoscoIndex([
@@ -189,13 +201,21 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
     id: 'src-a',
     title: 'Paper A',
     doi: '10.1000/paper-a',
-    pdfPath: 'sources/a.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/a.pdf',
+      sha256: 'a'.repeat(64),
+    },
   });
   const srcB = makeSource({
     id: 'src-b',
     title: 'Paper B',
     doi: '10.1000/paper-b',
-    pdfPath: 'sources/b.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/b.pdf',
+      sha256: 'b'.repeat(64),
+    },
   });
 
   const cache = createEmptyEnrichmentCache();
@@ -369,7 +389,11 @@ test('bounds similarity pairs on hub-heavy review papers', () => {
   const srcA = makeSource({
     id: 'src-hub',
     title: 'Giant Review',
-    pdfPath: 'sources/hub.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/hub.pdf',
+      sha256: 'c'.repeat(64),
+    },
   });
   const refs = Array.from({ length: 120 }, (_, i) => ({
     id: `b${i}`,
@@ -503,7 +527,11 @@ test('reconciles enriched external clusters that match an existing project sourc
   const srcA = makeSource({
     id: 'src-a',
     title: 'Paper A',
-    pdfPath: 'sources/a.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/a.pdf',
+      sha256: 'a'.repeat(64),
+    },
   });
   const srcB = makeSource({
     id: 'src-b',
@@ -589,12 +617,20 @@ test('coalesces enriched external clusters and prefers clean OpenAlex titles ove
   const srcA = makeSource({
     id: 'src-a',
     title: 'Paper A',
-    pdfPath: 'sources/a.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/a.pdf',
+      sha256: 'a'.repeat(64),
+    },
   });
   const srcB = makeSource({
     id: 'src-b',
     title: 'Paper B',
-    pdfPath: 'sources/b.pdf',
+    attachment: {
+      kind: 'pdf',
+      path: 'sources/b.pdf',
+      sha256: 'b'.repeat(64),
+    },
   });
   // src-a cites Houlsby with arXiv ID and a noisy raw-citation fallback title.
   const noscoA = makeNoscoIndex([

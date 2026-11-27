@@ -96,11 +96,12 @@ test('reports the active project and collections and imports a source with its P
     const body = await imported.json();
     expect(body).toMatchObject({
       ok: true,
+      attachedKind: 'pdf',
       source: { title: 'Field Notes', collectionIds: [collection.id] },
     });
-    expect(await readFile(join(root, body.source.pdfPath), 'utf8')).toBe(
-      pdfBytes,
-    );
+    expect(
+      await readFile(join(root, body.source.attachment.path), 'utf8'),
+    ).toBe(pdfBytes);
     expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
       'Field Notes',
     );
@@ -182,8 +183,12 @@ test('accepts requests from Firefox extension origins', async () => {
   await importResponse.json();
 });
 
-function upload(body: BodyInit, type = 'application/pdf') {
-  return authorizedFetch(endpoint('/api/pdf-uploads'), {
+function upload(
+  body: BodyInit,
+  type = 'application/pdf',
+  kind: 'pdf' | 'snapshot' = 'pdf',
+) {
+  return authorizedFetch(endpoint(`/api/attachment-uploads/${kind}`), {
     method: 'POST',
     headers: { 'Content-Type': type, Origin: extensionOrigin },
     body,
@@ -234,31 +239,73 @@ test('validates binary uploads and consumes each verified upload exactly once', 
   expect(receipt).toEqual({
     ok: true,
     uploadId: expect.any(String),
+    kind: 'pdf',
     bytes: bytes.length,
   });
   const { uploadId } = receipt;
   const temporary = join(tmpdir(), `ziegel-connector-${uploadId}.pdf`);
   expect(await readFile(temporary)).toEqual(bytes);
   const payload = {
-    pdfUploadId: uploadId,
+    attachmentUploadId: uploadId,
+    attachmentKind: 'pdf' as const,
     source: { title: 'Binary attachment', type: 'webpage' as const },
   };
   const [first, second] = await Promise.all([
     importFromConnector(payload),
     importFromConnector(payload),
   ]);
-  expect(first.status).toBe(201);
-  expect(second.status).toBe(201);
-  const imported = await Promise.all([first.json(), second.json()]);
-  expect(imported.map(({ pdfAttached }) => pdfAttached).sort()).toEqual([
-    false,
-    true,
-  ]);
-  const attached = imported.find(({ pdfAttached }) => pdfAttached);
-  const unattached = imported.find(({ pdfAttached }) => !pdfAttached);
-  expect(await readFile(join(root, attached.source.pdfPath))).toEqual(bytes);
+  expect([first.status, second.status].sort()).toEqual([201, 400]);
+  const bodies = await Promise.all([first.json(), second.json()]);
+  const attached = bodies.find((entry) => entry.ok === true);
+  const rejected = bodies.find((entry) => entry.ok === false);
+  expect(attached.attachedKind).toBe('pdf');
+  expect(await readFile(join(root, attached.source.attachment.path))).toEqual(
+    bytes,
+  );
   expect(await Bun.file(temporary).exists()).toBe(false);
-  expect(unattached.pdfError).toContain('already used');
+  expect(rejected.error).toContain('already used');
+});
+
+test('uploads, sanitizes, and attaches webpage snapshots via connector without PDF discovery', async () => {
+  await manager.createProject(root, 'Research');
+  const html =
+    '<!doctype html><html><head><title>Article</title><script>alert(1)</script></head><body><h1>Heading</h1><p onclick="evil()">Body copy</p></body></html>';
+  const uploaded = await upload(html, 'text/html; charset=utf-8', 'snapshot');
+  expect(uploaded.status).toBe(201);
+  const receipt = await uploaded.json();
+  expect(receipt).toEqual({
+    ok: true,
+    uploadId: expect.any(String),
+    kind: 'snapshot',
+    bytes: Buffer.byteLength(html),
+  });
+  const imported = await importFromConnector({
+    attachmentUploadId: receipt.uploadId,
+    attachmentKind: 'snapshot',
+    pageUrl: 'https://example.org/essay',
+    source: {
+      title: 'Web Essay',
+      type: 'webpage',
+      url: 'https://example.org/essay',
+    },
+  });
+  expect(imported.status).toBe(201);
+  const body = await imported.json();
+  expect(body).toMatchObject({
+    ok: true,
+    attachedKind: 'snapshot',
+    source: {
+      title: 'Web Essay',
+      attachment: { kind: 'snapshot' },
+    },
+  });
+  const storedHtml = await readFile(
+    join(root, body.source.attachment.path),
+    'utf8',
+  );
+  expect(storedHtml).toContain('Body copy');
+  expect(storedHtml).not.toContain('<script');
+  expect(storedHtml).not.toContain('onclick');
 });
 
 test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metadata on failure', async () => {
@@ -309,8 +356,8 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
   expect(await failed.json()).toMatchObject({
     ok: true,
     source: { title: 'Paywalled work' },
-    pdfAttached: false,
-    pdfError: expect.stringContaining('PDF header'),
+    attachedKind: null,
+    attachmentError: expect.stringContaining('PDF header'),
   });
 
   const forbidden = await importFromConnector({
@@ -321,8 +368,8 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
   expect(await forbidden.json()).toMatchObject({
     ok: true,
     source: { title: 'Forbidden PDF', year: '2024' },
-    pdfAttached: false,
-    pdfError: expect.stringContaining('403'),
+    attachedKind: null,
+    attachmentError: expect.stringContaining('403'),
   });
 
   expect((await manager.getActiveProject())?.project.sources).toEqual(
@@ -349,12 +396,12 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
   const result = await imported.json();
   expect(result).toMatchObject({
     ok: true,
-    pdfAttached: true,
+    attachedKind: 'pdf',
     source: { title: 'Open Work' },
   });
-  expect(await readFile(join(root, result.source.pdfPath), 'utf8')).toBe(
-    '%PDF-1.7\n',
-  );
+  expect(
+    await readFile(join(root, result.source.attachment.path), 'utf8'),
+  ).toBe('%PDF-1.7\n');
   expect(attempts).toEqual([
     { url: pdfUrl, referer: pageUrl },
     { url: 'https://publisher.example/copy.pdf', referer: pageUrl },

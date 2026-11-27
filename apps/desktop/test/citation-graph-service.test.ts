@@ -142,7 +142,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     fetchImpl: noopFetch,
   });
 
-  const imported = await projects.importPdfFromPath(pdfPath);
+  const imported = await projects.importAttachmentFromPath(pdfPath);
   expect(imported.status).toBe('imported');
   if (imported.status !== 'imported') throw new Error('expected imported');
   await semantic.indexSource(imported.source.id);
@@ -342,7 +342,7 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     fetchImpl,
   });
 
-  const imported = await projects.importPdfFromPath(pdfPath);
+  const imported = await projects.importAttachmentFromPath(pdfPath);
   if (imported.status !== 'imported') throw new Error('expected imported');
   await semantic.indexSource(imported.source.id);
 

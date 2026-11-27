@@ -3,7 +3,8 @@ import type { NativeImage } from 'electron';
 import type { NativeDragTarget } from '../shared/ipc';
 
 export interface DragPathResolver {
-  resolvePdfPath(sourceId: string): Promise<string>;
+  resolveAttachmentPath(sourceId: string): Promise<string>;
+  prepareExternalAttachmentPath?(sourceId: string): Promise<string>;
   resolveNotePath(path: string): Promise<string>;
   resolveTypstPath(path: string): Promise<string>;
 }
@@ -14,7 +15,9 @@ export async function resolveDragFilePath(
 ): Promise<string> {
   switch (target.kind) {
     case 'source':
-      return projects.resolvePdfPath(target.sourceId);
+      return projects.prepareExternalAttachmentPath
+        ? projects.prepareExternalAttachmentPath(target.sourceId)
+        : projects.resolveAttachmentPath(target.sourceId);
     case 'note':
       return projects.resolveNotePath(target.path);
     case 'typst':

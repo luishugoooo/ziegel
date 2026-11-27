@@ -12,7 +12,7 @@ interface LocalSyncLifecycle {
   activated?: (session: LocalSyncSession) => void | Promise<void>;
   closed?: () => void | Promise<void>;
   renamed?: (name: string) => void;
-  ensurePdfAvailable?: ProjectMutationObserver['ensurePdfAvailable'];
+  ensureAttachmentAvailable?: ProjectMutationObserver['ensureAttachmentAvailable'];
   getAuthor?: () => Promise<FileRevisionAuthor | undefined>;
 }
 
@@ -24,7 +24,7 @@ export function installLocalSync(
   let active: LocalSyncSession | undefined;
   let opening: LocalSyncSession | undefined;
   const remove = manager.addMutationObserver({
-    ensurePdfAvailable: lifecycle.ensurePdfAvailable,
+    ensureAttachmentAvailable: lifecycle.ensureAttachmentAvailable,
     assertWritable: (id, path) => {
       if (active?.projectId === id && active.storage.root === path)
         active.assertWritable();

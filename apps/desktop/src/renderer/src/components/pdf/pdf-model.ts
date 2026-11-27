@@ -4,7 +4,8 @@ import type {
   FreehandTool,
   HighlightColor,
   HighlightRect,
-  PdfHighlight,
+  PdfHighlightAnchor,
+  SourceHighlight,
 } from '@ziegel/shared';
 
 export const colors: HighlightColor[] = ['amber', 'ziegel', 'sage', 'slate'];
@@ -319,10 +320,14 @@ export function strokeSvgPath(
   return d;
 }
 
+export type PdfAnchoredHighlight = SourceHighlight & {
+  anchor: PdfHighlightAnchor;
+};
+
 export function hitTestFreehandHighlight(
   x: number,
   y: number,
-  highlight: Pick<PdfHighlight, 'strokes'>,
+  highlight: Pick<PdfHighlightAnchor, 'strokes'>,
   rotation: number,
   viewportWidth: number,
   viewportHeight: number,

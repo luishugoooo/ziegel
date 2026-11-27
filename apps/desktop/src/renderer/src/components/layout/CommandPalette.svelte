@@ -376,7 +376,7 @@
       const source = snapshot?.project.sources.find(
         ({ id }) => id === hit.sourceId,
       );
-      if (source?.pdfPath)
+      if (source?.attachment?.path)
         workbench.jumpToLocation(
           source.id,
           {
@@ -617,7 +617,7 @@
             >Sources</Command.GroupHeading
           >
           {#each visibleSources as source (source.id)}
-            {@const Icon = source.pdfPath
+            {@const Icon = source.attachment?.kind === "snapshot" ? Globe : source.attachment
               ? BookOpen
               : source.type === "webpage"
                 ? Globe

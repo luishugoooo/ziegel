@@ -66,11 +66,11 @@
     onConsumeJumpTarget?: (nonce: number) => void;
     onJumpToHighlight: (
       sourceId: string,
-      page: number,
+      page: number | undefined,
       highlightId?: string,
       inCurrentPane?: boolean,
     ) => void;
-    onOpenSourcePdf: (sourceId: string, inCurrentPane?: boolean) => void;
+    onOpenSourceReader: (sourceId: string, inCurrentPane?: boolean) => void;
     onDirtyChange?: (dirty: boolean) => void;
     onOpenHistory?: (path: string) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
@@ -84,7 +84,7 @@
     jumpTarget,
     onConsumeJumpTarget,
     onJumpToHighlight,
-    onOpenSourcePdf,
+    onOpenSourceReader,
     onDirtyChange,
     onOpenHistory,
     onNotify,
@@ -626,7 +626,7 @@
         linkedSourceId: id,
         livePreview,
         jump: onJumpToHighlight,
-        openPdf: onOpenSourcePdf,
+        openReader: onOpenSourceReader,
         openExternal,
       });
   });
@@ -793,7 +793,7 @@
           inCurrentPane,
         );
     } else if (target.dataset.source) {
-      onOpenSourcePdf(target.dataset.source, inCurrentPane);
+      onOpenSourceReader(target.dataset.source, inCurrentPane);
     } else if (target.dataset.action && target.dataset.block) {
       void blockAction(target.dataset.block, target.dataset.action);
     } else if (target instanceof HTMLAnchorElement) {
@@ -842,7 +842,7 @@
         type="button"
         class="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
         title={source.title}
-        onclick={(event) => onOpenSourcePdf(source.id, event.metaKey || event.ctrlKey)}
+        onclick={(event) => onOpenSourceReader(source.id, event.metaKey || event.ctrlKey)}
       >
         <BookOpen class="shrink-0" size={12} strokeWidth={1.75} />
         <span class="truncate"

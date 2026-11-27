@@ -340,7 +340,7 @@
       } else if (result.kind === 'bib') {
         const source = sources.find((entry) => entry.citekey === result.citekey);
         if (!source) return;
-        if (citationClick && source.pdfPath) {
+        if (citationClick && source.attachment?.path) {
           if (citationClick.page !== undefined) {
             workbench.jumpToLocation(source.id, { page: citationClick.page }, { target: 'focused' });
           } else {

@@ -2,6 +2,7 @@
   import { ContextMenu } from 'bits-ui';
   import {
     BookOpen,
+    Globe,
     Columns2,
     Ellipsis,
     Eye,
@@ -41,7 +42,7 @@
     `linear-gradient(to right, ${scrollLeft > 0 ? 'transparent, black 16px' : 'black'}, black calc(100% - 16px), ${Math.ceil(scrollLeft + stripWidth) < tabsWidth ? 'transparent' : 'black'})`,
   );
   const icons = {
-    pdf: BookOpen,
+    reader: BookOpen,
     note: NotebookText,
     typst: FileCode2,
     'typst-preview': Eye,
@@ -202,13 +203,13 @@
     if (tab.kind === 'note') {
       return () => void workbench.run(() => window.ziegel.notes.reveal(tab.notePath));
     }
-    if (tab.kind === 'pdf' || tab.kind === 'source') {
+    if (tab.kind === 'reader' || tab.kind === 'source') {
       const source = workbench.snapshot?.project.sources.find(
         ({ id }) => id === tab.sourceId,
       );
-      if (!source?.pdfPath) return null;
+      if (!source?.attachment?.path) return null;
       return () =>
-        void workbench.run(() => window.ziegel.sources.revealPdf(tab.sourceId));
+        void workbench.run(() => window.ziegel.sources.revealAttachment(tab.sourceId));
     }
     if ('filePath' in tab) {
       return () =>
@@ -261,7 +262,7 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
-        {@const Icon = icons[tab.kind]}
+        {@const Icon = tab.kind === 'reader' && workbench.snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
         {@const parts = labelParts(tab)}
         {@const revealAction = revealActionFor(tab)}
         <ContextMenu.Root>

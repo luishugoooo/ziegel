@@ -1,0 +1,6 @@
+export const MAX_SNAPSHOT_BYTES = 30 * 1024 * 1024;
+export const MAX_EPUB_BYTES = 150 * 1024 * 1024;
+export const MAX_EPUB_ENTRY_BYTES = 20 * 1024 * 1024;
+export const MAX_EPUB_ASSET_BYTES = 5 * 1024 * 1024;
+export const MAX_EPUB_SECTION_ASSET_BYTES = 20 * 1024 * 1024;
+export const MAX_EPUB_SECTION_BYTES = 40 * 1024 * 1024;

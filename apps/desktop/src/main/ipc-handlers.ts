@@ -9,7 +9,7 @@ import {
   shell,
 } from 'electron';
 import type {
-  ImportPdfOptions,
+  ImportAttachmentOptions,
   NoscoAvailability,
   SyncDeepLinkEvent,
   ToolchainId,
@@ -43,6 +43,12 @@ import type { ToolchainManager } from './toolchain-manager';
 import type { TypstService } from './typst-service';
 
 const pdfFilters = [{ name: 'PDF documents', extensions: ['pdf'] }];
+const attachmentFilters = [
+  { name: 'Supported sources', extensions: ['pdf', 'epub', 'html', 'htm'] },
+  { name: 'PDF documents', extensions: ['pdf'] },
+  { name: 'EPUB books', extensions: ['epub'] },
+  { name: 'Webpage snapshots', extensions: ['html', 'htm'] },
+];
 
 export function titleBarColors(dark: boolean) {
   return {
@@ -78,12 +84,12 @@ export function registerIpcHandlers(
       throw new Error('Ziegel window is unavailable.');
     return owner;
   };
-  const selectPdf = async () =>
+  const selectAttachment = async () =>
     (
       await dialog.showOpenDialog(window(), {
-        title: 'Choose a PDF',
+        title: 'Choose a file',
         properties: ['openFile'],
-        filters: pdfFilters,
+        filters: attachmentFilters,
       })
     ).filePaths[0];
 
@@ -95,7 +101,7 @@ export function registerIpcHandlers(
   };
   const importPaths = async (
     paths: string[],
-    options: ImportPdfOptions | undefined,
+    options: ImportAttachmentOptions | undefined,
     projectId: string,
   ) => {
     const results = [];
@@ -103,9 +109,11 @@ export function registerIpcHandlers(
       !Array.isArray(paths) ||
       (options?.replaceSourceId && paths.length !== 1)
     )
-      throw new Error('Choose a single PDF when replacing a source.');
+      throw new Error('Choose a single file when replacing a source.');
     for (const path of paths)
-      results.push(await projects.importPdfFromPath(path, options, projectId));
+      results.push(
+        await projects.importAttachmentFromPath(path, options, projectId),
+      );
     return results;
   };
   const startIndexing = () =>
@@ -366,9 +374,10 @@ export function registerIpcHandlers(
     },
     sources: {
       copyFromProject: (input) => projects.copySourcesFromProject(input),
-      add: (input) => projects.addSource({ ...input, localPdfPath: undefined }),
+      add: (input) =>
+        projects.addSource({ ...input, localFilePath: undefined }),
       addReference: (input) =>
-        projects.addReferenceSource({ ...input, localPdfPath: undefined }),
+        projects.addReferenceSource({ ...input, localFilePath: undefined }),
       findPdf: (id, projectId) => projects.findPdfForSource(id, projectId),
       async openInBrowser(id, projectId) {
         const prepared = await projects.prepareBrowserPdfFetch(id, projectId);
@@ -379,44 +388,38 @@ export function registerIpcHandlers(
       update: (id, changes) => projects.updateSource(id, changes),
       delete: (id) => projects.deleteSource(id),
       lookup: (input) => projects.lookupMetadata(input),
-      async importPdf() {
-        const projectId = await requireProjectId();
-        const path = await selectPdf();
-        if (!path) return null;
-        const result = await projects.importPdfFromPath(
-          path,
-          undefined,
-          projectId,
-        );
-        return result.status === 'conflict' ? null : result.source;
-      },
-      async importPdfs(collectionId) {
+      async importFiles(collectionId) {
         const projectId = await requireProjectId();
         const { filePaths } = await dialog.showOpenDialog(window(), {
-          title: 'Choose PDFs',
+          title: 'Choose PDFs, EPUBs, or HTML snapshots',
           properties: ['openFile', 'multiSelections'],
-          filters: pdfFilters,
+          filters: attachmentFilters,
         });
         return importPaths(filePaths, { collectionId }, projectId);
       },
-      async importPdfPaths(paths, options) {
+      async importFilePaths(paths, options) {
         return importPaths(paths, options, await requireProjectId());
       },
       consolidate: (id) => projects.consolidateSource(id),
-      async attachPdf(id) {
-        const path = await selectPdf();
-        return path ? projects.attachPdf(id, path) : null;
+      async attachFile(id) {
+        const path = await selectAttachment();
+        return path ? projects.attachFile(id, path) : null;
       },
-      detachPdf: (id) => projects.detachPdf(id),
+      detachAttachment: (id) => projects.detachAttachment(id),
       ensureLinkedNote: (id) => projects.ensureLinkedNote(id),
       readPdf: (id) => projects.readPdf(id),
-      async openPdfExternal(id) {
-        const filePath = await projects.resolvePdfPath(id);
+      getReaderManifest: (id) => projects.getReaderManifest(id),
+      readReaderSection: (id, sectionIndex, expectedSha256) =>
+        projects.readReaderSection(id, sectionIndex, expectedSha256),
+      searchReaderDocument: (id, query, expectedSha256) =>
+        projects.searchReaderDocument(id, query, expectedSha256),
+      async openAttachmentExternal(id) {
+        const filePath = await projects.prepareExternalAttachmentPath(id);
         const error = await shell.openPath(filePath);
         if (error) throw new Error(error);
       },
-      async revealPdf(id) {
-        shell.showItemInFolder(await projects.resolvePdfPath(id));
+      async revealAttachment(id) {
+        shell.showItemInFolder(await projects.resolveAttachmentPath(id));
       },
     },
     files: {

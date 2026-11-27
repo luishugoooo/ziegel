@@ -64,7 +64,11 @@ function makeSnapshot(): ProjectSnapshot {
           title: 'Smith 2024',
           authors: [{ first: 'Ada', last: 'Smith' }],
           year: 2024,
-          pdfPath: 'sources/smith2024.pdf',
+          attachment: {
+            kind: 'pdf',
+            path: 'sources/smith2024.pdf',
+            sha256: 'a'.repeat(64),
+          },
           collectionIds: [],
           tags: [],
           highlights: [],
@@ -208,7 +212,11 @@ describe('workspace-layout math', () => {
 
     // 2. Sibling open from a non-empty single pane requests a split.
     const nonEmptySingle = [
-      { id: 'pane-1', tabs: [{ id: 'pdf:src-1' }], activeId: 'pdf:src-1' },
+      {
+        id: 'pane-1',
+        tabs: [{ id: 'reader:src-1' }],
+        activeId: 'reader:src-1',
+      },
     ];
     expect(
       resolveOpenTabTarget(nonEmptySingle, 'pane-1', 'note:a.md', 'sibling'),
@@ -216,15 +224,15 @@ describe('workspace-layout math', () => {
 
     // 3. Sibling open for the active/sole tab in focused pane keeps it in place (no yank/collapse).
     expect(
-      resolveOpenTabTarget(nonEmptySingle, 'pane-1', 'pdf:src-1', 'sibling'),
+      resolveOpenTabTarget(nonEmptySingle, 'pane-1', 'reader:src-1', 'sibling'),
     ).toEqual({ paneId: 'pane-1', move: false, split: false });
 
     // 4. Sibling open for a background tab in focused pane moves it into a split (or sibling pane).
     const pairedInOnePane = [
       {
         id: 'pane-1',
-        tabs: [{ id: 'pdf:src-1' }, { id: 'note:a.md' }],
-        activeId: 'pdf:src-1',
+        tabs: [{ id: 'reader:src-1' }, { id: 'note:a.md' }],
+        activeId: 'reader:src-1',
       },
     ];
     expect(
@@ -234,10 +242,14 @@ describe('workspace-layout math', () => {
     const twoPanes = [
       {
         id: 'pane-1',
-        tabs: [{ id: 'pdf:src-1' }, { id: 'note:a.md' }],
-        activeId: 'pdf:src-1',
+        tabs: [{ id: 'reader:src-1' }, { id: 'note:a.md' }],
+        activeId: 'reader:src-1',
       },
-      { id: 'pane-2', tabs: [{ id: 'pdf:src-2' }], activeId: 'pdf:src-2' },
+      {
+        id: 'pane-2',
+        tabs: [{ id: 'reader:src-2' }],
+        activeId: 'reader:src-2',
+      },
     ];
     expect(
       resolveOpenTabTarget(twoPanes, 'pane-1', 'note:a.md', 'sibling'),
@@ -245,12 +257,12 @@ describe('workspace-layout math', () => {
 
     // 5. Sibling open when target already exists in a non-focused pane reveals it in place.
     expect(
-      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'sibling'),
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'reader:src-2', 'sibling'),
     ).toEqual({ paneId: 'pane-2', move: false, split: false });
 
     // 6. Focused target when tab already exists in another pane reveals it in place (no yank).
     expect(
-      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'focused'),
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'reader:src-2', 'focused'),
     ).toEqual({ paneId: 'pane-2', move: false, split: false });
 
     // 7. Focused target for a new tab opens in the focused pane.
@@ -259,7 +271,7 @@ describe('workspace-layout math', () => {
     ).toEqual({ paneId: 'pane-1', move: false, split: false });
 
     // 8. Default target reveals existing tab in its pane, else opens in focused pane.
-    expect(resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2')).toEqual({
+    expect(resolveOpenTabTarget(twoPanes, 'pane-1', 'reader:src-2')).toEqual({
       paneId: 'pane-2',
       move: false,
       split: false,
@@ -272,7 +284,7 @@ describe('workspace-layout math', () => {
 
     // 9. Explicit PaneId moves existing tab when in a different pane.
     expect(
-      resolveOpenTabTarget(twoPanes, 'pane-1', 'pdf:src-2', 'pane-1'),
+      resolveOpenTabTarget(twoPanes, 'pane-1', 'reader:src-2', 'pane-1'),
     ).toEqual({ paneId: 'pane-1', move: true, split: false });
   });
 
@@ -320,14 +332,14 @@ describe('workspace-layout persistence', () => {
         id: 'pane-1',
         tabs: [
           {
-            kind: 'pdf',
+            kind: 'reader',
             sourceId: 'src-1',
-            id: 'pdf:src-1',
+            id: 'reader:src-1',
             preview: false,
             dirty: false,
           },
         ],
-        activeId: 'pdf:src-1',
+        activeId: 'reader:src-1',
         weight: 0.4,
       },
       {
@@ -370,6 +382,34 @@ describe('workspace-layout persistence', () => {
     expect(loaded?.panes[1].tabs[0].dirty).toBe(false);
     expect(loaded?.panes[2].activeId).toBe('typst:typst/main.typ');
     expect(loaded?.nextPaneSeq).toBe(4);
+  });
+
+  test('restores legacy PDF tabs in place as reader tabs', () => {
+    const snapshot = makeSnapshot();
+    localStorage.setItem(
+      `ziegel:workspace:v2:${snapshot.project.meta.id}`,
+      JSON.stringify({
+        focusedPaneId: 'pane-1',
+        panes: [
+          {
+            id: 'pane-1',
+            activeId: 'pdf:src-1',
+            weight: 1,
+            tabs: [
+              { kind: 'library' },
+              { kind: 'pdf', sourceId: 'src-1', preview: true },
+            ],
+          },
+        ],
+      }),
+    );
+    const pane = loadWorkspaceLayout(snapshot)?.panes[0];
+    expect(pane?.activeId).toBe('reader:src-1');
+    expect(pane?.tabs[1]).toMatchObject({
+      kind: 'reader',
+      sourceId: 'src-1',
+      preview: true,
+    });
   });
 
   test('preserves intentionally saved empty splits and their focus on reload', () => {

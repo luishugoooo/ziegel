@@ -6,7 +6,7 @@ import { nextSnippetField, snippet } from '@codemirror/autocomplete';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { EditorState, type Transaction } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { PdfHighlight, SourceItem } from '@ziegel/shared';
+import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import {
   escapeTypst,
   formatQuote,
@@ -422,12 +422,18 @@ test.skipIf(!existsSync(bundled))(
       const source = { citekey: 'ziegel' } as SourceItem;
       const inline = formatQuote(
         source,
-        { page: 2, text: 'a // b' } as PdfHighlight,
+        {
+          anchor: { kind: 'pdf', page: 2, rects: [] },
+          text: 'a // b',
+        } as SourceHighlight,
         false,
       );
       const block = formatQuote(
         source,
-        { page: 3, text: '/* note' } as PdfHighlight,
+        {
+          anchor: { kind: 'pdf', page: 3, rects: [] },
+          text: '/* note',
+        } as SourceHighlight,
         true,
       );
       const excerpts = noteExcerpts(markdown).map(({ insertion }) => insertion);

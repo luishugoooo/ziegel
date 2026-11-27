@@ -47,11 +47,11 @@ export interface NoteContext {
   livePreview: boolean;
   jump: (
     sourceId: string,
-    page: number,
+    page: number | undefined,
     highlightId?: string,
     inCurrentPane?: boolean,
   ) => void;
-  openPdf: (sourceId: string, inCurrentPane?: boolean) => void;
+  openReader: (sourceId: string, inCurrentPane?: boolean) => void;
   openExternal: (url: string) => void;
 }
 
@@ -1534,7 +1534,7 @@ export const noteState = StateField.define<{
       sources: [],
       livePreview: true,
       jump: () => {},
-      openPdf: () => {},
+      openReader: () => {},
       openExternal: () => {},
     };
     return { context, ...decorate(state, context) };
@@ -2727,7 +2727,7 @@ export const noteExtensions = [
         );
         if (source) {
           event.preventDefault();
-          context.openPdf(source.id, false);
+          context.openReader(source.id, false);
           return true;
         }
       }
@@ -2896,9 +2896,9 @@ export const noteExtensions = [
             metadata.textContent = byline(source);
             const button = document.createElement('button');
             button.type = 'button';
-            button.textContent = 'Open PDF';
+            button.textContent = 'Open reader';
             button.addEventListener('click', (event) =>
-              context.openPdf(source.id, event.metaKey || event.ctrlKey),
+              context.openReader(source.id, event.metaKey || event.ctrlKey),
             );
             dom.append(title, metadata, button);
             return { dom };

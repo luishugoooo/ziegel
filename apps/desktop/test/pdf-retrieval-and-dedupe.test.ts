@@ -234,7 +234,7 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     title: 'Project Switch Paper',
     doi: '10.1234/switch-paper',
   });
-  expect(added.pdfPath).toBeUndefined();
+  expect(added.attachment).toBeUndefined();
 
   // Switch to Project B while the OA PDF is still downloading
   await manager.createProject(join(scratch, 'proj-b'), 'Project B');
@@ -253,7 +253,7 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     { projectId: projectA.project.meta.id, sourceId: added.id },
   ]);
   const sourcesA = await manager.listProjectSources(projectA.project.meta.id);
-  const pdfPath = sourcesA[0]?.pdfPath;
+  const pdfPath = sourcesA[0]?.attachment?.path;
   expect(pdfPath).toBeTruthy();
   if (!pdfPath) throw new Error('expected attached pdfPath');
   expect(await readFile(join(scratch, 'proj-a', pdfPath))).toEqual(pdfBytes);
@@ -328,7 +328,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS1 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s1.id,
   );
-  expect(afterS1?.pdfPath).toBeTruthy();
+  expect(afterS1?.attachment?.path).toBeTruthy();
   expect(afterS1?.tags).toEqual(['important']);
 
   // 2) Material identity edit invalidates in-flight fetch
@@ -346,7 +346,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS2 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s2.id,
   );
-  expect(afterS2?.pdfPath).toBeUndefined();
+  expect(afterS2?.attachment).toBeUndefined();
 
   // 3) Manual attach followed by detach invalidates in-flight fetch
   downloadGate = new Promise<void>((resolve) => {
@@ -359,14 +359,14 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const manualPdf = join(scratch, 'manual.pdf');
   await writeFile(manualPdf, goodPdf);
   const pManual = manager.findPdfForSource(sManual.id);
-  await manager.attachPdf(sManual.id, manualPdf);
-  await manager.detachPdf(sManual.id);
+  await manager.attachFile(sManual.id, manualPdf);
+  await manager.detachAttachment(sManual.id);
   releaseDownload();
   expect((await pManual).status).toBe('not_found');
   const afterManual = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === sManual.id,
   );
-  expect(afterManual?.pdfPath).toBeUndefined();
+  expect(afterManual?.attachment).toBeUndefined();
 
   // 4) Conflicting-DOI PDF is rejected
   const s3 = await manager.addSource({
@@ -377,7 +377,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS3 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s3.id,
   );
-  expect(afterS3?.pdfPath).toBeUndefined();
+  expect(afterS3?.attachment).toBeUndefined();
 });
 
 test('dragging a PDF onto a project auto-consolidates with a matching metadata-only source', async () => {
@@ -400,7 +400,7 @@ test('dragging a PDF onto a project auto-consolidates with a matching metadata-o
     makePdfWithText('Attention Is All You Need DOI: 10.48550/arXiv.1706.03762'),
   );
 
-  const imported = await manager.importPdfFromPath(pdfPath, {
+  const imported = await manager.importAttachmentFromPath(pdfPath, {
     collectionId: collection.id,
   });
   expect(imported.status).toBe('upgraded');
@@ -409,7 +409,7 @@ test('dragging a PDF onto a project auto-consolidates with a matching metadata-o
   expect(imported.source.citekey).toBe(originalCitekey);
   expect(imported.source.tags).toEqual(['transformers']);
   expect(imported.source.collectionIds).toEqual([collection.id]);
-  expect(imported.source.pdfPath).toBeTruthy();
+  expect(imported.source.attachment?.path).toBeTruthy();
   expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 });
 
@@ -478,7 +478,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     const matchBody = await matchRes.json();
     expect(matchBody).toMatchObject({
       ok: true,
-      status: 'exists_without_pdf',
+      status: 'exists_without_attachment',
       source: { id: metaOnly.id },
       pendingJob: { jobId: prepared.jobId, sourceId: metaOnly.id },
     });
@@ -493,7 +493,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attach1.status).toBe(200);
     expect(await attach1.json()).toMatchObject({
       ok: true,
-      pdfAttached: true,
+      attachedKind: 'pdf',
       status: 'upgraded',
       source: { id: metaOnly.id, citekey: metaOnly.citekey, tags: ['keep-me'] },
     });
@@ -509,11 +509,11 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attachRetry.status).toBe(200);
     expect(await attachRetry.json()).toMatchObject({
       ok: true,
-      pdfAttached: true,
+      attachedKind: 'pdf',
       status: 'upgraded',
     });
 
-    // /api/match now reports exists_with_pdf
+    // /api/match now reports exists_with_attachment
     const matchAfter = await (
       await fetch(url('/api/match'), {
         method: 'POST',
@@ -526,7 +526,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     ).json();
     expect(matchAfter).toMatchObject({
       ok: true,
-      status: 'exists_with_pdf',
+      status: 'exists_with_attachment',
       source: { id: metaOnly.id },
     });
 
@@ -544,7 +544,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(await dupImport.json()).toMatchObject({
       ok: true,
       status: 'duplicate',
-      pdfAttached: true,
+      attachedKind: 'pdf',
       source: { id: metaOnly.id, collectionIds: [col.id] },
     });
     expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
@@ -708,5 +708,5 @@ test('discoverPdfUrlFromLandingPage extracts citation_pdf_url and addReferenceSo
   }
   const active = await manager.getActiveProject();
   const updated = active?.project.sources.find((s) => s.id === added.id);
-  expect(updated?.pdfPath).toBeTruthy();
+  expect(updated?.attachment?.path).toBeTruthy();
 });

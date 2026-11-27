@@ -48,9 +48,12 @@ const citationFields = [
   'pmcid',
   'isbn',
   'collectionIds',
-  'pdfPath',
-  'pdfSha256',
+  'attachment',
 ] as const;
+
+function pdfAttachment(source: SourceItem) {
+  return source.attachment?.kind === 'pdf' ? source.attachment : undefined;
+}
 
 interface ActiveIndex {
   projectId: string;
@@ -208,12 +211,14 @@ export class SemanticIndexService {
         )
       )
         graphChanged = true;
+      const beforePdf = before ? pdfAttachment(before) : undefined;
+      const nextPdf = pdfAttachment(source);
       const pdfChanged =
         !before ||
-        before.pdfPath !== source.pdfPath ||
-        before.pdfSha256 !== source.pdfSha256 ||
-        (source.pdfSha256 !== undefined &&
-          updatedPdfHashes?.has(source.pdfSha256));
+        beforePdf?.path !== nextPdf?.path ||
+        beforePdf?.sha256 !== nextPdf?.sha256 ||
+        (nextPdf?.sha256 !== undefined &&
+          updatedPdfHashes?.has(nextPdf.sha256));
       if (pdfChanged) {
         active.searchRevision++;
         if (active.search) this.updateSearchSource(active, source);
@@ -239,14 +244,16 @@ export class SemanticIndexService {
     const search = active.search;
     if (!search) return;
     search.setSource(source, null);
-    if (!source.pdfPath) return;
+    const pdf = pdfAttachment(source);
+    if (!pdf) return;
     const task = this.sourceIndex(active, source)
       .then((index) => {
         const latest = active.sources.get(source.id);
+        const latestPdf = latest ? pdfAttachment(latest) : undefined;
         if (
           latest &&
-          latest.pdfPath === source.pdfPath &&
-          latest.pdfSha256 === source.pdfSha256
+          latestPdf?.path === pdf.path &&
+          latestPdf?.sha256 === pdf.sha256
         ) {
           search.setSourcePdfIndex(
             latest,
@@ -294,16 +301,11 @@ export class SemanticIndexService {
     project: Pick<ProjectContext, 'path' | 'projectId'>,
     source: SourceItem,
   ) {
-    if (!source.pdfPath) return null;
-    const path = await projectPath(project.path, source.pdfPath, 'sources');
+    const attachment = pdfAttachment(source);
+    if (!attachment) return null;
+    const path = await projectPath(project.path, attachment.path, 'pdfSources');
     if (!(await fileInfo(path))) return null;
-    const sha256 = source.pdfSha256 ?? (await computeFileSha256(path));
-    if (!source.pdfSha256)
-      await this.projects.setSourcePdfSha256(source.id, sha256, {
-        ...project,
-        pdfPath: source.pdfPath,
-      });
-    return { relative: source.pdfPath, sha256 };
+    return { relative: attachment.path, sha256: attachment.sha256 };
   }
 
   isBusy(): boolean {
@@ -383,7 +385,8 @@ export class SemanticIndexService {
             this.invalidateGraph(active);
             active.searchRevision++;
             for (const source of active.sources.values()) {
-              if (source.pdfPath && source.pdfSha256 === sha256)
+              const sourcePdf = pdfAttachment(source);
+              if (sourcePdf && sourcePdf.sha256 === sha256)
                 active.search?.setSourcePdfIndex(source, index);
             }
           }
@@ -392,7 +395,9 @@ export class SemanticIndexService {
               current?.path === project.path &&
               current.projectId === project.projectId &&
               !current.sources.some(
-                (entry) => entry.id === sourceId && entry.pdfSha256 === sha256,
+                (entry) =>
+                  entry.id === sourceId &&
+                  pdfAttachment(entry)?.sha256 === sha256,
               )
             )
               continue;
@@ -421,7 +426,7 @@ export class SemanticIndexService {
     if (this.running < 1) this.running++;
     else await new Promise<void>((resolve) => this.waiting.push(resolve));
     try {
-      const pdfPath = await projectPath(root, relative, 'sources');
+      const pdfPath = await projectPath(root, relative, 'pdfSources');
       const availability = await this.nosco
         .checkAvailability()
         .catch(() => null);
@@ -458,7 +463,7 @@ export class SemanticIndexService {
       }
       if (
         (await computeFileSha256(
-          await projectPath(root, relative, 'sources'),
+          await projectPath(root, relative, 'pdfSources'),
         )) !== sha256
       )
         throw new Error('The PDF changed during indexing.');

@@ -1,15 +1,15 @@
 <script lang="ts">
-  import type { ConflictAction, PdfConflict } from '../../lib/stores/workbench.svelte';
+  import type { ConflictAction, AttachmentConflict } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
 
   let { conflict, busy = false, onResolve }: {
-    conflict: PdfConflict | null;
+    conflict: AttachmentConflict | null;
     busy?: boolean;
     onResolve: (action: ConflictAction) => void;
   } = $props();
 
-  let exact = $derived(conflict?.match.reason === 'Identical PDF content');
+  let exact = $derived(conflict?.match.reason === 'Identical attachment content');
   let preprint = $derived(conflict?.match.kind === 'preprint-upgrade');
   let title = $derived(exact ? 'Already in project' : preprint ? 'Update preprint?' : 'Possible duplicate');
 </script>
@@ -34,8 +34,8 @@
       <Button variant="outline" disabled={busy} onclick={() => onResolve('separate')}>Import separately</Button>
       <Button variant={exact ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('open')}>Open existing</Button>
       {#if !exact}
-        <Button variant={preprint || !source.pdfPath ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
-          {preprint ? 'Upgrade preprint' : source.pdfPath ? 'Replace PDF' : 'Attach PDF'}
+        <Button variant={preprint || !source.attachment?.path ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
+          {preprint ? 'Upgrade preprint' : source.attachment?.path ? 'Replace attachment' : 'Attach file…'}
         </Button>
       {/if}
     </div>

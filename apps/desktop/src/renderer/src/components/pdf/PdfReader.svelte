@@ -4,8 +4,8 @@
 </script>
 
 <script lang="ts">
-  import { buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes, sourceOpenUrl } from '@ziegel/shared';
-  import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, PdfHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
+  import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
+  import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
   import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -15,13 +15,13 @@
     type PdfViewerPresence,
   } from '../../lib/collab-codemirror';
   import { formatShortcut } from '../../lib/platform';
-  import { type PdfJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
   import { PdfImageDecoder } from './pdf-image-decoder';
-  import { colors, type FindHit, hitTestFreehandHighlight, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -30,25 +30,25 @@
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
     citationGraph?: ProjectCitationGraph | null;
-    jumpTarget?: (PdfJumpLocation & { nonce: number }) | null;
+    jumpTarget?: (ReaderJumpLocation & { nonce: number }) | null;
     onConsumeJumpTarget?: (nonce: number) => void;
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
-    onOpenSourcePdf?: (sourceId: string) => void;
+    onOpenSourceReader?: (sourceId: string) => void;
     onAddReferenceSource?: (bibItem: NoscoBibItem) => Promise<SourceItem | null>;
-    onHighlightCreated?: (highlight: PdfHighlight) => void;
+    onHighlightCreated?: (highlight: SourceHighlight) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourcePdf, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
+  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
   GlobalWorkerOptions.workerSrc = workerUrl;
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
   type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
-  type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfHighlight };
-  type HighlightChange = { before?: PdfHighlight; after?: PdfHighlight };
+  type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfAnchoredHighlight };
+  type HighlightChange = { before?: SourceHighlight; after?: SourceHighlight };
   type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
   type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
   type Zoom = 'width' | 'page' | number;
@@ -61,10 +61,8 @@
   let outline = $state.raw<Outline>([]);
   let loadError = $state('');
   let retry = $state(0);
-  let attached = $state<{ id: string; path: string }>();
   let sourceId = $derived(source.id);
-  let pdfPath = $derived(source.pdfPath ?? (attached?.id === source.id ? attached.path : undefined));
-  let attaching = $state(false);
+  let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
   let pageNumber = $state(1);
   let pageInput = $state('1');
   let width = $state(0);
@@ -116,23 +114,28 @@
     })));
   });
   let activeMatch = $derived(findOpen ? matches[matchIndex] : undefined);
-  let edits = $state.raw(new Map<string, PdfHighlight | null>());
+  let edits = $state.raw(new Map<string, SourceHighlight | null>());
   let highlights = $derived.by(() => {
     const result = new Map(source.highlights.map((highlight) => [highlight.id, highlight]));
     for (const [id, highlight] of edits) {
       if (highlight?.sourceId === source.id) result.set(id, highlight);
       else if (highlight === null) result.delete(id);
     }
-    return Array.from(result.values()).sort((a, b) => a.page - b.page);
+    return [...result.values()];
   });
+  function isCurrentHighlight(highlight: SourceHighlight): highlight is PdfAnchoredHighlight {
+    return highlight.anchor.kind === 'pdf' && highlight.attachmentSha256 === source.attachment?.sha256;
+  }
+
   let byPage = $derived.by(() => {
-    const groups = new Map<number, PdfHighlight[]>();
+    const groups = new Map<number, PdfAnchoredHighlight[]>();
     for (const highlight of highlights) {
-      const group = groups.get(highlight.page) ?? [];
+      if (!isCurrentHighlight(highlight)) continue;
+      const group = groups.get(highlight.anchor.page) ?? [];
       group.push(highlight);
-      groups.set(highlight.page, group);
+      groups.set(highlight.anchor.page, group);
     }
-    return groups;
+    return new Map([...groups].sort(([a], [b]) => a - b));
   });
 
   let fetchedIndex = $state.raw<SemanticPdfIndex | null | undefined>(undefined);
@@ -189,7 +192,7 @@
   let importing = $state.raw(new Set<NoscoBibItem>());
   let pageCallouts = $state.raw(new Map<number, CalloutTarget[]>());
   let citedRefs = $derived(popup?.highlight && activeIndex
-    ? findCalloutsInHighlight(popup.highlight, activeIndex, pageCallouts.get(popup.highlight.page))
+    ? findCalloutsInHighlight(popup.highlight, activeIndex, pageCallouts.get(popup.highlight.anchor.page))
     : []);
   let showCitedRefs = $state(false);
   let peek = $state.raw<Peek>();
@@ -282,9 +285,9 @@
     untrack(() => {
       if (!popup?.highlight || composer) return;
       const updated = latest.find((entry) => entry.id === popup?.highlight?.id);
-      if (!updated) dismiss();
+      if (!updated || !isCurrentHighlight(updated)) dismiss();
       else if (updated !== popup.highlight) {
-        popup = { ...popup, highlight: updated, passage: updated };
+        popup = { ...popup, highlight: updated, passage: { ...updated, ...updated.anchor } };
       }
     });
   });
@@ -337,6 +340,7 @@
   $effect(() => {
     const id = sourceId;
     const path = pdfPath;
+    void source.attachment?.sha256;
     void retry;
     pdf = undefined;
     pages = [];
@@ -398,10 +402,6 @@
   });
 
   $effect(() => {
-    if (attached?.id === source.id && attached.path === source.pdfPath) attached = undefined;
-  });
-
-  $effect(() => {
     const current = new Map(source.highlights.map((entry) => [entry.id, entry]));
     const id = source.id;
     for (const [key, value] of edits) {
@@ -432,13 +432,20 @@
     if (!target || !loaded.length) return;
     if (highlightedJumpNonce === target.nonce) return;
 
+    const requested = highlights.find(({ id }) => id === target.highlightId);
+    if (requested && !isCurrentHighlight(requested)) {
+      onConsumeJumpTarget?.(target.nonce);
+      onNotify?.('Original attachment changed; highlight location unavailable', 'info');
+      return;
+    }
+    const targetPage = requested?.anchor.kind === 'pdf' ? requested.anchor.page : target.page ?? 1;
     if (target.highlightId) {
       jumpedNonce = target.nonce;
       highlightedJumpNonce = target.nonce;
       pendingSnippet = undefined;
       onConsumeJumpTarget?.(target.nonce);
       void tick().then(() => {
-        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(target.page, target.highlightId, true, target.y);
+        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, target.highlightId, true, target.y);
       });
       return;
     }
@@ -460,8 +467,8 @@
         rectsByPage.set(box.page, group);
       }
       if (rectsByPage.size) {
-        const defaultPage = rectsByPage.has(target.page)
-          ? target.page
+        const defaultPage = rectsByPage.has(targetPage)
+          ? targetPage
           : rectsByPage.keys().next().value!;
         const jumpToResolved = (chosenPage: number) => {
           const rects = rectsByPage.get(chosenPage) ?? rectsByPage.get(defaultPage)!;
@@ -504,7 +511,7 @@
       pendingSnippet = undefined;
       onConsumeJumpTarget?.(target.nonce);
       void tick().then(() => {
-        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(target.page, undefined, true, target.y);
+        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, undefined, true, target.y);
       });
       return;
     }
@@ -512,14 +519,14 @@
     if (jumpedNonce !== target.nonce) {
       jumpedNonce = target.nonce;
       void tick().then(() => {
-        if (jumpTarget === target && pages === loaded && highlightedJumpNonce !== target.nonce) goTo(target.page);
+        if (jumpTarget === target && pages === loaded && highlightedJumpNonce !== target.nonce) goTo(targetPage);
       });
     }
 
     if (target.chunkIds?.length && index === undefined) return;
 
     if (target.snippet) {
-      pendingSnippet = { page: target.page, snippet: target.snippet, nonce: target.nonce };
+      pendingSnippet = { page: targetPage, snippet: target.snippet, nonce: target.nonce };
     } else {
       highlightedJumpNonce = target.nonce;
       onConsumeJumpTarget?.(target.nonce);
@@ -557,19 +564,6 @@
     });
   });
 
-  async function attach() {
-    const id = source.id;
-    attaching = true;
-    try {
-      const updated = await window.ziegel.sources.attachPdf(id);
-      if (source.id === id && updated?.pdfPath) attached = { id, path: updated.pdfPath };
-    } catch {
-      onNotify?.('Could not attach the PDF.', 'error');
-    } finally {
-      attaching = false;
-    }
-  }
-
   function pageElement(page: number) {
     return scroll?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
   }
@@ -588,7 +582,7 @@
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
     const top = highlight
-      ? Math.min(...highlight.rects.map((rect) => rotateRect(rect, rotation).y))
+      ? Math.min(...highlight.anchor.rects.map((rect) => rotateRect(rect, rotation).y))
       : rects?.length
         ? Math.min(...rects.map((rect) => rotateRect(rect, rotation).y))
         : y !== undefined
@@ -603,7 +597,7 @@
           : y !== undefined
             ? top * element.offsetHeight - 80
             : -16);
-    const targetBounds = highlight ? highlight.rects : rects;
+    const targetBounds = highlight ? highlight.anchor.rects : rects;
     let leftPosition: number | undefined;
     if (targetBounds?.length && scroll.scrollWidth > scroll.clientWidth) {
       const rotatedBounds = targetBounds.map((rect) => rotateRect(rect, rotation));
@@ -818,9 +812,9 @@
   function openSource(paper: SourceItem, page?: number) {
     if (paper.id === source.id && page !== undefined) {
       goTo(page);
-    } else if (paper.pdfPath && onOpenSourcePdf) {
-      if (page !== undefined) citedPageRequest = { sourceId: paper.id, page, expires: Date.now() + 30_000 };
-      onOpenSourcePdf(paper.id);
+    } else if (paper.attachment?.path && onOpenSourceReader) {
+      if (page !== undefined && paper.attachment.kind === 'pdf') citedPageRequest = { sourceId: paper.id, page, expires: Date.now() + 30_000 };
+      onOpenSourceReader(paper.id);
       if (page !== undefined) window.dispatchEvent(new Event('ziegel:cited-page'));
     } else onOpenSourceInspector(paper.id);
     closePeek();
@@ -960,12 +954,12 @@
     showCitedRefs = false;
   }
 
-  function openHighlight(highlight: PdfHighlight, anchor: ReaderAnchor) {
+  function openHighlight(highlight: PdfAnchoredHighlight, anchor: ReaderAnchor) {
     if (highlight.id.startsWith('__freehand_')) return;
     getSelection()?.removeAllRanges();
     composer = false;
     showCitedRefs = false;
-    popup = { passage: highlight, highlight, anchor };
+    popup = { passage: { ...highlight, ...highlight.anchor }, highlight, anchor };
   }
 
   function inspectSelection(event: PointerEvent) {
@@ -985,7 +979,7 @@
           return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
         }) : undefined;
         const entry = highlights.find((highlight) => highlight.id === hit?.dataset.highlight);
-        if (entry && hit) {
+        if (entry && hit && isCurrentHighlight(entry)) {
           openHighlight(entry, readerAnchor(hit.getBoundingClientRect()));
           return;
         }
@@ -997,7 +991,7 @@
           const pageEntries = byPage.get(number) ?? [];
           for (let i = pageEntries.length - 1; i >= 0; i--) {
             const candidate = pageEntries[i];
-            if (isFreehandHighlight(candidate) && hitTestFreehandHighlight(localX, localY, candidate, rotation, pageBounds.width, pageBounds.height)) {
+            if (isFreehandHighlight(candidate) && hitTestFreehandHighlight(localX, localY, candidate.anchor, rotation, pageBounds.width, pageBounds.height)) {
               openHighlight(candidate, readerAnchor(new DOMRect(clientX - 6, clientY - 6, 12, 12)));
               return;
             }
@@ -1034,29 +1028,30 @@
 
   async function createFreehand(page: number, strokes: FreehandStroke[], rects: HighlightRect[]) {
     const id = source.id;
+    const attachmentSha256 = source.attachment?.sha256;
+    if (!attachmentSha256) return;
+    const anchor = { kind: 'pdf' as const, page, rects, strokes };
     const selectedColor = color;
     const tempId = `__freehand_${++freehandTempSeq}`;
     const timestamp = new Date().toISOString();
-    const optimistic: PdfHighlight = {
+    const optimistic: SourceHighlight = {
       id: tempId,
       sourceId: id,
-      page,
+      attachmentSha256,
+      anchor,
       text: '',
       color: selectedColor,
-      rects,
-      strokes,
       createdAt: timestamp,
       updatedAt: timestamp,
     };
     edits = new Map(edits).set(tempId, optimistic);
-    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
+    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
     try {
       const created = await window.ziegel.highlights.add(id, {
-        page,
+        attachmentSha256,
+        anchor,
         text: '',
         color: selectedColor,
-        rects,
-        strokes,
       });
       if (source.id !== id) return;
       const next = new Map(edits);
@@ -1082,19 +1077,19 @@
       : [change.before, change.after];
     const id = source.id;
     busy = true;
-    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
+    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
     clearTimeout(selectTimer);
     getSelection()?.removeAllRanges();
     dismiss();
     scroll?.focus({ preventScroll: true });
     try {
       if (to) {
-        const { id: highlightId, createdAt, page, text, rects, strokes, section, color, annotation, author } = to;
+        const { id: highlightId, createdAt, attachmentSha256, anchor, text, section, color, annotation, author } = to;
         const restored = from
-          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation, ...(strokes ? { strokes } : {}) })
+          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation })
           : await window.ziegel.highlights.add(
               id,
-              { page, text, rects, ...(strokes ? { strokes } : {}), section, color, annotation, ...(author ? { author } : {}) },
+              { attachmentSha256, anchor, text, section, color, annotation, ...(author ? { author } : {}) },
               { id: highlightId, createdAt },
             );
         if (source.id !== id) return;
@@ -1123,21 +1118,24 @@
     if (!current || busy) return;
     const id = source.id;
     const before = current.highlight;
+    const attachmentSha256 = source.attachment?.sha256;
+    if (!attachmentSha256) return;
+    const { page, rects, text, section } = current.passage;
     if (comment === undefined) color = selected;
     if (before && before.color === selected && (comment === undefined || before.annotation === comment)) {
       return;
     }
     busy = true;
-    workbench.pinOpenTab({ kind: 'pdf', sourceId: id });
+    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
     const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
     try {
       const highlight = before
         ? await window.ziegel.highlights.update(id, before.id, changes)
-        : await window.ziegel.highlights.add(id, { ...current.passage, ...changes });
+        : await window.ziegel.highlights.add(id, { attachmentSha256, anchor: { kind: 'pdf', page, rects }, text, section, ...changes });
       if (source.id !== id) return;
       edits = new Map(edits).set(highlight.id, highlight);
       recordHighlightChange({ before, after: highlight });
-      if (popup === current) {
+      if (popup === current && isCurrentHighlight(highlight)) {
         const focused = document.activeElement;
         if (focused === document.body || focused?.closest('[data-highlight-popup]')) {
           scroll?.focus({ preventScroll: true });
@@ -1157,7 +1155,7 @@
     const highlight = current?.highlight;
     if (!highlight || busy) return;
     busy = true;
-    workbench.pinOpenTab({ kind: 'pdf', sourceId: highlight.sourceId });
+    workbench.pinOpenTab({ kind: 'reader', sourceId: highlight.sourceId });
     try {
       await window.ziegel.highlights.delete(highlight.sourceId, highlight.id);
       if (source.id !== highlight.sourceId) return;
@@ -1287,22 +1285,6 @@
 <svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
 
 <div class="reader relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" bind:this={root} bind:clientWidth={readerWidth} bind:clientHeight={readerHeight}>
-  {#if !pdfPath}
-    {@const fetchState = workbench.pdfFetchStatus[source.id]}
-    {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
-    <div class="grid flex-1 place-content-center justify-items-center gap-3 text-sm text-muted-foreground">
-      <p>{fetchState?.status === 'fetching' ? 'Looking for an open-access PDF…' : 'No PDF attached to this source.'}</p>
-      <div class="flex flex-wrap items-center justify-center gap-2">
-        <button type="button" class="flex h-7 items-center gap-1.5 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching || fetchState?.status === 'fetching'} onclick={() => void workbench.findPdf(source.id)}>
-          {#if fetchState?.status === 'fetching'}<LoaderCircle size={13} class="animate-spin" /> Finding PDF…{:else}Find PDF{/if}
-        </button>
-        {#if openUrl}
-          <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching} onclick={() => void workbench.openSourceInBrowser(source.id)}>Open in browser</button>
-        {/if}
-        <button type="button" class="h-7 rounded-md border px-3 text-foreground hover:bg-accent disabled:opacity-50" disabled={attaching} onclick={attach}>Attach PDF…</button>
-      </div>
-    </div>
-  {:else}
     <div class="pdf-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
       <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
       <div class="flex items-center gap-0.5 text-xs tabular-nums">
@@ -1413,7 +1395,7 @@
             {
               label: 'Open externally',
               action: () => {
-                void window.ziegel.sources.openPdfExternal(source.id).catch(() => {
+                void window.ziegel.sources.openAttachmentExternal(source.id).catch(() => {
                   onNotify?.('Could not open the PDF externally.', 'error');
                 });
               },
@@ -1421,7 +1403,7 @@
             {
               label: 'Reveal in folder',
               action: () => {
-                void window.ziegel.sources.revealPdf(source.id).catch(() => {
+                void window.ziegel.sources.revealAttachment(source.id).catch(() => {
                   onNotify?.('Could not reveal the PDF in folder.', 'error');
                 });
               },
@@ -1475,7 +1457,7 @@
                           {#if highlight.annotation}
                             <span class="line-clamp-2 text-xs">{highlight.annotation}</span>
                           {:else}
-                            <span class="line-clamp-1 text-xs text-muted-foreground">{highlight.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight'}</span>
+                            <span class="line-clamp-1 text-xs text-muted-foreground">{highlight.anchor.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight'}</span>
                           {/if}
                         {:else}
                           <span class="line-clamp-2 text-xs">{highlight.text}</span>
@@ -1486,9 +1468,14 @@
                     </button>
                   {/each}
                 </div>
-              {:else}
-                <p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>
               {/each}
+              {#each highlights.filter((highlight) => !isCurrentHighlight(highlight)) as highlight (highlight.id)}
+                <div class="px-2 py-1 text-xs text-muted-foreground">
+                  <div class="line-clamp-2">{highlight.text || highlight.annotation || 'Freehand annotation'}</div>
+                  <div class="text-2xs">Original attachment changed</div>
+                </div>
+              {/each}
+              {#if !highlights.length}<p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>{/if}
             {:else if tab === 'outline'}
               {@render outlineRows(outline, 0)}
               {#if !outline.length}{@render semanticRows(semanticOutline)}{/if}
@@ -1594,7 +1581,6 @@
         {/if}
       </div>
     </div>
-  {/if}
 
   {#if popup}
     <div
@@ -1752,8 +1738,8 @@
     {/if}
     {#if matched}
       <span class="ml-auto text-2xs text-muted-foreground">In project</span>
-      <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{matched.pdfPath && onOpenSourcePdf ? 'Open PDF' : 'Open source'}</button>
-      {#if matched.pdfPath && onOpenSourcePdf}
+      <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{matched.attachment && onOpenSourceReader ? `Open ${attachmentLabel(matched.attachment.kind)}` : 'Open source'}</button>
+      {#if matched.attachment?.path && onOpenSourceReader}
         <button type="button" class={icon} title="Inspect" aria-label="Inspect" onclick={() => { onOpenSourceInspector(matched.id); closePeek(); }}><ArrowUpRight size={14} /></button>
       {/if}
     {:else if onAddReferenceSource}

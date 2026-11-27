@@ -497,7 +497,7 @@ export function createPdfPresenceClient(options: {
   onBroadcast: (payload: Uint8Array) => void;
 }) {
   const store = new EphemeralStore(30_000);
-  const clientKey = `pdf:${options.clientKey ?? crypto.randomUUID()}`;
+  const clientKey = `reader:${options.clientKey ?? crypto.randomUUID()}`;
   let userName = options.user.name;
   let lastViewing: { sourceId: string; page: number } | undefined;
 

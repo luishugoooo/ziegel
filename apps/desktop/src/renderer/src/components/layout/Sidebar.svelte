@@ -25,9 +25,9 @@
   } from '../../lib/note-collections';
   import {
     extractFilePaths,
-    extractPdfPaths,
+    extractAttachmentPaths,
     hasOsFiles,
-    hasPdfFiles,
+    hasAttachmentFiles,
   } from '../../lib/pdf-drop';
   import { compareSidebarEntries, isSidebarSort, type SidebarSort, sidebarSortOptions } from '../../lib/sidebar-sort';
   import { collectionPath, matchesSource } from '../../lib/sources';
@@ -48,7 +48,7 @@
 
   let {
     addSource,
-    importPdf,
+    importFiles,
     newCollection,
     deleteCollection,
     deleteSource,
@@ -62,7 +62,7 @@
     deleteTypstEntry,
   }: {
     addSource: (mode: AddMode, collectionId?: string) => void;
-    importPdf: () => void;
+    importFiles: () => void;
     newCollection: (request: CollectionDialogRequest) => void;
     deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
     deleteSource: (source: SourceItem) => void;
@@ -167,7 +167,7 @@
   }
 
   function dragPdf(event: DragEvent, target: string) {
-    if (!hasPdfFiles(event.dataTransfer)) return false;
+    if (!hasAttachmentFiles(event.dataTransfer)) return false;
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
@@ -184,10 +184,10 @@
 
   function dropPdf(event: DragEvent, collectionId?: string) {
     pdfDropTarget = null;
-    if (!hasPdfFiles(event.dataTransfer)) return false;
+    if (!hasAttachmentFiles(event.dataTransfer)) return false;
     event.preventDefault();
     event.stopPropagation();
-    void workbench.importPdfPaths(extractPdfPaths(event.dataTransfer), { collectionId });
+    void workbench.importFilePaths(extractAttachmentPaths(event.dataTransfer), { collectionId });
     return true;
   }
 
@@ -638,7 +638,7 @@
               <Button size="compact" title="Filter sources (/)" aria-label="Filter sources" onclick={() => void showFilter()}><Search size={12} strokeWidth={1.75} /></Button>
               <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
-                { label: 'Import PDFs…', action: importPdf },
+                { label: 'Import files…', action: importFiles },
                 { label: 'Import BibTeX…', action: () => addSource('bibtex') },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },

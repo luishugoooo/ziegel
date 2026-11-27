@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { attachmentLabel } from '@ziegel/shared';
   import type { SourceItem } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
-  import { Book, File, FileText, Globe } from 'lucide-svelte';
+  import { Book, BookOpen, File, Globe } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
   import { authorYear } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -14,12 +15,12 @@
       'sourceId' in workbench.activeTab &&
       workbench.activeTab.sourceId === source.id,
   );
-  let Icon = $derived(source.pdfPath ? FileText : source.type === 'webpage' ? Globe : source.type === 'book' ? Book : File);
+  let Icon = $derived(source.attachment?.kind === 'snapshot' ? Globe : source.attachment ? BookOpen : source.type === 'webpage' ? Globe : source.type === 'book' ? Book : File);
   const actions = $derived([
-    { label: 'Open PDF', disabled: !source.pdfPath, action: () => workbench.openTab({ kind: 'pdf', sourceId: source.id }) },
+    { label: source.attachment ? `Open ${attachmentLabel(source.attachment.kind)}` : 'Open attachment', disabled: !source.attachment?.path, action: () => workbench.openTab({ kind: 'reader', sourceId: source.id }) },
     { label: 'Edit metadata', action: () => workbench.openTab({ kind: 'source', sourceId: source.id }) },
     { label: 'Open linked note', action: () => void workbench.openLinkedNote(source.id) },
-    { label: 'Reveal in folder', disabled: !source.pdfPath, action: () => void workbench.run(() => window.ziegel.sources.revealPdf(source.id)) },
+    { label: 'Reveal in folder', disabled: !source.attachment?.path, action: () => void workbench.run(() => window.ziegel.sources.revealAttachment(source.id)) },
     ...(collectionId ? [{
       label: 'Remove from collection',
       action: () => void workbench.run(() => window.ziegel.sources.update(source.id, {
@@ -54,7 +55,7 @@
             event.dataTransfer.effectAllowed = 'copy';
             event.dataTransfer.setData('application/x-ziegel-source', source.id);
           }
-          if (source.pdfPath) {
+          if (source.attachment?.path) {
             startNativeFileDrag(event, { kind: 'source', sourceId: source.id }, {
               onError: (error) => workbench.notify(errorMessage(error), 'error'),
             });

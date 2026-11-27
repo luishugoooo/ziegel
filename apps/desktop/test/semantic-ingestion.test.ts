@@ -113,7 +113,7 @@ async function setup(
 
 test('refreshes existing PDF indices when the Nosco version changes', async () => {
   const { projects, semantic, nosco } = await setup();
-  const result = await projects.importPdfFromPath(pdf);
+  const result = await projects.importAttachmentFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const sourceId = result.source.id;
   await Promise.all(attached);
@@ -144,7 +144,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   const { projects, semantic } = await setup(
     Object.assign(() => pending.promise, { preconnect: fetch.preconnect }),
   );
-  const result = await projects.importPdfFromPath(pdf);
+  const result = await projects.importAttachmentFromPath(pdf);
   expect(result.status).toBe('imported');
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const source = result.source;
@@ -154,13 +154,13 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   const index = await semantic.getIndex(source.id);
   expect(index).toMatchObject({
     engine: 'nosco',
-    sha256: source.pdfSha256,
+    sha256: source.attachment?.sha256,
     document,
   });
   expect(
     JSON.parse(
       await readFile(
-        join(root, '.ziegel', 'cache', `${source.pdfSha256}.json`),
+        join(root, '.ziegel', 'cache', `${source.attachment?.sha256}.json`),
         'utf8',
       ),
     ),
@@ -209,7 +209,7 @@ test('classifies PDFs with an extracted ISBN as books', async () => {
     'BT /F1 12 Tf 40 100 Td (ISBN 978-0-14-032872-1) Tj ET',
     '/Title (A Ziegel Book)',
   );
-  const result = await projects.importPdfFromPath(pdf);
+  const result = await projects.importAttachmentFromPath(pdf);
   expect(result).toMatchObject({ status: 'imported' });
   if (result.status === 'imported') expect(result.source.type).toBe('book');
 });
@@ -221,12 +221,12 @@ test('reports preprint and content conflicts, supports forced duplicates and rep
     type: 'preprint',
     arxivId: '2401.12345',
   });
-  expect(await projects.importPdfFromPath(pdf)).toMatchObject({
+  expect(await projects.importAttachmentFromPath(pdf)).toMatchObject({
     status: 'conflict',
     match: { kind: 'preprint-upgrade' },
     existingSource: { id: preprint.id },
   });
-  const upgrade = await projects.importPdfFromPath(pdf, {
+  const upgrade = await projects.importAttachmentFromPath(pdf, {
     replaceSourceId: preprint.id,
   });
   expect(upgrade).toMatchObject({
@@ -235,15 +235,15 @@ test('reports preprint and content conflicts, supports forced duplicates and rep
       id: preprint.id,
       citekey: preprint.citekey,
       doi: '10.1234/ziegel',
-      pdfSha256: expect.any(String),
+      attachment: { kind: 'pdf', sha256: expect.any(String) },
     },
   });
-  expect(await projects.importPdfFromPath(pdf)).toMatchObject({
+  expect(await projects.importAttachmentFromPath(pdf)).toMatchObject({
     status: 'conflict',
-    match: { kind: 'duplicate', reason: 'Identical PDF content' },
+    match: { kind: 'duplicate', reason: 'Identical attachment content' },
   });
   expect(
-    await projects.importPdfFromPath(pdf, { forceDuplicate: true }),
+    await projects.importAttachmentFromPath(pdf, { forceDuplicate: true }),
   ).toMatchObject({ status: 'imported' });
   expect((await projects.getActiveProjectContext())?.sources).toHaveLength(2);
 });
@@ -260,7 +260,7 @@ test('parses raw citations, builds a citation graph, and searches selected zones
     title: 'Earlier research',
     doi: '10.1234/reference',
   });
-  const result = await projects.importPdfFromPath(pdf);
+  const result = await projects.importAttachmentFromPath(pdf);
   if (result.status !== 'imported') throw new Error('Expected local import.');
   await Promise.all(attached);
   await projects.createNote('notes/reading.md', '# Reading\nZiegel in a note.');
@@ -423,7 +423,7 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
     ),
   });
   await projects.createProject(root, 'Research');
-  const result = await projects.importPdfFromPath(pdf);
+  const result = await projects.importAttachmentFromPath(pdf);
   expect(result.status).toBe('imported');
   expect(result.source.year).toBeUndefined();
   expect(await upgraded.promise).toMatchObject({
@@ -439,8 +439,8 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
   await writeFile(paths[1], '%PDF-1.6\n');
   await writeFile(paths[2], '%PDF-1.5\n');
   const sources = await Promise.all(
-    [...paths, pdf].map((localPdfPath, index) =>
-      projects.addSource({ title: `Paper ${index}`, localPdfPath }),
+    [...paths, pdf].map((localFilePath, index) =>
+      projects.addSource({ title: `Paper ${index}`, localFilePath }),
     ),
   );
   const release = Promise.withResolvers<void>();
@@ -482,7 +482,7 @@ test('upgrades a cached fallback when Nosco becomes available', async () => {
   await projects.createProject(root, 'Research');
   const source = await projects.addSource({
     title: 'Paper',
-    localPdfPath: pdf,
+    localFilePath: pdf,
   });
   const withoutNosco = new SemanticIndexService(
     projects,
@@ -505,9 +505,13 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   const project = await projects.createProject(root, 'Research');
   const source = await projects.addSource({
     title: 'Paper',
-    localPdfPath: pdf,
+    localFilePath: pdf,
   });
-  const cache = join(root, '.ziegel/cache', `${source.pdfSha256}.json`);
+  const cache = join(
+    root,
+    '.ziegel/cache',
+    `${source.attachment?.sha256}.json`,
+  );
   const writer = new SemanticIndexService(projects, new TestNosco());
   await writer.reindex(source.id);
   const semantic = new SemanticIndexService(projects, new TestNosco());
@@ -538,10 +542,14 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   expect(await semantic.search('Dendrochronology', ['note'])).toHaveLength(1);
   expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
   const highlight = await projects.addHighlight(source.id, {
-    page: 1,
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+    },
     text: 'Evergreen',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
   });
   expect(await semantic.search('Evergreen', ['highlight'])).toHaveLength(1);
   await projects.updateHighlight(source.id, highlight.id, {
@@ -570,7 +578,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   await writeFile(latestPdf, '%PDF-1.6\n');
   const latest = await projects.addSource({
     title: 'Second paper',
-    localPdfPath: latestPdf,
+    localFilePath: latestPdf,
   });
   const live = new SemanticIndexService(projects, new UpdatedNosco());
   expect(await live.search('Photosynthesis', ['body'])).toEqual([]);
@@ -611,7 +619,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   const original = await projects.addSource({
     title: 'A red ziegel',
     doi: '10.1234/origin',
-    localPdfPath: pdf,
+    localFilePath: pdf,
     tags: ['tree'],
   });
   const edited = await projects.updateSource(original.id, {
@@ -621,10 +629,14 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   });
   const plain = await projects.addSource({ title: 'Paper without a PDF' });
   const highlight = await projects.addHighlight(original.id, {
-    page: 2,
+    attachmentSha256: original.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+    },
     text: 'Quoted observation',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
   });
   const note = `notes/${original.citekey}.md`;
   await projects.renameNote(note, 'notes/nested/reading.md');
@@ -683,20 +695,20 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     doi: original.doi,
     tags: ['tree'],
     collectionIds: [collection.id],
-    pdfSha256: original.pdfSha256,
+    attachment: { kind: 'pdf', sha256: original.attachment?.sha256 },
   });
   expect(source.id).not.toBe(original.id);
-  expect(source.pdfPath).not.toBe(occupiedPdf);
+  expect(source.attachment?.path).not.toBe(occupiedPdf);
   expect(source.notePath).not.toBe(occupiedNote);
   expect(await projects.readNote(occupiedNote)).toBe('# Existing note');
   expect(await readFile(join(root, occupiedPdf), 'utf8')).toBe('existing PDF');
   expect(await readFile(join(root, figure.imagePath), 'utf8')).toBe(
     'existing asset',
   );
-  expect(await readFile(join(root, source.pdfPath ?? ''), 'utf8')).toBe(
-    await readFile(pdf, 'utf8'),
-  );
-  const relativeCache = `.ziegel/cache/${original.pdfSha256}.json`;
+  expect(
+    await readFile(join(root, source.attachment?.path ?? ''), 'utf8'),
+  ).toBe(await readFile(pdf, 'utf8'));
+  const relativeCache = `.ziegel/cache/${original.attachment?.sha256}.json`;
   expect(await readFile(join(root, relativeCache), 'utf8')).toBe(
     await readFile(join(origin.path, relativeCache), 'utf8'),
   );
@@ -742,7 +754,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
       {
         sourceId: original.id,
         title: edited.title,
-        reason: 'Identical PDF content',
+        reason: 'Identical attachment content',
         existingSourceId: source.id,
       },
     ],
@@ -837,7 +849,7 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   const origin = await projects.createProject(join(dir, 'origin'), 'Origin');
   const source = await projects.addSource({
     title: 'Unindexed paper',
-    localPdfPath: pdf,
+    localFilePath: pdf,
   });
   await projects.createProject(root, 'Destination');
   indexCopies = true;
@@ -852,7 +864,7 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   expect(parses).toBe(1);
   expect(await semantic.getIndex(copy.id)).toMatchObject({
     engine: 'nosco',
-    sha256: copy.pdfSha256,
+    sha256: copy.attachment?.sha256,
   });
 });
 
@@ -880,10 +892,10 @@ test('joins adjacent PDF title lines, ranks identifiers across pages, and enrich
       source: { title: 'paper.pdf', type: 'webpage' },
       isDirectPdf: true,
     },
-    pdf,
+    { path: pdf, kind: 'pdf' },
   );
   expect(imported).toMatchObject({
-    pdfAttached: true,
+    attachedKind: 'pdf',
     source: {
       title: 'The Ziegel Research Handbook',
       doi: '10.1234/ziegel',

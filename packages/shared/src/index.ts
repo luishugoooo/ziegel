@@ -1,3 +1,4 @@
+export * from './attachments.js';
 export * from './bibtex.js';
 export * from './citation-graph.js';
 export * from './citekey.js';

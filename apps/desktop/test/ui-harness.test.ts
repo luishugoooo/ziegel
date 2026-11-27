@@ -60,6 +60,37 @@ describe('ui-harness fixtures and mock API', () => {
     expect(first?.buffer).not.toBe(second?.buffer);
   });
 
+  test('loads and searches mock EPUB chapters and a snapshot', async () => {
+    const { api } = createZiegelHarness({ scenario: 'default', latencyMs: 0 });
+    const manifest = await api.sources.getReaderManifest('src-field-notes');
+    expect(manifest?.kind).toBe('epub');
+    expect(manifest?.sectionCount).toBe(2);
+    expect(
+      await api.sources.readReaderSection('src-field-notes', 1, 'wrong digest'),
+    ).toBeNull();
+    const hits = await api.sources.searchReaderDocument(
+      'src-field-notes',
+      'What does the author notice?',
+      manifest?.attachmentSha256,
+    );
+    expect(hits.map(({ sectionIndex }) => sectionIndex)).toEqual([0, 1]);
+    const chapter = await api.sources.readReaderSection(
+      'src-field-notes',
+      1,
+      manifest?.attachmentSha256,
+    );
+    expect(chapter?.canonicalText.slice(hits[1].start, hits[1].end)).toBe(
+      'What does the author notice?',
+    );
+
+    const snapshot = await api.sources.getReaderManifest('src-web-margins');
+    expect(snapshot?.kind).toBe('snapshot');
+    expect(snapshot?.sectionCount).toBe(1);
+    await expect(
+      api.sources.openAttachmentExternal('src-web-margins'),
+    ).resolves.toBeUndefined();
+  });
+
   test('supports mutations, logs, failure injection, and push events', async () => {
     const { api, controller } = createZiegelHarness({
       scenario: 'default',
@@ -122,10 +153,10 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     diagram,
   );
 
-  await api.sources.openPdfExternal('src-vance-2025');
+  await api.sources.openAttachmentExternal('src-vance-2025');
   await api.typst.openExternal('typst/figures/diagram.svg');
   expect(controller.logs.externalLinks.map(({ url }) => url)).toEqual([
-    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.pdfPath}`,
+    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.attachment?.path}`,
     `${active?.path}/typst/figures/diagram.svg`,
   ]);
   await expect(api.typst.reveal('typst')).resolves.toBeUndefined();

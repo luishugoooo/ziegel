@@ -1,4 +1,8 @@
-import type { PdfHighlight, SourceItem } from '@ziegel/shared';
+import {
+  highlightPage,
+  type SourceHighlight,
+  type SourceItem,
+} from '@ziegel/shared';
 import { Marked } from 'marked';
 
 export function escapeTypst(text: string) {
@@ -40,11 +44,14 @@ function decodeEntities(text: string) {
 
 export function formatQuote(
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   block: boolean,
 ) {
   const passage = escapeTypst(highlight.text.trim().replace(/\s+/g, ' '));
-  const reference = `@${source.citekey}[p. ${highlight.page}]`;
+  const page = highlightPage(highlight);
+  const reference = page
+    ? `@${source.citekey}[p. ${page}]`
+    : `@${source.citekey}`;
   return block
     ? `#quote(block: true, attribution: [${reference}])[${passage}]`
     : `#quote[${passage}] ${reference}`;

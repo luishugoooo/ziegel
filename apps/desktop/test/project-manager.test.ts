@@ -48,8 +48,8 @@ test('creates and reopens a portable project with collections, unique citekeys, 
   expect((await stat(join(root, 'typst'))).isDirectory()).toBe(true);
 
   const collection = await manager.addCollection({ name: 'Methods' });
-  const localPdfPath = join(scratch, 'original.pdf');
-  await writeFile(localPdfPath, '%PDF-1.7\n');
+  const localFilePath = join(scratch, 'original.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
   const input = {
     title: 'The Ziegel Study',
     authors: [{ first: 'Ada', last: 'Smith' }],
@@ -57,7 +57,7 @@ test('creates and reopens a portable project with collections, unique citekeys, 
     collectionIds: [collection.id],
   };
   const [source, second] = await Promise.all([
-    manager.addSource({ ...input, localPdfPath }),
+    manager.addSource({ ...input, localFilePath }),
     manager.addSource(input),
   ]);
   expect(source.citekey).toBe('smith2024ziegel');
@@ -112,20 +112,28 @@ test('opens a linked note before highlighting and preserves it on repeated opens
 
 test('creates a linked note and syncs highlight edits while preserving prose', async () => {
   await manager.createProject(root, 'Research');
-  const source = await manager.addSource({ title: 'Ziegel Study' });
+  const localFilePath = join(scratch, 'study.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({
+    title: 'Ziegel Study',
+    localFilePath,
+  });
+  const sha = source.attachment?.sha256 ?? '';
   const relative = `notes/${source.citekey}.md`;
   expect((await manager.getActiveProject())?.notes).toEqual([]);
   const highlight = await manager.addHighlight(source.id, {
-    page: 2,
+    attachmentSha256: sha,
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+    },
     text: 'A result worth keeping',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
   });
   const original = await manager.readNote(relative);
   expect(original).toContain('> A result worth keeping');
-  expect(original).toContain(
-    `ziegel://source/${source.id}?page=2&hl=${highlight.id}`,
-  );
+  expect(original).toContain(`ziegel://source/${source.id}?hl=${highlight.id}`);
   expect((await manager.listNotes())[0]).toMatchObject({
     path: relative,
     sourceId: source.id,
@@ -161,7 +169,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   });
   const restoredNote = await manager.readNote(relative);
   expect(restoredNote).toContain(
-    `ziegel://source/${source.id}?page=2&hl=${highlight.id}`,
+    `ziegel://source/${source.id}?hl=${highlight.id}`,
   );
   expect(restoredNote).toContain('Compare with Figure 1.');
   expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
@@ -180,7 +188,13 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
 
 test('persists freehand highlights quietly and syncs them to notes only when annotated', async () => {
   await manager.createProject(root, 'Research');
-  const source = await manager.addSource({ title: 'Sketch Study' });
+  const localFilePath = join(scratch, 'sketch.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({
+    title: 'Sketch Study',
+    localFilePath,
+  });
+  const sha = source.attachment?.sha256 ?? '';
   const relative = `notes/${source.citekey}.md`;
   const strokes = [
     {
@@ -193,22 +207,30 @@ test('persists freehand highlights quietly and syncs them to notes only when ann
     },
   ];
   const freehand = await manager.addHighlight(source.id, {
-    page: 4,
+    attachmentSha256: sha,
+    anchor: {
+      kind: 'pdf',
+      page: 4,
+      rects: [{ x: 0.08, y: 0.19, width: 0.34, height: 0.05 }],
+      strokes,
+    },
     text: '',
     color: 'ziegel',
-    rects: [{ x: 0.08, y: 0.19, width: 0.34, height: 0.05 }],
-    strokes,
   });
-  expect(freehand.strokes).toEqual(strokes);
+  expect(freehand.anchor.kind === 'pdf' && freehand.anchor.strokes).toEqual(
+    strokes,
+  );
   expect((await manager.getActiveProject())?.notes).toEqual([]);
 
   const annotated = await manager.updateHighlight(source.id, freehand.id, {
     annotation: 'Key derivation step',
   });
-  expect(annotated.strokes).toEqual(strokes);
+  expect(annotated.anchor.kind === 'pdf' && annotated.anchor.strokes).toEqual(
+    strokes,
+  );
   const note = await manager.readNote(relative);
   expect(note).toContain(
-    `[p. 4](ziegel://source/${source.id}?page=4&hl=${freehand.id})`,
+    `[p. 4](ziegel://source/${source.id}?hl=${freehand.id})`,
   );
   expect(note).toContain('Key derivation step');
   expect(note).not.toContain('\n>\n');
@@ -218,13 +240,17 @@ test('persists freehand highlights quietly and syncs them to notes only when ann
 
   await expect(
     manager.addHighlight(source.id, {
-      page: 1,
+      attachmentSha256: sha,
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }],
+        strokes: [{ points: [{ x: 1.5, y: 0.2 }], width: 0.02 }],
+      },
       text: '',
       color: 'amber',
-      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }],
-      strokes: [{ points: [{ x: 1.5, y: 0.2 }], width: 0.02 }],
     }),
-  ).rejects.toThrow('Highlight strokes must use normalized coordinates.');
+  ).rejects.toThrow('Invalid highlight payload.');
 });
 
 test('rejects traversal, wrong document types, and symlinks outside the project', async () => {
@@ -787,32 +813,39 @@ test('ignores dangling collection IDs on load while preserving valid assignments
   ]);
 });
 
-test('resolves attached PDFs and rejects missing attachments and unsafe paths', async () => {
+test('resolves attached files and rejects missing attachments and unsafe paths', async () => {
   await manager.createProject(root, 'Research');
-  const localPdfPath = join(scratch, 'original.pdf');
-  await writeFile(localPdfPath, '%PDF-1.7\n');
-  const source = await manager.addSource({ title: 'Attached', localPdfPath });
+  const localFilePath = join(scratch, 'original.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({ title: 'Attached', localFilePath });
   const unattached = await manager.addSource({ title: 'Unattached' });
-  const absolute = join(root, source.pdfPath ?? '');
-  expect(await manager.resolvePdfPath(source.id)).toBe(absolute);
-  await expect(manager.resolvePdfPath(unattached.id)).rejects.toThrow(
-    'No PDF attached',
+  const absolute = join(root, source.attachment?.path ?? '');
+  expect(await manager.resolveAttachmentPath(source.id)).toBe(absolute);
+  await expect(manager.resolveAttachmentPath(unattached.id)).rejects.toThrow(
+    'No file attached',
   );
   await rm(absolute);
-  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
-    'The attached PDF could not be found.',
+  await expect(manager.resolveAttachmentPath(source.id)).rejects.toThrow(
+    'The attached file could not be found.',
   );
-  await symlink(localPdfPath, absolute);
-  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
+  await symlink(localFilePath, absolute);
+  await expect(manager.resolveAttachmentPath(source.id)).rejects.toThrow(
     'Symbolic links are unsupported',
   );
 
   await writeFile(
     join(root, '.ziegel', 'sources', `${source.id}.json`),
-    JSON.stringify({ ...source, pdfPath: 'sources/../../original.pdf' }),
+    JSON.stringify({
+      ...source,
+      attachment: {
+        kind: 'pdf',
+        path: 'sources/../../original.pdf',
+        sha256: source.attachment?.sha256 ?? 'a'.repeat(64),
+      },
+    }),
   );
   await manager.openProject(root);
-  await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
+  await expect(manager.resolveAttachmentPath(source.id)).rejects.toThrow(
     'Invalid project path',
   );
 });

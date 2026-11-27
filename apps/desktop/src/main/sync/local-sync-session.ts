@@ -161,8 +161,7 @@ function parseSource(contents: string, path: string): SourceItem {
   if (
     !isSyncSource(source) ||
     sourceFilePath(source.id) !== path ||
-    (source.notePath && syncFileKind(source.notePath) !== 'text') ||
-    (source.pdfPath && syncFileKind(source.pdfPath) !== 'blob')
+    (source.notePath && syncFileKind(source.notePath) !== 'text')
   ) {
     throw new Error('Invalid source metadata');
   }
@@ -847,22 +846,11 @@ export class LocalSyncSession {
         break;
       }
       case 'source:upserted':
-        if (
-          event.source.pdfPath &&
-          (event.pdfChanged || !manifest.get(event.source.pdfPath)) &&
-          (await fileInfo(
-            await syncPath(this.storage.root, event.source.pdfPath),
-          ))
-        )
-          await asset(event.source.pdfPath);
         if (event.noteUpdated) {
           await text(event.noteUpdated.path, event.noteUpdated.content);
           for (const path of event.noteUpdated.assetPaths ?? [])
             await asset(path);
         }
-        break;
-      case 'source:deleted':
-        if (event.removedPdfPath) manifest.remove(event.removedPdfPath);
         break;
       case 'note:moved':
       case 'typst:entryMoved':
@@ -933,15 +921,39 @@ export class LocalSyncSession {
     const oldSources = new Map(
       oldSourceData.map((source) => [source.id, source]),
     );
-    const livePdfs = new Set(newSourceData.map((source) => source.pdfPath));
+    const liveAttachments = new Set(
+      newSourceData.map((source) => source.attachment?.path),
+    );
+    const previousAttachments = new Set(
+      oldSourceData.map((source) => source.attachment?.path),
+    );
+    if (event.type === 'source:deleted')
+      previousAttachments.add(event.removedAttachmentPath);
+    for (const path of previousAttachments) {
+      if (path && !liveAttachments.has(path)) manifest.remove(path);
+    }
     for (const source of newSourceData) {
       const old = oldSources.get(source.id);
+      const attachment = source.attachment;
       if (
-        old?.pdfPath &&
-        old.pdfPath !== source.pdfPath &&
-        !livePdfs.has(old.pdfPath)
-      )
-        manifest.remove(old.pdfPath);
+        attachment &&
+        (!isDeepStrictEqual(old?.attachment, attachment) ||
+          (event.type === 'source:upserted' && event.source.id === source.id))
+      ) {
+        const entry = manifest.get(attachment.path);
+        if (
+          (entry?.kind !== 'blob' || entry.blobId !== attachment.sha256) &&
+          (
+            await fileInfo(await syncPath(this.storage.root, attachment.path))
+          )?.isFile()
+        ) {
+          await asset(attachment.path);
+        }
+      }
+    }
+    for (const source of newSourceData) {
+      const old = oldSources.get(source.id);
+      const attachment = source.attachment;
       oldSources.delete(source.id);
       if (!isDeepStrictEqual(old, source)) {
         diffSource(this.meta, manifest, old, source);
@@ -950,7 +962,7 @@ export class LocalSyncSession {
         paths.add(REFERENCES_FILE_PATH);
       } else if (
         (source.notePath && paths.has(source.notePath)) ||
-        (source.pdfPath && paths.has(source.pdfPath))
+        (attachment && paths.has(attachment.path))
       ) {
         manifest.sourceLinks(source);
       }

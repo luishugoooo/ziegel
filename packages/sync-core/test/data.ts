@@ -1,13 +1,17 @@
-import type { PdfHighlight, ProjectData, SourceItem } from '@ziegel/shared';
+import type { ProjectData, SourceHighlight, SourceItem } from '@ziegel/shared';
 
 export const time = '2026-01-01';
-export const highlight: PdfHighlight = {
+export const highlight: SourceHighlight = {
   id: 'highlight',
   sourceId: 'a',
-  page: 1,
+  attachmentSha256: 'a'.repeat(64),
+  anchor: {
+    kind: 'pdf',
+    page: 1,
+    rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+  },
   text: 'A quote',
   color: 'amber',
-  rects: [],
   author: { id: 'ada', name: 'Ada' },
   createdAt: time,
   updatedAt: time,

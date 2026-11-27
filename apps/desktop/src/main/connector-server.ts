@@ -10,14 +10,15 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  ConnectorAttachmentUploadResponse,
   ConnectorImportPayload,
   ConnectorImportResponse,
   ConnectorMatchRequest,
-  ConnectorPdfUploadResponse,
   ConnectorStatusResponse,
 } from '@ziegel/shared';
 import { hasPdfHeader, maxPdfBytes, pdfHeaderBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
+import { MAX_SNAPSHOT_BYTES } from './publications';
 
 const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
@@ -83,9 +84,12 @@ function validImport(value: unknown): value is ConnectorImportPayload {
       'targetSourceId',
       'pendingJobId',
       'pdfUrl',
-      'pdfUploadId',
+      'attachmentUploadId',
       'pageUrl',
     ]) ||
+    (value.attachmentKind !== undefined &&
+      value.attachmentKind !== 'pdf' &&
+      value.attachmentKind !== 'snapshot') ||
     (value.isDirectPdf !== undefined &&
       typeof value.isDirectPdf !== 'boolean') ||
     (value.pdfFallbackUrls !== undefined &&
@@ -218,7 +222,11 @@ export class ConnectorServer {
   private stopping?: Promise<void>;
   private readonly uploads = new Map<
     string,
-    { path: string; timer: ReturnType<typeof setTimeout> }
+    {
+      path: string;
+      kind: 'pdf' | 'snapshot';
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
   private readonly incomingUploads = new Set<string>();
 
@@ -319,27 +327,43 @@ export class ConnectorServer {
     this.incomingUploads.clear();
   }
 
-  private async uploadPdf(
+  private async uploadAttachment(
     request: IncomingMessage,
-  ): Promise<ConnectorPdfUploadResponse> {
+    kind: 'pdf' | 'snapshot',
+  ): Promise<ConnectorAttachmentUploadResponse> {
     const mime = request.headers['content-type']
       ?.split(';')[0]
       .trim()
       .toLowerCase();
-    if (mime !== 'application/pdf' && mime !== 'application/octet-stream')
+    const isPdf = kind === 'pdf';
+    const maxBytes = isPdf ? maxPdfBytes : MAX_SNAPSHOT_BYTES;
+    if (isPdf) {
+      if (mime !== 'application/pdf' && mime !== 'application/octet-stream')
+        throw new RequestError(
+          415,
+          'Send an application/pdf or application/octet-stream request.',
+        );
+    } else if (mime !== 'text/html' && mime !== 'application/octet-stream') {
       throw new RequestError(
         415,
-        'Send an application/pdf or application/octet-stream request.',
+        'Send a text/html or application/octet-stream request.',
       );
-    if (Number(request.headers['content-length']) > maxPdfBytes)
-      throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
+    }
+    if (Number(request.headers['content-length']) > maxBytes)
+      throw new RequestError(
+        413,
+        isPdf
+          ? 'PDF exceeds the 100 MiB limit.'
+          : 'Webpage snapshot exceeds the 30 MiB limit.',
+      );
     const uploadId = randomUUID();
-    const path = join(tmpdir(), `ziegel-connector-${uploadId}.pdf`);
+    const extension = isPdf ? '.pdf' : '.html';
+    const path = join(tmpdir(), `ziegel-connector-${uploadId}${extension}`);
     const temporary = `${path}.part`;
     this.incomingUploads.add(temporary);
     let bytes = 0;
     let prefix = Buffer.alloc(0);
-    let verified = false;
+    let verified = !isPdf;
     try {
       const file = await open(temporary, 'wx', 0o600);
       try {
@@ -347,9 +371,14 @@ export class ConnectorServer {
           destroyOnReturn: false,
         })) {
           bytes += chunk.length;
-          if (bytes > maxPdfBytes)
-            throw new RequestError(413, 'PDF exceeds the 100 MiB limit.');
-          if (!verified) {
+          if (bytes > maxBytes)
+            throw new RequestError(
+              413,
+              isPdf
+                ? 'PDF exceeds the 100 MiB limit.'
+                : 'Webpage snapshot exceeds the 30 MiB limit.',
+            );
+          if (isPdf && !verified) {
             prefix = Buffer.concat([
               prefix,
               chunk.subarray(0, pdfHeaderBytes - prefix.length),
@@ -361,13 +390,21 @@ export class ConnectorServer {
                 'The upload does not contain a PDF header.',
               );
           }
+          if (!isPdf && chunk.includes(0)) {
+            throw new RequestError(
+              422,
+              'The webpage snapshot contains binary data.',
+            );
+          }
           await file.writeFile(chunk);
         }
-        if (!verified)
+        if (isPdf && !verified)
           throw new RequestError(
             422,
             'The upload does not contain a PDF header.',
           );
+        if (!isPdf && bytes === 0)
+          throw new RequestError(422, 'The webpage snapshot is empty.');
       } finally {
         await file.close();
       }
@@ -381,8 +418,8 @@ export class ConnectorServer {
         );
       }, uploadTtl);
       timer.unref();
-      this.uploads.set(uploadId, { path, timer });
-      return { ok: true, uploadId, bytes };
+      this.uploads.set(uploadId, { path, kind, timer });
+      return { ok: true, uploadId, kind, bytes };
     } finally {
       this.incomingUploads.delete(temporary);
       await rm(temporary, { force: true });
@@ -488,6 +525,9 @@ export class ConnectorServer {
     }
 
     const pathname = request.url?.split('?')[0];
+    const uploadMatch = pathname?.match(
+      /^\/api\/attachment-uploads\/(pdf|snapshot)$/,
+    );
     const jobAttachMatch = pathname?.match(
       /^\/api\/jobs\/([a-z0-9-]+)\/attach-pdf$/i,
     );
@@ -518,9 +558,16 @@ export class ConnectorServer {
       this.requireAuthorized(request);
       const payload = await readMatch(request);
       send(response, 200, await this.manager.matchConnectorSource(payload));
-    } else if (request.method === 'POST' && pathname === '/api/pdf-uploads') {
+    } else if (request.method === 'POST' && uploadMatch) {
       this.requireAuthorized(request);
-      send(response, 201, await this.uploadPdf(request));
+      send(
+        response,
+        201,
+        await this.uploadAttachment(
+          request,
+          uploadMatch[1] as 'pdf' | 'snapshot',
+        ),
+      );
     } else if (request.method === 'POST' && jobAttachMatch) {
       this.requireAuthorized(request);
       const jobId = jobAttachMatch[1];
@@ -545,16 +592,35 @@ export class ConnectorServer {
     } else if (request.method === 'POST' && pathname === '/api/import') {
       this.requireAuthorized(request);
       const payload = await readImport(request);
-      const upload = payload.pdfUploadId
-        ? this.uploads.get(payload.pdfUploadId)
+      const upload = payload.attachmentUploadId
+        ? this.uploads.get(payload.attachmentUploadId)
         : undefined;
-      if (upload && payload.pdfUploadId) {
-        this.uploads.delete(payload.pdfUploadId);
+      if (payload.attachmentUploadId && !upload) {
+        throw new RequestError(
+          400,
+          'The attachment upload has expired or was already used.',
+        );
+      }
+      if (
+        upload &&
+        payload.attachmentKind &&
+        payload.attachmentKind !== upload.kind
+      ) {
+        throw new RequestError(
+          400,
+          'Attachment kind does not match the uploaded file.',
+        );
+      }
+      if (upload && payload.attachmentUploadId) {
+        this.uploads.delete(payload.attachmentUploadId);
         clearTimeout(upload.timer);
         this.incomingUploads.add(upload.path);
       }
       const imported = await this.manager
-        .importSource(payload, upload?.path)
+        .importSource(
+          payload,
+          upload ? { path: upload.path, kind: upload.kind } : undefined,
+        )
         .catch((error: unknown) => {
           throw new RequestError(
             400,

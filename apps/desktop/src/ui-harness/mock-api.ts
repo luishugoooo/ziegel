@@ -1,4 +1,7 @@
 import {
+  type AttachmentImportResult,
+  attachmentExtensionForKind,
+  attachmentKindForFilePath,
   buildCitationGraph,
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
@@ -9,11 +12,11 @@ import {
   detectDuplicateOrPreprint,
   generateCitekey,
   isBookCompatibleIsbnMatch,
-  type PdfHighlight,
   type ProjectRegistryEntry,
   removeHighlightFromMarkdown,
   type SemanticPdfIndex,
   SemanticSearchIndex,
+  type SourceHighlight,
   type SourceItem,
   shouldSyncHighlightToNote,
   sourceIdentifiers,
@@ -32,6 +35,8 @@ import type {
   PdfFetchStatusEvent,
   ProjectSnapshot,
   ProjectUpdatedEvent,
+  ReaderManifest,
+  ReaderSectionContent,
   SemanticIndexUpdatedEvent,
   SemanticVectorSearchHit,
   SourceUpgradedEvent,
@@ -151,6 +156,89 @@ interface ListenerRegistry {
   typstShowDocument: Set<(event: TypstShowDocumentEvent) => void>;
   typstPreviewStatus: Set<(event: TypstPreviewStatusEvent) => void>;
   spellcheckUpdated: Set<(event: SpellcheckState) => void>;
+}
+
+function mockHash(id: string): string {
+  return Array.from(new TextEncoder().encode(id), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  )
+    .join('')
+    .padEnd(64, '0')
+    .slice(0, 64);
+}
+
+const sampleChapters = [
+  {
+    title: 'Reading with Field Notes',
+    paragraphs: [
+      [
+        'A reading note begins with a question. ',
+        'What does the author notice?',
+        ' Return to that question when deciding which passages to keep.',
+      ],
+      [
+        'Follow a thread across chapters, and leave enough context to recognize it later.',
+      ],
+    ],
+  },
+  {
+    title: 'Returning to a Passage',
+    paragraphs: [
+      [
+        'A useful annotation records where your interpretation changed. ',
+        'What does the author notice?',
+        ' Compare this passage with the opening chapter.',
+      ],
+    ],
+  },
+];
+
+const sampleSnapshot = {
+  title: 'Writing in the Margins',
+  paragraphs: [
+    [
+      'A marginal note connects a passage to a question. ',
+      'Name the connection',
+      ' while the details are fresh.',
+    ],
+    [
+      'When you revisit the passage, read it next to the note and see whether the two still belong together.',
+    ],
+  ],
+};
+
+function mockReaderSections(source: SourceItem): ReaderSectionContent[] {
+  const attachment = source.attachment;
+  if (!attachment || attachment.kind === 'pdf') return [];
+  const epub = attachment.kind === 'epub';
+  return (epub ? sampleChapters : [sampleSnapshot]).map(
+    ({ title, paragraphs }, sectionIndex) => {
+      const href = epub
+        ? `text/chapter-${sectionIndex + 1}.xhtml`
+        : attachment.path;
+      const next =
+        epub && sectionIndex === 0
+          ? '<p><a data-ziegel-epub-section="1" data-ziegel-fragment="heading">Continue to the next chapter</a></p>'
+          : '';
+      return {
+        attachmentSha256: attachment.sha256,
+        sectionIndex,
+        href,
+        title,
+        html: `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><h1 id="heading">${title}</h1>${paragraphs
+          .map(
+            ([before, emphasis, after]) =>
+              `<p>${before}${emphasis ? `<em>${emphasis}</em>${after}` : ''}</p>`,
+          )
+          .join('')}${next}</body></html>`,
+        canonicalText: [
+          title,
+          ...paragraphs.map((parts) => parts.join('')),
+          ...(next ? ['Continue to the next chapter'] : []),
+        ].join('\n'),
+      };
+    },
+  );
 }
 
 function subscribeTo<T>(
@@ -915,7 +1003,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           return {
             projectId: current.id,
             sourceId: id,
-            status: source.pdfPath ? 'attached' : 'not_found',
+            status:
+              source.attachment?.kind === 'pdf' ? 'attached' : 'not_found',
           };
         }),
 
@@ -978,34 +1067,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           },
         })),
 
-      importPdf: () =>
-        withLatency('sources.importPdf', () => {
-          const current = requireProject();
-          const id = nextId('src');
-          const timestamp = nowIso();
-          const source: SourceItem = {
-            id,
-            citekey: `imported${idCounter}`,
-            type: 'article',
-            title: 'Imported Mock Manuscript',
-            authors: [{ first: 'Sam', last: 'Researcher' }],
-            year: '2026',
-            tags: [],
-            collectionIds: [],
-            pdfPath: `sources/${id}.pdf`,
-            pdfSha256: `sha-${id}`,
-            highlights: [],
-            createdAt: timestamp,
-            updatedAt: timestamp,
-          };
-          current.project.sources.push(source);
-          current.pdfs[id] = SAMPLE_PDF_PRIMARY;
-          emitProjectUpdated();
-          return structuredClone(source);
-        }),
-
-      importPdfs: (collectionId) =>
-        withLatency('sources.importPdfs', () => {
+      importFiles: (collectionId) =>
+        withLatency('sources.importFiles', () => {
           const current = requireProject();
           const id = nextId('src');
           const timestamp = nowIso();
@@ -1018,8 +1081,11 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             year: '2026',
             tags: [],
             collectionIds: collectionId ? [collectionId] : [],
-            pdfPath: `sources/${id}.pdf`,
-            pdfSha256: `sha-${id}`,
+            attachment: {
+              kind: 'pdf',
+              path: `sources/${id}.pdf`,
+              sha256: mockHash(id),
+            },
             highlights: [],
             createdAt: timestamp,
             updatedAt: timestamp,
@@ -1032,21 +1098,47 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           ];
         }),
 
-      importPdfPaths: (paths, importOptions) =>
-        withLatency('sources.importPdfPaths', () => {
+      importFilePaths: (paths, importOptions) =>
+        withLatency('sources.importFilePaths', () => {
           const current = requireProject();
-          const results = paths.map((filePath) => {
+          const results = paths.flatMap<AttachmentImportResult>((filePath) => {
+            const kind = attachmentKindForFilePath(filePath);
+            if (!kind) return [];
             const base =
               filePath
                 .split(/[/\\]/)
                 .at(-1)
-                ?.replace(/\.pdf$/i, '') || 'Imported PDF';
+                ?.replace(/\.[^.]+$/, '') || 'Imported file';
+            const replacement = current.project.sources.find(
+              ({ id }) => id === importOptions?.replaceSourceId,
+            );
+            if (replacement) {
+              replacement.attachment = {
+                kind,
+                path: `sources/${replacement.citekey}${attachmentExtensionForKind(kind)}`,
+                sha256: mockHash(nextId('attachment')),
+              };
+              if (kind === 'pdf')
+                current.pdfs[replacement.id] = SAMPLE_PDF_PRIMARY;
+              else delete current.pdfs[replacement.id];
+              return [
+                {
+                  status: 'upgraded' as const,
+                  source: structuredClone(replacement),
+                },
+              ];
+            }
             const id = nextId('src');
             const timestamp = nowIso();
             const source: SourceItem = {
               id,
               citekey: `pdf${idCounter}`,
-              type: 'article',
+              type:
+                kind === 'epub'
+                  ? 'book'
+                  : kind === 'snapshot'
+                    ? 'webpage'
+                    : 'article',
               title: base,
               authors: [{ first: 'Mock', last: 'Author' }],
               year: '2026',
@@ -1054,18 +1146,23 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               collectionIds: importOptions?.collectionId
                 ? [importOptions.collectionId]
                 : [],
-              pdfPath: `sources/${id}.pdf`,
-              pdfSha256: `sha-${id}`,
+              attachment: {
+                kind,
+                path: `sources/${id}${attachmentExtensionForKind(kind)}`,
+                sha256: mockHash(id),
+              },
               highlights: [],
               createdAt: timestamp,
               updatedAt: timestamp,
             };
             current.project.sources.push(source);
-            current.pdfs[id] = SAMPLE_PDF_PRIMARY;
-            return {
-              status: 'imported' as const,
-              source: structuredClone(source),
-            };
+            if (kind === 'pdf') current.pdfs[id] = SAMPLE_PDF_PRIMARY;
+            return [
+              {
+                status: 'imported' as const,
+                source: structuredClone(source),
+              },
+            ];
           });
           emitProjectUpdated();
           return results;
@@ -1083,26 +1180,28 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           };
         }),
 
-      attachPdf: (id) =>
-        withLatency('sources.attachPdf', () => {
+      attachFile: (id) =>
+        withLatency('sources.attachFile', () => {
           const current = requireProject();
           const source = current.project.sources.find((item) => item.id === id);
           if (!source) return null;
-          source.pdfPath = `sources/${source.citekey}.pdf`;
-          source.pdfSha256 = `sha-${source.id}`;
+          source.attachment = {
+            kind: 'pdf',
+            path: `sources/${source.citekey}.pdf`,
+            sha256: mockHash(nextId('attachment')),
+          };
           source.updatedAt = nowIso();
           current.pdfs[source.id] = SAMPLE_PDF_PRIMARY;
           emitProjectUpdated();
           return structuredClone(source);
         }),
 
-      detachPdf: (id) =>
-        withLatency('sources.detachPdf', () => {
+      detachAttachment: (id) =>
+        withLatency('sources.detachAttachment', () => {
           const current = requireProject();
           const source = current.project.sources.find((item) => item.id === id);
           if (!source) throw new Error(`Source not found: ${id}`);
-          source.pdfPath = undefined;
-          source.pdfSha256 = undefined;
+          delete source.attachment;
           source.updatedAt = nowIso();
           delete current.pdfs[source.id];
           emitProjectUpdated();
@@ -1136,29 +1235,95 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           // Always return a fresh copy so PDF.js worker transfer cannot detach stored bytes.
           return bytes ? new Uint8Array(bytes) : null;
         }),
-      openPdfExternal: (id) =>
-        withLatency('sources.openPdfExternal', () => {
+      getReaderManifest: (id) =>
+        withLatency('sources.getReaderManifest', (): ReaderManifest | null => {
+          const source = requireProject().project.sources.find(
+            (item) => item.id === id,
+          );
+          const attachment = source?.attachment;
+          if (!source || !attachment || attachment.kind === 'pdf') return null;
+          const sections = mockReaderSections(source).map(
+            ({ sectionIndex: index, href, title }) => ({ index, href, title }),
+          );
+          return {
+            kind: attachment.kind,
+            attachmentSha256: attachment.sha256,
+            title: source.title,
+            sectionCount: sections.length,
+            sections,
+            toc: sections.map(({ index, title }) => ({
+              id: `heading-${index}`,
+              label: title ?? source.title,
+              sectionIndex: index,
+              fragment: 'heading',
+              level: 0,
+            })),
+          };
+        }),
+      readReaderSection: (id, index, expectedSha256) =>
+        withLatency('sources.readReaderSection', () => {
+          const source = requireProject().project.sources.find(
+            (item) => item.id === id,
+          );
+          if (
+            !source ||
+            (expectedSha256 && source.attachment?.sha256 !== expectedSha256)
+          )
+            return null;
+          return mockReaderSections(source)[index] ?? null;
+        }),
+      searchReaderDocument: (id, query, expectedSha256) =>
+        withLatency('sources.searchReaderDocument', () => {
+          const source = requireProject().project.sources.find(
+            (item) => item.id === id,
+          );
+          if (
+            !query.trim() ||
+            !source ||
+            (expectedSha256 && source.attachment?.sha256 !== expectedSha256)
+          )
+            return [];
+          const pattern = new RegExp(
+            query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+            'giu',
+          );
+          return mockReaderSections(source).flatMap(
+            ({ sectionIndex, title, canonicalText }) =>
+              [...canonicalText.matchAll(pattern)].map((match) => ({
+                sectionIndex,
+                sectionTitle: title,
+                start: match.index,
+                end: match.index + match[0].length,
+                excerpt: canonicalText.slice(
+                  Math.max(0, match.index - 48),
+                  match.index + match[0].length + 48,
+                ),
+              })),
+          );
+        }),
+      openAttachmentExternal: (id) =>
+        withLatency('sources.openAttachmentExternal', () => {
           const current = requireProject();
           const source = current.project.sources.find((item) => item.id === id);
           if (!source) throw new Error(`Source not found: ${id}`);
-          if (!source.pdfPath)
-            throw new Error('No PDF attached to this source.');
-          if (!current.pdfs[id])
-            throw new Error('The attached PDF could not be found.');
+          if (!source.attachment?.path)
+            throw new Error('No attachment for this source.');
+          if (source.attachment.kind === 'pdf' && !current.pdfs[id])
+            throw new Error('The attachment could not be found.');
           externalLinks.push({
-            url: `${current.path}/${source.pdfPath}`,
+            url: `${current.path}/${source.attachment?.path}`,
             at: Date.now(),
           });
         }),
-      revealPdf: (id) =>
-        withLatency('sources.revealPdf', () => {
+      revealAttachment: (id) =>
+        withLatency('sources.revealAttachment', () => {
           const current = requireProject();
           const source = current.project.sources.find((item) => item.id === id);
           if (!source) throw new Error(`Source not found: ${id}`);
-          if (!source.pdfPath)
-            throw new Error('No PDF attached to this source.');
-          if (!current.pdfs[id])
-            throw new Error('The attached PDF could not be found.');
+          if (!source.attachment?.path)
+            throw new Error('No attachment for this source.');
+          if (source.attachment.kind === 'pdf' && !current.pdfs[id])
+            throw new Error('The attachment could not be found.');
         }),
     },
 
@@ -1647,7 +1812,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           );
           if (!source) throw new Error(`Source not found: ${sourceId}`);
           const timestamp = nowIso();
-          const highlight: PdfHighlight = {
+          const highlight: SourceHighlight = {
             ...input,
             id: restore?.id ?? nextId('hl'),
             sourceId,

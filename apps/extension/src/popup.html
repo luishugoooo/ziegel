@@ -89,6 +89,10 @@
             <input id="attach-pdf" type="checkbox" checked>
             Attach PDF
           </label>
+          <label id="snapshot-option" class="checkbox-row" hidden>
+            <input id="attach-snapshot" type="checkbox" checked>
+            Save snapshot
+          </label>
         </div>
         <footer>
           <p id="save-error" class="error" role="alert" hidden></p>
@@ -102,6 +106,9 @@
             </svg>
             <span role="status">Saved · Open in Ziegel</span>
           </a>
+          <button id="snapshot-fallback" class="outline-button" type="button" hidden>
+            Save webpage snapshot instead
+          </button>
         </footer>
       </form>
     </main>

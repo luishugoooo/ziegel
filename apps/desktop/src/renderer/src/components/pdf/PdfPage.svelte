@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FreehandPoint, FreehandStroke, FreehandTool, HighlightColor, HighlightRect, PdfHighlight, SemanticPdfIndex } from '@ziegel/shared';
+  import type { FreehandPoint, FreehandStroke, FreehandTool, HighlightColor, HighlightRect, SemanticPdfIndex } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
@@ -9,6 +9,7 @@
     freehandPathLength,
     highlightLineRects,
     hitTestFreehandHighlight,
+    type PdfAnchoredHighlight,
     normalizedRects,
     observeNear,
     rectStyle,
@@ -26,7 +27,7 @@
     scale: number;
     renderScale?: number;
     rotation: number;
-    highlights?: PdfHighlight[];
+    highlights?: PdfAnchoredHighlight[];
     pulse?: string;
     findHit?: FindHit;
     thumbnail?: boolean;
@@ -35,7 +36,7 @@
     drawStyle?: FreehandTool;
     onDrawStart?: () => void;
     onFreehandCreate?: (page: number, strokes: FreehandStroke[], rects: HighlightRect[]) => void;
-    onHighlight?: (highlight: PdfHighlight, anchor: DOMRect) => void;
+    onHighlight?: (highlight: PdfAnchoredHighlight, anchor: DOMRect) => void;
     onRendered?: () => void;
     semanticIndex?: SemanticPdfIndex | null;
     targetPulse?: { rects: HighlightRect[]; nonce: number };
@@ -56,8 +57,8 @@
     const { width, height } = page.getViewport({ scale: 1 });
     return height / width;
   });
-  let rectHighlights = $derived(highlights.filter((highlight) => !highlight.strokes?.length));
-  let freehandHighlights = $derived(highlights.filter((highlight) => Boolean(highlight.strokes?.length)));
+  let rectHighlights = $derived(highlights.filter((highlight) => !highlight.anchor.strokes?.length));
+  let freehandHighlights = $derived(highlights.filter((highlight) => Boolean(highlight.anchor.strokes?.length)));
   let visible = $state(false);
   let canvasReady = $state(false);
   let canvas = $state<HTMLCanvasElement>();
@@ -173,14 +174,14 @@
     return rotatePoint({ x: nx, y: ny }, -rotation);
   }
 
-  function hitHighlightAt(clientX: number, clientY: number): PdfHighlight | undefined {
+  function hitHighlightAt(clientX: number, clientY: number): PdfAnchoredHighlight | undefined {
     const bounds = element?.getBoundingClientRect();
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return undefined;
     const localX = clientX - bounds.left;
     const localY = clientY - bounds.top;
     for (let i = freehandHighlights.length - 1; i >= 0; i--) {
       const candidate = freehandHighlights[i];
-      if (hitTestFreehandHighlight(localX, localY, candidate, rotation, bounds.width, bounds.height)) {
+      if (hitTestFreehandHighlight(localX, localY, candidate.anchor, rotation, bounds.width, bounds.height)) {
         return candidate;
       }
     }
@@ -188,7 +189,7 @@
     const ny = localY / bounds.height;
     for (let i = rectHighlights.length - 1; i >= 0; i--) {
       const candidate = rectHighlights[i];
-      const hit = candidate.rects.some((rect) => {
+      const hit = candidate.anchor.rects.some((rect) => {
         const rotated = rotateRect(rect, rotation);
         return nx >= rotated.x && nx <= rotated.x + rotated.width && ny >= rotated.y && ny <= rotated.y + rotated.height;
       });
@@ -253,7 +254,7 @@
     onFreehandCreate?.(page.pageNumber, [stroke], [bounds]);
   }
 
-  function openStrokeHighlight(highlight: PdfHighlight, event: MouseEvent | KeyboardEvent) {
+  function openStrokeHighlight(highlight: PdfAnchoredHighlight, event: MouseEvent | KeyboardEvent) {
     event.stopPropagation();
     const anchor = event instanceof MouseEvent && (event.clientX || event.clientY)
       ? new DOMRect(event.clientX - 6, event.clientY - 6, 12, 12)
@@ -261,9 +262,9 @@
     onHighlight?.(highlight, anchor);
   }
 
-  function strokeLabel(highlight: PdfHighlight) {
+  function strokeLabel(highlight: PdfAnchoredHighlight) {
     if (highlight.annotation?.trim()) return `Annotation: ${highlight.annotation.trim()}`;
-    return highlight.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight';
+    return highlight.anchor.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight';
   }
 
   $effect(() => {
@@ -397,7 +398,7 @@
     {#if !thumbnail}
       <div class="hl-layer">
         {#each rectHighlights as highlight (highlight.id)}
-          {@const lineRects = highlightLineRects(highlight.rects, pageHeightToWidth)}
+          {@const lineRects = highlightLineRects(highlight.anchor.rects, pageHeightToWidth)}
           {#each lineRects as rect, index}
             <button
               type="button"
@@ -412,10 +413,10 @@
             ></button>
           {/each}
         {/each}
-        {#if freehandHighlights.some((h) => h.strokes?.some((s) => (s.style ?? 'highlighter') === 'highlighter')) || (draftPoints.length > 0 && drawStyle === 'highlighter')}
+        {#if freehandHighlights.some((h) => h.anchor.strokes?.some((s) => (s.style ?? 'highlighter') === 'highlighter')) || (draftPoints.length > 0 && drawStyle === 'highlighter')}
           <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>
             {#each freehandHighlights as highlight (highlight.id)}
-              {#each highlight.strokes ?? [] as stroke, index}
+              {#each highlight.anchor.strokes ?? [] as stroke, index}
                 {#if (stroke.style ?? 'highlighter') === 'highlighter'}
                   {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
                   {@const strokeWidth = stroke.width * shortEdge}
@@ -468,11 +469,11 @@
         {/if}
       </div>
       <div class="textLayer" bind:this={text}></div>
-      {#if freehandHighlights.some((h) => h.strokes?.some((s) => s.style === 'pen')) || (draftPoints.length > 0 && drawStyle === 'pen')}
+      {#if freehandHighlights.some((h) => h.anchor.strokes?.some((s) => s.style === 'pen')) || (draftPoints.length > 0 && drawStyle === 'pen')}
         <div class="ink-layer">
           <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>
             {#each freehandHighlights as highlight (highlight.id)}
-              {#each highlight.strokes ?? [] as stroke, index}
+              {#each highlight.anchor.strokes ?? [] as stroke, index}
                 {#if stroke.style === 'pen'}
                   {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
                   {@const strokeWidth = stroke.width * shortEdge}

@@ -46,6 +46,7 @@ export interface ExtensionApi {
       message: unknown,
       options?: { frameId?: number },
     ): Promise<Response>;
+    readonly onRemoved: ExtensionEvent<(tabId: number) => void>;
     readonly onUpdated: ExtensionEvent<
       (
         tabId: number,

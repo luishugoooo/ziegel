@@ -383,7 +383,9 @@ for (const worktree of [false, true]) {
 }
 
 test('originating highlight edits are targeted and remote highlight and text updates apply independently', async () => {
-  const source = await manager.addSource({ title: 'A Paper' });
+  const localFilePath = join(scratch, 'highlight.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({ localFilePath, title: 'A Paper' });
   const { path } = await manager.ensureLinkedNote(source.id);
   const snapshot = await enable();
   const cloneRoot = join(scratch, 'second-project');
@@ -406,10 +408,14 @@ test('originating highlight edits are targeted and remote highlight and text upd
     },
   });
   const highlight = await manager.addHighlight(source.id, {
-    page: 1,
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
+    },
     text: 'A portion of the text',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
   });
   const firstDoc = await textReplica(path);
   expect(firstDoc.text.toString()).toContain(
@@ -545,12 +551,21 @@ test('reconciles offline duplicate sources and citekey collisions during remote 
 });
 
 test('missing references.bib does not erase offline note edits, empty text files project, and unlinked highlights stay unlinked', async () => {
-  const source = await manager.addSource({ title: 'Regression Study' });
+  const localFilePath = join(scratch, 'highlight.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({
+    localFilePath,
+    title: 'Regression Study',
+  });
   const highlight = await manager.addHighlight(source.id, {
-    page: 1,
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
     text: 'Quoted text',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
   });
   const notePath = `notes/${source.citekey}.md`;
   // Unlink the highlight block from the note, then edit the PDF highlight.
@@ -614,15 +629,22 @@ test('scoped crash recovery repairs only journaled paths and preserves unrelated
 });
 
 test('duplicate-source reconciliation rewrites highlight links in an inherited retained note', async () => {
+  const localFilePath = join(scratch, 'highlight.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
   const losing = await manager.addSource({
+    localFilePath,
     title: 'Shared Study',
     doi: '10.1000/inherited-note',
   });
   const hl = await manager.addHighlight(losing.id, {
-    page: 2,
+    attachmentSha256: losing.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
     text: 'Key finding',
     color: 'amber',
-    rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
   });
   const { path } = await manager.ensureLinkedNote(losing.id);
   await enable();
@@ -636,6 +658,60 @@ test('duplicate-source reconciliation rewrites highlight links in an inherited r
   });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   const content = await readFile(join(root, path), 'utf8');
-  expect(content).toContain(`ziegel://source/000-winner?page=2&hl=${hl.id}`);
+  expect(content).toContain(`ziegel://source/000-winner?hl=${hl.id}`);
   expect(content).not.toContain(`ziegel://source/${losing.id}?`);
+});
+
+test('registers a snapshot blob before publishing its source and removes the last detached reference', async () => {
+  await enable();
+  const file = join(scratch, 'observation.html');
+  await writeFile(
+    file,
+    '<!doctype html><title>Observation</title><p>Field notes</p>',
+  );
+  const result = await manager.importAttachmentFromPath(file);
+  if (result.status !== 'imported' || !result.source.attachment)
+    throw new Error('Expected a new snapshot source with an attachment');
+  const { attachment } = result.source;
+  const source = await manager.updateSource(result.source.id, {
+    doi: '10.1234/first',
+  });
+  const initial = projectMetadata(active().meta);
+  const entry = initial.entries.find(({ path }) => path === attachment.path);
+  expect(
+    initial.project.sources.find(({ id }) => id === source.id)?.attachment,
+  ).toEqual(attachment);
+  expect(entry).toMatchObject({ kind: 'blob', blobId: attachment.sha256 });
+  if (!entry) throw new Error('Expected a manifest entry');
+  expect(await readFile(await storage.blobPath(attachment.sha256))).toEqual(
+    await readFile(join(root, attachment.path)),
+  );
+
+  const remote = replica();
+  const secondId = 'second-snapshot-source';
+  remote.setSource({
+    ...source,
+    id: secondId,
+    title: 'Second snapshot source',
+    citekey: 'secondSnapshot',
+    doi: '10.1234/second',
+  });
+  remote.setSourceDocuments(secondId, { attachmentDocId: entry.docId });
+  await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
+
+  await manager.detachAttachment(source.id);
+  const shared = projectMetadata(active().meta);
+  expect(
+    shared.project.sources.find(({ id }) => id === secondId)?.attachment,
+  ).toEqual(attachment);
+  expect(shared.entries.some(({ docId }) => docId === entry.docId)).toBe(true);
+
+  await manager.detachAttachment(secondId);
+  const detached = projectMetadata(active().meta);
+  expect(
+    detached.project.sources.find(({ id }) => id === secondId)?.attachment,
+  ).toBeUndefined();
+  expect(detached.entries.some(({ path }) => path === attachment.path)).toBe(
+    false,
+  );
 });

@@ -1,17 +1,17 @@
 import type {
+  AttachmentImportResult,
   Collection,
   ConnectorStatusResponse,
   GraphImportPayload,
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
-  PdfHighlight,
-  PdfImportResult,
   ProjectCitationGraph,
   ProjectData,
   ProjectRegistryEntry,
   SemanticPdfIndex,
   SemanticSearchHit,
+  SourceHighlight,
   SourceItem,
   TypstAssetSummary,
   TypstDiagnostic,
@@ -82,23 +82,68 @@ export type SourceFields = Omit<
   | 'citekey'
   | 'createdAt'
   | 'updatedAt'
-  | 'pdfPath'
-  | 'pdfSha256'
+  | 'attachment'
   | 'notePath'
   | 'highlights'
 >;
 export type SourceUpdateFields = Partial<SourceFields> & { citekey?: string };
 export type SourceInput = Partial<SourceFields> & {
   title: string;
-  localPdfPath?: string;
+  localFilePath?: string;
   pdfUrl?: string;
 };
 export type HighlightInput = Omit<
-  PdfHighlight,
+  SourceHighlight,
   'id' | 'sourceId' | 'createdAt' | 'updatedAt'
 >;
-export type HighlightIdentity = Pick<PdfHighlight, 'id' | 'createdAt'>;
+export type HighlightUpdateFields = Partial<
+  Pick<SourceHighlight, 'color' | 'annotation' | 'text' | 'section'>
+>;
+export type HighlightIdentity = Pick<SourceHighlight, 'id' | 'createdAt'>;
 export type CollectionInput = Pick<Collection, 'name' | 'parentId'>;
+
+export interface ReaderTocItem {
+  id: string;
+  label: string;
+  sectionIndex: number;
+  fragment?: string;
+  level: number;
+  children?: ReaderTocItem[];
+}
+
+export interface ReaderSectionSummary {
+  index: number;
+  href: string;
+  title?: string;
+}
+
+export interface ReaderManifest {
+  kind: 'epub' | 'snapshot';
+  attachmentSha256: string;
+  title?: string;
+  sectionCount: number;
+  sections: ReaderSectionSummary[];
+  toc: ReaderTocItem[];
+}
+
+export interface ReaderSectionContent {
+  attachmentSha256: string;
+  sectionIndex: number;
+  href: string;
+  title?: string;
+  /** Sanitized self-contained HTML document ready for sandboxed iframe srcdoc. */
+  html: string;
+  /** Canonical plain text matching the DOM walker used for search and anchoring. */
+  canonicalText: string;
+}
+
+export interface ReaderSearchHit {
+  sectionIndex: number;
+  sectionTitle?: string;
+  start: number;
+  end: number;
+  excerpt: string;
+}
 
 export interface TypstExportResult {
   success: boolean;
@@ -323,7 +368,7 @@ export interface PdfFetchStatusEvent {
   openUrl?: string;
 }
 
-export interface ImportPdfOptions {
+export interface ImportAttachmentOptions {
   collectionId?: string;
   forceDuplicate?: boolean;
   replaceSourceId?: string;
@@ -533,8 +578,10 @@ export interface ZiegelApi {
     copyFromProject(
       input: CopySourcesFromProjectInput,
     ): Promise<CopySourcesFromProjectResult>;
-    add(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
-    addReference(input: Omit<SourceInput, 'localPdfPath'>): Promise<SourceItem>;
+    add(input: Omit<SourceInput, 'localFilePath'>): Promise<SourceItem>;
+    addReference(
+      input: Omit<SourceInput, 'localFilePath'>,
+    ): Promise<SourceItem>;
     findPdf(id: string, projectId: string): Promise<PdfFetchStatusEvent>;
     openInBrowser(
       id: string,
@@ -543,21 +590,31 @@ export interface ZiegelApi {
     update(id: string, changes: SourceUpdateFields): Promise<SourceItem>;
     delete(id: string): Promise<void>;
     lookup(input: string): Promise<MetadataLookupResult | null>;
-    importPdf(): Promise<SourceItem | null>;
-    importPdfs(collectionId?: string): Promise<PdfImportResult[]>;
-    importPdfPaths(
+    importFiles(collectionId?: string): Promise<AttachmentImportResult[]>;
+    importFilePaths(
       paths: string[],
-      options?: ImportPdfOptions,
-    ): Promise<PdfImportResult[]>;
+      options?: ImportAttachmentOptions,
+    ): Promise<AttachmentImportResult[]>;
     consolidate(id: string): Promise<MetadataConsolidationResult | null>;
-    attachPdf(id: string): Promise<SourceItem | null>;
-    detachPdf(id: string): Promise<SourceItem>;
+    attachFile(id: string): Promise<SourceItem | null>;
+    detachAttachment(id: string): Promise<SourceItem>;
     ensureLinkedNote(
       sourceId: string,
     ): Promise<{ path: string; source: SourceItem }>;
     readPdf(id: string): Promise<Uint8Array | null>;
-    openPdfExternal(id: string): Promise<void>;
-    revealPdf(id: string): Promise<void>;
+    getReaderManifest(id: string): Promise<ReaderManifest | null>;
+    readReaderSection(
+      id: string,
+      sectionIndex: number,
+      expectedSha256?: string,
+    ): Promise<ReaderSectionContent | null>;
+    searchReaderDocument(
+      id: string,
+      query: string,
+      expectedSha256?: string,
+    ): Promise<ReaderSearchHit[]>;
+    openAttachmentExternal(id: string): Promise<void>;
+    revealAttachment(id: string): Promise<void>;
   };
   semantic: {
     checkAvailability(): Promise<NoscoAvailability>;
@@ -604,12 +661,12 @@ export interface ZiegelApi {
       sourceId: string,
       input: HighlightInput,
       restore?: HighlightIdentity,
-    ): Promise<PdfHighlight>;
+    ): Promise<SourceHighlight>;
     update(
       sourceId: string,
       id: string,
-      changes: Partial<HighlightInput>,
-    ): Promise<PdfHighlight>;
+      changes: HighlightUpdateFields,
+    ): Promise<SourceHighlight>;
     delete(sourceId: string, id: string): Promise<void>;
   };
   notes: {

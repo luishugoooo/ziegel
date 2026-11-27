@@ -4,6 +4,7 @@ import { copyFile, mkdir, readdir, rm, rmdir } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { generateBibtex } from '@ziegel/shared';
 import {
+  attachmentKindForPath,
   foldedName,
   isLogicalName,
   isManifestPath,
@@ -54,7 +55,7 @@ export function syncFileKind(path: string): 'text' | 'blob' | undefined {
   if (path.startsWith('typst/')) return ext === '.typ' ? 'text' : 'blob';
   if (path.startsWith('notes/') && ext === '.md') return 'text';
   if (/^notes\/assets\/[^/]+$/.test(path) && ext === '.png') return 'blob';
-  if (/^sources\/[^/]+$/.test(path) && ext === '.pdf') return 'blob';
+  if (attachmentKindForPath(path)) return 'blob';
 }
 
 export async function scanSyncPaths(root: string, cleanTemps = false) {
@@ -253,7 +254,8 @@ export class ProjectProjector {
                 next: blobId,
               };
               if (path.startsWith('typst/')) typstChanged = true;
-              if (path.startsWith('sources/')) updatedPdfHashes.add(blobId);
+              if (attachmentKindForPath(path) === 'pdf')
+                updatedPdfHashes.add(blobId);
             }
             track(path, { kind, docId, sha256: blobId });
           }
@@ -292,13 +294,13 @@ export class ProjectProjector {
                 delete source.notePath;
               });
           }
-          if (source.pdfPath) {
-            const path = source.pdfPath;
-            if (syncFileKind(path) !== 'blob') delete source.pdfPath;
+          if (source.attachment) {
+            const path = source.attachment.path;
+            if (syncFileKind(path) !== 'blob') delete source.attachment;
             else
               await syncPath(root, path).catch((error) => {
                 quarantine('source', source.id, error);
-                delete source.pdfPath;
+                delete source.attachment;
               });
           }
           await write(path, () => syncPath(root, path), canonicalJson(source), {
@@ -358,7 +360,7 @@ export class ProjectProjector {
           if (file.kind === 'text' && path.startsWith('notes/'))
             updatedNotes.push({ path, content: null });
           if (path.startsWith('typst/')) typstChanged = true;
-          if (file.kind === 'blob' && path.startsWith('sources/'))
+          if (file.kind === 'blob' && attachmentKindForPath(path) === 'pdf')
             updatedPdfHashes.add(file.sha256);
         } catch (error) {
           quarantine('manifest', file.docId ?? path, error);

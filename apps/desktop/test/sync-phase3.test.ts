@@ -139,12 +139,21 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
       // Signed in + linked -> highlight author attribution works
       const author = await sync.getHighlightAuthor();
       expect(author).toEqual({ id: 'user-ada', name: 'Ada Lovelace' });
-      const source = await manager.addSource({ title: 'Analytical Engine' });
+      const localFilePath = join(projectDir, 'highlight.pdf');
+      await writeFile(localFilePath, '%PDF-1.7\n');
+      const source = await manager.addSource({
+        localFilePath,
+        title: 'Analytical Engine',
+      });
       const highlight = await manager.addHighlight(source.id, {
-        page: 1,
+        attachmentSha256: source.attachment?.sha256 ?? '',
+        anchor: {
+          kind: 'pdf',
+          page: 1,
+          rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
+        },
         text: 'We may say most aptly',
         color: 'amber',
-        rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
         author,
       });
       expect(highlight.author).toEqual({

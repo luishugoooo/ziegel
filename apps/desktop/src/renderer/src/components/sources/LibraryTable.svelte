@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { attachmentLabel } from '@ziegel/shared';
   import type { SourceItem } from '@ziegel/shared';
   import { untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
-  import { ArrowDown, ArrowUp, BookOpen, NotebookText, Pencil } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, BookOpen, Globe, NotebookText, Pencil } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
   import { authorName, collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -102,7 +103,7 @@
                       event.dataTransfer.effectAllowed = 'copy';
                       event.dataTransfer.setData('application/x-ziegel-source', row.source.id);
                     }
-                    if (row.source.pdfPath) {
+                    if (row.source.attachment?.path) {
                       startNativeFileDrag(event, { kind: 'source', sourceId: row.source.id }, {
                         onError: (error) => workbench.notify(errorMessage(error), 'error'),
                       });
@@ -135,7 +136,7 @@
                   <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
                   <td>
                     <div class="flex items-center gap-0.5" data-row-actions>
-                      <Button size="compact" title="Open PDF" aria-label="Open PDF" disabled={!row.source.pdfPath} onclick={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}><BookOpen size={12} strokeWidth={1.75} /></Button>
+                      <Button size="compact" title={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} aria-label={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} disabled={!row.source.attachment?.path} onclick={() => workbench.openTab({ kind: 'reader', sourceId: row.source.id })}>{#if row.source.attachment?.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if}</Button>
                       <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
                       <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
                     </div>
@@ -145,10 +146,10 @@
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Content class={menuSurface}>
-                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => workbench.openTab({ kind: 'pdf', sourceId: row.source.id })}>Open PDF</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => workbench.openTab({ kind: 'reader', sourceId: row.source.id })}>{row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'}</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
-                <ContextMenu.Item class={menuItem} disabled={!row.source.pdfPath} onSelect={() => void workbench.run(() => window.ziegel.sources.revealPdf(row.source.id))}>Reveal in folder</ContextMenu.Item>
+                <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => void workbench.run(() => window.ziegel.sources.revealAttachment(row.source.id))}>Reveal in folder</ContextMenu.Item>
                 <ContextMenu.Separator class="my-1 h-px bg-border" />
                 <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteSource(row.source)}>Delete source…</ContextMenu.Item>
               </ContextMenu.Content>

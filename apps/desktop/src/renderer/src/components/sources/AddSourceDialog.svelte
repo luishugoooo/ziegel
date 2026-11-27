@@ -3,10 +3,11 @@
 </script>
 
 <script lang="ts">
+  import { attachmentLabel } from '@ziegel/shared';
   import { detectDuplicateOrPreprint, parseBibtex, type SourceItem } from '@ziegel/shared';
   import { Tabs } from 'bits-ui';
   import { FileUp } from 'lucide-svelte';
-  import { extractPdfPaths, hasPdfFiles } from '../../lib/pdf-drop';
+  import { extractAttachmentPaths, hasAttachmentFiles } from '../../lib/pdf-drop';
   import { authorYear, collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -52,11 +53,11 @@
   let includeHighlights = $state(true);
   let includeNote = $state(true);
   let includeDuplicates = $state(false);
-  let destinationHashes = $derived(new Set(destinationSources.map(({ pdfSha256 }) => pdfSha256).filter(Boolean)));
+  let destinationHashes = $derived(new Set(destinationSources.map(({ attachment }) => attachment?.sha256).filter(Boolean)));
   let sourceRows = $derived(
     (loadedProject && loadedProject.id === selectedProjectId ? loadedProject.sources : []).map((source) => ({
       source,
-      duplicate: (!!source.pdfSha256 && destinationHashes.has(source.pdfSha256)) ||
+      duplicate: (!!source.attachment?.sha256 && destinationHashes.has(source.attachment?.sha256)) ||
         detectDuplicateOrPreprint(source, destinationSources) !== null,
     })),
   );
@@ -221,21 +222,21 @@
     if (!busy && identifier.trim()) void perform(lookup);
   }
 
-  function importPdfs(paths?: string[]) {
+  function importFiles(paths?: string[]) {
     const collectionId = collection || undefined;
     open = false;
-    if (paths) void workbench.importPdfPaths(paths, { collectionId });
-    else void workbench.importPdfsDialog(collectionId);
+    if (paths) void workbench.importFilePaths(paths, { collectionId });
+    else void workbench.importFilesDialog(collectionId);
   }
 
   function handleFileDrag(event: DragEvent) {
-    if (!open || !hasPdfFiles(event.dataTransfer) ||
+    if (!open || !hasAttachmentFiles(event.dataTransfer) ||
       !(event.target instanceof Element && event.target.closest('.ziegel-add-source'))) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type !== 'drop' || busy) return;
-    const paths = extractPdfPaths(event.dataTransfer);
-    if (paths.length) importPdfs(paths);
+    const paths = extractAttachmentPaths(event.dataTransfer);
+    if (paths.length) importFiles(paths);
   }
 </script>
 
@@ -317,7 +318,7 @@
                           <span class="truncate text-xs" title={source.title}>{source.title}</span>
                           <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
                             <span>{authorYear(source)}</span>
-                            {#if source.pdfPath}<span>PDF</span>{/if}
+                            {#if source.attachment}<span>{attachmentLabel(source.attachment.kind)}</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
                             {#if source.notePath}<span>Note</span>{/if}
                             {#if duplicate}<span class="text-ziegel-warning">Already in project</span>{/if}
@@ -345,8 +346,8 @@
       </div>
       {#if error}<p role="alert" class="text-xs text-destructive">{error}</p>{/if}
       <div class="flex items-center justify-between gap-2">
-        <Button disabled={busy} onclick={() => importPdfs()}>
-          <FileUp size={14} strokeWidth={1.75} /> Import PDFs…
+        <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => importFiles()}>
+          <FileUp size={14} strokeWidth={1.75} /> Import files…
         </Button>
         {#if mode === 'project'}
           <Button type="submit" variant="default" disabled={!canCopy}>

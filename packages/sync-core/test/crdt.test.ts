@@ -2,8 +2,10 @@ import { expect, test } from 'bun:test';
 import { buildHighlightLink, formatHighlightBlock } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
+  attachmentKindForPath,
   isLogicalName,
   isManifestPath,
+  isSupportedAppSchema,
   MetaCrdtDoc,
   mergeOfflineSources,
   projectMetadata,
@@ -216,7 +218,11 @@ test('Myers ingestion preserves unchanged CRDT ranges across Unicode edits', () 
 });
 
 test('offline duplicates merge transitively with note text, author and collection assignments', () => {
-  const pdfSha256 = 'a'.repeat(64);
+  const attachment = {
+    kind: 'pdf',
+    path: 'sources/paper.pdf',
+    sha256: 'a'.repeat(64),
+  } as const;
   const papers = [
     source('a', {
       title: 'Unique A',
@@ -229,12 +235,12 @@ test('offline duplicates merge transitively with note text, author and collectio
       doi: 'https://doi.org/10.1234/SAMPLE',
       notePath: 'notes/b.md',
       tags: ['tag'],
-      pdfSha256,
+      attachment,
       highlights: [{ ...highlight, sourceId: 'b' }],
     }),
     source('c', {
       title: 'Unique C',
-      pdfSha256,
+      attachment,
       arxivId: '2401.12345v1',
       collectionIds: ['two'],
     }),
@@ -268,7 +274,7 @@ test('offline duplicates merge transitively with note text, author and collectio
     noteCollectionIds: ['drafts', 'ideas'],
   });
   expect(merged.notes.get('notes/a.md')?.text).toContain(
-    buildHighlightLink('a', 1, highlight.id),
+    buildHighlightLink('a', highlight.id),
   );
   expect(merged.notes.has('notes/b.md')).toBe(false);
   expect(merged.renames).toEqual([
@@ -306,4 +312,178 @@ test('platform-agnostic package sources have no Node or Electron imports', async
       expect(text).not.toMatch(/['"](?:node:|electron(?:[/ '"]))/);
     }
   }
+});
+
+test('schema v2 projects attachment blobs and validates each kind of highlight after replication', () => {
+  const quote = { exact: 'A quote', prefix: '', suffix: '', start: 0, end: 7 };
+  const anchors = [
+    highlight.anchor,
+    { kind: 'epub', sectionIndex: 2, spineHref: 'text/chapter.xhtml', quote },
+    { kind: 'snapshot', sectionIndex: 0, quote },
+  ] as const;
+  const filenames = ['paper.pdf', 'book.epub', 'page.html'];
+  const root = { path: 'sources', docId: 'sources', kind: 'folder' } as const;
+  const files = anchors.map((_, i) => ({
+    path: `sources/${filenames[i]}`,
+    docId: `file-${i}`,
+    kind: 'blob' as const,
+    blobId: String(i).repeat(64),
+  }));
+  const sources = anchors.map((anchor, i) =>
+    source(`source-${i}`, {
+      attachment: {
+        kind: anchor.kind,
+        path: files[i].path,
+        sha256: highlight.attachmentSha256,
+      },
+      highlights: [
+        { ...highlight, id: `valid-${i}`, sourceId: `source-${i}`, anchor },
+      ],
+    }),
+  );
+  const doc = MetaCrdtDoc.bootstrap({ ...project, sources }, [root, ...files]);
+  for (const [i, source] of sources.entries()) {
+    const { anchor } = source.highlights[0];
+    const invalidAnchor =
+      anchor.kind === 'pdf'
+        ? { ...anchor, page: 0 }
+        : anchor.kind === 'epub'
+          ? { ...anchor, spineHref: '../chapter.xhtml' }
+          : { ...anchor, sectionIndex: 1 };
+    doc.setHighlight({
+      ...source.highlights[0],
+      id: `invalid-${i}`,
+      anchor: invalidAnchor,
+    });
+  }
+  expect(doc.appSchemaVersion).toBe(2);
+  expect(isSupportedAppSchema(2)).toBe(true);
+  for (const version of [1, 3, '2', undefined])
+    expect(isSupportedAppSchema(version)).toBe(false);
+  const replica = new MetaCrdtDoc();
+  replica.import(doc.exportSnapshot());
+  const projected = projectMetadata(replica);
+  expect(projected.project.sources).toEqual(
+    sources.map((source, i) => ({
+      ...source,
+      attachment: { ...source.attachment, sha256: files[i].blobId },
+    })),
+  );
+  expect(projected.warnings.map(({ id }) => id)).toEqual([
+    'invalid-0',
+    'invalid-1',
+    'invalid-2',
+  ]);
+});
+
+test('source attachment references follow conflict suffixes and reject malformed targets', () => {
+  const hash = 'a'.repeat(64);
+  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const root = doc.createManifestEntry({
+    docId: 'sources',
+    kind: 'folder',
+    name: 'sources',
+  });
+  const folder = doc.createManifestEntry(
+    { docId: 'folder', kind: 'folder', name: 'nested' },
+    root,
+  );
+  for (const [docId, name, parent] of [
+    ['first', 'Book.epub', root],
+    ['second', 'book.epub', root],
+    ['nested', 'book.epub', folder],
+    ['wrong-extension', 'page.htm', root],
+  ] as const) {
+    doc.createManifestEntry(
+      { docId, name, kind: 'blob', blobId: hash },
+      parent,
+    );
+  }
+  for (const id of [
+    'second',
+    'nested',
+    'wrong-extension',
+    'folder',
+    'missing',
+    'unlinked',
+  ]) {
+    doc.setSource(
+      source(id, {
+        attachment: { kind: 'pdf', path: 'sources/fake.pdf', sha256: hash },
+      }),
+    );
+    if (id !== 'unlinked') doc.setSourceDocuments(id, { attachmentDocId: id });
+  }
+  const projected = projectMetadata(doc);
+  for (const source of projected.project.sources) {
+    expect(source.attachment).toEqual(
+      source.id === 'second'
+        ? { kind: 'epub', path: 'sources/book~second.epub', sha256: hash }
+        : undefined,
+    );
+  }
+  expect(projected.warnings.map(({ id }) => id)).toEqual([
+    'folder',
+    'missing',
+    'nested',
+    'wrong-extension',
+  ]);
+  for (const path of [
+    'sources/CON.pdf',
+    'sources/sub/page.html',
+    'sources/.epub',
+    'notes/book.epub',
+  ])
+    expect(attachmentKindForPath(path)).toBeUndefined();
+});
+
+test('offline merge retains attachment conflicts and merges an unambiguous ISBN duplicate', () => {
+  const fields = {
+    title: 'Shared Title',
+    doi: '10.1234/conflict',
+    isbn: '978-0-14-032872-1',
+  };
+  const first = source('a', {
+    ...fields,
+    attachment: { kind: 'pdf', path: 'sources/a.pdf', sha256: 'a'.repeat(64) },
+    notePath: 'notes/a.md',
+    highlights: [highlight],
+  });
+  const second = source('b', {
+    ...fields,
+    attachment: { kind: 'pdf', path: 'sources/b.pdf', sha256: 'b'.repeat(64) },
+    notePath: 'notes/b.md',
+    highlights: [
+      {
+        ...highlight,
+        id: 'second',
+        sourceId: 'b',
+        attachmentSha256: 'b'.repeat(64),
+      },
+    ],
+  });
+  const ambiguous = source('c', fields);
+  const notes = new Map([
+    ['notes/a.md', { text: 'First edition', noteCollectionIds: [] }],
+    ['notes/b.md', { text: 'Second edition', noteCollectionIds: [] }],
+  ]);
+  const result = mergeOfflineSources([ambiguous, second, first], notes);
+  expect(result.sources.map(({ id }) => id)).toEqual(['a', 'b', 'c']);
+  expect(result.notes).toEqual(notes);
+  expect(result.sources.map(({ highlights }) => highlights)).toEqual([
+    first.highlights,
+    second.highlights,
+    [],
+  ]);
+  const isbnOnly = source('d', {
+    title: 'Different Title',
+    isbn: '9780140328721',
+  });
+  expect(mergeOfflineSources([first, isbnOnly]).mergedSourceIds.get('d')).toBe(
+    'a',
+  );
+  expect(
+    mergeOfflineSources([first, { ...isbnOnly, isbn: '9780140328722' }])
+      .mergedSourceIds.size,
+  ).toBe(0);
 });

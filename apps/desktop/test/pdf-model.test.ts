@@ -148,6 +148,9 @@ describe('freehand highlight geometry', () => {
 
   it('hit-tests stroke paths accurately without matching empty interiors', () => {
     const squareLoop = {
+      kind: 'pdf' as const,
+      page: 1,
+      rects: [],
       strokes: [
         {
           points: [

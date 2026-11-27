@@ -457,6 +457,12 @@ footer {
   background: var(--accent);
 }
 
+#snapshot-fallback {
+  width: 100%;
+  margin-top: 8px;
+}
+
+#snapshot-fallback[hidden],
 .primary-button[hidden],
 .saved[hidden] {
   display: none;

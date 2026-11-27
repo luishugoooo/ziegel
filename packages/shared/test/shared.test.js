@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import {
+  attachmentKindForFilePath,
   buildHighlightLink,
+  buildPageLink,
   createSourceNoteTemplate,
   extractArxivId,
   extractDoi,
@@ -10,6 +12,9 @@ import {
   generateBibtex,
   generateCitekey,
   isFreehandHighlight,
+  isValidHighlightAnchor,
+  isValidSourceAttachment,
+  isValidSourceHighlight,
   parseBibtex,
   parseZiegelLink,
   removeHighlightFromMarkdown,
@@ -20,11 +25,13 @@ import {
   resolveUrl,
   sanitizeCitekey,
   shouldSyncHighlightToNote,
+  storedAttachmentKindForPath,
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 
 const timestamp = '2026-11-20T12:00:00Z';
+const sha = 'a'.repeat(64);
 const source = {
   id: 'paper',
   citekey: 'vaswani2017attention',
@@ -35,6 +42,7 @@ const source = {
   venue: 'NeurIPS',
   tags: [],
   collectionIds: [],
+  attachment: { kind: 'pdf', path: 'sources/paper.pdf', sha256: sha },
   highlights: [],
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -42,11 +50,15 @@ const source = {
 const highlight = {
   id: 'selection',
   sourceId: 'paper',
-  page: 3,
+  attachmentSha256: sha,
+  anchor: {
+    kind: 'pdf',
+    page: 3,
+    rects: [{ x: 0.25, y: 0.4, width: 0.5, height: 0.02 }],
+  },
   text: 'First line\n\nSecond paragraph.',
   annotation: 'Compare this with the baseline.',
   color: 'ziegel',
-  rects: [{ x: 0.25, y: 0.4, width: 0.5, height: 0.02 }],
   createdAt: timestamp,
   updatedAt: timestamp,
 };
@@ -164,31 +176,125 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
   ]);
 });
 
-test('Ziegel links round trip escaped IDs and validate page numbers', () => {
-  expect(buildHighlightLink('paper', 3, 'selection')).toBe(
-    'ziegel://source/paper?page=3&hl=selection',
+test('Ziegel links round trip escaped IDs and validate highlight/page links', () => {
+  expect(buildHighlightLink('paper', 'selection')).toBe(
+    'ziegel://source/paper?hl=selection',
   );
+  expect(buildPageLink('paper', 3)).toBe('ziegel://source/paper?page=3');
   expect(
-    parseZiegelLink(buildHighlightLink('Source / α', 2, 'mark & (1)')),
+    parseZiegelLink(buildHighlightLink('Source / α', 'mark & (1)')),
   ).toEqual({
     sourceId: 'Source / α',
-    page: 2,
     highlightId: 'mark & (1)',
   });
   expect(parseZiegelLink('ziegel://source/paper?page=1')).toEqual({
     sourceId: 'paper',
     page: 1,
   });
+  expect(parseZiegelLink('ziegel://source/paper?page=2&hl=mark')).toEqual({
+    sourceId: 'paper',
+    page: 2,
+    highlightId: 'mark',
+  });
   for (const url of [
     'https://source/paper?page=1',
     'ziegel://source/a/b?page=1',
     'ziegel://source/%A0?page=1',
-    'ziegel://source/paper?hl=h',
+    'ziegel://source/paper?',
     'ziegel://source/paper?page=0',
     'ziegel://source/paper?page=2.1',
     'ziegel://source/paper?page=9007199254740993',
   ])
     expect(parseZiegelLink(url)).toBeNull();
+});
+
+test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors', () => {
+  expect(storedAttachmentKindForPath('sources/paper.pdf')).toBe('pdf');
+  expect(storedAttachmentKindForPath('sources/book.epub')).toBe('epub');
+  expect(storedAttachmentKindForPath('sources/page.html')).toBe('snapshot');
+  expect(storedAttachmentKindForPath('sources/page.htm')).toBeUndefined();
+  expect(storedAttachmentKindForPath('sources/sub/book.epub')).toBeUndefined();
+  expect(attachmentKindForFilePath('/tmp/article.HTM')).toBe('snapshot');
+  expect(
+    isValidSourceAttachment({
+      kind: 'epub',
+      path: 'sources/book.epub',
+      sha256: sha,
+    }),
+  ).toBe(true);
+  expect(
+    isValidSourceAttachment({
+      kind: 'pdf',
+      path: 'sources/book.epub',
+      sha256: sha,
+    }),
+  ).toBe(false);
+
+  const epubHighlight = {
+    id: 'hl-epub',
+    sourceId: 'book',
+    attachmentSha256: sha,
+    anchor: {
+      kind: 'epub',
+      sectionIndex: 2,
+      spineHref: 'OEBPS/ch3.xhtml',
+      quote: {
+        exact: 'repeated phrase',
+        prefix: 'before ',
+        suffix: ' after',
+        start: 10,
+        end: 25,
+      },
+    },
+    text: 'repeated phrase',
+    section: 'Chapter Three',
+    color: 'sage',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const snapshotHighlight = {
+    id: 'hl-snap',
+    sourceId: 'web',
+    attachmentSha256: sha,
+    anchor: {
+      kind: 'snapshot',
+      sectionIndex: 0,
+      quote: {
+        exact: 'quoted text',
+        prefix: '',
+        suffix: '',
+        start: 0,
+        end: 11,
+      },
+    },
+    text: 'quoted text',
+    color: 'amber',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  expect(isValidSourceHighlight(highlight, 'paper')).toBe(true);
+  expect(isValidSourceHighlight(epubHighlight, 'book')).toBe(true);
+  expect(isValidSourceHighlight(snapshotHighlight, 'web')).toBe(true);
+  expect(
+    isValidHighlightAnchor({
+      kind: 'epub',
+      sectionIndex: 0,
+      spineHref: '../secret.xhtml',
+      quote: snapshotHighlight.anchor.quote,
+    }),
+  ).toBe(false);
+  expect(formatHighlightBlock(epubHighlight)).toContain(
+    '[Chapter Three](ziegel://source/book?hl=hl-epub)',
+  );
+  expect(
+    formatHighlightBlock({ ...epubHighlight, section: undefined }),
+  ).toContain('[Chapter 3](ziegel://source/book?hl=hl-epub)');
+  expect(formatHighlightBlock(snapshotHighlight)).toContain(
+    '[Webpage](ziegel://source/web?hl=hl-snap)',
+  );
+  expect(
+    formatHighlightBlock({ ...snapshotHighlight, section: 'Overview' }),
+  ).toContain('[Overview](ziegel://source/web?hl=hl-snap)');
 });
 
 test('highlight insertion, replacement and deletion preserve notes and adjacent blocks', () => {
@@ -201,7 +307,7 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
     '> First line\n>\n> Second paragraph.',
   );
   expect(formatHighlightBlock(highlight)).toContain(
-    '[p. 3](ziegel://source/paper?page=3&hl=selection)',
+    '[p. 3](ziegel://source/paper?hl=selection)',
   );
   const inserted = upsertHighlightInMarkdown(note, source, highlight);
   expect(inserted).toBe(
@@ -235,16 +341,21 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
     id: 'freehand-1',
     text: '',
     annotation: undefined,
-    strokes: [
-      {
-        points: [
-          { x: 0.1, y: 0.2 },
-          { x: 0.4, y: 0.25 },
-        ],
-        width: 0.026,
-        style: 'highlighter',
-      },
-    ],
+    anchor: {
+      kind: 'pdf',
+      page: 3,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }],
+      strokes: [
+        {
+          points: [
+            { x: 0.1, y: 0.2 },
+            { x: 0.4, y: 0.25 },
+          ],
+          width: 0.026,
+          style: 'highlighter',
+        },
+      ],
+    },
   };
   expect(isFreehandHighlight(highlight)).toBe(false);
   expect(isFreehandHighlight(freehand)).toBe(true);
@@ -255,7 +366,7 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
   expect(formatHighlightBlock(annotatedFreehand)).toBe(
     [
       '<!-- ziegel:hl:freehand-1 -->',
-      '[p. 3](ziegel://source/paper?page=3&hl=freehand-1)',
+      '[p. 3](ziegel://source/paper?hl=freehand-1)',
       '',
       'Check denominator',
       '<!-- /ziegel:hl:freehand-1 -->',

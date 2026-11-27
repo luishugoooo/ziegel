@@ -369,16 +369,17 @@ test.skipIf(!serverRepo)(
       const collection = await owner.manager.addCollection({ name: 'Methods' });
       const file = join(scratch, 'paper.pdf');
       await writeFile(file, pdf);
-      const source = await owner.manager.addSource({
-        title: 'A Field Study',
-        localPdfPath: file,
-        collectionIds: [collection.id],
+      const imported = await owner.manager.importAttachmentFromPath(file, {
+        collectionId: collection.id,
       });
+      if (imported.status !== 'imported')
+        throw new Error('Expected a new PDF source');
+      const { source } = imported;
       const highlight = await owner.manager.addHighlight(source.id, {
-        page: 1,
+        attachmentSha256: source.attachment?.sha256 ?? '',
+        anchor: { kind: 'pdf', page: 1, rects },
         text: 'First observation',
         color: 'amber',
-        rects,
       });
       const notePath = (await owner.manager.ensureLinkedNote(source.id)).path;
       const originalNote = await owner.manager.readNote(notePath);
@@ -429,9 +430,9 @@ test.skipIf(!serverRepo)(
         expect(await readFile(join(custom, path))).toEqual(
           await readFile(join(root, path)),
         );
-      const pdfPath = source.pdfPath ?? '';
+      const pdfPath = source.attachment?.path ?? '';
       expect(existsSync(join(custom, pdfPath))).toBe(false);
-      expect(await editor.manager.resolvePdfPath(source.id)).toBe(
+      expect(await editor.manager.resolveAttachmentPath(source.id)).toBe(
         join(custom, pdfPath),
       );
       expect(
@@ -443,10 +444,10 @@ test.skipIf(!serverRepo)(
         editor.sync.setOnline(false),
       ]);
       const newerHighlight = await owner.manager.addHighlight(source.id, {
-        page: 1,
+        attachmentSha256: source.attachment?.sha256 ?? '',
+        anchor: { kind: 'pdf', page: 1, rects },
         text: 'Offline highlight',
         color: 'amber',
-        rects,
       });
       await owner.manager.writeTypstFile(
         'typst/main.typ',
@@ -463,11 +464,12 @@ test.skipIf(!serverRepo)(
       const secondFile = join(scratch, 'second.pdf');
       const secondPdf = samplePdf('Second PDF');
       await writeFile(secondFile, secondPdf);
-      const extra = await owner.manager.addSource({
-        title: 'Another Experiment',
-        localPdfPath: secondFile,
-      });
-      const extraPdf = extra.pdfPath ?? '';
+      const secondImport =
+        await owner.manager.importAttachmentFromPath(secondFile);
+      if (secondImport.status !== 'imported')
+        throw new Error('Expected a second PDF source');
+      const { source: extra } = secondImport;
+      const extraPdf = extra.attachment?.path ?? '';
       await editor.sync.setBlobPolicy('offline-all');
       await Promise.all([
         editor.sync.setOnline(true),

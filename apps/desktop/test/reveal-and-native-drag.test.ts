@@ -56,15 +56,15 @@ describe('ProjectManager reveal and drag path resolution', () => {
     const source = await manager.addSource({
       title: 'Attention Is All You Need',
     });
-    await expect(manager.resolvePdfPath(source.id)).rejects.toThrow(
-      'No PDF attached',
+    await expect(manager.resolveAttachmentPath(source.id)).rejects.toThrow(
+      'No file attached',
     );
 
-    const attached = await manager.attachPdf(source.id, samplePdf);
-    expect(attached.pdfPath).toBeTruthy();
-    const resolvedPdf = await manager.resolvePdfPath(source.id);
+    const attached = await manager.attachFile(source.id, samplePdf);
+    expect(attached.attachment?.path).toBeTruthy();
+    const resolvedPdf = await manager.resolveAttachmentPath(source.id);
     expect(resolvedPdf).toBe(
-      join(projectDir, ...(attached.pdfPath as string).split('/')),
+      join(projectDir, ...(attached.attachment?.path ?? '').split('/')),
     );
 
     expect(

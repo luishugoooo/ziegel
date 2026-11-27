@@ -102,12 +102,19 @@ export function pageLabel(
   linkedSourceId?: string,
 ) {
   const source = sources.find((candidate) => candidate.id === link.sourceId);
-  if (!source || source.id === linkedSourceId) return `p. ${link.page}`;
+  const highlight = source?.highlights.find(
+    ({ id }) => id === link.highlightId,
+  );
+  const page =
+    link.page ??
+    (highlight?.anchor.kind === 'pdf' ? highlight.anchor.page : undefined);
+  const location = page ? `p. ${page}` : highlight?.section || 'Highlight';
+  if (!source || source.id === linkedSourceId) return location;
   const name = source.authors[0];
   const reference = [name?.literal || name?.last, source.year]
     .filter(Boolean)
     .join(' ');
-  return reference ? `${reference}, p. ${link.page}` : `p. ${link.page}`;
+  return reference ? `${reference}, ${location}` : location;
 }
 
 export function mergeNote(base: string, draft: string, incoming: string) {

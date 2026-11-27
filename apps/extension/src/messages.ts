@@ -32,6 +32,7 @@ type PopupMessage =
       type: 'ZIEGEL_IMPORT_SOURCE';
       payload: ConnectorImportPayload;
       tabId?: number;
+      captureSnapshot?: boolean;
     };
 
 export function messageType(message: unknown): unknown {
@@ -53,3 +54,10 @@ export function sendPopupMessage<T extends PopupMessage>(
 }
 
 export const pdfChunkBytes = 256 * 1024;
+
+export const snapshotChunkBytes = pdfChunkBytes;
+
+export interface SnapshotTransfer {
+  id: string;
+  size: number;
+}

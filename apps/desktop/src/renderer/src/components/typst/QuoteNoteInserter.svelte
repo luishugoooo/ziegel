@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NoteSummary, PdfHighlight, SourceItem } from '@ziegel/shared';
+  import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { byline } from '../notes/note-markdown';
@@ -21,7 +21,7 @@
     text: string;
     detail?: string;
     source?: SourceItem;
-    highlight?: PdfHighlight;
+    highlight?: SourceHighlight;
     insertion?: string;
     note?: NoteSummary;
   };
@@ -172,7 +172,9 @@
           {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.highlight.annotation}</span>{/if}
           {#if row.detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.detail}</span>{/if}
         </span>
-        {#if row.highlight}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>p. {row.highlight.page}{row.highlight.section ? ` · ${row.highlight.section}` : ''}</span>{/if}
+        {#if row.highlight}
+          {@const page = highlightPage(row.highlight)}
+          <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>{[page ? `p. ${page}` : undefined, row.highlight.section].filter(Boolean).join(' · ')}</span>{/if}
       </button>
     {:else}
       <div class="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground" role="status">

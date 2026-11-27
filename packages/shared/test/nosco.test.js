@@ -286,7 +286,14 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
   ).toBe(true);
   expect(
     detectDuplicateOrPreprint(
-      { doi: 'https://doi.org/10.1234/PAPER', pdfPath: 'new.pdf' },
+      {
+        doi: 'https://doi.org/10.1234/PAPER',
+        attachment: {
+          kind: 'pdf',
+          path: 'sources/new.pdf',
+          sha256: 'a'.repeat(64),
+        },
+      },
       [paper],
     ),
   ).toMatchObject({
@@ -540,7 +547,11 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
     id: 'h',
     section: 'Design',
     text: 'SEMANTIC PDF',
-    page: 2,
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
+    },
   };
   const paper = source('paper', { highlights: [highlight] });
   const indices = {
@@ -628,12 +639,31 @@ test('semantic search index matches scan results through incremental changes', (
   let paper = source('paper', {
     abstract: 'Café theory metadata',
     highlights: [
-      { id: 'h', text: 'Café', annotation: 'theory initial', page: 2 },
+      {
+        id: 'h',
+        text: 'Café',
+        annotation: 'theory initial',
+        anchor: {
+          kind: 'pdf',
+          page: 2,
+          rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
+        },
+      },
     ],
   });
   const other = source('other', {
     abstract: 'Café theory',
-    highlights: [{ id: 'other-h', text: 'Café theory', page: 4 }],
+    highlights: [
+      {
+        id: 'other-h',
+        text: 'Café theory',
+        anchor: {
+          kind: 'pdf',
+          page: 4,
+          rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
+        },
+      },
+    ],
   });
   let pdf = index({
     header: { abstract_text: 'Café theory PDF' },
@@ -715,7 +745,23 @@ test('semantic search index matches scan results through incremental changes', (
     ...paper,
     title: 'Updated paper',
     abstract: 'Café theory revised',
-    highlights: [{ id: 'new', text: 'Café theory revised' }],
+    highlights: [
+      {
+        id: 'new',
+        text: 'Café theory revised',
+        anchor: {
+          kind: 'snapshot',
+          sectionIndex: 0,
+          quote: {
+            exact: 'Café theory revised',
+            prefix: '',
+            suffix: '',
+            start: 0,
+            end: 19,
+          },
+        },
+      },
+    ],
   };
   searchIndex.setSourceMetadata(paper);
   note = { ...note, title: 'Updated note', content: 'Theory café replacement' };
@@ -919,11 +965,19 @@ test('section text extends the highlight link without changing Markdown updates'
   const highlight = {
     id: 'h',
     sourceId: 'paper',
-    page: 2,
+    attachmentSha256: 'a'.repeat(64),
+    anchor: {
+      kind: 'pdf',
+      page: 2,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
+    },
+    color: 'amber',
     text: 'A quotation',
+    createdAt: '2026-11-20T12:00:00Z',
+    updatedAt: '2026-11-20T12:00:00Z',
   };
   const withSection = { ...highlight, section: ' Methods\n [Analysis] ' };
-  const link = '[p. 2](ziegel://source/paper?page=2&hl=h)';
+  const link = '[p. 2](ziegel://source/paper?hl=h)';
   expect(formatHighlightBlock(highlight)).toBe(
     `<!-- ziegel:hl:h -->\n> A quotation\n\n${link}\n<!-- /ziegel:hl:h -->`,
   );

@@ -1675,7 +1675,8 @@ export function visitHighlightSearchChunks(
         highlightId: highlight.id,
         zone: 'highlight',
         section: highlight.section,
-        page: highlight.page,
+        page:
+          highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined,
       },
       [highlight.text, highlight.annotation].filter(Boolean).join(' '),
     );

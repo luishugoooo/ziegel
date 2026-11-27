@@ -15,7 +15,7 @@
   import ToastStack from './components/layout/ToastStack.svelte';
   import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
   import NoteEditor from './components/notes/NoteEditor.svelte';
-  import PdfReader from './components/pdf/PdfReader.svelte';
+  import SourceReader from './components/reader/SourceReader.svelte';
   import AddSourceDialog, { type AddMode } from './components/sources/AddSourceDialog.svelte';
   import DuplicateSourceDialog from './components/sources/DuplicateSourceDialog.svelte';
   import LibraryTable from './components/sources/LibraryTable.svelte';
@@ -32,7 +32,7 @@
   import Checkbox from './components/ui/Checkbox.svelte';
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
-  import { extractPdfPaths, hasPdfFiles } from './lib/pdf-drop';
+  import { extractAttachmentPaths, hasAttachmentFiles } from './lib/pdf-drop';
   import { formatShortcut } from './lib/platform';
   import { spellcheck } from './lib/stores/spellcheck.svelte';
   import { theme } from './lib/stores/theme.svelte';
@@ -215,22 +215,24 @@
     sourceOpen = true;
   }
 
-  function importPdf() {
-    void workbench.importPdfsDialog();
+  function importFiles() {
+    void workbench.importFilesDialog();
   }
 
   function dropFiles(event: DragEvent) {
-    if (!hasPdfFiles(event.dataTransfer)) return;
+    if (!hasAttachmentFiles(event.dataTransfer)) return;
     event.preventDefault();
     if (setupPhase === 'done' && workbench.snapshot && !workbench.loading)
-      void workbench.importPdfPaths(extractPdfPaths(event.dataTransfer));
+      void workbench.importFilePaths(extractAttachmentPaths(event.dataTransfer));
   }
 
   $effect(() => {
     if (!workbench.snapshot) return;
     for (const pane of workbench.panes) {
       const tab = pane.tabs.find(({ id }) => id === pane.activeId);
-      if (tab?.kind === 'pdf') void workbench.ensureSemanticIndex(tab.sourceId);
+      if (tab?.kind === 'reader' && workbench.snapshot.project.sources.some(
+        ({ id, attachment }) => id === tab.sourceId && attachment?.kind === 'pdf',
+      )) void workbench.ensureSemanticIndex(tab.sourceId);
     }
   });
 
@@ -612,7 +614,7 @@
 
 <svelte:window
   onkeydown={handleShortcut}
-  ondragover={(event) => { if (hasPdfFiles(event.dataTransfer)) event.preventDefault(); }}
+  ondragover={(event) => { if (hasAttachmentFiles(event.dataTransfer)) event.preventDefault(); }}
   ondrop={dropFiles}
 />
 
@@ -641,7 +643,7 @@
           {#if workbench.sidebarOpen}
             <Sidebar
               addSource={openAddSource}
-              {importPdf}
+              {importFiles}
               {newCollection}
               {deleteCollection}
               {deleteSource}
@@ -656,20 +658,20 @@
             />
           {/if}
           <SplitWorkbench>
-            {#snippet renderPdf(sourceId)}
+            {#snippet renderReader(sourceId)}
               {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
               {#if source}
-                <PdfReader
+                <SourceReader
                   {source}
                   sources={workbench.snapshot?.project.sources ?? []}
                   semanticIndex={workbench.semanticIndices[sourceId]}
                   citationGraph={workbench.citationGraph}
-                  jumpTarget={workbench.pdfJumpTargets[sourceId] ?? null}
-                  onConsumeJumpTarget={(nonce) => workbench.consumePdfJumpTarget(sourceId, nonce)}
+                  jumpTarget={workbench.readerJumpTargets[sourceId] ?? null}
+                  onConsumeJumpTarget={(nonce) => workbench.consumeReaderJumpTarget(sourceId, nonce)}
                   linkedNoteOpen={Boolean(source.notePath && workbench.isTabVisible({ kind: 'note', notePath: source.notePath }))}
                   onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId, 'sibling')}
                   onOpenSourceInspector={(id) => workbench.openTab({ kind: 'source', sourceId: id })}
-                  onOpenSourcePdf={(id) => workbench.openTab({ kind: 'pdf', sourceId: id }, { target: 'sibling' })}
+                  onOpenSourceReader={(id) => workbench.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.addReferenceSource(bib)}
                   onNotify={(message, kind) => workbench.notify(message, kind)}
                 />
@@ -686,7 +688,7 @@
                 linkedSource={sources.find((source) => source.notePath === notePath) ?? null}
                 externalUpdate={update && update.content !== null ? { path: update.path, content: update.content, nonce: update.nonce } : null}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
-                onOpenSourcePdf={(sourceId, inCurrentPane) => workbench.openTab({ kind: 'pdf', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
+                onOpenSourceReader={(sourceId, inCurrentPane) => workbench.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onDirtyChange={(dirty) => workbench.setTabDirty(`note:${notePath}`, dirty)}
                 onOpenHistory={(path) => void openFileHistory(path)}
                 onNotify={(message, kind) => workbench.notify(message, kind)}
@@ -772,7 +774,7 @@
     </div>
   </Dialog>
   <Dialog bind:open={confirmSourceDelete} title="Delete source?" busy={deletingSource}>
-    <p class="break-words">Delete “{sourceToDelete?.source.title}” from this project?{#if sourceToDelete?.source.pdfPath} The attached PDF may also be removed.{/if}</p>
+    <p class="break-words">Delete “{sourceToDelete?.source.title}” from this project?{#if sourceToDelete?.source.attachment?.path} The attached file may also be removed.{/if}</p>
     <div class="flex justify-end gap-2">
       <Button variant="outline" disabled={deletingSource} onclick={() => { confirmSourceDelete = false; }}>Cancel</Button>
       <Button variant="destructive" disabled={deletingSource} onclick={() => void removeSource()}>Delete source</Button>

@@ -1,13 +1,15 @@
 import type {
   Collection,
-  PdfHighlight,
   ProjectData,
   ProjectMeta,
+  SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
+import { isValidSourceHighlight } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type LoroTreeNode } from 'loro-crdt';
 import {
+  attachmentKindForPath,
   compareId,
   foldedName,
   isLogicalName,
@@ -187,12 +189,7 @@ function projectManifest(
 }
 
 export function isSupportedAppSchema(version: unknown): boolean {
-  return (
-    typeof version === 'number' &&
-    Number.isInteger(version) &&
-    version >= 1 &&
-    version <= MAX_SUPPORTED_APP_SCHEMA_VERSION
-  );
+  return version === MAX_SUPPORTED_APP_SCHEMA_VERSION;
 }
 
 export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
@@ -225,29 +222,25 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     ]),
     warnings,
   );
-  const highlights = new Map<string, PdfHighlight[]>();
+  const highlights = new Map<string, SourceHighlight[]>();
   for (const id of doc.highlights.keys().sort()) {
-    const item = doc.highlights.get(id) as Partial<PdfHighlight> | undefined;
+    const item = doc.highlights.get(id) as Partial<SourceHighlight> | undefined;
     if (
       !item ||
-      typeof item !== 'object' ||
       item.id !== id ||
-      typeof item.sourceId !== 'string' ||
-      typeof item.text !== 'string' ||
-      !Number.isSafeInteger(item.page) ||
-      !Array.isArray(item.rects)
+      !isValidSourceHighlight(item, item.sourceId)
     ) {
       warnings.push({ kind: 'highlight', id, reason: 'Invalid highlight' });
       continue;
     }
     const list = highlights.get(item.sourceId) ?? [];
-    list.push(item as PdfHighlight);
+    list.push(item);
     highlights.set(item.sourceId, list);
   }
   const sourceFiles: ProjectProjection['sourceFiles'] = [];
   const claimedSourcePaths = new Set<string>();
-  const pathsByDocument = new Map(
-    entries.map((entry) => [entry.docId, entry.path]),
+  const entriesByDocument = new Map(
+    entries.map((entry) => [entry.docId, entry]),
   );
   for (const id of doc.sources.keys().sort()) {
     const path = sourceFilePath(id);
@@ -264,7 +257,13 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       });
       continue;
     }
-    const { collectionIds: _, noteDocId, pdfDocId, ...fields } = data.toJSON();
+    const {
+      collectionIds: _,
+      attachment: _attachment,
+      noteDocId,
+      attachmentDocId,
+      ...fields
+    } = data.toJSON();
     if (
       typeof fields.title !== 'string' ||
       typeof fields.citekey !== 'string' ||
@@ -275,33 +274,43 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
       continue;
     }
-    for (const [field, root, docId] of [
-      ['notePath', 'notes/', noteDocId],
-      ['pdfPath', 'sources/', pdfDocId],
-    ] as const) {
-      const value =
-        typeof docId === 'string' ? pathsByDocument.get(docId) : fields[field];
-      if (value === undefined) {
-        delete fields[field];
-        continue;
-      }
-      if (
-        typeof value !== 'string' ||
-        !value.startsWith(root) ||
-        !isManifestPath(value)
-      ) {
-        warnings.push({ kind: 'source', id, reason: `Invalid ${field}` });
-        delete fields[field];
-      } else {
-        fields[field] = value;
-      }
+    const notePath =
+      typeof noteDocId === 'string'
+        ? entriesByDocument.get(noteDocId)?.path
+        : fields.notePath;
+    if (
+      typeof notePath === 'string' &&
+      notePath.startsWith('notes/') &&
+      isManifestPath(notePath)
+    ) {
+      fields.notePath = notePath;
+    } else {
+      if (notePath !== undefined)
+        warnings.push({ kind: 'source', id, reason: 'Invalid notePath' });
+      delete fields.notePath;
     }
+    const entry =
+      typeof attachmentDocId === 'string'
+        ? entriesByDocument.get(attachmentDocId)
+        : undefined;
+    const kind = attachmentKindForPath(entry?.path);
+    const attachment =
+      entry?.kind === 'blob' && kind
+        ? { kind, path: entry.path, sha256: entry.blobId }
+        : undefined;
+    if (attachmentDocId !== undefined && !attachment)
+      warnings.push({
+        kind: 'source',
+        id,
+        reason: 'Invalid attachment document',
+      });
     claimedSourcePaths.add(foldedName(path));
     sourceFiles.push({
       path,
       source: {
         ...fields,
         id,
+        ...(attachment && { attachment }),
         collectionIds: readMemberships(data, 'collectionIds').filter((id) =>
           sourceCollectionIds.has(id),
         ),

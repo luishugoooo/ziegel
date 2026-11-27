@@ -6,11 +6,11 @@ import {
   type NoscoDocument,
   type NoscoParagraph,
   type NoscoSection,
-  type PdfHighlight,
   reconcileSelectionText,
   resolveBibItems,
   resolveFootnote,
   type SemanticPdfIndex,
+  type SourceHighlight,
 } from '@ziegel/shared';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import { normalizedRects, rotateRect } from './pdf-model';
@@ -416,24 +416,24 @@ export function resolveFigureOrTable(
 }
 
 export function findCalloutsInHighlight(
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   index: SemanticPdfIndex,
   targets: CalloutTarget[] = [],
 ): NoscoBibItem[] {
-  if (highlight.strokes?.length) return [];
+  const { anchor } = highlight;
+  if (anchor.kind !== 'pdf' || anchor.strokes?.length) return [];
   const document = index.document;
   const callouts = targets
     .filter(
       (target) =>
-        target.page === highlight.page &&
+        target.page === anchor.page &&
         target.rects.some((rect) =>
-          highlight.rects.some((selection) => intersects(rect, selection)),
+          anchor.rects.some((selection) => intersects(rect, selection)),
         ),
     )
     .map((target) => target.callout);
   callouts.push(
-    ...reconcileSelectionText(highlight.text, document, highlight.page)
-      .callouts,
+    ...reconcileSelectionText(highlight.text, document, anchor.page).callouts,
   );
   return Array.from(
     new Set(callouts.flatMap((callout) => resolveBibItems(callout, document))),

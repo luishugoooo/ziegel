@@ -2,7 +2,7 @@ import {
   type HighlightMarkdownEdit,
   highlightRemovalEdit,
   highlightUpsertEdit,
-  type PdfHighlight,
+  type SourceHighlight,
   type SourceItem,
 } from '@ziegel/shared';
 import type { LoroText } from 'loro-crdt';
@@ -28,7 +28,7 @@ function applyEdit(text: LoroText, edit: HighlightMarkdownEdit): void {
 export function spliceHighlightInTextDoc(
   doc: TextCrdtDoc,
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   options?: { onlyIfPresent?: boolean },
 ): void {
   const edit = highlightUpsertEdit(

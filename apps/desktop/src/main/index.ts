@@ -302,6 +302,22 @@ function createWindow() {
     )
       event.preventDefault();
   });
+  window.webContents.on('will-frame-navigate', (event) => {
+    if (!event.frame || event.frame === window.webContents.mainFrame) return;
+    if (event.url === 'about:srcdoc' || event.url === 'about:blank') return;
+    try {
+      const destination = new URL(event.url);
+      if (
+        destination.protocol === 'http:' &&
+        destination.hostname === '127.0.0.1'
+      ) {
+        return;
+      }
+    } catch {
+      // Invalid URLs are blocked below.
+    }
+    event.preventDefault();
+  });
   window.webContents.on('will-redirect', (event) => event.preventDefault());
   void (devUrl ? window.loadURL(devUrl) : window.loadFile(rendererPath)).catch(
     console.error,

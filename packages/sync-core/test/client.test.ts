@@ -7,6 +7,7 @@ import {
 } from '@ziegel-app/sync-protocol';
 import {
   type DurableDocument,
+  MAX_SUPPORTED_APP_SCHEMA_VERSION,
   MetaCrdtDoc,
   type OutboxEntry,
   SyncClient,
@@ -192,7 +193,10 @@ test('catches up server metadata before flushing or projecting, and fences newer
     expect(h.client.state.status).toBe('catching-up');
     expect(socket.frames('update')).toHaveLength(0);
     expect(h.projected).toEqual([]);
-    serverMeta.meta.set('appSchemaVersion', 2);
+    serverMeta.meta.set(
+      'appSchemaVersion',
+      MAX_SUPPORTED_APP_SCHEMA_VERSION + 1,
+    );
     socket.receive(
       update(META_DOC_ID, 2, serverMeta.exportUpdates(serverBase)),
       done(META_DOC_ID, 2),
@@ -218,7 +222,7 @@ test('live schema fencing persists the cursor but suppresses projection and furt
     await catchUpMeta(socket, meta);
     await until(() => h.projected.length === 1);
     const base = meta.versionVector();
-    meta.meta.set('appSchemaVersion', 2);
+    meta.meta.set('appSchemaVersion', MAX_SUPPORTED_APP_SCHEMA_VERSION + 1);
     socket.receive(update(META_DOC_ID, 2, meta.exportUpdates(base)));
     await until(() => h.client.state.status === 'fenced-update-required');
     expect(h.projected).toEqual([META_DOC_ID]);
@@ -426,7 +430,7 @@ test('offline edits and idempotent retries converge across history-preserving se
 
 test('new projects validate bootstrap metadata before publishing any text', async () => {
   const meta = MetaCrdtDoc.bootstrap(project, []);
-  for (const schema of [1, 2]) {
+  for (const schema of [1, 2, 3]) {
     meta.meta.set('appSchemaVersion', schema);
     const h = harness();
     const text = new TextCrdtDoc(note);
@@ -437,7 +441,7 @@ test('new projects validate bootstrap metadata before publishing any text', asyn
       const socket = await connect(h);
       await until(() => socket.frames('subscribe').length === 1);
       socket.receive(done(META_DOC_ID, 0));
-      if (schema === 2) {
+      if (schema !== MAX_SUPPORTED_APP_SCHEMA_VERSION) {
         await until(() => h.client.state.status === 'fenced-update-required');
         expect(socket.frames('update')).toHaveLength(0);
         continue;

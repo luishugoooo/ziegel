@@ -56,10 +56,10 @@ const sampleSources: SourceItem[] = [
       {
         id: 'hl-1',
         sourceId: 'src-1',
-        page: 12,
+        attachmentSha256: 'a'.repeat(64),
+        anchor: { kind: 'pdf' as const, page: 12, rects: [] },
         text: 'Knowledge is situated in activity.',
         color: 'amber',
-        rects: [],
         annotation: 'Key thesis',
         createdAt: '2026-01-01T00:00:00Z',
         updatedAt: '2026-01-01T00:00:00Z',
@@ -84,7 +84,7 @@ function createNoteState(doc: string, cursor = 0, livePreview = true) {
       linkedSourceId: 'src-1',
       livePreview,
       jump: () => {},
-      openPdf: () => {},
+      openReader: () => {},
       openExternal: () => {},
     }),
   }).state;
@@ -196,11 +196,11 @@ describe('note-markdown helpers', () => {
     const highlight = {
       id: 'hl-sec',
       sourceId: 'src-1',
-      page: 4,
+      attachmentSha256: 'a'.repeat(64),
+      anchor: { kind: 'pdf' as const, page: 4, rects: [] },
       section: '3.2 Evaluation & Results',
       text: 'Latency drops by 40%.',
       color: 'amber' as const,
-      rects: [],
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
     };

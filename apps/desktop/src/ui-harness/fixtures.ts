@@ -2,10 +2,10 @@ import {
   type Collection,
   createSourceNoteTemplate,
   type NoteSummary,
-  type PdfHighlight,
   type ProjectData,
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
+  type SourceHighlight,
   type SourceItem,
   type TypstFileSummary,
   upsertHighlightInMarkdown,
@@ -23,7 +23,7 @@ export type HarnessScenarioName =
   | 'setup';
 
 export interface ScenarioTabSeed {
-  kind: 'library' | 'pdf' | 'source' | 'note' | 'typst' | 'typst-preview';
+  kind: 'library' | 'reader' | 'source' | 'note' | 'typst' | 'typst-preview';
   sourceId?: string;
   notePath?: string;
   filePath?: string;
@@ -66,6 +66,9 @@ export interface ScenarioSeed {
   initialLayout?: ScenarioLayoutSeed;
 }
 
+const VANCE_SHA = 'a'.repeat(64);
+const KNUTH_SHA = 'b'.repeat(64);
+
 const NOW = '2026-11-22T18:30:00.000Z';
 const EARLIER = '2026-11-20T14:10:00.000Z';
 const OLDER = '2026-11-15T09:45:00.000Z';
@@ -101,67 +104,83 @@ function buildRichProject(): ScenarioProjectState {
     },
   ];
 
-  const highlightsVance: PdfHighlight[] = [
+  const highlightsVance: SourceHighlight[] = [
     {
       id: 'hl-vance-1',
       sourceId: 'src-vance-2025',
-      page: 1,
+      attachmentSha256: VANCE_SHA,
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [
+          { x: 0.104, y: 0.21, width: 0.78, height: 0.022 },
+          { x: 0.104, y: 0.232, width: 0.72, height: 0.022 },
+        ],
+      },
       text: 'linking PDF highlights directly to editable Markdown notes and Typst manuscripts eliminates transcription drift while preserving sub-50ms local interaction latency.',
       annotation: 'Strong motivation sentence for our introduction section.',
       section: 'Abstract',
       color: 'amber',
-      rects: [
-        { x: 0.104, y: 0.21, width: 0.78, height: 0.022 },
-        { x: 0.104, y: 0.232, width: 0.72, height: 0.022 },
-      ],
       createdAt: EARLIER,
       updatedAt: EARLIER,
     },
     {
       id: 'hl-vance-2',
       sourceId: 'src-vance-2025',
-      page: 1,
+      attachmentSha256: VANCE_SHA,
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [
+          { x: 0.104, y: 0.455, width: 0.76, height: 0.022 },
+          { x: 0.104, y: 0.476, width: 0.74, height: 0.022 },
+        ],
+      },
       text: 'Each highlight carries normalized page coordinates, color semantics, and an anchored Markdown block so annotations stay synchronized with source passages.',
       annotation:
         'Compare this marker design with our highlight reconciliation notes.',
       section: '2. Bidirectional Highlight Synchronization',
       color: 'ziegel',
-      rects: [
-        { x: 0.104, y: 0.455, width: 0.76, height: 0.022 },
-        { x: 0.104, y: 0.476, width: 0.74, height: 0.022 },
-      ],
       createdAt: EARLIER,
       updatedAt: NOW,
     },
     {
       id: 'hl-vance-3',
       sourceId: 'src-vance-2025',
-      page: 2,
+      attachmentSha256: VANCE_SHA,
+      anchor: {
+        kind: 'pdf',
+        page: 2,
+        rects: [
+          { x: 0.104, y: 0.108, width: 0.78, height: 0.022 },
+          { x: 0.104, y: 0.129, width: 0.66, height: 0.022 },
+        ],
+      },
       text: 'Across 42 graduate writers, integrated citation insertion cut context-switching overhead by 61 percent compared with external bibliography managers.',
       section: '3. Evaluation and Latency Measurements',
       color: 'sage',
-      rects: [
-        { x: 0.104, y: 0.108, width: 0.78, height: 0.022 },
-        { x: 0.104, y: 0.129, width: 0.66, height: 0.022 },
-      ],
       createdAt: NOW,
       updatedAt: NOW,
     },
   ];
 
-  const highlightsKnuth: PdfHighlight[] = [
+  const highlightsKnuth: SourceHighlight[] = [
     {
       id: 'hl-knuth-1',
       sourceId: 'src-knuth-1984',
-      page: 1,
+      attachmentSha256: KNUTH_SHA,
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [
+          { x: 0.104, y: 0.17, width: 0.76, height: 0.022 },
+          { x: 0.104, y: 0.19, width: 0.78, height: 0.022 },
+        ],
+      },
       text: 'Instead of imagining that our main task is to instruct a computer what to do, let us concentrate rather on explaining to human beings what we want a computer to do.',
       annotation: 'Classic framing — cite alongside @vance2025.',
       section: 'Opening',
       color: 'slate',
-      rects: [
-        { x: 0.104, y: 0.17, width: 0.76, height: 0.022 },
-        { x: 0.104, y: 0.19, width: 0.78, height: 0.022 },
-      ],
       createdAt: OLDER,
       updatedAt: OLDER,
     },
@@ -189,8 +208,11 @@ function buildRichProject(): ScenarioProjectState {
         'Modern scholarship fragments reading, annotation, citation management, and typesetting across disconnected applications. We evaluate unified local-first workspaces.',
       tags: ['workflows', 'local-first', 'typst'],
       collectionIds: ['col-methods', 'col-typst'],
-      pdfPath: 'sources/vance2025.pdf',
-      pdfSha256: 'harness-sha-vance-2025',
+      attachment: {
+        kind: 'pdf',
+        path: 'sources/vance2025.pdf',
+        sha256: VANCE_SHA,
+      },
       notePath: 'notes/vance2025.md',
       highlights: highlightsVance,
       createdAt: EARLIER,
@@ -212,8 +234,11 @@ function buildRichProject(): ScenarioProjectState {
         'The author and his associates have been experimenting for the past several years with a programming language and documentation system called WEB.',
       tags: ['classic', 'literate-programming'],
       collectionIds: ['col-reading'],
-      pdfPath: 'sources/knuth1984.pdf',
-      pdfSha256: 'harness-sha-knuth-1984',
+      attachment: {
+        kind: 'pdf',
+        path: 'sources/knuth1984.pdf',
+        sha256: KNUTH_SHA,
+      },
       notePath: 'notes/knuth1984.md',
       highlights: highlightsKnuth,
       createdAt: OLDER,
@@ -242,6 +267,42 @@ function buildRichProject(): ScenarioProjectState {
       highlights: [],
       createdAt: EARLIER,
       updatedAt: EARLIER,
+    },
+    {
+      id: 'src-field-notes',
+      citekey: 'rivera2026',
+      type: 'book',
+      title: 'Reading with Field Notes',
+      authors: [{ first: 'Alex', last: 'Rivera' }],
+      year: '2026',
+      attachment: {
+        kind: 'epub',
+        path: 'sources/rivera2026.epub',
+        sha256: 'c'.repeat(64),
+      },
+      tags: [],
+      collectionIds: ['col-reading'],
+      highlights: [],
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    {
+      id: 'src-web-margins',
+      citekey: 'webmargins2026',
+      type: 'webpage',
+      title: 'Writing in the Margins',
+      url: 'https://example.org/writing-in-the-margins',
+      authors: [],
+      attachment: {
+        kind: 'snapshot',
+        path: 'sources/webmargins2026.html',
+        sha256: 'd'.repeat(64),
+      },
+      tags: [],
+      collectionIds: ['col-reading'],
+      highlights: [],
+      createdAt: NOW,
+      updatedAt: NOW,
     },
   ];
 
@@ -324,7 +385,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
 
   const semanticVance: SemanticPdfIndex = {
     version: 1,
-    sha256: 'harness-sha-vance-2025',
+    sha256: VANCE_SHA,
     extractedAt: NOW,
     engine: 'nosco',
     noscoVersion: '0.4.0-harness',
@@ -544,7 +605,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
 
   const semanticKnuth: SemanticPdfIndex = {
     version: 1,
-    sha256: 'harness-sha-knuth-1984',
+    sha256: KNUTH_SHA,
     extractedAt: OLDER,
     engine: 'nosco',
     noscoVersion: '0.4.0-harness',
@@ -945,8 +1006,8 @@ export function createScenarioSeed(
           panes: [
             {
               id: 'pane-1',
-              tabs: [{ kind: 'pdf', sourceId: 'src-vance-2025' }],
-              activeId: 'pdf:src-vance-2025',
+              tabs: [{ kind: 'reader', sourceId: 'src-vance-2025' }],
+              activeId: 'reader:src-vance-2025',
               weight: 0.56,
             },
             {

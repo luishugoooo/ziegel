@@ -18,7 +18,7 @@
   import TabBar from './TabBar.svelte';
 
   let {
-    renderPdf,
+    renderReader,
     renderNote,
     renderTypst,
     renderTypstPreview,
@@ -27,7 +27,7 @@
     renderLibrary,
     renderGraph,
   }: {
-    renderPdf: Snippet<[string]>;
+    renderReader: Snippet<[string]>;
     renderNote: Snippet<[string]>;
     renderTypst: Snippet<[string]>;
     renderTypstPreview: Snippet<[string]>;
@@ -291,9 +291,9 @@
             'pointer-events-none select-none [&_iframe]:pointer-events-none',
         )}
       >
-        {#if tab.kind === 'pdf'}
+        {#if tab.kind === 'reader'}
           {@const sourceId = tab.sourceId}
-          {@render renderPdf(sourceId)}
+          {@render renderReader(sourceId)}
         {:else if tab.kind === 'note'}
           {@const notePath = tab.notePath}
           {@render renderNote(notePath)}

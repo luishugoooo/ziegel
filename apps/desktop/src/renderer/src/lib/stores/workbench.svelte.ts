@@ -1,10 +1,10 @@
 import {
+  type AttachmentImportResult,
   type DuplicateMatch,
   type GraphImportPayload,
   type NoscoBBox,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
-  type PdfImportResult,
   type ProjectCitationGraph,
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
@@ -67,8 +67,8 @@ function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.pmid === after.pmid &&
     before.pmcid === after.pmcid &&
     before.isbn === after.isbn &&
-    before.pdfPath === after.pdfPath &&
-    before.pdfSha256 === after.pdfSha256 &&
+    before.attachment?.path === after.attachment?.path &&
+    before.attachment?.sha256 === after.attachment?.sha256 &&
     before.collectionIds.length === after.collectionIds.length &&
     before.collectionIds.every(
       (id, index) => id === after.collectionIds[index],
@@ -111,7 +111,7 @@ export function errorMessage(error: unknown) {
     : String(error);
 }
 
-export interface PdfConflict {
+export interface AttachmentConflict {
   path: string;
   match: DuplicateMatch;
   existingSource: SourceItem;
@@ -120,8 +120,10 @@ export interface PdfConflict {
 
 export type ConflictAction = 'open' | 'upgrade' | 'separate' | 'skip';
 
-export interface PdfJumpLocation {
-  page: number;
+export interface ReaderJumpLocation {
+  page?: number;
+  sectionIndex?: number;
+  fragment?: string;
   y?: number;
   bboxes?: NoscoBBox[];
   chunkIds?: string[];
@@ -148,9 +150,9 @@ class Workbench {
     highlightId: string;
     nonce: number;
   } | null>(null);
-  pdfJumpTargets = $state<Record<string, PdfJumpLocation & { nonce: number }>>(
-    {},
-  );
+  readerJumpTargets = $state<
+    Record<string, ReaderJumpLocation & { nonce: number }>
+  >({});
   noteExternalUpdates = $state<
     Record<string, NoteUpdatedEvent & { nonce: number }>
   >({});
@@ -177,7 +179,7 @@ class Workbench {
   citationEnrichmentStatus = $state.raw<CitationEnrichmentStatusEvent | null>(
     null,
   );
-  pendingConflicts = $state<PdfConflict[]>([]);
+  pendingConflicts = $state<AttachmentConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   syncAccount = $state.raw<SyncAccount | null>(null);
@@ -516,7 +518,7 @@ class Workbench {
         pane.tabs.map((tab) => tab.id),
       );
       this.draggedTab = null;
-      this.pdfJumpTargets = {};
+      this.readerJumpTargets = {};
       this.noteJumpTarget = null;
       this.semanticIndices = {};
       this.indexRequests.clear();
@@ -550,8 +552,8 @@ class Workbench {
         if (!after || !sameCitationFields(before, after)) sourcesChanged = true;
         if (
           !after ||
-          before.pdfPath !== after.pdfPath ||
-          before.pdfSha256 !== after.pdfSha256
+          before.attachment?.path !== after.attachment?.path ||
+          before.attachment?.sha256 !== after.attachment?.sha256
         ) {
           delete this.semanticIndices[before.id];
           this.indexRequests.delete(before.id);
@@ -712,7 +714,7 @@ class Workbench {
     const knownTabs = (snapshot: ProjectSnapshot) =>
       new Set([
         ...snapshot.project.sources.flatMap(({ id }) => [
-          `pdf:${id}`,
+          `reader:${id}`,
           `source:${id}`,
         ]),
         ...snapshot.notes.map(({ path }) => `note:${path}`),
@@ -764,9 +766,9 @@ class Workbench {
       if (!keptSet.has(id)) kept.push(id);
     }
     this.mountedTabIds = kept;
-    for (const sourceId of Object.keys(this.pdfJumpTargets)) {
-      if (!activeIds.has(`pdf:${sourceId}`)) {
-        delete this.pdfJumpTargets[sourceId];
+    for (const sourceId of Object.keys(this.readerJumpTargets)) {
+      if (!activeIds.has(`reader:${sourceId}`)) {
+        delete this.readerJumpTargets[sourceId];
       }
     }
   }
@@ -1325,16 +1327,16 @@ class Workbench {
   }
 
   openSource(source: SourceItem, options: OpenTabOptions = {}) {
-    delete this.pdfJumpTargets[source.id];
+    delete this.readerJumpTargets[source.id];
     return this.openTab(
-      { kind: source.pdfPath ? 'pdf' : 'source', sourceId: source.id },
+      { kind: source.attachment ? 'reader' : 'source', sourceId: source.id },
       options,
     );
   }
 
   jumpToHighlight(
     sourceId: string,
-    page: number,
+    page: number | undefined,
     highlightId?: string,
     target: 'sibling' | 'focused' = 'sibling',
   ) {
@@ -1343,16 +1345,33 @@ class Workbench {
 
   jumpToLocation(
     sourceId: string,
-    location: PdfJumpLocation,
+    location: ReaderJumpLocation,
     options: OpenTabOptions = {},
   ) {
-    this.openTab({ kind: 'pdf', sourceId }, options);
-    this.pdfJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
+    this.openTab({ kind: 'reader', sourceId }, options);
+    const source = this.snapshot?.project.sources.find(
+      ({ id }) => id === sourceId,
+    );
+    const highlight = source?.highlights.find(
+      ({ id }) => id === location.highlightId,
+    );
+    if (
+      highlight &&
+      highlight.attachmentSha256 !== source?.attachment?.sha256
+    ) {
+      delete this.readerJumpTargets[sourceId];
+      this.notify(
+        'Original attachment changed; highlight location unavailable',
+        'info',
+      );
+      return;
+    }
+    this.readerJumpTargets[sourceId] = { ...location, nonce: ++this.nonce };
   }
 
-  consumePdfJumpTarget(sourceId: string, nonce: number) {
-    if (this.pdfJumpTargets[sourceId]?.nonce === nonce) {
-      delete this.pdfJumpTargets[sourceId];
+  consumeReaderJumpTarget(sourceId: string, nonce: number) {
+    if (this.readerJumpTargets[sourceId]?.nonce === nonce) {
+      delete this.readerJumpTargets[sourceId];
     }
   }
 
@@ -1519,8 +1538,8 @@ class Workbench {
     return result;
   }
 
-  private acceptPdfImports(
-    results: PdfImportResult[],
+  private acceptAttachmentImports(
+    results: AttachmentImportResult[],
     collectionId?: string,
     openSingle = true,
   ) {
@@ -1528,32 +1547,32 @@ class Workbench {
     for (const result of results) {
       if (result.status === 'conflict') {
         this.pendingConflicts.push({
-          path: result.localPdfPath,
+          path: result.localFilePath,
           match: result.match,
           existingSource: result.existingSource,
           collectionId,
         });
       } else {
         if (result.status === 'imported') imported++;
-        else this.notify(`Attached PDF to ${result.source.title}`, 'success');
+        else this.notify(`Attached file to ${result.source.title}`, 'success');
         if (openSingle && results.length === 1) this.openSource(result.source);
       }
     }
-    if (imported > 1) this.notify(`Imported ${imported} PDFs`, 'success');
+    if (imported > 1) this.notify(`Imported ${imported} files`, 'success');
   }
 
-  async importPdfPaths(
+  async importFilePaths(
     paths: string[],
     options?: { collectionId?: string; openSingle?: boolean },
   ) {
     if (!paths.length || !this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const results = await window.ziegel.sources.importPdfPaths(paths, {
+      const results = await window.ziegel.sources.importFilePaths(paths, {
         collectionId: options?.collectionId,
       });
       if (generation === this.generation)
-        this.acceptPdfImports(
+        this.acceptAttachmentImports(
           results,
           options?.collectionId,
           paths.length === 1 && options?.openSingle !== false,
@@ -1561,13 +1580,13 @@ class Workbench {
     });
   }
 
-  async importPdfsDialog(collectionId?: string) {
+  async importFilesDialog(collectionId?: string) {
     if (!this.snapshot || this.loading) return;
     const generation = this.generation;
     await this.run(async () => {
-      const results = await window.ziegel.sources.importPdfs(collectionId);
+      const results = await window.ziegel.sources.importFiles(collectionId);
       if (generation === this.generation)
-        this.acceptPdfImports(results, collectionId);
+        this.acceptAttachmentImports(results, collectionId);
     });
   }
 
@@ -1588,7 +1607,7 @@ class Workbench {
     this.resolvingConflict = true;
     try {
       const results = await this.run(() =>
-        window.ziegel.sources.importPdfPaths(
+        window.ziegel.sources.importFilePaths(
           [conflict.path],
           action === 'upgrade'
             ? { replaceSourceId: conflict.existingSource.id }
@@ -1597,7 +1616,7 @@ class Workbench {
       );
       if (results && generation === this.generation) {
         this.pendingConflicts.shift();
-        this.acceptPdfImports(results, conflict.collectionId);
+        this.acceptAttachmentImports(results, conflict.collectionId);
       }
     } finally {
       if (generation === this.generation) this.resolvingConflict = false;

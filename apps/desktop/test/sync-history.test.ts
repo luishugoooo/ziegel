@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
@@ -287,18 +287,25 @@ describe('per-file edit history & restore (desktop main)', () => {
   test('text-only restore on a note with highlights leaves source highlight JSON intact', async () => {
     const { projectDir, manager, sync } = await setupSyncedProject();
     try {
+      const localFilePath = join(projectDir, 'highlight.pdf');
+      await writeFile(localFilePath, '%PDF-1.7\n');
       const source = await manager.addSource({
+        localFilePath,
         title: 'Situated Cognition',
         authors: [{ first: 'John', last: 'Brown' }],
         year: '1989',
       });
       const { path: notePath } = await manager.ensureLinkedNote(source.id);
       const highlight = await manager.addHighlight(source.id, {
-        page: 1,
+        attachmentSha256: source.attachment?.sha256 ?? '',
+        anchor: {
+          kind: 'pdf',
+          page: 1,
+          rects: [{ x: 0.1, y: 0.1, width: 0.5, height: 0.05 }],
+        },
         color: 'amber',
         text: 'Knowledge is situated.',
         annotation: 'Key thesis',
-        rects: [{ x: 0.1, y: 0.1, width: 0.5, height: 0.05 }],
       });
 
       const sourceJsonPath = join(

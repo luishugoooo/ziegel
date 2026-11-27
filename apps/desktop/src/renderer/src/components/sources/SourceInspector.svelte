@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
+  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, Globe, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -164,7 +165,7 @@
   <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
     <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
     {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
-    {#if paper.pdfPath && pages.length}
+    {#if paper.attachment?.kind === 'pdf' && pages.length}
       <span class="text-muted-foreground tabular-nums">
         p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-ziegel-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
       </span>
@@ -194,11 +195,11 @@
       </fieldset>
     {/if}
     <div class="flex flex-wrap gap-1 border-t pt-2">
-      {#if source.pdfPath}
-        <Button onclick={() => workbench.openTab({ kind: 'pdf', sourceId: source.id })}><BookOpen size={14} strokeWidth={1.75} /> Open PDF</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.openPdfExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.revealPdf(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.detachPdf(source.id); })}>Detach PDF</Button>
+      {#if source.attachment}
+        <Button onclick={() => workbench.openTab({ kind: 'reader', sourceId: source.id })}>{#if source.attachment.kind === 'snapshot'}<Globe size={14} strokeWidth={1.75} />{:else}<BookOpen size={14} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.openAttachmentExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.revealAttachment(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
+        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.detachAttachment(source.id); })}>Detach</Button>
       {:else}
         {@const fetchState = workbench.pdfFetchStatus[source.id]}
         {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
@@ -214,7 +215,7 @@
             <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
           </Button>
         {/if}
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachPdf(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach PDF…</Button>
+        <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach file…</Button>
       {/if}
       <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id, undefined, 'sibling')}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
     </div>

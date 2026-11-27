@@ -1,8 +1,8 @@
 import type {
   Collection,
-  PdfHighlight,
   ProjectData,
   ProjectMeta,
+  SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
@@ -10,8 +10,8 @@ import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
 import { SyncDocument } from './document.js';
 import { isLogicalName, isManifestPath, sourceFilePath } from './paths.js';
 
-export const CURRENT_APP_SCHEMA_VERSION = 1;
-export const MAX_SUPPORTED_APP_SCHEMA_VERSION = 1;
+export const CURRENT_APP_SCHEMA_VERSION = 2;
+export const MAX_SUPPORTED_APP_SCHEMA_VERSION = 2;
 
 export type ManifestEntry = { docId: string; name: string } & (
   | { kind: 'folder' | 'text' }
@@ -156,13 +156,13 @@ export class MetaCrdtDoc extends SyncDocument {
 
   setSource(source: Omit<SourceItem, 'highlights' | 'collectionIds'>): void {
     if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
-    const { id, ...fields } = source;
+    const { id, attachment: _, ...fields } = source;
     setFields(this.sources.ensureMergeableMap(id), fields);
   }
 
   setSourceDocuments(
     sourceId: string,
-    fields: { noteDocId?: string; pdfDocId?: string },
+    fields: { noteDocId?: string; attachmentDocId?: string },
   ): void {
     const source = this.sources.get(sourceId);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
@@ -183,7 +183,7 @@ export class MetaCrdtDoc extends SyncDocument {
     this.sources.delete(id);
   }
 
-  setHighlight(highlight: PdfHighlight): void {
+  setHighlight(highlight: SourceHighlight): void {
     this.highlights.set(highlight.id, highlight);
   }
 
@@ -309,11 +309,15 @@ export class MetaCrdtDoc extends SyncDocument {
     }
     for (const { highlights, collectionIds, ...source } of project.sources) {
       doc.setSource(source);
+      const attachment = source.attachment
+        ? nodes.get(source.attachment.path)
+        : undefined;
       doc.setSourceDocuments(source.id, {
         noteDocId: source.notePath
           ? nodes.get(source.notePath)?.docId
           : undefined,
-        pdfDocId: source.pdfPath ? nodes.get(source.pdfPath)?.docId : undefined,
+        attachmentDocId:
+          attachment?.kind === 'blob' ? attachment.docId : undefined,
       });
       for (const id of collectionIds)
         doc.setSourceMembership(source.id, id, true);

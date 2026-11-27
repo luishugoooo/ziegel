@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { Collection, ProjectData, SourceItem } from '@ziegel/shared';
+import {
+  type Collection,
+  isValidSourceAttachment,
+  isValidSourceHighlight,
+  type ProjectData,
+  type SourceItem,
+} from '@ziegel/shared';
 import {
   isLogicalName,
   isManifestPath,
@@ -46,21 +52,14 @@ export function isSyncSource(source: SourceItem) {
       Array.isArray(source.highlights) &&
       source.highlights.every(
         (item) =>
-          item &&
-          isLogicalName(item.id) &&
-          item.sourceId === source.id &&
-          typeof item.text === 'string' &&
-          Number.isSafeInteger(item.page) &&
-          Array.isArray(item.rects),
+          isValidSourceHighlight(item, source.id) && isLogicalName(item.id),
       ) &&
       (source.notePath === undefined ||
         (typeof source.notePath === 'string' &&
           source.notePath.startsWith('notes/') &&
           isManifestPath(source.notePath))) &&
-      (source.pdfPath === undefined ||
-        (typeof source.pdfPath === 'string' &&
-          source.pdfPath.startsWith('sources/') &&
-          isManifestPath(source.pdfPath))) &&
+      (source.attachment === undefined ||
+        isValidSourceAttachment(source.attachment)) &&
       [
         'year',
         'venue',
@@ -75,7 +74,6 @@ export function isSyncSource(source: SourceItem) {
         'isbn',
         'url',
         'abstract',
-        'pdfSha256',
       ].every(
         (key) =>
           !Object.hasOwn(source, key) ||
@@ -210,20 +208,25 @@ export class ManifestEditor {
   }
 
   sourceLinks(
-    source: Pick<SourceItem, 'id' | 'notePath' | 'pdfPath'>,
+    source: Pick<SourceItem, 'id' | 'notePath' | 'attachment'>,
     previous?: SourceItem,
   ) {
     const data = this.meta.sources.ensureMergeableMap(source.id);
-    for (const [pathKey, docKey] of [
-      ['notePath', 'noteDocId'],
-      ['pdfPath', 'pdfDocId'],
+    for (const [docKey, path, previousPath, kind] of [
+      ['noteDocId', source.notePath, previous?.notePath, 'text'],
+      [
+        'attachmentDocId',
+        source.attachment?.path,
+        previous?.attachment?.path,
+        'blob',
+      ],
     ] as const) {
-      const path = source[pathKey];
-      const docId = path ? this.get(path)?.docId : undefined;
+      const entry = path ? this.get(path) : undefined;
+      const docId = entry?.kind === kind ? entry.docId : undefined;
       if (docId && data.get(docKey) !== docId) data.set(docKey, docId);
       else if (
         !docId &&
-        previous?.[pathKey] !== path &&
+        previousPath !== path &&
         data.get(docKey) !== undefined
       )
         data.delete(docKey);
@@ -338,7 +341,12 @@ export function diffSource(
     ...before
   } = previous ?? {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
-    if (key === 'noteDocId' || key === 'pdfDocId') continue;
+    if (
+      key === 'noteDocId' ||
+      key === 'attachmentDocId' ||
+      key === 'attachment'
+    )
+      continue;
     const old = Object.hasOwn(before, key)
       ? Reflect.get(before, key)
       : undefined;

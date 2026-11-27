@@ -10,6 +10,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
+import { storedAttachmentKindForPath } from '@ziegel/shared';
 
 export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -32,6 +33,7 @@ export type ProjectFileKind =
   | 'typstRootOrFolder'
   | 'typstPath'
   | 'sources'
+  | 'pdfSources'
   | 'sourceData'
   | 'assets'
   | 'cache';
@@ -42,7 +44,8 @@ const fileKinds: Record<ProjectFileKind, [string, string?]> = {
   typstFolder: ['typst'],
   typstRootOrFolder: ['typst'],
   typstPath: ['typst'],
-  sources: ['sources', '.pdf'],
+  sources: ['sources'],
+  pdfSources: ['sources', '.pdf'],
   sourceData: ['.ziegel/sources', '.json'],
   assets: ['notes/assets', '.png'],
   cache: ['.ziegel/cache', '.json'],
@@ -94,6 +97,7 @@ export async function projectPath(
     (directory &&
       !path.startsWith(`${directory}/`) &&
       !(kind === 'typstRootOrFolder' && path === directory)) ||
+    (kind === 'sources' && !storedAttachmentKindForPath(path)) ||
     (extension && posix.extname(path).toLowerCase() !== extension)
   ) {
     throw new Error(`Invalid project path: ${path}`);

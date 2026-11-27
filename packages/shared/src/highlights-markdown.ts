@@ -1,66 +1,89 @@
-import type { PdfHighlight, SourceItem } from './types.js';
+import { isFreehandHighlight } from './attachments.js';
+import type { SourceHighlight, SourceItem } from './types.js';
+
+function encodeLinkPart(part: string): string {
+  return encodeURIComponent(part).replace(/[()]/g, (char) =>
+    char === '(' ? '%28' : '%29',
+  );
+}
 
 export function buildHighlightLink(
   sourceId: string,
-  page: number,
   highlightId: string,
 ): string {
-  const encode = (part: string) =>
-    encodeURIComponent(part).replace(/[()]/g, (char) =>
-      char === '(' ? '%28' : '%29',
-    );
   return (
     'ziegel://source/' +
-    encode(sourceId) +
-    '?page=' +
-    page +
-    '&hl=' +
-    encode(highlightId)
+    encodeLinkPart(sourceId) +
+    '?hl=' +
+    encodeLinkPart(highlightId)
   );
+}
+
+export function buildPageLink(sourceId: string, page: number): string {
+  return `ziegel://source/${encodeLinkPart(sourceId)}?page=${page}`;
 }
 
 export function parseZiegelLink(
   url: string,
-): { sourceId: string; page: number; highlightId?: string } | null {
+): { sourceId: string; page?: number; highlightId?: string } | null {
   const match = /^ziegel:\/\/source\/([^/?#\s]+)\?([^#\s]*)$/i.exec(url);
   if (!match) return null;
   const query = new URLSearchParams(match[2]);
   const rawPage = query.get('page');
-  const page = Number(rawPage);
-  if (
-    !rawPage ||
-    !/^\d+$/.test(rawPage) ||
-    !Number.isSafeInteger(page) ||
-    page < 1
-  )
-    return null;
+  const rawHighlightId = query.get('hl');
+  let page: number | undefined;
+  if (rawPage !== null) {
+    const parsed = Number(rawPage);
+    if (
+      !rawPage ||
+      !/^\d+$/.test(rawPage) ||
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1
+    ) {
+      return null;
+    }
+    page = parsed;
+  }
+  const highlightId = rawHighlightId || undefined;
+  if (page === undefined && !highlightId) return null;
   try {
     const sourceId = decodeURIComponent(match[1]);
-    const highlightId = query.get('hl');
-    return highlightId ? { sourceId, page, highlightId } : { sourceId, page };
+    if (!sourceId) return null;
+    return {
+      sourceId,
+      ...(page !== undefined ? { page } : {}),
+      ...(highlightId ? { highlightId } : {}),
+    };
   } catch {
     return null;
   }
 }
 
-export function isFreehandHighlight(
-  highlight: Pick<PdfHighlight, 'strokes'>,
-): boolean {
-  return Boolean(highlight.strokes?.length);
-}
-
 export function shouldSyncHighlightToNote(
-  highlight: Pick<PdfHighlight, 'text' | 'annotation' | 'strokes'>,
+  highlight: Pick<SourceHighlight, 'text' | 'annotation' | 'anchor'>,
 ): boolean {
   if (!isFreehandHighlight(highlight)) return true;
   return Boolean(highlight.text.trim() || highlight.annotation?.trim());
 }
 
-export function formatHighlightBlock(highlight: PdfHighlight): string {
-  const { id, sourceId, page, text, annotation, section } = highlight;
+export function formatHighlightBlock(highlight: SourceHighlight): string {
+  const { id, sourceId, anchor, text, annotation, section } = highlight;
   const trimmedText = text.trim();
-  const link = `[p. ${page}](${buildHighlightLink(sourceId, page, id)})`;
-  const meta = section?.trim() ? `${link} · ${inlineText(section)}` : link;
+  const href = buildHighlightLink(sourceId, id);
+  const trimmedSection = section?.trim();
+  let meta: string;
+  if (anchor.kind === 'pdf') {
+    const link = `[p. ${anchor.page}](${href})`;
+    meta = trimmedSection ? `${link} · ${inlineText(trimmedSection)}` : link;
+  } else if (anchor.kind === 'epub') {
+    const label = trimmedSection
+      ? inlineText(trimmedSection)
+      : `Chapter ${anchor.sectionIndex + 1}`;
+    meta = `[${label}](${href})`;
+  } else {
+    const label = trimmedSection ? inlineText(trimmedSection) : 'Webpage';
+    meta = `[${label}](${href})`;
+  }
   const lines = [`<!-- ziegel:hl:${id} -->`];
   if (trimmedText) {
     const quote = trimmedText
@@ -247,7 +270,7 @@ function inspectMarkdown(
 export function upsertHighlightInMarkdown(
   markdown: string,
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   options?: { onlyIfPresent?: boolean },
 ): string {
   const edit = highlightUpsertEdit(markdown, source, highlight, options);
@@ -258,18 +281,18 @@ export function upsertHighlightInMarkdown(
 export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
 ): HighlightMarkdownEdit;
 export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   options?: { onlyIfPresent?: boolean },
 ): HighlightMarkdownEdit | undefined;
 export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
-  highlight: PdfHighlight,
+  highlight: SourceHighlight,
   options?: { onlyIfPresent?: boolean },
 ): HighlightMarkdownEdit | undefined {
   const note = markdown || createSourceNoteTemplate(source);

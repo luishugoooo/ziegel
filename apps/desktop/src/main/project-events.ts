@@ -1,7 +1,7 @@
 import type {
   Collection,
-  PdfHighlight,
   ProjectData,
+  SourceHighlight,
   SourceItem,
   TypstEntryKind,
 } from '@ziegel/shared';
@@ -40,7 +40,7 @@ export type ProjectMutationPayload =
   | {
       type: 'source:upserted';
       source: SourceItem;
-      pdfChanged?: boolean;
+      attachmentChanged?: boolean;
       noteUpdated?: {
         path: string;
         content: string;
@@ -51,12 +51,12 @@ export type ProjectMutationPayload =
   | {
       type: 'source:deleted';
       sourceId: string;
-      removedPdfPath?: string;
+      removedAttachmentPath?: string;
     }
   | {
       type: 'highlight:upserted';
       sourceId: string;
-      highlight: PdfHighlight;
+      highlight: SourceHighlight;
       created: boolean;
       notePath?: string;
       noteContent?: string;
@@ -128,7 +128,10 @@ export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
  * queued ProjectManager methods reentrantly.
  */
 export interface ProjectMutationObserver {
-  ensurePdfAvailable?: (projectPath: string, pdfPath: string) => Promise<void>;
+  ensureAttachmentAvailable?: (
+    projectPath: string,
+    attachmentPath: string,
+  ) => Promise<void>;
   assertWritable?: (projectId: string, projectPath: string) => void;
   /** Runs in the serialized queue before opening reads the project files. */
   onProjectOpening?: (context: {
