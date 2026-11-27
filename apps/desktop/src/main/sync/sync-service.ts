@@ -502,6 +502,43 @@ export class SyncService {
     return this.withProjectAction(() => this.detach(this.requireLink()));
   }
 
+  deleteActiveProject() {
+    return this.withProjectAction(async () => {
+      const link = this.requireLink();
+      const http = await this.projectHttp(link);
+      await this.stop(link);
+      try {
+        await http.deleteProject(link.config.remoteProjectId);
+      } catch (error) {
+        if (this.active === link)
+          void this.connect(link).catch((cause) => this.problem(link, cause));
+        throw error;
+      }
+      await this.detach(link);
+    });
+  }
+
+  deleteRemoteProject(remoteProjectId: string) {
+    return this.withProjectAction(async () => {
+      const link =
+        this.active?.config.remoteProjectId === remoteProjectId
+          ? this.active
+          : undefined;
+      const http = link
+        ? await this.projectHttp(link)
+        : await this.accountHttp();
+      if (link) await this.stop(link);
+      try {
+        await http.deleteProject(remoteProjectId);
+      } catch (error) {
+        if (link && this.active === link)
+          void this.connect(link).catch((cause) => this.problem(link, cause));
+        throw error;
+      }
+      if (link) await this.detach(link);
+    });
+  }
+
   listMembers() {
     return this.withRemote((http, id) => http.listMembers(id));
   }

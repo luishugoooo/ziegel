@@ -305,6 +305,22 @@
               >
                 Unlink folder
               </Button>
+              {#if status.role === 'owner'}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  class="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busy}
+                  onclick={() =>
+                    void run(async () => {
+                      if (await api.deleteActiveProject()) {
+                        void workbench.refreshRemoteProjects(true);
+                      }
+                    })}
+                >
+                  Delete
+                </Button>
+              {/if}
             {:else}
               <Button
                 size="sm"

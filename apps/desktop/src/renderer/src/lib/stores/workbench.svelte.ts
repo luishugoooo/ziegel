@@ -952,6 +952,23 @@ class Workbench {
     }
   }
 
+  async deleteRemoteProject(remoteProjectId: string, name?: string) {
+    if (this.loading) return false;
+    return this.run(async () => {
+      const deleted = await window.ziegel.sync.deleteRemoteProject(
+        remoteProjectId,
+        name,
+      );
+      if (deleted) {
+        this.remoteProjects = this.remoteProjects.filter(
+          (entry) => entry.id !== remoteProjectId,
+        );
+        void this.refreshRemoteProjects(true);
+      }
+      return deleted;
+    });
+  }
+
   async closeProject() {
     await this.changeProject(async () => {
       await window.ziegel.projects.close();

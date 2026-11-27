@@ -486,7 +486,23 @@
         </div>
 
         <div class="flex items-center justify-end gap-1 border-t pt-3">
-          {#if !isOwner}
+          {#if isOwner}
+            <Button
+              size="sm"
+              variant="ghost"
+              class="mr-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={busy}
+              onclick={() =>
+                void run(async () => {
+                  if (await api.deleteActiveProject()) {
+                    await load();
+                    void workbench.refreshRemoteProjects(true);
+                  }
+                })}
+            >
+              Delete from server
+            </Button>
+          {:else}
             <Button
               size="sm"
               variant="ghost"

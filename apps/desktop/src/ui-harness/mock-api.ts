@@ -531,6 +531,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       joinProject: syncUnavailable,
       leaveActiveProject: syncUnavailable,
       unlinkActiveProject: syncUnavailable,
+      deleteActiveProject: syncUnavailable,
+      deleteRemoteProject: syncUnavailable,
       listMembers: syncUnavailable,
       updateMemberRole: syncUnavailable,
       removeMember: syncUnavailable,

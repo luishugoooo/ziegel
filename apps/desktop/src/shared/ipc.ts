@@ -460,6 +460,11 @@ export interface ZiegelApi {
     joinProject(input: JoinSyncProject): Promise<ProjectSnapshot>;
     leaveActiveProject(): Promise<void>;
     unlinkActiveProject(): Promise<void>;
+    deleteActiveProject(): Promise<boolean>;
+    deleteRemoteProject(
+      remoteProjectId: string,
+      name?: string,
+    ): Promise<boolean>;
     listMembers(): Promise<ListMembersResponse>;
     updateMemberRole(userId: string, role: MemberRole): Promise<ProjectMember>;
     removeMember(userId: string): Promise<void>;

@@ -534,4 +534,42 @@ describe('remote synced project discovery & opening across devices', () => {
       slowServer.stop(true);
     }
   });
+
+  test('deleteActiveProject and deleteRemoteProject remove hosted projects from server and detach locally', async () => {
+    const server = startMockSyncServer();
+    const root = await makeTempDir('ziegel-remote-delete-');
+    const deviceA = await makeDevice(root, 'device-a', server.url);
+    const deviceB = await makeDevice(root, 'device-b', server.url);
+
+    await deviceA.sync.verifyOtp('ada@example.com', '123456');
+    await deviceB.sync.verifyOtp('ada@example.com', '123456');
+
+    await deviceA.manager.createManagedProject('Alpha Study');
+    await deviceA.manager.createNote('notes/keep.md', '# Keep locally');
+    const hostedAlpha = await deviceA.sync.shareActiveProject();
+    await server.waitForMeta(hostedAlpha.id);
+
+    await deviceA.manager.createManagedProject('Beta Paper');
+    const hostedBeta = await deviceA.sync.shareActiveProject();
+    await server.waitForMeta(hostedBeta.id);
+
+    expect(
+      (await deviceB.sync.listRemoteProjects()).map((project) => project.id),
+    ).toEqual([hostedBeta.id, hostedAlpha.id]);
+
+    // Delete active project (Beta) on device A: detaches locally and removes from server
+    await deviceA.sync.deleteActiveProject();
+    expect(deviceA.sync.getStatus().state).toBe('unlinked');
+    expect(deviceA.sync.getStatus().remoteProjectId).toBeUndefined();
+    expect((await deviceA.manager.getActiveProject())?.project.meta.name).toBe(
+      'Beta Paper',
+    );
+    expect(
+      (await deviceB.sync.listRemoteProjects()).map((project) => project.id),
+    ).toEqual([hostedAlpha.id]);
+
+    // Delete remote-only project (Alpha) from device B without cloning it
+    await deviceB.sync.deleteRemoteProject(hostedAlpha.id);
+    expect(await deviceB.sync.listRemoteProjects()).toEqual([]);
+  });
 });

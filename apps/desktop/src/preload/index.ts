@@ -83,6 +83,8 @@ const ziegel: ZiegelApi = {
     joinProject: request('sync', 'joinProject'),
     leaveActiveProject: request('sync', 'leaveActiveProject'),
     unlinkActiveProject: request('sync', 'unlinkActiveProject'),
+    deleteActiveProject: request('sync', 'deleteActiveProject'),
+    deleteRemoteProject: request('sync', 'deleteRemoteProject'),
     listMembers: request('sync', 'listMembers'),
     updateMemberRole: request('sync', 'updateMemberRole'),
     removeMember: request('sync', 'removeMember'),

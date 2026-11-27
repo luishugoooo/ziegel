@@ -101,6 +101,18 @@
                 {/if}
                 <span class="truncate">{entry.name}</span>
               </button>
+              {#if entry.role === 'owner'}
+                <Button
+                  size="compact"
+                  title="Delete synced project"
+                  aria-label="Delete {entry.name} from sync server"
+                  disabled={workbench.loading}
+                  class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+                  onclick={() => void workbench.deleteRemoteProject(entry.id, entry.name)}
+                >
+                  <Trash2 size={12} strokeWidth={1.75} />
+                </Button>
+              {/if}
             </li>
           {/each}
         </ul>

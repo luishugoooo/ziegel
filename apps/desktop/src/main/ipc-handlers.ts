@@ -199,6 +199,36 @@ export function registerIpcHandlers(
       },
       leaveActiveProject: async (...args) => sync.leaveActiveProject(...args),
       unlinkActiveProject: async (...args) => sync.unlinkActiveProject(...args),
+      async deleteActiveProject() {
+        const confirmation = await dialog.showMessageBox(window(), {
+          type: 'warning',
+          message: 'Delete this synced project from the server?',
+          detail:
+            'This permanently deletes the synced copy for all members. Your local project folder will remain on disk.',
+          buttons: ['Cancel', 'Delete Synced Project'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (confirmation.response === 0) return false;
+        await sync.deleteActiveProject();
+        return true;
+      },
+      async deleteRemoteProject(remoteProjectId, name) {
+        const confirmation = await dialog.showMessageBox(window(), {
+          type: 'warning',
+          message: name
+            ? `Delete "${name}" from the sync server?`
+            : 'Delete this synced project from the server?',
+          detail:
+            'This permanently deletes the synced project for all members.',
+          buttons: ['Cancel', 'Delete Synced Project'],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (confirmation.response === 0) return false;
+        await sync.deleteRemoteProject(remoteProjectId);
+        return true;
+      },
       listMembers: async (...args) => sync.listMembers(...args),
       updateMemberRole: async (...args) => sync.updateMemberRole(...args),
       removeMember: async (...args) => sync.removeMember(...args),
