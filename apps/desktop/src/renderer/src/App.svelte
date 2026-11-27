@@ -596,6 +596,15 @@
     if (!event.repeat) action();
   }
 
+  function handleReaderShortcut(sourceId: string, event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    const readerId = `reader:${sourceId}`;
+    const readerPane = workbench.panes.find((pane) => pane.activeId === readerId);
+    if (!readerPane) return;
+    workbench.focusPane(readerPane.id);
+    handleShortcut(event);
+  }
+
   function handlePreviewShortcut(filePath: string, event: Extract<PreviewToHostMessage, { type: 'shortcut' }>) {
     if (typeof event.key !== 'string' || event.repeat) return;
     const previewId = `typst-preview:${filePath}`;
@@ -674,6 +683,7 @@
                   onOpenSourceReader={(id) => workbench.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.addReferenceSource(bib)}
                   onNotify={(message, kind) => workbench.notify(message, kind)}
+                  onShortcut={(event) => handleReaderShortcut(sourceId, event)}
                 />
               {/if}
             {/snippet}

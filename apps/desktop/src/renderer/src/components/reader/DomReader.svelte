@@ -40,9 +40,10 @@
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (id: string, highlightId?: string) => void;
     onOpenSourceInspector: (id: string) => void;
+    onShortcut?: (event: KeyboardEvent) => void;
   }
 
-  let { source, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector }: Props = $props();
+  let { source, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onShortcut }: Props = $props();
   type Change = { before?: SourceHighlight; after?: SourceHighlight };
   type Selection = NonNullable<ReturnType<typeof captureSelectionAnchor>>;
   type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
@@ -681,6 +682,10 @@
       }
     }
 
+    function onFrameKeyDown(event: KeyboardEvent) {
+      keydown(event, true);
+    }
+
     function onFrameScroll() {
       if (!composer) dismiss();
     }
@@ -691,7 +696,8 @@
     doc.addEventListener('pointerup', finishPointerSelection);
     doc.addEventListener('pointercancel', finishPointerSelection);
     doc.addEventListener('click', frameClick);
-    doc.addEventListener('keydown', keydown);
+    if (frameWin) frameWin.addEventListener('keydown', onFrameKeyDown);
+    else doc.addEventListener('keydown', onFrameKeyDown);
     doc.addEventListener('keyup', onFrameKeyUp);
     doc.addEventListener('scroll', onFrameScroll);
     frameWin?.addEventListener('scroll', onFrameScroll);
@@ -704,7 +710,8 @@
       doc.removeEventListener('pointerup', finishPointerSelection);
       doc.removeEventListener('pointercancel', finishPointerSelection);
       doc.removeEventListener('click', frameClick);
-      doc.removeEventListener('keydown', keydown);
+      if (frameWin) frameWin.removeEventListener('keydown', onFrameKeyDown);
+      else doc.removeEventListener('keydown', onFrameKeyDown);
       doc.removeEventListener('keyup', onFrameKeyUp);
       doc.removeEventListener('scroll', onFrameScroll);
       frameWin?.removeEventListener('scroll', onFrameScroll);
@@ -799,8 +806,7 @@
     navigate({ sectionIndex: hit.sectionIndex, hit });
   }
 
-  function keydown(event: KeyboardEvent) {
-    const inFrame = (event.target as Node | null)?.ownerDocument === frameDoc;
+  function keydown(event: KeyboardEvent, inFrame: boolean) {
     if (!inFrame && (root?.closest('[hidden]') ||
       workbench.panes.find(({ id }) => id === workbench.focusedPaneId)?.activeId !== `reader:${sourceId}`)) return;
     const modifier = event.metaKey || event.ctrlKey;
@@ -844,6 +850,10 @@
         void replay(direction);
         return;
       }
+    }
+    if (inFrame) {
+      onShortcut?.(event);
+      if (event.defaultPrevented) return;
     }
     if (composer || modifier || event.altKey || inEditable) return;
     const selected = colors[Number(event.key) - 1];
@@ -1012,7 +1022,7 @@
 </script>
 
 <svelte:window
-  onkeydown={keydown}
+  onkeydown={(event) => keydown(event, false)}
   onpointerdown={closeOutside}
   onpointerup={finishPointerSelection}
   onpointercancel={finishPointerSelection}

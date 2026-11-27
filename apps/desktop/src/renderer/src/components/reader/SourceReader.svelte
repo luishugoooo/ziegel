@@ -6,7 +6,12 @@
   import Button from '../ui/Button.svelte';
   import DomReader from './DomReader.svelte';
 
-  let props: ComponentProps<typeof PdfReader> = $props();
+  let {
+    onShortcut,
+    ...props
+  }: ComponentProps<typeof PdfReader> & {
+    onShortcut?: (event: KeyboardEvent) => void;
+  } = $props();
   let source = $derived(props.source);
   let attachment = $derived(source.attachment);
   let attaching = $state(false);
@@ -41,6 +46,7 @@
       linkedNoteOpen={props.linkedNoteOpen}
       onOpenLinkedNote={props.onOpenLinkedNote}
       onOpenSourceInspector={props.onOpenSourceInspector}
+      {onShortcut}
     />
   {/key}
 {:else}
