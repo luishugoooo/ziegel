@@ -204,6 +204,12 @@ const sampleSnapshot = {
     [
       'When you revisit the passage, read it next to the note and see whether the two still belong together.',
     ],
+    [
+      'Long-form web essays often bury their core claim several screens below the introduction. Archiving a clean reader view removes visual clutter and keeps typography consistent across paper, sepia, and night themes.',
+    ],
+    [
+      'Good annotation tools stay out of the way while you drag across a sentence, then appear right where your selection ends so you can highlight, comment, copy, or grab a citation without losing your place on the page.',
+    ],
   ],
 };
 
@@ -220,19 +226,29 @@ function mockReaderSections(source: SourceItem): ReaderSectionContent[] {
         epub && sectionIndex === 0
           ? '<p><a data-ziegel-epub-section="1" data-ziegel-fragment="heading">Continue to the next chapter</a></p>'
           : '';
+      const bodyMarkup = epub
+        ? `<h1 id="heading">${title}</h1>${paragraphs
+            .map(
+              ([before, emphasis, after]) =>
+                `<p>${before}${emphasis ? `<em>${emphasis}</em>${after}` : ''}</p>`,
+            )
+            .join('')}${next}`
+        : `<header class="ziegel-article-header"><p class="ziegel-article-kicker">example.org</p><h1 id="heading">${title}</h1><p class="ziegel-article-meta">November 27, 2026</p></header><main class="ziegel-article-body">${paragraphs
+            .map(
+              ([before, emphasis, after]) =>
+                `<p>${before}${emphasis ? `<em>${emphasis}</em>${after}` : ''}</p>`,
+            )
+            .join('')}</main>`;
       return {
         attachmentSha256: attachment.sha256,
         sectionIndex,
         href,
         title,
-        html: `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><h1 id="heading">${title}</h1>${paragraphs
-          .map(
-            ([before, emphasis, after]) =>
-              `<p>${before}${emphasis ? `<em>${emphasis}</em>${after}` : ''}</p>`,
-          )
-          .join('')}${next}</body></html>`,
+        html: `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body${epub ? '' : ' class="ziegel-article"'}>${bodyMarkup}</body></html>`,
         canonicalText: [
+          ...(epub ? [] : ['example.org']),
           title,
+          ...(epub ? [] : ['November 27, 2026']),
           ...paragraphs.map((parts) => parts.join('')),
           ...(next ? ['Continue to the next chapter'] : []),
         ].join('\n'),

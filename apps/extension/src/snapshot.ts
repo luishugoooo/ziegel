@@ -1,3 +1,5 @@
+import { extractCleanSnapshotDocument } from './article-extract';
+
 export const snapshotAssetLimit = 5 * 1024 * 1024;
 export const snapshotHtmlLimit = 25 * 1024 * 1024;
 
@@ -62,11 +64,14 @@ function resourceUrl(
   value: string,
   baseUrl: string,
   register: ReturnType<typeof assetRegistry>,
-): string {
-  if (value.startsWith('#') || /^data:(?:image\/|font\/)/i.test(value))
+): string | null {
+  if (
+    value.startsWith('#') ||
+    /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(value)
+  )
     return value;
   const url = publicAssetUrl(value, baseUrl);
-  return url ? register(url) : missingResource;
+  return url ? register(url) : null;
 }
 
 // Match comments and strings as units so CSS content and comments stay intact.
@@ -97,7 +102,8 @@ function rewriteCss(
     if (/^@import/i.test(token)) return '';
     const value = doubleQuoted ?? singleQuoted ?? bare;
     if (value === undefined) return token;
-    const url = resourceUrl(decodeCssUrl(value), baseUrl, register);
+    const url =
+      resourceUrl(decodeCssUrl(value), baseUrl, register) ?? missingResource;
     return `url("${url.replace(/["\\\r\n\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `)}")`;
   });
 }
@@ -106,192 +112,83 @@ function safeStyleText(css: string): string {
   return css.replace(/<(?=\/style)/gi, '\\3c ');
 }
 
-function imageSource(image: HTMLImageElement): string | null {
-  return (
-    image.currentSrc ||
-    image.getAttribute('src') ||
-    image.parentElement
-      ?.querySelector('source[srcset]')
-      ?.getAttribute('srcset')
-      ?.trim()
-      .split(/[\s,]+/, 1)[0] ||
-    null
-  );
+export function detectRasterMime(bytes: Uint8Array): string | undefined {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70 &&
+    bytes[8] === 0x61 &&
+    bytes[9] === 0x76 &&
+    bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  ) {
+    return 'image/avif';
+  }
+  return undefined;
 }
 
 export function captureDocumentSnapshot(
   doc: Document,
   baseUrl: string,
 ): DocumentSnapshot {
-  const root = doc.documentElement.cloneNode(true) as HTMLElement;
-  const originalMarkup = root.outerHTML;
-  const sheets = new Map(
-    Array.from(doc.styleSheets, (sheet) => [sheet.ownerNode, sheet]),
-  );
-  const cssomRules = new Map<CSSStyleSheet, string>();
-  for (const sheet of sheets.values()) {
-    try {
-      cssomRules.set(
-        sheet,
-        Array.from(sheet.cssRules, (rule) => rule.cssText).join('\n'),
-      );
-    } catch {
-      // Cross-origin stylesheets are read by the background worker.
-    }
-  }
-  const existingText = [originalMarkup, ...cssomRules.values()];
+  const originalMarkup = doc.documentElement.outerHTML;
   let index = 0;
-  while (
-    existingText.some((text) => text.includes(`ZIEGEL_SNAPSHOT_${index}_`))
-  )
-    index++;
+  while (originalMarkup.includes(`ZIEGEL_SNAPSHOT_${index}_`)) index++;
   const prefix = `ZIEGEL_SNAPSHOT_${index}_`;
   const assets: SnapshotAsset[] = [];
   const register = assetRegistry(assets, prefix);
-  const originals = [
-    doc.documentElement,
-    ...doc.documentElement.querySelectorAll('*'),
-  ];
-  const clones = [root, ...root.querySelectorAll('*')];
-  const strip = new Set([
-    'script',
-    'iframe',
-    'frame',
-    'frameset',
-    'object',
-    'embed',
-    'applet',
-    'base',
-    'template',
-    'select',
-    'button',
-    'noscript',
-    'audio',
-    'video',
-    'track',
-    'source',
-    'animate',
-    'set',
-    'animatemotion',
-    'animatetransform',
-    'foreignobject',
-  ]);
 
-  for (const [i, element] of clones.entries()) {
-    if (!root.contains(element)) continue;
-    const original = originals[i];
-    if (!original) continue;
-    const tag = element.localName.toLowerCase();
-    const inputType = element.getAttribute('type')?.toLowerCase();
-    if (
-      strip.has(tag) ||
-      (tag === 'input' &&
-        ['password', 'hidden', 'file', 'image'].includes(inputType ?? '')) ||
-      (tag === 'meta' &&
-        (element.hasAttribute('http-equiv') || element.hasAttribute('charset')))
-    ) {
-      element.remove();
-      continue;
-    }
-    if (element.hasAttribute('contenteditable')) {
-      element.removeAttribute('contenteditable');
-      element.textContent = '';
-    }
-    if (tag === 'textarea') element.textContent = '';
-    if (tag === 'input' || tag === 'textarea') {
-      element.removeAttribute('value');
-      element.removeAttribute('checked');
-      element.setAttribute('disabled', '');
-    }
-
-    for (const { name, value } of Array.from(element.attributes)) {
-      if (
-        /^(?:on|data-)/i.test(name) ||
-        /^(?:srcdoc|formaction|action|ping|nonce|srcset|imagesrcset|poster|background)$/i.test(
-          name,
-        ) ||
-        /^(?:javascript|vbscript):$/.test(URL.parse(value)?.protocol ?? '') ||
-        ((name === 'src' || name.endsWith('href')) && tag !== 'a')
-      ) {
-        element.removeAttribute(name);
-      } else if (name === 'style') {
-        element.setAttribute(name, rewriteCss(value, baseUrl, register));
-      } else if (tag === 'a' && (name === 'href' || name === 'xlink:href')) {
-        const url = URL.parse(value, baseUrl);
-        if (value.startsWith('#')) continue;
-        if (url && ['https:', 'http:', 'mailto:'].includes(url.protocol))
-          element.setAttribute(name, url.href);
-        else element.removeAttribute(name);
-      }
-    }
-
-    if (tag === 'img') {
-      const source = imageSource(original as HTMLImageElement);
-      if (source)
-        element.setAttribute('src', resourceUrl(source, baseUrl, register));
-    } else if (tag === 'canvas') {
-      const image = doc.createElement('img');
-      for (const { name, value } of Array.from(element.attributes))
-        image.setAttribute(name, value);
-      image.alt =
-        element.getAttribute('alt') ??
-        element.getAttribute('aria-label') ??
-        element.textContent ??
-        '';
-      try {
-        image.src = (original as HTMLCanvasElement).toDataURL('image/png');
-      } catch {
-        // Cross-origin pixels can taint the canvas. Preserve its text fallback.
-      }
-      element.replaceWith(image);
-    } else if (tag === 'style' || tag === 'link') {
-      const isStylesheet = element
-        .getAttribute('rel')
-        ?.toLowerCase()
-        .split(/\s+/)
-        .includes('stylesheet');
-      if (tag === 'link' && !isStylesheet) {
-        element.remove();
-        continue;
-      }
-      const sheet = sheets.get(original);
-      if (sheet?.disabled || element.hasAttribute('disabled')) {
-        element.remove();
-        continue;
-      }
-      const href = original.getAttribute('href');
-      const sheetUrl = href ? publicAssetUrl(href, baseUrl) : undefined;
-      const css = sheet ? cssomRules.get(sheet) : undefined;
-      const style = doc.createElement('style');
-      const media = element.getAttribute('media');
-      if (media) style.setAttribute('media', media);
-      style.textContent =
-        css !== undefined || tag === 'style'
-          ? safeStyleText(
-              rewriteCss(
-                css ?? element.textContent ?? '',
-                sheet?.href ?? baseUrl,
-                register,
-              ),
-            )
-          : sheetUrl
-            ? register(sheetUrl, 'stylesheet')
-            : '';
-      element.replaceWith(style);
-    }
-  }
-
-  const head =
-    root.querySelector('head') ??
-    root.insertBefore(doc.createElement('head'), root.firstChild);
-  const charset = doc.createElement('meta');
-  charset.setAttribute('charset', 'utf-8');
-  const policy = doc.createElement('meta');
-  policy.httpEquiv = 'Content-Security-Policy';
-  policy.content =
-    "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-  head.prepend(charset, policy);
-  return { html: `<!doctype html>\n${root.outerHTML}`, assets };
+  const extracted = extractCleanSnapshotDocument(doc, baseUrl, (value) =>
+    resourceUrl(value, baseUrl, register),
+  );
+  return { html: extracted.html, assets };
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {
@@ -342,6 +239,11 @@ async function runPool<T>(
   );
 }
 
+const FONT_MIME_PATTERN =
+  /^(?:font\/[\w.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|opentype)))$/;
+const RASTER_HEADER_PATTERN =
+  /^(?:image\/(?:png|jpe?g|gif|webp|avif)|application\/octet-stream|binary\/octet-stream|)$/;
+
 export async function inlineSnapshotAssets(
   snapshot: DocumentSnapshot,
   signal: AbortSignal,
@@ -370,7 +272,10 @@ export async function inlineSnapshotAssets(
   }
   async function load(
     asset: SnapshotAsset,
-    allowedType: RegExp,
+    validate: (
+      mime: string,
+      bytes?: Uint8Array,
+    ) => string | boolean | undefined,
     consume: (bytes: Uint8Array, mime: string) => void,
   ) {
     signal.throwIfAborted();
@@ -378,25 +283,33 @@ export async function inlineSnapshotAssets(
     if (!url || attempted.has(url.href)) return;
     attempted.add(url.href);
     try {
-      // Reject redirects before a redirected request can reach a private host.
       const response = await fetchAsset(url.href, {
         credentials: 'omit',
-        redirect: 'error',
+        redirect: 'follow',
         signal,
         referrerPolicy: 'no-referrer',
       });
-      const mime =
+      // Reject responses that redirected to a private or non-public host.
+      if (response.url && !publicAssetUrl(response.url)) {
+        await response.body?.cancel();
+        return;
+      }
+      const rawMime =
         response.headers
           .get('content-type')
           ?.split(';')[0]
           ?.trim()
           .toLowerCase() ?? '';
-      if (!response.ok || !allowedType.test(mime)) {
+      if (!response.ok || !validate(rawMime)) {
         await response.body?.cancel();
         return;
       }
       const bytes = await readAsset(response);
-      if (bytes) consume(bytes, mime);
+      if (!bytes) return;
+      const verified = validate(rawMime, bytes);
+      if (!verified) return;
+      const finalMime = typeof verified === 'string' ? verified : rawMime;
+      consume(bytes, finalMime);
     } catch {
       signal.throwIfAborted();
     }
@@ -443,22 +356,29 @@ export async function inlineSnapshotAssets(
     async (asset) => {
       const count = styleReferences.get(asset.token);
       if (!count || size >= snapshotHtmlLimit) return;
-      await load(asset, /^text\/css$/, (bytes) => {
-        const rawCss = new TextDecoder().decode(bytes);
-        const sheetPrefix = allocateUniquePrefix(rawCss);
-        const sheetAssets: SnapshotAsset[] = [];
-        const sheetRegister = assetRegistry(sheetAssets, sheetPrefix);
-        const css = safeStyleText(rewriteCss(rawCss, asset.url, sheetRegister));
-        const cost = encoder.encode(fallback(css, sheetPrefix)).length * count;
-        if (size + cost > snapshotHtmlLimit) return;
-        size += cost;
-        const tokenToUrl = new Map<string, string>();
-        for (const sub of sheetAssets) {
-          tokenToUrl.set(sub.token, sub.url);
-          resourceUrls.add(sub.url);
-        }
-        styles.set(asset.token, { css, prefix: sheetPrefix, tokenToUrl });
-      });
+      await load(
+        asset,
+        (mime) => /^text\/css$/.test(mime),
+        (bytes) => {
+          const rawCss = new TextDecoder().decode(bytes);
+          const sheetPrefix = allocateUniquePrefix(rawCss);
+          const sheetAssets: SnapshotAsset[] = [];
+          const sheetRegister = assetRegistry(sheetAssets, sheetPrefix);
+          const css = safeStyleText(
+            rewriteCss(rawCss, asset.url, sheetRegister),
+          );
+          const cost =
+            encoder.encode(fallback(css, sheetPrefix)).length * count;
+          if (size + cost > snapshotHtmlLimit) return;
+          size += cost;
+          const tokenToUrl = new Map<string, string>();
+          for (const sub of sheetAssets) {
+            tokenToUrl.set(sub.token, sub.url);
+            resourceUrls.add(sub.url);
+          }
+          styles.set(asset.token, { css, prefix: sheetPrefix, tokenToUrl });
+        },
+      );
     },
   );
 
@@ -488,7 +408,12 @@ export async function inlineSnapshotAssets(
     if (!count || size >= snapshotHtmlLimit) return;
     await load(
       { url, token: '', kind: 'resource' },
-      /^(?:image\/[\w.+-]+|font\/[\w.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|opentype)))$/,
+      (mime, bytes) => {
+        if (FONT_MIME_PATTERN.test(mime)) return mime;
+        if (!RASTER_HEADER_PATTERN.test(mime)) return false;
+        if (!bytes) return true;
+        return detectRasterMime(bytes);
+      },
       (bytes, mime) => {
         const header = `data:${mime};base64,`;
         const cost =
