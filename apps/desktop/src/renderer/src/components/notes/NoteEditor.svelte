@@ -28,7 +28,13 @@
     type CollabMirrorHandle,
     createCollabMirror,
   } from '../../lib/collab-codemirror';
+  import { buildAcademicAllowlist } from '../../lib/spellcheck';
+  import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import {
+    setWritingContext,
+    writingExtensions,
+  } from '../../lib/writing-extension';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
   import {
@@ -398,6 +404,7 @@
           EditorView.lineWrapping,
           theme,
           noteExtensions,
+          writingExtensions('markdown'),
           collabCompartment.of([]),
           keymap.of([
             {
@@ -592,6 +599,20 @@
     const name =
       workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
     if (name && collabMirror) collabMirror.setUserName(name);
+  });
+
+  let academicWords = $derived(buildAcademicAllowlist(sources));
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    view.dispatch({
+      effects: setWritingContext.of(
+        spellcheck.writingContext('markdown', academicWords, (message) =>
+          onNotify?.(message, 'error'),
+        ),
+      ),
+    });
   });
 
   $effect(() => {

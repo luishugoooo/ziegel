@@ -220,6 +220,18 @@ export interface AppSettings extends NoscoSettings {
   syncUrl?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
+  spellcheckEnabled?: boolean;
+  spellcheckLanguages?: string[];
+}
+
+export interface SpellcheckState {
+  version: number;
+  enabled: boolean;
+  languages: string[];
+  activeLanguages: string[];
+  availableLanguages: string[];
+  usesSystemLanguages: boolean;
+  words: string[];
 }
 
 export interface SetupState {
@@ -691,7 +703,18 @@ export interface ZiegelApi {
     setWindowTheme(dark: boolean): Promise<void>;
     getAppInfo(): Promise<AppInfo>;
   };
+  spellcheck: {
+    isWordMisspelled(word: string): boolean;
+    getWordSuggestions(word: string): string[];
+    getState(): Promise<SpellcheckState>;
+    setEnabled(enabled: boolean): Promise<SpellcheckState>;
+    setLanguages(languages: string[]): Promise<SpellcheckState>;
+    setDocumentLanguage(language: string | null): Promise<SpellcheckState>;
+    addWord(word: string): Promise<SpellcheckState>;
+    removeWord(word: string): Promise<SpellcheckState>;
+  };
   events: {
+    onSpellcheckUpdated(listener: (event: SpellcheckState) => void): () => void;
     onSyncAccountUpdated(listener: (event: SyncAccount) => void): () => void;
     onSyncStatusUpdated(listener: (event: SyncStatus) => void): () => void;
     onSyncTextDelta(listener: (event: SyncTextDeltaEvent) => void): () => void;
@@ -736,11 +759,16 @@ export interface ZiegelApi {
 
 export type ZiegelRequests = Omit<
   ZiegelApi,
-  'events' | 'files' | 'toolchains'
+  'events' | 'files' | 'toolchains' | 'spellcheck'
 > & {
   files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
   toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
+  spellcheck: Omit<
+    ZiegelApi['spellcheck'],
+    'isWordMisspelled' | 'getWordSuggestions'
+  >;
 };
+export const SPELLCHECK_UPDATED = 'ziegel:spellcheck-updated';
 export const SYNC_ACCOUNT_UPDATED = 'ziegel:sync-account-updated';
 export const SYNC_STATUS_UPDATED = 'ziegel:sync-status-updated';
 export const SYNC_TEXT_DELTA = 'ziegel:sync-text-delta';

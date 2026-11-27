@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
-  import { Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, Users } from 'lucide-svelte';
+  import { Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -34,6 +34,7 @@
   import Input from './components/ui/Input.svelte';
   import { extractPdfPaths, hasPdfFiles } from './lib/pdf-drop';
   import { formatShortcut } from './lib/platform';
+  import { spellcheck } from './lib/stores/spellcheck.svelte';
   import { theme } from './lib/stores/theme.svelte';
   import { errorMessage, workbench } from './lib/stores/workbench.svelte';
   import {
@@ -128,6 +129,7 @@
       return stopTheme;
     }
     const stopWorkbench = workbench.connect();
+    const stopSpellcheck = spellcheck.connect();
     const handleDeepLink = (
       event: import('../../shared/ipc').SyncDeepLinkEvent,
     ) => {
@@ -155,6 +157,7 @@
     return () => {
       stopTheme();
       stopWorkbench();
+      stopSpellcheck();
       offDeepLink?.();
       offSyncNotification?.();
     };
@@ -446,6 +449,13 @@
   }
 
   let activeTab = $derived(workbench.activeTab);
+
+  $effect(() => {
+    const projectKey = workbench.projectKey;
+    if (activeTab?.kind !== 'typst') {
+      spellcheck.setDocumentLanguage(null, projectKey);
+    }
+  });
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
@@ -482,6 +492,7 @@
       { label: 'Close project', icon: LogOut, action: () => void workbench.closeProject() },
     ] : []),
     { label: 'Join synced project…', icon: Cloud, action: openSyncJoin },
+    { label: spellcheck.enabled ? 'Disable spellcheck' : 'Enable spellcheck', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { settingsOpen = true; } },
   ]);

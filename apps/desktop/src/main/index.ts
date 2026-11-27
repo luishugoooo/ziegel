@@ -9,6 +9,7 @@ import {
   type MenuItemConstructorOptions,
   nativeTheme,
   safeStorage,
+  session,
   shell,
 } from 'electron';
 import {
@@ -20,6 +21,7 @@ import {
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
   SOURCE_UPGRADED,
+  SPELLCHECK_UPDATED,
   SYNC_ACCOUNT_UPDATED,
   SYNC_DEEP_LINK,
   SYNC_EPHEMERAL,
@@ -43,6 +45,7 @@ import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
 import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
+import { SpellcheckService } from './spellcheck-service';
 import { SyncAuthStore } from './sync/auth-store';
 import {
   findDeepLinkInArgv,
@@ -76,6 +79,7 @@ let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
 let embeddingIndex: EmbeddingIndexService | undefined;
 let citationEnrichmentService: CitationEnrichmentService | undefined;
+let spellcheckService: SpellcheckService | undefined;
 let rendererDeepLinkReady = false;
 const pendingRawDeepLinks: ParsedDeepLink[] = [];
 const pendingDeepLinkEvents: SyncDeepLinkEvent[] = [];
@@ -499,6 +503,16 @@ if (!app.requestSingleInstanceLock()) {
         authToken: connectorToken,
         onError: (error) => console.warn('Ziegel connector:', error.message),
       });
+      const spellcheck = new SpellcheckService({
+        session: session.defaultSession,
+        settings,
+        defaultLocale: app.getLocale(),
+        onUpdated: (state) =>
+          mainWindow?.webContents.send(SPELLCHECK_UPDATED, state),
+      });
+      spellcheckService = spellcheck;
+      await spellcheck.initialize().catch(console.warn);
+      if (quitting) return;
       registerIpcHandlers(
         () => mainWindow,
         projects,
@@ -514,6 +528,7 @@ if (!app.requestSingleInstanceLock()) {
         registryDir,
         citationEnrichment,
         sync,
+        spellcheck,
         emitToolchainProgress,
         (availability) =>
           mainWindow?.webContents.send(
@@ -565,6 +580,7 @@ if (!app.requestSingleInstanceLock()) {
       previewProxy?.dispose();
       typst?.dispose();
       citationEnrichmentService?.dispose();
+      spellcheckService?.dispose();
       const timeout = new Promise<void>((resolve) => {
         deadline = setTimeout(resolve, 2500);
       });

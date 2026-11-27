@@ -36,6 +36,7 @@ import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
 import { resolveFirstRunSetupState } from './setup-state';
+import type { SpellcheckService } from './spellcheck-service';
 import type { SyncService } from './sync/sync-service';
 import type { TinymistLspService } from './tinymist-lsp';
 import type { ToolchainManager } from './toolchain-manager';
@@ -66,6 +67,7 @@ export function registerIpcHandlers(
   userDataDir: string,
   citationEnrichment: CitationEnrichmentService,
   sync: SyncService,
+  spellcheck: SpellcheckService,
   onToolchainProgress?: (event: ToolchainProgressEvent) => void,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
@@ -717,6 +719,20 @@ export function registerIpcHandlers(
           platform: process.platform,
         };
       },
+    },
+    spellcheck: {
+      getState: () => spellcheck.getState(),
+      setEnabled: (enabled) => spellcheck.setEnabled(enabled === true),
+      setLanguages: (languages) =>
+        spellcheck.setLanguages(Array.isArray(languages) ? languages : []),
+      setDocumentLanguage: (language) =>
+        spellcheck.setDocumentLanguage(
+          typeof language === 'string' ? language : null,
+        ),
+      addWord: (word) =>
+        spellcheck.addWord(typeof word === 'string' ? word : ''),
+      removeWord: (word) =>
+        spellcheck.removeWord(typeof word === 'string' ? word : ''),
     },
   };
 

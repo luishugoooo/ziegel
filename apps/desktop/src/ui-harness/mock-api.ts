@@ -35,6 +35,7 @@ import type {
   SemanticIndexUpdatedEvent,
   SemanticVectorSearchHit,
   SourceUpgradedEvent,
+  SpellcheckState,
   ToolchainId,
   ToolchainInstallResultMap,
   ToolchainProgressEvent,
@@ -149,6 +150,7 @@ interface ListenerRegistry {
   typstDiagnostics: Set<(event: TypstDiagnosticsEvent) => void>;
   typstShowDocument: Set<(event: TypstShowDocumentEvent) => void>;
   typstPreviewStatus: Set<(event: TypstPreviewStatusEvent) => void>;
+  spellcheckUpdated: Set<(event: SpellcheckState) => void>;
 }
 
 function subscribeTo<T>(
@@ -240,6 +242,53 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
   };
   const cancelledVectorRequests = new Set<string>();
+  const mockMisspellings: Record<string, string[]> = {
+    teh: ['the', 'ten', 'tea'],
+    recieve: ['receive', 'relieve'],
+    occured: ['occurred'],
+    seperate: ['separate'],
+    definately: ['definitely'],
+    accomodate: ['accommodate'],
+    speling: ['spelling', 'spilling'],
+    writting: ['writing'],
+  };
+  let spellcheckVersion = 0;
+  let spellcheckEnabled = true;
+  let spellcheckLanguages: string[] = [];
+  let spellcheckDocLanguage: string | null = null;
+  const spellcheckAvailableLanguages = [
+    'de-DE',
+    'en-GB',
+    'en-US',
+    'es-ES',
+    'fr-FR',
+  ];
+  const spellcheckWords = new Set<string>();
+
+  function spellcheckSnapshot(version = spellcheckVersion): SpellcheckState {
+    const activeLanguages = spellcheckDocLanguage
+      ? [spellcheckDocLanguage]
+      : spellcheckLanguages.length
+        ? [...spellcheckLanguages]
+        : ['en-US'];
+    return {
+      version,
+      enabled: spellcheckEnabled,
+      languages: [...spellcheckLanguages],
+      activeLanguages,
+      availableLanguages: [...spellcheckAvailableLanguages],
+      usesSystemLanguages: false,
+      words: Array.from(spellcheckWords).sort((a, b) => a.localeCompare(b)),
+    };
+  }
+
+  function emitSpellcheckUpdated(): SpellcheckState {
+    const state = spellcheckSnapshot(++spellcheckVersion);
+    for (const listener of listeners.spellcheckUpdated) {
+      listener(structuredClone(state));
+    }
+    return state;
+  }
 
   const savedLog: SavedLogEntry[] = [];
   const externalLinks: ExternalLinkEntry[] = [];
@@ -261,6 +310,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     typstDiagnostics: new Set(),
     typstShowDocument: new Set(),
     typstPreviewStatus: new Set(),
+    spellcheckUpdated: new Set(),
   };
 
   seedLayoutStorage(
@@ -2264,7 +2314,58 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         })),
     },
 
+    spellcheck: {
+      isWordMisspelled: (word) => {
+        if (!spellcheckEnabled) return false;
+        const lower = word.toLowerCase();
+        if (spellcheckWords.has(lower)) return false;
+        return Object.hasOwn(mockMisspellings, lower);
+      },
+      getWordSuggestions: (word) => {
+        const lower = word.toLowerCase();
+        return mockMisspellings[lower] ? [...mockMisspellings[lower]] : [];
+      },
+      getState: () =>
+        withLatency('spellcheck.getState', () => spellcheckSnapshot()),
+      setEnabled: (enabled) =>
+        withLatency('spellcheck.setEnabled', () => {
+          spellcheckEnabled = enabled;
+          return emitSpellcheckUpdated();
+        }),
+      setLanguages: (languages) =>
+        withLatency('spellcheck.setLanguages', () => {
+          spellcheckLanguages = languages.filter((code) =>
+            spellcheckAvailableLanguages.includes(code),
+          );
+          return emitSpellcheckUpdated();
+        }),
+      setDocumentLanguage: (language) =>
+        withLatency('spellcheck.setDocumentLanguage', () => {
+          spellcheckDocLanguage = language
+            ? (spellcheckAvailableLanguages.find(
+                (code) =>
+                  code.toLowerCase() === language.toLowerCase() ||
+                  code.toLowerCase().startsWith(`${language.toLowerCase()}-`),
+              ) ?? null)
+            : null;
+          return emitSpellcheckUpdated();
+        }),
+      addWord: (word) =>
+        withLatency('spellcheck.addWord', () => {
+          const trimmed = word.trim();
+          if (trimmed) spellcheckWords.add(trimmed.toLowerCase());
+          return emitSpellcheckUpdated();
+        }),
+      removeWord: (word) =>
+        withLatency('spellcheck.removeWord', () => {
+          spellcheckWords.delete(word.trim().toLowerCase());
+          return emitSpellcheckUpdated();
+        }),
+    },
+
     events: {
+      onSpellcheckUpdated: (listener) =>
+        subscribeTo(listeners.spellcheckUpdated, listener),
       onSyncAccountUpdated: () => () => {},
       onSyncStatusUpdated: () => () => {},
       onSyncTextDelta: () => () => {},

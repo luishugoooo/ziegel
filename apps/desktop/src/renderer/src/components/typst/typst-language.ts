@@ -172,7 +172,7 @@ export const typstLanguage = StreamLanguage.define({
       if (keywords.has(name)) return 'keyword';
       if (name && stream.match(/^\s*[([]/, false))
         return 'variableName.function';
-      return 'punctuation';
+      return name ? 'variableName' : 'punctuation';
     }
     if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u))
       return markup ? 'tagName' : 'tagName atom';
@@ -208,7 +208,7 @@ export const typstLanguage = StreamLanguage.define({
       if (Array.isArray(identifier)) {
         if (keywords.has(identifier[0])) return 'keyword';
         if (stream.match(/^\s*[([]/, false)) return 'variableName.function';
-        return null;
+        return 'variableName';
       }
       if (next === ';' && !mode?.close) state.modes.pop();
     } else {

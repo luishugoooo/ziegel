@@ -1,6 +1,71 @@
 <script module lang="ts">
+  import type { TypstFileSummary } from '@ziegel/shared';
+  import {
+    analyzeTypstFile,
+    type TypstFileAnalysis,
+  } from '../../lib/prose';
+
   let documentVersion = 0;
   const closingEditors = new Map<string, Promise<void>>();
+  const liveTypstAnalysis = new Map<string, TypstFileAnalysis>();
+  let liveTypstVersion = $state(0);
+
+  let cachedProjectKey = '';
+  const diskTypstCache = new Map<
+    string,
+    { updatedAt: string; analysis: TypstFileAnalysis }
+  >();
+  const inFlightTypstReads = new Map<string, string>();
+  let diskTypstVersion = $state(0);
+
+  function syncProjectTypstCache(
+    projectKey: string,
+    files: readonly TypstFileSummary[],
+  ) {
+    if (cachedProjectKey !== projectKey) {
+      cachedProjectKey = projectKey;
+      diskTypstCache.clear();
+      inFlightTypstReads.clear();
+      diskTypstVersion += 1;
+    }
+    const currentPaths = new Set(files.map((f) => f.path));
+    let removed = false;
+    for (const path of diskTypstCache.keys()) {
+      if (!currentPaths.has(path)) {
+        diskTypstCache.delete(path);
+        removed = true;
+      }
+    }
+    if (removed) diskTypstVersion += 1;
+
+    for (const file of files) {
+      const liveKey = `${projectKey}:${file.path}`;
+      if (liveTypstAnalysis.has(liveKey)) continue;
+      if (diskTypstCache.get(file.path)?.updatedAt === file.updatedAt) continue;
+      if (inFlightTypstReads.get(file.path) === file.updatedAt) continue;
+
+      const requestedUpdatedAt = file.updatedAt;
+      inFlightTypstReads.set(file.path, requestedUpdatedAt);
+      void window.ziegel.typst
+        .read(file.path)
+        .then((text) => {
+          if (cachedProjectKey !== projectKey) return;
+          if (inFlightTypstReads.get(file.path) === requestedUpdatedAt) {
+            inFlightTypstReads.delete(file.path);
+          }
+          diskTypstCache.set(file.path, {
+            updatedAt: requestedUpdatedAt,
+            analysis: analyzeTypstFile(file.path, text),
+          });
+          diskTypstVersion += 1;
+        })
+        .catch(() => {
+          if (inFlightTypstReads.get(file.path) === requestedUpdatedAt) {
+            inFlightTypstReads.delete(file.path);
+          }
+        });
+    }
+  }
 </script>
 
 <script lang="ts">
@@ -23,7 +88,20 @@
     type CollabMirrorHandle,
     createCollabMirror,
   } from '../../lib/collab-codemirror';
+  import {
+    computeTypstWordStats,
+    countTypstSelectedWords,
+    formatWordCountLabel,
+    formatWordCountTooltip,
+    resolveTypstDocumentGraph,
+  } from '../../lib/prose';
+  import { buildAcademicAllowlist } from '../../lib/spellcheck';
+  import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import {
+    setWritingContext,
+    writingExtensions,
+  } from '../../lib/writing-extension';
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave } from '../notes/document-save';
@@ -112,6 +190,8 @@
   let revision = $state(0);
   let line = $state(1);
   let column = $state(1);
+  let liveDoc = $state('');
+  let selectionRange = $state<{ from: number; to: number } | null>(null);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
   let status = $derived(workbench.typstPreviewStatus[filePath]);
@@ -138,6 +218,8 @@
     panel = false;
     line = 1;
     column = 1;
+    liveDoc = '';
+    selectionRange = null;
     const projectKey = untrack(() => workbench.projectKey);
     const isCurrentProject = () => workbench.projectKey === projectKey;
     const api = window.ziegel.typst;
@@ -152,7 +234,19 @@
     const collabCompartment = new Compartment();
     let pending: Promise<boolean> = Promise.resolve(false);
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    let wordCountTimer: ReturnType<typeof setTimeout> | undefined;
     let formatting: Promise<void> | undefined;
+    const updateDocSnapshot = (state: EditorState) => {
+      const text = state.doc.toString();
+      const sel = state.selection.main;
+      liveDoc = text;
+      selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
+      liveTypstAnalysis.set(
+        `${projectKey}:${path}`,
+        analyzeTypstFile(path, text),
+      );
+      liveTypstVersion += 1;
+    };
     const controller = documentSave(
       async (content) => {
         if (!isCurrentProject() || saveSuppressed)
@@ -300,6 +394,7 @@
           EditorView.lineWrapping,
           theme,
           typstExtensions,
+          writingExtensions('typst'),
           collabCompartment.of([]),
           typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
           EditorView.updateListener.of((update) => {
@@ -309,6 +404,19 @@
             const cursorLine = state.doc.lineAt(head);
             line = cursorLine.number;
             column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
+            if (update.docChanged) {
+              clearTimeout(wordCountTimer);
+              if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) {
+                updateDocSnapshot(state);
+              } else {
+                wordCountTimer = setTimeout(() => {
+                  if (active) updateDocSnapshot(view.state);
+                }, 120);
+              }
+            } else if (update.selectionSet) {
+              const sel = state.selection.main;
+              selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
+            }
             if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
             const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
             if (update.docChanged && !isCollabRemote) {
@@ -486,6 +594,14 @@
       const mirrorFlushed = mirror?.destroy() ?? Promise.resolve();
       if (collabMirror === mirror) collabMirror = undefined;
       clearTimeout(scrollTimer);
+      clearTimeout(wordCountTimer);
+      const liveKey = `${projectKey}:${path}`;
+      const lastAnalysis = liveTypstAnalysis.get(liveKey);
+      liveTypstAnalysis.delete(liveKey);
+      if (lastAnalysis && cachedProjectKey === projectKey) {
+        diskTypstCache.set(path, { updatedAt: '', analysis: lastAnalysis });
+      }
+      liveTypstVersion += 1;
       unregister();
       if (isCurrentProject()) {
         if (saveSuppressed) {
@@ -522,6 +638,94 @@
     const name =
       workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
     if (name && collabMirror) collabMirror.setUserName(name);
+  });
+
+  let academicWords = $derived(buildAcademicAllowlist(sources));
+  let isActiveTab = $derived(
+    workbench.activeTab?.kind === 'typst' &&
+      workbench.activeTab.filePath === filePath,
+  );
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    view.dispatch({
+      effects: setWritingContext.of(
+        spellcheck.writingContext('typst', academicWords, (message) =>
+          onNotify?.(message, 'error'),
+        ),
+      ),
+    });
+  });
+
+  $effect(() => {
+    const files = workbench.snapshot?.typstFiles ?? [];
+    const projectKey = workbench.projectKey;
+    if (!projectKey || !files.length) return;
+    syncProjectTypstCache(projectKey, files);
+  });
+
+  let documentGraph = $derived.by(() => {
+    void liveTypstVersion;
+    void diskTypstVersion;
+    const projectKey = workbench.projectKey;
+    const snapshotFiles = workbench.snapshot?.typstFiles ?? [];
+    const analyses = new Map<string, TypstFileAnalysis>();
+
+    for (const summary of snapshotFiles) {
+      const live = liveTypstAnalysis.get(`${projectKey}:${summary.path}`);
+      if (live) {
+        analyses.set(summary.path, live);
+        continue;
+      }
+      const cached =
+        cachedProjectKey === projectKey
+          ? diskTypstCache.get(summary.path)
+          : undefined;
+      if (cached) analyses.set(summary.path, cached.analysis);
+    }
+
+    const currentAnalysis =
+      liveTypstAnalysis.get(`${projectKey}:${filePath}`) ??
+      analyzeTypstFile(filePath, liveDoc);
+    analyses.set(filePath, currentAnalysis);
+
+    const includesByPath = new Map<string, readonly string[]>();
+    for (const [p, entry] of analyses) includesByPath.set(p, entry.includes);
+    const { root, files } = resolveTypstDocumentGraph(filePath, includesByPath);
+    const fileCounts = files.map((p) => ({
+      path: p,
+      words: analyses.get(p)?.words ?? 0,
+    }));
+    const language =
+      currentAnalysis.language ??
+      (root !== filePath ? analyses.get(root)?.language : undefined);
+    return {
+      fileWords: currentAnalysis.words,
+      files: fileCounts,
+      language,
+    };
+  });
+
+  let wordStats = $derived.by(() => {
+    const selectedWords = selectionRange
+      ? countTypstSelectedWords(liveDoc, selectionRange)
+      : undefined;
+    return computeTypstWordStats(
+      filePath,
+      documentGraph.fileWords,
+      documentGraph.files,
+      selectedWords,
+    );
+  });
+
+  $effect(() => {
+    const projectKey = workbench.projectKey;
+    if (!ready || !isActiveTab) return;
+    spellcheck.setDocumentLanguage(
+      documentGraph.language ?? null,
+      projectKey,
+    );
   });
 
   $effect(() => {
@@ -799,7 +1003,12 @@
     {:else if ready}
       <span class="flex items-center gap-1.5"><Check size={12} strokeWidth={1.75} class="text-ziegel-success" />{status?.status === 'ready' && typeof status.durationMs === 'number' ? `Compiled · ${status.durationMs} ms` : 'Ready'}</span>
     {/if}
-    <span>Ln {line}, Col {column}</span>
+    <div class="flex shrink-0 items-center gap-3">
+      {#if ready}
+        <span title={formatWordCountTooltip(wordStats)}>{formatWordCountLabel(wordStats)}</span>
+      {/if}
+      <span>Ln {line}, Col {column}</span>
+    </div>
   </div>
 
   {#if cite || quote}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Cloud, Info, Plug, SlidersHorizontal } from 'lucide-svelte';
+  import { Cloud, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import type {
     AppInfo,
@@ -10,6 +10,8 @@
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
+  import { formatLanguageLabel } from '../../lib/spellcheck';
+  import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import {
     type NoteFont,
     theme,
@@ -103,6 +105,16 @@
   let embeddingsProgress = $state<ToolchainProgressEvent | null>(null);
   let embeddingsError = $state('');
   let copyingToken = $state(false);
+  let languageToAdd = $state('');
+  let spellcheckBusy = $state(false);
+  let addableLanguageOptions = $derived(
+    spellcheck.availableLanguages
+      .filter((code) => !spellcheck.languages.includes(code))
+      .map((code) => ({
+        value: code,
+        label: formatLanguageLabel(code),
+      })),
+  );
   let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
   let activeTabLabel = $derived(
     tabs.find((tab) => tab.id === activeTab)?.label ?? 'Settings',
@@ -205,6 +217,34 @@
       await window.ziegel.toolchains.uninstall('embeddings');
       return window.ziegel.semantic.checkEmbeddings();
     });
+  }
+
+  async function updateSpellcheck(action: () => Promise<void>) {
+    if (spellcheckBusy) return;
+    spellcheckBusy = true;
+    try {
+      await action();
+    } catch (error) {
+      workbench.notify(errorMessage(error), 'error');
+    } finally {
+      spellcheckBusy = false;
+    }
+  }
+
+  function addSpellcheckLanguage(code: string) {
+    if (!code || spellcheck.languages.includes(code)) return;
+    languageToAdd = '';
+    void updateSpellcheck(() =>
+      spellcheck.setLanguages([...spellcheck.languages, code]),
+    );
+  }
+
+  function removeSpellcheckLanguage(code: string) {
+    void updateSpellcheck(() =>
+      spellcheck.setLanguages(
+        spellcheck.languages.filter((entry) => entry !== code),
+      ),
+    );
   }
 
   async function copyConnectorToken() {
@@ -418,6 +458,82 @@
                 />
               </div>
             </div>
+
+            <section aria-label="Spellcheck" class="grid gap-2.5 border-t pt-4">
+              <Checkbox
+                label="Check spelling"
+                disabled={spellcheckBusy}
+                bind:checked={
+                  () => spellcheck.enabled,
+                  (value) => {
+                    void updateSpellcheck(() => spellcheck.setEnabled(value));
+                  }
+                }
+              />
+              {#if spellcheck.enabled && !spellcheck.usesSystemLanguages}
+                <div class="flex items-center justify-between gap-4">
+                  <span>Spellcheck languages</span>
+                  {#if addableLanguageOptions.length > 0}
+                    <Select
+                      label="Add language…"
+                      class="w-44"
+                      disabled={spellcheckBusy}
+                      bind:value={languageToAdd}
+                      options={addableLanguageOptions}
+                      onValueChange={addSpellcheckLanguage}
+                    />
+                  {:else}
+                    <span class="text-xs text-muted-foreground">
+                      {spellcheck.activeLanguages.join(', ') || 'Default'}
+                    </span>
+                  {/if}
+                </div>
+                {#if spellcheck.languages.length > 0}
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each spellcheck.languages as code (code)}
+                      <span class="inline-flex h-6 items-center gap-1 rounded-sm border bg-muted/60 px-2 text-xs text-foreground">
+                        <span>{formatLanguageLabel(code)}</span>
+                        <button
+                          type="button"
+                          class="grid size-4 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                          aria-label={`Remove ${code}`}
+                          disabled={spellcheckBusy}
+                          onclick={() => removeSpellcheckLanguage(code)}
+                        >
+                          <X size={11} strokeWidth={1.75} />
+                        </button>
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
+              {#if spellcheck.enabled && spellcheck.words.length > 0}
+                <details class="text-xs text-muted-foreground">
+                  <summary class="w-fit cursor-pointer rounded-sm">
+                    Dictionary
+                    <span class="ml-1 text-2xs tabular-nums">
+                      ({spellcheck.words.length})
+                    </span>
+                  </summary>
+                  <div class="mt-2 flex flex-wrap gap-1 pl-3">
+                    {#each spellcheck.words as word (word)}
+                      <span class="inline-flex h-5 items-center gap-1 rounded-sm border bg-muted/50 px-1.5 text-2xs text-foreground">
+                        <span>{word}</span>
+                        <button
+                          type="button"
+                          class="grid size-3.5 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                          aria-label={`Remove ${word} from dictionary`}
+                          disabled={spellcheckBusy}
+                          onclick={() => void updateSpellcheck(() => spellcheck.removeWord(word))}
+                        >
+                          <X size={10} strokeWidth={1.75} />
+                        </button>
+                      </span>
+                    {/each}
+                  </div>
+                </details>
+              {/if}
+            </section>
 
             <section aria-label="Projects folder" class="grid gap-2 border-t pt-4">
               <div class="flex items-center justify-between gap-2">

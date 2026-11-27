@@ -4,6 +4,19 @@ import { join } from 'node:path';
 import type { AppSettings } from '../shared/ipc';
 import { atomicWrite, isMissing } from './project-files';
 
+function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const unique = Array.from(
+    new Set(
+      value
+        .filter((entry): entry is string => typeof entry === 'string')
+        .map((entry) => entry.trim())
+        .filter(Boolean),
+    ),
+  );
+  return unique.length ? unique : undefined;
+}
+
 export class SettingsStore {
   private readonly path: string;
   private queue = Promise.resolve();
@@ -25,6 +38,13 @@ export class SettingsStore {
           settings?.embeddingsEnabled === true ? true : undefined,
         setupCompleted: settings?.setupCompleted === true ? true : undefined,
         connectorToken: settings?.connectorToken?.trim() || undefined,
+        spellcheckEnabled:
+          typeof settings?.spellcheckEnabled === 'boolean'
+            ? settings.spellcheckEnabled
+            : undefined,
+        spellcheckLanguages: normalizeSpellcheckLanguages(
+          settings?.spellcheckLanguages,
+        ),
       };
     } catch (error) {
       if (isMissing(error)) return {};
@@ -58,6 +78,13 @@ export class SettingsStore {
         embeddingsEnabled: merged.embeddingsEnabled === true ? true : undefined,
         setupCompleted: merged.setupCompleted === true ? true : undefined,
         connectorToken: merged.connectorToken?.trim() || undefined,
+        spellcheckEnabled:
+          typeof merged.spellcheckEnabled === 'boolean'
+            ? merged.spellcheckEnabled
+            : undefined,
+        spellcheckLanguages: normalizeSpellcheckLanguages(
+          merged.spellcheckLanguages,
+        ),
       };
       await atomicWrite(
         this.path,

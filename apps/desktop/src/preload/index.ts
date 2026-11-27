@@ -2,6 +2,7 @@ import {
   contextBridge,
   type IpcRendererEvent,
   ipcRenderer,
+  webFrame,
   webUtils,
 } from 'electron';
 import {
@@ -21,6 +22,8 @@ import {
   type SemanticIndexUpdatedEvent,
   SOURCE_UPGRADED,
   type SourceUpgradedEvent,
+  SPELLCHECK_UPDATED,
+  type SpellcheckState,
   SYNC_ACCOUNT_UPDATED,
   SYNC_DEEP_LINK,
   SYNC_EPHEMERAL,
@@ -237,7 +240,31 @@ const ziegel: ZiegelApi = {
     setWindowTheme: request('shell', 'setWindowTheme'),
     getAppInfo: request('shell', 'getAppInfo'),
   },
+  spellcheck: {
+    isWordMisspelled: (word) => {
+      try {
+        return webFrame.isWordMisspelled(word);
+      } catch {
+        return false;
+      }
+    },
+    getWordSuggestions: (word) => {
+      try {
+        return webFrame.getWordSuggestions(word);
+      } catch {
+        return [];
+      }
+    },
+    getState: request('spellcheck', 'getState'),
+    setEnabled: request('spellcheck', 'setEnabled'),
+    setLanguages: request('spellcheck', 'setLanguages'),
+    setDocumentLanguage: request('spellcheck', 'setDocumentLanguage'),
+    addWord: request('spellcheck', 'addWord'),
+    removeWord: request('spellcheck', 'removeWord'),
+  },
   events: {
+    onSpellcheckUpdated: (listener) =>
+      subscribe<SpellcheckState>(SPELLCHECK_UPDATED, listener),
     onSyncAccountUpdated: (listener) =>
       subscribe<SyncAccount>(SYNC_ACCOUNT_UPDATED, listener),
     onSyncStatusUpdated: (listener) =>
