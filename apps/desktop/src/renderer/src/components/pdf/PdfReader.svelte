@@ -63,6 +63,7 @@
   let retry = $state(0);
   let sourceId = $derived(source.id);
   let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
+  let pdfSha = $derived(source.attachment?.sha256);
   let pageNumber = $state(1);
   let pageInput = $state('1');
   let width = $state(0);
@@ -340,7 +341,8 @@
   $effect(() => {
     const id = sourceId;
     const path = pdfPath;
-    void source.attachment?.sha256;
+    // Annotation updates replace the source record without changing the PDF.
+    void pdfSha;
     void retry;
     pdf = undefined;
     pages = [];
