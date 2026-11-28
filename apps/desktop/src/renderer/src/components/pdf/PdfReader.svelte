@@ -68,6 +68,7 @@
   let pageInput = $state('1');
   let width = $state(0);
   let height = $state(0);
+  let lastScrollTop = 0;
   let rotation = $state(0);
   let zoom = $state<Zoom>('width');
   let fitPage = $state(1);
@@ -115,6 +116,7 @@
     })));
   });
   let activeMatch = $derived(findOpen ? matches[matchIndex] : undefined);
+  let pendingFindHit: FindHit | undefined;
   let edits = $state.raw(new Map<string, SourceHighlight | null>());
   let highlights = $derived.by(() => {
     const result = new Map(source.highlights.map((highlight) => [highlight.id, highlight]));
@@ -363,6 +365,7 @@
     jumpedNonce = undefined;
     highlightedJumpNonce = undefined;
     referenceFilter = '';
+    lastScrollTop = 0;
     untrack(() => { if (scroll) scroll.scrollTop = 0; });
     if (!path) return;
     let stopped = false;
@@ -559,10 +562,11 @@
 
   $effect(() => {
     const hit = activeMatch;
+    pendingFindHit = hit;
     if (!hit) return;
     void tick().then(() => {
-      if (activeMatch !== hit || pageElement(hit.page)?.querySelector('.find-hit')) return;
-      goTo(hit.page);
+      if (activeMatch !== hit || pendingFindHit !== hit) return;
+      if (!settleMatch(hit.page)) goTo(hit.page);
     });
   });
 
@@ -688,9 +692,7 @@
     onConsumeJumpTarget?.(nonce);
   }
 
-  function trackPage() {
-    if (!scroll || !pages.length) return;
-    const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28;
+  function pageAt(reference: number) {
     let low = 1;
     let high = pages.length;
     while (low < high) {
@@ -698,11 +700,66 @@
       if ((pageElement(middle)?.getBoundingClientRect().top ?? Infinity) <= reference) low = middle;
       else high = middle - 1;
     }
-    if (pageNumber !== low) {
-      pageNumber = low;
-      pageInput = String(low);
+    return low;
+  }
+
+  function trackPage() {
+    if (!scroll || !pages.length) return;
+    const number = pageAt(scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28);
+    if (pageNumber !== number) {
+      pageNumber = number;
+      pageInput = String(number);
     }
   }
+
+  function handleScroll() {
+    if (scroll && scroll.clientWidth === width && scroll.clientHeight === height) {
+      lastScrollTop = scroll.scrollTop;
+      trackPage();
+    }
+    closePeek();
+    if (!composer) dismiss();
+  }
+
+  $effect(() => {
+    const container = scroll;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = container.clientWidth;
+      const nextHeight = container.clientHeight;
+      if (!nextWidth || !nextHeight || (nextWidth === width && nextHeight === height)) return;
+
+      // Capture the document point before fit zoom changes the page geometry.
+      const top = container.getBoundingClientRect().top;
+      const scrollTop = container.scrollTop;
+      // A taller viewport can clamp scrollTop before the observer runs.
+      const clamped = scrollTop >= container.scrollHeight - nextHeight;
+      const reference = top + (clamped ? Math.max(0, lastScrollTop - scrollTop) : 0);
+      const page = pages.length ? pageElement(pageAt(reference)) : undefined;
+      const bounds = page?.getBoundingClientRect();
+      const ratio = bounds?.height ? Math.max(0, Math.min(1, (reference - bounds.top) / bounds.height)) : 0;
+      // Keep any gap or padding at the viewport edge in CSS pixels.
+      const offset = bounds ? bounds.top + bounds.height * ratio - reference : 0;
+      const measured = width > 0 && height > 0;
+      flushSync(() => {
+        width = nextWidth;
+        height = nextHeight;
+        if (measured) {
+          closePeek();
+          if (!composer) dismiss();
+        }
+      });
+      if (page?.isConnected) {
+        const next = page.getBoundingClientRect();
+        const delta = next.top + next.height * ratio - top - offset;
+        if (Math.abs(delta) >= 0.5) container.scrollTop += delta;
+      }
+      lastScrollTop = container.scrollTop;
+      trackPage();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  });
 
   function clearPinch() {
     clearTimeout(pinchTimer);
@@ -939,16 +996,6 @@
       dismiss();
     }
   }
-
-  let viewportMeasured = false;
-  $effect(() => {
-    const measured = Math.min(width, height) > 0;
-    if (viewportMeasured) {
-      closePeek();
-      if (!untrack(() => composer)) dismiss();
-    }
-    viewportMeasured = measured;
-  });
 
   function dismiss() {
     popup = undefined;
@@ -1221,9 +1268,12 @@
   function settleMatch(page: number) {
     const container = scroll;
     const match = activeMatch;
-    if (match?.page !== page || !container) return;
+    if (match?.page !== page || match !== pendingFindHit || !container) return false;
     const rect = pageElement(page)?.querySelector('.find-hit')?.getBoundingClientRect();
-    if (rect) container.scrollTop += rect.top - container.getBoundingClientRect().top - container.clientHeight * 0.3;
+    if (!rect) return false;
+    pendingFindHit = undefined;
+    container.scrollTop += rect.top - container.getBoundingClientRect().top - container.clientHeight * 0.3;
+    return true;
   }
 
   function keydown(event: KeyboardEvent) {
@@ -1560,7 +1610,7 @@
         </aside>
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
-      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} bind:clientWidth={width} bind:clientHeight={height} onscroll={() => { trackPage(); closePeek(); if (!composer) dismiss(); }}>
+      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto [overflow-anchor:none] bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll}>
         {#if loadError}
           <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
         {:else if !pages.length}
