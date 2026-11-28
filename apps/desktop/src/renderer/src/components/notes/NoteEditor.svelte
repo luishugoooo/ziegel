@@ -499,7 +499,12 @@
       const opened = linkedRemoteId
         ? await window.ziegel.sync?.openMirror?.(path).catch(() => null)
         : null;
-      if (!active) return;
+      if (!active) {
+        if (opened) {
+          void window.ziegel.sync?.closeMirror?.(opened.docId).catch(() => {});
+        }
+        return;
+      }
       if (opened) {
         const instance = createCollabMirror({
           docId: opened.docId,
@@ -586,6 +591,9 @@
       offTextDelta?.();
       offEphemeral?.();
       offSyncStatus?.();
+      if (mirror) {
+        void window.ziegel.sync?.closeMirror?.(mirror.docId).catch(() => {});
+      }
       void mirror?.destroy();
       if (collabMirror === mirror) collabMirror = undefined;
       unregisterNoteEditor();

@@ -827,6 +827,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       setBlobPolicy: syncUnavailable,
       resumePaused: syncUnavailable,
       openMirror: async () => null,
+      closeMirror: async () => undefined,
       applyMirrorDelta: async () => undefined,
       sendEphemeral: async () => undefined,
       listFileHistory: async () => ({ revisions: [], readOnly: true }),

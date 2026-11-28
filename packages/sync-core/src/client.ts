@@ -42,6 +42,7 @@ export interface SyncClientOptions {
   onError?: (error: unknown) => void;
   canSend?: () => boolean;
   prepareSend?: (entry: OutboxEntry, signal: AbortSignal) => Promise<void>;
+  maxConcurrentCatchups?: number;
 }
 
 const MAX_CONCURRENT_CATCHUPS = 4;
@@ -99,7 +100,9 @@ export class SyncClient {
   private currentState: SyncState = { status: 'idle' };
   private connection?: Connection;
   private desired = new Set<string>([META_DOC_ID]);
+  private priority = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
+  private flushPromise?: Promise<void>;
   private retry?: ReturnType<typeof setTimeout>;
   private failures = 0;
 
@@ -122,15 +125,7 @@ export class SyncClient {
 
   /** Flush entries added by a caller using the same durable outbox. */
   outboxChanged(): Promise<void> {
-    return this.serialize(async () => {
-      const connection = this.connection;
-      if (!connection) return;
-      try {
-        await this.flush(connection);
-      } catch (error) {
-        this.reconnect(connection, error);
-      }
-    });
+    return this.scheduleFlush();
   }
 
   /** Wait for any in-progress durable writes after stop(). */
@@ -138,23 +133,43 @@ export class SyncClient {
     return this.serialize(async () => {});
   }
 
-  subscribe(docId: string): Promise<void> {
+  subscribe(docId: string, options?: { priority?: boolean }): Promise<void> {
+    if (options?.priority === true) this.priority.add(docId);
+    else if (options?.priority === false) this.priority.delete(docId);
     this.desired.add(docId);
-    return this.serialize(async () => {
-      const connection = this.connection;
-      if (connection && this.state.status === 'ready')
-        await this.openDocument(connection, docId);
-    });
+    return this.scheduleFlush();
+  }
+
+  setPriority(docId: string, priority: boolean): Promise<void> {
+    if (priority) this.priority.add(docId);
+    else this.priority.delete(docId);
+    return this.scheduleFlush();
   }
 
   unsubscribe(docId: string): Promise<void> {
     if (docId === META_DOC_ID) return Promise.resolve();
     this.desired.delete(docId);
-    return this.serialize(async () => {
+    this.priority.delete(docId);
+    return this.scheduleFlush();
+  }
+
+  private scheduleFlush(): Promise<void> {
+    if (!this.connection || this.state.status !== 'ready')
+      return Promise.resolve();
+    if (this.flushPromise) return this.flushPromise;
+    const run = this.serialize(async () => {
+      if (this.flushPromise === run) this.flushPromise = undefined;
       const connection = this.connection;
-      if (connection && this.state.status === 'ready')
-        await this.flush(connection);
+      if (connection && this.state.status === 'ready') {
+        try {
+          await this.flush(connection);
+        } catch (error) {
+          this.reconnect(connection, error);
+        }
+      }
     });
+    this.flushPromise = run;
+    return run;
   }
 
   /** The caller can acknowledge a local edit once its delta has been queued durably. */
@@ -403,7 +418,9 @@ export class SyncClient {
         frame.code === 'unsupported_encryption'
       )
         this.fence(frame.message);
-      else if (frame.fatal) {
+      else if (frame.fatal && frame.code === 'rate_limited') {
+        this.reconnect(connection, new Error(frame.message));
+      } else if (frame.fatal) {
         this.disconnect();
         this.publish({ status: 'failed', reason: frame.message });
       } else {
@@ -615,10 +632,35 @@ export class SyncClient {
       !connection.quotaPaused &&
       !connection.forbiddenPaused &&
       (this.options.canSend?.() ?? true);
-    const needed = new Set(this.desired);
-    if (writable) for (const entry of entries) needed.add(entry.docId);
+    const maxCatchups = Math.max(
+      1,
+      this.options.maxConcurrentCatchups ?? MAX_CONCURRENT_CATCHUPS,
+    );
+    const seen = new Set<string>([META_DOC_ID]);
+    const priorityNeeded: string[] = [];
+    const backgroundNeeded: string[] = [];
+    for (const docId of this.priority) {
+      if (this.desired.has(docId) && !seen.has(docId)) {
+        seen.add(docId);
+        priorityNeeded.push(docId);
+      }
+    }
+    for (const docId of this.desired) {
+      if (!seen.has(docId)) {
+        seen.add(docId);
+        backgroundNeeded.push(docId);
+      }
+    }
+    if (writable) {
+      for (const entry of entries) {
+        if (!seen.has(entry.docId)) {
+          seen.add(entry.docId);
+          backgroundNeeded.push(entry.docId);
+        }
+      }
+    }
     for (const docId of connection.subscriptions.keys()) {
-      if (needed.has(docId) || connection.inFlight.has(docId)) continue;
+      if (seen.has(docId) || connection.inFlight.has(docId)) continue;
       this.send(connection, { type: 'unsubscribe', docId });
       connection.subscriptions.delete(docId);
     }
@@ -626,11 +668,32 @@ export class SyncClient {
     for (const sub of connection.subscriptions.values()) {
       if (!sub.caughtUp) catchingUp += 1;
     }
-    for (const docId of needed) {
-      if (connection.subscriptions.has(docId)) continue;
-      if (catchingUp >= MAX_CONCURRENT_CATCHUPS) break;
+    let priorityPending = false;
+    for (const docId of priorityNeeded) {
+      const sub = connection.subscriptions.get(docId);
+      if (sub) {
+        if (!sub.caughtUp) priorityPending = true;
+        continue;
+      }
+      if (catchingUp >= maxCatchups) {
+        priorityPending = true;
+        break;
+      }
       await this.openDocument(connection, docId);
+      if (this.connection !== connection || this.state.status !== 'ready')
+        return;
       catchingUp += 1;
+      priorityPending = true;
+    }
+    if (!priorityPending) {
+      for (const docId of backgroundNeeded) {
+        if (connection.subscriptions.has(docId)) continue;
+        if (catchingUp >= maxCatchups) break;
+        await this.openDocument(connection, docId);
+        if (this.connection !== connection || this.state.status !== 'ready')
+          return;
+        catchingUp += 1;
+      }
     }
     if (!writable) return;
     // The first publication for a new project must establish its metadata.

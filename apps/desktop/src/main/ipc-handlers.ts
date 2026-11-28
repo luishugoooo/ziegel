@@ -511,6 +511,9 @@ export function registerIpcHandlers(
       setBlobPolicy: async (...args) => sync.setBlobPolicy(...args),
       resumePaused: async (...args) => sync.resumePaused(...args),
       openMirror: async (path) => sync.openMirror(path),
+      closeMirror: async (docId) => {
+        sync.closeMirror(docId);
+      },
       applyMirrorDelta: async (docId, delta) =>
         sync.applyMirrorDelta(
           docId,

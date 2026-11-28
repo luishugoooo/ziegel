@@ -484,7 +484,14 @@
       const openedMirror = linkedRemoteId
         ? await window.ziegel.sync?.openMirror?.(path).catch(() => null)
         : null;
-      if (!active || !isCurrentProject()) return;
+      if (!active || !isCurrentProject()) {
+        if (openedMirror) {
+          void window.ziegel.sync
+            ?.closeMirror?.(openedMirror.docId)
+            .catch(() => {});
+        }
+        return;
+      }
       let initialContent: string;
       let selection: { anchor: number; head: number } | undefined;
       if (openedMirror) {
@@ -591,6 +598,9 @@
       offTextDelta?.();
       offEphemeral?.();
       offSyncStatus?.();
+      if (mirror) {
+        void window.ziegel.sync?.closeMirror?.(mirror.docId).catch(() => {});
+      }
       const mirrorFlushed = mirror?.destroy() ?? Promise.resolve();
       if (collabMirror === mirror) collabMirror = undefined;
       clearTimeout(scrollTimer);

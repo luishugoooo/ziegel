@@ -108,6 +108,59 @@ export class SyncHttpClient {
     return response;
   }
 
+  async downloadBlob(path: string, signal?: AbortSignal, timeout = 300_000) {
+    const headers = new Headers();
+    if (this.token) headers.set('authorization', `Bearer ${this.token}`);
+    const deadline = AbortSignal.timeout(timeout);
+    const requestSignal = signal
+      ? AbortSignal.any([signal, deadline])
+      : deadline;
+    const response = await fetch(new URL(path, this.endpointUrl), {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: requestSignal,
+    });
+    if (
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307
+    ) {
+      const location = response.headers.get('location');
+      void response.body?.cancel().catch(() => {});
+      if (!location) throw new SyncHttpError(response.status);
+      const originProtocol = new URL(this.endpointUrl).protocol;
+      const target = new URL(location, this.endpointUrl);
+      if (
+        (target.protocol !== 'https:' &&
+          !(target.protocol === 'http:' && originProtocol === 'http:')) ||
+        target.username ||
+        target.password
+      ) {
+        throw new Error('Sync server returned an unsafe blob redirect URL.');
+      }
+      // Never forward the sync server's Authorization header to the presigned S3 URL.
+      const redirected = await fetch(target, {
+        method: 'GET',
+        redirect: 'error',
+        signal: requestSignal,
+      });
+      if (!redirected.ok) {
+        void redirected.body?.cancel().catch(() => {});
+        throw new SyncHttpError(redirected.status);
+      }
+      return redirected;
+    }
+    if (!response.ok) {
+      const error = await response.json().catch(() => undefined);
+      throw new SyncHttpError(
+        response.status,
+        error as ApiErrorResponse | undefined,
+      );
+    }
+    return response;
+  }
+
   private async json<T>(
     method: string,
     path: string,
@@ -281,9 +334,9 @@ export class HttpBlobTransferAdapter implements BlobTransferAdapter {
   }
 
   async download(projectId: string, blobId: string, signal?: AbortSignal) {
-    const response = await this.http.request(
+    const response = await this.http.downloadBlob(
       routes.blob(projectId, blobId),
-      { method: 'GET', signal },
+      signal,
       300_000,
     );
     if (!response.body)

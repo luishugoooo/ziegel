@@ -531,6 +531,7 @@ export interface ZiegelApi {
     setBlobPolicy(policy: BlobDownloadPolicy): Promise<void>;
     resumePaused(): Promise<void>;
     openMirror(path: string): Promise<SyncMirrorOpenResult | null>;
+    closeMirror(docId: string): Promise<void>;
     applyMirrorDelta(docId: string, delta: Uint8Array): Promise<void>;
     sendEphemeral(docId: string, payload: Uint8Array): Promise<void>;
     listFileHistory(path: string): Promise<FileHistoryListResult>;

@@ -566,3 +566,79 @@ test('pipelines catch-up subscriptions, avoids quota_exceeded reconnect loops, a
     h.client.stop();
   }
 });
+
+test('prioritizes open docs first and paces ready-time subscribe bursts under the concurrency cap', async () => {
+  const storage = new MemoryStorage();
+  const sockets: Socket[] = [];
+  const client = new SyncClient({
+    projectId: project.meta.id,
+    clientId: 'priority-client',
+    appVersion: '0.1.0',
+    storage,
+    maxConcurrentCatchups: 2,
+    openSocket: () => {
+      const s = new Socket();
+      sockets.push(s);
+      return s;
+    },
+  });
+  const h = { client, storage, sockets, states: [], errors: [], projected: [] };
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  for (let i = 0; i < 6; i++) await client.subscribe(`bg-${i}`);
+  await client.subscribe('open-doc', { priority: true });
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => socket.frames('subscribe').length === 2);
+    // Only META and the priority doc should be subscribed before the priority doc finishes.
+    expect(socket.frames('subscribe').map((f) => f.docId)).toEqual([
+      META_DOC_ID,
+      'open-doc',
+    ]);
+
+    socket.receive(done('open-doc', 0));
+    await until(() => socket.frames('subscribe').length === 4);
+    expect(socket.frames('subscribe').map((f) => f.docId)).toEqual([
+      META_DOC_ID,
+      'open-doc',
+      'bg-0',
+      'bg-1',
+    ]);
+
+    // Ready-time burst of additional subscriptions also respects the cap of 2.
+    await Promise.all([
+      client.subscribe('bg-6'),
+      client.subscribe('bg-7'),
+      client.subscribe('late-open', { priority: true }),
+    ]);
+    expect(socket.frames('subscribe')).toHaveLength(4);
+
+    // Completing one background catch-up immediately dispatches the newly prioritized doc next.
+    socket.receive(done('bg-0', 0));
+    await until(() => socket.frames('subscribe').length === 5);
+    expect(socket.frames('subscribe').at(-1)?.docId).toBe('late-open');
+
+    // Burst of 50 ready-time subscribes coalesces into a single outbox scan.
+    let outboxScans = 0;
+    const origListOutbox = storage.listOutbox.bind(storage);
+    storage.listOutbox = async (projectId: string) => {
+      outboxScans++;
+      return origListOutbox(projectId);
+    };
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => client.subscribe(`burst-${i}`)),
+    );
+    expect(outboxScans).toBe(1);
+
+    // Fatal rate_limited error backs off and retries instead of entering permanent failed state.
+    socket.receive({
+      type: 'error',
+      code: 'rate_limited',
+      message: 'Frame rate exceeded',
+      fatal: true,
+    });
+    await until(() => client.state.status === 'backoff');
+  } finally {
+    client.stop();
+  }
+});

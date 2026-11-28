@@ -70,6 +70,7 @@ interface SyncServiceOptions {
 interface ActiveLink {
   session: LocalSyncSession;
   config: DiskSyncConfig;
+  openDocs: Map<string, number>;
   transport?: Transport;
   stopping?: Promise<void>;
   state: SyncStatus['state'];
@@ -88,6 +89,7 @@ interface Transport {
 }
 
 const MAX_EPHEMERAL_BYTES = 8 * 1024;
+const DESKTOP_MAX_CONCURRENT_CATCHUPS = 3;
 
 type DocumentListener = (docId: string, bytes: Uint8Array) => void;
 
@@ -626,6 +628,16 @@ export class SyncService {
     const snapshot = await link.session.exportTextSnapshot(docId);
     if (!snapshot) return null;
     const account = await this.getAccount().catch(() => undefined);
+    if (this.active !== link) return null;
+    link.openDocs.set(docId, (link.openDocs.get(docId) ?? 0) + 1);
+    if (link.transport) {
+      if (link.transport.subscribed.has(docId)) {
+        void link.transport.client.setPriority(docId, true);
+      } else {
+        link.transport.subscribed.add(docId);
+        void link.transport.client.subscribe(docId, { priority: true });
+      }
+    }
     const user = account?.user
       ? {
           id: account.user.id,
@@ -638,6 +650,20 @@ export class SyncService {
       readOnly: link.session.isReadOnly,
       ...(user ? { user } : {}),
     };
+  }
+
+  closeMirror(docId: string): void {
+    const link = this.active;
+    if (!link) return;
+    const count = link.openDocs.get(docId) ?? 0;
+    if (count <= 1) {
+      link.openDocs.delete(docId);
+      if (count === 1 && link.transport) {
+        void link.transport.client.setPriority(docId, false);
+      }
+    } else {
+      link.openDocs.set(docId, count - 1);
+    }
   }
 
   async applyMirrorDelta(docId: string, delta: Uint8Array): Promise<void> {
@@ -797,6 +823,7 @@ export class SyncService {
     const link: ActiveLink = {
       session,
       config: session.syncConfig,
+      openDocs: new Map(),
       state: 'offline',
     };
     this.active = link;
@@ -866,7 +893,7 @@ export class SyncService {
       }),
     };
     link.transport = transport;
-    this.subscribe(transport, session.meta);
+    this.subscribe(transport, session.meta, link.openDocs);
     transport.client.start();
   }
 
@@ -882,6 +909,7 @@ export class SyncService {
     },
   ) {
     return new SyncClient({
+      maxConcurrentCatchups: DESKTOP_MAX_CONCURRENT_CATCHUPS,
       ...callbacks,
       projectId: config.remoteProjectId,
       clientId: this.clientId,
@@ -982,11 +1010,25 @@ export class SyncService {
       try {
         const remote = new MetaCrdtDoc();
         remote.import(snapshot);
+        const added: string[] = [];
         for (const entry of projectMetadata(remote).entries) {
           if (entry.kind === 'text' && !transport.subscribed.has(entry.docId)) {
-            transport.subscribed.add(entry.docId);
-            void transport.client.subscribe(entry.docId);
+            added.push(entry.docId);
           }
+        }
+        const openFirst: string[] = [];
+        const rest: string[] = [];
+        for (const id of added) {
+          if (link.openDocs.has(id)) openFirst.push(id);
+          else rest.push(id);
+        }
+        for (const id of openFirst) {
+          transport.subscribed.add(id);
+          void transport.client.subscribe(id, { priority: true });
+        }
+        for (const id of rest) {
+          transport.subscribed.add(id);
+          void transport.client.subscribe(id);
         }
       } catch {
         // Invalid metadata will be caught and surfaced inside drainProjection.
@@ -1025,7 +1067,7 @@ export class SyncService {
             current,
           );
           if (current()) {
-            this.subscribe(transport, session.meta);
+            this.subscribe(transport, session.meta, link.openDocs);
             this.downloadAttachments(link, transport);
           }
         } else {
@@ -1066,14 +1108,27 @@ export class SyncService {
   private subscribe(
     transport: Pick<Transport, 'client' | 'subscribed'>,
     meta: MetaCrdtDoc,
+    openDocs?: ReadonlyMap<string, number>,
   ) {
     const next = new Set(
       projectMetadata(meta)
         .entries.filter((entry) => entry.kind === 'text')
         .map((entry) => entry.docId),
     );
-    for (const id of next)
+    const openFirst: string[] = [];
+    const rest: string[] = [];
+    for (const id of next) {
+      if (openDocs?.has(id)) openFirst.push(id);
+      else rest.push(id);
+    }
+    for (const id of openFirst) {
+      if (!transport.subscribed.has(id))
+        void transport.client.subscribe(id, { priority: true });
+      else void transport.client.setPriority(id, true);
+    }
+    for (const id of rest) {
       if (!transport.subscribed.has(id)) void transport.client.subscribe(id);
+    }
     for (const id of transport.subscribed)
       if (!next.has(id)) void transport.client.unsubscribe(id);
     transport.subscribed = next;

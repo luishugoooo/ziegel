@@ -1,0 +1,339 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  decodeFrame,
+  encodeFrame,
+  type Frame,
+  LORO_BINARY_FORMAT_VERSION,
+  META_DOC_ID,
+  routes,
+  WIRE_PROTOCOL_VERSION,
+} from '@ziegel-app/sync-protocol';
+import { ProjectManager } from '../src/main/project-manager';
+import { SettingsStore } from '../src/main/settings-store';
+import { SyncAuthStore } from '../src/main/sync/auth-store';
+import { ProjectBlobs } from '../src/main/sync/blobs';
+import {
+  HttpBlobTransferAdapter,
+  SyncHttpClient,
+  SyncHttpError,
+} from '../src/main/sync/http-client';
+import { DiskSyncStorage } from '../src/main/sync/storage';
+import { SyncService } from '../src/main/sync/sync-service';
+
+const tempDirs: string[] = [];
+const cleanups: Array<() => Promise<void> | void> = [];
+
+async function makeTempDir(prefix: string) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeAuthStore(registryDir: string) {
+  return new SyncAuthStore(registryDir, {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from(value, 'utf8'),
+    decryptString: (value) => value.toString('utf8'),
+  });
+}
+
+async function until(predicate: () => boolean, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
+  expect(predicate()).toBe(true);
+}
+
+afterEach(async () => {
+  while (cleanups.length) {
+    const cleanup = cleanups.pop();
+    if (cleanup) await cleanup();
+  }
+  while (tempDirs.length) {
+    const dir = tempDirs.pop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('desktop sync priority-first catch-up pacing', () => {
+  test('subscribes open docs before background docs and caps concurrent catch-ups', async () => {
+    const root = await makeTempDir('ziegel-pacing-');
+    const registryDir = join(root, 'registry');
+    const projectsDir = join(root, 'projects');
+    const projectDir = join(projectsDir, 'paper');
+
+    const subscribeOrder: string[] = [];
+    const pendingSubscribes = new Map<
+      string,
+      Bun.ServerWebSocket<{ projectId: string }>
+    >();
+    let activeCatchups = 0;
+    let maxObservedCatchups = 0;
+
+    const sendFrame = (
+      ws: Bun.ServerWebSocket<{ projectId: string }>,
+      frame: Frame,
+    ) => {
+      ws.sendBinary(encodeFrame(frame));
+    };
+
+    const completeCatchup = (docId: string) => {
+      const ws = pendingSubscribes.get(docId);
+      if (!ws) throw new Error(`No pending catch-up for ${docId}`);
+      pendingSubscribes.delete(docId);
+      activeCatchups--;
+      sendFrame(ws, { type: 'catchup_done', docId, highWaterSeq: 0 });
+    };
+
+    const server = Bun.serve<{ projectId: string }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request, srv) {
+        const url = new URL(request.url);
+        if (url.pathname === routes.websocket) {
+          if (srv.upgrade(request, { data: { projectId: 'remote-pace-1' } }))
+            return;
+          return new Response('Upgrade failed', { status: 400 });
+        }
+        if (url.pathname === routes.wsTicket && request.method === 'POST') {
+          return Response.json({
+            ticket: 'pace-ticket',
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        return new Response('Not found', { status: 404 });
+      },
+      websocket: {
+        message(ws, message) {
+          const bytes =
+            typeof message === 'string'
+              ? new TextEncoder().encode(message)
+              : new Uint8Array(message);
+          const frame = decodeFrame(bytes);
+          if (frame.type === 'hello') {
+            sendFrame(ws, {
+              type: 'welcome',
+              wireVersion: WIRE_PROTOCOL_VERSION,
+              loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
+              encryption: 'none',
+              epoch: 0,
+              role: 'owner',
+              projectId: ws.data.projectId,
+              serverTime: Date.now(),
+              limits: { maxFrameBytes: 256 * 1024, maxBlobBytes: 1024 * 1024 },
+            });
+          } else if (frame.type === 'subscribe') {
+            subscribeOrder.push(frame.docId);
+            if (frame.docId === META_DOC_ID) {
+              sendFrame(ws, {
+                type: 'catchup_done',
+                docId: META_DOC_ID,
+                highWaterSeq: 0,
+              });
+            } else {
+              activeCatchups++;
+              maxObservedCatchups = Math.max(
+                maxObservedCatchups,
+                activeCatchups,
+              );
+              pendingSubscribes.set(frame.docId, ws);
+            }
+          }
+        },
+      },
+    });
+    cleanups.push(() => server.stop(true));
+
+    const endpoint = `http://127.0.0.1:${server.port}`;
+    const manager = new ProjectManager({
+      registryDir,
+      getProjectsDir: () => projectsDir,
+    });
+    const settings = new SettingsStore(registryDir);
+    const authStore = makeAuthStore(registryDir);
+    await authStore.save({
+      endpointUrl: endpoint,
+      token: 'pace-token',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      user: { id: 'u1', email: 'ada@example.com', name: 'Ada' },
+    });
+    const sync = new SyncService({
+      manager,
+      settings,
+      authStore,
+      getProjectsDir: () => projectsDir,
+      openExternal: async () => {},
+      appVersion: '0.1.0',
+      endpointOverride: endpoint,
+    });
+    cleanups.push(() => sync.dispose());
+
+    await sync.setOnline(false);
+    await manager.createProject(projectDir, 'Paced Project');
+    for (let i = 0; i < 8; i++) {
+      await manager.createNote(`notes/doc-${i}.md`, `# Note ${i}`);
+    }
+    const storage = new DiskSyncStorage(projectDir);
+    await storage.saveConfig({
+      remoteProjectId: 'remote-pace-1',
+      role: 'owner',
+      endpointUrl: endpoint,
+      blobPolicy: 'lazy',
+    });
+    await manager.closeProject();
+    await manager.openProject(projectDir);
+
+    // Open the last note in the editor before going online.
+    const opened = await sync.openMirror('notes/doc-6.md');
+    if (!opened) throw new Error('Expected open mirror');
+
+    await sync.setOnline(true);
+
+    // Meta catches up first, followed exclusively by the open doc while it is in-flight.
+    await until(() => subscribeOrder.length >= 2);
+    await Bun.sleep(40);
+    expect(subscribeOrder).toEqual([META_DOC_ID, opened.docId]);
+    expect(pendingSubscribes.size).toBe(1);
+
+    // Once the open doc finishes catching up, background docs trickle under the concurrency cap (3).
+    completeCatchup(opened.docId);
+    await until(() => subscribeOrder.length === 5);
+    await Bun.sleep(40);
+    expect(subscribeOrder).toHaveLength(5);
+    expect(pendingSubscribes.size).toBe(3);
+
+    // Drain remaining background docs one by one and confirm concurrency never exceeds 3.
+    while (subscribeOrder.length < 9 || pendingSubscribes.size > 0) {
+      const next = pendingSubscribes.keys().next().value;
+      if (next) completeCatchup(next);
+      await Bun.sleep(10);
+    }
+    expect(maxObservedCatchups).toBeLessThanOrEqual(3);
+    expect(new Set(subscribeOrder).size).toBe(9);
+
+    sync.closeMirror(opened.docId);
+  });
+});
+
+describe('desktop signed-URL 302 blob downloads', () => {
+  test('follows 302 cross-origin without leaking Authorization and verifies SHA-256', async () => {
+    const root = await makeTempDir('ziegel-blob-302-');
+    const storage = new DiskSyncStorage(root);
+    const payload = new TextEncoder().encode('signed-s3-blob-content');
+    const validHash = createHash('sha256').update(payload).digest('hex');
+    const tamperedHash = createHash('sha256')
+      .update('expected-different-bytes')
+      .digest('hex');
+
+    const s3AuthHeaders: Array<string | null> = [];
+    const s3Server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        s3AuthHeaders.push(request.headers.get('authorization'));
+        const url = new URL(request.url);
+        if (url.pathname === '/valid') {
+          return new Response(payload, {
+            headers: { 'content-type': 'application/octet-stream' },
+          });
+        }
+        if (url.pathname === '/tampered') {
+          return new Response('corrupted-bytes', {
+            headers: { 'content-type': 'application/octet-stream' },
+          });
+        }
+        return new Response('Missing', { status: 404 });
+      },
+    });
+    cleanups.push(() => s3Server.stop(true));
+
+    const apiServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        if (request.headers.get('authorization') !== 'Bearer secret-token') {
+          return Response.json(
+            { code: 'unauthenticated', message: 'Unauthorized' },
+            { status: 401 },
+          );
+        }
+        if (url.pathname.endsWith(`/${validHash}`)) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: `http://127.0.0.1:${s3Server.port}/valid?X-Amz-Signature=ok`,
+              'cache-control': 'no-store',
+            },
+          });
+        }
+        if (url.pathname.endsWith(`/${tamperedHash}`)) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: `http://127.0.0.1:${s3Server.port}/tampered?X-Amz-Signature=ok`,
+              'cache-control': 'no-store',
+            },
+          });
+        }
+        return new Response('Not found', { status: 404 });
+      },
+    });
+    cleanups.push(() => apiServer.stop(true));
+
+    // Use localhost for API and 127.0.0.1:otherPort for S3 so the redirect is strictly cross-origin.
+    const http = new SyncHttpClient(
+      `http://localhost:${apiServer.port}`,
+      'secret-token',
+    );
+    const blobs = new ProjectBlobs(
+      storage,
+      'proj-1',
+      new HttpBlobTransferAdapter(http),
+      new AbortController().signal,
+    );
+
+    await blobs.download(validHash);
+    const cached = await readFile(await storage.blobPath(validHash));
+    expect(new Uint8Array(cached)).toEqual(payload);
+    expect(s3AuthHeaders).toEqual([null]);
+
+    // Tampered payload from presigned URL must fail SHA-256 check.
+    await expect(blobs.download(tamperedHash)).rejects.toThrow(/SHA-256/);
+    expect(s3AuthHeaders).toEqual([null, null]);
+
+    // Unauthorized client still gets 401 and never hits S3.
+    const unauthAdapter = new HttpBlobTransferAdapter(
+      new SyncHttpClient(`http://localhost:${apiServer.port}`),
+    );
+    await expect(
+      unauthAdapter.download('proj-1', validHash),
+    ).rejects.toBeInstanceOf(SyncHttpError);
+    expect(s3AuthHeaders).toHaveLength(2);
+  });
+
+  test('rejects unsafe blob redirects such as HTTPS to HTTP downgrade', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: 'http://insecure.example.test/blob',
+          'cache-control': 'no-store',
+        },
+      })) as unknown as typeof fetch;
+    try {
+      const adapter = new HttpBlobTransferAdapter(
+        new SyncHttpClient('https://sync.ziegel.example', 'secret-token'),
+      );
+      await expect(adapter.download('proj-1', 'a'.repeat(64))).rejects.toThrow(
+        /unsafe blob redirect/i,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});

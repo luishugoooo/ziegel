@@ -99,6 +99,7 @@ const ziegel: ZiegelApi = {
     setBlobPolicy: request('sync', 'setBlobPolicy'),
     resumePaused: request('sync', 'resumePaused'),
     openMirror: request('sync', 'openMirror'),
+    closeMirror: request('sync', 'closeMirror'),
     applyMirrorDelta: request('sync', 'applyMirrorDelta'),
     sendEphemeral: request('sync', 'sendEphemeral'),
     listFileHistory: request('sync', 'listFileHistory'),
