@@ -97,8 +97,12 @@ test('frames split headers, split UTF-8 and multiple messages per chunk', () => 
   ).toThrow('Invalid Tinymist LSP frame');
 });
 
-async function waitForCount(count: () => number, expected: number) {
-  const deadline = Date.now() + 3000;
+async function waitForCount(
+  count: () => number,
+  expected: number,
+  timeoutMs = 3000,
+) {
+  const deadline = Date.now() + timeoutMs;
   while (count() < expected && Date.now() < deadline) await Bun.sleep(10);
   expect(count()).toBe(expected);
 }
@@ -120,6 +124,7 @@ function send(message) {
   process.stdout.write(Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\\r\\n\\r\\n'), body]));
 }
 let buffer = Buffer.alloc(0);
+let stalled = false;
 process.stdin.on('data', chunk => {
   buffer = Buffer.concat([buffer, chunk]);
   for (;;) {
@@ -131,6 +136,8 @@ process.stdin.on('data', chunk => {
     buffer = buffer.subarray(header + 4 + length);
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ ...message, pid: process.pid }) + '\\n');
     const { id, method, params } = message;
+    if (params?.contentChanges?.[0]?.text === 'stall preview') stalled = true;
+    if (stalled) continue;
     if (method === 'initialized') {
       send({ id: 'open', method: 'window/showDocument', params: { uri, selection: range } });
       send({ id: 'external', method: 'window/showDocument', params: { uri: pathToFileURL(resolve('../outside.typ')).href } });
@@ -314,6 +321,42 @@ test.skipIf(process.platform === 'win32')(
     expect((await fetch(preview.url)).status).toBe(404);
     expect(statuses.at(-1)).toMatchObject({ status: 'disposed' });
   },
+);
+
+test.skipIf(process.platform === 'win32')(
+  'restarts an unresponsive live preview and replays edits made during the stall',
+  async () => {
+    const messages = await fakeLsp();
+    await lsp.ensureProject('one', root);
+    await lsp.openDocument(main, 'initial', 1);
+    const preview = await lsp.startPreview(main);
+    await lsp.changeDocument(main, 'stall preview', 2);
+    await lsp.changeDocument(main, 'latest unsaved draft', 3);
+    await lsp.saveDocument(main, 'stall preview');
+
+    await waitForCount(
+      () => statuses.filter(({ status }) => status === 'ready').length,
+      2,
+      11_000,
+    );
+    expect(statuses).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        message: 'Tinymist live preview stopped responding.',
+      }),
+    );
+    expect(await lsp.startPreview(main)).toEqual(preview);
+    const opens = (await messages()).filter(
+      ({ method }) => method === 'textDocument/didOpen',
+    );
+    expect(opens).toHaveLength(2);
+    expect(opens[1].pid).not.toBe(opens[0].pid);
+    expect(opens[1].params.textDocument).toMatchObject({
+      text: 'latest unsaved draft',
+      version: 3,
+    });
+  },
+  12_000,
 );
 
 test.skipIf(!existsSync(bundled))(

@@ -77,6 +77,8 @@ export class LspFramer {
 class LspConnection {
   private nextId = 0;
   private closed = false;
+  private previewCheck?: ReturnType<typeof setTimeout>;
+  private previewChanged = false;
   private readonly pending = new Map<
     number,
     {
@@ -133,7 +135,11 @@ class LspConnection {
     this.send({ method, params });
   }
 
-  async request<T>(method: string, params: unknown): Promise<T> {
+  async request<T>(
+    method: string,
+    params: unknown,
+    options?: { timeoutMs: number; onTimeout: (error: Error) => void },
+  ): Promise<T> {
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
       const finish = (error?: Error, result?: unknown) => {
@@ -143,9 +149,11 @@ class LspConnection {
         else resolve(result as T);
       };
       const timer = setTimeout(() => {
-        finish(new Error(`Tinymist request timed out: ${method}`));
-        if (!this.closed) this.notify('$/cancelRequest', { id });
-      }, 15_000);
+        const error = new Error(`Tinymist request timed out: ${method}`);
+        finish(error);
+        if (options) options.onTimeout(error);
+        else if (!this.closed) this.notify('$/cancelRequest', { id });
+      }, options?.timeoutMs ?? 15_000);
       this.pending.set(id, { finish });
       try {
         this.send({ id, method, params });
@@ -155,9 +163,36 @@ class LspConnection {
     });
   }
 
+  watchPreviewEdits() {
+    if (this.closed) return;
+    this.previewChanged = true;
+    if (this.previewCheck) return;
+    // didChange has no reply. Check that the server is still responding
+    // with a lightweight resource query that doesn't compile the document.
+    this.previewCheck = setTimeout(() => {
+      this.previewChanged = false;
+      void this.request(
+        'workspace/executeCommand',
+        { command: 'tinymist.getResources', arguments: ['/dir/package'] },
+        {
+          timeoutMs: 8_000,
+          onTimeout: () =>
+            this.close(new Error('Tinymist live preview stopped responding.')),
+        },
+      )
+        .catch(() => {})
+        .finally(() => {
+          this.previewCheck = undefined;
+          if (this.previewChanged) this.watchPreviewEdits();
+        });
+    }, 1_000);
+    this.previewCheck.unref();
+  }
+
   close(error = new Error('Tinymist connection closed.')) {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.previewCheck);
     this.child.stdin.destroy();
     this.child.kill('SIGKILL');
     for (const { finish } of this.pending.values()) finish(error);
@@ -448,6 +483,7 @@ export class TinymistLspService {
       textDocument: { uri: document.uri, version },
       contentChanges: [{ text }],
     });
+    if (project.previews.size) connection.watchPreviewEdits();
   }
 
   async changeDocument(path: string, text: string, version: number) {
@@ -469,9 +505,9 @@ export class TinymistLspService {
     return this.updateDocuments(async (project) => {
       const document = project.documents.get(path);
       const uri = document?.uri ?? (await this.file(path, project)).uri;
-      if (document && text !== undefined) document.text = text;
       const connection = await this.connect(project);
       this.assertActive(project);
+      // Autosave can finish after newer edits. Keep the versioned draft for replay.
       connection.notify('textDocument/didSave', {
         textDocument: { uri },
         text,
