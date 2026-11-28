@@ -52,6 +52,7 @@
   type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
   type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
   type Zoom = 'width' | 'page' | number;
+  type ZoomAnchor = { x: number; y: number; page?: HTMLElement | null };
   const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40';
   const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent';
   let root: HTMLDivElement;
@@ -68,6 +69,8 @@
   let pageInput = $state('1');
   let width = $state(0);
   let height = $state(0);
+  let paneWidth = 0;
+  let paneHeight = 0;
   let lastScrollTop = 0;
   let rotation = $state(0);
   let zoom = $state<Zoom>('width');
@@ -713,7 +716,7 @@
   }
 
   function handleScroll() {
-    if (scroll && scroll.clientWidth === width && scroll.clientHeight === height) {
+    if (scroll && scroll.offsetWidth === paneWidth && scroll.offsetHeight === paneHeight) {
       lastScrollTop = scroll.scrollTop;
       trackPage();
     }
@@ -727,7 +730,23 @@
     const observer = new ResizeObserver(() => {
       const nextWidth = container.clientWidth;
       const nextHeight = container.clientHeight;
-      if (!nextWidth || !nextHeight || (nextWidth === width && nextHeight === height)) return;
+      if (!nextWidth || !nextHeight) return;
+
+      // Scrollbars can change the client area during zoom without resizing the pane.
+      const nextPaneWidth = container.offsetWidth;
+      const nextPaneHeight = container.offsetHeight;
+      const resized = paneWidth > 0 && paneHeight > 0
+        && (nextPaneWidth !== paneWidth || nextPaneHeight !== paneHeight);
+      paneWidth = nextPaneWidth;
+      paneHeight = nextPaneHeight;
+      if (nextWidth === width && nextHeight === height) return;
+      if (!resized) {
+        width = nextWidth;
+        height = nextHeight;
+        lastScrollTop = container.scrollTop;
+        trackPage();
+        return;
+      }
 
       // Capture the document point before fit zoom changes the page geometry.
       const top = container.getBoundingClientRect().top;
@@ -740,14 +759,11 @@
       const ratio = bounds?.height ? Math.max(0, Math.min(1, (reference - bounds.top) / bounds.height)) : 0;
       // Keep any gap or padding at the viewport edge in CSS pixels.
       const offset = bounds ? bounds.top + bounds.height * ratio - reference : 0;
-      const measured = width > 0 && height > 0;
       flushSync(() => {
         width = nextWidth;
         height = nextHeight;
-        if (measured) {
-          closePeek();
-          if (!composer) dismiss();
-        }
+        closePeek();
+        if (!composer) dismiss();
       });
       if (page?.isConnected) {
         const next = page.getBoundingClientRect();
@@ -777,14 +793,18 @@
       const next = zoomFromWheel(percent, event.deltaY, event.deltaMode);
       if (next === percent && typeof zoom === 'number') return;
       if (pinchBasePercent === null) pinchBasePercent = percent;
-      changeZoom(next, event);
+      const page = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-pdf-page]')
+        : null;
+      const anchor = { x: event.clientX, y: event.clientY, page: page ?? pageElement(pageNumber) };
+      changeZoom(next, anchor);
       clearTimeout(pinchTimer);
       pinchTimer = setTimeout(() => {
         pinchTimer = undefined;
         pinchBasePercent = null;
         if (typeof zoom === 'number') {
           const rounded = Math.round(zoom);
-          if (rounded !== zoom) changeZoom(rounded);
+          if (rounded !== zoom) changeZoom(rounded, anchor);
         }
       }, 140);
     }
@@ -795,19 +815,14 @@
     };
   });
 
-  function changeZoom(value: Zoom, event?: WheelEvent) {
-    if (!event) clearPinch();
+  function changeZoom(value: Zoom, anchor?: ZoomAnchor) {
+    if (!anchor) clearPinch();
     const number = pageNumber;
     const container = scroll;
-    const current = pageElement(number);
-    const target = event?.target instanceof Element
-      ? event.target.closest<HTMLElement>('[data-pdf-page]') ?? current
-      : current;
+    const target = anchor?.page?.isConnected ? anchor.page : pageElement(number);
     const bounds = target?.getBoundingClientRect();
     const view = container?.getBoundingClientRect();
-    const point = view
-      ? { x: event?.clientX ?? view.left + view.width / 2, y: event?.clientY ?? view.top + view.height / 3 }
-      : undefined;
+    const point = anchor ?? (view ? { x: view.left + view.width / 2, y: view.top + view.height / 3 } : undefined);
     const ratio = bounds && point && bounds.width > 0 && bounds.height > 0
       ? { x: (point.x - bounds.left) / bounds.width, y: (point.y - bounds.top) / bounds.height }
       : undefined;
@@ -821,6 +836,7 @@
     const next = target.getBoundingClientRect();
     container.scrollLeft += next.left + next.width * ratio.x - point.x;
     container.scrollTop += next.top + next.height * ratio.y - point.y;
+    lastScrollTop = container.scrollTop;
     trackPage();
   }
 
