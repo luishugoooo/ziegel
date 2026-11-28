@@ -189,7 +189,6 @@ function toBulkSourceInput(
 
 function toBulkStandaloneNotes(
   notes: ZoteroRawNote[],
-  collectionKeyById: Map<number, string>,
 ): BulkImportStandaloneNoteInput[] {
   return notes.flatMap((note) => {
     const markdown = zoteroHtmlToMarkdown(note.html, { headingOffset: 0 });
@@ -199,7 +198,6 @@ function toBulkStandaloneNotes(
         stableKey: `zotero-note:${note.libraryId}:${note.key}`,
         title: noteTitleFromZotero(note, markdown),
         markdown,
-        collectionKeys: mapKeys(note.collectionIds, collectionKeyById),
       },
     ];
   });
@@ -273,7 +271,7 @@ function planCombinedLibraryCollections(libraries: ZoteroReadLibrary[]) {
       return { ...entry, collectionIds: [-lib.libraryId] };
     };
     items.push(...lib.items.map(assignRootIfUnfiled));
-    standaloneNotes.push(...lib.standaloneNotes.map(assignRootIfUnfiled));
+    standaloneNotes.push(...lib.standaloneNotes);
   }
 
   return { collections, collectionKeyById, items, standaloneNotes };
@@ -358,22 +356,20 @@ function planZoteroBatches(
         granularity === 'top-level'
           ? collectDescendantIds(rootCol.collectionId, lib.collections)
           : new Set<number>([rootCol.collectionId]);
-      const scopeEntry = <T extends { collectionIds: number[] }>(
-        list: T[],
-      ): T[] =>
-        list
-          .filter((e) => e.collectionIds.some((id) => scopeIds.has(id)))
-          .map((e) => ({
-            ...e,
-            collectionIds:
-              granularity === 'top-level'
-                ? e.collectionIds.filter(
-                    (id) => id !== rootCol.collectionId && scopeIds.has(id),
-                  )
-                : [],
-          }));
-      const scopedItems = scopeEntry(lib.items);
-      const scopedNotes = scopeEntry(lib.standaloneNotes);
+      const scopedItems = lib.items
+        .filter((e) => e.collectionIds.some((id) => scopeIds.has(id)))
+        .map((e) => ({
+          ...e,
+          collectionIds:
+            granularity === 'top-level'
+              ? e.collectionIds.filter(
+                  (id) => id !== rootCol.collectionId && scopeIds.has(id),
+                )
+              : [],
+        }));
+      const scopedNotes = lib.standaloneNotes.filter((e) =>
+        e.collectionIds.some((id) => scopeIds.has(id)),
+      );
       if (
         !scopedItems.length &&
         !scopedNotes.length &&
@@ -772,10 +768,7 @@ export class LibraryImportService {
           sources: batch.items.map((item) =>
             toBulkSourceInput(item, batch.collectionKeyById, includeHighlights),
           ),
-          standaloneNotes: toBulkStandaloneNotes(
-            batch.standaloneNotes,
-            batch.collectionKeyById,
-          ),
+          standaloneNotes: toBulkStandaloneNotes(batch.standaloneNotes),
           duplicatePolicy,
         };
 

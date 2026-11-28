@@ -483,13 +483,13 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
   - Label `text-xs font-semibold text-sidebar-foreground/80`: "Sources", "Notes", "Typst".
   - Right-side actions are `size-5` icon buttons (icon 12–14px) shown on `group-hover` / `focus-within`:
     - **Sources:** `search` (inline filter) and `plus`, which opens a menu: *Add by identifier…* (DOI/ISBN/arXiv), *Import PDF…*, *Import BibTeX…*, separator, *New collection*, *Open library table*.
-    - **Notes:** `plus` (new note).
+    - **Notes:** `plus` (new note / new note collection).
     - **Typst:** `plus` (new file).
 - **Inline filter (Sources):** `search` or `/` (while the sidebar is focused) inserts a row under the header: `h-6 mx-2 mb-1` borderless input, `bg-sidebar-accent/60 rounded-sm px-2 text-xs`, placeholder "Filter sources". It matches title, author, year, and citekey. While the filter is non-empty, the tree flattens to matching sources and shows each one's collection path as muted trailing text. `Esc` clears and closes it.
 - **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 12px)`):
-  - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts.
-  - **Source:** type icon 14px muted (`file-text` has PDF · `globe` web · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". The trailing text is hidden when the sidebar is narrower than 232px. Unfiled sources are listed at root level after collections.
-  - **Note:** `notebook-text`, then title.
+  - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
+  - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021", then an inline `notebook-text` (`size-5`, 12px) button whenever a linked note exists. The trailing author-year text is hidden when the sidebar is narrower than 232px while the linked-note icon stays visible. The row is also selected when its linked note tab is active (with the note icon emphasized). Unfiled sources are listed at root level after collections.
+  - **Note:** standalone notes only (`!sourceId`), organized by note collections; `notebook-text`, then title. Source-linked notes live on their source row rather than in `Notes`.
   - **Typst file:** `file-code-2` (`.typ`) or `image`. The main file is listed first, in `font-medium`, with the tooltip "Main file". No badge.
   - States:
     - hover: `bg-sidebar-accent/60`

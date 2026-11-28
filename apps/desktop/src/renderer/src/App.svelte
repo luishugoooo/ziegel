@@ -81,6 +81,28 @@
   let sourceToDelete = $state<{ source: SourceItem; projectKey: string } | null>(null);
   let confirmSourceDelete = $state(false);
   let deletingSource = $state(false);
+  let liveSourceToDelete = $derived(
+    sourceToDelete && sourceToDelete.projectKey === workbench.projectKey
+      ? (workbench.snapshot?.project.sources.find(
+          ({ id }) => id === sourceToDelete?.source.id,
+        ) ?? sourceToDelete.source)
+      : null,
+  );
+  let sourceDeleteWarning = $derived.by(() => {
+    const source = liveSourceToDelete;
+    const others = (workbench.snapshot?.project.sources ?? []).filter(
+      ({ id }) => id !== source?.id,
+    );
+    const note = Boolean(source?.notePath && !others.some((s) => s.notePath === source.notePath));
+    const attachment = Boolean(
+      source?.attachment?.path &&
+        !others.some((s) => s.attachment?.path === source.attachment?.path),
+    );
+    if (note && attachment) return ' Its linked note and attached file will also be deleted.';
+    if (note) return ' Its linked note will also be deleted.';
+    if (attachment) return ' Its attached file will also be deleted.';
+    return '';
+  });
   let noteToDelete = $state<NoteSummary | null>(null);
   let confirmNoteDelete = $state(false);
   let deletingNote = $state(false);
@@ -805,7 +827,7 @@
     </div>
   </Dialog>
   <Dialog bind:open={confirmSourceDelete} title="Delete source?" busy={deletingSource}>
-    <p class="break-words">Delete “{sourceToDelete?.source.title}” from this project?{#if sourceToDelete?.source.attachment?.path} The attached file may also be removed.{/if}</p>
+    <p class="break-words">Delete “{liveSourceToDelete?.title}” from this project?{sourceDeleteWarning}</p>
     <div class="flex justify-end gap-2">
       <Button variant="outline" disabled={deletingSource} onclick={() => { confirmSourceDelete = false; }}>Cancel</Button>
       <Button variant="destructive" disabled={deletingSource} onclick={() => void removeSource()}>Delete source</Button>

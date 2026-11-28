@@ -341,12 +341,11 @@ test('renaming notes updates only a matching leading H1', async () => {
 test('autosaves documents without touching metadata and caches note summaries by mtime', async () => {
   await manager.createProject(root, 'Research');
   const source = await manager.addSource({ title: 'Paper' });
-  const path = `notes/${source.citekey}.md`;
   const metadata = join(root, '.ziegel/project.json');
   const sourceMetadata = join(root, `.ziegel/sources/${source.id}.json`);
   const metadataBefore = await readFile(metadata, 'utf8');
   const sourceBefore = await readFile(sourceMetadata, 'utf8');
-  await manager.createNote(path, '# Original');
+  const { path } = await manager.ensureLinkedNote(source.id);
   await manager.createTypstFile('typst/main.typ', '= Original');
   expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
   const linkedSourceMetadata = await readFile(sourceMetadata, 'utf8');
@@ -609,16 +608,18 @@ test('stores sources in canonical per-source JSON files with minimal writes', as
   ]);
 });
 
-test('mirrors citation collections onto linked notes and tracks source collection edits', async () => {
-  const created = await manager.createProject(root, 'Mirrored');
-  const rootCol = await manager.addCollection({ name: 'Foundations' });
-  const childCol = await manager.addCollection({
-    name: 'Proofs',
-    parentId: rootCol.id,
+test('deleting a source deletes its unshared linked note, preserves shared notes, and deleteNote clears stale links', async () => {
+  const created = await manager.createProject(root, 'LinkedNoteLifecycle');
+  const noteEvents: Array<{ path: string; content: string | null }> = [];
+  const off = manager.addListener({
+    onNoteUpdated: (event) =>
+      noteEvents.push({ path: event.path, content: event.content }),
   });
+
+  const col = await manager.addCollection({ name: 'Foundations' });
   const source = await manager.addSource({
     title: 'Key Theorem',
-    collectionIds: [childCol.id],
+    collectionIds: [col.id],
   });
   const { path } = await manager.ensureLinkedNote(source.id);
 
@@ -627,40 +628,159 @@ test('mirrors citation collections onto linked notes and tracks source collectio
       path,
       sourceId: source.id,
       collectionIds: [],
-      mirroredCollectionIds: [childCol.id],
     },
   ]);
 
-  // Two-way Option B flow: changing source.collectionIds updates mirroredCollectionIds immediately.
-  await manager.updateSource(source.id, {
-    collectionIds: [rootCol.id, childCol.id],
-  });
-  expect((await manager.listNotes())[0].mirroredCollectionIds).toEqual(
-    [rootCol.id, childCol.id].sort(),
-  );
+  // Deleting the source deletes its linked note from disk too.
+  await manager.deleteSource(source.id);
+  off();
+  expect(await manager.listNotes()).toEqual([]);
+  await expect(stat(join(root, path))).rejects.toThrow();
+  expect(noteEvents).toContainEqual({ path, content: null });
 
-  // Removing a citation collection strips it from both source and mirrored note summary.
-  await manager.deleteCollection(childCol.id);
-  expect((await manager.listNotes())[0].mirroredCollectionIds).toEqual([
-    rootCol.id,
+  // Shared-owner deletion preserves the linked note until the last owner is deleted.
+  const first = await manager.addSource({ title: 'Shared First' });
+  const second = await manager.addSource({ title: 'Shared Second' });
+  const { path: sharedPath } = await manager.ensureLinkedNote(first.id);
+  await manager.closeProject();
+  const secondJsonPath = join(root, `.ziegel/sources/${second.id}.json`);
+  const secondData = JSON.parse(await readFile(secondJsonPath, 'utf8'));
+  secondData.notePath = sharedPath;
+  await writeFile(secondJsonPath, JSON.stringify(secondData));
+  await manager.openProject(root);
+
+  await manager.deleteSource(first.id);
+  expect(await readFile(join(root, sharedPath), 'utf8')).toContain(
+    'Shared First',
+  );
+  expect(await manager.listNotes()).toMatchObject([
+    { path: sharedPath, sourceId: second.id },
   ]);
 
-  // Deleting the source unlinks the note and clears its mirrored collections.
-  await manager.deleteSource(source.id);
-  expect((await manager.listNotes())[0]).toMatchObject({
-    path,
-    sourceId: undefined,
-    mirroredCollectionIds: [],
+  await manager.deleteSource(second.id);
+  await expect(stat(join(root, sharedPath))).rejects.toThrow();
+  expect(await manager.listNotes()).toEqual([]);
+
+  // deleteNote clears a stale source.notePath even when the file was already removed externally,
+  // and while stale, standalone createNote/renameNote cannot claim the vacant linked path.
+  const stale = await manager.addSource({ title: 'Stale Link' });
+  const { path: stalePath } = await manager.ensureLinkedNote(stale.id);
+  await rm(join(root, stalePath));
+  await expect(manager.createNote(stalePath, '# Hijacked?\n')).rejects.toThrow(
+    'Note path is already linked to a source',
+  );
+  await manager.createNote('notes/other.md', '# Other\n');
+  await expect(manager.renameNote('notes/other.md', stalePath)).rejects.toThrow(
+    'Note path is already linked to a source',
+  );
+  await manager.deleteNote('notes/other.md');
+  // Bulk import must not write a standalone note into a vacant path held by a stale source link.
+  await manager.bulkImportIntoProject(created.project.meta.id, {
+    sources: [],
+    standaloneNotes: [
+      {
+        title: stale.citekey,
+        markdown: '# Imported Standalone\nShould not inherit stale link.\n',
+      },
+    ],
   });
+  const importedAtStale = (await manager.listNotes()).find(
+    (n) => n.title === 'Imported Standalone',
+  );
+  expect(importedAtStale).toBeDefined();
+  expect(importedAtStale?.path).not.toBe(stalePath);
+  expect(importedAtStale?.sourceId).toBeUndefined();
+  await manager.deleteNote(importedAtStale?.path as string);
+
+  await manager.deleteNote(stalePath);
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      (s) => s.id === stale.id,
+    )?.notePath,
+  ).toBeUndefined();
+  await manager.deleteSource(stale.id);
 
   // Reopening preserves clean state.
   const reopened = new ProjectManager({ registryDir });
   expect((await reopened.openRecent(created.project.meta.id)).notes).toEqual(
-    await manager.listNotes(),
+    [],
   );
 });
 
-test('manages custom note collections, standalone notes in mirrored collections, and note lifecycle', async () => {
+test('does not implicitly link standalone notes on filename collision and allocates fresh linked-note paths', async () => {
+  await manager.createProject(root, 'NoImplicitLink');
+  const ideas = await manager.addNoteCollection({ name: 'Ideas' });
+
+  // 1. Standalone note created in a note collection at notes/<citekey>.md, edited, then source deleted.
+  const sourceA = await manager.addSource({
+    title: 'Alpha Study',
+  });
+  const collidingPath = `notes/${sourceA.citekey}.md`;
+  await manager.createNote(collidingPath, '# My Standalone Note\n', ideas.id);
+  await manager.writeNote(collidingPath, '# My Standalone Note\nEdited.\n');
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      (s) => s.id === sourceA.id,
+    )?.notePath,
+  ).toBeUndefined();
+  await manager.deleteSource(sourceA.id);
+  expect(await readFile(join(root, collidingPath), 'utf8')).toBe(
+    '# My Standalone Note\nEdited.\n',
+  );
+  expect(await manager.listNotes()).toMatchObject([
+    { path: collidingPath, sourceId: undefined, collectionIds: [ideas.id] },
+  ]);
+
+  // 2. Standalone note exists BEFORE adding a source with a matching citekey -> stays standalone.
+  const sourceB = await manager.addSource({
+    title: 'Alpha Redux',
+  });
+  expect(sourceB.citekey).toBe(sourceA.citekey);
+  expect(sourceB.notePath).toBeUndefined();
+
+  // 3. Explicit ensureLinkedNote allocates a fresh non-colliding path and leaves the standalone note intact.
+  const linkedB = await manager.ensureLinkedNote(sourceB.id);
+  expect(linkedB.path).toBe(`notes/${sourceB.citekey}-2.md`);
+  expect(await readFile(join(root, collidingPath), 'utf8')).toBe(
+    '# My Standalone Note\nEdited.\n',
+  );
+
+  // 4. Adding a highlight on a source whose default path is occupied by a standalone note also allocates a fresh path.
+  const localFilePath = join(scratch, 'beta.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const sourceC = await manager.addSource({
+    title: 'Beta Study',
+    localFilePath,
+  });
+  const betaStandalone = `notes/${sourceC.citekey}.md`;
+  await manager.createNote(betaStandalone, '# Beta Standalone\n');
+  expect(sourceC.notePath).toBeUndefined();
+  await manager.addHighlight(sourceC.id, {
+    attachmentSha256: sourceC.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    text: 'Beta highlight',
+    color: 'amber',
+  });
+  const updatedC = (await manager.getActiveProject())?.project.sources.find(
+    (s) => s.id === sourceC.id,
+  );
+  expect(updatedC?.notePath).toBe(`notes/${sourceC.citekey}-2.md`);
+  expect(await readFile(join(root, betaStandalone), 'utf8')).toBe(
+    '# Beta Standalone\n',
+  );
+
+  // 5. A directory occupying notes/<citekey>.md is skipped cleanly by ensureLinkedNote.
+  const sourceD = await manager.addSource({ title: 'Gamma Study' });
+  await mkdir(join(root, `notes/${sourceD.citekey}.md`), { recursive: true });
+  const linkedD = await manager.ensureLinkedNote(sourceD.id);
+  expect(linkedD.path).toBe(`notes/${sourceD.citekey}-2.md`);
+});
+
+test('keeps note collections strictly disjoint from citation collections and linked notes', async () => {
   const created = await manager.createProject(root, 'NoteCollections');
   const citationCol = await manager.addCollection({ name: 'Citations' });
   const ideas = await manager.addNoteCollection({ name: 'Ideas' });
@@ -677,18 +797,10 @@ test('manages custom note collections, standalone notes in mirrored collections,
     manager.addNoteCollection({ name: 'Bad', parentId: citationCol.id }),
   ).rejects.toThrow('Parent collection not found.');
 
-  // Standalone notes can be created directly inside either a custom or mirrored citation collection.
-  const standaloneInMirrored = await manager.createNote(
-    'notes/synthesis.md',
-    '# Synthesis\n',
-    citationCol.id,
-  );
-  expect(standaloneInMirrored).toMatchObject({
-    path: 'notes/synthesis.md',
-    sourceId: undefined,
-    collectionIds: [citationCol.id],
-    mirroredCollectionIds: [],
-  });
+  // Rejects creating or assigning standalone notes inside citation collections.
+  await expect(
+    manager.createNote('notes/synthesis.md', '# Synthesis\n', citationCol.id),
+  ).rejects.toThrow('Collection not found.');
 
   const standaloneInCustom = await manager.createNote(
     'notes/draft.md',
@@ -697,35 +809,24 @@ test('manages custom note collections, standalone notes in mirrored collections,
   );
   expect(standaloneInCustom).toMatchObject({
     path: 'notes/draft.md',
+    sourceId: undefined,
     collectionIds: [drafts.id],
-    mirroredCollectionIds: [],
   });
+  await expect(
+    manager.updateNoteCollections('notes/draft.md', [citationCol.id]),
+  ).rejects.toThrow('Collection not found.');
 
-  // Auto-linking a note created with a citation collection assigns source.collectionIds (Option B) instead of duplicating in noteCollectionIds.
-  const source = await manager.addSource({ title: 'Auto Linked' });
-  const autoLinkedPath = `notes/${source.citekey}.md`;
-  const autoLinked = await manager.createNote(
-    autoLinkedPath,
-    '# Auto Linked\n',
-    citationCol.id,
-  );
-  expect(autoLinked).toMatchObject({
-    path: autoLinkedPath,
-    sourceId: source.id,
-    collectionIds: [],
-    mirroredCollectionIds: [citationCol.id],
+  // Linked notes cannot be assigned to note collections.
+  const source = await manager.addSource({
+    title: 'Auto Linked',
+    collectionIds: [citationCol.id],
   });
+  const { path: linkedPath } = await manager.ensureLinkedNote(source.id);
+  await expect(
+    manager.updateNoteCollections(linkedPath, [drafts.id]),
+  ).rejects.toThrow('Linked notes cannot be assigned to note collections.');
 
-  // Linked notes can also be explicitly assigned to custom note collections without affecting source.collectionIds.
-  const updatedLinked = await manager.updateNoteCollections(autoLinkedPath, [
-    drafts.id,
-  ]);
-  expect(updatedLinked).toMatchObject({
-    collectionIds: [drafts.id],
-    mirroredCollectionIds: [citationCol.id],
-  });
-
-  // Renaming a note preserves its noteCollectionIds mapping.
+  // Renaming a standalone note preserves its noteCollectionIds mapping.
   await manager.renameNote('notes/draft.md', 'notes/draft-v2.md');
   expect(
     (await manager.listNotes()).find((n) => n.path === 'notes/draft-v2.md'),
@@ -751,22 +852,28 @@ test('manages custom note collections, standalone notes in mirrored collections,
       ?.collectionIds,
   ).toEqual([drafts.id]);
 
-  // Deleting a citation collection strips standalone note references to it too.
-  await manager.deleteCollection(citationCol.id);
-  expect(
-    (await manager.listNotes()).find((n) => n.path === 'notes/synthesis.md')
-      ?.collectionIds,
-  ).toEqual([]);
-
-  // Deleting a note clears its noteCollectionIds entry and clears source.notePath.
-  await manager.deleteNote(autoLinkedPath);
+  // Deleting a linked note clears source.notePath.
+  await manager.deleteNote(linkedPath);
   const afterDeleteNote = await manager.getActiveProject();
-  expect(
-    afterDeleteNote?.project.noteCollectionIds[autoLinkedPath],
-  ).toBeUndefined();
   expect(
     afterDeleteNote?.project.sources.find((s) => s.id === source.id)?.notePath,
   ).toBeUndefined();
+
+  // Bulk-imported standalone notes land unfiled.
+  await manager.bulkImportIntoProject(created.project.meta.id, {
+    collections: [{ key: 'z-col', name: 'Imported' }],
+    sources: [],
+    standaloneNotes: [
+      { title: 'Unfiled Note', markdown: '# Unfiled Note\nBody' },
+    ],
+  });
+  const importedNote = (await manager.listNotes()).find(
+    (n) => n.title === 'Unfiled Note',
+  );
+  expect(importedNote).toMatchObject({
+    sourceId: undefined,
+    collectionIds: [],
+  });
 
   // Persists across reopen.
   const reopened = new ProjectManager({ registryDir });
@@ -779,7 +886,7 @@ test('manages custom note collections, standalone notes in mirrored collections,
   ).toEqual([drafts.id]);
 });
 
-test('ignores dangling collection IDs on load while preserving valid assignments', async () => {
+test('ignores dangling, citation, and linked-note collection IDs on load while preserving valid assignments', async () => {
   const created = await manager.createProject(root, 'Dangling');
   const validCit = await manager.addCollection({ name: 'Valid Cit' });
   const validNoteCol = await manager.addNoteCollection({ name: 'Valid Note' });
@@ -787,14 +894,23 @@ test('ignores dangling collection IDs on load while preserving valid assignments
     title: 'Paper',
     collectionIds: [validCit.id],
   });
-  const { path } = await manager.ensureLinkedNote(source.id);
-  await manager.updateNoteCollections(path, [validNoteCol.id]);
+  const { path: linkedPath } = await manager.ensureLinkedNote(source.id);
+  const standalone = await manager.createNote(
+    'notes/standalone.md',
+    '# Standalone\n',
+    validNoteCol.id,
+  );
   await manager.closeProject();
 
-  // Simulate an external Git merge leaving dangling IDs in both project.json and per-source JSON.
+  // Simulate an external edit leaving dangling/citation/linked-note IDs in project.json and per-source JSON.
   const projectJsonPath = join(root, '.ziegel/project.json');
   const projectFile = JSON.parse(await readFile(projectJsonPath, 'utf8'));
-  projectFile.noteCollectionIds[path] = ['ghost-col', validNoteCol.id];
+  projectFile.noteCollectionIds[linkedPath] = [validNoteCol.id];
+  projectFile.noteCollectionIds[standalone.path] = [
+    'ghost-col',
+    validCit.id,
+    validNoteCol.id,
+  ];
   await writeFile(projectJsonPath, JSON.stringify(projectFile));
 
   const sourceJsonPath = join(root, `.ziegel/sources/${source.id}.json`);
@@ -804,13 +920,26 @@ test('ignores dangling collection IDs on load while preserving valid assignments
 
   const reopened = new ProjectManager({ registryDir });
   const snapshot = await reopened.openRecent(created.project.meta.id);
-  expect(snapshot.notes).toMatchObject([
-    {
-      path,
-      collectionIds: [validNoteCol.id],
-      mirroredCollectionIds: [validCit.id],
-    },
-  ]);
+  expect(snapshot.project.noteCollectionIds).toEqual({
+    [standalone.path]: [validNoteCol.id],
+  });
+  expect(snapshot.notes.find((n) => n.path === linkedPath)).toMatchObject({
+    path: linkedPath,
+    sourceId: source.id,
+    collectionIds: [],
+  });
+  expect(snapshot.notes.find((n) => n.path === standalone.path)).toMatchObject({
+    path: standalone.path,
+    sourceId: undefined,
+    collectionIds: [validNoteCol.id],
+  });
+
+  // Saving also persists the normalized map back to .ziegel/project.json.
+  await reopened.renameProject('Dangling Cleaned');
+  const persisted = JSON.parse(await readFile(projectJsonPath, 'utf8'));
+  expect(persisted.noteCollectionIds).toEqual({
+    [standalone.path]: [validNoteCol.id],
+  });
 });
 
 test('resolves attached files and rejects missing attachments and unsafe paths', async () => {

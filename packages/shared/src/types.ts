@@ -167,7 +167,7 @@ export interface ProjectFileData {
   meta: ProjectMeta;
   collections: Collection[];
   noteCollections: Collection[];
-  /** Relative note path (e.g. notes/ideas.md) -> explicit collection IDs. */
+  /** Relative standalone note path (e.g. notes/ideas.md) -> explicit note collection IDs. */
   noteCollectionIds: Record<string, string[]>;
 }
 
@@ -181,10 +181,8 @@ export interface NoteSummary {
   name: string;
   title: string;
   sourceId?: string;
-  /** Explicit collection IDs assigned directly to this note (note collections or citation collections). */
+  /** Explicit note collection IDs assigned to this standalone note (empty for source-linked notes). */
   collectionIds: string[];
-  /** Mirrored citation collection IDs derived from the linked source's collectionIds. */
-  mirroredCollectionIds: string[];
   updatedAt: string;
 }
 

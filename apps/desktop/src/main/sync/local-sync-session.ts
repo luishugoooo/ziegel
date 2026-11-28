@@ -937,6 +937,13 @@ export class LocalSyncSession {
     for (const path of previousAttachments) {
       if (path && !liveAttachments.has(path)) manifest.remove(path);
     }
+    if (
+      event.type === 'source:deleted' &&
+      event.removedNotePath &&
+      !newSourceData.some((source) => source.notePath === event.removedNotePath)
+    ) {
+      manifest.remove(event.removedNotePath);
+    }
     for (const source of newSourceData) {
       const old = oldSources.get(source.id);
       const attachment = source.attachment;
@@ -1248,7 +1255,6 @@ export class LocalSyncSession {
       texts.set(entry.path, doc);
       notes.set(entry.path, {
         text: doc.text.toString(),
-        noteCollectionIds: project.noteCollectionIds[entry.path] ?? [],
       });
     }
     const {
@@ -1325,11 +1331,6 @@ export class LocalSyncSession {
         fork.getText('text').insert(0, `\n\n${chunk.text}`);
         doc.import(fork.export({ mode: 'update' }));
       }
-      manifest.noteMemberships(
-        path,
-        notes.get(path)?.noteCollectionIds ?? [],
-        note.noteCollectionIds,
-      );
     }
     const textDeltas = this.collectTextDeltas(versions);
     if (await this.persist(versions)) this.emitTextDeltas(textDeltas);

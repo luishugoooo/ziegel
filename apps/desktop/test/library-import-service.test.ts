@@ -181,6 +181,12 @@ describe('LibraryImportService', () => {
       // Freehand ink without text/comment stays out of linked note
       expect(linkedNote.match(/<!-- ziegel:hl:/g)?.length).toBe(1);
 
+      // Standalone Zotero notes import unfiled (never assigned citation collections).
+      const standaloneNotes = active?.notes.filter((n) => !n.sourceId) ?? [];
+      expect(standaloneNotes).toHaveLength(1);
+      expect(standaloneNotes[0].collectionIds).toEqual([]);
+      expect(active?.project.noteCollectionIds).toEqual({});
+
       // Verify user edits on linked note are NOT clobbered on `merge` re-import!
       const userEditedNote = `${linkedNote}\nMy custom personal insight.\n`;
       await pm.writeNote(engine?.notePath as string, userEditedNote);

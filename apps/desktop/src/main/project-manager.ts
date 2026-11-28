@@ -274,11 +274,24 @@ function sortedUniqueIds(ids: string[]): string[] {
 }
 
 function normalizeNoteCollectionIds(
-  map: Record<string, string[]>,
+  data: Pick<ProjectData, 'noteCollections' | 'noteCollectionIds' | 'sources'>,
 ): Record<string, string[]> {
+  const validNoteCollectionIds = new Set(
+    data.noteCollections.map(({ id }) => id),
+  );
+  const linkedPaths = new Set(
+    data.sources
+      .map((source) => source.notePath)
+      .filter((path): path is string => Boolean(path)),
+  );
   const normalized: Record<string, string[]> = {};
-  for (const path of Object.keys(map).sort()) {
-    const ids = sortedUniqueIds(map[path] ?? []);
+  for (const path of Object.keys(data.noteCollectionIds).sort()) {
+    if (linkedPaths.has(path)) continue;
+    const ids = sortedUniqueIds(
+      (data.noteCollectionIds[path] ?? []).filter((id) =>
+        validNoteCollectionIds.has(id),
+      ),
+    );
     if (ids.length) normalized[path] = ids;
   }
   return normalized;
@@ -289,7 +302,7 @@ function projectFileData(data: ProjectData): ProjectFileData {
     meta: data.meta,
     collections: data.collections,
     noteCollections: data.noteCollections,
-    noteCollectionIds: normalizeNoteCollectionIds(data.noteCollectionIds),
+    noteCollectionIds: normalizeNoteCollectionIds(data),
   };
 }
 
@@ -298,10 +311,7 @@ function sourceDataPath(id: string): string {
 }
 
 function validateNoteCollectionId(project: ProjectData, id: string) {
-  if (
-    !project.noteCollections.some((entry) => entry.id === id) &&
-    !project.collections.some((entry) => entry.id === id)
-  ) {
+  if (!project.noteCollections.some((entry) => entry.id === id)) {
     throw new Error('Collection not found.');
   }
 }
@@ -882,8 +892,6 @@ export interface BulkImportStandaloneNoteInput {
   stableKey?: string;
   title: string;
   markdown: string;
-  collectionKeys?: string[];
-  existingCollectionIds?: string[];
 }
 
 export interface BulkImportBatchInput {
@@ -1582,7 +1590,11 @@ export class ProjectManager {
         meta: file.meta,
         collections: file.collections,
         noteCollections: file.noteCollections,
-        noteCollectionIds: normalizeNoteCollectionIds(file.noteCollectionIds),
+        noteCollectionIds: normalizeNoteCollectionIds({
+          noteCollections: file.noteCollections,
+          noteCollectionIds: file.noteCollectionIds,
+          sources,
+        }),
         sources,
       },
     };
@@ -1604,7 +1616,7 @@ export class ProjectManager {
     path: string,
     content?: string,
     sourcesByNotePath?: Map<string, SourceItem>,
-    validIds?: { citation: Set<string>; all: Set<string> },
+    validNoteCollectionIds?: Set<string>,
   ): Promise<NoteSummary> {
     const absolute = await projectPath(project.path, path, 'notes');
     const info = await fileInfo(absolute);
@@ -1621,28 +1633,19 @@ export class ProjectManager {
       };
       if (project === this.active) this.noteSummaryCache.set(path, cached);
     }
-    const citationIds =
-      validIds?.citation ??
-      new Set(project.data.collections.map(({ id }) => id));
-    const allIds =
-      validIds?.all ??
-      new Set([
-        ...citationIds,
-        ...project.data.noteCollections.map(({ id }) => id),
-      ]);
     const linkedSource = sourcesByNotePath
       ? sourcesByNotePath.get(path)
       : project.data.sources.find((source) => source.notePath === path);
-    const mirroredCollectionIds = linkedSource
-      ? sortedUniqueIds(
-          linkedSource.collectionIds.filter((id) => citationIds.has(id)),
-        )
-      : [];
-    const collectionIds = sortedUniqueIds(
-      (project.data.noteCollectionIds[path] ?? []).filter((id) =>
-        allIds.has(id),
-      ),
-    );
+    const noteCollectionIds =
+      validNoteCollectionIds ??
+      new Set(project.data.noteCollections.map(({ id }) => id));
+    const collectionIds = linkedSource
+      ? []
+      : sortedUniqueIds(
+          (project.data.noteCollectionIds[path] ?? []).filter((id) =>
+            noteCollectionIds.has(id),
+          ),
+        );
     return {
       path,
       name,
@@ -1650,7 +1653,6 @@ export class ProjectManager {
       updatedAt: cached.updatedAt,
       sourceId: linkedSource?.id,
       collectionIds,
-      mirroredCollectionIds,
     };
   }
 
@@ -1667,17 +1669,18 @@ export class ProjectManager {
       if (source.notePath && !sourcesByNotePath.has(source.notePath))
         sourcesByNotePath.set(source.notePath, source);
     }
-    const citation = new Set(project.data.collections.map(({ id }) => id));
-    const all = new Set([
-      ...citation,
-      ...project.data.noteCollections.map(({ id }) => id),
-    ]);
+    const validNoteCollectionIds = new Set(
+      project.data.noteCollections.map(({ id }) => id),
+    );
     return Promise.all(
       paths.map((path) =>
-        this.noteSummary(project, path, undefined, sourcesByNotePath, {
-          citation,
-          all,
-        }),
+        this.noteSummary(
+          project,
+          path,
+          undefined,
+          sourcesByNotePath,
+          validNoteCollectionIds,
+        ),
       ),
     );
   }
@@ -1929,7 +1932,7 @@ export class ProjectManager {
       silent?: boolean;
     },
   ) {
-    data.noteCollectionIds = normalizeNoteCollectionIds(data.noteCollectionIds);
+    data.noteCollectionIds = normalizeNoteCollectionIds(data);
     for (const source of data.sources)
       source.collectionIds = sortedUniqueIds(source.collectionIds);
 
@@ -2571,7 +2574,6 @@ export class ProjectManager {
           source.updatedAt = now();
         }
       }
-      this.removeNoteCollectionRefs(data, id);
       await this.save(project, data, [], false, {
         onCommitted: () =>
           this.emitMutation(project, {
@@ -3768,10 +3770,7 @@ export class ProjectManager {
       if (requireActive) this.assertWritable(target);
 
       const validColIds = new Set(target.data.collections.map((c) => c.id));
-      for (const entry of [
-        ...batch.sources,
-        ...(batch.standaloneNotes ?? []),
-      ]) {
+      for (const entry of batch.sources) {
         for (const id of entry.existingCollectionIds ?? []) {
           if (!validColIds.has(id))
             throw new Error('Target collection not found.');
@@ -3920,6 +3919,21 @@ export class ProjectManager {
         const data = structuredClone(target.data);
         const files: FileChange[] = [];
         const usedPathsLower = new Set<string>();
+        for (const existing of data.sources) {
+          if (existing.notePath) {
+            usedPathsLower.add(
+              join(target.path, ...existing.notePath.split('/')).toLowerCase(),
+            );
+          }
+          if (existing.attachment?.path) {
+            usedPathsLower.add(
+              join(
+                target.path,
+                ...existing.attachment.path.split('/'),
+              ).toLowerCase(),
+            );
+          }
+        }
         const usedCitekeys = new Set(data.sources.map((s) => s.citekey));
         const dupIndex = buildDuplicateLookupIndex(data.sources);
 
@@ -4353,11 +4367,6 @@ export class ProjectManager {
             usedPathsLower,
             randomUUID().slice(0, 8),
           );
-          const colIds = resolveCollectionIds(
-            note.collectionKeys,
-            note.existingCollectionIds,
-          );
-          if (colIds.length) data.noteCollectionIds[noteDest.path] = colIds;
           if (cleanKey) initial.existingStandaloneMarkers.add(cleanKey);
           recordNoteWrite(noteDest.path, noteDest.absolute, content, true);
           notesImported++;
@@ -4870,9 +4879,6 @@ export class ProjectManager {
       applySourceFields(source, input);
       validateSource(data, source);
       source.citekey = availableCitekey(source, data.sources);
-      const note = `notes/${source.citekey}.md`;
-      if (await fileInfo(await projectPath(project.path, note, 'notes')))
-        source.notePath = note;
       data.sources.push(source);
       const stagedToCommit = ownedStaged;
       ownedStaged = undefined;
@@ -4984,6 +4990,26 @@ export class ProjectManager {
     return [{ path: await projectPath(project.path, currentPath, 'sources') }];
   }
 
+  private async removeLinkedNote(
+    project: OpenProject,
+    data: ProjectData,
+    source: SourceItem,
+  ): Promise<{ files: FileChange[]; removedPath?: string }> {
+    const notePath = source.notePath;
+    if (
+      !notePath ||
+      data.sources.some(
+        (entry) => entry.id !== source.id && entry.notePath === notePath,
+      )
+    )
+      return { files: [] };
+    delete data.noteCollectionIds[notePath];
+    return {
+      files: [{ path: await projectPath(project.path, notePath, 'notes') }],
+      removedPath: notePath,
+    };
+  }
+
   deleteSource(id: string): Promise<void> {
     return this.run(async () => {
       const project = this.requireActive();
@@ -4992,18 +5018,35 @@ export class ProjectManager {
       const source = findById(data.sources, id, 'Source');
       this.bumpSourceGeneration(data.meta.id, source.id);
       data.sources = data.sources.filter((entry) => entry.id !== id);
-      const removedFiles = await this.removeAttachment(project, data, source);
-      const removedPath = removedFiles.length
+      const removedAttachments = await this.removeAttachment(
+        project,
+        data,
+        source,
+      );
+      const removedAttachmentPath = removedAttachments.length
         ? source.attachment?.path
         : undefined;
-      await this.save(project, data, removedFiles, true, {
-        onCommitted: () =>
-          this.emitMutation(project, {
-            type: 'source:deleted',
-            sourceId: id,
-            ...(removedPath ? { removedAttachmentPath: removedPath } : {}),
-          }),
-      });
+      const { files: removedNotes, removedPath: removedNotePath } =
+        await this.removeLinkedNote(project, data, source);
+      await this.save(
+        project,
+        data,
+        [...removedAttachments, ...removedNotes],
+        true,
+        {
+          onCommitted: () => {
+            if (removedNotePath && project === this.active)
+              this.noteSummaryCache.delete(removedNotePath);
+            return this.emitMutation(project, {
+              type: 'source:deleted',
+              sourceId: id,
+              ...(removedAttachmentPath ? { removedAttachmentPath } : {}),
+              ...(removedNotePath ? { removedNotePath } : {}),
+            });
+          },
+        },
+      );
+      if (removedNotePath) this.notifyNote(project, removedNotePath, null);
     });
   }
 
@@ -5404,6 +5447,38 @@ export class ProjectManager {
     });
   }
 
+  private async resolveLinkedNotePath(
+    project: OpenProject,
+    data: ProjectData,
+    source: SourceItem,
+  ): Promise<{ relative: string; absolute: string }> {
+    if (source.notePath) {
+      return {
+        relative: source.notePath,
+        absolute: await projectPath(project.path, source.notePath, 'notes'),
+      };
+    }
+    const stem = safeFilenameStem(source.citekey, source.id.slice(0, 8));
+    const occupied = new Set(
+      (await listFiles(project.path)).map((entry) => entry.toLowerCase()),
+    );
+    for (const entry of data.sources) {
+      if (entry.notePath) occupied.add(entry.notePath.toLowerCase());
+    }
+    for (let attempt = 0; ; attempt++) {
+      const relative =
+        attempt === 0 ? `notes/${stem}.md` : `notes/${stem}-${attempt + 1}.md`;
+      if (
+        occupied.has(relative.toLowerCase()) ||
+        (await fileInfo(join(project.path, relative)))
+      ) {
+        continue;
+      }
+      const absolute = await projectPath(project.path, relative, 'notes');
+      return { relative, absolute };
+    }
+  }
+
   private async saveLinkedNote(
     project: OpenProject,
     sourceId: string,
@@ -5415,8 +5490,11 @@ export class ProjectManager {
   ) {
     const data = structuredClone(project.data);
     const source = findById(data.sources, sourceId, 'Source');
-    const relative = source.notePath ?? `notes/${source.citekey}.md`;
-    const path = await projectPath(project.path, relative, 'notes');
+    const { relative, absolute: path } = await this.resolveLinkedNotePath(
+      project,
+      data,
+      source,
+    );
     const existing = await readIfPresent(path);
     if (!figure && existing !== undefined && source.notePath === relative)
       return { path: relative, source };
@@ -5447,6 +5525,7 @@ export class ProjectManager {
     if (content !== existing) files.push({ path, content });
     const noteLinkChanged = source.notePath !== relative;
     source.notePath = relative;
+    delete data.noteCollectionIds[relative];
     source.updatedAt = now();
     await this.save(project, data, files, false, {
       onCommitted: async () => {
@@ -5495,9 +5574,13 @@ export class ProjectManager {
         insertInNote = created,
       } = edit(source);
       const syncToNote = shouldSyncHighlightToNote(highlight);
-      const relative = source.notePath ?? `notes/${source.citekey}.md`;
-      const path = await projectPath(project.path, relative, 'notes');
-      const previous = await readIfPresent(path);
+      const targetNote =
+        source.notePath || (!removed && syncToNote)
+          ? await this.resolveLinkedNotePath(project, data, source)
+          : undefined;
+      const previous = targetNote
+        ? await readIfPresent(targetNote.absolute)
+        : undefined;
       let noteCreated = false;
       let noteTouched = false;
       let content = previous;
@@ -5506,7 +5589,7 @@ export class ProjectManager {
           content = removeHighlightFromMarkdown(previous, highlight.id);
           noteTouched = content !== previous;
         }
-      } else if (syncToNote) {
+      } else if (syncToNote && targetNote) {
         noteCreated = previous === undefined;
         let nextContent = previous ?? createSourceNoteTemplate(source);
         nextContent = upsertHighlightInMarkdown(
@@ -5529,7 +5612,8 @@ export class ProjectManager {
         }
         content = nextContent;
         noteTouched = content !== previous || noteCreated;
-        source.notePath = relative;
+        source.notePath = targetNote.relative;
+        delete data.noteCollectionIds[targetNote.relative];
       } else if (previous !== undefined) {
         content = upsertHighlightInMarkdown(previous, source, highlight, {
           onlyIfPresent: true,
@@ -5538,10 +5622,12 @@ export class ProjectManager {
       }
       source.updatedAt = now();
       const files =
-        noteTouched && content !== undefined ? [{ path, content }] : [];
+        targetNote && noteTouched && content !== undefined
+          ? [{ path: targetNote.absolute, content }]
+          : [];
       const noteEvent =
-        noteTouched && content !== undefined
-          ? { notePath: relative, noteContent: content, noteCreated }
+        targetNote && noteTouched && content !== undefined
+          ? { notePath: targetNote.relative, noteContent: content, noteCreated }
           : {};
       await this.save(project, data, files, false, {
         onCommitted: () =>
@@ -5560,8 +5646,8 @@ export class ProjectManager {
                 ...noteEvent,
               }),
       });
-      if (files.length && content !== undefined)
-        this.notifyNote(project, relative, content);
+      if (targetNote && files.length && content !== undefined)
+        this.notifyNote(project, targetNote.relative, content);
       return structuredClone(result);
     });
   }
@@ -5695,31 +5781,26 @@ export class ProjectManager {
       throw new Error(
         create ? `File already exists: ${path}` : `File not found: ${path}`,
       );
+    if (
+      create &&
+      kind === 'notes' &&
+      project.data.sources.some(
+        (source) => source.notePath?.toLowerCase() === path.toLowerCase(),
+      )
+    ) {
+      throw new Error(`Note path is already linked to a source: ${path}`);
+    }
     if (create && kind === 'notes' && collectionId)
       validateNoteCollectionId(project.data, collectionId);
-    const sourceIndex =
-      kind === 'notes'
-        ? project.data.sources.findIndex(
-            (entry) => !entry.notePath && `notes/${entry.citekey}.md` === path,
-          )
-        : -1;
     const files = [{ path: absolute, content }];
-    let linkedSource: SourceItem | undefined;
     let assignedNoteCollections: string[] | undefined;
     const emitDocMutation = async () => {
       if (kind === 'notes') {
-        if (linkedSource) {
-          await this.emitMutation(project, {
-            type: 'source:upserted',
-            source: structuredClone(linkedSource),
-          });
-        }
         await this.emitMutation(project, {
           type: 'note:written',
           path,
           content,
           created: create,
-          ...(linkedSource ? { linkedSourceId: linkedSource.id } : {}),
           ...(assignedNoteCollections
             ? { collectionIds: [...assignedNoteCollections] }
             : {}),
@@ -5733,31 +5814,13 @@ export class ProjectManager {
         });
       }
     };
-    if (sourceIndex >= 0 || (create && kind === 'notes' && collectionId)) {
+    if (create && kind === 'notes' && collectionId) {
       const data = structuredClone(project.data);
-      if (sourceIndex >= 0) {
-        data.sources[sourceIndex].notePath = path;
-        linkedSource = data.sources[sourceIndex];
-      }
-      if (create && kind === 'notes' && collectionId) {
-        const isCitationCollection = data.collections.some(
-          (entry) => entry.id === collectionId,
-        );
-        if (sourceIndex >= 0 && isCitationCollection) {
-          data.sources[sourceIndex].collectionIds = sortedUniqueIds([
-            ...data.sources[sourceIndex].collectionIds,
-            collectionId,
-          ]);
-          data.sources[sourceIndex].updatedAt = now();
-          linkedSource = data.sources[sourceIndex];
-        } else {
-          assignedNoteCollections = sortedUniqueIds([
-            ...(data.noteCollectionIds[path] ?? []),
-            collectionId,
-          ]);
-          data.noteCollectionIds[path] = assignedNoteCollections;
-        }
-      }
+      assignedNoteCollections = sortedUniqueIds([
+        ...(data.noteCollectionIds[path] ?? []),
+        collectionId,
+      ]);
+      data.noteCollectionIds[path] = assignedNoteCollections;
       await this.save(project, data, files, false, {
         note: { path, content },
         onCommitted: emitDocMutation,
@@ -5811,6 +5874,9 @@ export class ProjectManager {
       if (!(await fileInfo(absolute)))
         throw new Error(`Note not found: ${path}`);
       const data = structuredClone(project.data);
+      if (data.sources.some((source) => source.notePath === path)) {
+        throw new Error('Linked notes cannot be assigned to note collections.');
+      }
       const validIds = validateNoteCollectionIds(data, collectionIds);
       if (validIds.length) data.noteCollectionIds[path] = validIds;
       else delete data.noteCollectionIds[path];
@@ -5870,10 +5936,25 @@ export class ProjectManager {
   private async moveNote(project: OpenProject, path: string, newPath?: string) {
     this.assertWritable(project);
     const absolute = await projectPath(project.path, path, 'notes');
-    if (!(await fileInfo(absolute))) throw new Error(`File not found: ${path}`);
-    const files: FileChange[] = [{ path: absolute }];
+    const exists = Boolean(await fileInfo(absolute));
+    const hasLinkedSource = project.data.sources.some(
+      (source) => source.notePath === path,
+    );
+    if (!exists && (newPath !== undefined || !hasLinkedSource)) {
+      throw new Error(`File not found: ${path}`);
+    }
+    const files: FileChange[] = exists ? [{ path: absolute }] : [];
     let content: string | undefined;
     if (newPath !== undefined) {
+      if (
+        project.data.sources.some(
+          (source) =>
+            source.notePath !== path &&
+            source.notePath?.toLowerCase() === newPath.toLowerCase(),
+        )
+      ) {
+        throw new Error(`Note path is already linked to a source: ${newPath}`);
+      }
       const destination = await projectPath(project.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
@@ -5901,12 +5982,6 @@ export class ProjectManager {
     }
     await this.save(project, data, files, false, {
       onCommitted: async () => {
-        for (const source of updatedSources) {
-          await this.emitMutation(project, {
-            type: 'source:upserted',
-            source: structuredClone(source),
-          });
-        }
         if (newPath !== undefined && content !== undefined) {
           await this.emitMutation(project, {
             type: 'note:moved',
@@ -5918,6 +5993,12 @@ export class ProjectManager {
           await this.emitMutation(project, {
             type: 'note:deleted',
             path,
+          });
+        }
+        for (const source of updatedSources) {
+          await this.emitMutation(project, {
+            type: 'source:upserted',
+            source: structuredClone(source),
           });
         }
       },

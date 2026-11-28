@@ -803,6 +803,9 @@ export function buildNoteSummaries(state: ScenarioProjectState): NoteSummary[] {
       .filter((source) => Boolean(source.notePath))
       .map((source) => [source.notePath as string, source]),
   );
+  const validNoteCollectionIds = new Set(
+    state.project.noteCollections.map(({ id }) => id),
+  );
 
   return Object.entries(state.noteContents)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -815,8 +818,11 @@ export function buildNoteSummaries(state: ScenarioProjectState): NoteSummary[] {
         name,
         title: heading || linkedSource?.title || name.replace(/\.md$/i, ''),
         sourceId: linkedSource?.id,
-        collectionIds: [...(state.project.noteCollectionIds[path] ?? [])],
-        mirroredCollectionIds: [...(linkedSource?.collectionIds ?? [])],
+        collectionIds: linkedSource
+          ? []
+          : (state.project.noteCollectionIds[path] ?? []).filter((id) =>
+              validNoteCollectionIds.has(id),
+            ),
         updatedAt: state.updatedAtByNote[path] ?? NOW,
       };
     });

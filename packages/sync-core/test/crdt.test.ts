@@ -21,6 +21,7 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     [
       { path: 'notes', docId: 'notes', kind: 'folder' },
       { path: 'notes/Linked.md', docId: 'linked', kind: 'text' },
+      { path: 'notes/Standalone.md', docId: 'standalone', kind: 'text' },
       { path: 'notes/archive', docId: 'archive', kind: 'folder' },
       { path: 'notes/archive/child.md', docId: 'child', kind: 'text' },
     ],
@@ -34,6 +35,7 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
   };
   const notes = node('notes');
   const linked = node('linked');
+  const standalone = node('standalone');
   const archive = node('archive');
   const child = node('child');
   const papers = left.createCollection('collections', {
@@ -48,7 +50,8 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
   );
   left.setSourceMembership('a', 'papers', true);
   left.setNoteMembership(linked, 'papers', true);
-  left.setNoteMembership(linked, 'discarded', true);
+  left.setNoteMembership(standalone, 'papers', true);
+  left.setNoteMembership(standalone, 'discarded', true);
   const right = new MetaCrdtDoc();
   right.import(left.exportSnapshot());
   const common = left.versionVector();
@@ -57,6 +60,7 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
   left.deleteCollection('collections', discarded);
   left.deleteManifestEntry(archive);
   left.renameManifestEntry(linked, 'Renamed.md');
+  left.renameManifestEntry(standalone, 'StandaloneRenamed.md');
   left.createManifestEntry(
     { name: 'Same.md', docId: 'a-file', kind: 'text' },
     notes,
@@ -83,6 +87,7 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     ideas,
   );
   right.setNoteMembership(linked, 'ideas', true);
+  right.setNoteMembership(standalone, 'ideas', true);
   right.setHighlight(highlight);
   const leftUpdate = left.exportUpdates(common);
   left.import(right.exportUpdates(common));
@@ -93,11 +98,13 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     'notes',
     'notes/Renamed.md',
     'notes/Same.md',
+    'notes/StandaloneRenamed.md',
     'notes/same~b-file.md',
     'notes/same~b-file~2.md',
   ]);
+  // Linked notes and citation collection IDs are excluded from projected noteCollectionIds.
   expect(result.project.noteCollectionIds).toEqual({
-    'notes/Renamed.md': ['ideas', 'papers'],
+    'notes/StandaloneRenamed.md': ['ideas'],
   });
   expect(result.project.collections.map((item) => item.id)).toEqual(['papers']);
   expect(result.project.noteCollections.map((item) => item.parentId)).toEqual([
@@ -110,10 +117,8 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     highlights: [highlight],
   });
   left.setSourceMembership('a', 'papers', false);
-  left.setNoteMembership(linked, 'papers', false);
-  expect(projectMetadata(left).project.noteCollectionIds).toEqual({
-    'notes/Renamed.md': ['ideas'],
-  });
+  left.setNoteMembership(standalone, 'ideas', false);
+  expect(projectMetadata(left).project.noteCollectionIds).toEqual({});
   expect(projectMetadata(left).project.sources[0].collectionIds).toEqual([]);
 });
 
@@ -253,12 +258,11 @@ test('offline duplicates merge transitively with note text, author and collectio
     source('g', { title: 'Distinct second', citekey: 'smith2024b' }),
   ];
   const notes = new Map([
-    ['notes/a.md', { text: 'First note', noteCollectionIds: ['ideas'] }],
+    ['notes/a.md', { text: 'First note' }],
     [
       'notes/b.md',
       {
         text: formatHighlightBlock({ ...highlight, sourceId: 'b' }),
-        noteCollectionIds: ['drafts'],
       },
     ],
   ]);
@@ -269,9 +273,6 @@ test('offline duplicates merge transitively with note text, author and collectio
     collectionIds: ['one', 'two'],
     tags: ['tag'],
     highlights: [highlight],
-  });
-  expect(merged.notes.get('notes/a.md')).toMatchObject({
-    noteCollectionIds: ['drafts', 'ideas'],
   });
   expect(merged.notes.get('notes/a.md')?.text).toContain(
     buildHighlightLink('a', highlight.id),
@@ -464,8 +465,8 @@ test('offline merge retains attachment conflicts and merges an unambiguous ISBN 
   });
   const ambiguous = source('c', fields);
   const notes = new Map([
-    ['notes/a.md', { text: 'First edition', noteCollectionIds: [] }],
-    ['notes/b.md', { text: 'Second edition', noteCollectionIds: [] }],
+    ['notes/a.md', { text: 'First edition' }],
+    ['notes/b.md', { text: 'Second edition' }],
   ]);
   const result = mergeOfflineSources([ambiguous, second, first], notes);
   expect(result.sources.map(({ id }) => id)).toEqual(['a', 'b', 'c']);

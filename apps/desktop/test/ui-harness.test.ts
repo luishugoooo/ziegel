@@ -34,7 +34,7 @@ describe('ui-harness fixtures and mock API', () => {
         expect(active).not.toBeNull();
         for (const note of active?.notes ?? []) {
           expect(Array.isArray(note.collectionIds)).toBe(true);
-          expect(Array.isArray(note.mirroredCollectionIds)).toBe(true);
+          if (note.sourceId) expect(note.collectionIds).toEqual([]);
         }
       }
     }
@@ -121,6 +121,16 @@ describe('ui-harness fixtures and mock API', () => {
     await expect(
       api.notes.write('notes/scratchpad.md', '# Succeeds again'),
     ).resolves.toMatchObject({ path: 'notes/scratchpad.md' });
+
+    // Deleting a source deletes its linked note in the mock API too.
+    await expect(
+      api.notes.updateCollections('notes/vance2025.md', ['ncol-drafts']),
+    ).rejects.toThrow('Linked notes cannot be assigned to note collections.');
+    await api.sources.delete('src-vance-2025');
+    const afterDelete = await api.projects.getActive();
+    expect(
+      afterDelete?.notes.some((n) => n.path === 'notes/vance2025.md'),
+    ).toBe(false);
   });
 
   test('mock preview HTML embeds the real Ziegel preview bridge protocol', () => {

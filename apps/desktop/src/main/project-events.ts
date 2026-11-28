@@ -52,6 +52,7 @@ export type ProjectMutationPayload =
       type: 'source:deleted';
       sourceId: string;
       removedAttachmentPath?: string;
+      removedNotePath?: string;
     }
   | {
       type: 'highlight:upserted';

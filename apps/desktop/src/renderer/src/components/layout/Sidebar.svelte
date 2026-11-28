@@ -21,7 +21,6 @@
   import {
     notesInCollection,
     unfiledNotes,
-    visibleMirroredCollectionIds,
   } from '../../lib/note-collections';
   import {
     extractFilePaths,
@@ -123,20 +122,17 @@
   let sources = $derived([...(workbench.snapshot?.project.sources ?? [])].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
   ));
-  let notes = $derived([...(workbench.snapshot?.notes ?? [])].sort((a, b) =>
-    compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
-  ));
-  let visibleMirrored = $derived(visibleMirroredCollectionIds(collections, notes));
-  let mirroredCollections = $derived(collections.filter(({ id }) => visibleMirrored.has(id)).sort((a, b) =>
-    compareSidebarEntries(sort.notes, a.name, b.name),
-  ));
-  let rootNoteCollections = $derived([
-    ...mirroredCollections.filter(({ parentId }) => !collections.some(({ id }) => id === parentId))
-      .map((collection) => ({ collection, mirrored: true })),
-    ...noteCollections.filter(({ parentId }) => !noteCollections.some(({ id }) => id === parentId))
-      .map((collection) => ({ collection, mirrored: false })),
-  ].sort((a, b) => compareSidebarEntries(sort.notes, a.collection.name, b.collection.name)));
-  let looseNotes = $derived(unfiledNotes(notes, collections, noteCollections));
+  let notes = $derived(
+    (workbench.snapshot?.notes ?? [])
+      .filter((note) => !note.sourceId)
+      .sort((a, b) =>
+        compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
+      ),
+  );
+  let rootNoteCollections = $derived(
+    noteCollections.filter(({ parentId }) => !noteCollections.some(({ id }) => id === parentId)),
+  );
+  let looseNotes = $derived(unfiledNotes(notes, noteCollections));
   let typstTree = $derived(
     buildTypstTree(
       workbench.snapshot?.typstFiles ?? [],
@@ -235,7 +231,7 @@
     draggedNoteOver = collectionId;
   }
 
-  function dropNote(event: DragEvent, collectionId: string, mirrored: boolean) {
+  function dropNote(event: DragEvent, collectionId: string) {
     event.preventDefault();
     draggedNoteOver = null;
     const activeDrag = getActiveInternalDrag();
@@ -249,13 +245,6 @@
     const note = notes.find(({ path }) => path === notePath);
     if (!note) return;
     event.stopPropagation();
-    if (mirrored && note.sourceId) {
-      const source = sources.find(({ id }) => id === note.sourceId);
-      if (source && !source.collectionIds.includes(collectionId)) {
-        void workbench.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
-      }
-      return;
-    }
     if (!note.collectionIds.includes(collectionId)) {
       void workbench.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
     }
@@ -384,7 +373,6 @@
     <ContextMenu.Portal>
       <ContextMenu.Content class={menuSurface}>
         <ContextMenu.Item class={menuItem} onSelect={() => addSource('identifier', collection.id)}>Add source…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
         <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
         <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
         <ContextMenu.Separator class="my-1 h-px bg-border" />
@@ -398,13 +386,13 @@
         {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
       {/each}
       {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
-        <SidebarSourceRow {source} {deleteSource} level={level + 1} collectionId={collection.id} />
+        <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={level + 1} collectionId={collection.id} />
       {/each}
     </div>
   {/if}
 {/snippet}
 
-{#snippet noteCollectionRow(collection: Collection, level: number, ancestors: string[], mirrored: boolean)}
+{#snippet noteCollectionRow(collection: Collection, level: number, ancestors: string[])}
   {@const key = `note:${collection.id}`}
   {@const open = !collapsed[key]}
   {@const Icon = open ? FolderOpen : Folder}
@@ -414,14 +402,14 @@
         <button
           {...props}
           type="button"
-          title={mirrored ? `${collection.name} (mirrored from Sources)` : collection.name}
+          title={collection.name}
           aria-expanded={open}
           class={cn('ziegel-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
           style:--sidebar-depth={level}
           onclick={() => { collapsed[key] = open; }}
           ondragover={(event) => dragNote(event, collection.id)}
           ondragleave={() => { draggedNoteOver = null; }}
-          ondrop={(event) => dropNote(event, collection.id, mirrored)}
+          ondrop={(event) => dropNote(event, collection.id)}
         >
           <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
           <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
@@ -432,28 +420,20 @@
     <ContextMenu.Portal>
       <ContextMenu.Content class={menuSurface}>
         <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
-        {#if !mirrored}
-          <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
-          <ContextMenu.Separator class="my-1 h-px bg-border" />
-          <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'notes')}>Delete collection…</ContextMenu.Item>
-        {/if}
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+        <ContextMenu.Separator class="my-1 h-px bg-border" />
+        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'notes')}>Delete collection…</ContextMenu.Item>
       </ContextMenu.Content>
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
     <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
-      {#if mirrored}
-        {#each mirroredCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-          {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], true)}
-        {/each}
-      {:else}
-        {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-          {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id], false)}
-        {/each}
-      {/if}
+      {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id])}
+      {/each}
       {#each notesInCollection(notes, collection.id) as note (note.path)}
-        <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {mirrored} {renameNote} {deleteNote} />
+        <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {renameNote} {deleteNote} />
       {/each}
     </div>
   {/if}
@@ -710,7 +690,7 @@
               {/if}
               {#if query.trim()}
                 {#each queryResults as source (source.id)}
-                  <SidebarSourceRow {source} {deleteSource} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
+                  <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
                 {:else}
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
@@ -719,13 +699,13 @@
                   {@render collectionRow(collection, 0, [])}
                 {/each}
                 {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
-                  <SidebarSourceRow {source} {deleteSource} level={0} />
+                  <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={0} />
                 {/each}
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}
             {:else if section.id === 'notes'}
-              {#each rootNoteCollections as { collection, mirrored } (`${mirrored}:${collection.id}`)}
-                {@render noteCollectionRow(collection, 0, [], mirrored)}
+              {#each rootNoteCollections as collection (collection.id)}
+                {@render noteCollectionRow(collection, 0, [])}
               {/each}
               {#each looseNotes as note (note.path)}
                 <SidebarNoteRow {note} level={0} {renameNote} {deleteNote} />

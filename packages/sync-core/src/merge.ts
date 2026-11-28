@@ -10,7 +10,6 @@ import { compareId } from './paths.js';
 
 export interface LinkedNote {
   text: string;
-  noteCollectionIds: string[];
 }
 export interface CitekeyRename {
   sourceId: string;
@@ -223,7 +222,6 @@ export function mergeOfflineSources(
       ),
     ];
     const noteTexts: string[] = [];
-    const noteCollectionIds: string[] = [];
     const appended: Array<{ sourcePath: string; text: string }> = [];
     for (const path of paths) {
       const note = notes.get(path);
@@ -242,7 +240,6 @@ export function mergeOfflineSources(
         }
       }
       noteTexts.push(text);
-      noteCollectionIds.push(...note.noteCollectionIds);
       if (path === notePath) {
         if (rewrites.length) {
           const existing = linkRewrites.get(notePath) ?? [];
@@ -258,7 +255,6 @@ export function mergeOfflineSources(
     if (noteTexts.length)
       mergedNotes.set(notePath, {
         text: noteTexts.join('\n\n'),
-        noteCollectionIds: union(noteCollectionIds),
       });
   }
 

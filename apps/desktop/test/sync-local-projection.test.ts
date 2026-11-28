@@ -516,6 +516,7 @@ test('reconciles offline duplicate sources and citekey collisions during remote 
     citekey: 'duplicate2026',
     notePath: 'notes/duplicate.md',
   });
+  remote.setSourceDocuments('0-duplicate', { noteDocId: duplicate.docId });
   for (const [id, title] of [
     ['collision-a', 'A Distinct Paper'],
     ['collision-b', 'An Unrelated Paper'],
@@ -712,6 +713,35 @@ test('registers a snapshot blob before publishing its source and removes the las
     detached.project.sources.find(({ id }) => id === secondId)?.attachment,
   ).toBeUndefined();
   expect(detached.entries.some(({ path }) => path === attachment.path)).toBe(
+    false,
+  );
+});
+
+test('deleting a source removes its linked note from the CRDT manifest and renaming a linked note preserves its docId', async () => {
+  await enable();
+  const source = await manager.addSource({ title: 'Synced Paper' });
+  const { path: originalPath } = await manager.ensureLinkedNote(source.id);
+  const before = projectMetadata(active().meta).entries.find(
+    ({ path }) => path === originalPath,
+  );
+  if (!before) throw new Error('Expected linked note entry');
+
+  await manager.renameNote(originalPath, 'notes/renamed-linked.md');
+  const afterRename = projectMetadata(active().meta);
+  expect(
+    afterRename.entries.find(({ path }) => path === 'notes/renamed-linked.md')
+      ?.docId,
+  ).toBe(before.docId);
+  expect(
+    afterRename.project.sources.find(({ id }) => id === source.id)?.notePath,
+  ).toBe('notes/renamed-linked.md');
+
+  await manager.deleteSource(source.id);
+  const afterDelete = projectMetadata(active().meta);
+  expect(
+    afterDelete.entries.some(({ path }) => path === 'notes/renamed-linked.md'),
+  ).toBe(false);
+  expect(afterDelete.project.sources.some(({ id }) => id === source.id)).toBe(
     false,
   );
 });

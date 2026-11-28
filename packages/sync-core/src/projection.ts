@@ -216,10 +216,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
   const sourceCollectionIds = new Set(collections.map((item) => item.id));
   const { entries, noteCollectionIds } = projectManifest(
     doc,
-    new Set([
-      ...sourceCollectionIds,
-      ...noteCollections.map((item) => item.id),
-    ]),
+    new Set(noteCollections.map((item) => item.id)),
     warnings,
   );
   const highlights = new Map<string, SourceHighlight[]>();
@@ -274,18 +271,20 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
       continue;
     }
-    const notePath =
+    const noteEntry =
       typeof noteDocId === 'string'
-        ? entriesByDocument.get(noteDocId)?.path
-        : fields.notePath;
-    if (
-      typeof notePath === 'string' &&
-      notePath.startsWith('notes/') &&
-      isManifestPath(notePath)
-    ) {
+        ? entriesByDocument.get(noteDocId)
+        : undefined;
+    const notePath =
+      noteEntry?.kind === 'text' &&
+      noteEntry.path.startsWith('notes/') &&
+      isManifestPath(noteEntry.path)
+        ? noteEntry.path
+        : undefined;
+    if (notePath) {
       fields.notePath = notePath;
     } else {
-      if (notePath !== undefined)
+      if (noteDocId !== undefined || fields.notePath !== undefined)
         warnings.push({ kind: 'source', id, reason: 'Invalid notePath' });
       delete fields.notePath;
     }
@@ -317,6 +316,9 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         highlights: highlights.get(id) ?? [],
       } as SourceItem,
     });
+  }
+  for (const { source } of sourceFiles) {
+    if (source.notePath) delete noteCollectionIds[source.notePath];
   }
   return {
     project: {

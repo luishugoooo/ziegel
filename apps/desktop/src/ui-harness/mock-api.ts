@@ -380,6 +380,25 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   ];
   const spellcheckWords = new Set<string>();
 
+  function allocateLinkedNotePath(
+    current: ScenarioProjectState,
+    source: SourceItem,
+  ): string {
+    if (source.notePath) return source.notePath;
+    const occupied = new Set([
+      ...Object.keys(current.noteContents).map((p) => p.toLowerCase()),
+      ...current.project.sources
+        .map((item) => item.notePath?.toLowerCase())
+        .filter((p): p is string => Boolean(p)),
+    ]);
+    let candidate = `notes/${source.citekey}.md`;
+    for (let attempt = 2; occupied.has(candidate.toLowerCase()); attempt++) {
+      candidate = `notes/${source.citekey}-${attempt}.md`;
+    }
+    source.notePath = candidate;
+    return candidate;
+  }
+
   function spellcheckSnapshot(version = spellcheckVersion): SpellcheckState {
     const activeLanguages = spellcheckDocLanguage
       ? [spellcheckDocLanguage]
@@ -1008,13 +1027,6 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               (cid) => cid !== id,
             );
           }
-          for (const [notePath, ids] of Object.entries(
-            current.project.noteCollectionIds,
-          )) {
-            current.project.noteCollectionIds[notePath] = ids.filter(
-              (cid) => cid !== id,
-            );
-          }
           emitProjectUpdated();
         }),
     },
@@ -1193,11 +1205,22 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       delete: (id) =>
         withLatency('sources.delete', () => {
           const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
           current.project.sources = current.project.sources.filter(
             (item) => item.id !== id,
           );
           delete current.pdfs[id];
           delete current.semanticIndices[id];
+          const notePath = source?.notePath;
+          if (
+            notePath &&
+            !current.project.sources.some((item) => item.notePath === notePath)
+          ) {
+            delete current.noteContents[notePath];
+            delete current.updatedAtByNote[notePath];
+            delete current.project.noteCollectionIds[notePath];
+            emitNoteUpdated(notePath, null);
+          }
           emitProjectUpdated();
         }),
 
@@ -1362,17 +1385,15 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             (item) => item.id === sourceId,
           );
           if (!source) throw new Error(`Source not found: ${sourceId}`);
-          if (!source.notePath) {
-            source.notePath = `notes/${source.citekey}.md`;
-            source.updatedAt = nowIso();
-          }
-          if (!(source.notePath in current.noteContents)) {
-            current.noteContents[source.notePath] =
-              createSourceNoteTemplate(source);
-            current.updatedAtByNote[source.notePath] = nowIso();
+          const hadPath = Boolean(source.notePath);
+          const notePath = allocateLinkedNotePath(current, source);
+          if (!hadPath) source.updatedAt = nowIso();
+          if (!(notePath in current.noteContents)) {
+            current.noteContents[notePath] = createSourceNoteTemplate(source);
+            current.updatedAtByNote[notePath] = nowIso();
           }
           emitProjectUpdated();
-          return { path: source.notePath, source: structuredClone(source) };
+          return { path: notePath, source: structuredClone(source) };
         }),
 
       readPdf: (id) =>
@@ -1971,8 +1992,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           }
           source.highlights.push(highlight);
           if (shouldSyncHighlightToNote(highlight)) {
-            const notePath = source.notePath ?? `notes/${source.citekey}.md`;
-            source.notePath = notePath;
+            const notePath = allocateLinkedNotePath(current, source);
             const updated = upsertHighlightInMarkdown(
               current.noteContents[notePath] ?? '',
               source,
@@ -2000,8 +2020,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           Object.assign(highlight, changes, { updatedAt: timestamp });
           const syncToNote = shouldSyncHighlightToNote(highlight);
           if (syncToNote) {
-            const notePath = source.notePath ?? `notes/${source.citekey}.md`;
-            source.notePath = notePath;
+            const notePath = allocateLinkedNotePath(current, source);
             const previous = current.noteContents[notePath] ?? '';
             const updated = upsertHighlightInMarkdown(
               previous,
@@ -2077,6 +2096,21 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           if (path in current.noteContents) {
             throw new Error(`Note already exists: ${path}`);
           }
+          if (
+            current.project.sources.some(
+              (item) => item.notePath?.toLowerCase() === path.toLowerCase(),
+            )
+          ) {
+            throw new Error(`Note path is already linked to a source: ${path}`);
+          }
+          if (
+            collectionId &&
+            !current.project.noteCollections.some(
+              (entry) => entry.id === collectionId,
+            )
+          ) {
+            throw new Error('Collection not found.');
+          }
           current.noteContents[path] = content;
           current.updatedAtByNote[path] = nowIso();
           if (collectionId) {
@@ -2107,6 +2141,18 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       updateCollections: (path, collectionIds) =>
         withLatency('notes.updateCollections', () => {
           const current = requireProject();
+          if (current.project.sources.some((item) => item.notePath === path)) {
+            throw new Error(
+              'Linked notes cannot be assigned to note collections.',
+            );
+          }
+          for (const id of collectionIds) {
+            if (
+              !current.project.noteCollections.some((entry) => entry.id === id)
+            ) {
+              throw new Error('Collection not found.');
+            }
+          }
           current.project.noteCollectionIds[path] = [...new Set(collectionIds)];
           emitProjectUpdated();
           const summary = buildNoteSummaries(current).find(
@@ -2124,6 +2170,17 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           }
           if (newPath in current.noteContents && newPath !== path) {
             throw new Error(`Note already exists: ${newPath}`);
+          }
+          if (
+            current.project.sources.some(
+              (item) =>
+                item.notePath !== path &&
+                item.notePath?.toLowerCase() === newPath.toLowerCase(),
+            )
+          ) {
+            throw new Error(
+              `Note path is already linked to a source: ${newPath}`,
+            );
           }
           current.noteContents[newPath] = renameLeadingNoteHeading(
             current.noteContents[path],
