@@ -771,3 +771,63 @@ export async function searchEpubSections(
     zip?.close();
   }
 }
+
+const MAX_EPUB_AGGREGATE_TEXT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Stream canonical text for EPUB spine sections on demand using the reader's
+ * bounded, CRC-validated, BOM-aware ZIP extractor. Stops early when `visitor`
+ * returns `false` or the aggregate decoded text budget is reached.
+ */
+export async function forEachEpubSectionText(
+  filePath: string,
+  visitor: (section: {
+    index: number;
+    href: string;
+    title?: string;
+    canonicalText: string;
+  }) => boolean | undefined,
+  options?: {
+    preferredSectionIndices?: ReadonlySet<number>;
+    maxTotalChars?: number;
+  },
+): Promise<void> {
+  const publication = await parseEpub(filePath);
+  const maxTotalChars = options?.maxTotalChars ?? MAX_EPUB_AGGREGATE_TEXT_BYTES;
+  const preferred = options?.preferredSectionIndices;
+  const orderedSpine = preferred?.size
+    ? [
+        ...publication.spine.filter((section) => preferred.has(section.index)),
+        ...publication.spine.filter((section) => !preferred.has(section.index)),
+      ]
+    : publication.spine;
+  let zip: ZipFile | undefined;
+  let totalChars = 0;
+  try {
+    zip = await openZip(filePath);
+    const archive: Archive = { zip, entries: publication.entries };
+    const decodedByHref = new Map<
+      string,
+      { title?: string; canonicalText: string }
+    >();
+    for (const section of orderedSpine) {
+      let extracted = decodedByHref.get(section.href);
+      if (!extracted) {
+        const chapter = await readText(archive, section.href);
+        totalChars += chapter.length;
+        if (totalChars > maxTotalChars) break;
+        extracted = extractPublicationCanonicalText(chapter, section.title);
+        decodedByHref.set(section.href, extracted);
+      }
+      const keepGoing = visitor({
+        index: section.index,
+        href: section.href,
+        title: extracted.title,
+        canonicalText: extracted.canonicalText,
+      });
+      if (keepGoing === false) break;
+    }
+  } finally {
+    zip?.close();
+  }
+}

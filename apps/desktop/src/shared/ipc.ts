@@ -770,7 +770,24 @@ export interface ZiegelApi {
     addWord(word: string): Promise<SpellcheckState>;
     removeWord(word: string): Promise<SpellcheckState>;
   };
+  import: {
+    detectZotero(): Promise<ZoteroDetectionResult>;
+    pickZoteroDir(): Promise<ZoteroLibraryInspection | null>;
+    pickZoteroAttachmentDir(
+      dataDir: string,
+    ): Promise<ZoteroLibraryInspection | null>;
+    inspectZoteroDir(dataDir: string): Promise<ZoteroLibraryInspection>;
+    runZotero(request: ZoteroImportRequest): Promise<ZoteroImportSummary>;
+    cancel(jobId: string): Promise<boolean>;
+    pickReferenceFiles(): Promise<string[]>;
+    importReferenceFiles(
+      request: ReferenceFileImportRequest,
+    ): Promise<ReferenceFileImportSummary>;
+  };
   events: {
+    onImportProgress(
+      listener: (event: ImportProgressEvent) => void,
+    ): () => void;
     onSpellcheckUpdated(listener: (event: SpellcheckState) => void): () => void;
     onSyncAccountUpdated(listener: (event: SyncAccount) => void): () => void;
     onSyncStatusUpdated(listener: (event: SyncStatus) => void): () => void;
@@ -826,6 +843,7 @@ export type ZiegelRequests = Omit<
   >;
 };
 export const SPELLCHECK_UPDATED = 'ziegel:spellcheck-updated';
+export const IMPORT_PROGRESS = 'ziegel:import-progress';
 export const SYNC_ACCOUNT_UPDATED = 'ziegel:sync-account-updated';
 export const SYNC_STATUS_UPDATED = 'ziegel:sync-status-updated';
 export const SYNC_TEXT_DELTA = 'ziegel:sync-text-delta';
@@ -898,4 +916,160 @@ export type SemanticVectorSearchHit = SemanticSearchHit & {
 export interface ToolchainInstallResultMap {
   nosco: NoscoAvailability;
   embeddings: EmbeddingsAvailability;
+}
+
+export type BulkImportDuplicatePolicy = 'skip' | 'merge' | 'keep-both';
+
+export interface ZoteroInstallation {
+  dataDir: string;
+  sqlitePath: string;
+  baseAttachmentPath?: string;
+  betterBibtexSqlitePath?: string;
+  profileName?: string;
+  isDefault: boolean;
+}
+
+export interface ZoteroCollectionNode {
+  collectionId: number;
+  key: string;
+  libraryId: number;
+  name: string;
+  parentCollectionId: number | null;
+  directItemCount: number;
+  itemCount: number;
+}
+
+export interface ZoteroInspectedLibrary {
+  libraryId: number;
+  type: 'user' | 'group';
+  name: string;
+  collections: ZoteroCollectionNode[];
+  totalItems: number;
+  unfiledCount: number;
+  pdfCount: number;
+  epubCount: number;
+  snapshotCount: number;
+  missingAttachmentCount: number;
+  highlightCount: number;
+  noteCount: number;
+  standaloneAttachmentCount: number;
+  standaloneNoteCount: number;
+}
+
+export interface ZoteroLibraryInspection {
+  installation: ZoteroInstallation;
+  hasBetterBibtex: boolean;
+  libraries: ZoteroInspectedLibrary[];
+  totals: {
+    items: number;
+    collections: number;
+    attachments: number;
+    pdfCount: number;
+    epubCount: number;
+    snapshotCount: number;
+    missingAttachments: number;
+    highlights: number;
+    notes: number;
+    standaloneAttachments: number;
+    standaloneNotes: number;
+  };
+}
+
+export interface ZoteroDetectionResult {
+  installations: ZoteroInstallation[];
+  inspection: ZoteroLibraryInspection | null;
+}
+
+export type ZoteroImportMode =
+  | 'per-library'
+  | 'per-collection'
+  | 'monoproject'
+  | 'current-project';
+
+export type ZoteroCollectionGranularity = 'top-level' | 'every';
+
+export interface ZoteroImportRequest {
+  jobId?: string;
+  dataDir: string;
+  mode: ZoteroImportMode;
+  targetProjectId?: string;
+  collectionGranularity?: ZoteroCollectionGranularity;
+  monoprojectName?: string;
+  libraryIds?: number[];
+  collectionIdsByLibrary?: Record<number, number[]>;
+  allCollections?: boolean;
+  includeSubcollections?: boolean;
+  includeUnfiled?: boolean;
+  includeAttachments?: boolean;
+  includeHighlights?: boolean;
+  includeNotes?: boolean;
+  includeAutomaticTags?: boolean;
+  includeStandaloneAttachments?: boolean;
+  useBetterBibtexCitekeys?: boolean;
+  duplicatePolicy?: BulkImportDuplicatePolicy;
+}
+
+export interface ImportProgressEvent {
+  jobId: string;
+  stage: 'reading' | 'creating' | 'importing' | 'done' | 'cancelled' | 'error';
+  current: number;
+  total: number;
+  projectIndex?: number;
+  projectCount?: number;
+  projectName?: string;
+  label?: string;
+  message?: string;
+}
+
+export interface ZoteroImportSummary {
+  jobId: string;
+  mode: ZoteroImportMode;
+  projects: Array<{
+    id: string;
+    name: string;
+    path: string;
+    importedSources: number;
+    mergedSources: number;
+    skippedDuplicates: number;
+    attachmentsImported: number;
+    highlightsImported: number;
+    notesImported: number;
+  }>;
+  totals: {
+    projectsCreated: number;
+    collectionsCreated: number;
+    importedSources: number;
+    mergedSources: number;
+    skippedDuplicates: number;
+    attachmentsImported: number;
+    failedAttachments: number;
+    missingAttachments: number;
+    highlightsImported: number;
+    notesImported: number;
+  };
+  openedProjectId?: string;
+}
+
+export type ReferenceFileFormat = 'bibtex' | 'ris' | 'csl-json';
+
+export interface ReferenceFileImportRequest {
+  jobId?: string;
+  targetProjectId?: string;
+  filePaths?: string[];
+  inline?: {
+    format: ReferenceFileFormat;
+    content: string;
+  };
+  targetCollectionId?: string;
+  duplicatePolicy?: BulkImportDuplicatePolicy;
+}
+
+export interface ReferenceFileImportSummary {
+  jobId: string;
+  importedSources: number;
+  mergedSources: number;
+  skippedDuplicates: number;
+  collectionsCreated: number;
+  attachmentsImported: number;
+  failedAttachments: number;
 }

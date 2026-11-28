@@ -25,6 +25,18 @@ export function sanitizeCitekey(raw: string): string {
   return fold(raw).replace(/[^a-z0-9]/g, '');
 }
 
+const validCitekeyPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const uriSchemePrefix = /^(?:https?|ftp|file|urn|doi|mailto):/i;
+
+/**
+ * Validate a citation key against Ziegel's accepted citekey syntax while
+ * rejecting URI-shaped identifiers (e.g. Zotero item URIs).
+ */
+export function isValidCitekey(raw: string): boolean {
+  const trimmed = raw.trim();
+  return validCitekeyPattern.test(trimmed) && !uriSchemePrefix.test(trimmed);
+}
+
 function collisionSuffix(index: number): string {
   let suffix = '';
   for (; index > 0; index = Math.floor((index - 1) / 26)) {

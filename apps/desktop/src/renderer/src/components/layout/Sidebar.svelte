@@ -49,6 +49,7 @@
   let {
     addSource,
     importFiles,
+    importFromZotero,
     newCollection,
     deleteCollection,
     deleteSource,
@@ -63,6 +64,7 @@
   }: {
     addSource: (mode: AddMode, collectionId?: string) => void;
     importFiles: () => void;
+    importFromZotero: () => void;
     newCollection: (request: CollectionDialogRequest) => void;
     deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
     deleteSource: (source: SourceItem) => void;
@@ -639,7 +641,8 @@
               <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
                 { label: 'Import files…', action: importFiles },
-                { label: 'Import BibTeX…', action: () => addSource('bibtex') },
+                { label: 'Import BibTeX / RIS / JSON…', action: () => addSource('bibtex') },
+                { label: 'Import from Zotero…', action: importFromZotero },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
                 { label: 'Open library table', action: openLibrary },

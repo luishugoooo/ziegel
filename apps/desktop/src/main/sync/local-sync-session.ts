@@ -798,7 +798,7 @@ export class LocalSyncSession {
       const node = manifest.ensure(path, 'text');
       const doc = await this.text(node.docId, true);
       if (!doc) return;
-      versions.set(doc, doc.versionVector());
+      if (!versions.has(doc)) versions.set(doc, doc.versionVector());
       doc.markInitialized();
       if (edit) edit(doc);
       else applyTextDiffToLoroText(doc.text, content);
@@ -896,6 +896,11 @@ export class LocalSyncSession {
               path,
               await readFile(await syncPath(this.storage.root, path), 'utf8'),
             );
+        }
+        break;
+      case 'project:bulkImported':
+        for (const note of event.notes) {
+          await text(note.path, note.content);
         }
         break;
     }

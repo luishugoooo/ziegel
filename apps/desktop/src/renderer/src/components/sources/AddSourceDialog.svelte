@@ -3,10 +3,17 @@
 </script>
 
 <script lang="ts">
-  import { attachmentLabel } from '@ziegel/shared';
-  import { detectDuplicateOrPreprint, parseBibtex, type SourceItem } from '@ziegel/shared';
+  import {
+    attachmentLabel,
+    detectDuplicateOrPreprint,
+    type SourceItem,
+  } from '@ziegel/shared';
   import { Tabs } from 'bits-ui';
-  import { FileUp } from 'lucide-svelte';
+  import { BookDown, FileUp, FolderOpen, X } from 'lucide-svelte';
+  import type {
+    BulkImportDuplicatePolicy,
+    ReferenceFileFormat,
+  } from '../../../../shared/ipc';
   import { extractAttachmentPaths, hasAttachmentFiles } from '../../lib/pdf-drop';
   import { authorYear, collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -14,16 +21,29 @@
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Input from '../ui/Input.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import Select from '../ui/Select.svelte';
   import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
 
-  let { open = $bindable(false), initialMode = 'identifier', initialCollection = '' }:
-    { open?: boolean; initialMode?: AddMode; initialCollection?: string } = $props();
+  let {
+    open = $bindable(false),
+    initialMode = 'identifier',
+    initialCollection = '',
+    openZoteroImport,
+  }: {
+    open?: boolean;
+    initialMode?: AddMode;
+    initialCollection?: string;
+    openZoteroImport?: () => void;
+  } = $props();
   let mode = $state('identifier');
   const identifierLabel = 'DOI, arXiv ID, ISBN, URL, or citation';
   let identifier = $state('');
-  let bibtex = $state('');
-  let imported = $state(0);
+  let referenceText = $state('');
+  let referenceFormat = $state<ReferenceFileFormat>('bibtex');
+  let manualFormat = $state(false);
+  let referenceFiles = $state.raw<string[]>([]);
+  let duplicatePolicy = $state<BulkImportDuplicatePolicy>('skip');
   let draft = $state(sourceDraft());
   let collection = $state('');
   let metadata = $state.raw<Partial<SourceItem> | null>(null);
@@ -35,10 +55,57 @@
   let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'Unfiled'));
   const modes = [
     { value: 'identifier', label: 'Look up' },
-    { value: 'bibtex', label: 'BibTeX' },
+    { value: 'bibtex', label: 'BibTeX / RIS' },
     { value: 'manual', label: 'Manual' },
     { value: 'project', label: 'From project' },
   ];
+  const referenceFormats: Array<{ value: ReferenceFileFormat; label: string }> = [
+    { value: 'bibtex', label: 'BibTeX' },
+    { value: 'ris', label: 'RIS' },
+    { value: 'csl-json', label: 'CSL-JSON' },
+  ];
+  const duplicatePolicies: Array<{
+    value: BulkImportDuplicatePolicy;
+    label: string;
+  }> = [
+    { value: 'skip', label: 'Skip' },
+    { value: 'merge', label: 'Merge' },
+    { value: 'keep-both', label: 'Keep both' },
+  ];
+
+  function detectReferenceFormat(text: string): ReferenceFileFormat | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    if (/^TY\s{1,2}-/m.test(trimmed)) return 'ris';
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) return 'csl-json';
+    if (/@[A-Za-z]+\s*[{(]/.test(trimmed)) return 'bibtex';
+    return null;
+  }
+
+  function fileBaseName(filePath: string): string {
+    return filePath.split(/[\\/]/).at(-1) ?? filePath;
+  }
+
+  async function pickReferenceFiles() {
+    if (busy) return;
+    const current = session;
+    try {
+      const picked = await window.ziegel.import.pickReferenceFiles();
+      if (current !== session || !open || !picked.length) return;
+      const merged = [...referenceFiles];
+      for (const path of picked) {
+        if (!merged.includes(path)) merged.push(path);
+      }
+      referenceFiles = merged;
+      error = '';
+    } catch (failure) {
+      if (current === session && open) error = errorMessage(failure);
+    }
+  }
+
+  function removeReferenceFile(targetPath: string) {
+    referenceFiles = referenceFiles.filter((p) => p !== targetPath);
+  }
 
   let destinationId = $derived(workbench.snapshot?.project.meta.id);
   let destinationSources = $derived(workbench.snapshot?.project.sources ?? []);
@@ -69,8 +136,11 @@
       session++;
       mode = initialMode;
       collection = initialCollection;
-      identifier = bibtex = error = '';
-      imported = 0;
+      identifier = referenceText = error = '';
+      referenceFormat = 'bibtex';
+      manualFormat = false;
+      referenceFiles = [];
+      duplicatePolicy = 'skip';
       metadata = null;
       pdfUrl = undefined;
       draft = sourceDraft();
@@ -193,15 +263,47 @@
     const collectionIds = collection ? [collection] : [];
     const current = session;
     if (mode === 'bibtex') {
-      const entries = parseBibtex(bibtex).filter((entry) => entry.title?.trim());
-      if (!entries.length) throw new Error('Paste BibTeX entries that include titles.');
-      const remaining = entries.slice(imported);
-      for (const entry of remaining) {
-        if (workbench.snapshot?.project.meta.id !== projectId || current !== session || !open) return;
-        await window.ziegel.sources.add({ ...entry, title: entry.title?.trim() ?? '', collectionIds });
-        if (current === session) imported++;
+      const hasInline = Boolean(referenceText.trim());
+      if (!hasInline && !referenceFiles.length) {
+        throw new Error('Choose a reference file or paste BibTeX, RIS, or CSL-JSON entries.');
       }
-      workbench.notify(`Imported ${entries.length} ${entries.length === 1 ? 'source' : 'sources'}`, 'success');
+      const result = await window.ziegel.import.importReferenceFiles({
+        targetProjectId: projectId,
+        ...(referenceFiles.length ? { filePaths: referenceFiles } : {}),
+        ...(hasInline
+          ? { inline: { format: referenceFormat, content: referenceText } }
+          : {}),
+        targetCollectionId: collection || undefined,
+        duplicatePolicy,
+      });
+      const parts: string[] = [];
+      if (result.importedSources > 0) {
+        parts.push(
+          `Imported ${result.importedSources} ${result.importedSources === 1 ? 'source' : 'sources'}`,
+        );
+      }
+      if (result.mergedSources > 0) {
+        parts.push(`merged ${result.mergedSources}`);
+      }
+      if (result.skippedDuplicates > 0) {
+        parts.push(
+          `skipped ${result.skippedDuplicates} ${result.skippedDuplicates === 1 ? 'duplicate' : 'duplicates'}`,
+        );
+      }
+      if (result.failedAttachments > 0) {
+        parts.push(
+          `${result.failedAttachments} ${result.failedAttachments === 1 ? 'attachment' : 'attachments'} failed`,
+        );
+      }
+      const message = parts.length ? parts.join(', ') : 'No new sources imported';
+      workbench.notify(
+        message,
+        result.failedAttachments > 0
+          ? 'info'
+          : result.importedSources > 0 || result.mergedSources > 0
+            ? 'success'
+            : 'info',
+      );
     } else {
       const source = await window.ziegel.sources.add({
         ...sourceInput(draft, metadata ?? undefined),
@@ -275,13 +377,80 @@
           {#if pdfUrl}<Checkbox label="Download PDF" bind:checked={attach} disabled={busy} />{/if}
         {/if}
       </Tabs.Content>
-      <Tabs.Content value="bibtex" class="grid gap-2 outline-none">
+      <Tabs.Content value="bibtex" class="grid gap-2.5 outline-none">
         {#if mode === 'bibtex'}
-        <label class="grid gap-1">
-          <span class="text-xs text-muted-foreground">BibTeX entries</span>
-          <textarea rows={7} bind:value={bibtex} disabled={busy} oninput={() => { imported = 0; }} required spellcheck="false" class="rounded-md border border-input bg-background p-2 font-mono text-xs ziegel-field-focus" placeholder={"@article{…}"}></textarea>
-        </label>
-        {#if imported}<p class="text-xs text-muted-foreground">{imported} imported. Submit again to continue.</p>{/if}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <Button size="sm" variant="outline" disabled={busy} onclick={() => void pickReferenceFiles()}>
+                <FolderOpen size={12} strokeWidth={1.75} /> Choose .bib / .ris / .json…
+              </Button>
+              {#if openZoteroImport}
+                <Button size="sm" disabled={busy} onclick={openZoteroImport}>
+                  <BookDown size={12} strokeWidth={1.75} /> Zotero…
+                </Button>
+              {/if}
+            </div>
+            <SegmentedControl
+              label="Reference text format"
+              size="xs"
+              disabled={busy}
+              bind:value={referenceFormat}
+              options={referenceFormats}
+              onValueChange={() => { manualFormat = true; }}
+            />
+          </div>
+          {#if referenceFiles.length}
+            <ul aria-label="Selected reference files" class="flex flex-wrap gap-1">
+              {#each referenceFiles as filePath (filePath)}
+                <li class="flex h-6 max-w-full items-center gap-1 rounded-sm border bg-muted/50 px-1.5 text-xs">
+                  <span class="truncate" title={filePath}>{fileBaseName(filePath)}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`Remove ${fileBaseName(filePath)}`}
+                    onclick={() => removeReferenceFile(filePath)}
+                    class="rounded-sm text-muted-foreground hover:text-foreground"
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <label class="grid gap-1">
+            <span class="text-xs text-muted-foreground">
+              {referenceFiles.length ? 'Or paste additional entries' : 'Paste BibTeX, RIS, or CSL-JSON'}
+            </span>
+            <textarea
+              rows={6}
+              bind:value={referenceText}
+              disabled={busy}
+              required={referenceFiles.length === 0}
+              spellcheck="false"
+              oninput={() => {
+                if (!manualFormat) {
+                  const detected = detectReferenceFormat(referenceText);
+                  if (detected) referenceFormat = detected;
+                }
+              }}
+              class="rounded-md border border-input bg-background p-2 font-mono text-xs ziegel-field-focus"
+              placeholder={referenceFormat === 'ris'
+                ? 'TY  - JOUR\nTI  - …\nER  -'
+                : referenceFormat === 'csl-json'
+                  ? '[{"title": "…"}]'
+                  : '@article{…}'}
+            ></textarea>
+          </label>
+          <div class="flex items-center gap-2 text-xs">
+            <span class="text-muted-foreground">Duplicates</span>
+            <SegmentedControl
+              label="Duplicate handling"
+              size="xs"
+              disabled={busy}
+              bind:value={duplicatePolicy}
+              options={duplicatePolicies}
+            />
+          </div>
         {/if}
       </Tabs.Content>
       <Tabs.Content value="manual" class="outline-none">
@@ -354,8 +523,15 @@
             {busy ? 'Copying…' : `Copy ${selectedIds.size} ${selectedIds.size === 1 ? 'source' : 'sources'}`}
           </Button>
         {:else if mode !== 'identifier' || metadata}
-          <Button type="submit" variant="default" disabled={busy || (mode !== 'bibtex' && !draft.title.trim())}>
-            {mode === 'bibtex' ? 'Import' : 'Add source'}
+          <Button
+            type="submit"
+            variant="default"
+            disabled={busy ||
+              (mode === 'bibtex'
+                ? !referenceText.trim() && referenceFiles.length === 0
+                : !draft.title.trim())}
+          >
+            {mode === 'bibtex' ? (busy ? 'Importing…' : 'Import') : 'Add source'}
           </Button>
         {:else if busy}
           <span role="status" class="text-xs text-muted-foreground">Working…</span>

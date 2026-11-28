@@ -11,8 +11,12 @@ import {
   createSourceNoteTemplate,
   detectDuplicateOrPreprint,
   generateCitekey,
+  type ImportedReferenceEntry,
   isBookCompatibleIsbnMatch,
   type ProjectRegistryEntry,
+  parseBibtexImport,
+  parseCslJson,
+  parseRis,
   removeHighlightFromMarkdown,
   type SemanticPdfIndex,
   SemanticSearchIndex,
@@ -29,6 +33,7 @@ import {
 import type {
   CitationEnrichmentStatusEvent,
   EmbeddingsAvailability,
+  ImportProgressEvent,
   NoscoAvailability,
   NoscoSettings,
   NoteUpdatedEvent,
@@ -37,6 +42,7 @@ import type {
   ProjectUpdatedEvent,
   ReaderManifest,
   ReaderSectionContent,
+  ReferenceFileImportSummary,
   SemanticIndexUpdatedEvent,
   SemanticVectorSearchHit,
   SourceUpgradedEvent,
@@ -50,6 +56,9 @@ import type {
   TypstPreviewStatusEvent,
   TypstShowDocumentEvent,
   ZiegelApi,
+  ZoteroDetectionResult,
+  ZoteroImportSummary,
+  ZoteroLibraryInspection,
 } from '../shared/ipc';
 import { renameLeadingNoteHeading } from '../shared/note-heading';
 import {
@@ -116,6 +125,7 @@ export interface ZiegelHarnessController {
     ): void;
     embeddingsStatusUpdated(status: EmbeddingsAvailability): void;
     sourceUpgraded(source: SourceItem, provider?: string): void;
+    importProgress(event: ImportProgressEvent): void;
   };
   logs: {
     savedLog: SavedLogEntry[];
@@ -156,6 +166,7 @@ interface ListenerRegistry {
   typstShowDocument: Set<(event: TypstShowDocumentEvent) => void>;
   typstPreviewStatus: Set<(event: TypstPreviewStatusEvent) => void>;
   spellcheckUpdated: Set<(event: SpellcheckState) => void>;
+  importProgress: Set<(event: ImportProgressEvent) => void>;
 }
 
 function mockHash(id: string): string {
@@ -415,6 +426,125 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     typstShowDocument: new Set(),
     typstPreviewStatus: new Set(),
     spellcheckUpdated: new Set(),
+    importProgress: new Set(),
+  };
+
+  const mockZoteroBasePaths = new Map<string, string>();
+  const mockZoteroInspection = (
+    dataDir = '/harness/Zotero',
+  ): ZoteroLibraryInspection => ({
+    installation: {
+      dataDir,
+      sqlitePath: `${dataDir}/zotero.sqlite`,
+      ...(mockZoteroBasePaths.has(dataDir)
+        ? { baseAttachmentPath: mockZoteroBasePaths.get(dataDir) }
+        : {}),
+      betterBibtexSqlitePath: `${dataDir}/better-bibtex.sqlite`,
+      profileName: 'default',
+      isDefault: true,
+    },
+    hasBetterBibtex: true,
+    libraries: [
+      {
+        libraryId: 1,
+        type: 'user',
+        name: 'My Library',
+        collections: [
+          {
+            collectionId: 10,
+            key: 'COLML001',
+            libraryId: 1,
+            name: 'Machine Learning',
+            parentCollectionId: null,
+            directItemCount: 2,
+            itemCount: 3,
+          },
+          {
+            collectionId: 11,
+            key: 'COLTR002',
+            libraryId: 1,
+            name: 'Transformers',
+            parentCollectionId: 10,
+            directItemCount: 1,
+            itemCount: 1,
+          },
+          {
+            collectionId: 12,
+            key: 'COLRL003',
+            libraryId: 1,
+            name: 'Reading List',
+            parentCollectionId: null,
+            directItemCount: 1,
+            itemCount: 1,
+          },
+        ],
+        totalItems: 5,
+        unfiledCount: 1,
+        pdfCount: 4,
+        epubCount: 0,
+        snapshotCount: 0,
+        missingAttachmentCount: 1,
+        highlightCount: 3,
+        noteCount: 2,
+        standaloneAttachmentCount: 0,
+        standaloneNoteCount: 0,
+      },
+      {
+        libraryId: 2,
+        type: 'group',
+        name: 'Lab Shared',
+        collections: [
+          {
+            collectionId: 20,
+            key: 'COLBM004',
+            libraryId: 2,
+            name: 'Benchmarks',
+            parentCollectionId: null,
+            directItemCount: 1,
+            itemCount: 1,
+          },
+        ],
+        totalItems: 1,
+        unfiledCount: 0,
+        pdfCount: 1,
+        epubCount: 0,
+        snapshotCount: 0,
+        missingAttachmentCount: 0,
+        highlightCount: 1,
+        noteCount: 1,
+        standaloneAttachmentCount: 0,
+        standaloneNoteCount: 0,
+      },
+    ],
+    totals: {
+      items: 6,
+      collections: 4,
+      attachments: 5,
+      pdfCount: 5,
+      epubCount: 0,
+      snapshotCount: 0,
+      missingAttachments: 1,
+      highlights: 4,
+      notes: 3,
+      standaloneAttachments: 0,
+      standaloneNotes: 0,
+    },
+  });
+
+  const activeMockImports = new Map<string, AbortController>();
+  const registerMockImportJob = (requestedJobId?: string) => {
+    const jobId = requestedJobId ?? nextId('import');
+    if (activeMockImports.has(jobId))
+      throw new Error('An import with this job ID is already running.');
+    if (activeMockImports.size > 0)
+      throw new Error('Another import is already in progress.');
+    const controller = new AbortController();
+    activeMockImports.set(jobId, controller);
+    return { jobId, controller };
+  };
+  const emitImportProgress = (event: ImportProgressEvent) => {
+    for (const listener of listeners.importProgress)
+      listener(structuredClone(event));
   };
 
   seedLayoutStorage(
@@ -2544,7 +2674,429 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         }),
     },
 
+    import: {
+      detectZotero: () =>
+        withLatency('import.detectZotero', (): ZoteroDetectionResult => {
+          const inspection = mockZoteroInspection();
+          return { installations: [inspection.installation], inspection };
+        }),
+      pickZoteroDir: () =>
+        withLatency('import.pickZoteroDir', () =>
+          mockZoteroInspection('/harness/Zotero-Custom'),
+        ),
+      pickZoteroAttachmentDir: (dataDir) =>
+        withLatency('import.pickZoteroAttachmentDir', () => {
+          mockZoteroBasePaths.set(dataDir, '/harness/Zotero-Linked');
+          return mockZoteroInspection(dataDir);
+        }),
+      inspectZoteroDir: (dataDir) =>
+        withLatency('import.inspectZoteroDir', () =>
+          mockZoteroInspection(dataDir),
+        ),
+      runZotero: async (request): Promise<ZoteroImportSummary> => {
+        const { jobId, controller } = registerMockImportJob(request.jobId);
+        const committedProjects: ZoteroImportSummary['projects'] = [];
+        try {
+          const initialActiveId =
+            request.mode === 'current-project'
+              ? seed.activeProjectId
+              : undefined;
+          if (request.mode === 'current-project' && !initialActiveId) {
+            throw new Error(
+              'Open a project first to import into the current project.',
+            );
+          }
+          if (
+            request.mode === 'current-project' &&
+            request.targetProjectId &&
+            initialActiveId !== request.targetProjectId
+          ) {
+            throw new Error('Active project changed before import started.');
+          }
+
+          const inspection = mockZoteroInspection(request.dataDir);
+          const libs = request.libraryIds
+            ? inspection.libraries.filter((l) =>
+                request.libraryIds?.includes(l.libraryId),
+              )
+            : inspection.libraries;
+          const batchNames =
+            request.mode === 'current-project'
+              ? [
+                  (initialActiveId
+                    ? seed.projects[initialActiveId]?.project.meta.name
+                    : undefined) ?? 'Project',
+                ]
+              : request.mode === 'monoproject'
+                ? [request.monoprojectName?.trim() || 'Zotero Library']
+                : request.mode === 'per-collection'
+                  ? libs.flatMap((l) => {
+                      const explicit = request.allCollections
+                        ? undefined
+                        : request.collectionIdsByLibrary?.[l.libraryId];
+                      const selectedIds = new Set(
+                        explicit !== undefined
+                          ? explicit
+                          : l.collections.map((c) => c.collectionId),
+                      );
+                      if (
+                        (request.includeSubcollections ?? true) &&
+                        explicit !== undefined
+                      ) {
+                        for (let grew = true; grew; ) {
+                          grew = false;
+                          for (const c of l.collections) {
+                            if (
+                              c.parentCollectionId !== null &&
+                              selectedIds.has(c.parentCollectionId) &&
+                              !selectedIds.has(c.collectionId)
+                            ) {
+                              selectedIds.add(c.collectionId);
+                              grew = true;
+                            }
+                          }
+                        }
+                      }
+                      const selectedCols = l.collections.filter((c) =>
+                        selectedIds.has(c.collectionId),
+                      );
+                      const targets =
+                        request.collectionGranularity === 'every'
+                          ? selectedCols
+                          : selectedCols.filter(
+                              (c) =>
+                                c.parentCollectionId === null ||
+                                !selectedIds.has(c.parentCollectionId),
+                            );
+                      return targets.map((c) => c.name);
+                    })
+                  : libs.map((l) => l.name);
+          if (!batchNames.length)
+            throw new Error('No items match the current Zotero selection.');
+
+          emitImportProgress({
+            jobId,
+            stage: 'reading',
+            current: 0,
+            total: batchNames.length,
+            message: 'Reading local Zotero database…',
+          });
+          await withLatency('import.runZotero', () => undefined);
+
+          for (const [idx, name] of batchNames.entries()) {
+            if (controller.signal.aborted) throw new Error('Import cancelled.');
+            emitImportProgress({
+              jobId,
+              stage: 'creating',
+              current: idx,
+              total: batchNames.length,
+              projectIndex: idx + 1,
+              projectCount: batchNames.length,
+              projectName: name,
+            });
+            await withLatency('import.runZotero.stage', () => undefined);
+            if (controller.signal.aborted) throw new Error('Import cancelled.');
+
+            const isNew = request.mode !== 'current-project';
+            const existingProject =
+              !isNew && initialActiveId
+                ? seed.projects[initialActiveId]
+                : undefined;
+            if (!isNew && !existingProject) {
+              throw new Error('Active project is no longer available.');
+            }
+            const id = isNew ? nextId('proj') : (existingProject?.id ?? '');
+            const createdAt = nowIso();
+            const target: ScenarioProjectState = existingProject
+              ? structuredClone(existingProject)
+              : {
+                  id,
+                  path: `${projectsDirCustom ?? projectsDirDefault}/${name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || id}`,
+                  project: {
+                    meta: {
+                      id,
+                      name,
+                      createdAt,
+                      updatedAt: createdAt,
+                      version: 1,
+                    },
+                    collections: [],
+                    noteCollections: [],
+                    noteCollectionIds: {},
+                    sources: [],
+                  },
+                  noteContents: {},
+                  typstContents: {},
+                  typstAssets: {},
+                  typstFolders: [],
+                  updatedAtByAsset: {},
+                  pdfs: {},
+                  semanticIndices: {},
+                  updatedAtByNote: {},
+                  updatedAtByTypst: {},
+                };
+
+            const citekey = generateCitekey(
+              {
+                title: `${name} Reference`,
+                authors: [{ first: 'Ashish', last: 'Vaswani' }],
+                year: '2017',
+              },
+              new Set(target.project.sources.map((s) => s.citekey)),
+            );
+            const hasPdf = request.includeAttachments !== false;
+            const pdfPath = `pdfs/${citekey}.pdf`;
+            if (hasPdf) target.pdfs[pdfPath] = SAMPLE_PDF_PRIMARY;
+            target.project.sources.push({
+              id: nextId('src'),
+              citekey,
+              title: `${name} Reference`,
+              authors: [{ first: 'Ashish', last: 'Vaswani' }],
+              year: '2017',
+              type: 'article',
+              tags: ['zotero-import'],
+              collectionIds: [],
+              highlights: [],
+              ...(hasPdf
+                ? {
+                    attachment: {
+                      kind: 'pdf',
+                      path: pdfPath,
+                      sha256: mockHash(citekey),
+                    },
+                  }
+                : {}),
+              createdAt,
+              updatedAt: createdAt,
+            });
+
+            emitImportProgress({
+              jobId,
+              stage: 'importing',
+              current: idx + 1,
+              total: batchNames.length,
+              projectIndex: idx + 1,
+              projectCount: batchNames.length,
+              projectName: name,
+              label: `${name} Reference`,
+            });
+            await withLatency('import.runZotero.item', () => undefined);
+            if (controller.signal.aborted) throw new Error('Import cancelled.');
+            if (!isNew && seed.activeProjectId !== initialActiveId)
+              throw new Error('Active project changed during import.');
+
+            seed.projects[target.id] = target;
+            if (isNew) updateRecentEntry(target);
+            committedProjects.push({
+              id: target.id,
+              name: target.project.meta.name,
+              path: target.path,
+              importedSources: 1,
+              mergedSources: 0,
+              skippedDuplicates: 0,
+              attachmentsImported: hasPdf ? 1 : 0,
+              highlightsImported: 0,
+              notesImported: 0,
+            });
+          }
+
+          if (request.mode === 'current-project') emitProjectUpdated();
+          emitImportProgress({
+            jobId,
+            stage: 'done',
+            current: batchNames.length,
+            total: batchNames.length,
+            projectCount: batchNames.length,
+          });
+          return {
+            jobId,
+            mode: request.mode,
+            projects: committedProjects,
+            totals: {
+              projectsCreated:
+                request.mode === 'current-project'
+                  ? 0
+                  : committedProjects.length,
+              collectionsCreated: 0,
+              importedSources: committedProjects.length,
+              mergedSources: 0,
+              skippedDuplicates: 0,
+              attachmentsImported: committedProjects.reduce(
+                (s, p) => s + p.attachmentsImported,
+                0,
+              ),
+              failedAttachments: 0,
+              missingAttachments: 0,
+              highlightsImported: 0,
+              notesImported: 0,
+            },
+            openedProjectId:
+              request.mode === 'current-project'
+                ? (initialActiveId ?? undefined)
+                : undefined,
+          };
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : 'Zotero import failed.';
+          emitImportProgress({
+            jobId,
+            stage: controller.signal.aborted ? 'cancelled' : 'error',
+            current: 0,
+            total: 0,
+            message,
+          });
+          throw new Error(message);
+        } finally {
+          activeMockImports.delete(jobId);
+        }
+      },
+      cancel: (jobId) =>
+        withLatency('import.cancel', () => {
+          const controller = activeMockImports.get(jobId);
+          if (!controller) return false;
+          controller.abort();
+          return true;
+        }),
+      pickReferenceFiles: () =>
+        withLatency('import.pickReferenceFiles', () => [
+          '/harness/imports/references.bib',
+        ]),
+      importReferenceFiles: async (
+        request,
+      ): Promise<ReferenceFileImportSummary> => {
+        const { jobId, controller } = registerMockImportJob(
+          request.jobId ?? nextId('refimport'),
+        );
+        try {
+          const initialActiveId = seed.activeProjectId;
+          if (!initialActiveId) throw new Error('Open a project first.');
+          if (
+            request.targetProjectId &&
+            initialActiveId !== request.targetProjectId
+          ) {
+            throw new Error('Active project changed before import started.');
+          }
+          await withLatency('import.importReferenceFiles', () => undefined);
+          if (controller.signal.aborted) throw new Error('Import cancelled.');
+          if (seed.activeProjectId !== initialActiveId)
+            throw new Error('Active project changed during import.');
+          const current = seed.projects[initialActiveId];
+          if (!current) throw new Error('Open a project first.');
+          if (
+            request.targetCollectionId &&
+            !current.project.collections.some(
+              (c) => c.id === request.targetCollectionId,
+            )
+          ) {
+            throw new Error('Selected collection no longer exists.');
+          }
+
+          const entries: ImportedReferenceEntry[] = [];
+          if (request.inline) {
+            const parsed =
+              request.inline.format === 'ris'
+                ? parseRis(request.inline.content)
+                : request.inline.format === 'csl-json'
+                  ? parseCslJson(request.inline.content)
+                  : parseBibtexImport(request.inline.content);
+            if (!parsed.some((e) => e.source.title?.trim())) {
+              throw new Error(
+                'No valid reference entries with titles were found in the pasted text.',
+              );
+            }
+            entries.push(...parsed);
+          }
+          for (const filePath of request.filePaths ?? []) {
+            entries.push({
+              source: {
+                title: `Imported Reference (${filePath.split(/[\\/]/).at(-1) ?? 'file'})`,
+                authors: [{ first: 'Alan', last: 'Turing' }],
+                year: '1950',
+                type: 'article',
+                tags: [],
+              },
+            });
+          }
+
+          const titled = entries.filter((e) => e.source.title?.trim());
+          if (!titled.length)
+            throw new Error(
+              'No valid reference entries with titles were found.',
+            );
+          let importedSources = 0;
+          let skippedDuplicates = 0;
+          let mergedSources = 0;
+          const usedKeys = new Set(
+            current.project.sources.map((s) => s.citekey),
+          );
+          const policy = request.duplicatePolicy ?? 'skip';
+          for (const { source } of titled) {
+            const title = source.title?.trim() ?? '';
+            if (!title) continue;
+            const existing = current.project.sources.find(
+              (s) => s.title.toLowerCase() === title.toLowerCase(),
+            );
+            if (existing && policy === 'skip') {
+              skippedDuplicates++;
+              continue;
+            }
+            if (existing && policy === 'merge') {
+              if (!existing.doi && source.doi) existing.doi = source.doi;
+              mergedSources++;
+              continue;
+            }
+            const citekey =
+              source.citekey && !usedKeys.has(source.citekey)
+                ? source.citekey
+                : generateCitekey(
+                    { title, authors: source.authors ?? [], year: source.year },
+                    usedKeys,
+                  );
+            usedKeys.add(citekey);
+            current.project.sources.push({
+              id: nextId('src'),
+              citekey,
+              title,
+              authors: source.authors ?? [],
+              year: source.year,
+              venue: source.venue,
+              doi: source.doi,
+              arxivId: source.arxivId,
+              pmid: source.pmid,
+              pmcid: source.pmcid,
+              isbn: source.isbn,
+              url: source.url,
+              abstract: source.abstract,
+              type: source.type ?? 'article',
+              tags: source.tags ?? [],
+              collectionIds: request.targetCollectionId
+                ? [request.targetCollectionId]
+                : [],
+              highlights: [],
+              createdAt: nowIso(),
+              updatedAt: nowIso(),
+            });
+            importedSources++;
+          }
+          emitProjectUpdated();
+          return {
+            jobId,
+            importedSources,
+            mergedSources,
+            skippedDuplicates,
+            collectionsCreated: 0,
+            attachmentsImported: 0,
+            failedAttachments: 0,
+          };
+        } finally {
+          activeMockImports.delete(jobId);
+        }
+      },
+    },
+
     events: {
+      onImportProgress: (listener) =>
+        subscribeTo(listeners.importProgress, listener),
       onSpellcheckUpdated: (listener) =>
         subscribeTo(listeners.spellcheckUpdated, listener),
       onSyncAccountUpdated: () => () => {},
@@ -2674,6 +3226,9 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         for (const listener of listeners.sourceUpgraded) {
           listener({ projectId, source, provider });
         }
+      },
+      importProgress(event) {
+        emitImportProgress(event);
       },
     },
     logs: {

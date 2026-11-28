@@ -10,6 +10,8 @@ import {
   type CitationEnrichmentStatusEvent,
   EMBEDDINGS_STATUS_UPDATED,
   type EmbeddingsAvailability,
+  IMPORT_PROGRESS,
+  type ImportProgressEvent,
   NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
   type NoscoAvailability,
@@ -264,7 +266,19 @@ const ziegel: ZiegelApi = {
     addWord: request('spellcheck', 'addWord'),
     removeWord: request('spellcheck', 'removeWord'),
   },
+  import: {
+    detectZotero: request('import', 'detectZotero'),
+    pickZoteroDir: request('import', 'pickZoteroDir'),
+    pickZoteroAttachmentDir: request('import', 'pickZoteroAttachmentDir'),
+    inspectZoteroDir: request('import', 'inspectZoteroDir'),
+    runZotero: request('import', 'runZotero'),
+    cancel: request('import', 'cancel'),
+    pickReferenceFiles: request('import', 'pickReferenceFiles'),
+    importReferenceFiles: request('import', 'importReferenceFiles'),
+  },
   events: {
+    onImportProgress: (listener) =>
+      subscribe<ImportProgressEvent>(IMPORT_PROGRESS, listener),
     onSpellcheckUpdated: (listener) =>
       subscribe<SpellcheckState>(SPELLCHECK_UPDATED, listener),
     onSyncAccountUpdated: (listener) =>

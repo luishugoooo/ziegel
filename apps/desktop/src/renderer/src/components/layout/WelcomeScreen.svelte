@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Cloud, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-svelte';
+  import { BookDown, Cloud, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -7,7 +7,10 @@
   import Input from '../ui/Input.svelte';
   import ZiegelMark from '../ui/ZiegelMark.svelte';
 
-  let { openProject }: { openProject: () => void } = $props();
+  let {
+    openProject,
+    importFromZotero,
+  }: { openProject: () => void; importFromZotero: () => void } = $props();
   let creating = $state(false);
   let name = $state('');
   let syncNewProject = $state(true);
@@ -57,6 +60,7 @@
         <Button variant="default" disabled={workbench.loading} class="justify-start" onclick={() => void startCreate()}><Plus size={14} strokeWidth={1.75} /> Create new project</Button>
       {/if}
       <Button variant="outline" disabled={workbench.loading} class="justify-start" onclick={openProject}><FolderOpen size={14} strokeWidth={1.75} /> Open existing project</Button>
+      <Button variant="outline" disabled={workbench.loading} class="justify-start" onclick={importFromZotero}><BookDown size={14} strokeWidth={1.75} /> Import from Zotero…</Button>
       {#if workbench.error}<div role="alert" class="text-xs text-destructive">{workbench.error}</div>{/if}
     </div>
     {#if workbench.recentProjects.length}

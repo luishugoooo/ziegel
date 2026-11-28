@@ -11,6 +11,7 @@
   let {
     newProject,
     openProject,
+    importFromZotero,
     openSettings,
     openPalette,
     openSyncShare,
@@ -19,6 +20,7 @@
   }: {
     newProject: () => void;
     openProject: () => void;
+    importFromZotero: () => void;
     openSettings: () => void;
     openPalette: () => void;
     openSyncShare: () => void;
@@ -88,6 +90,7 @@
           ...(workbench.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),
           { label: 'New project…', action: newProject, disabled: workbench.loading },
           { label: 'Open project…', action: openProject, disabled: workbench.loading },
+          { label: 'Import from Zotero…', action: importFromZotero, disabled: workbench.loading },
           { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.loading },
           ...(project ? [{ label: 'Share / Sync project…', action: openSyncShare, disabled: workbench.loading }] : []),
           { label: 'Reveal folder', action: () => void workbench.run(() => window.ziegel.shell.revealProject()), disabled: !project },

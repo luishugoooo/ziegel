@@ -15,6 +15,7 @@ import {
 import {
   CITATION_ENRICHMENT_UPDATED,
   EMBEDDINGS_STATUS_UPDATED,
+  IMPORT_PROGRESS,
   NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
   PDF_FETCH_STATUS,
@@ -40,6 +41,7 @@ import { ConnectorServer } from './connector-server';
 import { resolveDevSandbox } from './dev-sandbox';
 import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
+import { LibraryImportService } from './library-import-service';
 import { LlamaEmbeddingsRuntime } from './llama-embeddings-runtime';
 import { NoscoService } from './nosco-service';
 import { ProjectManager } from './project-manager';
@@ -78,6 +80,7 @@ let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
 let typst: TypstService | undefined;
 let embeddingIndex: EmbeddingIndexService | undefined;
+let libraryImportService: LibraryImportService | undefined;
 let citationEnrichmentService: CitationEnrichmentService | undefined;
 let spellcheckService: SpellcheckService | undefined;
 let rendererDeepLinkReady = false;
@@ -529,6 +532,20 @@ if (!app.requestSingleInstanceLock()) {
       spellcheckService = spellcheck;
       await spellcheck.initialize().catch(console.warn);
       if (quitting) return;
+      const libraryImport = new LibraryImportService(
+        projects,
+        (event) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send(IMPORT_PROGRESS, event);
+          }
+        },
+        () => {
+          if (!quitting) {
+            void semanticIndex.indexProjectInBackground().catch(console.warn);
+          }
+        },
+      );
+      libraryImportService = libraryImport;
       registerIpcHandlers(
         () => mainWindow,
         projects,
@@ -545,6 +562,7 @@ if (!app.requestSingleInstanceLock()) {
         citationEnrichment,
         sync,
         spellcheck,
+        libraryImport,
         emitToolchainProgress,
         (availability) =>
           mainWindow?.webContents.send(
@@ -590,6 +608,7 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
+      await libraryImportService?.dispose(2500);
       connector?.closeNow();
       await syncService?.dispose();
       tinymistLsp?.dispose();

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
-  import { Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
+  import { BookDown, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -20,12 +20,13 @@
   import DuplicateSourceDialog from './components/sources/DuplicateSourceDialog.svelte';
   import LibraryTable from './components/sources/LibraryTable.svelte';
   import SourceInspector from './components/sources/SourceInspector.svelte';
+  import ZoteroImportDialog from './components/sources/ZoteroImportDialog.svelte';
   import TypstAssetPreview from './components/typst/TypstAssetPreview.svelte';
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import TypstTemplateDialog from './components/typst/TypstTemplateDialog.svelte';
   import { normalizeTypstFilePath } from './components/typst/typst-template';
-  import type { NoscoAvailability } from '../../shared/ipc';
+  import type { NoscoAvailability, ZoteroImportMode } from '../../shared/ipc';
   import { shouldShowFirstRunSetup } from '../../shared/setup';
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import Button from './components/ui/Button.svelte';
@@ -52,6 +53,8 @@
   let historyDialogOpen = $state(false);
   let historyFilePath = $state('');
   let sourceOpen = $state(false);
+  let zoteroImportOpen = $state(false);
+  let zoteroDefaultMode = $state<ZoteroImportMode | undefined>(undefined);
   let typstTemplateOpen = $state(false);
   let typstTemplateFolder = $state('');
   let addMode = $state<AddMode>('identifier');
@@ -213,6 +216,11 @@
     addMode = mode;
     sourceCollection = collection;
     sourceOpen = true;
+  }
+
+  function openZoteroImport(mode?: ZoteroImportMode) {
+    zoteroDefaultMode = mode;
+    zoteroImportOpen = true;
   }
 
   function importFiles() {
@@ -493,6 +501,7 @@
         : []),
       { label: 'Close project', icon: LogOut, action: () => void workbench.closeProject() },
     ] : []),
+    { label: 'Import from Zotero…', icon: BookDown, action: () => openZoteroImport() },
     { label: 'Join synced project…', icon: Cloud, action: openSyncJoin },
     { label: spellcheck.enabled ? 'Disable spellcheck' : 'Enable spellcheck', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
@@ -506,6 +515,7 @@
         syncDialogOpen ||
         historyDialogOpen ||
         sourceOpen ||
+        zoteroImportOpen ||
         typstTemplateOpen ||
         nameOpen ||
         confirmCollectionDelete ||
@@ -632,6 +642,7 @@
     <Titlebar
       {newProject}
       {openProject}
+      importFromZotero={() => openZoteroImport()}
       openSettings={() => { settingsOpen = true; }}
       openPalette={() => openPalette()}
       {openSyncShare}
@@ -653,6 +664,7 @@
             <Sidebar
               addSource={openAddSource}
               {importFiles}
+              importFromZotero={() => openZoteroImport('current-project')}
               {newCollection}
               {deleteCollection}
               {deleteSource}
@@ -739,12 +751,21 @@
         </main>
       {/key}
     {:else}
-      <WelcomeScreen {openProject} />
+      <WelcomeScreen {openProject} importFromZotero={() => openZoteroImport()} />
     {/if}
   </div>
 
   <CommandPalette bind:open={paletteOpen} {quickOpen} {commands} />
-  <AddSourceDialog bind:open={sourceOpen} initialMode={addMode} initialCollection={sourceCollection} />
+  <AddSourceDialog
+    bind:open={sourceOpen}
+    initialMode={addMode}
+    initialCollection={sourceCollection}
+    openZoteroImport={() => {
+      sourceOpen = false;
+      openZoteroImport('current-project');
+    }}
+  />
+  <ZoteroImportDialog bind:open={zoteroImportOpen} defaultMode={zoteroDefaultMode} />
   <TypstTemplateDialog bind:open={typstTemplateOpen} initialFolder={typstTemplateFolder} />
   <DuplicateSourceDialog
     conflict={workbench.pendingConflicts[0] ?? null}

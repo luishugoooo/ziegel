@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 import {
   app,
@@ -9,19 +9,26 @@ import {
   shell,
 } from 'electron';
 import type {
+  BulkImportDuplicatePolicy,
   ImportAttachmentOptions,
   NoscoAvailability,
+  ReferenceFileFormat,
+  ReferenceFileImportRequest,
   SyncDeepLinkEvent,
   ToolchainId,
   ToolchainInstallResultMap,
   ToolchainProgressEvent,
   ZiegelRequests,
+  ZoteroCollectionGranularity,
+  ZoteroImportMode,
+  ZoteroImportRequest,
 } from '../shared/ipc';
 import { needsNoscoInstall } from '../shared/setup';
 import type { CitationEnrichmentService } from './citation-enrichment-service';
 import type { ConnectorServer } from './connector-server';
 import type { EmbeddingIndexService } from './embedding-index-service';
 import { checkEmbeddingsHardware } from './hardware-probe';
+import type { LibraryImportService } from './library-import-service';
 import {
   buildFallbackDragBitmap,
   createDragIconResolver,
@@ -49,6 +56,235 @@ const attachmentFilters = [
   { name: 'EPUB books', extensions: ['epub'] },
   { name: 'Webpage snapshots', extensions: ['html', 'htm'] },
 ];
+const referenceFilters = [
+  { name: 'Reference files', extensions: ['bib', 'bibtex', 'ris', 'json'] },
+  { name: 'BibTeX', extensions: ['bib', 'bibtex'] },
+  { name: 'RIS', extensions: ['ris'] },
+  { name: 'CSL-JSON', extensions: ['json'] },
+];
+
+const validImportModes = new Set<ZoteroImportMode>([
+  'per-library',
+  'per-collection',
+  'monoproject',
+  'current-project',
+]);
+const validGranularities = new Set<ZoteroCollectionGranularity>([
+  'top-level',
+  'every',
+]);
+const validDuplicatePolicies = new Set<BulkImportDuplicatePolicy>([
+  'skip',
+  'merge',
+  'keep-both',
+]);
+const validReferenceFormats = new Set<ReferenceFileFormat>([
+  'bibtex',
+  'ris',
+  'csl-json',
+]);
+const MAX_INLINE_REFERENCE_BYTES = 32 * 1024 * 1024;
+const MAX_REFERENCE_FILES = 200;
+const CANONICAL_POSITIVE_INT_RE = /^[1-9]\d*$/;
+
+function requireObject(raw: unknown, message: string): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw new Error(message);
+  return raw as Record<string, unknown>;
+}
+
+function requireAbsolutePath(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new Error(`${label} must be a path.`);
+  if (!value || value.includes('\0') || !isAbsolute(value)) {
+    throw new Error(`${label} must be an absolute path.`);
+  }
+  return value;
+}
+
+function optEnum<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<T>,
+  errorMessage: string,
+): T | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !allowed.has(value as T))
+    throw new Error(errorMessage);
+  return value as T;
+}
+
+function optBool(value: unknown, label: string): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'boolean')
+    throw new Error(`${label} must be a boolean.`);
+  return value;
+}
+
+function optNonEmptyStr(
+  value: unknown,
+  label: string,
+  maxLength?: number,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new Error(`${label} must be a string.`);
+  const trimmed = value.trim();
+  if (!trimmed || (maxLength !== undefined && trimmed.length > maxLength)) {
+    throw new Error(`Invalid ${label}.`);
+  }
+  return trimmed;
+}
+
+function optPosIntArray(value: unknown, label: string): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array.`);
+  return value.map((item) => {
+    if (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0) {
+      throw new Error(`${label} must contain positive safe integers.`);
+    }
+    return item;
+  });
+}
+
+function parseCollectionIdsByLibrary(
+  value: unknown,
+): Record<number, number[]> | undefined {
+  if (value === undefined) return undefined;
+  const obj = requireObject(value, 'collectionIdsByLibrary must be an object.');
+  const result: Record<number, number[]> = {};
+  for (const [key, rawIds] of Object.entries(obj)) {
+    const libraryId = Number(key);
+    if (
+      !CANONICAL_POSITIVE_INT_RE.test(key) ||
+      !Number.isSafeInteger(libraryId)
+    ) {
+      throw new Error('Invalid library ID in collectionIdsByLibrary.');
+    }
+    result[libraryId] =
+      optPosIntArray(rawIds, `collectionIdsByLibrary[${key}]`) ?? [];
+  }
+  return result;
+}
+
+function sanitizeZoteroImportRequest(raw: unknown): ZoteroImportRequest {
+  const input = requireObject(raw, 'Invalid Zotero import request.');
+  const mode = optEnum(
+    input.mode,
+    validImportModes,
+    'Unsupported Zotero import mode.',
+  );
+  if (!mode) throw new Error('Unsupported Zotero import mode.');
+  if (
+    input.monoprojectName !== undefined &&
+    typeof input.monoprojectName !== 'string'
+  ) {
+    throw new Error('Project name must be a string.');
+  }
+  return {
+    jobId: optNonEmptyStr(input.jobId, 'import job ID', 128),
+    dataDir: requireAbsolutePath(input.dataDir, 'Zotero data folder'),
+    mode,
+    targetProjectId: optNonEmptyStr(input.targetProjectId, 'targetProjectId'),
+    collectionGranularity: optEnum(
+      input.collectionGranularity,
+      validGranularities,
+      'Invalid collection granularity.',
+    ),
+    monoprojectName: input.monoprojectName,
+    libraryIds: optPosIntArray(input.libraryIds, 'libraryIds'),
+    collectionIdsByLibrary: parseCollectionIdsByLibrary(
+      input.collectionIdsByLibrary,
+    ),
+    allCollections: optBool(input.allCollections, 'allCollections'),
+    includeSubcollections: optBool(
+      input.includeSubcollections,
+      'includeSubcollections',
+    ),
+    includeUnfiled: optBool(input.includeUnfiled, 'includeUnfiled'),
+    includeAttachments: optBool(input.includeAttachments, 'includeAttachments'),
+    includeHighlights: optBool(input.includeHighlights, 'includeHighlights'),
+    includeNotes: optBool(input.includeNotes, 'includeNotes'),
+    includeAutomaticTags: optBool(
+      input.includeAutomaticTags,
+      'includeAutomaticTags',
+    ),
+    includeStandaloneAttachments: optBool(
+      input.includeStandaloneAttachments,
+      'includeStandaloneAttachments',
+    ),
+    useBetterBibtexCitekeys: optBool(
+      input.useBetterBibtexCitekeys,
+      'useBetterBibtexCitekeys',
+    ),
+    duplicatePolicy: optEnum(
+      input.duplicatePolicy,
+      validDuplicatePolicies,
+      'Invalid duplicate policy.',
+    ),
+  };
+}
+
+function sanitizeReferenceFileImportRequest(
+  raw: unknown,
+): ReferenceFileImportRequest {
+  const input = requireObject(raw, 'Invalid reference import request.');
+  let filePaths: string[] | undefined;
+  if (input.filePaths !== undefined) {
+    if (!Array.isArray(input.filePaths))
+      throw new Error('filePaths must be an array.');
+    if (input.filePaths.length > MAX_REFERENCE_FILES) {
+      throw new Error(
+        `Choose at most ${MAX_REFERENCE_FILES} reference files per import.`,
+      );
+    }
+    filePaths = input.filePaths.map((p) =>
+      requireAbsolutePath(p, 'Reference file'),
+    );
+  }
+
+  let inline: ReferenceFileImportRequest['inline'];
+  if (input.inline !== undefined) {
+    const rawInline = requireObject(
+      input.inline,
+      'Invalid inline reference payload.',
+    );
+    const format = optEnum(
+      rawInline.format,
+      validReferenceFormats,
+      'Unsupported reference format.',
+    );
+    if (!format) throw new Error('Unsupported reference format.');
+    if (typeof rawInline.content !== 'string') {
+      throw new Error('Reference content must be a string.');
+    }
+    if (
+      Buffer.byteLength(rawInline.content, 'utf8') > MAX_INLINE_REFERENCE_BYTES
+    ) {
+      throw new Error('Reference text exceeds the 32 MB import limit.');
+    }
+    inline = { format, content: rawInline.content };
+  }
+
+  if (!inline && !filePaths?.length) {
+    throw new Error(
+      'Provide at least one reference file or pasted reference text.',
+    );
+  }
+
+  return {
+    jobId: optNonEmptyStr(input.jobId, 'import job ID', 128),
+    targetProjectId: optNonEmptyStr(input.targetProjectId, 'targetProjectId'),
+    filePaths,
+    inline,
+    targetCollectionId: optNonEmptyStr(
+      input.targetCollectionId,
+      'targetCollectionId',
+    ),
+    duplicatePolicy: optEnum(
+      input.duplicatePolicy,
+      validDuplicatePolicies,
+      'Invalid duplicate policy.',
+    ),
+  };
+}
 
 export function titleBarColors(dark: boolean) {
   return {
@@ -74,6 +310,7 @@ export function registerIpcHandlers(
   citationEnrichment: CitationEnrichmentService,
   sync: SyncService,
   spellcheck: SpellcheckService,
+  libraryImport: LibraryImportService,
   onToolchainProgress?: (event: ToolchainProgressEvent) => void,
   onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
   consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
@@ -94,6 +331,32 @@ export function registerIpcHandlers(
     ).filePaths[0];
 
   let pickedBinary: string | undefined;
+  const authorizedZoteroDirs = new Map<
+    string,
+    { dataDir: string; baseAttachmentPath?: string }
+  >();
+  const authorizedReferenceFiles = new Set<string>();
+  const pendingImportJobIds = new Set<string>();
+  const cancelledPendingImportJobIds = new Set<string>();
+  const canonicalPath = async (targetPath: string): Promise<string | null> =>
+    realpath(targetPath).catch(() => null);
+  const requireAuthorizedZoteroDir = async (
+    rawDataDir: string,
+  ): Promise<{
+    realDataDir: string;
+    dataDir: string;
+    baseAttachmentPath?: string;
+  }> => {
+    const dataDir = requireAbsolutePath(rawDataDir, 'Zotero data folder');
+    const realDataDir = await canonicalPath(dataDir);
+    const entry = realDataDir
+      ? authorizedZoteroDirs.get(realDataDir)
+      : undefined;
+    if (!realDataDir || !entry) {
+      throw new Error('Choose or detect a Zotero folder before importing.');
+    }
+    return { realDataDir, ...entry };
+  };
   const requireProjectId = async () => {
     const project = await projects.getActiveProjectContext();
     if (!project) throw new Error('Open a project first.');
@@ -736,6 +999,176 @@ export function registerIpcHandlers(
         spellcheck.addWord(typeof word === 'string' ? word : ''),
       removeWord: (word) =>
         spellcheck.removeWord(typeof word === 'string' ? word : ''),
+    },
+    import: {
+      async detectZotero() {
+        const result = await libraryImport.detectZotero();
+        let preferredOverrideBase: string | undefined;
+        let preferredRealDir: string | undefined;
+        for (const installation of result.installations) {
+          const realDataDir = await canonicalPath(installation.dataDir);
+          if (!realDataDir) continue;
+          const existing = authorizedZoteroDirs.get(realDataDir);
+          const realBase = installation.baseAttachmentPath
+            ? ((await canonicalPath(installation.baseAttachmentPath)) ??
+              undefined)
+            : undefined;
+          // Preserve a manually picked linked-attachment folder across dialog reopens.
+          const effectiveBase = existing?.baseAttachmentPath ?? realBase;
+          authorizedZoteroDirs.set(realDataDir, {
+            dataDir: realDataDir,
+            baseAttachmentPath: effectiveBase,
+          });
+          if (
+            result.inspection &&
+            installation.dataDir === result.inspection.installation.dataDir &&
+            effectiveBase &&
+            effectiveBase !== result.inspection.installation.baseAttachmentPath
+          ) {
+            preferredRealDir = realDataDir;
+            preferredOverrideBase = effectiveBase;
+          }
+        }
+        if (preferredRealDir && preferredOverrideBase) {
+          const refreshed = await libraryImport
+            .inspectZoteroPath(preferredRealDir, preferredOverrideBase)
+            .catch(() => result.inspection);
+          return {
+            installations: result.installations,
+            inspection: refreshed,
+          };
+        }
+        return result;
+      },
+      async pickZoteroDir() {
+        const result = await dialog.showOpenDialog(window(), {
+          title: 'Choose Zotero data folder',
+          properties: ['openDirectory'],
+        });
+        if (result.canceled || !result.filePaths[0]) return null;
+        const pickedReal = await canonicalPath(result.filePaths[0]);
+        const existingBase = pickedReal
+          ? authorizedZoteroDirs.get(pickedReal)?.baseAttachmentPath
+          : undefined;
+        const inspection = await libraryImport.inspectZoteroPath(
+          result.filePaths[0],
+          existingBase,
+        );
+        const realDataDir = await canonicalPath(
+          inspection.installation.dataDir,
+        );
+        if (realDataDir) {
+          authorizedZoteroDirs.set(realDataDir, {
+            dataDir: realDataDir,
+            baseAttachmentPath:
+              existingBase ??
+              authorizedZoteroDirs.get(realDataDir)?.baseAttachmentPath,
+          });
+        }
+        return inspection;
+      },
+      async pickZoteroAttachmentDir(dataDir) {
+        const authorized = await requireAuthorizedZoteroDir(dataDir);
+        const result = await dialog.showOpenDialog(window(), {
+          title: 'Choose linked attachments folder',
+          properties: ['openDirectory'],
+        });
+        if (result.canceled || !result.filePaths[0]) return null;
+        const realBase = await canonicalPath(result.filePaths[0]);
+        if (!realBase) {
+          throw new Error('Selected attachment folder is unavailable.');
+        }
+        authorizedZoteroDirs.set(authorized.realDataDir, {
+          dataDir: authorized.dataDir,
+          baseAttachmentPath: realBase,
+        });
+        return libraryImport.inspectZoteroPath(authorized.dataDir, realBase);
+      },
+      async inspectZoteroDir(dataDir) {
+        const authorized = await requireAuthorizedZoteroDir(dataDir);
+        return libraryImport.inspectZoteroPath(
+          authorized.dataDir,
+          authorized.baseAttachmentPath,
+        );
+      },
+      async runZotero(request) {
+        const sanitized = sanitizeZoteroImportRequest(request);
+        const pendingJobId = sanitized.jobId;
+        if (pendingJobId) pendingImportJobIds.add(pendingJobId);
+        try {
+          const authorized = await requireAuthorizedZoteroDir(
+            sanitized.dataDir,
+          );
+          if (pendingJobId && cancelledPendingImportJobIds.has(pendingJobId)) {
+            throw new Error('Import cancelled.');
+          }
+          const runPromise = libraryImport.runZoteroImport({
+            ...sanitized,
+            dataDir: authorized.dataDir,
+            baseAttachmentPath: authorized.baseAttachmentPath,
+            // Renderer routes project activation through workbench.changeProject so unsaved edits flush safely.
+            openResultProject: false,
+          });
+          if (pendingJobId) {
+            pendingImportJobIds.delete(pendingJobId);
+            cancelledPendingImportJobIds.delete(pendingJobId);
+          }
+          return await runPromise;
+        } finally {
+          if (pendingJobId) {
+            pendingImportJobIds.delete(pendingJobId);
+            cancelledPendingImportJobIds.delete(pendingJobId);
+          }
+        }
+      },
+      async cancel(jobId) {
+        if (typeof jobId !== 'string' || !jobId.trim()) return false;
+        const cleanId = jobId.trim();
+        if (libraryImport.cancel(cleanId)) return true;
+        if (pendingImportJobIds.has(cleanId)) {
+          cancelledPendingImportJobIds.add(cleanId);
+          return true;
+        }
+        return false;
+      },
+      async pickReferenceFiles() {
+        const result = await dialog.showOpenDialog(window(), {
+          title: 'Choose reference files',
+          properties: ['openFile', 'multiSelections'],
+          filters: referenceFilters,
+        });
+        if (result.canceled) return [];
+        const resolvedPaths: string[] = [];
+        for (const filePath of result.filePaths) {
+          const realFile = await canonicalPath(filePath);
+          if (realFile) {
+            authorizedReferenceFiles.add(realFile);
+            resolvedPaths.push(realFile);
+          }
+        }
+        return resolvedPaths;
+      },
+      async importReferenceFiles(request) {
+        const sanitized = sanitizeReferenceFileImportRequest(request);
+        let authorizedFiles: string[] | undefined;
+        if (sanitized.filePaths?.length) {
+          authorizedFiles = [];
+          for (const filePath of sanitized.filePaths) {
+            const realFile = await canonicalPath(filePath);
+            if (!realFile || !authorizedReferenceFiles.has(realFile)) {
+              throw new Error(
+                'Choose reference files using the file picker before importing.',
+              );
+            }
+            authorizedFiles.push(realFile);
+          }
+        }
+        return libraryImport.importReferenceFiles({
+          ...sanitized,
+          ...(authorizedFiles ? { filePaths: authorizedFiles } : {}),
+          allowExternalAttachments: false,
+        });
+      },
     },
   };
 

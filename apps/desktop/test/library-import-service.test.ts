@@ -1,0 +1,380 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  type ImportProgressEvent,
+  LibraryImportService,
+} from '../src/main/library-import-service';
+import { ProjectManager } from '../src/main/project-manager';
+
+const minimalPdf = Buffer.from(
+  '%PDF-1.4\n' +
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' +
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n' +
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>\nendobj\n' +
+    'xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n' +
+    'trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n',
+  'ascii',
+);
+
+async function createZoteroFixture(root: string): Promise<{
+  zoteroDir: string;
+  linkedDir: string;
+}> {
+  const zoteroDir = join(root, 'Zotero');
+  const linkedDir = join(root, 'LinkedPdfs');
+  await mkdir(join(zoteroDir, 'storage/ATT100'), { recursive: true });
+  await mkdir(join(zoteroDir, 'storage/ATT101'), { recursive: true });
+  await mkdir(join(linkedDir, 'lab'), { recursive: true });
+
+  await writeFile(join(zoteroDir, 'storage/ATT100/paper1.pdf'), minimalPdf);
+  await writeFile(
+    join(zoteroDir, 'storage/ATT101/snap.html'),
+    '<!doctype html><html><body><main><p>A key sentence inside the webpage snapshot.</p></main></body></html>',
+  );
+  await writeFile(join(linkedDir, 'lab/group.pdf'), minimalPdf);
+
+  const db = new DatabaseSync(join(zoteroDir, 'zotero.sqlite'));
+  db.exec(`
+    CREATE TABLE libraries (libraryID INTEGER PRIMARY KEY, type TEXT NOT NULL);
+    CREATE TABLE groups (groupID INTEGER PRIMARY KEY, libraryID INTEGER NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT NOT NULL);
+    CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT NOT NULL);
+    CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INTEGER NOT NULL, dateAdded TEXT, dateModified TEXT, libraryID INTEGER NOT NULL, key TEXT NOT NULL);
+    CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+    CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT);
+    CREATE TABLE itemData (itemID INTEGER NOT NULL, fieldID INTEGER NOT NULL, valueID INTEGER NOT NULL);
+    CREATE TABLE creatorTypes (creatorTypeID INTEGER PRIMARY KEY, creatorType TEXT NOT NULL);
+    CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT, fieldMode INTEGER DEFAULT 0);
+    CREATE TABLE itemCreators (itemID INTEGER NOT NULL, creatorID INTEGER NOT NULL, creatorTypeID INTEGER NOT NULL, orderIndex INTEGER NOT NULL);
+    CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE itemTags (itemID INTEGER NOT NULL, tagID INTEGER NOT NULL, type INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE collections (collectionID INTEGER PRIMARY KEY, collectionName TEXT NOT NULL, parentCollectionID INTEGER, libraryID INTEGER NOT NULL, key TEXT NOT NULL);
+    CREATE TABLE deletedCollections (collectionID INTEGER PRIMARY KEY);
+    CREATE TABLE collectionItems (collectionID INTEGER NOT NULL, itemID INTEGER NOT NULL);
+    CREATE TABLE itemAttachments (itemID INTEGER PRIMARY KEY, parentItemID INTEGER, linkMode INTEGER NOT NULL, contentType TEXT, path TEXT);
+    CREATE TABLE itemAnnotations (itemID INTEGER PRIMARY KEY, parentItemID INTEGER NOT NULL, type INTEGER NOT NULL, authorName TEXT, text TEXT, comment TEXT, color TEXT, pageLabel TEXT, sortIndex TEXT, position TEXT);
+    CREATE TABLE itemNotes (itemID INTEGER PRIMARY KEY, parentItemID INTEGER, note TEXT, title TEXT);
+
+    INSERT INTO libraries VALUES (1, 'user'), (2, 'group');
+    INSERT INTO groups VALUES (1, 2, 'Reading Group');
+    INSERT INTO itemTypes VALUES (1, 'journalArticle'), (2, 'webpage'), (3, 'attachment'), (4, 'note'), (5, 'annotation');
+    INSERT INTO fields VALUES (1, 'title'), (2, 'date'), (3, 'DOI'), (4, 'extra'), (5, 'url');
+    INSERT INTO creatorTypes VALUES (1, 'author');
+    INSERT INTO creators VALUES (1, 'Ada', 'Lovelace', 0), (2, 'Grace', 'Hopper', 0);
+
+    INSERT INTO collections VALUES
+      (10, 'Foundations', NULL, 1, 'C10'),
+      (11, 'Algorithms', 10, 1, 'C11'),
+      (20, 'Group Picks', NULL, 2, 'C20');
+
+    INSERT INTO items VALUES
+      (100, 1, '2024-01-10 08:00:00', '2024-01-10 08:00:00', 1, 'K100'),
+      (101, 2, '2024-01-11 08:00:00', '2024-01-11 08:00:00', 1, 'K101'),
+      (102, 1, '2024-01-12 08:00:00', '2024-01-12 08:00:00', 2, 'K102'),
+      (200, 3, '2024-01-10 08:00:00', '2024-01-10 08:00:00', 1, 'ATT100'),
+      (201, 3, '2024-01-11 08:00:00', '2024-01-11 08:00:00', 1, 'ATT101'),
+      (202, 3, '2024-01-12 08:00:00', '2024-01-12 08:00:00', 2, 'ATT102'),
+      (300, 5, '2024-01-10 09:00:00', '2024-01-10 09:00:00', 1, 'AN300'),
+      (301, 5, '2024-01-10 09:05:00', '2024-01-10 09:05:00', 1, 'AN301'),
+      (302, 5, '2024-01-11 09:00:00', '2024-01-11 09:00:00', 1, 'AN302'),
+      (400, 4, '2024-01-10 10:00:00', '2024-01-10 10:00:00', 1, 'N400'),
+      (401, 4, '2024-01-10 11:00:00', '2024-01-10 11:00:00', 1, 'N401');
+
+    INSERT INTO itemDataValues VALUES
+      (1, 'Analytical Engine Notes'),
+      (2, '1843'),
+      (3, '10.1000/engine'),
+      (4, 'Citation Key: lovelace:1843'),
+      (5, 'Compiler Design Snapshot'),
+      (6, 'https://example.org/compiler'),
+      (7, 'Group Seminar Paper'),
+      (8, '2024'),
+      (9, '10.1000/group-seminar');
+
+    INSERT INTO itemData VALUES
+      (100, 1, 1), (100, 2, 2), (100, 3, 3), (100, 4, 4),
+      (101, 1, 5), (101, 5, 6),
+      (102, 1, 7), (102, 2, 8), (102, 3, 9);
+
+    INSERT INTO itemCreators VALUES (100, 1, 1, 0), (102, 2, 1, 0);
+    INSERT INTO tags VALUES (1, 'classic'), (2, 'auto-noise');
+    INSERT INTO itemTags VALUES (100, 1, 0), (100, 2, 1);
+    INSERT INTO collectionItems VALUES (11, 100), (20, 102), (10, 401);
+
+    INSERT INTO itemAttachments VALUES
+      (200, 100, 0, 'application/pdf', 'storage:paper1.pdf'),
+      (201, 101, 1, 'text/html', 'storage:snap.html'),
+      (202, 102, 2, 'application/pdf', 'attachments:lab/group.pdf');
+
+    INSERT INTO itemAnnotations VALUES
+      (300, 200, 1, NULL, 'Engine weaves algebraic patterns.', 'Iconic quote', '#ffd400', '1', '00001|00001',
+       '{"pageIndex":0,"rects":[[60,600,300,700]]}'),
+      (301, 200, 4, NULL, '', '', '#ff6666', '1', '00001|00002',
+       '{"pageIndex":0,"paths":[[60,400,180,500]],"width":3}'),
+      (302, 201, 1, NULL, 'key sentence inside the webpage snapshot', 'Worth revisiting', '#5fb236', NULL, '00001|00001',
+       '{}');
+
+    INSERT INTO itemNotes VALUES
+      (400, 100, '<p>Child note about <strong>Bernoulli numbers</strong>.</p>', 'Bernoulli'),
+      (401, NULL, '<h1>Project Overview</h1><p>Standalone research note.</p>', 'Project Overview');
+  `);
+  db.close();
+  return { zoteroDir, linkedDir };
+}
+
+describe('LibraryImportService', () => {
+  test('supports per-library, per-collection (top-level & every), monoproject, and current-project with idempotent skip/merge/keep-both', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ziegel-import-e2e-'));
+    try {
+      const { zoteroDir, linkedDir } = await createZoteroFixture(root);
+      const registryDir = join(root, 'registry');
+      const projectsDir = join(root, 'projects');
+      await mkdir(registryDir, { recursive: true });
+      await mkdir(projectsDir, { recursive: true });
+
+      const pm = new ProjectManager({
+        registryDir,
+        getProjectsDir: () => projectsDir,
+      });
+      const events: ImportProgressEvent[] = [];
+      const service = new LibraryImportService(pm, (e) => events.push(e));
+
+      // 1. per-library mode
+      const perLib = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'per-library',
+      });
+      expect(perLib.projects).toHaveLength(2);
+      expect(perLib.totals.projectsCreated).toBe(2);
+      expect(perLib.totals.importedSources).toBe(3);
+      expect(perLib.totals.attachmentsImported).toBe(3);
+      expect(perLib.totals.highlightsImported).toBe(3); // PDF rect + PDF ink + snapshot highlight
+      expect(perLib.totals.notesImported).toBe(3); // 2 linked source notes + 1 standalone note
+      expect(events.some((e) => e.stage === 'done')).toBe(true);
+
+      // Verify active opened project (My Library) has citekey with colon preserved,
+      // safe filename, nested collections, linked note with highlight + child note, and standalone note.
+      const active = await pm.getActiveProject();
+      expect(active?.project.meta.name).toBe('My Library');
+      expect(active?.project.collections.map((c) => c.name)).toEqual([
+        'Foundations',
+        'Algorithms',
+      ]);
+      const engine = active?.project.sources.find(
+        (s) => s.citekey === 'lovelace:1843',
+      );
+      expect(engine).toBeDefined();
+      expect(engine?.attachment?.path).toBe('sources/lovelace_1843.pdf');
+      expect(engine?.highlights).toHaveLength(2);
+      expect(engine?.notePath).toBeDefined();
+      const linkedNote = await readFile(
+        join(active?.path as string, engine?.notePath as string),
+        'utf8',
+      );
+      expect(linkedNote).toContain('Engine weaves algebraic patterns.');
+      expect(linkedNote).toContain('Iconic quote');
+      expect(linkedNote).toContain('Bernoulli numbers');
+      // Freehand ink without text/comment stays out of linked note
+      expect(linkedNote.match(/<!-- ziegel:hl:/g)?.length).toBe(1);
+
+      // Verify user edits on linked note are NOT clobbered on `merge` re-import!
+      const userEditedNote = `${linkedNote}\nMy custom personal insight.\n`;
+      await pm.writeNote(engine?.notePath as string, userEditedNote);
+
+      // 2. current-project re-import with `skip`
+      const skipRes = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'current-project',
+        libraryIds: [1],
+        duplicatePolicy: 'skip',
+      });
+      expect(skipRes.totals.importedSources).toBe(0);
+      expect(skipRes.totals.skippedDuplicates).toBe(2);
+
+      // 3. current-project re-import with `merge` + automatic tags enabled
+      const mergeRes = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'current-project',
+        libraryIds: [1],
+        includeAutomaticTags: true,
+        duplicatePolicy: 'merge',
+      });
+      expect(mergeRes.totals.mergedSources).toBe(1); // item 100 gains auto-noise tag
+      const afterMerge = await pm.getActiveProject();
+      const mergedEngine = afterMerge?.project.sources.find(
+        (s) => s.citekey === 'lovelace:1843',
+      );
+      expect(mergedEngine?.tags).toContain('auto-noise');
+      expect(mergedEngine?.highlights).toHaveLength(2); // no duplicate highlights!
+      const afterMergeNote = await readFile(
+        join(afterMerge?.path as string, mergedEngine?.notePath as string),
+        'utf8',
+      );
+      expect(afterMergeNote).toContain('My custom personal insight.');
+
+      // 4. per-collection (top-level) mode
+      const perColTop = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'per-collection',
+        collectionGranularity: 'top-level',
+        includeUnfiled: true,
+        openResultProject: false,
+      });
+      // Foundations (contains Algorithms subcollection), Unfiled (for My Library), Group Picks (for Reading Group)
+      expect(perColTop.projects.map((p) => p.name)).toEqual([
+        'Foundations (My Library)',
+        'My Library (Unfiled)',
+        'Group Picks (Reading Group)',
+      ]);
+
+      // 4b. per-collection (every) mode
+      const perColEvery = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'per-collection',
+        collectionGranularity: 'every',
+        includeUnfiled: false,
+        openResultProject: false,
+      });
+      expect(perColEvery.projects.map((p) => p.name)).toEqual([
+        'Algorithms (My Library)',
+        'Foundations (My Library)',
+        'Group Picks (Reading Group)',
+      ]);
+
+      // 5. monoproject mode
+      const mono = await service.runZoteroImport({
+        dataDir: zoteroDir,
+        baseAttachmentPath: linkedDir,
+        mode: 'monoproject',
+        monoprojectName: 'Master Library',
+        openResultProject: true,
+      });
+      expect(mono.projects).toHaveLength(1);
+      expect(mono.projects[0].name).toBe('Master Library');
+      expect(mono.totals.importedSources).toBe(3);
+      const monoSnap = await pm.getActiveProject();
+      expect(monoSnap?.project.collections.map((c) => c.name)).toContain(
+        'My Library',
+      );
+      expect(monoSnap?.project.collections.map((c) => c.name)).toContain(
+        'Reading Group',
+      );
+
+      // 6. Cancellation on last item rolls back the unpublished project cleanly!
+      const beforeRecentCount = (await pm.listRecentProjects()).length;
+      const cancelJobId = 'cancel-test-job';
+      const cancelService = new LibraryImportService(pm, (ev) => {
+        if (ev.stage === 'importing' && ev.current === ev.total) {
+          cancelService.cancel(cancelJobId);
+        }
+      });
+      await expect(
+        cancelService.runZoteroImport({
+          jobId: cancelJobId,
+          dataDir: zoteroDir,
+          baseAttachmentPath: linkedDir,
+          mode: 'monoproject',
+          monoprojectName: 'Should Be Rolled Back',
+          openResultProject: false,
+        }),
+      ).rejects.toThrow(/cancelled/i);
+      expect((await pm.listRecentProjects()).length).toBe(beforeRecentCount);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test('imports .bib (with relative PDF, reserved citekey CON, & conflicting-DOI dedup guard), .ris, and .json', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ziegel-ref-import-'));
+    try {
+      const registryDir = join(root, 'registry');
+      const projectsDir = join(root, 'projects');
+      const exportDir = join(root, 'export');
+      await mkdir(registryDir, { recursive: true });
+      await mkdir(projectsDir, { recursive: true });
+      await mkdir(join(exportDir, 'files'), { recursive: true });
+
+      const outsidePdf = join(root, 'outside.pdf');
+      await writeFile(outsidePdf, minimalPdf);
+      await writeFile(join(exportDir, 'files/demo.pdf'), minimalPdf);
+      const bibPath = join(exportDir, 'refs.bib');
+      const risPath = join(exportDir, 'refs.ris');
+      const cslPath = join(exportDir, 'refs.json');
+
+      await writeFile(
+        bibPath,
+        [
+          `@article{CON,\n  title = {Same Title Different DOI},\n  author = {Doe, Jane},\n  year = {2024},\n  doi = {10.1000/demo-a},\n  file = {PDF:files/demo.pdf:application/pdf},\n  groups = {Imported Bib}\n}`,
+          `@article{demo2024b,\n  title = {Same Title Different DOI},\n  author = {Doe, Jane},\n  year = {2024},\n  doi = {10.1000/demo-b},\n  file = {Escape:../outside.pdf:application/pdf}\n}`,
+        ].join('\n\n'),
+      );
+      await writeFile(
+        risPath,
+        `TY  - JOUR\nTI  - RIS Journal Paper\nAU  - Turing, Alan\nPY  - 1950\nDO  - 10.1000/turing\nER  - \n`,
+      );
+      await writeFile(
+        cslPath,
+        JSON.stringify([
+          {
+            id: 'http://zotero.org/users/1/items/XYZ',
+            type: 'book',
+            title: 'CSL Book Title',
+            author: [{ family: 'Knuth', given: 'Donald' }],
+            issued: { 'date-parts': [[1968]] },
+          },
+        ]),
+      );
+
+      const pm = new ProjectManager({
+        registryDir,
+        getProjectsDir: () => projectsDir,
+      });
+      await pm.createManagedProject('Test Ref Import');
+      const service = new LibraryImportService(pm);
+
+      const summary = await service.importReferenceFiles({
+        filePaths: [bibPath, risPath, cslPath],
+        duplicatePolicy: 'skip',
+      });
+      // Both conflicting-DOI entries import cleanly (neither dropped!), CON gets safe filename, ../outside.pdf blocked!
+      expect(summary.importedSources).toBe(4);
+      expect(summary.attachmentsImported).toBe(1);
+      expect(summary.collectionsCreated).toBe(1);
+
+      const snap = await pm.getActiveProject();
+      expect(snap?.project.sources).toHaveLength(4);
+      const conSource = snap?.project.sources.find((s) => s.citekey === 'CON');
+      expect(conSource?.attachment?.path).toBe('sources/CON_.pdf');
+      const escapedSource = snap?.project.sources.find(
+        (s) => s.citekey === 'demo2024b',
+      );
+      expect(escapedSource?.attachment).toBeUndefined();
+
+      // Stale targetCollectionId is rejected explicitly
+      await expect(
+        service.importReferenceFiles({
+          filePaths: [risPath],
+          targetCollectionId: 'non-existent-collection',
+        }),
+      ).rejects.toThrow(/collection not found/i);
+
+      // Re-importing with keep-both duplicates cleanly
+      const keepBoth = await service.importReferenceFiles({
+        filePaths: [risPath],
+        duplicatePolicy: 'keep-both',
+      });
+      expect(keepBoth.importedSources).toBe(1);
+      expect((await pm.getActiveProject())?.project.sources).toHaveLength(5);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

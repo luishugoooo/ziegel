@@ -1,5 +1,12 @@
 import { generateCitekey } from './citekey.js';
-import type { SourceAuthor, SourceItem, SourceType } from './types.js';
+import { extractArxivId, extractPmcid, extractPmid } from './metadata.js';
+import type {
+  ImportedReferenceEntry,
+  SourceAuthor,
+  SourceItem,
+  SourceType,
+} from './types.js';
+import { decodeFileUri, parseZoteroExtra } from './zotero.js';
 
 const exportTypes: Record<SourceType, string> = {
   article: 'article',
@@ -289,7 +296,11 @@ class BibtexReader {
   constructor(private readonly input: string) {}
 
   read(): Array<Partial<SourceItem>> {
-    const entries: Array<Partial<SourceItem>> = [];
+    return this.readEntries().map((entry) => entry.source);
+  }
+
+  readEntries(): ImportedReferenceEntry[] {
+    const entries: ImportedReferenceEntry[] = [];
     const header = /%[^\r\n]*|@([a-z]+)\s*([{(])/gi;
     while (this.pos < this.input.length) {
       header.lastIndex = this.pos;
@@ -324,7 +335,7 @@ class BibtexReader {
         this.skipSpace();
       }
       if (this.input[this.pos] === close) {
-        entries.push(toSource(type, key, fields));
+        entries.push(toImportEntry(type, key, fields));
         this.pos++;
       }
     }
@@ -383,6 +394,201 @@ class BibtexReader {
   }
 }
 
+function splitUnescaped(raw: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\' && i + 1 < raw.length) {
+      current += ch + raw[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === delimiter) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts;
+}
+
+const bibtexAttachmentTypePattern =
+  /^(?:(?:application|text|image|audio|video)\/[\w.+-]+|pdf|epub|html?|djvu|ps|txt|docx?|odt|rtf|zip|md)$/i;
+
+function unescapeBibtexPath(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  // Preserve bare Windows UNC prefixes (`\\server\share`), while decoding
+  // BibTeX-escaped UNC prefixes (`\\\\server\\share`) and Zotero/BBT escapes.
+  let prefix = '';
+  let body = trimmed;
+  if (body.startsWith('\\\\\\\\')) {
+    prefix = '\\\\';
+    body = body.slice(4);
+  } else if (/^\\\\[^\\;:{}$%&_#]/.test(body)) {
+    prefix = '\\\\';
+    body = body.slice(2);
+  }
+  const unescaped = body.replace(/\\([;:\\{}$%&_#])/g, '$1');
+  return prefix + unescaped;
+}
+
+function looksLikePathStart(raw: string): boolean {
+  const value = unescapeBibtexPath(raw);
+  return (
+    value.startsWith('/') ||
+    value.startsWith('~/') ||
+    value.startsWith('./') ||
+    value.startsWith('../') ||
+    value.startsWith('\\\\') ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /^file:\/\//i.test(value)
+  );
+}
+
+function splitFileRecordParts(record: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  for (let i = 0; i < record.length; i++) {
+    const ch = record[i];
+    if (ch === '\\' && i + 1 < record.length) {
+      current += ch + record[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === ':') {
+      // Preserve URL schemes (http://, https://, file://) and Windows drive letters (C:/, C:\).
+      const isUrlScheme =
+        record[i + 1] === '/' &&
+        record[i + 2] === '/' &&
+        /^[a-z][a-z0-9+.-]*$/i.test(current.trim());
+      const isDriveLetter =
+        current.trim().length === 1 &&
+        /[a-zA-Z]/.test(current.trim()) &&
+        (record[i + 1] === '/' || record[i + 1] === '\\');
+      if (isUrlScheme || isDriveLetter) {
+        current += ch;
+        continue;
+      }
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function normalizeAttachmentPath(raw: string): string | undefined {
+  const unescaped = unescapeBibtexPath(raw);
+  if (!unescaped || /^https?:\/\//i.test(unescaped)) return undefined;
+  if (/^file:\/\//i.test(unescaped)) return decodeFileUri(unescaped);
+  return unescaped;
+}
+
+/**
+ * Parse BibTeX / Better BibTeX / JabRef `file = {...}` values into local file paths.
+ */
+export function parseBibtexFileField(raw: string): string[] {
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  for (const segment of splitUnescaped(raw, ';')) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+
+    // Recognize bare URLs and file:// URIs before interpreting `:` field delimiters.
+    const direct = unescapeBibtexPath(trimmed);
+    if (/^https?:\/\//i.test(direct)) continue;
+    let candidate: string;
+    if (/^file:\/\//i.test(direct)) {
+      const lastColon = trimmed.lastIndexOf(':');
+      const tail =
+        lastColon > 6 ? unescapeBibtexPath(trimmed.slice(lastColon + 1)) : '';
+      candidate = bibtexAttachmentTypePattern.test(tail)
+        ? trimmed.slice(0, lastColon)
+        : trimmed;
+    } else {
+      const parts = splitFileRecordParts(trimmed);
+      if (parts.length >= 3) {
+        const lastIsType = bibtexAttachmentTypePattern.test(
+          unescapeBibtexPath(parts[parts.length - 1]),
+        );
+        if (lastIsType && parts[0].trim() && looksLikePathStart(parts[0])) {
+          // Format `path/with:colons.pdf:PDF` (no leading description)
+          candidate = parts.slice(0, -1).join(':');
+        } else if (lastIsType) {
+          // Standard `Description:path/to/file.pdf:application/pdf` (or `:path:PDF`)
+          candidate = parts.slice(1, -1).join(':');
+        } else {
+          // Colons inside a bare path without trailing MIME/type tag
+          candidate = parts.join(':');
+        }
+      } else if (parts.length === 2) {
+        const first = unescapeBibtexPath(parts[0]);
+        const second = unescapeBibtexPath(parts[1]);
+        if (bibtexAttachmentTypePattern.test(second) && first) {
+          candidate = parts[0];
+        } else if (
+          /[\\/]|\.[a-z0-9]{2,5}$/i.test(second) &&
+          !looksLikePathStart(parts[0])
+        ) {
+          candidate = parts[1];
+        } else {
+          candidate = first ? parts[0] : parts[1];
+        }
+      } else {
+        candidate = parts[0];
+      }
+    }
+
+    const cleaned = normalizeAttachmentPath(candidate);
+    if (!cleaned) continue;
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned);
+      paths.push(cleaned);
+    }
+  }
+  return paths;
+}
+
+function parseBibtexCollections(fields: Map<string, string>): string[] {
+  const raw =
+    fields.get('groups') ??
+    fields.get('collections') ??
+    fields.get('mendeley-groups');
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of splitAtTopLevel(raw, /^[,;]/)) {
+    const name = decodeText(part);
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      result.push(name);
+    }
+  }
+  return result;
+}
+
+function toImportEntry(
+  type: string,
+  citekey: string,
+  fields: Map<string, string>,
+): ImportedReferenceEntry {
+  const source = toSource(type, citekey, fields);
+  const fileRaw = fields.get('file');
+  const filePaths = fileRaw ? parseBibtexFileField(fileRaw) : [];
+  const collections = parseBibtexCollections(fields);
+  return {
+    source,
+    ...(filePaths.length ? { filePaths } : {}),
+    ...(collections.length ? { collections } : {}),
+  };
+}
+
 function toSource(
   type: string,
   citekey: string,
@@ -402,11 +608,23 @@ function toSource(
       .get(key)
       ?.trim()
       .replace(/\\([%&_#{}])/g, '$1');
+  const noteText = text('note', 'annote');
+  const noteExtra = parseZoteroExtra(noteText);
   const arxivId =
     verbatim('arxivid') ??
     (text('eprinttype', 'archiveprefix')?.toLowerCase() === 'arxiv'
       ? verbatim('eprint')
-      : undefined);
+      : undefined) ??
+    noteExtra.arxivId ??
+    (noteText ? (extractArxivId(noteText) ?? undefined) : undefined);
+  const pmid =
+    verbatim('pmid') ??
+    noteExtra.pmid ??
+    (noteText ? (extractPmid(noteText) ?? undefined) : undefined);
+  const pmcid =
+    verbatim('pmcid') ??
+    noteExtra.pmcid ??
+    (noteText ? (extractPmcid(noteText) ?? undefined) : undefined);
   const thesisType = text('type')?.toLowerCase();
   const source: Partial<SourceItem> = {
     citekey,
@@ -431,9 +649,11 @@ function toSource(
     issue: text('number', 'issue'),
     pages: text('pages'),
     publisher: text('publisher'),
-    doi: verbatim('doi'),
+    doi: verbatim('doi') ?? noteExtra.doi,
     arxivId,
-    isbn: verbatim('isbn'),
+    pmid,
+    pmcid,
+    isbn: verbatim('isbn') ?? noteExtra.isbn,
     url: verbatim('url'),
     abstract: text('abstract'),
     tags: splitAtTopLevel(fields.get('keywords') ?? '', /^,/)
@@ -448,4 +668,8 @@ function toSource(
 
 export function parseBibtex(input: string): Array<Partial<SourceItem>> {
   return new BibtexReader(input).read();
+}
+
+export function parseBibtexImport(input: string): ImportedReferenceEntry[] {
+  return new BibtexReader(input).readEntries();
 }

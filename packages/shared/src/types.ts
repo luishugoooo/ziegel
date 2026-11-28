@@ -360,3 +360,11 @@ export interface MetadataConsolidationResult {
   pdfUrl?: string;
   pdfUrls?: string[];
 }
+
+export interface ImportedReferenceEntry {
+  source: Partial<SourceItem>;
+  /** Local attachment file paths parsed from BibTeX `file`, RIS `L1`, etc. */
+  filePaths?: string[];
+  /** Collection or group names parsed from BibTeX `groups` / `collections`, etc. */
+  collections?: string[];
+}

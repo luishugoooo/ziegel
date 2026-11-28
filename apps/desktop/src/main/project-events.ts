@@ -118,6 +118,14 @@ export type ProjectMutationPayload =
   | {
       type: 'typst:filesImported';
       items: TypstImportItem[];
+    }
+  | {
+      type: 'project:bulkImported';
+      notes: Array<{
+        path: string;
+        content: string;
+        created: boolean;
+      }>;
     };
 
 export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
