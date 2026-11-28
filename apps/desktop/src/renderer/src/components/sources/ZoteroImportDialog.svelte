@@ -363,6 +363,83 @@
       .join(' · ');
   });
 
+  const modeDescription = $derived.by(() => {
+    const activeSet = new Set(effectiveSelection.activeLibraryIds);
+    const activeLibs = (inspection?.libraries ?? []).filter((l) => activeSet.has(l.libraryId));
+    const selectedColCount = (libId: number) => effectiveSelection.collectionIdsByLibrary[libId]?.length ?? 0;
+
+    if (mode === 'per-library') {
+      if (activeLibs.length === 0) {
+        return 'Creates a separate Ziegel project for each selected Zotero library, keeping its collection tree inside.';
+      }
+      if (activeLibs.length === 1) {
+        const lib = activeLibs[0];
+        return selectedColCount(lib.libraryId) > 0
+          ? `Creates a new “${lib.name}” project with its selected collections inside.`
+          : `Creates a new “${lib.name}” project for all selected items.`;
+      }
+      return `Creates ${plural(activeLibs.length, 'new project')} — one for each selected Zotero library, with its collections inside.`;
+    }
+
+    if (mode === 'per-collection') {
+      const unfiledBatches = includeUnfiled ? activeLibs.filter((l) => l.unfiledCount > 0).length : 0;
+      const unfiledSuffix = unfiledBatches > 0 ? ', plus unfiled items' : '';
+      if (collectionGranularity === 'top-level') {
+        let rootCount = 0;
+        for (const lib of activeLibs) {
+          const byId = new Map(lib.collections.map((c) => [c.collectionId, c]));
+          const roots = new Set<number>();
+          for (const id of effectiveSelection.collectionIdsByLibrary[lib.libraryId] ?? []) {
+            let cur = byId.get(id);
+            const seen = new Set<number>();
+            while (cur && cur.parentCollectionId !== null && byId.has(cur.parentCollectionId) && !seen.has(cur.collectionId)) {
+              seen.add(cur.collectionId);
+              cur = byId.get(cur.parentCollectionId);
+            }
+            if (cur) roots.add(cur.collectionId);
+          }
+          rootCount += roots.size;
+        }
+        if (rootCount > 0) {
+          return `Creates a project for ${rootCount === 1 ? 'the selected top-level collection' : `each of ${plural(rootCount, 'top-level collection')}`} with subcollections nested inside${unfiledSuffix}.`;
+        }
+        if (unfiledBatches > 0) {
+          return `Creates ${plural(unfiledBatches, 'project')} for your unfiled items since no collections are selected.`;
+        }
+        return 'Creates a separate project for each top-level collection, with subcollections nested inside.';
+      }
+      const colCount = activeLibs.reduce((sum, lib) => sum + selectedColCount(lib.libraryId), 0);
+      if (colCount > 0) {
+        return `Creates a flat project for ${colCount === 1 ? 'the selected collection' : `each of ${plural(colCount, 'selected collection')}`}${unfiledSuffix}.`;
+      }
+      if (unfiledBatches > 0) {
+        return `Creates ${plural(unfiledBatches, 'project')} for your unfiled items since no collections are selected.`;
+      }
+      return 'Creates a separate flat project for every selected collection and subcollection.';
+    }
+
+    if (mode === 'monoproject') {
+      const name = monoprojectName.trim() || 'Zotero Library';
+      if (activeLibs.length > 1) {
+        return `Combines all ${activeLibs.length} selected libraries into one “${name}” project, grouped under top-level collections.`;
+      }
+      const hasCols = activeLibs.some((lib) => selectedColCount(lib.libraryId) > 0);
+      return hasCols
+        ? `Imports everything selected into a single “${name}” project, keeping its collection hierarchy.`
+        : `Imports everything selected into a single “${name}” project.`;
+    }
+
+    const activeName = workbench.snapshot?.project.meta.name;
+    const target = activeName ? `“${activeName}”` : 'the open project';
+    const dupClause =
+      duplicatePolicy === 'skip'
+        ? 'skipping existing duplicates'
+        : duplicatePolicy === 'merge'
+          ? 'merging metadata and notes into existing duplicates'
+          : 'keeping duplicates as separate entries';
+    return `Adds selected items and collections into ${target}, ${dupClause}.`;
+  });
+
   async function startImport() {
     if (!inspection || !canImport) return;
     const current = session;
@@ -567,6 +644,7 @@
 
       <div class="grid gap-1.5">
         <SegmentedControl label="Import mode" bind:value={mode} options={availableModes} />
+        <p class="text-xs text-muted-foreground">{modeDescription}</p>
         {#if mode === 'per-collection'}
           <div class="flex items-center gap-2 text-xs">
             <span class="text-muted-foreground">Projects for</span>
