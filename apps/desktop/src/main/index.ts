@@ -417,6 +417,9 @@ if (!app.requestSingleInstanceLock()) {
         },
         onNoteUpdated: (event) =>
           mainWindow?.webContents.send(NOTE_UPDATED, event),
+        onTypstFilesCreated: (projectId, root, paths) => {
+          void lsp.invalidateFiles(projectId, root, paths).catch(console.warn);
+        },
       });
       const sync = new SyncService({
         manager: projects,

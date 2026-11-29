@@ -160,6 +160,11 @@ interface ProjectManagerOptions {
   dnsLookup?: DnsLookup;
   onProjectUpdated?: (event: ProjectUpdatedEvent) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
+  onTypstFilesCreated?: (
+    projectId: string,
+    projectPath: string,
+    absolutePaths: string[],
+  ) => void;
 }
 
 const now = () => new Date().toISOString();
@@ -5920,6 +5925,11 @@ export class ProjectManager {
           created: true,
         });
       }
+      this.options.onTypstFilesCreated?.(
+        project.data.meta.id,
+        project.path,
+        files.map(({ path }) => path),
+      );
       await this.notifyTypstUpdated(project);
       return this.typstSummary(project, path);
     });

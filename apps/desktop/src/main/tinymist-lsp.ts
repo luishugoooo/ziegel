@@ -453,6 +453,27 @@ export class TinymistLspService {
     return pending;
   }
 
+  async invalidateFiles(
+    projectId: string,
+    root: string,
+    absolutePaths: string[],
+  ) {
+    if (this.project?.id !== projectId || this.project.root !== resolve(root))
+      return;
+    await this.updateDocuments(async (project) => {
+      if (this.project !== project || !project.connection) return;
+      const connection = await this.connect(project);
+      if (this.project !== project || project.connection !== connection) return;
+      // Drop cached filesystem entries so Tinymist rereads the committed files.
+      // A dependency watcher can miss files recreated inside a deleted folder.
+      await connection.request('tinymist/fsChange', {
+        inserts: [],
+        removes: absolutePaths.map((path) => pathToFileURL(path).href),
+        isSync: false,
+      });
+    });
+  }
+
   async openDocument(path: string, text: string, version: number) {
     return this.updateDocuments(async (project) => {
       const { uri } = await this.file(path, project);

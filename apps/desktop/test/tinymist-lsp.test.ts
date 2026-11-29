@@ -10,8 +10,13 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { ProjectManager } from '../src/main/project-manager';
 import { LspFramer, TinymistLspService } from '../src/main/tinymist-lsp';
 import { TinymistPreviewProxy } from '../src/main/tinymist-preview-proxy';
+import {
+  createDefaultTemplateOptions,
+  generateTypstTemplateFiles,
+} from '../src/renderer/src/components/typst/typst-template';
 import type {
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
@@ -396,6 +401,76 @@ test.skipIf(!existsSync(bundled))(
       await lsp.killPreview(main);
     }
     expect((await fetch(preview.url)).status).toBe(404);
+  },
+  15_000,
+);
+
+test.skipIf(!existsSync(bundled))(
+  'previews a template after deleting and recreating its component folder',
+  async () => {
+    const projects = new ProjectManager({
+      registryDir: join(root, 'registry'),
+      onTypstFilesCreated: (projectId, path, paths) => {
+        void lsp.invalidateFiles(projectId, path, paths).catch(console.warn);
+      },
+    });
+    const { path, project } = await projects.createProject(
+      join(root, 'paper'),
+      'Paper',
+    );
+    await lsp.ensureProject(project.meta.id, path);
+    const { content, components } = generateTypstTemplateFiles(
+      main,
+      createDefaultTemplateOptions({ title: 'Paper', bibliography: false }),
+    );
+    const expectPreviewDocument = async () => {
+      const { url } = await lsp.startPreview(main);
+      const ws = new WebSocket(url.replace(/^http:/, 'ws:'));
+      ws.binaryType = 'arraybuffer';
+      let rendered = false;
+      ws.addEventListener('open', () => ws.send('current'), { once: true });
+      ws.addEventListener('message', ({ data }) => {
+        if (data instanceof ArrayBuffer) {
+          const prefix = Buffer.from(data, 0, Math.min(data.byteLength, 8));
+          rendered ||= /^(new,|diff-v1,)/.test(prefix.toString());
+        }
+      });
+      try {
+        await waitForCount(() => Number(rendered), 1);
+      } finally {
+        ws.close();
+      }
+    };
+
+    try {
+      await projects.createTypstFile(main, content, components);
+      await lsp.openDocument(main, content, 1);
+      await expectPreviewDocument();
+
+      await projects.deleteTypstFile('typst/components');
+      await waitForCount(
+        () =>
+          Number(
+            diagnostics.some(
+              (event) =>
+                event.path === main &&
+                event.diagnostics.some(({ message }) =>
+                  message.includes('file not found'),
+                ),
+            ),
+          ),
+        1,
+      );
+      await projects.deleteTypstFile(main);
+      await lsp.killPreview(main);
+      await lsp.closeDocument(main);
+
+      await projects.createTypstFile(main, content, components);
+      await lsp.openDocument(main, content, 1);
+      await expectPreviewDocument();
+    } finally {
+      await projects.closeProject();
+    }
   },
   15_000,
 );
