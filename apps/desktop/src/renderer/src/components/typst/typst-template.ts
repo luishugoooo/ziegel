@@ -13,6 +13,10 @@ export type PageNumbering =
   | 'top-right'
   | 'x-of-y';
 
+export type PageNumberingStart = 'first-page' | 'after-title' | 'main-text';
+
+export type FirstPageNumber = 'one' | 'count-earlier' | 'custom';
+
 export type HeadingNumbering = 'none' | '1.1' | '1.' | 'I.A.';
 
 export type PaperSize = 'a4' | 'us-letter';
@@ -88,6 +92,10 @@ export interface TypstTemplateOptions {
   justify: boolean;
   firstLineIndent: boolean;
   pageNumbering: PageNumbering;
+  pageNumberingStart: PageNumberingStart;
+  firstPageNumber: FirstPageNumber;
+  customPageNumber: string;
+  romanFrontMatter: boolean;
   headingNumbering: HeadingNumbering;
 }
 
@@ -127,10 +135,10 @@ export const CITATION_STYLE_OPTIONS: SelectOption<CitationStyle>[] = [
 ];
 
 export const PAGE_NUMBERING_OPTIONS: SelectOption<PageNumbering>[] = [
-  { value: 'bottom-center', label: 'Bottom center (1)' },
-  { value: 'bottom-right', label: 'Bottom right (1)' },
-  { value: 'top-right', label: 'Top right (1)' },
-  { value: 'x-of-y', label: 'Page of total (1 / N)' },
+  { value: 'bottom-center', label: 'Bottom center' },
+  { value: 'bottom-right', label: 'Bottom right' },
+  { value: 'top-right', label: 'Top right' },
+  { value: 'x-of-y', label: 'Bottom center (1 / N)' },
   { value: 'none', label: 'None' },
 ];
 
@@ -200,6 +208,10 @@ type PresetSettings = Pick<
   | 'justify'
   | 'firstLineIndent'
   | 'pageNumbering'
+  | 'pageNumberingStart'
+  | 'firstPageNumber'
+  | 'customPageNumber'
+  | 'romanFrontMatter'
   | 'headingNumbering'
 >;
 
@@ -225,6 +237,10 @@ const BASE_PRESET: PresetSettings = {
   justify: true,
   firstLineIndent: false,
   pageNumbering: 'bottom-center',
+  pageNumberingStart: 'first-page',
+  firstPageNumber: 'one',
+  customPageNumber: '1',
+  romanFrontMatter: false,
   headingNumbering: 'none',
 };
 
@@ -239,6 +255,7 @@ export const TEMPLATE_PRESETS: TemplatePreset[] = [
       toc: true,
       runningHeader: true,
       pageNumbering: 'bottom-right',
+      pageNumberingStart: 'main-text',
       headingNumbering: '1.1',
     },
   },
@@ -517,6 +534,74 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
   },
 };
 
+function pageNumberingStartOptions(
+  options: TypstTemplateOptions,
+): SelectOption<PageNumberingStart>[] {
+  const starts: SelectOption<PageNumberingStart>[] = [
+    { value: 'first-page', label: 'First page' },
+  ];
+  if (options.titleLayout === 'page') {
+    starts.push({ value: 'after-title', label: 'After title page' });
+  }
+  if (options.titleLayout === 'page' || options.abstract || options.toc) {
+    const locale = LOCALES[options.language] ?? LOCALES.en;
+    starts.push({
+      value: 'main-text',
+      label:
+        options.starterSections === 'none'
+          ? 'Main text'
+          : locale.sections.intro,
+    });
+  }
+  return starts;
+}
+
+function validCustomPageNumber(value: string): boolean {
+  const number = Number(value);
+  return /^[0-9]+$/.test(value) && Number.isSafeInteger(number) && number > 0;
+}
+
+export function resolvePageNumbering(options: TypstTemplateOptions) {
+  const starts = pageNumberingStartOptions(options);
+  const start =
+    starts.find(({ value }) => value === options.pageNumberingStart) ??
+    starts[0];
+  const enabled = options.pageNumbering !== 'none';
+  const romanAvailable =
+    start.value === 'main-text' && (options.toc || options.abstract);
+  const roman = romanAvailable && options.romanFrontMatter;
+  const customValid = validCustomPageNumber(options.customPageNumber);
+  const firstNumber =
+    options.firstPageNumber === 'custom' && customValid
+      ? Number(options.customPageNumber)
+      : 1;
+  const countEarlier =
+    start.value !== 'first-page' && options.firstPageNumber === 'count-earlier';
+
+  const summary = [
+    start.value !== 'first-page' &&
+      options.titleLayout === 'page' &&
+      'Title page · hidden',
+    start.value === 'main-text' &&
+      (options.toc || options.abstract) &&
+      `Front matter · ${roman ? 'i, ii, …' : 'hidden'}`,
+    `${start.label} · ${countEarlier ? 'counts earlier pages' : firstNumber}`,
+  ]
+    .filter(Boolean)
+    .join('  |  ');
+
+  return {
+    starts,
+    start: start.value,
+    romanAvailable,
+    roman,
+    firstNumber,
+    countEarlier,
+    summary,
+    invalid: enabled && options.firstPageNumber === 'custom' && !customValid,
+  };
+}
+
 export function createDefaultTemplateOptions(
   overrides: Partial<TypstTemplateOptions> = {},
 ): TypstTemplateOptions {
@@ -591,12 +676,9 @@ export function escapeTypstContent(value: string): string {
     .replace(/^([=+-])(?=\s|$)/, '\\$1');
 }
 
-const PAGE_NUMBERING_ARGS: Record<PageNumbering, string[]> = {
-  none: [],
-  'bottom-center': ['numbering: "1"'],
-  'bottom-right': ['numbering: "1"', 'number-align: bottom + right'],
-  'top-right': ['numbering: "1"', 'number-align: top + right'],
-  'x-of-y': ['numbering: "1 / 1"'],
+const PAGE_NUMBER_ALIGN: Partial<Record<PageNumbering, string>> = {
+  'bottom-right': 'bottom + right',
+  'top-right': 'top + right',
 };
 
 const STARTER_SECTION_KEYS: Record<
@@ -609,33 +691,63 @@ const STARTER_SECTION_KEYS: Record<
   research: ['intro', 'methods', 'results', 'discussion'],
 };
 
-function formatPageRule(options: TypstTemplateOptions, title: string): string {
-  const args = [
-    `paper: "${options.paperSize}"`,
-    `margin: ${options.margin}`,
-    ...PAGE_NUMBERING_ARGS[options.pageNumbering],
-  ];
+type PageNumberStyle = 'hidden' | 'roman' | 'decimal';
 
-  if (options.runningHeader) {
-    const headerTitle = `text(size: 9pt, fill: luma(120))[${title}]`;
-    const isPage = options.titleLayout === 'page';
-    if (options.pageNumbering === 'top-right') {
-      const titleSlot = isPage
-        ? headerTitle
-        : `if counter(page).get().first() > 1 { ${headerTitle} }`;
-      args.push(
-        `header: context grid(\n    columns: (1fr, auto),\n    ${titleSlot},\n    counter(page).display(),\n  )`,
-      );
-    } else {
-      args.push(
-        isPage
-          ? `header: align(right, ${headerTitle})`
-          : `header: context if counter(page).get().first() > 1 {\n    align(right, ${headerTitle})\n  }`,
-      );
-    }
+function formatPageNumbering(
+  options: TypstTemplateOptions,
+  title: string,
+  style: PageNumberStyle,
+  anchor?: string,
+): string[] {
+  const args = [];
+  const visible = style !== 'hidden' && options.pageNumbering !== 'none';
+  const pattern =
+    style === 'roman'
+      ? 'i'
+      : options.pageNumbering === 'x-of-y'
+        ? '1 / 1'
+        : '1';
+  if (visible) {
+    args.push(`numbering: "${pattern}"`);
+    const align = PAGE_NUMBER_ALIGN[options.pageNumbering];
+    if (align) args.push(`number-align: ${align}`);
   }
 
-  return args.length <= 3 && !options.runningHeader
+  const headerTitle = `text(size: 9pt, fill: luma(120))[${title}]`;
+  if (
+    visible &&
+    options.pageNumbering === 'top-right' &&
+    (anchor || options.runningHeader)
+  ) {
+    const number = anchor
+      ? `if start != none and start.location().page() == here().page() {\n      numbering("${pattern}", counter(page).at(start.location()).first())\n    } else {\n      counter(page).display()\n    }`
+      : 'counter(page).display()';
+    const header = options.runningHeader
+      ? `grid(\n      columns: (1fr, auto),\n      if here().page() > 1 { ${headerTitle} },\n      number,\n    )`
+      : 'align(right, number)';
+    args.push(
+      `header: context {\n${anchor ? `    let start = query(<${anchor}>).first(default: none)\n` : ''}    let number = ${number}\n    ${header}\n  }`,
+    );
+  } else if (options.runningHeader) {
+    args.push(
+      `header: context if here().page() > 1 {\n    align(right, ${headerTitle})\n  }`,
+    );
+  }
+  return args;
+}
+
+function formatPageReset(number: number | 'physical', anchor?: string): string {
+  const reset =
+    number === 'physical'
+      ? '#context counter(page).update(here().page())'
+      : `#counter(page).update(${number})`;
+  // Headers are placed before the counter update. The anchor lets them read
+  // the number at the start of the content on the reset page.
+  return anchor ? `${reset}\n#metadata(none) <${anchor}>` : reset;
+}
+
+function formatPageRule(args: string[]): string {
+  return args.length <= 3 && !args.some((arg) => arg.includes('\n'))
     ? `#set page(${args.join(', ')})`
     : `#set page(\n  ${args.join(',\n  ')},\n)`;
 }
@@ -663,10 +775,14 @@ function formatTitlePage(
   options: TypstTemplateOptions,
   info: TemplateMetadata,
   locale: LocaleStrings,
+  numbered: boolean,
 ): string {
   const pageArgs = [
-    options.pageNumbering !== 'none' && 'numbering: none',
-    options.runningHeader && 'header: none',
+    !numbered && options.pageNumbering !== 'none' && 'numbering: none',
+    numbered && options.runningHeader && 'header: auto',
+    !numbered &&
+      (options.runningHeader || options.pageNumbering === 'top-right') &&
+      'header: none',
   ].filter(Boolean);
   const pageHeader = pageArgs.length
     ? `#page(${pageArgs.join(', ')})[`
@@ -705,10 +821,7 @@ function formatTitlePage(
     );
   }
 
-  return [
-    `${pageHeader}\n${inner.join('\n\n')}\n]`,
-    ...(options.pageNumbering !== 'none' ? ['#counter(page).update(1)'] : []),
-  ].join('\n');
+  return `${pageHeader}\n${inner.join('\n\n')}\n]`;
 }
 
 function formatInlineTitle(
@@ -775,6 +888,34 @@ function templateParts(
   locale: LocaleStrings,
   info: TemplateMetadata,
 ) {
+  const numbering = resolvePageNumbering(options);
+  const numbered = options.pageNumbering !== 'none';
+  const startsAfterTitle = numbered && numbering.start === 'after-title';
+  const startsAtMain = numbered && numbering.start === 'main-text';
+  const coverNumbered = numbered && numbering.start === 'first-page';
+  const initialStyle = startsAtMain
+    ? numbering.roman
+      ? 'roman'
+      : 'hidden'
+    : 'decimal';
+  const afterTitleNumber =
+    startsAfterTitle && !numbering.countEarlier
+      ? numbering.firstNumber
+      : startsAtMain && numbering.roman && options.titleLayout === 'page'
+        ? 1
+        : undefined;
+  const resetOnFirstPage = coverNumbered && numbering.firstNumber !== 1;
+  const resetAtMain =
+    startsAtMain && (!numbering.countEarlier || numbering.roman);
+  const topRight = options.pageNumbering === 'top-right';
+  const initialAnchor =
+    topRight &&
+    (afterTitleNumber !== undefined ||
+      (resetOnFirstPage && options.titleLayout === 'inline'))
+      ? 'ziegel-page-numbering-start'
+      : undefined;
+  const mainAnchor =
+    topRight && resetAtMain ? 'ziegel-main-numbering-start' : undefined;
   const textArgs = [
     options.font === 'new-computer-modern' && 'font: "New Computer Modern"',
     `lang: "${options.language}"`,
@@ -789,13 +930,20 @@ function templateParts(
   ].filter(Boolean);
 
   const layout = [
-    formatPageRule(options, info.title),
+    formatPageRule([
+      `paper: "${options.paperSize}"`,
+      `margin: ${options.margin}`,
+      ...formatPageNumbering(options, info.title, initialStyle, initialAnchor),
+    ]),
     `#set text(${textArgs.join(', ')})`,
     parArgs.length ? `#set par(${parArgs.join(', ')})` : '',
     options.headingNumbering !== 'none'
       ? `#set heading(numbering: "${options.headingNumbering}")`
       : '',
     !options.bibliography ? `#set cite(style: "${options.citationStyle}")` : '',
+    resetOnFirstPage
+      ? formatPageReset(numbering.firstNumber, initialAnchor)
+      : '',
   ].filter(Boolean);
 
   const titleInfo =
@@ -804,24 +952,29 @@ function templateParts(
       : info;
   const titleBlock =
     options.titleLayout === 'page'
-      ? formatTitlePage(options, titleInfo, locale)
+      ? formatTitlePage(options, titleInfo, locale, coverNumbered)
       : formatInlineTitle(titleInfo, locale);
 
   const blocks: string[] = [];
 
+  if (afterTitleNumber !== undefined) {
+    blocks.push(formatPageReset(afterTitleNumber, initialAnchor));
+  }
+
   if (options.toc) {
-    blocks.push(
-      [
-        '#outline(indent: auto)',
-        ...(options.titleLayout === 'page'
-          ? ['#pagebreak()']
-          : options.abstract ||
-              options.starterSections !== 'none' ||
-              options.bibliography
-            ? ['', '#v(1.5em)']
-            : []),
-      ].join('\n'),
-    );
+    const outline = ['#outline(indent: auto)'];
+    if (!startsAtMain || options.abstract) {
+      if (options.titleLayout === 'page') {
+        outline.push('#pagebreak(weak: true)');
+      } else if (
+        options.abstract ||
+        options.starterSections !== 'none' ||
+        options.bibliography
+      ) {
+        outline.push('', '#v(1.5em)');
+      }
+    }
+    blocks.push(outline.join('\n'));
   }
 
   if (options.abstract) {
@@ -835,6 +988,26 @@ function templateParts(
         `// ${locale.abstractComment}`,
       ].join('\n'),
     );
+  }
+
+  if (startsAtMain) {
+    const mainNumbering = [
+      formatPageRule(
+        formatPageNumbering(options, info.title, 'decimal', mainAnchor),
+      ),
+    ];
+    if (resetAtMain) {
+      mainNumbering.push(
+        formatPageReset(
+          numbering.countEarlier ? 'physical' : numbering.firstNumber,
+          mainAnchor,
+        ),
+      );
+    }
+    if (options.starterSections === 'none') {
+      mainNumbering.push('// Write your main text here.');
+    }
+    blocks.push(mainNumbering.join('\n'));
   }
 
   const sections = STARTER_SECTION_KEYS[options.starterSections].map(

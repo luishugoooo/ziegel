@@ -16,6 +16,7 @@ import {
   normalizeTypstFilePath,
   suggestTypstFileName,
   TEMPLATE_PRESETS,
+  type TypstTemplateOptions,
 } from '../src/renderer/src/components/typst/typst-template';
 
 const bundled = resolve(
@@ -93,6 +94,7 @@ describe('typst-template generator', () => {
         abstract: true,
         toc: true,
         pageNumbering: 'bottom-right',
+        pageNumberingStart: 'after-title',
         headingNumbering: '1.1',
         runningHeader: true,
         language: 'de',
@@ -116,7 +118,7 @@ describe('typst-template generator', () => {
     expect(code).toContain('[*Datum*], [Fall 2026],');
     expect(code).toContain('#counter(page).update(1)');
     expect(code).toContain(
-      '#outline(indent: auto)\n#pagebreak()\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n\n= Einleitung',
+      '#outline(indent: auto)\n#pagebreak(weak: true)\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n\n= Einleitung',
     );
     expect(code).toContain(
       '#bibliography("../references.bib", style: "chicago-author-date")',
@@ -240,6 +242,15 @@ describe('typst-template compilation with bundled Tinymist', () => {
     path = 'typst/main.typ',
     components: { path: string; content: string }[] = [],
   ) {
+    return (await exportTemplate(code, bib, path, components)).result;
+  }
+
+  async function exportTemplate(
+    code: string,
+    bib: string,
+    path: string,
+    components: { path: string; content: string }[],
+  ) {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'ziegel-template-compile-')),
     );
@@ -251,12 +262,129 @@ describe('typst-template compilation with bundled Tinymist', () => {
       await writeFile(absolute, file.content);
     }
     const service = new TypstService();
+    const pdfPath = join(root, 'out.pdf');
     try {
-      return await service.exportPdf(root, path, join(root, 'out.pdf'));
+      const result = await service.exportPdf(root, path, pdfPath);
+      return { result, pdfPath };
     } finally {
       service.dispose();
     }
   }
+
+  async function templatePageText(
+    options: TypstTemplateOptions,
+    edit: (code: string) => string = (code) => code,
+  ) {
+    const path = 'typst/main.typ';
+    const { content, components } = generateTypstTemplateFiles(path, options);
+    const { result, pdfPath } = await exportTemplate(
+      edit(content),
+      '',
+      path,
+      components,
+    );
+    expect(result).toEqual({ success: true, diagnostics: [] });
+
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = getDocument({
+      data: new Uint8Array(await Bun.file(pdfPath).arrayBuffer()),
+    });
+    try {
+      const pdf = await task.promise;
+      return await Promise.all(
+        Array.from({ length: pdf.numPages }, async (_, index) => {
+          const page = await pdf.getPage(index + 1);
+          const content = await page.getTextContent();
+          return content.items.flatMap((item) =>
+            'str' in item && item.str.trim() ? [item.str.trim()] : [],
+          );
+        }),
+      );
+    } finally {
+      await task.destroy();
+    }
+  }
+
+  test.skipIf(!existsSync(bundled))(
+    'keeps the introduction at page 1 when the table of contents spans multiple pages',
+    async () => {
+      const termPaper = applyTemplatePreset(
+        createDefaultTemplateOptions({ title: 'Numbering example' }),
+        'term-paper',
+      );
+      const options: TypstTemplateOptions = {
+        ...termPaper,
+        abstract: true,
+        bibliography: false,
+        pageNumbering: 'top-right',
+        headingNumbering: 'none',
+        romanFrontMatter: true,
+      };
+      const pages = await templatePageText(options, (code) =>
+        code.replace(
+          '= Introduction',
+          '= Introduction\n\nINTRODUCTION BODY\n\n' +
+            Array.from(
+              { length: 75 },
+              (_, index) => `== Topic ${index + 1}`,
+            ).join('\n\n'),
+        ),
+      );
+      const mainPage = pages.findIndex((page) =>
+        page.includes('INTRODUCTION BODY'),
+      );
+      expect(mainPage).toBeGreaterThan(2);
+      expect(pages[0]).toContain('Numbering example');
+      expect(pages[0]).not.toContain('1');
+      expect(pages[1]).toContain('i');
+      expect(pages[2]).toContain('ii');
+      expect(pages[mainPage - 1]).toContain('Abstract');
+      const introduction = pages[1].indexOf('Introduction');
+      expect(introduction).toBeGreaterThan(-1);
+      expect(pages[1][introduction + 2]).toBe('1');
+      expect(pages[mainPage].slice(0, 2)).toEqual(['Numbering example', '1']);
+    },
+  );
+
+  test.skipIf(!existsSync(bundled))(
+    'prints the chosen first number, including physical page counts after Roman front matter',
+    async () => {
+      const base = createDefaultTemplateOptions({
+        title: 'Numbering example',
+        titleLayout: 'page',
+        toc: true,
+        starterSections: 'minimal',
+        bibliography: false,
+        splitComponents: false,
+      });
+      const apa = applyTemplatePreset(base, 'apa');
+      const apaPages = await templatePageText({ ...apa, bibliography: false });
+      expect(apaPages[0][0]).toBe('1');
+
+      const customPages = await templatePageText({
+        ...base,
+        pageNumberingStart: 'after-title',
+        firstPageNumber: 'custom',
+        customPageNumber: '7',
+      });
+      expect(customPages.map((page) => page.at(-1)).slice(1)).toEqual([
+        '7',
+        '8',
+      ]);
+
+      const countedPages = await templatePageText({
+        ...base,
+        pageNumbering: 'x-of-y',
+        pageNumberingStart: 'main-text',
+        romanFrontMatter: true,
+        firstPageNumber: 'count-earlier',
+      });
+      expect(countedPages.map((page) => page.at(-1)).slice(1)).toEqual([
+        'i',
+        '3 / 3',
+      ]);
+    },
+  );
 
   test.skipIf(!existsSync(bundled))(
     'compiles every preset cleanly with zero diagnostics',
@@ -357,5 +485,6 @@ describe('typst-template compilation with bundled Tinymist', () => {
         expect(result).toEqual({ success: true, diagnostics: [] });
       }
     },
+    15_000,
   );
 });

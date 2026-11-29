@@ -24,6 +24,7 @@
     normalizeTypstFilePath,
     PAGE_NUMBERING_OPTIONS,
     PAPER_SIZE_OPTIONS,
+    resolvePageNumbering,
     type SelectOption,
     STARTER_SECTION_OPTIONS,
     saveTemplateDefaults,
@@ -52,6 +53,14 @@
   let generated = $derived(generateTypstTemplateFiles(resolvedPath, options));
   let lineCount = $derived(generated.content.trimEnd().split('\n').length);
   let highlightedTokens = $derived(tokenizeTypst(generated.content.trimEnd()));
+  let numbering = $derived(resolvePageNumbering(options));
+  let firstNumberOptions = $derived([
+    { value: 'one', label: 'Start at 1' },
+    ...(numbering.start === 'first-page'
+      ? []
+      : [{ value: 'count-earlier', label: 'Count earlier pages' }]),
+    { value: 'custom', label: 'Enter a number' },
+  ]);
 
   let activePreset = $derived.by<TemplatePresetId | null>(() => {
     const match = TEMPLATE_PRESETS.find((preset) =>
@@ -96,7 +105,7 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !fileName.trim()) return;
+    if (busy || !fileName.trim() || numbering.invalid) return;
     const current = session;
     const targetPath = resolvedPath;
     const { content, components } = generated;
@@ -160,7 +169,6 @@
     key:
       | 'language'
       | 'citationStyle'
-      | 'pageNumbering'
       | 'headingNumbering'
       | 'paperSize'
       | 'margin'
@@ -172,7 +180,6 @@
   }[] = [
     { key: 'language', label: 'Language', items: LANGUAGE_OPTIONS },
     { key: 'citationStyle', label: 'Citation style', items: CITATION_STYLE_OPTIONS },
-    { key: 'pageNumbering', label: 'Page numbering', items: PAGE_NUMBERING_OPTIONS },
     { key: 'headingNumbering', label: 'Heading numbering', items: HEADING_NUMBERING_OPTIONS },
     { key: 'paperSize', label: 'Paper size', items: PAPER_SIZE_OPTIONS },
     { key: 'margin', label: 'Margins', items: MARGIN_OPTIONS },
@@ -291,6 +298,69 @@
           </div>
         </section>
 
+        <section aria-label="Page numbers" class="grid gap-2.5 border-t pt-3">
+          <h3 class={sectionTitle}>Page numbers</h3>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="grid gap-1">
+              <span class={labelClass}>Placement</span>
+              <Select label="Page number placement" bind:value={options.pageNumbering} options={PAGE_NUMBERING_OPTIONS} disabled={busy} />
+            </div>
+            {#if options.pageNumbering !== 'none'}
+              {#if numbering.starts.length > 1}
+                <div class="grid gap-1">
+                  <span class={labelClass}>Start showing numbers</span>
+                  <Select
+                    label="Start showing numbers"
+                    value={numbering.start}
+                    onValueChange={(value) => {
+                      const start = numbering.starts.find((item) => item.value === value);
+                      if (start) options.pageNumberingStart = start.value;
+                    }}
+                    options={numbering.starts}
+                    disabled={busy}
+                  />
+                </div>
+              {/if}
+              <div class="grid gap-1">
+                <span class={labelClass}>First number shown</span>
+                <Select
+                  label="First number shown"
+                  value={options.firstPageNumber === 'count-earlier' && numbering.start === 'first-page' ? 'one' : options.firstPageNumber}
+                  onValueChange={(value) => {
+                    if (value === 'one' || value === 'count-earlier' || value === 'custom') options.firstPageNumber = value;
+                  }}
+                  options={firstNumberOptions}
+                  disabled={busy}
+                />
+              </div>
+              {#if options.firstPageNumber === 'custom'}
+                <label class="grid gap-1">
+                  <span class={labelClass}>Starting number</span>
+                  <Input
+                    inputmode="numeric"
+                    bind:value={options.customPageNumber}
+                    aria-invalid={numbering.invalid}
+                    aria-describedby={numbering.invalid ? 'template-page-number-preview' : undefined}
+                    disabled={busy}
+                  />
+                </label>
+              {/if}
+            {/if}
+          </div>
+          {#if options.pageNumbering !== 'none'}
+            {#if numbering.romanAvailable}
+              <Checkbox label="Roman numerals before main text" bind:checked={options.romanFrontMatter} disabled={busy} />
+            {/if}
+            <p
+              id="template-page-number-preview"
+              aria-live="polite"
+              class={cn('text-xs', numbering.invalid ? 'text-destructive' : 'text-muted-foreground')}
+            >
+              {numbering.invalid ? 'Enter a positive whole page number.' : numbering.summary}
+            </p>
+          {/if}
+        </section>
+
         <section aria-label="Formatting and citations" class="grid gap-2.5 border-t pt-3 pb-1">
           <h3 class={sectionTitle}>Formatting & citations</h3>
           <div class="grid grid-cols-2 gap-2">
@@ -330,7 +400,7 @@
         <Button variant="outline" disabled={busy} onclick={() => { open = false; }}>
           Cancel
         </Button>
-        <Button type="submit" variant="default" disabled={busy || !fileName.trim()}>
+        <Button type="submit" variant="default" disabled={busy || !fileName.trim() || numbering.invalid}>
           {busy ? 'Creating…' : 'Create template'}
         </Button>
       </div>
