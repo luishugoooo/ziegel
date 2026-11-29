@@ -369,7 +369,7 @@
   });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Text selection stays native. References and figures are also available in the side panel.) -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (References and figures are also available in the side panel.) -->
 <div
   class="pdf-page relative isolate shrink-0 bg-ziegel-paper shadow-paper"
   class:draw-active={drawMode}
@@ -468,7 +468,7 @@
           {/key}
         {/if}
       </div>
-      <div class="textLayer" bind:this={text}></div>
+      <div class="textLayer" bind:this={text} data-pdf-text-layer={rendered ? '' : undefined}></div>
       {#if freehandHighlights.some((h) => h.anchor.strokes?.some((s) => s.style === 'pen')) || (draftPoints.length > 0 && drawStyle === 'pen')}
         <div class="ink-layer">
           <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>

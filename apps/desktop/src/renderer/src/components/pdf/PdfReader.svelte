@@ -6,7 +6,7 @@
 <script lang="ts">
   import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
+  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, WholeWord, X } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
   import {
@@ -22,6 +22,7 @@
   import PdfPage from './PdfPage.svelte';
   import { cachedPdfPageLabels, cachePdfPageLabels, openPdfDocument } from './pdf-document';
   import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { selectPdfText } from './pdf-text-selection';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -88,6 +89,7 @@
   let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
   let color = $state<HighlightColor>('amber');
   let autoHighlight = $state(false);
+  let wholeWords = $state(true);
   let drawMode = $state(false);
   let drawStyle = $state<FreehandTool>('highlighter');
   let freehandTempSeq = 0;
@@ -1023,6 +1025,7 @@
 
   function closeOutside(event: PointerEvent) {
     if (!(event.target instanceof Node)) return;
+    if (event.button === 0 && scroll?.contains(event.target)) clearTimeout(selectTimer);
     if (peek && !peekElement?.contains(event.target)) closePeek();
     const inPopup =
       event.target instanceof Element &&
@@ -1040,6 +1043,11 @@
     popup = undefined;
     composer = false;
     showCitedRefs = false;
+  }
+
+  function startTextDrag() {
+    if (composer) saveComment();
+    dismiss();
   }
 
   function openHighlight(highlight: PdfAnchoredHighlight, anchor: ReaderAnchor) {
@@ -1093,7 +1101,8 @@
       const clientRects = range.getClientRects();
       const rects = normalizedRects(clientRects, startPage.getBoundingClientRect()).map((rect) => rotateRect(rect, -rotation));
       const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
-      const anchor = clientRects[forward ? clientRects.length - 1 : 0];
+      const visibleRects = Array.from(clientRects).filter((rect) => rect.width > 0 && rect.height > 0);
+      const anchor = forward ? visibleRects.at(-1) : visibleRects[0];
       if (!rects.length || !anchor) return;
       composer = false;
       const number = Number(startPage.dataset.pdfPage);
@@ -1443,6 +1452,7 @@
             <span class="swatch size-3" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
           </button>
         {/each}
+        <button type="button" class={icon} title="Select whole words" aria-label="Select whole words" aria-pressed={wholeWords} class:bg-accent={wholeWords} onclick={() => { wholeWords = !wholeWords; }}><WholeWord size={14} /></button>
         <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; if (autoHighlight) drawMode = false; }}><Highlighter size={14} /></button>
         <button
           type="button"
@@ -1653,7 +1663,7 @@
         </aside>
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
-      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto [overflow-anchor:none] bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll}>
+      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto [overflow-anchor:none] bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll} use:selectPdfText={{ wholeWords, disabled: drawMode, onDragStart: startTextDrag }}>
         {#if loadError}
           <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
         {:else if !pages.length}

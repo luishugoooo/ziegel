@@ -507,6 +507,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
   - Center: page input `w-10 h-6 text-center text-xs tabular-nums rounded-sm border-input`, followed by `/ 34` (`text-xs text-muted-foreground`). Then zoom: `minus` · `110%` button (`text-xs tabular-nums w-12`; its menu offers Fit width, Fit page, 50–400%) · `plus`.
   - Right:
     - 4 swatch buttons `size-5`, each with a `.hl-dot` 12px. The active one shows its outline.
+    - `whole-word` toggle (*Select whole words*), on by default. When off, drags select by character.
     - `highlighter` toggle (*Highlight on select*). When pressed it shows `bg-accent text-foreground`.
     - `search` (find bar).
     - `notebook-text` (*Linked note*). It opens or focuses the note in the sibling pane and appears pressed while that note is visible.
