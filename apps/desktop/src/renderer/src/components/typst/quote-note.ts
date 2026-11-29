@@ -6,15 +6,9 @@ import {
 import { Marked } from 'marked';
 import { tex2typst } from 'tex2typst';
 import { noteMathExtensions } from '../notes/note-math';
+import { escapeTypst, formatPageCitation } from './typst-markup';
 
-export function escapeTypst(text: string) {
-  return text
-    .replace(/[\\[\]#@$*_<>~`]/g, '\\$&')
-    .replace(/(?<!https?:)\/\/|\/(?=\\\*)/g, (marker) =>
-      marker === '//' ? '\\/\\/' : '\\/',
-    )
-    .replace(/^([^\S\r\n]*)(?=[=+\-/])/gm, '$1\\');
-}
+export { escapeTypst } from './typst-markup';
 
 const entities: Record<string, string> = {
   amp: '&',
@@ -48,12 +42,14 @@ export function formatQuote(
   source: SourceItem,
   highlight: SourceHighlight,
   block: boolean,
+  pageLabel?: string,
 ) {
   const passage = escapeTypst(highlight.text.trim().replace(/\s+/g, ' '));
   const page = highlightPage(highlight);
-  const reference = page
-    ? `@${source.citekey}[p. ${page}]`
-    : `@${source.citekey}`;
+  const reference = formatPageCitation(
+    source.citekey,
+    page ? (pageLabel ?? String(page)) : undefined,
+  );
   return block
     ? `#quote(block: true, attribution: [${reference}])[${passage}]`
     : `#quote[${passage}] ${reference}`;

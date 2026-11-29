@@ -19,6 +19,38 @@ export const zoomSteps = [
   50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
 ];
 
+export function pdfPageLabel(
+  page: number,
+  labels: readonly string[] | null | undefined,
+): string {
+  return labels?.[page - 1]?.trim().replace(/\s+/g, ' ') || String(page);
+}
+
+export function resolvePdfPageInput(
+  input: string,
+  page: number,
+  count: number,
+  labels: readonly string[] | null | undefined,
+): number | undefined {
+  const value = input.trim().replace(/\s+/g, ' ');
+  if (!value) return;
+  const physical = /^#(\d+)$/.exec(value);
+  if (!physical) {
+    if (value === pdfPageLabel(page, labels) && page <= count) return page;
+    const index =
+      labels?.findIndex(
+        (_, index) => pdfPageLabel(index + 1, labels) === value,
+      ) ?? -1;
+    if (index >= 0 && index < count) return index + 1;
+  }
+  const number = physical
+    ? Number(physical[1])
+    : /^\d+$/.test(value)
+      ? Number(value)
+      : NaN;
+  if (number >= 1 && number <= count) return number;
+}
+
 export function clampZoom(percent: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, percent));
 }

@@ -7,8 +7,7 @@
   import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, X } from 'lucide-svelte';
-  import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
-  import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+  import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
   import {
     createPdfPresenceClient,
@@ -16,12 +15,13 @@
   } from '../../lib/collab-codemirror';
   import { formatShortcut } from '../../lib/platform';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import { formatPageCitation } from '../typst/typst-markup';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
-  import { PdfImageDecoder } from './pdf-image-decoder';
-  import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { cachedPdfPageLabels, cachePdfPageLabels, openPdfDocument } from './pdf-document';
+  import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -42,7 +42,6 @@
   }
 
   let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
-  GlobalWorkerOptions.workerSrc = workerUrl;
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
@@ -59,6 +58,7 @@
   let scroll = $state<HTMLDivElement>();
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw<PDFPageProxy[]>([]);
+  let pageLabels = $state.raw<string[] | null>(null);
   let outline = $state.raw<Outline>([]);
   let loadError = $state('');
   let retry = $state(0);
@@ -67,6 +67,7 @@
   let pdfSha = $derived(source.attachment?.sha256);
   let pageNumber = $state(1);
   let pageInput = $state('1');
+  let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
   let width = $state(0);
   let height = $state(0);
   let paneWidth = 0;
@@ -347,10 +348,11 @@
     const id = sourceId;
     const path = pdfPath;
     // Annotation updates replace the source record without changing the PDF.
-    void pdfSha;
+    const sha = pdfSha;
     void retry;
     pdf = undefined;
     pages = [];
+    pageLabels = null;
     outline = [];
     textPages = [];
     matchIndex = 0;
@@ -378,9 +380,10 @@
         const bytes = await window.ziegel.sources.readPdf(id);
         if (stopped) return;
         if (!bytes) throw new Error('The attached PDF could not be read.');
-        task = getDocument({ data: bytes, disableWorkerRendering: true, BinaryDataFactory: PdfImageDecoder });
+        task = openPdfDocument(bytes);
         const document = await task.promise;
         if (stopped) return;
+        const labelsPromise = document.getPageLabels().catch(() => undefined);
         const result: PDFPageProxy[] = [];
         for (let start = 1; start <= document.numPages; start += 32) {
           const batch = await Promise.all(Array.from(
@@ -390,6 +393,11 @@
           if (stopped) return;
           result.push(...batch);
         }
+        const labels = await labelsPromise;
+        if (stopped) return;
+        if (sha && labels !== undefined) cachePdfPageLabels(sha, labels);
+        pageLabels = labels ?? null;
+        pageInput = labelForPage(1);
         pdf = document;
         pages = result;
         void document.getOutline().then((items) => {
@@ -584,6 +592,21 @@
     }
   }
 
+  function labelForPage(page: number) {
+    return pdfPageLabel(page, pageLabels);
+  }
+
+  function submitPageInput(event: SubmitEvent) {
+    event.preventDefault();
+    const page = resolvePdfPageInput(pageInput, pageNumber, pages.length, pageLabels);
+    if (page !== undefined) goTo(page);
+    pageInput = labelForPage(pageNumber);
+  }
+
+  function copyPassageCitation() {
+    if (popup) void writeClipboard(formatPageCitation(source.citekey, labelForPage(popup.passage.page)));
+  }
+
   function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>) {
     if (!scroll || !pages.length) return;
     const number = Math.max(1, Math.min(pages.length, page));
@@ -631,7 +654,7 @@
       behavior: animate && nearby && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
     });
     pageNumber = number;
-    pageInput = String(number);
+    pageInput = labelForPage(number);
     if (!hasTargetY) return;
     const nextRects = rects?.length
       ? rects
@@ -711,7 +734,7 @@
     const number = pageAt(scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28);
     if (pageNumber !== number) {
       pageNumber = number;
-      pageInput = String(number);
+      pageInput = labelForPage(number);
     }
   }
 
@@ -1356,9 +1379,13 @@
     <div class="pdf-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
       <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
       <div class="flex items-center gap-0.5 text-xs tabular-nums">
-        <form class="flex items-center gap-1" onsubmit={(event) => { event.preventDefault(); if (/^\d+$/.test(pageInput)) goTo(Number(pageInput)); pageInput = String(pageNumber); }}>
-          <input aria-label="Page number" inputmode="numeric" class="ziegel-field-focus page-input h-6 w-8 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = String(pageNumber); }} disabled={!pages.length} />
-          <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
+        <form class="flex items-center gap-1" onsubmit={submitPageInput}>
+          <input aria-label="Page number" title={hasCustomPageLabels ? 'Enter a page label or # followed by the PDF page number' : 'Go to page'} inputmode={hasCustomPageLabels ? 'text' : 'numeric'} class="ziegel-field-focus page-input h-6 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = labelForPage(pageNumber); }} disabled={!pages.length} />
+          {#if hasCustomPageLabels}
+            <span class="whitespace-nowrap text-muted-foreground" title="Position in PDF">({pageNumber}/{pages.length})</span>
+          {:else}
+            <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
+          {/if}
         </form>
         <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
         <Select
@@ -1394,14 +1421,14 @@
         {#if remoteViewers.length}
           <div class="mr-1 flex items-center gap-1" aria-label="Collaborators viewing this PDF">
             {#each remoteViewers as viewer (viewer.userId)}
-              <Tooltip label={`${viewer.name} · p. ${viewer.page}`}>
+              <Tooltip label={`${viewer.name} · p. ${labelForPage(viewer.page)}`}>
                 {#snippet trigger(props)}
                   <button
                     {...props}
                     type="button"
                     class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-medium text-background focus-visible:ring-2 focus-visible:ring-ring/40"
                     style:background={viewer.color}
-                    aria-label={`Jump to ${viewer.name} on page ${viewer.page}`}
+                    aria-label={`Jump to ${viewer.name} on page ${labelForPage(viewer.page)}`}
                     onclick={() => goTo(viewer.page)}
                   >
                     {viewer.initials}
@@ -1532,7 +1559,7 @@
                           {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
                         {/if}
                       </span>
-                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={[highlight.author?.name, highlight.section].filter(Boolean).join(' · ')}>{highlight.author?.name ? `${highlight.author.name} · ` : ''}p. {page}{highlight.section ? ` · ${highlight.section}` : ''}</span>
+                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={[highlight.author?.name, highlight.section].filter(Boolean).join(' · ')}>{highlight.author?.name ? `${highlight.author.name} · ` : ''}p. {labelForPage(page)}{highlight.section ? ` · ${highlight.section}` : ''}</span>
                     </button>
                   {/each}
                 </div>
@@ -1556,7 +1583,7 @@
                     <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
                       <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : openVisual(visual, event.currentTarget.getBoundingClientRect())}>
                         <span>{visualLabel(visual)}</span>
-                        {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {bbox.page}</span>{/if}
+                        {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {labelForPage(bbox.page)}</span>{/if}
                         <span class="block truncate text-muted-foreground">{visual.item.caption ?? ''}</span>
                       </button>
                       <button type="button" class={icon} title="Peek" aria-label={`Peek at ${visualLabel(visual)}`} onclick={(event) => openVisual(visual, event.currentTarget.getBoundingClientRect())}><Image size={14} /></button>
@@ -1591,7 +1618,7 @@
                       <div class="px-2 pb-1 text-2xs text-muted-foreground">
                         {#if citedPages.length}
                           Cited on
-                          {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => goTo(page)}>p. {page}</button>{/each}
+                          {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => goTo(page)}>p. {labelForPage(page)}</button>{/each}
                         {:else}
                           No citation pages available.
                         {/if}
@@ -1607,7 +1634,7 @@
                     <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
                     <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
                     {#each [...citing.pages].sort((a, b) => a - b) as page}
-                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {page}</button>
+                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, cachedPdfPageLabels(citing.source.attachment?.sha256))}</button>
                     {/each}
                   </div>
                 {:else}
@@ -1618,7 +1645,7 @@
               {#each pages as page (page.pageNumber)}
                 <button type="button" class="flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60" class:bg-sidebar-accent={page.pageNumber === pageNumber} onclick={() => goTo(page.pageNumber)}>
                   <PdfPage {page} scale={75 / page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 }).width} {rotation} thumbnail />
-                  {page.pageNumber}
+                  <span class="max-w-full truncate" title={labelForPage(page.pageNumber)}>{labelForPage(page.pageNumber)}</span>
                 </button>
               {/each}
             {/if}
@@ -1705,7 +1732,7 @@
             {#if !freehand}
               <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
             {/if}
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
+            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={copyPassageCitation}><Quote size={14} /></button>
             <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
             {#if !freehand || popup.highlight.annotation?.trim()}
               <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
@@ -1714,7 +1741,7 @@
           {:else}
             <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>
             <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => { if (popup) void writeClipboard(`@${source.citekey}[p. ${popup.passage.page}]`); }}><Quote size={14} /></button>
+            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={copyPassageCitation}><Quote size={14} /></button>
           {/if}
         </div>
         {#if showCitedRefs && citedRefs.length}
@@ -1770,13 +1797,13 @@
           {:then image}
             <img class="mt-2 max-h-60 max-w-full object-contain" src={image.dataUrl} alt={visualLabel(visual)} />
             <div class="mt-1 flex flex-wrap gap-0.5">
-              {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => jumpToBox(bbox)}><ArrowUpRight size={12} />Jump to p. {bbox.page}</button>{/if}
+              {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => jumpToBox(bbox)}><ArrowUpRight size={12} />Jump to p. {labelForPage(bbox.page)}</button>{/if}
               <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}><Copy size={12} />Copy image</button>
               <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Clip to note</button>
             </div>
           {:catch}
             <p class="py-2 text-xs text-muted-foreground">Preview unavailable.</p>
-            {#if bbox}<button type="button" class={paneButton} onclick={() => jumpToBox(bbox)}>Jump to p. {bbox.page}</button>{/if}
+            {#if bbox}<button type="button" class={paneButton} onclick={() => jumpToBox(bbox)}>Jump to p. {labelForPage(bbox.page)}</button>{/if}
           {/await}
         {/if}
         {#if visual.kind === 'Table' && visual.item.rows?.length}
@@ -1838,10 +1865,11 @@
 
 <style>
   .reader { container-type: inline-size; container-name: pdf-reader; }
+  .page-input { field-sizing: content; min-width: 32px; max-width: 112px; }
   @container pdf-reader (max-width: 380px) {
     .pdf-tools .reader-icon { width: 20px; }
     .pdf-tools .swatch-button { width: 17px; }
-    .pdf-tools .page-input { width: 24px; }
+    .pdf-tools .page-input { min-width: 24px; max-width: 80px; }
   }
   .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
   .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }

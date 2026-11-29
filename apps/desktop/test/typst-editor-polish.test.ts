@@ -413,6 +413,18 @@ $$
 
 Unsupported $\unknown{x}$.`;
 
+test('quotes cite the embedded page label and escape Typst markup', () => {
+  const source = { citekey: 'ziegel' } as SourceItem;
+  const highlight = {
+    anchor: { kind: 'pdf', page: 5, rects: [] },
+    text: 'Passage',
+  } as SourceHighlight;
+  expect(formatQuote(source, highlight, false, 'S-[1]')).toBe(
+    String.raw`#quote[Passage] @ziegel[p. S-\[1\]]`,
+  );
+  expect(formatQuote(source, highlight, true)).toContain('@ziegel[p. 5]');
+});
+
 const bundled = join(
   import.meta.dir,
   '../resources/tinymist',
@@ -435,6 +447,7 @@ test.skipIf(!existsSync(bundled))(
           text: 'a // b',
         } as SourceHighlight,
         false,
+        'S-[1]',
       );
       const block = formatQuote(
         source,

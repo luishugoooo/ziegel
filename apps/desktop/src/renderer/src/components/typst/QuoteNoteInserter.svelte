@@ -1,8 +1,10 @@
 <script lang="ts">
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, X } from 'lucide-svelte';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { byline } from '../notes/note-markdown';
+  import { cachedPdfPageLabels, cachePdfPageLabels, readPdfPageLabels } from '../pdf/pdf-document';
+  import { pdfPageLabel } from '../pdf/pdf-model';
   import Select from '../ui/Select.svelte';
   import { formatQuote, noteExcerpts } from './quote-note';
   import { rankSources } from './typst-language';
@@ -42,6 +44,7 @@
   let excerpts = $state<ReturnType<typeof noteExcerpts>>([]);
   let loading = $state(false);
   let failed = $state(false);
+  let pendingQuote = $state.raw<Row>();
   let input = $state<HTMLInputElement>();
   let list = $state<HTMLDivElement>();
   let options = $derived.by((): Row[] => {
@@ -63,6 +66,7 @@
   });
 
   $effect(() => { scoped = source?.id; section = ''; });
+  onDestroy(() => { pendingQuote = undefined; });
   $effect(() => { input?.focus(); });
   $effect(() => {
     active = Math.min(active, Math.max(0, options.length - 1));
@@ -82,6 +86,7 @@
   });
 
   function reset() {
+    pendingQuote = undefined;
     filter = '';
     active = 0;
     list?.scrollTo({ top: 0 });
@@ -95,12 +100,34 @@
     reset();
   }
 
-  function choose(row: Row, block = false) {
+  async function choose(row: Row, block = false) {
+    if (pendingQuote) return;
     if (row.insertion) onInsert(row.insertion);
-    else if (row.highlight && row.source) onInsert(formatQuote(row.source, row.highlight, block));
-    else if (row.note) {
+    else if (row.highlight && row.source) {
+      const { highlight, source } = row;
+      const page = highlightPage(highlight);
+      const sha = quotePdfSha(row);
+      let labels = cachedPdfPageLabels(sha);
+      if (page && sha && labels === undefined) {
+        pendingQuote = row;
+        labels = await readPdfPageLabels(source.id).catch(() => undefined);
+        if (pendingQuote !== row) return;
+        pendingQuote = undefined;
+        const current = sources.find((candidate) => candidate.id === source.id);
+        if (current?.attachment?.sha256 !== sha) return;
+        if (labels !== undefined) cachePdfPageLabels(sha, labels);
+      }
+      onInsert(formatQuote(source, highlight, block, page ? pdfPageLabel(page, labels) : undefined));
+    } else if (row.note) {
       reader = row.note;
       reset();
+    }
+  }
+
+  function quotePdfSha(row: Row) {
+    const attachment = row.source?.attachment;
+    if (attachment?.kind === 'pdf' && row.highlight?.attachmentSha256 === attachment.sha256) {
+      return attachment.sha256;
     }
   }
 
@@ -119,7 +146,7 @@
       const option = options[index];
       if (!option) return;
       event.preventDefault();
-      choose(option, event.shiftKey);
+      void choose(option, event.shiftKey);
     }
   }
 </script>
@@ -161,7 +188,7 @@
   </div>
   <div class="max-h-[min(240px,35vh)] overflow-auto p-1" bind:this={list}>
     {#each options as row, index (row.key)}
-      <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent/60" class:bg-accent={active === index} data-selected={active === index ? '' : undefined} data-quote-row={index} onpointerenter={() => { active = index; }} onclick={(event) => choose(row, event.shiftKey)}>
+      <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent/60" class:bg-accent={active === index} data-selected={active === index ? '' : undefined} data-quote-row={index} onpointerenter={() => { active = index; }} onclick={(event) => { void choose(row, event.shiftKey); }}>
         {#if row.highlight}
           <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${row.highlight.color})`}></span>
         {:else}
@@ -174,7 +201,9 @@
         </span>
         {#if row.highlight}
           {@const page = highlightPage(row.highlight)}
-          <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>{[page ? `p. ${page}` : undefined, row.highlight.section].filter(Boolean).join(' · ')}</span>{/if}
+          {@const labels = cachedPdfPageLabels(quotePdfSha(row))}
+          {@const location = page ? (labels === undefined ? `PDF page ${page}` : `p. ${pdfPageLabel(page, labels)}`) : undefined}
+          <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={row.highlight.section}>{[location, row.highlight.section].filter(Boolean).join(' · ')}</span>{/if}
       </button>
     {:else}
       <div class="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground" role="status">
@@ -183,5 +212,5 @@
       </div>
     {/each}
   </div>
-  <div class="flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">{reader ? '↵ insert · esc back' : tab === 'Notes' ? '↵ browse note · esc back' : '↵ inline · ⇧↵ block · esc back'}</div>
+  <div class="flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">{pendingQuote ? 'Reading page labels…' : reader ? '↵ insert · esc back' : tab === 'Notes' ? '↵ browse note · esc back' : '↵ inline · ⇧↵ block · esc back'}</div>
 </div>

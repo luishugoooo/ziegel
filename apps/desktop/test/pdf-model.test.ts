@@ -7,6 +7,8 @@ import {
   hitTestFreehandHighlight,
   MAX_ZOOM,
   MIN_ZOOM,
+  pdfPageLabel,
+  resolvePdfPageInput,
   rotatePoint,
   simplifyFreehandPoints,
   stepZoom,
@@ -14,6 +16,28 @@ import {
   strokesBoundingRect,
   zoomFromWheel,
 } from '../src/renderer/src/components/pdf/pdf-model';
+
+describe('PDF page labels', () => {
+  const labels = ['Cover', 'iv', '1', 'S-1', '1', ''];
+
+  it('displays embedded labels and falls back to the PDF position', () => {
+    expect(pdfPageLabel(2, labels)).toBe('iv');
+    expect(pdfPageLabel(3, labels)).toBe('1');
+    expect(pdfPageLabel(6, labels)).toBe('6');
+    expect(pdfPageLabel(2, null)).toBe('2');
+  });
+
+  it('resolves labels, including duplicate labels and explicit PDF positions', () => {
+    expect(resolvePdfPageInput('1', 2, labels.length, labels)).toBe(3);
+    expect(resolvePdfPageInput('1', 5, labels.length, labels)).toBe(5);
+    expect(resolvePdfPageInput('#1', 5, labels.length, labels)).toBe(1);
+    expect(resolvePdfPageInput(' S-1 ', 2, labels.length, labels)).toBe(4);
+    expect(resolvePdfPageInput('2', 3, labels.length, labels)).toBe(2);
+    expect(resolvePdfPageInput('6', 3, labels.length, labels)).toBe(6);
+    expect(resolvePdfPageInput('2', 3, labels.length, null)).toBe(2);
+    expect(resolvePdfPageInput('7', 3, labels.length, labels)).toBeUndefined();
+  });
+});
 
 describe('pdf-model zoom helpers', () => {
   it('clamps zoom to supported bounds', () => {
