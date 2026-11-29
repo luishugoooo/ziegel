@@ -405,6 +405,14 @@ describe('Quote and note conversion', () => {
   });
 });
 
+const mathMarkdown = String.raw`Mean $\bar{x}$.
+
+$$
+\frac{1}{n}
+$$
+
+Unsupported $\unknown{x}$.`;
+
 const bundled = join(
   import.meta.dir,
   '../resources/tinymist',
@@ -444,6 +452,7 @@ test.skipIf(!existsSync(bundled))(
           block,
           escapeTypst(' = heading\n + item\n - item\n / term'),
           ...excerpts,
+          ...noteExcerpts(mathMarkdown).map(({ insertion }) => insertion),
           '#bibliography("refs.bib")',
         ].join('\n\n'),
       );
@@ -459,3 +468,11 @@ test.skipIf(!existsSync(bundled))(
     }
   },
 );
+
+test('note excerpts convert inline and display equations to Typst', () => {
+  expect(noteExcerpts(mathMarkdown).map(({ insertion }) => insertion)).toEqual([
+    'Mean $macron(x)$.',
+    '$ 1/n $',
+    'Unsupported #raw("$\\\\unknown{x}$").',
+  ]);
+});

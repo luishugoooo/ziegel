@@ -11,6 +11,7 @@ import {
 } from '../../../../shared/note-links';
 import { colors as swatches } from '../pdf/pdf-model';
 import { editorChange } from './document-save';
+import { noteMathExtensions, renderNoteMath } from './note-math';
 
 export const pageLinks =
   /\[[^\]\n]*\]\((ziegel:\/\/source\/[^)\s]+)\)|(?<![\w(])<?(ziegel:\/\/source\/[^\s<>)]+)>?/gi;
@@ -492,6 +493,12 @@ function createNoteParser(
       },
     },
     extensions: [
+      ...noteMathExtensions((tex, raw, display) => {
+        const html = renderNoteMath(tex, display);
+        if (display)
+          return `<div class="note-math-display">${html ?? escapeHtml(raw)}</div>`;
+        return html ?? escapeHtml(raw);
+      }),
       {
         name: 'ziegel-note-link',
         level: 'inline',

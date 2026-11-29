@@ -585,6 +585,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 - **`@citekey` in notes:** `text-ziegel-link font-sans font-medium text-[0.9em]`, no underline. After 400ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and one ghost button "Open PDF".
 - **Other Markdown:**
   - Links: `text-ziegel-link underline underline-offset-3 decoration-ziegel-link/40`.
+  - Math uses LaTeX syntax with `$...$` for inline equations and `$$` on its own lines for display equations. Read mode and live preview render with KaTeX. Moving the caret into an equation reveals its source.
   - Inline code: `font-mono text-[0.85em] bg-muted px-1 rounded-sm`.
   - Code blocks: `bg-muted rounded-md p-3 font-mono text-[13px]`, using `--syn-*`.
   - Plain blockquote: `border-l-2 border-border pl-3 text-muted-foreground`.

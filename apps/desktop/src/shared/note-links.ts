@@ -1,5 +1,10 @@
-import { markdownLanguage } from '@codemirror/lang-markdown';
 import type { NoteLinkReference, NoteSummary } from '@ziegel/shared';
+
+import {
+  displayMathNode,
+  inlineMathNode,
+  noteMarkdown,
+} from './note-math-syntax';
 
 const wikiLink = /\[\[([^[\]\r\n]+)\]\]/g;
 const identityHeader =
@@ -71,7 +76,7 @@ export function noteLinkAtStart(text: string) {
 }
 
 export function inLiteralMarkdown(
-  tree: ReturnType<typeof markdownLanguage.parser.parse>,
+  tree: ReturnType<typeof noteMarkdown.language.parser.parse>,
   position: number,
 ) {
   for (
@@ -79,7 +84,12 @@ export function inLiteralMarkdown(
     node.parent;
     node = node.parent
   ) {
-    if (literalContainers.test(node.name)) return true;
+    if (
+      literalContainers.test(node.name) ||
+      node.name === inlineMathNode ||
+      node.name === displayMathNode
+    )
+      return true;
   }
   return false;
 }
@@ -92,10 +102,10 @@ function isEscaped(text: string, position: number) {
 
 export function findNoteLinks(
   markdown: string,
-  tree?: ReturnType<typeof markdownLanguage.parser.parse>,
+  tree?: ReturnType<typeof noteMarkdown.language.parser.parse>,
 ) {
   if (!markdown.includes('[[')) return [];
-  const syntax = tree ?? markdownLanguage.parser.parse(markdown);
+  const syntax = tree ?? noteMarkdown.language.parser.parse(markdown);
   return Array.from(markdown.matchAll(wikiLink)).flatMap((match) => {
     const from = match.index;
     const link = parseNoteLink(match[0]);

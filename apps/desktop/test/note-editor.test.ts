@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'bun:test';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import type { DecorationSet, EditorView } from '@codemirror/view';
@@ -47,6 +46,7 @@ import {
   noteLinkSummary,
   withNoteIdentity,
 } from '../src/shared/note-links';
+import { noteMarkdown } from '../src/shared/note-math-syntax';
 
 const sampleSources: SourceItem[] = [
   {
@@ -80,7 +80,7 @@ function createNoteState(doc: string, cursor = 0, livePreview = true) {
   let state = EditorState.create({
     doc,
     selection: EditorSelection.cursor(cursor),
-    extensions: [markdown({ base: markdownLanguage }), noteExtensions],
+    extensions: [noteMarkdown, noteExtensions],
   });
   // Force full synchronous parse so syntaxTree is complete in tests
   syntaxTree(state);
@@ -153,7 +153,7 @@ function runCommand(
       selection.anchor,
       selection.head ?? selection.anchor,
     ),
-    extensions: [markdown({ base: markdownLanguage }), noteExtensions],
+    extensions: [noteMarkdown, noteExtensions],
   });
   const fakeView = {
     get state() {
@@ -1523,5 +1523,64 @@ describe('note links', () => {
         title: renamed.title,
       }),
     ).toBeNull();
+  });
+});
+
+describe('note math', () => {
+  it('renders inline and display math while keeping code, currency and escapes literal', () => {
+    const doc = [
+      'The mean is $\\bar{x}$. It costs $5 and $10.',
+      '',
+      '$$',
+      '\\bar{x} = \\frac{1}{n} \\sum_{i=1}^n x_i',
+      '$$',
+      '',
+      'Literal \\$z$, inline code `$q$`, and unfinished $x.',
+      '',
+      '```',
+      '$$',
+      'y^2',
+      '$$',
+      '```',
+    ].join('\n');
+    const html = renderNote(doc, []);
+    expect(html.match(/class="katex"/g)).toHaveLength(2);
+    expect(html).toContain('class="katex-display"');
+    expect(html).toContain('<math');
+    expect(html).toContain('$5 and $10');
+    expect(html).toContain('Literal $z$');
+    expect(html).toContain('<code>$q$</code>');
+    expect(html).toContain('unfinished $x.');
+    expect(html).toContain('<code>$$\ny^2\n$$');
+  });
+
+  it('reveals the original equation when selected and in Source mode', () => {
+    const doc = 'Start\n\nMean $x_i$\n\n> $$\n> y^2\n> $$\n\nEnd';
+    const widgets = (state: EditorState) =>
+      collectDecorations(state.field(noteState).decorations)
+        .filter(({ widgetName }) => widgetName === 'MathWidget')
+        .map(({ block }) => Boolean(block));
+    const state = createNoteState(doc);
+    expect(widgets(state)).toEqual([false, true]);
+    expect(
+      widgets(
+        state.update({ selection: { anchor: doc.indexOf('x_i') } }).state,
+      ),
+    ).toEqual([true]);
+    expect(
+      widgets(
+        state.update({ selection: { anchor: doc.indexOf('y^2') } }).state,
+      ),
+    ).toEqual([false]);
+    expect(widgets(createNoteState(doc, 0, false))).toEqual([]);
+  });
+
+  it('preserves invalid math and ignores note links inside equations', () => {
+    const doc = 'Math $\\text{[[Other]]}$ and invalid $\\frac{$.\n\n$$\nx';
+    expect(noteLinkSummary(doc).links).toEqual([]);
+    const html = renderNote(doc, []);
+    expect(html).toContain('$\\frac{$');
+    expect(html).toContain('$$\nx');
+    expect(html.match(/class="katex"/g)).toHaveLength(1);
   });
 });

@@ -40,6 +40,12 @@ import {
   noteTitleKey,
 } from '../../../../shared/note-links';
 import {
+  displayMathAtStart,
+  displayMathNode,
+  inlineMathAtStart,
+  inlineMathNode,
+} from '../../../../shared/note-math-syntax';
+import {
   byline,
   citations,
   type HighlightBlock,
@@ -51,6 +57,7 @@ import {
   parseMarkdownTable,
   renderInlineNote,
 } from './note-markdown';
+import { renderNoteMath } from './note-math';
 
 export interface NoteContext {
   sources: SourceItem[];
@@ -718,6 +725,44 @@ class ImageChipWidget extends WidgetType {
   }
 }
 
+class MathWidget extends WidgetType {
+  constructor(
+    readonly html: string,
+    readonly display: boolean,
+    readonly from: number,
+  ) {
+    super();
+  }
+
+  eq(widget: MathWidget) {
+    return (
+      widget.html === this.html &&
+      widget.display === this.display &&
+      widget.from === this.from
+    );
+  }
+
+  toDOM(view: EditorView) {
+    const element: HTMLElement = document.createElement(
+      this.display ? 'div' : 'span',
+    );
+    element.className = this.display
+      ? 'note-math-widget note-math-display'
+      : 'note-math-widget';
+    element.innerHTML = this.html;
+    element.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      view.dispatch({
+        selection: { anchor: this.from + (this.display ? 2 : 1) },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+    return element;
+  }
+}
+
 class TableWidget extends WidgetType {
   constructor(
     readonly source: string,
@@ -818,13 +863,17 @@ class TableWidget extends WidgetType {
   }
 }
 
-export function inCode(state: EditorState, position: number) {
+function inCodeOrMath(state: EditorState, position: number) {
   for (
     let node = syntaxTree(state).resolveInner(position, 1);
     node.parent;
     node = node.parent
   ) {
-    if (/^(?:FencedCode|CodeBlock|InlineCode|CodeText)$/.test(node.name))
+    if (
+      /^(?:FencedCode|CodeBlock|InlineCode|CodeText)$/.test(node.name) ||
+      node.name === inlineMathNode ||
+      node.name === displayMathNode
+    )
       return true;
   }
   return false;
@@ -1004,12 +1053,14 @@ function decorate(state: EditorState, context: NoteContext) {
     }
   }
 
+  const tree = syntaxTree(state);
+
   // 2. Ziegel page-jump links
   let blockIndex = 0;
   const ziegelLinks: { start: number; end: number }[] = [];
   for (const match of doc.matchAll(pageLinks)) {
     const from = match.index ?? 0;
-    if (inCode(state, from)) continue;
+    if (inCodeOrMath(state, from)) continue;
     const url = match[1] ?? match[2];
     const link = parseZiegelLink(url);
     if (!link) continue;
@@ -1047,13 +1098,33 @@ function decorate(state: EditorState, context: NoteContext) {
     ziegelLinks.some((link) => from < link.end && to > link.start);
 
   // 3. Markdown AST Live Preview & Syntax Styling
-  const tree = syntaxTree(state);
   const blockquoteLines = new Map<number, number>();
 
   tree.iterate({
     enter(node) {
       if (node.from < node.to && insideReplaced(node.from, node.to))
         return false;
+
+      const display = node.name === displayMathNode;
+      if (display || node.name === inlineMathNode) {
+        if (!live || selectionTouchesRange(state, node.from, node.to))
+          return false;
+        let raw = state.sliceDoc(node.from, node.to);
+        for (const marker of node.node.getChildren('QuoteMark').reverse()) {
+          raw =
+            raw.slice(0, marker.from - node.from) +
+            raw.slice(marker.to - node.from);
+        }
+        const math = (display ? displayMathAtStart : inlineMathAtStart)(raw);
+        const html = math && renderNoteMath(math.tex, display);
+        if (html) {
+          addReplace(node.from, node.to, {
+            block: display,
+            widget: new MathWidget(html, display, node.from),
+          });
+        }
+        return false;
+      }
 
       // Fenced Code Blocks
       if (node.name === 'FencedCode') {
@@ -1578,7 +1649,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const from = match.index ?? 0;
     const to = from + match[0].length;
     if (
-      inCode(state, from) ||
+      inCodeOrMath(state, from) ||
       overlapsZiegelLink(from, to) ||
       wikiRanges.some((link) => from < link.to && to > link.from) ||
       overlapsReplaced(from, to)
@@ -1737,7 +1808,7 @@ function complete(context: CompletionContext) {
   const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9 ]*/);
   if (
     slash &&
-    !inCode(context.state, slash.from) &&
+    !inCodeOrMath(context.state, slash.from) &&
     /^\s*\//.test(slash.text) &&
     /^(?:\s|>)*$/.test(line.text.slice(0, slash.from - line.from))
   ) {
@@ -1752,7 +1823,7 @@ function complete(context: CompletionContext) {
   }
 
   const cite = context.matchBefore(/@[\p{L}\p{N}_:.+/-]*/u);
-  if (!cite || inCode(context.state, cite.from)) return null;
+  if (!cite || inCodeOrMath(context.state, cite.from)) return null;
   const charBefore =
     cite.from > line.from
       ? context.state.sliceDoc(cite.from - 1, cite.from)
@@ -3068,7 +3139,7 @@ export const noteExtensions = [
   hoverTooltip(
     (view, pos) => {
       const { context } = view.state.field(noteState);
-      if (inCode(view.state, pos)) return null;
+      if (inCodeOrMath(view.state, pos)) return null;
       const line = view.state.doc.lineAt(pos);
 
       // Citation hover card

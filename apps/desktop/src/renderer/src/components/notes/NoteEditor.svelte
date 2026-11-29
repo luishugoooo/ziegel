@@ -1,12 +1,7 @@
 <script lang="ts">
   import { completionKeymap } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-  import {
-    markdown,
-    markdownKeymap,
-    markdownLanguage,
-    pasteURLAsLink,
-  } from '@codemirror/lang-markdown';
+  import { markdownKeymap, pasteURLAsLink } from '@codemirror/lang-markdown';
   import { bracketMatching, indentOnInput } from '@codemirror/language';
   import {
     highlightSelectionMatches,
@@ -22,7 +17,9 @@
   } from '@codemirror/view';
   import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
   import { BookOpen, History, NotebookText } from 'lucide-svelte';
+  import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
+  import { noteMarkdown } from '../../../../shared/note-math-syntax';
   import {
     collabRemoteAnnotation,
     type CollabMirrorHandle,
@@ -405,7 +402,7 @@
           bracketMatching(),
           highlightSelectionMatches(),
           search({ top: true }),
-          markdown({ base: markdownLanguage, addKeymap: false }),
+          noteMarkdown,
           pasteURLAsLink,
           EditorView.lineWrapping,
           theme,
@@ -1241,6 +1238,20 @@
   .note-editor :global(.cm-line.note-table-source-header) {
     font-weight: 600;
   }
+  .note-editor :global(.note-math-display) {
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+
+  .note-editor :global(.note-math-display > .katex-display) {
+    min-width: max-content;
+    white-space: nowrap;
+  }
+
+  .note-editor :global(.note-math-widget) {
+    cursor: text;
+  }
+
   .note-editor :global(.note-table-wrap) {
     margin: 12px 0;
     overflow-x: auto;

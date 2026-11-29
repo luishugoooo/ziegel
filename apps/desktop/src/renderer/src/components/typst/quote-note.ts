@@ -4,6 +4,8 @@ import {
   type SourceItem,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
+import { tex2typst } from 'tex2typst';
+import { noteMathExtensions } from '../notes/note-math';
 
 export function escapeTypst(text: string) {
   return text
@@ -58,6 +60,16 @@ export function formatQuote(
 }
 
 const converter = new Marked({
+  extensions: noteMathExtensions((tex, raw, display) => {
+    try {
+      const equation = tex2typst(tex, { nonStrict: false }).trim();
+      if (equation) return display ? `$ ${equation} $\n\n` : `$${equation}$`;
+    } catch {
+      // Preserve formulas the converter does not recognize.
+    }
+    const source = `#raw(${JSON.stringify(raw)}${display ? ', block: true' : ''})`;
+    return display ? `${source}\n\n` : source;
+  }),
   renderer: {
     html: () => '',
     paragraph({ tokens }) {

@@ -1,4 +1,8 @@
-import { markdownLanguage } from '@codemirror/lang-markdown';
+import {
+  displayMathNode,
+  inlineMathNode,
+  noteMarkdown,
+} from '../../../shared/note-math-syntax';
 import {
   highlightBlocks,
   citations as markdownCitations,
@@ -55,6 +59,8 @@ const TYPST_NON_PROSE = new Set([
 ]);
 
 const MARKDOWN_NON_PROSE = new Set([
+  inlineMathNode,
+  displayMathNode,
   'FencedCode',
   'CodeBlock',
   'InlineCode',
@@ -245,7 +251,7 @@ export function extractMarkdownProseSpans(doc: string): TextSpan[] {
   const frontmatter = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(doc);
   if (frontmatter) excluded.push([0, frontmatter[0].length]);
 
-  markdownLanguage.parser.parse(doc).iterate({
+  noteMarkdown.language.parser.parse(doc).iterate({
     enter(node) {
       if (MARKDOWN_NON_PROSE.has(node.name)) {
         excluded.push([node.from, node.to]);
@@ -261,14 +267,6 @@ export function extractMarkdownProseSpans(doc: string): TextSpan[] {
   }
 
   for (const span of spansOutside(doc, excluded)) {
-    for (const m of span.text.matchAll(/\$\$[\s\S]*?\$\$/g)) {
-      excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
-    }
-    for (const m of span.text.matchAll(
-      /(?<!\\)\$(?!\s|\d+(?:[.,]\d+)?(?:\s|$))([^$\n]+?)(?<!\s|\\)\$/g,
-    )) {
-      excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
-    }
     for (const m of span.text.matchAll(markdownPageLinks)) {
       excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
     }
