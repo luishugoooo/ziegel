@@ -20,5 +20,10 @@ TODO
 Ziegel will always be free, local-first and never requires you to sign up for an account. Ziegel Sync is an optional service that enables online synchronization and collaboration for your projects. In particular, Sync offers:
 
 - **Seamless synchronization:** Have your workspace available across all your devices.
-- **Live collaboration:** Invite others to work on your projects. Guest collaborators do not need an active subscription
+- **Live collaboration:** Invite others to work on your projects. Guest collaborators do not need an active subscription.
+- **Editing histories:** Go back to a previous version of your document or check what your collaborators did while you were away.
 - **Support for the project:** Proceeds from subscriptions help me dedicate more time to the development and support of Ziegel.
+
+### Git vs. Ziegel Sync
+
+You can always use Git and GitHub to backup, manage and share your projects. Ziegel Sync is designed to be the easiest way to synchronize your work automatically and the best way to work together collaboratively on Ziegel projects. You can also use both together: Ziegel is designed to facilitate that workflow in case you need it! 
