@@ -108,6 +108,11 @@ import type {
   TypstMoveResult,
 } from '../shared/ipc';
 import { renameLeadingNoteHeading } from '../shared/note-heading';
+import {
+  noteIdentityHeader,
+  noteLinkSummary,
+  withNoteIdentity,
+} from '../shared/note-links';
 import { copySourceEmbeddingShard } from './embedding-cache';
 import type { NoscoService } from './nosco-service';
 import {
@@ -1168,7 +1173,10 @@ export class ProjectManager {
   private readonly mutationObservers = new Set<ProjectMutationObserver>();
   private readonly noteSummaryCache = new Map<
     string,
-    { mtimeMs: number; title: string; updatedAt: string }
+    { mtimeMs: number; title: string; updatedAt: string } & Pick<
+      NoteSummary,
+      'linkId' | 'links'
+    >
   >();
   private readonly sourceGenerations = new Map<string, number>();
   private readonly activePdfJobs = new Map<
@@ -1633,6 +1641,7 @@ export class ProjectManager {
       const text = content ?? (await readFile(absolute, 'utf8'));
       cached = {
         mtimeMs: info.mtimeMs,
+        ...noteLinkSummary(text),
         title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
         updatedAt: info.mtime.toISOString(),
       };
@@ -1655,6 +1664,8 @@ export class ProjectManager {
       path,
       name,
       title: cached.title,
+      ...(cached.linkId ? { linkId: cached.linkId } : {}),
+      ...(cached.links?.length ? { links: cached.links } : {}),
       updatedAt: cached.updatedAt,
       sourceId: linkedSource?.id,
       collectionIds,
@@ -3638,7 +3649,7 @@ export class ProjectManager {
                 source.id.slice(0, 8),
               );
               let content = syncSourceNoteMetadata(
-                originalNote,
+                originalNote.slice(noteIdentityHeader(originalNote).length),
                 original,
                 source,
               );
@@ -4919,7 +4930,10 @@ export class ProjectManager {
       const path = await projectPath(project.path, relative, 'notes');
       const existing = await readIfPresent(path);
       if (existing !== undefined) {
-        const content = syncSourceNoteMetadata(existing, before, source);
+        const header = noteIdentityHeader(existing);
+        const content =
+          header +
+          syncSourceNoteMetadata(existing.slice(header.length), before, source);
         if (content !== existing) {
           await this.save(project, data, [{ path, content }], true, {
             note: { path: relative, content },
@@ -5527,6 +5541,8 @@ export class ProjectManager {
       const link = posix.relative(posix.dirname(relative), imagePath);
       content = `${content.trimEnd()}\n\n${figure.figureBlock(source, link)}\n`;
     }
+    if (existing === undefined)
+      content = await this.initializeNoteIdentity(project, relative, content);
     if (content !== existing) files.push({ path, content });
     const noteLinkChanged = source.notePath !== relative;
     source.notePath = relative;
@@ -5615,7 +5631,13 @@ export class ProjectManager {
               );
           }
         }
-        content = nextContent;
+        content = noteCreated
+          ? await this.initializeNoteIdentity(
+              project,
+              targetNote.relative,
+              nextContent,
+            )
+          : nextContent;
         noteTouched = content !== previous || noteCreated;
         source.notePath = targetNote.relative;
         delete data.noteCollectionIds[targetNote.relative];
@@ -5840,6 +5862,20 @@ export class ProjectManager {
     if (kind === 'notes') this.notifyNote(project, path, content);
   }
 
+  private async initializeNoteIdentity(
+    project: OpenProject,
+    path: string,
+    content: string,
+  ) {
+    const notes = await this.noteSummaries(project);
+    const reserved = notes.some(
+      (note) =>
+        note.linkId === path || note.links?.some((link) => link.id === path),
+    );
+    // Avoid reusing an identity that belongs to a moved or deleted note.
+    return reserved ? withNoteIdentity(content, randomUUID()) : content;
+  }
+
   private writeNoteFile(
     path: string,
     content: string,
@@ -5848,15 +5884,18 @@ export class ProjectManager {
   ): Promise<NoteSummary> {
     return this.run(async () => {
       const project = this.requireActive();
+      const text = create
+        ? await this.initializeNoteIdentity(project, path, content)
+        : content;
       await this.writeDocument(
         project,
         'notes',
         path,
-        content,
+        text,
         create,
         collectionId,
       );
-      return this.noteSummary(project, path, content);
+      return this.noteSummary(project, path);
     });
   }
 
@@ -5968,10 +6007,13 @@ export class ProjectManager {
       const destination = await projectPath(project.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
-      content = renameLeadingNoteHeading(
-        await readFile(absolute, 'utf8'),
-        basename(path, extname(path)),
-        basename(newPath, extname(newPath)),
+      content = withNoteIdentity(
+        renameLeadingNoteHeading(
+          await readFile(absolute, 'utf8'),
+          basename(path, extname(path)),
+          basename(newPath, extname(newPath)),
+        ),
+        path,
       );
       files.push({ path: destination, content });
     }

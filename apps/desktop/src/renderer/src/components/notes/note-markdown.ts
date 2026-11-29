@@ -1,9 +1,14 @@
 import {
   type HighlightColor,
+  type NoteLinkReference,
   parseZiegelLink,
   type SourceItem,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
+import {
+  type createNoteLinkIndex,
+  noteLinkAtStart,
+} from '../../../../shared/note-links';
 import { colors as swatches } from '../pdf/pdf-model';
 import { editorChange } from './document-save';
 
@@ -432,6 +437,7 @@ function createNoteParser(
   linkedSourceId?: string,
   nextTaskIndex?: () => number,
   onOrphanLink?: () => boolean,
+  noteLinks?: ReturnType<typeof createNoteLinkIndex>,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
@@ -487,6 +493,26 @@ function createNoteParser(
     },
     extensions: [
       {
+        name: 'ziegel-note-link',
+        level: 'inline',
+        start: (src) => {
+          const index = src.indexOf('[[');
+          return index < 0 ? undefined : index;
+        },
+        tokenizer(src) {
+          if (this.lexer.state.inLink) return;
+          const token = noteLinkAtStart(src);
+          if (token) return { type: 'ziegel-note-link', ...token };
+        },
+        renderer(token) {
+          const link = token.link as Pick<NoteLinkReference, 'id' | 'title'>;
+          const target = noteLinks?.resolve(link);
+          return target
+            ? `<button type="button" class="wiki-link" data-note-path="${escapeHtml(target.path)}">${escapeHtml(target.title)}</button>`
+            : `<span class="wiki-link-missing" title="Note link unresolved">[[${escapeHtml(link.title)}]]</span>`;
+        },
+      },
+      {
         name: 'ziegel-page',
         level: 'inline',
         start: (src) => src.matchAll(pageLinks).next().value?.index,
@@ -529,8 +555,15 @@ export function renderInlineNote(
   text: string,
   sources: SourceItem[],
   linkedSourceId?: string,
+  noteLinks?: ReturnType<typeof createNoteLinkIndex>,
 ) {
-  const parser = createNoteParser(sources, linkedSourceId);
+  const parser = createNoteParser(
+    sources,
+    linkedSourceId,
+    undefined,
+    undefined,
+    noteLinks,
+  );
   return parser.parseInline(text, { async: false });
 }
 
@@ -538,6 +571,7 @@ export function renderNote(
   markdown: string,
   sources: SourceItem[],
   linkedSourceId?: string,
+  noteLinks?: ReturnType<typeof createNoteLinkIndex>,
 ) {
   let taskCounter = 0;
   let inOrphan = false;
@@ -551,6 +585,7 @@ export function renderNote(
       orphanLinkRendered = true;
       return true;
     },
+    noteLinks,
   );
   const colors = highlightColors(sources);
   const parse = (text: string) => parser.parse(text, { async: false });

@@ -1,0 +1,168 @@
+import { markdownLanguage } from '@codemirror/lang-markdown';
+import type { NoteLinkReference, NoteSummary } from '@ziegel/shared';
+
+const wikiLink = /\[\[([^[\]\r\n]+)\]\]/g;
+const identityHeader =
+  /^\uFEFF?<!-- ziegel:note-id:([^\r\n ]+) -->\r?\n(?:\r?\n)?/;
+const literalContainers =
+  /^(?:FencedCode|CodeBlock|InlineCode|HTMLBlock|CommentBlock|Comment|HTMLTag|Link|Image|Autolink|LinkReference)$/;
+const encodedTitleCharacters: Record<string, string> = {
+  '&': '&amp;',
+  '[': '&#91;',
+  ']': '&#93;',
+  '|': '&#124;',
+};
+const decodedTitleCharacters = Object.fromEntries(
+  Object.entries(encodedTitleCharacters).map(([character, entity]) => [
+    entity,
+    character,
+  ]),
+);
+
+export function noteIdentityHeader(markdown: string) {
+  return identityHeader.exec(markdown)?.[0] ?? '';
+}
+
+function decodeIdentity(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
+}
+
+export function withNoteIdentity(markdown: string, id: string) {
+  if (noteIdentityHeader(markdown)) return markdown;
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n';
+  const bom = markdown.startsWith('\uFEFF') ? '\uFEFF' : '';
+  return `${bom}<!-- ziegel:note-id:${encodeURIComponent(id)} -->${eol}${eol}${markdown.slice(bom.length)}`;
+}
+
+export function formatNoteLink(note: NoteSummary, label = note.title) {
+  const title = label
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[&[\]|]/g, (character) => encodedTitleCharacters[character]);
+  return `[[${title}#note:${encodeURIComponent(note.linkId ?? note.path)}]]`;
+}
+
+export function parseNoteLink(
+  raw: string,
+): Omit<NoteLinkReference, 'excerpt'> | undefined {
+  const text = raw.slice(2, -2).trim();
+  if (!text) return undefined;
+  const separator = text.lastIndexOf('#note:');
+  if (separator === -1) return { title: text };
+  const id = decodeIdentity(text.slice(separator + '#note:'.length));
+  const title = text
+    .slice(0, separator)
+    .replace(
+      /&amp;|&#91;|&#93;|&#124;/g,
+      (entity) => decodedTitleCharacters[entity],
+    );
+  return id && title ? { id, title } : undefined;
+}
+
+export function noteLinkAtStart(text: string) {
+  if (!text.startsWith('[[')) return undefined;
+  const match = text.matchAll(wikiLink).next().value;
+  if (match?.index !== 0) return undefined;
+  const link = parseNoteLink(match[0]);
+  return link && { raw: match[0], link };
+}
+
+export function inLiteralMarkdown(
+  tree: ReturnType<typeof markdownLanguage.parser.parse>,
+  position: number,
+) {
+  for (
+    let node = tree.resolveInner(position, 1);
+    node.parent;
+    node = node.parent
+  ) {
+    if (literalContainers.test(node.name)) return true;
+  }
+  return false;
+}
+
+function isEscaped(text: string, position: number) {
+  let start = position;
+  while (start > 0 && text[start - 1] === '\\') start--;
+  return (position - start) % 2 !== 0;
+}
+
+export function findNoteLinks(
+  markdown: string,
+  tree?: ReturnType<typeof markdownLanguage.parser.parse>,
+) {
+  if (!markdown.includes('[[')) return [];
+  const syntax = tree ?? markdownLanguage.parser.parse(markdown);
+  return Array.from(markdown.matchAll(wikiLink)).flatMap((match) => {
+    const from = match.index;
+    const link = parseNoteLink(match[0]);
+    if (!link || isEscaped(markdown, from) || inLiteralMarkdown(syntax, from))
+      return [];
+    return [{ from, to: from + match[0].length, link }];
+  });
+}
+
+export function noteLinkQuery(line: string) {
+  const match = /\[\[([^[\]]*)$/.exec(line);
+  if (!match || isEscaped(line, match.index)) return undefined;
+  return { from: match.index, query: match[1] };
+}
+
+function excerpt(markdown: string, from: number, to: number, title: string) {
+  const start = Math.max(markdown.lastIndexOf('\n', from - 1) + 1, from - 56);
+  const newline = markdown.indexOf('\n', to);
+  const end = Math.min(newline === -1 ? markdown.length : newline, to + 56);
+  return (markdown.slice(start, from) + title + markdown.slice(to, end))
+    .replace(wikiLink, (raw) => parseNoteLink(raw)?.title ?? raw)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function noteLinkSummary(
+  markdown: string,
+): Pick<NoteSummary, 'linkId' | 'links'> {
+  const header = identityHeader.exec(markdown);
+  return {
+    linkId: header ? decodeIdentity(header[1]) : undefined,
+    links: findNoteLinks(markdown).map(({ from, to, link }) => ({
+      ...link,
+      excerpt: excerpt(markdown, from, to, link.title),
+    })),
+  };
+}
+
+export function noteTitleKey(title: string) {
+  return title.trim().normalize('NFC').toLowerCase();
+}
+
+export function createNoteLinkIndex(notes: NoteSummary[]) {
+  const byId = new Map<string, NoteSummary | null>();
+  const byTitle = new Map<string, NoteSummary | null>();
+  for (const note of notes) {
+    const id = note.linkId ?? note.path;
+    const title = noteTitleKey(note.title);
+    byId.set(id, byId.has(id) ? null : note);
+    byTitle.set(title, byTitle.has(title) ? null : note);
+  }
+  function resolve(link: Pick<NoteLinkReference, 'id' | 'title'>) {
+    return link.id ? byId.get(link.id) : byTitle.get(noteTitleKey(link.title));
+  }
+
+  const backlinks = new Map<string, { note: NoteSummary; excerpt: string }[]>();
+  for (const note of notes) {
+    const seen = new Set<string>();
+    for (const link of note.links ?? []) {
+      const path = resolve(link)?.path;
+      if (!path || path === note.path || seen.has(path)) continue;
+      seen.add(path);
+      const row = { note, excerpt: link.excerpt };
+      const incoming = backlinks.get(path);
+      if (incoming) incoming.push(row);
+      else backlinks.set(path, [row]);
+    }
+  }
+  return { resolve, backlinks };
+}

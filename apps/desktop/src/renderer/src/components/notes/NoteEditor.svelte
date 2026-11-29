@@ -21,7 +21,7 @@
     keymap,
   } from '@codemirror/view';
   import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, History } from 'lucide-svelte';
+  import { BookOpen, History, NotebookText } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import {
     collabRemoteAnnotation,
@@ -112,10 +112,12 @@
   let consumedUpdate: number | undefined;
   let lastPersisted = '';
 
+  let backlinks = $derived(workbench.noteLinks.backlinks.get(notePath) ?? []);
+
   let html = $derived(
     mode === 'Edit' || mode === 'Source'
       ? ''
-      : renderNote(content, sources, linkedSource?.id),
+      : renderNote(content, sources, linkedSource?.id, workbench.noteLinks),
   );
 
   const theme = EditorView.theme({
@@ -277,6 +279,10 @@
       });
     }
     content = next;
+  }
+
+  function openNote(path: string) {
+    workbench.followNoteLink(notePath, path);
   }
 
   function openExternal(url: string) {
@@ -632,6 +638,9 @@
       refreshNotes(view, {
         sources: available,
         linkedSourceId: id,
+        noteLinks: workbench.noteLinks,
+        noteOptions: workbench.noteLinkOptions,
+        openNote,
         livePreview,
         jump: onJumpToHighlight,
         openReader: onOpenSourceReader,
@@ -786,12 +795,14 @@
     }
 
     const target = event.target.closest<HTMLElement>(
-      '[data-ziegel], [data-source], [data-external], [data-action]',
+      '[data-ziegel], [data-source], [data-external], [data-action], [data-note-path]',
     );
     if (!target) return;
     event.preventDefault();
     const inCurrentPane = event.metaKey || event.ctrlKey;
-    if (target.dataset.ziegel) {
+    if (target.dataset.notePath) {
+      openNote(target.dataset.notePath);
+    } else if (target.dataset.ziegel) {
       const link = parseZiegelLink(target.dataset.ziegel);
       if (link)
         onJumpToHighlight(
@@ -933,9 +944,60 @@
       </div>
     {/if}
   </div>
+  {#if ready}
+    {#key notePath}
+      <details class="shrink-0 border-t font-sans text-xs">
+        <summary
+          class="cursor-pointer px-3 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          Backlinks <span class="ml-1 tabular-nums">{backlinks.length}</span>
+        </summary>
+        <div class="max-h-[25vh] overflow-y-auto px-2 pb-2">
+          {#each backlinks as { note, excerpt } (note.path)}
+            <button
+              type="button"
+              class="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent"
+              title={note.path}
+              onclick={() => openNote(note.path)}
+            >
+              <NotebookText
+                size={13}
+                strokeWidth={1.75}
+                class="mt-0.5 shrink-0 text-muted-foreground"
+              />
+              <span class="grid min-w-0 gap-0.5">
+                <span class="truncate text-ziegel-link">{note.title}</span>
+                <span class="truncate text-muted-foreground">{excerpt}</span>
+              </span>
+            </button>
+          {:else}
+            <p class="px-2 py-1 text-muted-foreground">No backlinks yet</p>
+          {/each}
+        </div>
+      </details>
+    {/key}
+  {/if}
 </div>
 
 <style>
+  .note-editor :global(.wiki-link) {
+    color: var(--ziegel-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--ziegel-link) 45%, transparent);
+    text-underline-offset: 3px;
+  }
+  .note-editor :global(button.wiki-link) {
+    cursor: pointer;
+  }
+  .note-editor :global(button.wiki-link:hover) {
+    text-decoration-color: var(--ziegel-link);
+  }
+  .note-editor :global(.wiki-link-missing) {
+    color: var(--muted-foreground);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+
   /* ───────────── Live Preview & Source (CodeMirror) ───────────── */
   .note-editor.note-source-mode :global(.cm-scroller) {
     font-family: var(--font-mono, monospace);

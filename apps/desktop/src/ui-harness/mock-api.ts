@@ -61,6 +61,7 @@ import type {
   ZoteroLibraryInspection,
 } from '../shared/ipc';
 import { renameLeadingNoteHeading } from '../shared/note-heading';
+import { noteIdentityHeader, withNoteIdentity } from '../shared/note-links';
 import {
   buildNoteSummaries,
   buildProjectSnapshot,
@@ -1187,12 +1188,16 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           const previous = structuredClone(source);
           Object.assign(source, changes, { updatedAt: nowIso() });
           if (source.notePath && current.noteContents[source.notePath]) {
-            const updatedNote = syncSourceNoteMetadata(
-              current.noteContents[source.notePath],
-              previous,
-              source,
-            );
-            if (updatedNote !== current.noteContents[source.notePath]) {
+            const existing = current.noteContents[source.notePath];
+            const header = noteIdentityHeader(existing);
+            const updatedNote =
+              header +
+              syncSourceNoteMetadata(
+                existing.slice(header.length),
+                previous,
+                source,
+              );
+            if (updatedNote !== existing) {
               current.noteContents[source.notePath] = updatedNote;
               current.updatedAtByNote[source.notePath] = nowIso();
               emitNoteUpdated(source.notePath, updatedNote);
@@ -2111,7 +2116,13 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           ) {
             throw new Error('Collection not found.');
           }
-          current.noteContents[path] = content;
+          current.noteContents[path] = buildNoteSummaries(current).some(
+            (note) =>
+              note.linkId === path ||
+              note.links?.some((link) => link.id === path),
+          )
+            ? withNoteIdentity(content, crypto.randomUUID())
+            : content;
           current.updatedAtByNote[path] = nowIso();
           if (collectionId) {
             current.project.noteCollectionIds[path] = [collectionId];
@@ -2182,10 +2193,13 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               `Note path is already linked to a source: ${newPath}`,
             );
           }
-          current.noteContents[newPath] = renameLeadingNoteHeading(
-            current.noteContents[path],
-            path.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
-            newPath.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
+          current.noteContents[newPath] = withNoteIdentity(
+            renameLeadingNoteHeading(
+              current.noteContents[path],
+              path.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
+              newPath.split('/').at(-1)?.replace(/\.md$/i, '') ?? '',
+            ),
+            path,
           );
           delete current.noteContents[path];
           current.updatedAtByNote[newPath] = nowIso();

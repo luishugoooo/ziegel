@@ -11,6 +11,7 @@ import {
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 import type { ProjectSnapshot, SetupState } from '../shared/ipc';
+import { noteLinkSummary } from '../shared/note-links';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
 
 export type HarnessScenarioName =
@@ -824,6 +825,7 @@ export function buildNoteSummaries(state: ScenarioProjectState): NoteSummary[] {
               validNoteCollectionIds.has(id),
             ),
         updatedAt: state.updatedAtByNote[path] ?? NOW,
+        ...noteLinkSummary(content),
       };
     });
 }

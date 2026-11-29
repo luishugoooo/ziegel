@@ -24,6 +24,10 @@ import type {
   TypstDiagnosticsEvent,
   TypstPreviewStatusEvent,
 } from '../../../../shared/ipc';
+import {
+  createNoteLinkIndex,
+  noteTitleKey,
+} from '../../../../shared/note-links';
 
 import { isMac } from '../platform';
 import {
@@ -133,6 +137,43 @@ export interface ReaderJumpLocation {
 
 class Workbench {
   snapshot = $state.raw<ProjectSnapshot | null>(null);
+
+  noteLinks = $derived(createNoteLinkIndex(this.snapshot?.notes ?? []));
+  noteLinkOptions = $derived.by(() => {
+    const snapshot = this.snapshot;
+    if (!snapshot) return [];
+    const noteCollections = new Map(
+      snapshot.project.noteCollections.map(({ id, name }) => [id, name]),
+    );
+    const sourceKeys = new Map(
+      snapshot.project.sources.map(({ id, citekey }) => [id, citekey]),
+    );
+    const titleCounts = new Map<string, number>();
+    for (const { title } of snapshot.notes) {
+      const key = noteTitleKey(title);
+      titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+    }
+    return snapshot.notes
+      .map((note) => {
+        const grouping = note.sourceId
+          ? sourceKeys.get(note.sourceId)
+          : note.collectionIds
+              .map((id) => noteCollections.get(id))
+              .filter(Boolean)
+              .join(', ');
+        const duplicate = (titleCounts.get(noteTitleKey(note.title)) ?? 0) > 1;
+        const detail =
+          duplicate || !grouping
+            ? [grouping, note.path].filter(Boolean).join(' · ')
+            : grouping;
+        return { note, detail };
+      })
+      .sort(
+        (left, right) =>
+          left.note.title.localeCompare(right.note.title) ||
+          left.note.path.localeCompare(right.note.path),
+      );
+  });
   recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
   loading = $state(true);
   error = $state<string | null>(null);
@@ -1718,6 +1759,17 @@ class Workbench {
       if (idx >= 0) this.pendingNoteRemaps.splice(idx, 1);
       throw error;
     }
+  }
+
+  followNoteLink(from: string, to: string) {
+    if (from === to) return;
+    this.openTab(
+      { kind: 'note', notePath: to },
+      {
+        target: 'sibling',
+        fromPaneId: this.findTabLocation(`note:${from}`)?.pane.id,
+      },
+    );
   }
 
   async openLinkedNote(

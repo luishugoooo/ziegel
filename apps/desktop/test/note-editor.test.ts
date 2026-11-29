@@ -41,6 +41,12 @@ import {
   renderNote,
   toggleTaskInMarkdown,
 } from '../src/renderer/src/components/notes/note-markdown';
+import {
+  createNoteLinkIndex,
+  formatNoteLink,
+  noteLinkSummary,
+  withNoteIdentity,
+} from '../src/shared/note-links';
 
 const sampleSources: SourceItem[] = [
   {
@@ -1402,5 +1408,120 @@ describe('highlight quote protection & formatting commands', () => {
     expect(html).toContain(
       'data-ziegel="ziegel://source/src-1?page=12&amp;hl=hl-1"',
     );
+  });
+});
+
+describe('note links', () => {
+  const target = {
+    path: 'notes/fieldwork.md',
+    name: 'fieldwork',
+    title: 'Fieldwork [draft] | 2026',
+    collectionIds: [],
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  it('binds a typed link to its target and preserves the caret and live rendering', () => {
+    const note = { ...target, title: 'Fieldwork' };
+    const initial = 'See [[Fieldwork]';
+    let state = createNoteState(initial, initial.length);
+    state = state.update({
+      effects: configureNote.of({
+        ...state.field(noteState).context,
+        noteLinks: createNoteLinkIndex([note]),
+      }),
+    }).state;
+    state = state.update({
+      changes: { from: initial.length, insert: ']' },
+      selection: { anchor: initial.length + 1 },
+      userEvent: 'input.type',
+    }).state;
+    expect(state.doc.toString()).toBe(`See ${formatNoteLink(note)}`);
+    expect(state.selection.main.head).toBe(state.doc.length);
+    state = state.update({ selection: { anchor: 0 } }).state;
+    expect(
+      collectDecorations(state.field(noteState).decorations),
+    ).toContainEqual(
+      expect.objectContaining({
+        kind: 'replace',
+        widgetName: 'NoteLinkWidget',
+      }),
+    );
+  });
+
+  it('preserves the hidden link identity when replacing the entire note body', () => {
+    const original = withNoteIdentity('# Original', target.path);
+    const state = createNoteState(original);
+    const text = '# Replacement';
+    const next = state.update({
+      changes: { from: 0, to: original.length, insert: text },
+      selection: { anchor: text.length },
+      userEvent: 'input.paste',
+    }).state;
+    expect(next.doc.toString()).toBe(withNoteIdentity(text, target.path));
+    expect(next.selection.main.head).toBe(next.doc.length);
+    const inserted = state.update({
+      changes: { from: 0, insert: 'Intro\n\n' },
+      userEvent: 'input.type',
+    }).state;
+    expect(inserted.doc.toString()).toBe(
+      withNoteIdentity('Intro\n\n# Original', target.path),
+    );
+  });
+
+  it('renders stable links in tables and indexes only Markdown links outside literal content', () => {
+    const renamed = {
+      ...target,
+      path: 'notes/renamed.md',
+      title: 'Fieldwork & results',
+      linkId: target.path,
+    };
+    const text = [
+      `See ${formatNoteLink(target)} for the observations.`,
+      '',
+      '| Topic |',
+      '| --- |',
+      `| ${formatNoteLink(target)} |`,
+      '',
+      '`[[Fieldwork & results]]`',
+      '<!-- [[Fieldwork & results]] -->',
+      '',
+      '```md',
+      '[[Fieldwork & results]]',
+      '```',
+      '',
+      '\\[[Fieldwork & results]] then [[Unknown]]',
+    ].join('\n');
+    const referring = {
+      ...target,
+      path: 'notes/methods.md',
+      title: 'Methods',
+      ...noteLinkSummary(text),
+    };
+    const index = createNoteLinkIndex([referring, renamed]);
+    expect(referring.links).toHaveLength(3);
+    expect(index.backlinks.get(renamed.path)).toEqual([
+      {
+        note: referring,
+        excerpt: 'See Fieldwork [draft] | 2026 for the observations.',
+      },
+    ]);
+    const html = renderNote(
+      withNoteIdentity(text, referring.path),
+      [],
+      undefined,
+      index,
+    );
+    expect(html.match(/data-note-path="notes\/renamed\.md"/g)).toHaveLength(2);
+    expect(html).toContain('Fieldwork &amp; results</button>');
+    expect(html).toContain('[[Unknown]]');
+    expect(html).not.toContain('ziegel:note-id');
+    expect(
+      createNoteLinkIndex([
+        renamed,
+        { ...target, title: renamed.title },
+      ]).resolve({
+        title: renamed.title,
+      }),
+    ).toBeNull();
   });
 });

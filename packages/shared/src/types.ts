@@ -175,6 +175,12 @@ export interface ProjectData extends ProjectFileData {
   sources: SourceItem[];
 }
 
+export interface NoteLinkReference {
+  id?: string;
+  title: string;
+  excerpt: string;
+}
+
 export interface NoteSummary {
   /** Relative to the project root. */
   path: string;
@@ -184,6 +190,9 @@ export interface NoteSummary {
   /** Explicit note collection IDs assigned to this standalone note (empty for source-linked notes). */
   collectionIds: string[];
   updatedAt: string;
+  /** Persisted link identity when it differs from the current path. */
+  linkId?: string;
+  links?: NoteLinkReference[];
 }
 
 export interface TypstFileSummary {

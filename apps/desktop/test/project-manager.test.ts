@@ -19,6 +19,11 @@ import {
 } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import type { NoteUpdatedEvent, ProjectUpdatedEvent } from '../src/shared/ipc';
+import {
+  createNoteLinkIndex,
+  formatNoteLink,
+  withNoteIdentity,
+} from '../src/shared/note-links';
 
 let scratch: string;
 let root: string;
@@ -329,13 +334,57 @@ test('renaming notes updates only a matching leading H1', async () => {
 
   const draft = await manager.renameNote('notes/Draft.md', 'notes/Final.md');
   expect(draft.title).toBe('Final');
-  expect(await manager.readNote(draft.path)).toBe('# Final\r\n\r\n# Draft\r\n');
+  expect(await manager.readNote(draft.path)).toBe(
+    withNoteIdentity('# Final\r\n\r\n# Draft\r\n', 'notes/Draft.md'),
+  );
 
   const other = await manager.renameNote('notes/Other.md', 'notes/Updated.md');
   expect(other.title).toBe('Custom title');
   expect(await manager.readNote(other.path)).toBe(
-    '# Custom title\n\n# Other\n',
+    withNoteIdentity('# Custom title\n\n# Other\n', 'notes/Other.md'),
   );
+});
+
+test('keeps note links across repeated renames, path reuse, and reopening', async () => {
+  await manager.createProject(root, 'Research');
+  const target = await manager.createNote('notes/First.md', '# First\n');
+  const link = formatNoteLink(target);
+  const related = await manager.createNote(
+    'notes/Related.md',
+    `# Related\n\nSee ${link}.`,
+  );
+  await manager.renameNote(target.path, 'notes/Second.md');
+  const replacement = await manager.createNote(target.path, '# Replacement\n');
+  const renamed = await manager.renameNote('notes/Second.md', 'notes/Third.md');
+
+  const reopened = new ProjectManager({ registryDir });
+  const { notes } = await reopened.openProject(root);
+  const index = createNoteLinkIndex(notes);
+  expect(renamed.title).toBe('Third');
+  expect(index.resolve({ id: target.path, title: target.title })?.path).toBe(
+    renamed.path,
+  );
+  expect(
+    index.resolve({ id: replacement.linkId, title: replacement.title })?.path,
+  ).toBe(replacement.path);
+  expect(
+    index.backlinks.get(renamed.path)?.map(({ note }) => note.path),
+  ).toEqual([related.path]);
+  await reopened.writeNote(related.path, '# Related\n');
+  expect(
+    createNoteLinkIndex(await reopened.listNotes()).backlinks.has(renamed.path),
+  ).toBe(false);
+
+  await reopened.writeNote(related.path, link);
+  await reopened.deleteNote(renamed.path);
+  await reopened.deleteNote(replacement.path);
+  await reopened.createNote(target.path, '# Unrelated');
+  expect(
+    createNoteLinkIndex(await reopened.listNotes()).resolve({
+      id: target.path,
+      title: target.title,
+    }),
+  ).toBeUndefined();
 });
 
 test('autosaves documents without touching metadata and caches note summaries by mtime', async () => {

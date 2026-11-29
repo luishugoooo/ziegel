@@ -2,6 +2,7 @@ import {
   autocompletion,
   type Completion,
   type CompletionContext,
+  pickedCompletion,
   startCompletion,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
@@ -25,9 +26,19 @@ import {
 } from '@codemirror/view';
 import {
   type HighlightColor,
+  type NoteSummary,
   parseZiegelLink,
   type SourceItem,
 } from '@ziegel/shared';
+import {
+  type createNoteLinkIndex,
+  findNoteLinks,
+  formatNoteLink,
+  inLiteralMarkdown,
+  noteIdentityHeader,
+  noteLinkQuery,
+  noteTitleKey,
+} from '../../../../shared/note-links';
 import {
   byline,
   citations,
@@ -44,6 +55,9 @@ import {
 export interface NoteContext {
   sources: SourceItem[];
   linkedSourceId?: string;
+  noteLinks?: ReturnType<typeof createNoteLinkIndex>;
+  noteOptions?: { note: NoteSummary; detail: string }[];
+  openNote?: (path: string) => void;
   livePreview: boolean;
   jump: (
     sourceId: string,
@@ -107,6 +121,36 @@ class PageLinkWidget extends WidgetType {
           event.metaKey || event.ctrlKey,
         );
     });
+    return button;
+  }
+}
+
+class NoteLinkWidget extends WidgetType {
+  constructor(
+    readonly title: string,
+    readonly path?: string,
+  ) {
+    super();
+  }
+
+  eq(widget: NoteLinkWidget) {
+    return widget.title === this.title && widget.path === this.path;
+  }
+
+  toDOM() {
+    if (!this.path) {
+      const label = document.createElement('span');
+      label.className = 'wiki-link-missing';
+      label.title = 'Note link unresolved';
+      label.textContent = `[[${this.title}]]`;
+      return label;
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'wiki-link';
+    button.dataset.notePath = this.path;
+    button.textContent = this.title;
+    button.addEventListener('mousedown', (event) => event.preventDefault());
     return button;
   }
 }
@@ -680,6 +724,7 @@ class TableWidget extends WidgetType {
     readonly tableFrom: number,
     readonly sources: SourceItem[],
     readonly linkedSourceId: string | undefined,
+    readonly noteLinks: NoteContext['noteLinks'],
   ) {
     super();
   }
@@ -689,7 +734,8 @@ class TableWidget extends WidgetType {
       widget.source === this.source &&
       widget.tableFrom === this.tableFrom &&
       widget.sources === this.sources &&
-      widget.linkedSourceId === this.linkedSourceId
+      widget.linkedSourceId === this.linkedSourceId &&
+      widget.noteLinks === this.noteLinks
     );
   }
 
@@ -720,6 +766,7 @@ class TableWidget extends WidgetType {
         cell.text,
         this.sources,
         this.linkedSourceId,
+        this.noteLinks,
       );
       headerRow.append(th);
     });
@@ -738,6 +785,7 @@ class TableWidget extends WidgetType {
           cell.text,
           this.sources,
           this.linkedSourceId,
+          this.noteLinks,
         );
         tr.append(td);
       });
@@ -849,6 +897,11 @@ function decorate(state: EditorState, context: NoteContext) {
     if (from >= to || insideReplaced(from, to)) return;
     decorations.push(Decoration.mark(spec).range(from, to));
   };
+
+  const identity = noteIdentityHeader(doc);
+  if (live && identity) {
+    addReplace(0, identity.length - 1, { block: true }, true);
+  }
 
   // Track highlight quote ranges so generic blockquote styling doesn't double-border them.
   const highlightQuoteLines = new Set<number>();
@@ -1112,6 +1165,7 @@ function decorate(state: EditorState, context: NoteContext) {
                   node.from,
                   context.sources,
                   context.linkedSourceId,
+                  context.noteLinks,
                 ),
                 block: true,
               },
@@ -1500,6 +1554,25 @@ function decorate(state: EditorState, context: NoteContext) {
     );
   }
 
+  const wikiRanges = findNoteLinks(doc, tree);
+  for (const { from, to, link } of wikiRanges) {
+    if (overlapsReplaced(from, to)) continue;
+    const target = context.noteLinks?.resolve(link);
+    const editing = state.selection.ranges.some(
+      (range) => range.from < to && range.to >= from,
+    );
+    if (live && !editing) {
+      addReplace(from, to, {
+        widget: new NoteLinkWidget(target?.title ?? link.title, target?.path),
+      });
+    } else {
+      addMark(from, to, {
+        class: target ? 'wiki-link' : 'wiki-link-missing',
+        attributes: target ? { 'data-note-edit-path': target.path } : undefined,
+      });
+    }
+  }
+
   // 4. @citekey citations
   for (const match of doc.matchAll(citations)) {
     const from = match.index ?? 0;
@@ -1507,6 +1580,7 @@ function decorate(state: EditorState, context: NoteContext) {
     if (
       inCode(state, from) ||
       overlapsZiegelLink(from, to) ||
+      wikiRanges.some((link) => from < link.to && to > link.from) ||
       overlapsReplaced(from, to)
     )
       continue;
@@ -1520,6 +1594,7 @@ function decorate(state: EditorState, context: NoteContext) {
     decorations: Decoration.set(decorations, true),
     atomic: Decoration.set(atomic, true),
     blocks,
+    identity,
   };
 }
 
@@ -1528,6 +1603,7 @@ export const noteState = StateField.define<{
   decorations: DecorationSet;
   atomic: DecorationSet;
   blocks: HighlightBlock[];
+  identity: string;
 }>({
   create: (state) => {
     const context: NoteContext = {
@@ -1612,6 +1688,52 @@ const slashCommands: SlashCommand[] = [
 
 function complete(context: CompletionContext) {
   const line = context.state.doc.lineAt(context.pos);
+  const wiki = noteLinkQuery(context.state.sliceDoc(line.from, context.pos));
+  if (wiki) {
+    const open = line.from + wiki.from;
+    if (
+      context.state.readOnly ||
+      inLiteralMarkdown(syntaxTree(context.state), open)
+    )
+      return null;
+    const query = noteTitleKey(wiki.query);
+    const options = context.state.field(noteState).context.noteOptions ?? [];
+    return {
+      from: open + 2,
+      filter: false,
+      options: options
+        .filter(
+          ({ note, detail }) =>
+            noteTitleKey(note.title).includes(query) ||
+            noteTitleKey(detail).includes(query),
+        )
+        .map(({ note, detail }) => ({
+          label: note.title,
+          detail,
+          apply(
+            view: EditorView,
+            completion: Completion,
+            from: number,
+            to: number,
+          ) {
+            const line = view.state.doc.lineAt(to);
+            const tail = line.text.slice(to - line.from);
+            const closing = /^[^[\]]*\]\]/.exec(tail);
+            const insert = formatNoteLink(note);
+            view.dispatch({
+              changes: {
+                from: from - 2,
+                to: to + (closing?.[0].length ?? 0),
+                insert,
+              },
+              selection: { anchor: from - 2 + insert.length },
+              annotations: pickedCompletion.of(completion),
+              userEvent: 'input.complete',
+            });
+          },
+        })),
+    };
+  }
   const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9 ]*/);
   if (
     slash &&
@@ -2684,8 +2806,76 @@ function collapseEmptyHighlightOnLeave() {
   });
 }
 
+const preserveNoteIdentity = EditorState.transactionFilter.of((transaction) => {
+  if (!transaction.docChanged || transaction.annotation(remoteNote))
+    return transaction;
+  const { context, identity } = transaction.startState.field(noteState);
+  if (
+    !context.livePreview ||
+    !identity ||
+    transaction.newDoc.sliceString(0, identity.length) === identity
+  )
+    return transaction;
+
+  // Selection across the hidden header can replace the entire note body.
+  // Remove any surviving fragments of the old header and restore it at the top.
+  const changes: { from: number; to?: number; insert?: string }[] = [
+    { from: 0, insert: identity },
+  ];
+  transaction.changes.iterGaps((before, after, length) => {
+    if (before < identity.length) {
+      changes.push({
+        from: after,
+        to: after + Math.min(length, identity.length - before),
+      });
+    }
+  });
+  return [transaction, { changes, sequential: true }];
+});
+
+const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
+  if (
+    !transaction.docChanged ||
+    !(
+      transaction.isUserEvent('input.type') ||
+      transaction.isUserEvent('input.paste')
+    )
+  )
+    return transaction;
+  const index = transaction.startState.field(noteState).context.noteLinks;
+  if (!index) return transaction;
+  const inserted: { from: number; to: number }[] = [];
+  transaction.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    if (from < to) inserted.push({ from, to });
+  });
+  if (
+    !inserted.some(({ from, to }) =>
+      transaction.newDoc.sliceString(from, to).includes(']'),
+    )
+  )
+    return transaction;
+  const changes = findNoteLinks(transaction.newDoc.toString()).flatMap(
+    ({ from, to, link }) => {
+      if (
+        link.id ||
+        !inserted.some((range) => to > range.from && to <= range.to)
+      )
+        return [];
+      const target = index.resolve(link);
+      return target
+        ? [{ from, to, insert: formatNoteLink(target, link.title) }]
+        : [];
+    },
+  );
+  return changes.length
+    ? [transaction, { changes, sequential: true }]
+    : transaction;
+});
+
 export const noteExtensions = [
   noteState,
+  bindTypedNoteLinks,
+  preserveNoteIdentity,
   autocompletion({ override: [complete], icons: false }),
   autoWrapSelection,
   protectHighlightQuotes(),
@@ -2709,6 +2899,15 @@ export const noteExtensions = [
       if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
       if (!(event.target instanceof Element)) return false;
       const { context } = view.state.field(noteState);
+
+      const notePath = event.target.closest<HTMLElement>(
+        '[data-note-edit-path]',
+      )?.dataset.noteEditPath;
+      if (notePath && context.openNote) {
+        event.preventDefault();
+        context.openNote(notePath);
+        return true;
+      }
 
       const ziegelEl = event.target.closest<HTMLElement>('[data-ziegel]');
       if (ziegelEl?.dataset.ziegel) {
