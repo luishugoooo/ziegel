@@ -641,19 +641,18 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
     - Line 2: `text-2xs text-muted-foreground truncate`, showing `@smith2021` in `font-mono` · "Smith, Lee · 2021". Matched characters are `text-foreground font-medium`.
   - Selected row: `bg-accent`.
   - Fuzzy matching on key, authors, title, and year.
-  - Footer: `h-6 px-2 border-t -mx-1 -mb-1 mt-1 text-2xs text-muted-foreground flex gap-3`, reading "↵ cite · ⇥ quote or note · esc".
-- **Quote / Note inserter** (press `Tab` on an autocomplete row, or `Ctrl Shift H`; it replaces the autocomplete in place):
-  - Popover: `w-105 max-h-90 p-0`.
-  - Header `h-8 px-1.5 border-b flex items-center gap-1`: `chevron-left` button `size-6` (back), "Smith 2021" `text-xs font-medium truncate flex-1`, and a segmented control `h-6 text-xs` [Highlights | Notes].
-  - Filter: borderless input `h-7 px-2.5 text-xs border-b`, placeholder "Filter".
+  - Footer: `h-6 px-2 border-t -mx-1 -mb-1 mt-1 text-2xs text-muted-foreground flex gap-3`, reading "↵ cite · ⇥ cite from note · esc".
+- **Cite from note** opens from the toolbar, `Ctrl Shift H` (`⌘ Shift H` on macOS), or `Tab` on a citation autocomplete row.
+  - Use a popover up to 420 px wide. The single-line header shows the menu title or current source or note, alongside the Highlights / Notes control. Show a back button when viewing a single source or an open note. Dismiss with `Esc` or a click outside.
+  - Focus the filter on open. Use the placeholder "Filter highlights…", "Filter notes…", or "Filter excerpts…" for the current view. Highlight search also matches section names.
   - Rows: `px-2.5 py-1.5 flex gap-2 hover:bg-accent/60`.
     - Highlights get a 3px dot-color bar; notes get `notebook-text` 12px.
-    - Text `text-xs line-clamp-3`, plus `p. 12` (`text-2xs text-muted-foreground tabular-nums`) top-right.
-  - Insert actions:
-    - `↵` inline: `#quote[Quoted text] @smith2021[p. 12]`
-    - `⇧↵` block: `#quote(block: true, attribution: [@smith2021[p. 12]])[Quoted text]`
-    - Notes insert their text converted to Typst markup.
-  - Footer: same style as autocomplete, reading "↵ inline · ⇧↵ block · esc back".
+    - Clamp highlight text to three lines. Put the page number at the top right and any annotation, source, or section below the excerpt.
+  - Click a highlight or use the arrow keys to select it. Show the selected citation in the footer under three clickable actions once the page label is known. Use the PDF's embedded page label when available and the physical page number otherwise.
+    - **Cite page** (`Enter`) inserts `@smith2021[p. 12]`. For a highlight without a page number, **Cite source** inserts `@smith2021`.
+    - **Inline quote** (`Alt+Enter`, `⌥ Enter` on macOS) inserts `#quote[Quoted text] @smith2021[p. 12]`.
+    - **Block quote** (`Shift+Enter`) inserts `#quote(block: true, attribution: [@smith2021[p. 12]])[Quoted text]`.
+  - In Notes, `Enter` opens the selected note or inserts the selected excerpt as Typst markup. `Esc` goes back or closes the popover.
 
 ### 4.8 Browser extension popup ("Ziegel Connector")
 

@@ -38,18 +38,26 @@ function decodeEntities(text: string) {
   );
 }
 
+export function formatHighlightCitation(
+  source: Pick<SourceItem, 'citekey'>,
+  highlight: Pick<SourceHighlight, 'anchor'>,
+  pageLabel?: string,
+) {
+  const page = highlightPage(highlight);
+  return formatPageCitation(
+    source.citekey,
+    page === undefined ? undefined : (pageLabel ?? String(page)),
+  );
+}
+
 export function formatQuote(
-  source: SourceItem,
+  source: Pick<SourceItem, 'citekey'>,
   highlight: SourceHighlight,
   block: boolean,
   pageLabel?: string,
 ) {
   const passage = escapeTypst(highlight.text.trim().replace(/\s+/g, ' '));
-  const page = highlightPage(highlight);
-  const reference = formatPageCitation(
-    source.citekey,
-    page ? (pageLabel ?? String(page)) : undefined,
-  );
+  const reference = formatHighlightCitation(source, highlight, pageLabel);
   return block
     ? `#quote(block: true, attribution: [${reference}])[${passage}]`
     : `#quote[${passage}] ${reference}`;

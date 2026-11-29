@@ -105,7 +105,7 @@
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave } from '../notes/document-save';
-  import QuoteNoteInserter from './QuoteNoteInserter.svelte';
+  import CiteFromNote from './CiteFromNote.svelte';
   import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
 
   interface Props {
@@ -201,8 +201,8 @@
   let cite = $state<ReturnType<typeof citationContext>>(null);
   let ranked = $derived(cite ? rankSources(sources, cite.query) : []);
   let selected = $state(0);
-  let quote = $state<{ from: number; to: number; sourceId?: string }>();
-  let quoteSource = $derived(sources.find((source) => source.id === quote?.sourceId));
+  let citeFromNote = $state<{ from: number; to: number; sourceId?: string }>();
+  let noteSource = $derived(sources.find((source) => source.id === citeFromNote?.sourceId));
   let anchor = $state({ x: 8, y: 28, above: false });
 
   $effect(() => {
@@ -214,7 +214,7 @@
     ready = false;
     error = false;
     cite = null;
-    quote = undefined;
+    citeFromNote = undefined;
     panel = false;
     line = 1;
     column = 1;
@@ -362,7 +362,7 @@
             { key: 'Tab', run: () => {
               const source = ranked[selected];
               if (!cite || !source) return false;
-              openQuote(source);
+              openCiteFromNote(source);
               return true;
             } },
             { key: 'Escape', run: () => {
@@ -434,11 +434,11 @@
                 void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
               }, 60);
             }
-            if (quote) {
+            if (citeFromNote) {
               if (update.docChanged) {
-                const from = update.changes.mapPos(quote.from, -1);
-                const to = update.changes.mapPos(quote.to, 1);
-                quote = { ...quote, from, to };
+                const from = update.changes.mapPos(citeFromNote.from, -1);
+                const to = update.changes.mapPos(citeFromNote.to, 1);
+                citeFromNote = { ...citeFromNote, from, to };
               }
               return;
             }
@@ -774,8 +774,9 @@
 
   $effect(() => {
     const view = editor;
-    const pos = quote?.from ?? cite?.from;
+    const pos = citeFromNote?.from ?? cite?.from;
     if (!view || pos == null) return;
+    const popover = citeFromNote ? menu : undefined;
     let frame = 0;
     const reposition = () => {
       cancelAnimationFrame(frame);
@@ -784,6 +785,7 @@
     const observer = new ResizeObserver(reposition);
     observer.observe(view.scrollDOM);
     observer.observe(root);
+    if (popover) observer.observe(popover);
     view.scrollDOM.addEventListener('scroll', reposition, { passive: true });
     reposition();
     return () => {
@@ -806,12 +808,15 @@
     const viewport = view.scrollDOM.getBoundingClientRect();
     if (!caret || caret.bottom <= viewport.top || caret.top >= viewport.bottom ||
         caret.right < viewport.left || caret.left > viewport.right) {
-      if (quote) closeQuote();
+      if (citeFromNote) closeCiteFromNote();
       cite = null;
       return;
     }
-    const above = bounds.bottom - caret.bottom < Math.min(290, bounds.height * 0.55) && caret.top - bounds.top > bounds.bottom - caret.bottom;
-    const width = Math.min(quote ? 420 : 360, bounds.width - 12);
+    const spaceBelow = bounds.bottom - caret.bottom;
+    const spaceAbove = caret.top - bounds.top;
+    const requiredHeight = citeFromNote && menu ? menu.offsetHeight + 4 : Math.min(290, bounds.height * 0.55);
+    const above = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
+    const width = Math.min(citeFromNote ? 420 : 360, bounds.width - 12);
     anchor = {
       x: Math.max(6, Math.min(caret.left - bounds.left, bounds.width - width - 6)),
       y: above ? bounds.bottom - caret.top + 4 : caret.bottom - bounds.top + 4,
@@ -819,14 +824,14 @@
     };
   }
 
-  function openQuote(source?: SourceItem) {
+  function openCiteFromNote(source?: SourceItem) {
     if (!editor || !ready) return;
-    if (quote) {
-      closeQuote();
+    if (citeFromNote) {
+      closeCiteFromNote();
       return;
     }
     const selection = editor.state.selection.main;
-    quote = source && cite
+    citeFromNote = source && cite
       ? { from: cite.quoteFrom, to: cite.quoteTo, sourceId: source.id }
       : { from: selection.from, to: selection.to };
     cite = null;
@@ -867,15 +872,15 @@
     editor.dispatch({ changes: { from, to, insert: marker }, selection: { anchor: from + marker.length }, userEvent: 'input.type', scrollIntoView: true });
   }
 
-  function closeQuote(focus = true) {
-    quote = undefined;
+  function closeCiteFromNote(focus = true) {
+    citeFromNote = undefined;
     if (focus) editor?.focus();
   }
 
-  function insertQuote(content: string) {
-    if (!quote) return;
-    const { from, to } = quote;
-    closeQuote(false);
+  function insertFromNote(content: string) {
+    if (!citeFromNote) return;
+    const { from, to } = citeFromNote;
+    closeCiteFromNote(false);
     insert(from, to, content);
   }
 
@@ -922,7 +927,7 @@
         event.target.closest('[data-select-content]'))
     )
       return;
-    if (quote) closeQuote(false);
+    if (citeFromNote) closeCiteFromNote(false);
     if (!host?.contains(event.target)) cite = null;
   }
 
@@ -947,7 +952,7 @@
     const key = event.key.toLowerCase();
     if (key === 's' && !event.shiftKey) { event.preventDefault(); void format?.(true); }
     else if (event.shiftKey && key === 'v') { event.preventDefault(); onOpenPreview(filePath); }
-    else if (event.shiftKey && key === 'h') { event.preventDefault(); openQuote(); }
+    else if (event.shiftKey && key === 'h') { event.preventDefault(); openCiteFromNote(); }
   }
 </script>
 
@@ -961,7 +966,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
   <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-    <button type="button" class={tool} title={`Insert quote or note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openQuote()}><Quote size={14} strokeWidth={1.75} /><span>Insert quote / note</span></button>
+    <button type="button" class={tool} title={`Cite from note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openCiteFromNote()}><Quote size={14} strokeWidth={1.75} /><span>Cite from note</span></button>
     <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} strokeWidth={1.75} /><span class="hidden sm:inline">Citation</span></button>
     <div class="ml-auto flex shrink-0 items-center gap-1">
       {#if workbench.syncRemoteProjectId && onOpenHistory}
@@ -1021,17 +1026,17 @@
     </div>
   </div>
 
-  {#if cite || quote}
+  {#if cite || citeFromNote}
     <div
       class="absolute z-20"
-      style:width={quote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
+      style:width={citeFromNote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
       style:left="{anchor.x}px"
       style:top={anchor.above ? undefined : `${anchor.y}px`}
       style:bottom={anchor.above ? `${anchor.y}px` : undefined}
       bind:this={menu}
     >
-      {#if quote}
-        <QuoteNoteInserter {sources} {notes} source={quoteSource} onInsert={insertQuote} onClose={() => closeQuote()} />
+      {#if citeFromNote}
+        <CiteFromNote {sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
       {:else}
         <div class="rounded-md border bg-popover p-1 shadow-popover">
           <div class="max-h-[min(252px,35vh)] overflow-auto" aria-label="Citations">
@@ -1045,7 +1050,7 @@
               {#if onAddSource}<button type="button" class="{tool} mx-1" onclick={() => { cite = null; onAddSource?.(); }}>Add source…</button>{/if}
             {/each}
           </div>
-          <div class="-mx-1 -mb-1 mt-1 flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">↵ cite · ⇥ quote or note · esc</div>
+          <div class="-mx-1 -mb-1 mt-1 flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">↵ cite · ⇥ cite from note · esc</div>
         </div>
       {/if}
     </div>

@@ -9,6 +9,7 @@ import type { EditorView } from '@codemirror/view';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import {
   escapeTypst,
+  formatHighlightCitation,
   formatQuote,
   noteExcerpts,
 } from '../src/renderer/src/components/typst/quote-note';
@@ -377,6 +378,30 @@ const markdown = [
 ].join('\n');
 
 describe('Quote and note conversion', () => {
+  test('cites the highlight page and falls back to the source for web highlights', () => {
+    const source = { citekey: 'smith2021' };
+    expect(
+      formatHighlightCitation(source, {
+        anchor: { kind: 'pdf', page: 29, rects: [] },
+      }),
+    ).toBe('@smith2021[p. 29]');
+    expect(
+      formatHighlightCitation(source, {
+        anchor: {
+          kind: 'snapshot',
+          sectionIndex: 0,
+          quote: {
+            exact: 'Highlighted passage',
+            prefix: '',
+            suffix: '',
+            start: 0,
+            end: 19,
+          },
+        },
+      }),
+    ).toBe('@smith2021');
+  });
+
   test('escapes comment openers and first-line and subsequent markup markers', () => {
     expect(
       escapeTypst('  = heading\n  + item\n- item\n / term\na // b /* c'),
@@ -419,10 +444,16 @@ test('quotes cite the embedded page label and escape Typst markup', () => {
     anchor: { kind: 'pdf', page: 5, rects: [] },
     text: 'Passage',
   } as SourceHighlight;
+  expect(formatHighlightCitation(source, highlight, 'S-[1]')).toBe(
+    String.raw`@ziegel[p. S-\[1\]]`,
+  );
   expect(formatQuote(source, highlight, false, 'S-[1]')).toBe(
     String.raw`#quote[Passage] @ziegel[p. S-\[1\]]`,
   );
   expect(formatQuote(source, highlight, true)).toContain('@ziegel[p. 5]');
+  expect(formatQuote(source, highlight, true, 'iv')).toBe(
+    '#quote(block: true, attribution: [@ziegel[p. iv]])[Passage]',
+  );
 });
 
 const bundled = join(
@@ -458,9 +489,13 @@ test.skipIf(!existsSync(bundled))(
         true,
       );
       const excerpts = noteExcerpts(markdown).map(({ insertion }) => insertion);
+      const citation = formatHighlightCitation(source, {
+        anchor: { kind: 'pdf', page: 1, rects: [] },
+      });
       writeFileSync(
         join(dir, 'main.typ'),
         [
+          citation,
           inline,
           block,
           escapeTypst(' = heading\n + item\n - item\n / term'),
