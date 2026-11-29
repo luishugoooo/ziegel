@@ -2904,6 +2904,8 @@ export class ProjectManager {
           titleIsFallback:
             Boolean(identifiers.titleIsFallback) &&
             result.source.title === stem,
+          refreshImportedCitekey:
+            kind === 'pdf' && result.status === 'imported',
         }).catch(console.warn);
       }
       return result;
@@ -3344,7 +3346,10 @@ export class ProjectManager {
   private async consolidate(
     project: OpenProject,
     initial: SourceItem,
-    options?: MetadataConsolidationOptions,
+    {
+      refreshImportedCitekey,
+      ...options
+    }: MetadataConsolidationOptions & { refreshImportedCitekey?: boolean } = {},
   ): Promise<MetadataConsolidationResult> {
     const result = await consolidateMetadata(
       initial,
@@ -3386,6 +3391,19 @@ export class ProjectManager {
         return { ...result, source, upgraded: false };
       const before = structuredClone(source);
       applySourceFields(source, changes);
+      if (
+        refreshImportedCitekey &&
+        before.citekey === initial.citekey &&
+        before.title === initial.title &&
+        before.year === initial.year &&
+        isDeepStrictEqual(before.authors, initial.authors) &&
+        availableCitekey(before, []) !== availableCitekey(source, [])
+      ) {
+        source.citekey = availableCitekey(
+          source,
+          data.sources.filter(({ id }) => id !== source.id),
+        );
+      }
       await this.saveSourceEdit(target, data, before, source);
       this.options.onSourceUpgraded?.({
         projectId: data.meta.id,

@@ -432,6 +432,72 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
   });
 });
 
+test.each([
+  { editedKey: undefined, expectedKey: 'mcadam2018politicala' },
+  { editedKey: 'chapter-manual', expectedKey: 'chapter-manual' },
+])(
+  'saves $expectedKey when a PDF import resolves its chapter metadata',
+  async ({ editedKey, expectedKey }) => {
+    const doi = '10.1002/9781119168577.ch1';
+    class PartCoverNosco extends TestNosco {
+      async processHeader() {
+        return {
+          title: 'Facilitative and Constraining Contexts and Conditions',
+          publication_date: { year: 2019 },
+          doi,
+        };
+      }
+    }
+    const pending = Promise.withResolvers<Response>();
+    const projects = new ProjectManager({
+      nosco: new PartCoverNosco(),
+      registryDir: join(dir, 'registry'),
+      fetchImpl: Object.assign(() => pending.promise, {
+        preconnect: fetch.preconnect,
+      }),
+      onSourceUpgraded: upgraded.resolve,
+    });
+    await projects.createProject(root, 'Research');
+    const other = await projects.addSource({ title: 'Existing citation' });
+    await projects.updateSource(other.id, { citekey: 'mcadam2018political' });
+
+    const result = await projects.importAttachmentFromPath(pdf);
+    if (result.status !== 'imported') throw new Error('Expected local import.');
+    const { id, citekey, attachment } = result.source;
+    expect(citekey).toBe('anon2019facilitative');
+    if (editedKey) await projects.updateSource(id, { citekey: editedKey });
+    pending.resolve(
+      Response.json({
+        message: {
+          DOI: doi,
+          title: ['The Political Context of Social Movements'],
+          author: [
+            { given: 'Doug', family: 'McAdam' },
+            { given: 'Sidney', family: 'Tarrow' },
+          ],
+          published: { 'date-parts': [[2018]] },
+          type: 'book-chapter',
+        },
+      }),
+    );
+
+    expect(await upgraded.promise).toMatchObject({
+      source: {
+        id,
+        citekey: expectedKey,
+        authors: [
+          { first: 'Doug', last: 'McAdam' },
+          { first: 'Sidney', last: 'Tarrow' },
+        ],
+        attachment,
+      },
+    });
+    const bibliography = await readFile(join(root, 'references.bib'), 'utf8');
+    expect(bibliography).toContain(`{${expectedKey},`);
+    expect(bibliography).not.toContain(`{${citekey},`);
+  },
+);
+
 test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext jobs', async () => {
   const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
   await projects.createProject(root, 'Research');
