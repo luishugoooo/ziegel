@@ -307,6 +307,33 @@ describe('note-markdown helpers', () => {
     expect(toggledSecond).toContain('  - [ ] Nested done');
   });
 
+  it('renders embedded PDF labels without changing saved page targets', () => {
+    const sha = 'a'.repeat(64);
+    const sources: SourceItem[] = [
+      {
+        ...sampleSources[0],
+        attachment: { kind: 'pdf', path: 'sources/source.pdf', sha256: sha },
+      },
+    ];
+    const target = 'ziegel://source/src-1?page=12&hl=hl-1';
+    const markdown = `[p. 12](${target})`;
+    const labels = Array<string>(12).fill('');
+    labels[11] = 'xii';
+    const html = renderNote(
+      markdown,
+      sources,
+      'src-1',
+      undefined,
+      new Map([[sha, labels]]),
+    );
+    expect(html).toContain(
+      'data-ziegel="ziegel://source/src-1?page=12&amp;hl=hl-1">p. xii</button>',
+    );
+    expect(renderNote(markdown, sources, 'src-1')).toContain(
+      '>PDF page 12</button>',
+    );
+  });
+
   it('renders interactive checkboxes, tables, citations, highlights, and strips raw HTML in preview', () => {
     const md = [
       '# Title',

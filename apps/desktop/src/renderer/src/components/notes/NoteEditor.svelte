@@ -32,6 +32,7 @@
     setWritingContext,
     writingExtensions,
   } from '../../lib/writing-extension';
+  import { cachedPdfPageLabels, cachePdfPageLabels, readPdfPageLabels } from '../pdf/pdf-document';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
   import {
@@ -49,6 +50,8 @@
     canonicalizeHighlightComments,
     highlightBlocks,
     mergeNote,
+    type NotePageLabels,
+    pageLinks,
     preserveActiveHighlight,
     renderNote,
     toggleTaskInMarkdown,
@@ -111,10 +114,51 @@
 
   let backlinks = $derived(workbench.noteLinks.backlinks.get(notePath) ?? []);
 
+  const requestedPageLabels = new Set<string>();
+  let linkedSourceIds = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const match of content.matchAll(pageLinks)) {
+      const link = parseZiegelLink(match[1] ?? match[2]);
+      if (link) ids.add(link.sourceId);
+    }
+    return JSON.stringify([...ids]);
+  });
+
+  let linkedPdfs = $derived.by(() => {
+    const ids = new Set<string>(JSON.parse(linkedSourceIds));
+    return sources.filter((source) => ids.has(source.id) && source.attachment?.kind === 'pdf');
+  });
+
+  let pageLabels = $derived.by((): NotePageLabels => {
+    const labels = new Map<string, readonly string[] | null>();
+    if (mode === 'Source') return labels;
+    for (const source of linkedPdfs) {
+      const sha = source.attachment?.sha256;
+      if (!sha) continue;
+      const cached = cachedPdfPageLabels(sha);
+      if (cached !== undefined) labels.set(sha, cached);
+    }
+    return labels;
+  });
+
+  $effect(() => {
+    if (mode === 'Source') return;
+    for (const source of linkedPdfs) {
+      const sha = source.attachment?.sha256;
+      if (!sha || pageLabels.has(sha) || requestedPageLabels.has(sha)) continue;
+      requestedPageLabels.add(sha);
+      void readPdfPageLabels(source.id).then((labels) => {
+        if (labels === undefined) return;
+        const current = sources.find((candidate) => candidate.id === source.id);
+        if (current?.attachment?.sha256 === sha) cachePdfPageLabels(sha, labels);
+      }).catch(() => {});
+    }
+  });
+
   let html = $derived(
     mode === 'Edit' || mode === 'Source'
       ? ''
-      : renderNote(content, sources, linkedSource?.id, workbench.noteLinks),
+      : renderNote(content, sources, linkedSource?.id, workbench.noteLinks, pageLabels),
   );
 
   const theme = EditorView.theme({
@@ -636,6 +680,7 @@
         sources: available,
         linkedSourceId: id,
         noteLinks: workbench.noteLinks,
+        pageLabels,
         noteOptions: workbench.noteLinkOptions,
         openNote,
         livePreview,

@@ -9,7 +9,7 @@ import {
   type createNoteLinkIndex,
   noteLinkAtStart,
 } from '../../../../shared/note-links';
-import { colors as swatches } from '../pdf/pdf-model';
+import { pdfPageLabel, colors as swatches } from '../pdf/pdf-model';
 import { editorChange } from './document-save';
 import { noteMathExtensions, renderNoteMath } from './note-math';
 
@@ -102,10 +102,13 @@ export function byline(source: SourceItem) {
     .join(' · ');
 }
 
+export type NotePageLabels = ReadonlyMap<string, readonly string[] | null>;
+
 export function pageLabel(
   link: NonNullable<ReturnType<typeof parseZiegelLink>>,
   sources: SourceItem[],
   linkedSourceId?: string,
+  pageLabels?: NotePageLabels,
 ) {
   const source = sources.find((candidate) => candidate.id === link.sourceId);
   const highlight = source?.highlights.find(
@@ -114,7 +117,18 @@ export function pageLabel(
   const page =
     link.page ??
     (highlight?.anchor.kind === 'pdf' ? highlight.anchor.page : undefined);
-  const location = page ? `p. ${page}` : highlight?.section || 'Highlight';
+  const attachment = source?.attachment;
+  const labels =
+    attachment?.kind === 'pdf' &&
+    (!highlight || highlight.attachmentSha256 === attachment.sha256)
+      ? pageLabels?.get(attachment.sha256)
+      : undefined;
+  const location =
+    page === undefined
+      ? highlight?.section || 'Highlight'
+      : labels?.[page - 1]?.trim()
+        ? `p. ${pdfPageLabel(page, labels)}`
+        : `PDF page ${page}`;
   if (!source || source.id === linkedSourceId) return location;
   const name = source.authors[0];
   const reference = [name?.literal || name?.last, source.year]
@@ -439,6 +453,7 @@ function createNoteParser(
   nextTaskIndex?: () => number,
   onOrphanLink?: () => boolean,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
+  pageLabels?: NotePageLabels,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
@@ -447,7 +462,7 @@ function createNoteParser(
     if (onOrphanLink?.()) {
       return '<span class="note-orphan-label">Highlight removed</span>';
     }
-    return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId))}</button>`;
+    return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId, pageLabels))}</button>`;
   }
   return new Marked({
     gfm: true,
@@ -563,6 +578,7 @@ export function renderInlineNote(
   sources: SourceItem[],
   linkedSourceId?: string,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
+  pageLabels?: NotePageLabels,
 ) {
   const parser = createNoteParser(
     sources,
@@ -570,6 +586,7 @@ export function renderInlineNote(
     undefined,
     undefined,
     noteLinks,
+    pageLabels,
   );
   return parser.parseInline(text, { async: false });
 }
@@ -579,6 +596,7 @@ export function renderNote(
   sources: SourceItem[],
   linkedSourceId?: string,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
+  pageLabels?: NotePageLabels,
 ) {
   let taskCounter = 0;
   let inOrphan = false;
@@ -593,6 +611,7 @@ export function renderNote(
       return true;
     },
     noteLinks,
+    pageLabels,
   );
   const colors = highlightColors(sources);
   const parse = (text: string) => parser.parse(text, { async: false });

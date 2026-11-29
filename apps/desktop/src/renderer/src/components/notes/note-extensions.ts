@@ -52,6 +52,7 @@ import {
   highlightActions,
   highlightBlocks,
   highlightColors,
+  type NotePageLabels,
   pageLabel,
   pageLinks,
   parseMarkdownTable,
@@ -63,6 +64,7 @@ export interface NoteContext {
   sources: SourceItem[];
   linkedSourceId?: string;
   noteLinks?: ReturnType<typeof createNoteLinkIndex>;
+  pageLabels?: NotePageLabels;
   noteOptions?: { note: NoteSummary; detail: string }[];
   openNote?: (path: string) => void;
   livePreview: boolean;
@@ -770,6 +772,7 @@ class TableWidget extends WidgetType {
     readonly sources: SourceItem[],
     readonly linkedSourceId: string | undefined,
     readonly noteLinks: NoteContext['noteLinks'],
+    readonly pageLabels: NotePageLabels | undefined,
   ) {
     super();
   }
@@ -780,7 +783,8 @@ class TableWidget extends WidgetType {
       widget.tableFrom === this.tableFrom &&
       widget.sources === this.sources &&
       widget.linkedSourceId === this.linkedSourceId &&
-      widget.noteLinks === this.noteLinks
+      widget.noteLinks === this.noteLinks &&
+      widget.pageLabels === this.pageLabels
     );
   }
 
@@ -812,6 +816,7 @@ class TableWidget extends WidgetType {
         this.sources,
         this.linkedSourceId,
         this.noteLinks,
+        this.pageLabels,
       );
       headerRow.append(th);
     });
@@ -831,6 +836,7 @@ class TableWidget extends WidgetType {
           this.sources,
           this.linkedSourceId,
           this.noteLinks,
+          this.pageLabels,
         );
         tr.append(td);
       });
@@ -1078,7 +1084,12 @@ function decorate(state: EditorState, context: NoteContext) {
         to,
         {
           widget: new PageLinkWidget(
-            pageLabel(link, context.sources, context.linkedSourceId),
+            pageLabel(
+              link,
+              context.sources,
+              context.linkedSourceId,
+              context.pageLabels,
+            ),
             url,
             context.jump,
             orphan,
@@ -1237,6 +1248,7 @@ function decorate(state: EditorState, context: NoteContext) {
                   context.sources,
                   context.linkedSourceId,
                   context.noteLinks,
+                  context.pageLabels,
                 ),
                 block: true,
               },
