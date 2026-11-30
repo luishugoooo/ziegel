@@ -190,6 +190,8 @@ const ziegel: ZiegelApi = {
   notes: {
     list: request('notes', 'list'),
     read: request('notes', 'read'),
+    readImage: request('notes', 'readImage'),
+    importImage: request('notes', 'importImage'),
     create: request('notes', 'create'),
     write: request('notes', 'write'),
     updateCollections: request('notes', 'updateCollections'),
@@ -201,6 +203,7 @@ const ziegel: ZiegelApi = {
     list: request('typst', 'list'),
     read: request('typst', 'read'),
     readAsset: request('typst', 'readAsset'),
+    importImage: request('typst', 'importImage'),
     create: request('typst', 'create'),
     createFolder: request('typst', 'createFolder'),
     write: request('typst', 'write'),

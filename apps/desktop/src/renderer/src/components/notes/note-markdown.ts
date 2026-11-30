@@ -11,6 +11,7 @@ import {
 } from '../../../../shared/note-links';
 import { pdfPageLabel, colors as swatches } from '../pdf/pdf-model';
 import { editorChange } from './document-save';
+import { resolveNoteImagePath } from './note-images';
 import { noteMathExtensions, renderNoteMath } from './note-math';
 
 export const pageLinks =
@@ -454,6 +455,7 @@ function createNoteParser(
   onOrphanLink?: () => boolean,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
   pageLabels?: NotePageLabels,
+  notePath?: string,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
@@ -476,7 +478,10 @@ function createNoteParser(
           ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
           : label;
       },
-      image({ text }) {
+      image({ text, href }) {
+        const path = resolveNoteImagePath(notePath, href);
+        if (path)
+          return `<img class="note-image" data-note-image="${escapeHtml(path)}" alt="${escapeHtml(text)}" draggable="false">`;
         return escapeHtml(text);
       },
       checkbox({ checked }) {
@@ -597,6 +602,7 @@ export function renderNote(
   linkedSourceId?: string,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
   pageLabels?: NotePageLabels,
+  notePath?: string,
 ) {
   let taskCounter = 0;
   let inOrphan = false;
@@ -612,6 +618,7 @@ export function renderNote(
     },
     noteLinks,
     pageLabels,
+    notePath,
   );
   const colors = highlightColors(sources);
   const parse = (text: string) => parser.parse(text, { async: false });

@@ -45,6 +45,7 @@ import {
   inlineMathAtStart,
   inlineMathNode,
 } from '../../../../shared/note-math-syntax';
+import { type NoteImageLoader, resolveNoteImagePath } from './note-images';
 import {
   byline,
   citations,
@@ -62,6 +63,8 @@ import { renderNoteMath } from './note-math';
 
 export interface NoteContext {
   sources: SourceItem[];
+  notePath?: string;
+  loadImage?: NoteImageLoader;
   linkedSourceId?: string;
   noteLinks?: ReturnType<typeof createNoteLinkIndex>;
   pageLabels?: NotePageLabels;
@@ -703,6 +706,43 @@ class CodeFenceWidget extends WidgetType {
       span.textContent = this.language;
     }
     return span;
+  }
+}
+
+class NoteImageWidget extends WidgetType {
+  private cleanup?: () => void;
+
+  constructor(
+    readonly path: string,
+    readonly label: string,
+    readonly load: NoteImageLoader,
+  ) {
+    super();
+  }
+
+  eq(widget: NoteImageWidget) {
+    return (
+      widget.path === this.path &&
+      widget.label === this.label &&
+      widget.load === this.load
+    );
+  }
+
+  toDOM() {
+    const image = document.createElement('img');
+    image.className = 'note-image';
+    image.alt = this.label;
+    image.draggable = false;
+    this.cleanup = this.load(image, this.path);
+    return image;
+  }
+
+  destroy() {
+    this.cleanup?.();
+  }
+
+  ignoreEvent(event: Event) {
+    return !/^(?:drag|drop)/.test(event.type);
   }
 }
 
@@ -1607,14 +1647,21 @@ function decorate(state: EditorState, context: NoteContext) {
         if (active) {
           addMark(node.from, node.to, { class: 'note-url' });
         } else {
-          const raw = state.sliceDoc(node.from, node.to);
-          const altMatch = /^!\[([^\]]*)\]\(([^)]*)\)/.exec(raw);
-          const label =
-            altMatch?.[1]?.trim() ||
-            altMatch?.[2]?.trim().split('/').at(-1) ||
-            'Image';
+          const url = node.node.getChild('URL');
+          const target = url
+            ? state.sliceDoc(url.from, url.to).replace(/^<|>$/g, '')
+            : '';
+          const alt = state
+            .sliceDoc(node.from, url?.from ?? node.to)
+            .match(/^!\[((?:\\.|[^\]\\])*)\]/)?.[1]
+            ?.replace(/\\([[\]\\])/g, '$1');
+          const label = alt?.trim() || target.split('/').at(-1) || 'Image';
+          const path = resolveNoteImagePath(context.notePath, target);
           addReplace(node.from, node.to, {
-            widget: new ImageChipWidget(label),
+            widget:
+              path && context.loadImage
+                ? new NoteImageWidget(path, label, context.loadImage)
+                : new ImageChipWidget(label),
           });
         }
         return false;
@@ -2658,6 +2705,20 @@ function flashHighlightBlock(view: EditorView, pos: number) {
 }
 
 const highlightMarkerPattern = /<!-- \/?ziegel:hl:.*? -->/;
+
+export function canInsertNoteImage(state: EditorState, pos: number) {
+  const { blocks, identity } = state.field(noteState);
+  return (
+    pos >= identity.length &&
+    !isProtectedChange(
+      state.doc,
+      blocks,
+      pos,
+      pos,
+      '\n![Image](assets/image.png)\n',
+    )
+  );
+}
 
 function isProtectedChange(
   doc: EditorState['doc'],

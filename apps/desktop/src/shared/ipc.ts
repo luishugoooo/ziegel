@@ -673,6 +673,12 @@ export interface ZiegelApi {
   notes: {
     list(): Promise<NoteSummary[]>;
     read(path: string): Promise<string>;
+    readImage(path: string): Promise<Uint8Array>;
+    importImage(
+      notePath: string,
+      name: string,
+      png: Uint8Array,
+    ): Promise<string>;
     create(
       path: string,
       content?: string,
@@ -691,6 +697,7 @@ export interface ZiegelApi {
     list(): Promise<TypstFileSummary[]>;
     read(path: string): Promise<string>;
     readAsset(path: string): Promise<Uint8Array>;
+    importImage(filePath: string, png: Uint8Array): Promise<string>;
     create(
       path: string,
       content?: string,

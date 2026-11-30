@@ -81,6 +81,10 @@ export type ProjectMutationPayload =
       collectionIds?: string[];
     }
   | {
+      type: 'note:imageImported';
+      path: string;
+    }
+  | {
       type: 'note:collectionsUpdated';
       path: string;
       collectionIds: string[];

@@ -17,6 +17,7 @@
     clearInternalFileDrag,
     getActiveInternalDrag,
     startNativeFileDrag,
+    typstImageDragType,
   } from '../../lib/native-drag';
   import {
     notesInCollection,
@@ -34,6 +35,7 @@
   import {
     buildTypstTree,
     canDropTypstEntry,
+    isTypstImageAsset,
     type TypstTreeNode,
     typstMoveDestination,
   } from '../../lib/typst-tree';
@@ -252,8 +254,10 @@
 
   function startTypstDrag(event: DragEvent, path: string) {
     if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
+      const image = isTypstImageAsset(path);
+      event.dataTransfer.effectAllowed = image ? 'copyMove' : 'move';
       event.dataTransfer.setData('application/x-ziegel-typst', path);
+      if (image) event.dataTransfer.setData(typstImageDragType, path);
     }
     draggedTypstPath = path;
     startNativeFileDrag(

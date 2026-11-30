@@ -5807,6 +5807,57 @@ export class ProjectManager {
     return this.readDocument(path, 'notes');
   }
 
+  readNoteImage(path: string): Promise<Uint8Array> {
+    return this.run(async () => {
+      const absolute = await projectPath(
+        this.requireActive().path,
+        path,
+        'assets',
+      );
+      return new Uint8Array(await readFile(absolute));
+    });
+  }
+
+  importNoteImage(
+    notePath: string,
+    name: string,
+    png: Uint8Array,
+  ): Promise<string> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      this.assertWritable(project);
+      const note = await projectPath(project.path, notePath, 'notes');
+      if (!(await fileInfo(note))?.isFile())
+        throw new Error(`Note not found: ${notePath}`);
+      const stem =
+        basename(name, extname(name))
+          .replace(/[^a-z0-9_-]+/gi, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 80) || 'image';
+      const path = `notes/assets/${stem}-${randomUUID()}.png`;
+      await this.writeImportedImage(project, path, 'assets', png);
+      await this.emitMutation(project, { type: 'note:imageImported', path });
+      return path;
+    });
+  }
+
+  private async writeImportedImage(
+    project: OpenProject,
+    path: string,
+    kind: 'assets' | 'typstFile',
+    png: Uint8Array,
+  ) {
+    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+    if (
+      !(png instanceof Uint8Array) ||
+      !signature.every((byte, index) => byte === png[index])
+    ) {
+      throw new Error('Provide a PNG image.');
+    }
+    const validate = () => projectPath(project.path, path, kind);
+    await atomicWrite(await validate(), png, undefined, { validate });
+  }
+
   readTypstFile(path: string) {
     return this.readDocument(path, 'typst');
   }
@@ -6247,6 +6298,24 @@ export class ProjectManager {
         isDirectory,
       });
       await this.notifyTypstUpdated(project);
+    });
+  }
+
+  importTypstImage(filePath: string, png: Uint8Array): Promise<string> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      this.assertWritable(project);
+      const document = await projectPath(project.path, filePath, 'typst');
+      if (!(await fileInfo(document))?.isFile())
+        throw new Error(`Typst file not found: ${filePath}`);
+      const path = `${posix.dirname(filePath)}/clipboard-image-${randomUUID()}.png`;
+      await this.writeImportedImage(project, path, 'typstFile', png);
+      await this.emitMutation(project, {
+        type: 'typst:filesImported',
+        items: [{ path, kind: 'asset' }],
+      });
+      await this.notifyTypstUpdated(project);
+      return path;
     });
   }
 

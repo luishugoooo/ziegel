@@ -717,6 +717,43 @@ test('registers a snapshot blob before publishing its source and removes the las
   );
 });
 
+test('stores editor images as synced blobs before writing a reference', async () => {
+  await enable();
+  const note = await manager.createNote('notes/draft.md', '# Draft\n');
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jH1sAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await expect(
+    manager.importNoteImage(note.path, 'plot.jpg', new Uint8Array()),
+  ).rejects.toThrow('Provide a PNG');
+  const first = await manager.importNoteImage(note.path, 'plot.jpg', png);
+  const second = await manager.importNoteImage(note.path, 'plot.jpg', png);
+  await manager.createTypstFolder('typst/chapters');
+  const chapter = await manager.createTypstFile(
+    'typst/chapters/intro.typ',
+    '= Intro',
+  );
+  const clipboard = await manager.importTypstImage(chapter.path, png);
+  expect(clipboard).toMatch(/^typst\/chapters\/clipboard-image-.*\.png$/);
+  expect(await manager.readTypstAsset(clipboard)).toEqual(new Uint8Array(png));
+  expect(await manager.readTypstFile(chapter.path)).toBe('= Intro');
+  expect(first).toMatch(/^notes\/assets\/plot-.*\.png$/);
+  expect(second).not.toBe(first);
+  expect(await manager.readNoteImage(first)).toEqual(new Uint8Array(png));
+  expect(await manager.readNote(note.path)).toBe('# Draft\n');
+  for (const path of [first, second, clipboard]) {
+    expect(
+      projectMetadata(active().meta).entries.find(
+        (entry) => entry.path === path,
+      ),
+    ).toMatchObject({
+      kind: 'blob',
+      sizeBytes: png.length,
+    });
+  }
+});
+
 test('deleting a source removes its linked note from the CRDT manifest and renaming a linked note preserves its docId', async () => {
   await enable();
   const source = await manager.addSource({ title: 'Synced Paper' });

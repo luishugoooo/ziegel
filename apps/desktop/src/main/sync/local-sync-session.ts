@@ -811,6 +811,9 @@ export class LocalSyncSession {
       paths.add(path);
     };
     switch (event.type) {
+      case 'note:imageImported':
+        await asset(event.path);
+        break;
       case 'note:written':
       case 'typst:fileWritten':
         await text(event.path, event.content);

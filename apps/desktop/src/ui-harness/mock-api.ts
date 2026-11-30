@@ -309,6 +309,19 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   let latencyMs = options.latencyMs ?? 20;
   let idCounter = 1;
   let previewTaskCounter = 1;
+  const noteImages = new WeakMap<
+    ScenarioProjectState,
+    Map<string, Uint8Array>
+  >();
+
+  function noteImageMap(project: ScenarioProjectState) {
+    let images = noteImages.get(project);
+    if (!images) {
+      images = new Map();
+      noteImages.set(project, images);
+    }
+    return images;
+  }
 
   let projectsDirCustom: string | undefined;
   const projectsDirDefault = '/harness/projects';
@@ -1957,6 +1970,13 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           const notePath = source.notePath ?? `notes/${source.citekey}.md`;
           source.notePath = notePath;
           const imagePath = `notes/assets/${source.citekey}-p${input.page}.png`;
+          noteImageMap(current).set(
+            imagePath,
+            Uint8Array.from(
+              atob(input.pngBase64.replace(/^data:image\/png;base64,/, '')),
+              (char) => char.charCodeAt(0),
+            ),
+          );
           const existing =
             current.noteContents[notePath] ?? createSourceNoteTemplate(source);
           const caption =
@@ -2085,6 +2105,26 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     notes: {
       list: () =>
         withLatency('notes.list', () => buildNoteSummaries(requireProject())),
+
+      readImage: (path) =>
+        withLatency('notes.readImage', () => {
+          const bytes = noteImageMap(requireProject()).get(path);
+          if (!bytes) throw new Error(`Image not found: ${path}`);
+          return new Uint8Array(bytes);
+        }),
+
+      importImage: (notePath, name, png) =>
+        withLatency('notes.importImage', () => {
+          const current = requireProject();
+          if (!Object.hasOwn(current.noteContents, notePath))
+            throw new Error(`Note not found: ${notePath}`);
+          const stem =
+            name.replace(/\.[^.]*$/, '').replace(/[^a-z0-9_-]+/gi, '-') ||
+            'image';
+          const path = `notes/assets/${stem}-${nextId('image')}.png`;
+          noteImageMap(current).set(path, new Uint8Array(png));
+          return path;
+        }),
 
       read: (path) =>
         withLatency('notes.read', () => {
@@ -2263,6 +2303,19 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           const bytes = current.typstAssets[path];
           if (!bytes) throw new Error(`File not found: ${path}`);
           return new Uint8Array(bytes);
+        }),
+
+      importImage: (filePath, png) =>
+        withLatency('typst.importImage', () => {
+          const current = requireProject();
+          if (!Object.hasOwn(current.typstContents, filePath))
+            throw new Error(`Typst file not found: ${filePath}`);
+          const folder = filePath.slice(0, filePath.lastIndexOf('/'));
+          const path = `${folder}/clipboard-image-${nextId('image')}.png`;
+          current.typstAssets[path] = new Uint8Array(png);
+          current.updatedAtByAsset[path] = nowIso();
+          emitProjectUpdated();
+          return path;
         }),
 
       createFolder: (path) =>

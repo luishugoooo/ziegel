@@ -25,9 +25,11 @@
     type CollabMirrorHandle,
     createCollabMirror,
   } from '../../lib/collab-codemirror';
+  import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import { buildAcademicAllowlist } from '../../lib/spellcheck';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import { typstBasename, typstImageMimeType } from '../../lib/typst-tree';
   import {
     setWritingContext,
     writingExtensions,
@@ -37,6 +39,7 @@
   import { documentSave, editorChange } from './document-save';
   import {
     activeHighlightCommentBlockId,
+    canInsertNoteImage,
     clampSelectionOutOfProtected,
     noteEphemeralEdit,
     noteExtensions,
@@ -45,6 +48,10 @@
     refreshNotes,
     remoteNote,
   } from './note-extensions';
+  import {
+    createNoteImageLoader,
+    mountNoteImages,
+  } from './note-images';
   import {
     byline,
     canonicalizeHighlightComments,
@@ -155,10 +162,20 @@
     }
   });
 
+  const loadImage = createNoteImageLoader((path) =>
+    window.ziegel.notes.readImage(path),
+  );
   let html = $derived(
     mode === 'Edit' || mode === 'Source'
       ? ''
-      : renderNote(content, sources, linkedSource?.id, workbench.noteLinks, pageLabels),
+      : renderNote(
+          content,
+          sources,
+          linkedSource?.id,
+          workbench.noteLinks,
+          pageLabels,
+          notePath,
+        ),
   );
 
   const theme = EditorView.theme({
@@ -349,6 +366,9 @@
     void revision;
     if (!node) return;
     let active = true;
+    const projectKey = untrack(() => workbench.projectKey);
+    const isCurrentNote = () =>
+      active && ready && notePath === path && workbench.projectKey === projectKey;
     let mirror: CollabMirrorHandle | undefined;
     let offTextDelta: (() => void) | undefined;
     let offEphemeral: (() => void) | undefined;
@@ -441,6 +461,49 @@
           history(),
           drawSelection(),
           dropCursor(),
+          imageInput({
+            acceptsFile: (name) => /\.(?:png|jpe?g)$/i.test(name),
+            acceptsMime: (mime) => mime === 'image/png' || mime === 'image/jpeg',
+            isActive: isCurrentNote,
+            canInsert: (state, pos) =>
+              !workbench.loading && canInsertNoteImage(state, pos),
+            async importImage(image) {
+              const name = image.kind === 'typst'
+                ? typstBasename(image.path)
+                : image.file.name || 'Clipboard image';
+              const mime = typstImageMimeType(name);
+              let blob: Blob;
+              if (image.kind === 'typst') {
+                blob = new Blob(
+                    [new Uint8Array(await window.ziegel.typst.readAsset(image.path))],
+                    { type: mime },
+                  );
+              } else {
+                blob = image.kind === 'clipboard'
+                  ? image.file
+                  : image.file.slice(0, image.file.size, mime);
+              }
+              const png = await imageAsPng(blob);
+              if (!isCurrentNote() || workbench.loading) return;
+              const asset = await window.ziegel.notes.importImage(path, name, png);
+              const alt = name
+                .replace(/\.[^.]+$/, '')
+                .replace(/[\r\n]/g, ' ')
+                .replace(/[[\]\\]/g, '\\$&')
+                .trim() || 'Image';
+              return `![${alt}](${relativeDocumentPath(path, asset)})`;
+            },
+            formatInsert(state, pos, images) {
+              const prefix = state.sliceDoc(Math.max(0, pos - 2), pos);
+              const suffix = state.sliceDoc(pos, pos + 1);
+              const before = pos === 0 || prefix.endsWith('\n\n')
+                ? ''
+                : prefix.endsWith('\n') ? '\n' : '\n\n';
+              const after = suffix === '\n' ? '\n' : '\n\n';
+              return before + images.join('\n\n') + after;
+            },
+            onError: (message) => onNotify?.(message, 'error'),
+          }),
           EditorState.allowMultipleSelections.of(true),
           indentOnInput(),
           bracketMatching(),
@@ -678,6 +741,8 @@
     if (view)
       refreshNotes(view, {
         sources: available,
+        notePath,
+        loadImage,
         linkedSourceId: id,
         noteLinks: workbench.noteLinks,
         pageLabels,
@@ -979,6 +1044,7 @@
         class:border-l={mode === 'Split'}
       >
         <article
+          use:mountNoteImages={{ html, load: loadImage }}
           class="note-prose mx-auto max-w-[72ch] px-[clamp(16px,6%,40px)] pt-8 pb-[40vh]"
         >
           {@html html}
@@ -1259,7 +1325,14 @@
     height: 2px;
   }
 
-  /* Image chip */
+  /* Images and external image references */
+  .note-editor :global(.note-image) {
+    display: inline-block;
+    max-width: 100%;
+    height: auto;
+    vertical-align: middle;
+  }
+
   .note-editor :global(.note-image-chip) {
     display: inline-flex;
     align-items: center;

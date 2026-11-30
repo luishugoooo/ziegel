@@ -814,6 +814,9 @@ export function registerIpcHandlers(
     notes: {
       list: () => projects.listNotes(),
       read: (path) => projects.readNote(path),
+      readImage: (path) => projects.readNoteImage(path),
+      importImage: (notePath, name, png) =>
+        projects.importNoteImage(notePath, name, png),
       create: (path, content, collectionId) =>
         projects.createNote(path, content, collectionId),
       write: (path, content) => projects.writeNote(path, content),
@@ -829,6 +832,7 @@ export function registerIpcHandlers(
       list: () => projects.listTypstFiles(),
       read: (path) => projects.readTypstFile(path),
       readAsset: (path) => projects.readTypstAsset(path),
+      importImage: (filePath, png) => projects.importTypstImage(filePath, png),
       createFolder: (path) => projects.createTypstFolder(path),
       create: (path, content, components) =>
         projects.createTypstFile(path, content, components),

@@ -168,6 +168,30 @@ function runCommand(
 }
 
 describe('note-markdown helpers', () => {
+  it('renders only managed image paths in the reading view', () => {
+    const markdown = [
+      '![A & B](../assets/plot%20one.png)',
+      '![Old clip](notes/assets/clip.png)',
+      '![Remote image](https://example.test/figure.png)',
+      '![Outside project](../../other/figure.png)',
+    ].join('\n\n');
+    const html = renderNote(
+      markdown,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      'notes/drafts/chapter.md',
+    );
+    expect(html).toContain(
+      'data-note-image="notes/assets/plot one.png" alt="A &amp; B"',
+    );
+    expect(html).toContain('data-note-image="notes/assets/clip.png"');
+    expect(html.match(/<img /g)).toHaveLength(2);
+    expect(html).toContain('Remote image');
+    expect(html).toContain('Outside project');
+  });
+
   it('parses highlight blocks with accurate metaEnd and annotations while ignoring fenced code', () => {
     const md = [
       '```md',

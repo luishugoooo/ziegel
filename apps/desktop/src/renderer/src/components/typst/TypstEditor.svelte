@@ -88,6 +88,7 @@
     type CollabMirrorHandle,
     createCollabMirror,
   } from '../../lib/collab-codemirror';
+  import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import {
     computeTypstWordStats,
     countTypstSelectedWords,
@@ -98,6 +99,7 @@
   import { buildAcademicAllowlist } from '../../lib/spellcheck';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import { isTypstImageAsset, typstParentFolder } from '../../lib/typst-tree';
   import {
     setWritingContext,
     writingExtensions,
@@ -106,6 +108,7 @@
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave } from '../notes/document-save';
   import CiteFromNote from './CiteFromNote.svelte';
+  import { escapeTypstString } from './typst-template';
   import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
 
   interface Props {
@@ -378,6 +381,35 @@
           foldGutter(),
           drawSelection(),
           dropCursor(),
+          imageInput({
+            acceptsFile: isTypstImageAsset,
+            acceptsMime: (mime) => /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/.test(mime),
+            isActive: () => active && ready && filePath === path && isCurrentProject(),
+            canInsert: () => !workbench.loading,
+            async importImage(image) {
+              if (workbench.loading) return;
+              let assetPath: string;
+              if (image.kind === 'clipboard') {
+                const png = await imageAsPng(image.file);
+                if (!active || filePath !== path || !isCurrentProject() || workbench.loading) return;
+                assetPath = await api.importImage(path, png);
+              } else if (image.kind === 'file') {
+                const [asset] = await api.importPaths(
+                  [image.path],
+                  typstParentFolder(path),
+                );
+                if (!asset) throw new Error('The image file could not be copied.');
+                assetPath = asset.path;
+              } else {
+                assetPath = image.path;
+                if (!workbench.snapshot?.typstAssets.some(
+                  (asset) => asset.path === assetPath,
+                )) throw new Error('The image is no longer in the project.');
+              }
+              return `#image("${escapeTypstString(relativeDocumentPath(path, assetPath))}")`;
+            },
+            onError: (message) => onNotify?.(message, 'error'),
+          }),
           EditorState.allowMultipleSelections.of(true),
           indentOnInput(),
           bracketMatching(),
