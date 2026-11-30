@@ -23,6 +23,7 @@
   import { cachedPdfPageLabels, cachePdfPageLabels, openPdfDocument } from './pdf-document';
   import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { selectPdfText } from './pdf-text-selection';
+  import { createPdfWheelScroll } from './pdf-wheel-scroll';
 
   import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
@@ -811,7 +812,9 @@
   $effect(() => {
     const container = scroll;
     if (!container) return;
+    const scrollWheel = createPdfWheelScroll(container);
     function wheel(event: WheelEvent) {
+      scrollWheel(event);
       if (!event.ctrlKey || !pages.length) return;
       event.preventDefault();
       if (!event.deltaY) return;
