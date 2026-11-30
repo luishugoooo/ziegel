@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState } from '@codemirror/state';
+import {
+  getSearchQuery,
+  SearchQuery,
+  search,
+  setSearchQuery,
+} from '@codemirror/search';
+import { EditorSelection, EditorState, StateEffect } from '@codemirror/state';
 import type { DecorationSet, EditorView } from '@codemirror/view';
 import { formatHighlightBlock, type SourceItem } from '@ziegel/shared';
 import { documentSave } from '../src/renderer/src/components/notes/document-save';
@@ -714,6 +720,48 @@ describe('Obsidian-style Live Preview decorations', () => {
 });
 
 describe('highlight quote protection & formatting commands', () => {
+  it('finds visible highlight text and skips hidden Markdown in live preview', () => {
+    const doc = [
+      '<!-- ziegel:hl:war -->',
+      '> War and movements',
+      '',
+      '[p. 12](ziegel://source/src-1?page=12&hl=war)',
+      '',
+      'Germany is adjacent to war',
+      '<!-- /ziegel:hl:war -->',
+    ].join('\n');
+    const quote = doc.indexOf('War');
+    const comment = doc.indexOf('war\n');
+
+    for (const regexp of [false, true]) {
+      for (const livePreview of [true, false]) {
+        const state = createNoteState(doc, comment, livePreview).update({
+          effects: [
+            StateEffect.appendConfig.of(search()),
+            setSearchQuery.of(new SearchQuery({ search: 'war', regexp })),
+          ],
+        }).state;
+        const cursor = getSearchQuery(state).getCursor(state);
+        const positions = [];
+        for (let match = cursor.next(); !match.done; match = cursor.next()) {
+          positions.push(match.value.from);
+        }
+        expect(positions).toEqual(
+          livePreview
+            ? [quote, comment]
+            : Array.from(doc.matchAll(/war/gi), (match) => match.index),
+        );
+
+        const result = state.update({
+          selection: EditorSelection.range(quote, quote + 3),
+          userEvent: 'select.search',
+        }).state;
+        expect(result.selection.main.from).toBe(quote);
+        expect(result.selection.main.to).toBe(quote + 3);
+      }
+    }
+  });
+
   it('inserts an editable comment line strictly before the closing highlight marker', () => {
     const doc = [
       '<!-- ziegel:hl:hl-1 -->',

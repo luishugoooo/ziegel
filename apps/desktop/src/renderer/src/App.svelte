@@ -45,6 +45,7 @@
   } from './lib/typst-tree';
 
   let paletteOpen = $state(false);
+  let searchableTabs = $state<Record<string, { openFind: () => boolean } | undefined>>({});
   let quickOpen = $state(false);
   let settingsOpen = $state(false);
   let syncDialogOpen = $state(false);
@@ -622,6 +623,17 @@
 
   function handleShortcut(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'f' &&
+      !isModalOpen()
+    ) {
+      const active = workbench.activeTab;
+      if (active && searchableTabs[active.id]?.openFind()) event.preventDefault();
+      return;
+    }
     const action = resolveShortcut(event);
     if (!action) return;
     event.preventDefault();
@@ -705,6 +717,7 @@
               {@const source = workbench.snapshot?.project.sources.find(({ id }) => id === sourceId)}
               {#if source}
                 <SourceReader
+                  bind:this={searchableTabs[`reader:${sourceId}`]}
                   {source}
                   sources={workbench.snapshot?.project.sources ?? []}
                   semanticIndex={workbench.semanticIndices[sourceId]}
@@ -725,6 +738,7 @@
               {@const sources = workbench.snapshot?.project.sources ?? []}
               {@const update = workbench.noteExternalUpdates[notePath]}
               <NoteEditor
+                bind:this={searchableTabs[`note:${notePath}`]}
                 {notePath}
                 {sources}
                 jumpTarget={workbench.noteJumpTarget}
@@ -740,6 +754,7 @@
             {/snippet}
             {#snippet renderTypst(filePath)}
               <TypstEditor
+                bind:this={searchableTabs[`typst:${filePath}`]}
                 {filePath}
                 sources={workbench.snapshot?.project.sources ?? []}
                 notes={workbench.snapshot?.notes ?? []}

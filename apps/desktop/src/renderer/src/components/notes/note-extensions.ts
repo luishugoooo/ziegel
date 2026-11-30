@@ -6,6 +6,7 @@ import {
   startCompletion,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
+import { SearchQuery, setSearchQuery } from '@codemirror/search';
 import {
   Annotation,
   EditorSelection,
@@ -962,7 +963,7 @@ function decorate(state: EditorState, context: NoteContext) {
   const live = context.livePreview;
   const decorations: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
-  const replaced: { from: number; to: number }[] = [];
+  const replaced: Range<Decoration>[] = [];
 
   const overlapsReplaced = (from: number, to: number) =>
     replaced.some((r) => from < r.to && to > r.from);
@@ -980,7 +981,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const deco = Decoration.replace(spec).range(from, to);
     decorations.push(deco);
     if (makeAtomic) atomic.push(deco);
-    replaced.push({ from, to });
+    replaced.push(deco);
     return true;
   };
 
@@ -1723,6 +1724,7 @@ function decorate(state: EditorState, context: NoteContext) {
   return {
     decorations: Decoration.set(decorations, true),
     atomic: Decoration.set(atomic, true),
+    replacements: Decoration.set(replaced, true),
     blocks,
     identity,
   };
@@ -1732,6 +1734,7 @@ export const noteState = StateField.define<{
   context: NoteContext;
   decorations: DecorationSet;
   atomic: DecorationSet;
+  replacements: DecorationSet;
   blocks: HighlightBlock[];
   identity: string;
 }>({
@@ -1762,6 +1765,37 @@ export const noteState = StateField.define<{
     EditorView.decorations.from(field, (value) => value.decorations),
     EditorView.atomicRanges.of((view) => view.state.field(field).atomic),
   ],
+});
+
+function visibleSearchMatch(
+  _match: string,
+  state: EditorState,
+  from: number,
+  to: number,
+) {
+  let visible = true;
+  state.field(noteState).replacements.between(from, to, (start, end) => {
+    if (from < end && (from === to ? from >= start : to > start)) {
+      visible = false;
+      return false;
+    }
+  });
+  return visible;
+}
+
+// Keep CodeMirror's search panel and commands, but filter each new query
+// against the source ranges replaced by the current note decorations.
+const visibleNoteSearch = EditorState.transactionExtender.of((transaction) => {
+  let query: SearchQuery | undefined;
+  for (const effect of transaction.effects) {
+    if (effect.is(setSearchQuery)) query = effect.value;
+  }
+  if (!query || query.test === visibleSearchMatch) return null;
+  return {
+    effects: setSearchQuery.of(
+      new SearchQuery({ ...query, test: visibleSearchMatch }),
+    ),
+  };
 });
 
 interface SlashCommand {
@@ -2840,7 +2874,8 @@ function guardHighlightSelection() {
       transaction.docChanged ||
       !transaction.selection ||
       !transaction.isUserEvent('select') ||
-      transaction.isUserEvent('select.pointer')
+      transaction.isUserEvent('select.pointer') ||
+      transaction.isUserEvent('select.search')
     ) {
       return transaction;
     }
@@ -3018,6 +3053,7 @@ const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
 
 export const noteExtensions = [
   noteState,
+  visibleNoteSearch,
   bindTypedNoteLinks,
   preserveNoteIdentity,
   autocompletion({ override: [complete], icons: false }),

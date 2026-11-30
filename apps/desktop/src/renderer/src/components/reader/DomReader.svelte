@@ -795,8 +795,16 @@
 
   function toggleFind(open = !findOpen) {
     findOpen = open;
-    if (open) void tick().then(() => findInput?.select());
+    if (open) void tick().then(() => {
+      findInput?.focus();
+      findInput?.select();
+    });
     else frame?.focus({ preventScroll: true });
+  }
+
+  export function openFind() {
+    toggleFind(true);
+    return true;
   }
 
   function stepHit(direction: number) {
@@ -816,12 +824,6 @@
 
     if (inFrame && key === 'enter') {
       target?.closest<HTMLElement>('a[role="link"]')?.click();
-      return;
-    }
-    if (modifier && key === 'f' && !event.shiftKey) {
-      event.preventDefault();
-      event.stopPropagation();
-      toggleFind(true);
       return;
     }
     if (event.key === 'Escape') {

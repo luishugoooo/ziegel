@@ -16,6 +16,11 @@
   let attachment = $derived(source.attachment);
   let attaching = $state(false);
   let fetching = $derived(workbench.pdfFetchStatus[source.id]?.status === 'fetching');
+  let reader = $state<{ openFind: () => boolean }>();
+
+  export function openFind() {
+    return reader?.openFind() ?? false;
+  }
 
   async function attach() {
     attaching = true;
@@ -35,11 +40,12 @@
 
 {#if attachment?.kind === 'pdf'}
   {#key attachment.sha256}
-    <PdfReader {...props} />
+    <PdfReader bind:this={reader} {...props} />
   {/key}
 {:else if attachment}
   {#key attachment.sha256}
     <DomReader
+      bind:this={reader}
       {source}
       jumpTarget={props.jumpTarget}
       onConsumeJumpTarget={props.onConsumeJumpTarget}

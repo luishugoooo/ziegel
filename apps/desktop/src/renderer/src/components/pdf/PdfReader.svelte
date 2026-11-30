@@ -1308,8 +1308,16 @@
 
   function toggleFind(open = !findOpen) {
     findOpen = open;
-    if (open) void tick().then(() => findInput?.select());
+    if (open) void tick().then(() => {
+      findInput?.focus();
+      findInput?.select();
+    });
     else scroll?.focus({ preventScroll: true });
+  }
+
+  export function openFind() {
+    toggleFind(true);
+    return true;
   }
 
   function findNext(direction: number) {
@@ -1347,12 +1355,6 @@
         void replayHighlight(direction);
         return;
       }
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && !event.shiftKey) {
-      event.preventDefault();
-      event.stopPropagation();
-      toggleFind(true);
-      return;
     }
     if (event.key === 'Escape') {
       if (peek) closePeek();

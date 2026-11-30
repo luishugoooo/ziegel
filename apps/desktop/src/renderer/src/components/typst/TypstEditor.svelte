@@ -78,7 +78,7 @@
   import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
   import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
-  import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
+  import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
   import { AtSign, Check, CircleX, Columns2, History, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
@@ -186,6 +186,10 @@
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+
+  export function openFind() {
+    return ready && editor ? openSearchPanel(editor) : false;
+  }
   let collabMirror = $state.raw<CollabMirrorHandle>();
   let format: ((save: boolean) => Promise<void>) | undefined;
   let ready = $state(false);
@@ -420,7 +424,7 @@
           highlightSelectionMatches(),
           search(),
           keymap.of([
-            ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap,
+            ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
             ...historyKeymap, ...foldKeymap, ...completionKeymap,
           ]),
           EditorView.lineWrapping,

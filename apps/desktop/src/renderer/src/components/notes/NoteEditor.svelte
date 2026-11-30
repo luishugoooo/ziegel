@@ -5,6 +5,7 @@
   import { bracketMatching, indentOnInput } from '@codemirror/language';
   import {
     highlightSelectionMatches,
+    openSearchPanel,
     search,
     searchKeymap,
   } from '@codemirror/search';
@@ -109,6 +110,10 @@
   let root = $state<HTMLDivElement>();
   let host = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+
+  export function openFind() {
+    return ready && mode !== 'Preview' && editor ? openSearchPanel(editor) : false;
+  }
   let save = $state.raw<ReturnType<typeof documentSave>>();
   let collabMirror = $state.raw<CollabMirrorHandle>();
   let status = $state<'saved' | 'pending' | 'saving' | 'error'>('saved');
@@ -537,7 +542,7 @@
             ...completionKeymap,
             ...noteFormattingKeymap,
             ...markdownKeymap,
-            ...searchKeymap,
+            ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
             ...historyKeymap,
             ...defaultKeymap,
           ]),
