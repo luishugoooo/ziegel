@@ -271,6 +271,9 @@ export interface AppSettings extends NoscoSettings {
   spellcheckLanguages?: string[];
 }
 
+export const DEFAULT_HIGHLIGHT_INSERTION_ORDER: HighlightInsertionOrder =
+  'source';
+
 export interface SpellcheckState {
   version: number;
   enabled: boolean;

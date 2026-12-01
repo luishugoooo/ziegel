@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AppSettings } from '../shared/ipc';
+import {
+  type AppSettings,
+  DEFAULT_HIGHLIGHT_INSERTION_ORDER,
+} from '../shared/ipc';
 import { atomicWrite, isMissing } from './project-files';
 
 function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
@@ -55,6 +58,13 @@ export class SettingsStore {
       if (isMissing(error)) return {};
       throw error;
     }
+  }
+
+  async getHighlightInsertionOrder() {
+    return (
+      (await this.get()).highlightInsertionOrder ??
+      DEFAULT_HIGHLIGHT_INSERTION_ORDER
+    );
   }
 
   async ensureConnectorToken(): Promise<string> {

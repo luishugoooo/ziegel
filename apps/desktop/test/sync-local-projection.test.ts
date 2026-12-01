@@ -62,8 +62,7 @@ function createManager(registry: string) {
   const settings = new SettingsStore(registryDir);
   const manager = new ProjectManager({
     registryDir,
-    getHighlightInsertionOrder: async () =>
-      (await settings.get()).highlightInsertionOrder,
+    getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
   });
   const sync = installLocalSync(manager, (event) => events.push(event));
   cleanups.push(async () => {
@@ -391,7 +390,6 @@ for (const worktree of [false, true]) {
 }
 
 test('originating highlight edits are targeted and remote highlight and text updates apply independently', async () => {
-  const settings = new SettingsStore(join(scratch, 'registry'));
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
@@ -407,7 +405,6 @@ test('originating highlight edits are targeted and remote highlight and text upd
     color: 'amber',
   } satisfies HighlightInput;
   const later = await manager.addHighlight(source.id, input);
-  await settings.update({ highlightInsertionOrder: 'source' });
   const snapshot = await enable();
   const cloneRoot = join(scratch, 'second-project');
   await cp(root, cloneRoot, { recursive: true });

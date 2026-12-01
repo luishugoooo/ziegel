@@ -528,23 +528,28 @@ test('reconciles a managed move with the recent timestamp through a symlinked ro
   );
 });
 
-test('settings persist the projects folder alongside independent Nosco updates', async () => {
+test('settings preserve independent updates and honor an explicit highlight insertion order', async () => {
   const settings = new SettingsStore(registryDir);
+  expect(await settings.getHighlightInsertionOrder()).toBe('source');
   await Promise.all([
     settings.update({ projectsDir: root }),
     settings.update({ noscoBinaryPath: '/nosco', noscoModelsPath: '/models' }),
+    settings.update({ highlightInsertionOrder: 'end' }),
   ]);
   const reopened = new SettingsStore(registryDir);
+  expect(await reopened.getHighlightInsertionOrder()).toBe('end');
   expect(await reopened.get()).toEqual({
     projectsDir: root,
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
+    highlightInsertionOrder: 'end',
   });
   await reopened.update({ projectsDir: undefined });
   expect(await settings.get()).toEqual({
     projectsDir: undefined,
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
+    highlightInsertionOrder: 'end',
   });
 });
 

@@ -972,9 +972,7 @@ export function registerIpcHandlers(
       getToken: () => settings.ensureConnectorToken(),
     },
     annotations: {
-      async getHighlightInsertionOrder() {
-        return (await settings.get()).highlightInsertionOrder ?? 'end';
-      },
+      getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
       async setHighlightInsertionOrder(order) {
         if (order !== 'end' && order !== 'source')
           throw new Error('Invalid highlight insertion order.');

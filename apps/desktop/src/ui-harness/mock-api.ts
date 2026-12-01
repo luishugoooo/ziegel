@@ -61,6 +61,7 @@ import type {
   ZoteroImportSummary,
   ZoteroLibraryInspection,
 } from '../shared/ipc';
+import { DEFAULT_HIGHLIGHT_INSERTION_ORDER } from '../shared/ipc';
 import { renameLeadingNoteHeading } from '../shared/note-heading';
 import { noteIdentityHeader, withNoteIdentity } from '../shared/note-links';
 import {
@@ -384,7 +385,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   };
   let spellcheckVersion = 0;
   let spellcheckEnabled = true;
-  let highlightInsertionOrder: HighlightInsertionOrder = 'end';
+  let highlightInsertionOrder: HighlightInsertionOrder =
+    DEFAULT_HIGHLIGHT_INSERTION_ORDER;
   let spellcheckLanguages: string[] = [];
   let spellcheckDocLanguage: string | null = null;
   const spellcheckAvailableLanguages = [
