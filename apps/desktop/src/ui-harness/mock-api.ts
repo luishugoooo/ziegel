@@ -326,6 +326,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   }
 
   let projectsDirCustom: string | undefined;
+  let startupBehavior: 'reopen' | 'welcome' = 'reopen';
   const projectsDirDefault = '/harness/projects';
   let noscoSettings: NoscoSettings = {
     noscoBinaryPath: '/harness/bin/nosco',
@@ -915,6 +916,12 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         withLatency('projects.listSources', () =>
           structuredClone(seed.projects[projectId]?.project.sources ?? []),
         ),
+
+      getStartupBehavior: async () => startupBehavior,
+      setStartupBehavior: async (value) => {
+        startupBehavior = value;
+        return value;
+      },
 
       getProjectsDir: () =>
         withLatency('projects.getProjectsDir', () => ({

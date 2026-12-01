@@ -28,13 +28,13 @@ import {
   createNoteLinkIndex,
   noteTitleKey,
 } from '../../../../shared/note-links';
-
 import { isMac } from '../platform';
 import {
   isTypstImageAsset,
   isTypstPathInside,
   remapTypstPath,
 } from '../typst-tree';
+import { chromeViewKey, readViewState } from '../view-state';
 import {
   createEmptyPane,
   equalizeAdjacentPanes,
@@ -135,6 +135,8 @@ export interface ReaderJumpLocation {
   highlightId?: string;
 }
 
+const chromeState = readViewState(chromeViewKey);
+
 class Workbench {
   snapshot = $state.raw<ProjectSnapshot | null>(null);
 
@@ -177,8 +179,15 @@ class Workbench {
   recentProjects = $state.raw<ProjectRegistryEntry[]>([]);
   loading = $state(true);
   error = $state<string | null>(null);
-  sidebarOpen = $state(true);
-  sidebarWidth = $state(isMac ? 264 : 248);
+  sidebarOpen = $state(chromeState.sidebarOpen !== false);
+  sidebarWidth = $state(
+    typeof chromeState.sidebarWidth === 'number' &&
+      Number.isFinite(chromeState.sidebarWidth)
+      ? Math.round(Math.max(200, Math.min(400, chromeState.sidebarWidth)))
+      : isMac
+        ? 264
+        : 248,
+  );
   panes = $state<Pane[]>([createEmptyPane('pane-1', 1)]);
   focusedPaneId = $state<PaneId>('pane-1');
   paneFocusRequest = $state<{ paneId: PaneId; nonce: number } | null>(null);
@@ -201,7 +210,7 @@ class Workbench {
     Record<string, TypstDiagnosticsEvent['diagnostics']>
   >({});
   typstPreviewStatus = $state<Record<string, TypstPreviewStatusEvent>>({});
-  typstSyncScroll = $state(true);
+  typstSyncScroll = $state(chromeState.typstSyncScroll !== false);
   typstJumpTargets = $state<
     Record<string, { line: number; column?: number; nonce: number }>
   >({});

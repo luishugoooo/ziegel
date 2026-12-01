@@ -260,7 +260,10 @@ export interface NoscoSettings {
   noscoModelsPath?: string;
 }
 
+export type StartupBehavior = 'reopen' | 'welcome';
+
 export interface AppSettings extends NoscoSettings {
+  startupBehavior?: StartupBehavior;
   embeddingsEnabled?: boolean;
   projectsDir?: string;
   syncUrl?: string;
@@ -558,6 +561,8 @@ export interface ZiegelApi {
       options?: CreateProjectOptions,
     ): Promise<ProjectSnapshot | null>;
     listSources(projectId: string): Promise<SourceItem[]>;
+    getStartupBehavior(): Promise<StartupBehavior>;
+    setStartupBehavior(value: StartupBehavior): Promise<StartupBehavior>;
     getProjectsDir(): Promise<ProjectsDirInfo>;
     pickProjectsDir(): Promise<string | null>;
     setProjectsDir(dir: string | null): Promise<ProjectsDirInfo>;

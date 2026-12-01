@@ -568,6 +568,17 @@ export function registerIpcHandlers(
         }
         return project;
       },
+      async getStartupBehavior() {
+        return (await settings.get()).startupBehavior ?? 'reopen';
+      },
+      async setStartupBehavior(value) {
+        if (value !== 'reopen' && value !== 'welcome')
+          throw new Error('Invalid startup behavior.');
+        return (
+          (await settings.update({ startupBehavior: value })).startupBehavior ??
+          'reopen'
+        );
+      },
       async getProjectsDir() {
         return projectsDirInfo((await settings.get()).projectsDir);
       },

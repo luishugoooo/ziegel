@@ -8,10 +8,11 @@
 </script>
 
 <script lang="ts">
+  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu } from 'bits-ui';
   import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import {
     clearInternalFileDrag,
@@ -99,8 +100,21 @@
     localStorage.setItem(`ziegel.sidebarSort.${section}`, value);
   }
 
-  const expanded = $state({ sources: true, notes: true, typst: true });
-  let collapsed = $state<Record<string, boolean>>({});
+  const treeKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'sidebar-tree'));
+  const tree = readViewState(treeKey);
+  const expanded = $state({ sources: tree.sources !== false, notes: tree.notes !== false, typst: tree.typst !== false });
+  const collapsed = $state<Record<string, boolean>>(Object.fromEntries(
+    Array.isArray(tree.collapsed)
+      ? tree.collapsed.filter((key): key is string => typeof key === 'string').map((key) => [key, true])
+      : [],
+  ));
+
+  $effect(() => {
+    saveViewState(treeKey, {
+      ...expanded,
+      collapsed: Object.keys(collapsed).filter((key) => collapsed[key]),
+    });
+  });
   let pdfDropTarget = $state<string | null>(null);
   const pdfDropClass = 'bg-accent/60 ring-1 ring-inset ring-ring/40';
   let draggedOver = $state<string | null>(null);
@@ -351,7 +365,8 @@
 <svelte:window onkeydown={filterShortcut} />
 
 {#snippet collectionRow(collection: Collection, level: number, ancestors: string[])}
-  {@const open = !collapsed[collection.id]}
+  {@const key = `sources:${collection.id}`}
+  {@const open = !collapsed[key]}
   {@const Icon = open ? FolderOpen : Folder}
   <ContextMenu.Root>
     <ContextMenu.Trigger>
@@ -363,7 +378,7 @@
           aria-expanded={open}
           class={cn('ziegel-sidebar-row', draggedOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
           style:--sidebar-depth={level}
-          onclick={() => { collapsed[collection.id] = open; }}
+          onclick={() => { collapsed[key] = open; }}
           ondragover={(event) => dragSource(event, collection.id)}
           ondragleave={(event) => { draggedOver = null; leavePdf(event, collection.id); }}
           ondrop={(event) => dropSource(event, collection.id)}

@@ -69,6 +69,8 @@
 </script>
 
 <script lang="ts">
+  import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
+  import { projectViewKey, readViewState } from '../../lib/view-state';
   import { formatShortcut } from '../../lib/platform';
   import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import {
@@ -227,7 +229,9 @@
     column = 1;
     liveDoc = '';
     selectionRange = null;
-    const projectKey = untrack(() => workbench.projectKey);
+    const [projectKey, projectId] = untrack(() => [workbench.projectKey, workbench.snapshot!.project.meta.id]);
+    const positionKey = projectViewKey(projectId, 'typst', path);
+    let position: ReturnType<typeof trackEditorPosition> | undefined;
     const isCurrentProject = () => workbench.projectKey === projectKey;
     const api = window.ziegel.typst;
     let active = true;
@@ -435,6 +439,7 @@
           typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
+            position?.save();
             const { state } = update;
             const { head } = state.selection.main;
             const cursorLine = state.doc.lineAt(head);
@@ -528,6 +533,7 @@
         }
         return;
       }
+      const saved = readViewState(positionKey);
       let initialContent: string;
       let selection: { anchor: number; head: number } | undefined;
       if (openedMirror) {
@@ -564,12 +570,7 @@
           effects: collabCompartment.reconfigure(instance.extension),
         });
         initialContent = instance.getText().replace(/\r\n?/g, '\n');
-        selection = stagedDraft
-          ? {
-              anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
-              head: Math.min(stagedDraft.selection.head, initialContent.length),
-            }
-          : undefined;
+        selection = savedEditorSelection(stagedDraft?.selection ?? saved, initialContent.length);
         view.dispatch({
           changes: { from: 0, insert: initialContent },
           ...(selection ? { selection } : {}),
@@ -607,12 +608,7 @@
         const diskContent = contents.replace(/\r\n?/g, '\n');
         controller.accept(diskContent, (_base, _draft, incoming) => incoming);
         initialContent = stagedDraft ? stagedDraft.content : diskContent;
-        selection = stagedDraft
-          ? {
-              anchor: Math.min(stagedDraft.selection.anchor, initialContent.length),
-              head: Math.min(stagedDraft.selection.head, initialContent.length),
-            }
-          : undefined;
+        selection = savedEditorSelection(stagedDraft?.selection ?? saved, initialContent.length);
         view.dispatch({
           changes: { from: 0, insert: initialContent },
           ...(selection ? { selection } : {}),
@@ -627,6 +623,7 @@
         await api.lspOpen(path, initialContent, ++documentVersion);
         opened = true;
       });
+      position = trackEditorPosition(view, positionKey, saved, () => !jumpToLine);
       ready = true;
     })().catch(() => { if (active) error = true; });
     return () => {
@@ -676,6 +673,7 @@
           });
         }
       } else controller.discard();
+      position?.destroy();
       view.destroy();
     };
   });

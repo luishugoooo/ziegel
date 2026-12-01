@@ -13,6 +13,7 @@
     createPdfPresenceClient,
     type PdfViewerPresence,
   } from '../../lib/collab-codemirror';
+  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { formatShortcut } from '../../lib/platform';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import { formatPageCitation } from '../typst/typst-markup';
@@ -21,7 +22,7 @@
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
   import { cachedPdfPageLabels, cachePdfPageLabels, openPdfDocument } from './pdf-document';
-  import { colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { clampZoom, colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { selectPdfText } from './pdf-text-selection';
   import { createPdfWheelScroll } from './pdf-wheel-scroll';
 
@@ -67,6 +68,9 @@
   let sourceId = $derived(source.id);
   let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
   let pdfSha = $derived(source.attachment?.sha256);
+  const positionKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'pdf', source.id, pdfSha ?? ''));
+  let savedPosition = readViewState(positionKey);
+  let positionReady = false;
   let pageNumber = $state(1);
   let pageInput = $state('1');
   let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
@@ -360,6 +364,12 @@
     textPages = [];
     matchIndex = 0;
     loadError = '';
+    positionReady = false;
+    savedPosition = readViewState(positionKey);
+    const savedZoom = savedPosition.zoom;
+    zoom = savedZoom === 'width' || savedZoom === 'page'
+      ? savedZoom
+      : typeof savedZoom === 'number' && Number.isFinite(savedZoom) ? clampZoom(savedZoom) : 'width';
     pageNumber = 1;
     fitPage = 1;
     pageInput = '1';
@@ -400,6 +410,10 @@
         if (stopped) return;
         if (sha && labels !== undefined) cachePdfPageLabels(sha, labels);
         pageLabels = labels ?? null;
+        const savedFitPage = savedPosition.fitPage;
+        if (typeof savedFitPage === 'number' && Number.isSafeInteger(savedFitPage)) {
+          fitPage = Math.max(1, Math.min(result.length, savedFitPage));
+        }
         pageInput = labelForPage(1);
         pdf = document;
         pages = result;
@@ -741,10 +755,48 @@
     }
   }
 
+  // Fit zoom needs the pane dimensions before the saved page has its final size.
+  $effect(() => {
+    const container = scroll;
+    if (!container || !pages.length || !width || !height || !container.clientHeight || positionReady) return;
+    untrack(() => {
+      const { page, offset, left } = savedPosition;
+      if (!jumpTarget && jumpedNonce === undefined && typeof page === 'number' && Number.isSafeInteger(page)) {
+        const element = pageElement(Math.max(1, Math.min(pages.length, page)));
+        if (element) {
+          const bounds = element.getBoundingClientRect();
+          const fraction = typeof offset === 'number' && Number.isFinite(offset) ? offset : 0;
+          container.scrollTop += bounds.top + bounds.height * fraction
+            - container.getBoundingClientRect().top - container.clientHeight * 0.28;
+          if (typeof left === 'number' && Number.isFinite(left)) container.scrollLeft = left;
+          lastScrollTop = container.scrollTop;
+          trackPage();
+        }
+      }
+      positionReady = true;
+    });
+  });
+
+  function savePosition() {
+    if (!positionReady || !scroll?.clientHeight || !pages.length) return;
+    const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28;
+    const page = pageAt(reference);
+    const bounds = pageElement(page)?.getBoundingClientRect();
+    if (!bounds?.height) return;
+    saveViewState(positionKey, {
+      page,
+      offset: (reference - bounds.top) / bounds.height,
+      left: scroll.scrollLeft,
+      zoom,
+      fitPage,
+    });
+  }
+
   function handleScroll() {
     if (scroll && scroll.offsetWidth === paneWidth && scroll.offsetHeight === paneHeight) {
       lastScrollTop = scroll.scrollTop;
       trackPage();
+      savePosition();
     }
     closePeek();
     if (!composer) dismiss();
@@ -860,12 +912,16 @@
       dismiss();
       closePeek();
     });
-    if (!target || !container || !scroll || container !== scroll || !target.isConnected || !point || !ratio) return;
+    if (!target || !container || !scroll || container !== scroll || !target.isConnected || !point || !ratio) {
+      savePosition();
+      return;
+    }
     const next = target.getBoundingClientRect();
     container.scrollLeft += next.left + next.width * ratio.x - point.x;
     container.scrollTop += next.top + next.height * ratio.y - point.y;
     lastScrollTop = container.scrollTop;
     trackPage();
+    savePosition();
   }
 
   async function goToOutline(destination: Outline[number]['dest']) {

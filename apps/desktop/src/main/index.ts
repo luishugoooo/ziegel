@@ -9,6 +9,7 @@ import {
   type MenuItemConstructorOptions,
   nativeTheme,
   safeStorage,
+  screen,
   session,
   shell,
 } from 'electron';
@@ -60,6 +61,7 @@ import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 import { VectorSearchClient } from './vector-search-client';
+import { WindowSession } from './window-session';
 
 const devSandbox = resolveDevSandbox({
   isPackaged: app.isPackaged,
@@ -74,6 +76,7 @@ if (devSandbox) {
 let mainWindow: BrowserWindow | undefined;
 let connector: ConnectorServer | undefined;
 let settingsStore: SettingsStore | undefined;
+let windowSession: WindowSession;
 let quitting = false;
 let syncService: SyncService | undefined;
 let tinymistLsp: TinymistLspService | undefined;
@@ -266,11 +269,12 @@ function createWindow() {
   const rendererPath = join(import.meta.dirname, '../renderer/index.html');
   const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL;
   const rendererUrl = new URL(devUrl ?? pathToFileURL(rendererPath));
+  const bounds = windowSession.bounds;
+  const display = bounds
+    ? screen.getDisplayMatching(bounds)
+    : screen.getPrimaryDisplay();
   const window = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 760,
-    minHeight: 640,
+    ...windowSession.windowOptions(display.workArea),
     ...(devSandbox ? { title: `Ziegel · ${devSandbox.label}` } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'darwin'
@@ -289,8 +293,25 @@ function createWindow() {
   if (devSandbox) {
     window.on('page-title-updated', (event) => event.preventDefault());
   }
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => {
+    if (windowSession.maximized) window.maximize();
+    window.show();
+  });
+  let normalBounds = window.getNormalBounds();
+  let maximized = windowSession.maximized ?? false;
+  function captureBounds() {
+    normalBounds = window.getNormalBounds();
+    if (!window.isMinimized() && !window.isFullScreen()) {
+      maximized = window.isMaximized();
+    }
+  }
+  window.on('move', captureBounds);
+  window.on('resize', captureBounds);
+  window.on('maximize', captureBounds);
+  window.on('unmaximize', captureBounds);
+  window.on('close', captureBounds);
   window.once('closed', () => {
+    windowSession.setWindow(normalBounds, maximized);
     if (mainWindow === window) {
       mainWindow = undefined;
       rendererDeepLinkReady = false;
@@ -354,6 +375,7 @@ if (!app.requestSingleInstanceLock()) {
       const defaultProjectsDir = devSandbox
         ? devSandbox.projectsDir
         : join(app.getPath('documents'), 'Ziegel');
+      windowSession = new WindowSession(registryDir);
       const settings = new SettingsStore(registryDir);
       settingsStore = settings;
       if (devSandbox && !(await settings.get()).setupCompleted) {
@@ -404,6 +426,9 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow?.webContents.send(SOURCE_UPGRADED, event),
         onProjectUpdated: (event) => {
           if (quitting) return;
+          if (event.projectId === event.activeProjectId) {
+            windowSession.setProject(event.activeProjectId);
+          }
           if (!event.activeProjectId) lsp.stop();
           else if (
             event.snapshot &&
@@ -579,8 +604,31 @@ if (!app.requestSingleInstanceLock()) {
         },
       );
       await connector.start();
+      const launchSettings = await settings.get();
+      if (
+        !quitting &&
+        launchSettings.setupCompleted &&
+        launchSettings.startupBehavior !== 'welcome' &&
+        windowSession.projectId !== null
+      ) {
+        // Queue before the renderer asks for the active snapshot.
+        const reopen =
+          windowSession.projectId === undefined
+            ? projects
+                .getLastOpenedProjectId()
+                .then((id) => (id ? projects.openRecent(id) : null))
+            : projects.openRecent(windowSession.projectId);
+        await reopen
+          .then((project) => {
+            if (project && !quitting)
+              void semanticIndex.indexProjectInBackground().catch(console.warn);
+          })
+          .catch((error) =>
+            console.warn('Could not reopen the last project:', error),
+          );
+      }
       if (!quitting) {
-        createWindow();
+        if (!mainWindow) createWindow();
         if (!devSandbox) {
           void toolchains
             .updateInstalledNosco()

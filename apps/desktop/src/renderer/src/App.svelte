@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chromeViewKey, saveViewState } from './lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
   import { BookDown, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
@@ -232,6 +233,14 @@
           ...(showNameSync ? { sync: nameSync } : {}),
         }));
   }
+
+  $effect(() => {
+    saveViewState(chromeViewKey, {
+      sidebarOpen: workbench.sidebarOpen,
+      sidebarWidth: workbench.sidebarWidth,
+      typstSyncScroll: workbench.typstSyncScroll,
+    });
+  });
 
   function toggleSidebar() { workbench.sidebarOpen = !workbench.sidebarOpen; }
 

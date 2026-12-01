@@ -36,6 +36,8 @@ export class SettingsStore {
         noscoBinaryPath: settings?.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: settings?.noscoModelsPath?.trim() || undefined,
         projectsDir: settings?.projectsDir?.trim() || undefined,
+        startupBehavior:
+          settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
         syncUrl: settings?.syncUrl?.trim() || undefined,
         embeddingsEnabled:
           settings?.embeddingsEnabled === true ? true : undefined,
@@ -85,10 +87,12 @@ export class SettingsStore {
   update(changes: Partial<AppSettings>): Promise<AppSettings> {
     const pending = this.queue.then(async () => {
       const merged = { ...(await this.get()), ...changes };
-      const settings = {
+      const settings: AppSettings = {
         noscoBinaryPath: merged.noscoBinaryPath?.trim() || undefined,
         noscoModelsPath: merged.noscoModelsPath?.trim() || undefined,
         projectsDir: merged.projectsDir?.trim() || undefined,
+        startupBehavior:
+          merged.startupBehavior === 'welcome' ? 'welcome' : undefined,
         syncUrl: merged.syncUrl?.trim() || undefined,
         embeddingsEnabled: merged.embeddingsEnabled === true ? true : undefined,
         setupCompleted: merged.setupCompleted === true ? true : undefined,

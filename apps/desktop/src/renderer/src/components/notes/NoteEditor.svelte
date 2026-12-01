@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
+  import { projectViewKey, readViewState } from '../../lib/view-state';
   import { completionKeymap } from '@codemirror/autocomplete';
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
   import { markdownKeymap, pasteURLAsLink } from '@codemirror/lang-markdown';
@@ -371,7 +373,9 @@
     void revision;
     if (!node) return;
     let active = true;
-    const projectKey = untrack(() => workbench.projectKey);
+    const [projectKey, projectId] = untrack(() => [workbench.projectKey, workbench.snapshot!.project.meta.id]);
+    const positionKey = projectViewKey(projectId, 'note', path);
+    let position: ReturnType<typeof trackEditorPosition> | undefined;
     const isCurrentNote = () =>
       active && ready && notePath === path && workbench.projectKey === projectKey;
     let mirror: CollabMirrorHandle | undefined;
@@ -547,6 +551,7 @@
             ...defaultKeymap,
           ]),
           EditorView.updateListener.of((update) => {
+            if (update.selectionSet || update.docChanged) position?.save();
             if (
               !update.docChanged ||
               update.transactions.some(
@@ -693,6 +698,14 @@
           consumedUpdate = update.nonce;
         }
       }
+      const saved = readViewState(positionKey);
+      const selection = savedEditorSelection(saved, view.state.doc.length);
+      if (selection) {
+        view.dispatch({ selection });
+        const safePos = clampSelectionOutOfProtected(view.state);
+        if (safePos !== null) view.dispatch({ selection: { anchor: safePos } });
+      }
+      position = trackEditorPosition(view, positionKey, saved, () => jumpTarget?.path !== path);
       ready = true;
       void tick().then(() => {
         if (active) view.requestMeasure();
@@ -714,6 +727,7 @@
       unregisterNoteEditor();
       resizeObserver.disconnect();
       controller.close();
+      position?.destroy();
       view.destroy();
     };
   });

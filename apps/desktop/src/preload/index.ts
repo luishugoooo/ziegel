@@ -111,6 +111,8 @@ const ziegel: ZiegelApi = {
   projects: {
     create: request('projects', 'create'),
     listSources: request('projects', 'listSources'),
+    getStartupBehavior: request('projects', 'getStartupBehavior'),
+    setStartupBehavior: request('projects', 'setStartupBehavior'),
     getProjectsDir: request('projects', 'getProjectsDir'),
     pickProjectsDir: request('projects', 'pickProjectsDir'),
     setProjectsDir: request('projects', 'setProjectsDir'),

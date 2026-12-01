@@ -8,6 +8,7 @@
     NoscoAvailability,
     NoscoSettings,
     ProjectsDirInfo,
+    StartupBehavior,
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
@@ -67,6 +68,26 @@
       highlightInsertionError = errorMessage(error);
     } finally {
       highlightInsertionBusy = false;
+    }
+  }
+
+  let startupBehavior = $state<StartupBehavior>('reopen');
+  let startupBusy = $state(false);
+  let startupError = $state('');
+
+  async function updateStartupBehavior(value?: StartupBehavior) {
+    if (startupBusy) return;
+    startupBusy = true;
+    startupError = '';
+    try {
+      const api = window.ziegel.projects;
+      startupBehavior = value
+        ? await api.setStartupBehavior(value)
+        : await api.getStartupBehavior();
+    } catch (error) {
+      startupError = errorMessage(error);
+    } finally {
+      startupBusy = false;
     }
   }
 
@@ -383,6 +404,7 @@
       void checkEmbeddings();
       void updateProjectsDir('load');
       void updateHighlightInsertionOrder();
+      void updateStartupBehavior();
       checkConnector();
       loadAppInfo();
     });
@@ -483,6 +505,32 @@
                 />
               </div>
             </div>
+
+            <section aria-label="Startup" class="grid gap-2 border-t pt-4">
+              <div class="flex items-center justify-between gap-4">
+                <span>On launch</span>
+                <Select
+                  label="On launch"
+                  class="w-48"
+                  disabled={startupBusy}
+                  bind:value={
+                    () => startupBehavior,
+                    (value) => {
+                      if ((value === 'reopen' || value === 'welcome') && value !== startupBehavior) {
+                        void updateStartupBehavior(value);
+                      }
+                    }
+                  }
+                  options={[
+                    { value: 'reopen', label: 'Reopen last project' },
+                    { value: 'welcome', label: 'Show welcome screen' },
+                  ]}
+                />
+              </div>
+              {#if startupError}
+                <p role="alert" class="wrap-break-word text-xs text-destructive">{startupError}</p>
+              {/if}
+            </section>
 
             <section aria-label="Spellcheck" class="grid gap-2.5 border-t pt-4">
               <Checkbox

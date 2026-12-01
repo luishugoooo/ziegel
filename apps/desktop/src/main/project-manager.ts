@@ -2359,6 +2359,10 @@ export class ProjectManager {
     return this.run(() => this.requireActive().path);
   }
 
+  getLastOpenedProjectId(): Promise<string | undefined> {
+    return this.run(async () => (await this.registry())[0]?.id);
+  }
+
   listRecentProjects(): Promise<ProjectRegistryEntry[]> {
     return this.run(() => this.mergedRegistry());
   }

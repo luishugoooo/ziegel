@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { attachmentLabel } from '@ziegel/shared';
   import type { SourceItem } from '@ziegel/shared';
   import { untrack } from 'svelte';
@@ -25,8 +26,10 @@
 
   let query = $state('');
   let collection = $state('');
-  let sort = $state<SortKey>('title');
-  let descending = $state(false);
+  const sortKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'library-sort'));
+  const savedSort = readViewState(sortKey);
+  let sort = $state<SortKey>(columns.find(({ key }) => key === savedSort.sort)?.key ?? 'title');
+  let descending = $state(savedSort.descending === true);
   let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'All collections'));
   let rows = $derived((workbench.snapshot?.project.sources ?? [])
     .filter((source) => (!collection || source.collectionIds.includes(collection)) && matchesSource(source, query))
@@ -61,6 +64,7 @@
   function sortBy(key: SortKey) {
     descending = sort === key && !descending;
     sort = key;
+    saveViewState(sortKey, { sort, descending });
   }
 </script>
 

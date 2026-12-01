@@ -26,6 +26,7 @@
     X,
   } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
+  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { HighlightInput, ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { formatShortcut } from '../../lib/platform';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
@@ -48,7 +49,7 @@
   type Selection = NonNullable<ReturnType<typeof captureSelectionAnchor>>;
   type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
   type Popup = { anchor: ReaderAnchor; selection?: Selection; highlight?: SourceHighlight };
-  type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; nonce: number };
+  type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; position?: { x: number; y: number }; nonce: number };
 
   const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40';
   const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent disabled:opacity-40';
@@ -130,9 +131,20 @@
 
   let manifest = $state.raw<ReaderManifest>();
   let content = $state.raw<ReaderSectionContent>();
-  let navSeq = 0;
-  let destination = $state.raw<Location>({ sectionIndex: 0, nonce: 0 });
-  let handledNavNonce = 0;
+  const positionKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'reader', source.id, sha));
+  const savedPosition = readViewState(positionKey);
+  const savedSection = typeof savedPosition.sectionIndex === 'number' && Number.isSafeInteger(savedPosition.sectionIndex)
+    ? Math.max(0, savedPosition.sectionIndex) : 0;
+  let navSeq = 1;
+  let destination = $state.raw<Location>({
+    sectionIndex: savedSection,
+    position: {
+      x: typeof savedPosition.x === 'number' && Number.isFinite(savedPosition.x) ? savedPosition.x : 0,
+      y: typeof savedPosition.y === 'number' && Number.isFinite(savedPosition.y) ? savedPosition.y : 0,
+    },
+    nonce: 1,
+  });
+  let positionedNonce = 0;
   let sectionIndex = $derived(destination.sectionIndex);
   let error = $state('');
   let manifestError = $state(false);
@@ -141,7 +153,8 @@
   let panel = $state(false);
   let tab = $state<'annotations' | 'outline'>('annotations');
   let mode = $state<(typeof modes)[number]>('paper');
-  let zoom = $state(100);
+  let zoom = $state(typeof savedPosition.zoom === 'number' && Number.isFinite(savedPosition.zoom)
+    ? Math.max(70, Math.min(200, savedPosition.zoom)) : 100);
 
   let findOpen = $state(false);
   let findInput = $state<HTMLInputElement>();
@@ -214,8 +227,10 @@
     manifestError = false;
     window.ziegel.sources.getReaderManifest(id).then((result) => {
       if (!current) return;
-      if (result?.attachmentSha256 === expected) manifest = result;
-      else manifestError = true;
+      if (result?.attachmentSha256 === expected) {
+        manifest = result;
+        if (sectionIndex >= result.sectionCount) navigate({ sectionIndex: 0 });
+      } else manifestError = true;
     }).catch(() => { if (current) manifestError = true; });
     return () => { current = false; };
   });
@@ -524,10 +539,21 @@
     const doc = frameDoc;
     const next = destination;
     if (!doc || content?.sectionIndex !== next.sectionIndex) return;
-    if (next.nonce === handledNavNonce) return;
-    handledNavNonce = next.nonce;
-    void tick().then(() => {
-      if (doc !== frameDoc || next !== destination) return;
+    const iframe = frame;
+    let active = true;
+    let observer: ResizeObserver | undefined;
+    function applyLocation() {
+      if (!active || doc !== frameDoc || next !== destination) return;
+      if (next.position && iframe && !iframe.clientHeight) {
+        observer = new ResizeObserver(() => {
+          if (!iframe.clientHeight) return;
+          observer?.disconnect();
+          applyLocation();
+        });
+        observer.observe(iframe);
+        return;
+      }
+      if (!doc) return;
       if (next.highlightId || next.hit) {
         const id = next.highlightId ?? '__find';
         const marks = doc.querySelectorAll<HTMLElement>(`mark[data-ziegel-hl="${CSS.escape(id)}"]`);
@@ -543,10 +569,28 @@
       } else if (next.fragment) {
         (doc.getElementById(next.fragment) ?? doc.getElementsByName(next.fragment)[0])?.scrollIntoView({ block: 'start' });
       } else {
-        doc.defaultView?.scrollTo(0, 0);
+        doc.defaultView?.scrollTo(next.position?.x ?? 0, next.position?.y ?? 0);
       }
-    });
+      positionedNonce = next.nonce;
+      savePosition();
+    }
+    void tick().then(applyLocation);
+    return () => {
+      active = false;
+      observer?.disconnect();
+    };
   });
+
+  function savePosition() {
+    const view = frameDoc?.defaultView;
+    if (!view || !frame?.clientHeight || content?.sectionIndex !== sectionIndex || positionedNonce !== destination.nonce) return;
+    saveViewState(positionKey, { sectionIndex, x: view.scrollX, y: view.scrollY, zoom });
+  }
+
+  function setZoom(value: number) {
+    zoom = value;
+    savePosition();
+  }
 
   $effect(() => {
     const term = findOpen ? query.trim() : '';
@@ -687,6 +731,7 @@
     }
 
     function onFrameScroll() {
+      if (doc === frameDoc) savePosition();
       if (!composer) dismiss();
     }
 
@@ -1070,9 +1115,9 @@
       {:else if source.url}
         <button type="button" class={icon} title="Open original URL" aria-label="Open original URL" onclick={() => openUrl(source.url!)}><Globe size={14} /></button>
       {/if}
-      <button type="button" class={icon} title="Decrease font size" aria-label="Decrease font size" disabled={zoom <= 70} onclick={() => { zoom -= 10; }}><Minus size={14} /></button>
-      <button type="button" class="{paneButton} shrink-0 px-1.5 tabular-nums" title="Reset font size" aria-label="Reset font size" onclick={() => { zoom = 100; }}>{zoom}%</button>
-      <button type="button" class={icon} title="Increase font size" aria-label="Increase font size" disabled={zoom >= 200} onclick={() => { zoom += 10; }}><Plus size={14} /></button>
+      <button type="button" class={icon} title="Decrease font size" aria-label="Decrease font size" disabled={zoom <= 70} onclick={() => { setZoom(zoom - 10); }}><Minus size={14} /></button>
+      <button type="button" class="{paneButton} shrink-0 px-1.5 tabular-nums" title="Reset font size" aria-label="Reset font size" onclick={() => { setZoom(100); }}>{zoom}%</button>
+      <button type="button" class={icon} title="Increase font size" aria-label="Increase font size" disabled={zoom >= 200} onclick={() => { setZoom(zoom + 10); }}><Plus size={14} /></button>
     </div>
 
     <div class="flex items-center gap-0.5">
