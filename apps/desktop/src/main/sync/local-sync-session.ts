@@ -420,7 +420,7 @@ export class LocalSyncSession {
     content: string,
   ): Promise<void> {
     const absolute = await syncPath(this.storage.root, entryPath);
-    await commitFiles([
+    await commitFiles(this.storage.root, [
       {
         path: absolute,
         content,

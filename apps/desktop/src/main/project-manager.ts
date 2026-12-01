@@ -138,6 +138,7 @@ import {
   fileInfo,
   isMissing,
   projectPath,
+  recoverProjectFiles,
   sibling,
 } from './project-files';
 import {
@@ -1529,6 +1530,7 @@ export class ProjectManager {
     includeSources = true,
   ): Promise<OpenProject> {
     const root = await realpath(path);
+    await recoverProjectFiles(root);
     const file = JSON.parse(
       await readFile(await projectPath(root, projectFile), 'utf8'),
     ) as Partial<ProjectFileData>;
@@ -2008,7 +2010,7 @@ export class ProjectManager {
         path: await projectPath(project.path, 'references.bib'),
         content: generateBibtex(data.sources),
       });
-    if (pending.length) await commitFiles(pending);
+    await commitFiles(project.path, pending);
     project.data = data;
     await changes?.onCommitted?.();
     if (changes?.note)
@@ -2116,6 +2118,7 @@ export class ProjectManager {
     const location = resolve(path);
     await mkdir(location, { recursive: true });
     const root = await realpath(location);
+    await recoverProjectFiles(root);
     if (await fileInfo(await projectPath(root, projectFile)))
       throw new Error('A Ziegel project already exists in this folder.');
     const createdAt = now();
@@ -2153,17 +2156,19 @@ export class ProjectManager {
       mkdir(dirname(notes), { recursive: true }),
       mkdir(dirname(typstDir), { recursive: true }),
     ]);
-    await commitFiles([
+    const registry = await this.registryWithProject(root, project.data.meta);
+    await commitFiles(root, [
       { path: bib, content: generateBibtex([]) },
       {
         path: metadata,
         content: canonicalJson(projectFileData(project.data)),
       },
-      {
-        path: this.registryPath,
-        content: await this.registryWithProject(root, project.data.meta),
-      },
     ]);
+    // The registry indexes projects across volumes. Publish it only after
+    // the project is complete so recovery never follows a registry path.
+    await atomicWrite(this.registryPath, registry).catch((error: unknown) =>
+      console.warn('Could not update recent projects:', error),
+    );
     return project;
   }
 
@@ -2242,6 +2247,7 @@ export class ProjectManager {
     projectId?: string,
   ): Promise<OpenProject> {
     const root = await realpath(path);
+    await recoverProjectFiles(root);
     if (this.active?.path === root) return this.load(root);
     for (const observer of this.mutationObservers) {
       const outcome = await observer.onProjectOpening?.({
@@ -2373,24 +2379,19 @@ export class ProjectManager {
       this.assertWritable(project);
       const data = structuredClone(project.data);
       data.meta.name = requiredName(name);
-      await this.save(
-        project,
-        data,
-        [
-          {
-            path: this.registryPath,
-            content: await this.registryWithProject(project.path, data.meta),
-          },
-        ],
-        false,
-        {
-          onCommitted: () =>
-            this.emitMutation(project, {
-              type: 'project:renamed',
-              name: data.meta.name,
-            }),
+      const registry = await this.registryWithProject(project.path, data.meta);
+      await this.save(project, data, [], false, {
+        onCommitted: async () => {
+          await atomicWrite(this.registryPath, registry).catch(
+            (error: unknown) =>
+              console.warn('Could not update recent projects:', error),
+          );
+          await this.emitMutation(project, {
+            type: 'project:renamed',
+            name: data.meta.name,
+          });
         },
-      );
+      });
       return this.snapshot(project);
     });
   }
@@ -5948,7 +5949,7 @@ export class ProjectManager {
         onCommitted: emitDocMutation,
       });
     } else {
-      await commitFiles(files);
+      await commitFiles(project.path, files);
       await emitDocMutation();
       if (kind === 'notes') await this.noteSummary(project, path, content);
       if (this.wantsProjectUpdates)
@@ -6050,7 +6051,7 @@ export class ProjectManager {
         seen.add(key);
         files.push({ path: absolute, content: file.content });
       }
-      await commitFiles(files);
+      await commitFiles(project.path, files);
       for (const file of createdFiles) {
         await this.emitMutation(project, {
           type: 'typst:fileWritten',

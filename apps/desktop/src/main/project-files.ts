@@ -1,15 +1,26 @@
+import { COPYFILE_EXCL, COPYFILE_FICLONE } from 'node:constants';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
+  copyFile,
   lstat,
   mkdir,
   open,
   readdir,
+  readFile,
   rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
+import {
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  sep,
+  win32,
+} from 'node:path';
 import { storedAttachmentKindForPath } from '@ziegel/shared';
 
 export function isMissing(error: unknown): boolean {
@@ -156,6 +167,7 @@ export async function atomicWrite(
   const validate = options?.validate;
   await validate?.();
   const created = await mkdir(dirname(path), { recursive: true });
+  let installed = false;
   try {
     await validate?.();
     if (options?.durable) {
@@ -169,6 +181,7 @@ export async function atomicWrite(
     } else await writeFile(temporary, content, { flag: 'wx', mode });
     await validate?.();
     await rename(temporary, path);
+    installed = true;
     if (options?.durable && process.platform !== 'win32') {
       const last = created ? dirname(created) : dirname(path);
       for (let directory = dirname(path); ; directory = dirname(directory)) {
@@ -183,8 +196,7 @@ export async function atomicWrite(
       }
     }
   } finally {
-    await validate?.();
-    await rm(temporary, { force: true });
+    if (!installed) await removeTemporary(temporary, validate).catch(() => {});
   }
 }
 
@@ -195,68 +207,200 @@ export interface FileChange {
   validate?: () => Promise<unknown>;
 }
 
-/** Stage writes beside their destination and restore previous files if any rename fails. */
-export async function commitFiles(changes: FileChange[]) {
-  const staged: Array<{
-    path: string;
-    pending?: string;
-    backup?: string;
-    installed?: boolean;
-    validate?: FileChange['validate'];
-  }> = [];
+const transactionPath = '.ziegel/.ziegel-file-transaction';
+const journalPath = `${transactionPath}/rollback.json`;
+type RollbackEntry = { path: string; existed: boolean };
+const projectFileQueue = new Map<string, Promise<unknown>>();
+
+async function serializeProjectFiles<T>(
+  root: string,
+  operation: () => Promise<T>,
+) {
+  const running = (projectFileQueue.get(root) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(operation);
+  projectFileQueue.set(root, running);
   try {
-    for (const { path, content, staged: pendingFile, validate } of changes) {
-      const pending = content === undefined ? pendingFile : sibling(path);
-      staged.push({ path, pending, validate });
-      if (content !== undefined && pending) {
-        await validate?.();
-        await mkdir(dirname(path), { recursive: true });
-        await validate?.();
-        await writeFile(pending, content, { flag: 'wx' });
-      }
-    }
-    for (const entry of staged) {
-      await entry.validate?.();
-      if (await fileInfo(entry.path)) {
-        const backup = sibling(entry.path);
-        await entry.validate?.();
-        await rename(entry.path, backup);
-        entry.backup = backup;
-      }
-      if (entry.pending) {
-        await entry.validate?.();
-        if (entry.validate && !(await fileInfo(entry.pending))?.isFile())
-          throw new Error('Invalid staged project file');
-        await rename(entry.pending, entry.path);
-        entry.installed = true;
-      }
-    }
-  } catch (error) {
-    for (const entry of staged.reverse()) {
-      if (!entry.backup && !entry.installed) continue;
-      await entry.validate?.();
-      if (entry.backup) {
-        if (entry.validate && !(await fileInfo(entry.backup))?.isFile())
-          continue;
-        await rename(entry.backup, entry.path);
-        entry.backup = undefined;
-      } else if (entry.installed) {
-        await rm(entry.path, { force: true });
-      }
-    }
-    throw error;
+    return await running;
   } finally {
-    await Promise.allSettled(
-      staged.flatMap(({ pending, validate }) =>
-        pending ? [removeTemporary(pending, validate)] : [],
-      ),
-    );
+    if (projectFileQueue.get(root) === running) projectFileQueue.delete(root);
   }
-  await Promise.allSettled(
-    staged.flatMap(({ backup, validate }) =>
-      backup ? [removeTemporary(backup, validate)] : [],
-    ),
-  );
+}
+
+function transactionFile(root: string, path: string) {
+  if (
+    !/^(?:references\.bib$|\.ziegel\/project\.json$|(?:notes|typst|sources|\.ziegel\/(?:sources|cache))\/)/.test(
+      path,
+    ) ||
+    path.split('/').some((part) => /^\.(?:git$|ziegel-)/i.test(part))
+  ) {
+    throw new Error(`Invalid project transaction path: ${path}`);
+  }
+  return projectPath(root, path);
+}
+
+async function clearTransaction(root: string) {
+  const directory = await projectPath(root, transactionPath, undefined, {
+    directory: true,
+  });
+  await rm(directory, { recursive: true, force: true }).catch(() => {});
+}
+
+async function recoverTransaction(root: string) {
+  if (!(await fileInfo(join(root, transactionPath)))) return;
+  const journal = await projectPath(root, journalPath);
+  const stored = await readFile(journal, 'utf8').catch((error: unknown) => {
+    if (!isMissing(error)) throw error;
+  });
+  if (stored === undefined) {
+    await clearTransaction(root);
+    return;
+  }
+  const entries: unknown = JSON.parse(stored);
+  if (
+    !Array.isArray(entries) ||
+    !entries.every(
+      (entry): entry is RollbackEntry =>
+        typeof entry?.path === 'string' && typeof entry.existed === 'boolean',
+    )
+  ) {
+    throw new Error('Invalid project file rollback journal.');
+  }
+
+  // Keep the journal and backups until every restore succeeds. A second
+  // interruption during recovery can safely repeat all the restores.
+  for (const [index, entry] of entries.entries()) {
+    const path = await transactionFile(root, entry.path);
+    if (!entry.existed) {
+      await rm(path, { force: true });
+      continue;
+    }
+    const backup = await projectPath(root, `${transactionPath}/${index}`);
+    const temporary = sibling(path);
+    try {
+      await copyFile(backup, temporary, COPYFILE_EXCL | COPYFILE_FICLONE);
+      await transactionFile(root, entry.path);
+      await rename(temporary, path);
+    } finally {
+      await transactionFile(root, entry.path);
+      await rm(temporary, { force: true });
+    }
+  }
+  await rm(journal);
+  await clearTransaction(root);
+}
+
+export function withRecoveredProjectFiles<T>(
+  root: string,
+  operation: () => Promise<T>,
+) {
+  return serializeProjectFiles(root, async () => {
+    await recoverTransaction(root);
+    return operation();
+  });
+}
+
+export function recoverProjectFiles(root: string) {
+  return withRecoveredProjectFiles(root, async () => {});
+}
+
+async function install(change: FileChange, pending?: string) {
+  await change.validate?.();
+  if (pending) {
+    if (!(await fileInfo(pending))?.isFile())
+      throw new Error('Invalid staged project file');
+    await rename(pending, change.path);
+  } else {
+    await rm(change.path, { force: true });
+  }
+}
+
+/** Atomically replace single files and roll back interrupted batches on opening. */
+export async function commitFiles(root: string, changes: FileChange[]) {
+  if (!changes.length) return;
+  await withRecoveredProjectFiles(root, async () => {
+    if (changes.length === 1) {
+      const [change] = changes;
+      if (change.content !== undefined) {
+        await atomicWrite(
+          change.path,
+          change.content,
+          undefined,
+          change.validate ? { validate: change.validate } : undefined,
+        );
+      } else {
+        try {
+          await install(change, change.staged);
+        } finally {
+          if (change.staged)
+            await removeTemporary(change.staged, change.validate).catch(
+              () => {},
+            );
+        }
+      }
+      return;
+    }
+
+    const entries: RollbackEntry[] = [];
+    const pending: Array<string | undefined> = [];
+    const journal = await projectPath(root, journalPath);
+    const directory = dirname(journal);
+    let journaled = false;
+    try {
+      await mkdir(directory, { recursive: true });
+      for (const [index, change] of changes.entries()) {
+        const path = relative(root, change.path).split(sep).join('/');
+        await transactionFile(root, path);
+        await change.validate?.();
+        const existed = Boolean(await fileInfo(change.path));
+        entries.push({ path, existed });
+        if (existed) {
+          const backup = await projectPath(root, `${transactionPath}/${index}`);
+          await copyFile(change.path, backup, COPYFILE_EXCL | COPYFILE_FICLONE);
+        }
+        pending[index] = change.staged;
+        if (change.content !== undefined) {
+          const temporary = sibling(change.path);
+          pending[index] = temporary;
+          await mkdir(dirname(change.path), { recursive: true });
+          await change.validate?.();
+          await writeFile(temporary, change.content, { flag: 'wx' });
+        }
+      }
+
+      // Publish the rollback plan before touching any live file. Removing
+      // the journal is the commit point and precedes backup cleanup.
+      await atomicWrite(journal, JSON.stringify(entries));
+      journaled = true;
+      for (const [index, change] of changes.entries()) {
+        await transactionFile(root, entries[index].path);
+        await install(change, pending[index]);
+      }
+      await rm(journal);
+      journaled = false;
+    } catch (error) {
+      if (journaled) {
+        try {
+          await recoverTransaction(root);
+          journaled = false;
+        } catch (recoveryError) {
+          throw new AggregateError(
+            [error, recoveryError],
+            'Could not commit or restore project files.',
+          );
+        }
+      }
+      throw error;
+    } finally {
+      await Promise.allSettled(
+        changes.flatMap(({ validate, staged }, index) => {
+          const temporary = pending[index] ?? staged;
+          return temporary ? [removeTemporary(temporary, validate)] : [];
+        }),
+      );
+      if (!journaled) await clearTransaction(root);
+    }
+  });
 }
 
 async function removeTemporary(path: string, validate: FileChange['validate']) {

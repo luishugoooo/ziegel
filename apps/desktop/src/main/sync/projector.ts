@@ -23,6 +23,7 @@ import {
   fileInfo,
   projectPath,
   sibling,
+  withRecoveredProjectFiles,
 } from '../project-files';
 import { isSyncSource } from './metadata';
 import type {
@@ -58,7 +59,13 @@ export function syncFileKind(path: string): 'text' | 'blob' | undefined {
   if (attachmentKindForPath(path)) return 'blob';
 }
 
-export async function scanSyncPaths(root: string, cleanTemps = false) {
+export function scanSyncPaths(root: string, cleanTemps = false) {
+  return withRecoveredProjectFiles(root, () =>
+    scanRecoveredSyncPaths(root, cleanTemps),
+  );
+}
+
+async function scanRecoveredSyncPaths(root: string, cleanTemps: boolean) {
   const paths = new Map<string, 'folder' | 'file'>();
   async function walk(path: string) {
     const absolute = await syncPath(root, path, true).catch(() => undefined);
@@ -369,7 +376,7 @@ export class ProjectProjector {
       const hasJournaledChanges = changes.length > 0;
       if (hasJournaledChanges) {
         await this.storage.beginProjection({ files: journalFiles });
-        await commitFiles(changes);
+        await commitFiles(root, changes);
       }
 
       const folders = new Set(next.folders);
