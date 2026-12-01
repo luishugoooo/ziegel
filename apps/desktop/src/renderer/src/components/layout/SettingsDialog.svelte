@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Cloud, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
+  import type { HighlightInsertionOrder } from '@ziegel/shared';
+  import { Cloud, Highlighter, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import type {
     AppInfo,
@@ -26,11 +27,12 @@
   import ZiegelMark from '../ui/ZiegelMark.svelte';
   import SyncSettings from './SyncSettings.svelte';
 
-  type SettingsTab = 'general' | 'connector' | 'sync' | 'about';
+  type SettingsTab = 'general' | 'annotations' | 'connector' | 'sync' | 'about';
 
   const tabs: { id: SettingsTab; label: string; icon: typeof SlidersHorizontal }[] =
     [
       { id: 'general', label: 'General', icon: SlidersHorizontal },
+      { id: 'annotations', label: 'Annotation and Notes', icon: Highlighter },
       { id: 'connector', label: 'Connector', icon: Plug },
       { id: 'sync', label: 'Account & Sync', icon: Cloud },
       { id: 'about', label: 'About', icon: Info },
@@ -45,6 +47,28 @@
   let projectsDir = $state<ProjectsDirInfo | null>(null);
   let projectsDirBusy = $state(false);
   let projectsDirError = $state('');
+  let highlightInsertionOrder = $state<HighlightInsertionOrder | null>(null);
+  let highlightInsertionBusy = $state(false);
+  let highlightInsertionError = $state('');
+
+  async function updateHighlightInsertionOrder(order?: HighlightInsertionOrder) {
+    if (highlightInsertionBusy) return;
+    highlightInsertionBusy = true;
+    highlightInsertionError = '';
+    try {
+      const api = window.ziegel.annotations;
+      if (order) {
+        await api.setHighlightInsertionOrder(order);
+        highlightInsertionOrder = order;
+      } else {
+        highlightInsertionOrder = await api.getHighlightInsertionOrder();
+      }
+    } catch (error) {
+      highlightInsertionError = errorMessage(error);
+    } finally {
+      highlightInsertionBusy = false;
+    }
+  }
 
   function checkConnector() {
     if (checkingConnector) return;
@@ -358,6 +382,7 @@
       void updatePdfEngine('check');
       void checkEmbeddings();
       void updateProjectsDir('load');
+      void updateHighlightInsertionOrder();
       checkConnector();
       loadAppInfo();
     });
@@ -388,7 +413,7 @@
             aria-selected={selected}
             aria-controls={`settings-panel-${tab.id}`}
             class={[
-              'flex h-7 w-full items-center gap-2 rounded-sm px-2 text-left text-sm outline-none transition-colors duration-100 motion-reduce:transition-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60',
+              'flex min-h-7 w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm leading-tight outline-none transition-colors duration-100 motion-reduce:transition-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60',
               selected
                 ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                 : 'text-sidebar-foreground hover:bg-sidebar-accent/60',
@@ -398,7 +423,7 @@
             }}
           >
             <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-            <span class="truncate">{tab.label}</span>
+            <span>{tab.label}</span>
           </button>
         {/each}
       </div>
@@ -732,6 +757,32 @@
                 </p>
               {/if}
             </section>
+          </div>
+        {:else if activeTab === 'annotations'}
+          <div class="grid gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span>New highlight blocks</span>
+              <Select
+                label="New highlight blocks"
+                class="w-40"
+                disabled={highlightInsertionBusy || highlightInsertionOrder === null}
+                bind:value={
+                  () => highlightInsertionOrder ?? '',
+                  (value) => {
+                    if (value === 'end' || value === 'source')
+                      void updateHighlightInsertionOrder(value);
+                  }
+                }
+                options={[
+                  { value: 'end', label: 'At the end' },
+                  { value: 'source', label: 'In source order' },
+                ]}
+              />
+            </div>
+            <p class="text-xs text-muted-foreground">Applies to linked notes in all projects.</p>
+            {#if highlightInsertionError}
+              <p class="text-xs text-destructive" role="alert">{highlightInsertionError}</p>
+            {/if}
           </div>
         {:else if activeTab === 'connector'}
           <div class="grid gap-4">

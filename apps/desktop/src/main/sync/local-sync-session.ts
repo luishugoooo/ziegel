@@ -839,6 +839,7 @@ export class LocalSyncSession {
                 if (event.type === 'highlight:upserted')
                   spliceHighlightInTextDoc(doc, source, event.highlight, {
                     onlyIfPresent: !event.created,
+                    insertionOrder: event.insertionOrder,
                   });
                 else removeHighlightInTextDoc(doc, event.highlightId);
                 // Link updates and templates can be combined into the same disk write.

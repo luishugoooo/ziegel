@@ -38,6 +38,11 @@ export class SettingsStore {
           settings?.embeddingsEnabled === true ? true : undefined,
         setupCompleted: settings?.setupCompleted === true ? true : undefined,
         connectorToken: settings?.connectorToken?.trim() || undefined,
+        highlightInsertionOrder:
+          settings?.highlightInsertionOrder === 'source' ||
+          settings?.highlightInsertionOrder === 'end'
+            ? settings.highlightInsertionOrder
+            : undefined,
         spellcheckEnabled:
           typeof settings?.spellcheckEnabled === 'boolean'
             ? settings.spellcheckEnabled
@@ -78,6 +83,7 @@ export class SettingsStore {
         embeddingsEnabled: merged.embeddingsEnabled === true ? true : undefined,
         setupCompleted: merged.setupCompleted === true ? true : undefined,
         connectorToken: merged.connectorToken?.trim() || undefined,
+        highlightInsertionOrder: merged.highlightInsertionOrder,
         spellcheckEnabled:
           typeof merged.spellcheckEnabled === 'boolean'
             ? merged.spellcheckEnabled

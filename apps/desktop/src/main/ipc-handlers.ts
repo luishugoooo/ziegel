@@ -971,6 +971,16 @@ export function registerIpcHandlers(
       status: () => connector.status(),
       getToken: () => settings.ensureConnectorToken(),
     },
+    annotations: {
+      async getHighlightInsertionOrder() {
+        return (await settings.get()).highlightInsertionOrder ?? 'end';
+      },
+      async setHighlightInsertionOrder(order) {
+        if (order !== 'end' && order !== 'source')
+          throw new Error('Invalid highlight insertion order.');
+        await settings.update({ highlightInsertionOrder: order });
+      },
+    },
     shell: {
       async openExternal(input) {
         const url = new URL(input);

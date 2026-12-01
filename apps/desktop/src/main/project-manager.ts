@@ -48,6 +48,7 @@ import {
   firstAuthorKey,
   generateBibtex,
   generateCitekey,
+  type HighlightInsertionOrder,
   isBookCompatibleIsbnMatch,
   isValidCitekey,
   isValidSourceHighlight,
@@ -156,6 +157,9 @@ interface OpenProject {
 interface ProjectManagerOptions {
   registryDir: string;
   getProjectsDir?: () => Promise<string | undefined> | string | undefined;
+  getHighlightInsertionOrder?: () => Promise<
+    HighlightInsertionOrder | undefined
+  >;
   nosco?: NoscoService;
   onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
   onPdfAttached?: (projectId: string, sourceId: string) => void;
@@ -984,6 +988,7 @@ function appendSectionsToLinkedNote(
   newHighlights: SourceHighlight[],
   fallbackQuotes: Array<{ text?: string; comment?: string; page?: number }>,
   childNotes: Array<{ stableKey?: string; title?: string; markdown: string }>,
+  insertionOrder: HighlightInsertionOrder | undefined,
 ): string | undefined {
   const syncableHighlights = newHighlights.filter((highlight) =>
     shouldSyncHighlightToNote(highlight),
@@ -998,7 +1003,9 @@ function appendSectionsToLinkedNote(
   }
   let content = existingMarkdown || createSourceNoteTemplate(source);
   for (const highlight of syncableHighlights) {
-    content = upsertHighlightInMarkdown(content, source, highlight);
+    content = upsertHighlightInMarkdown(content, source, highlight, {
+      insertionOrder,
+    });
   }
   const extraParts: string[] = [];
   const fallbackMd = formatFallbackQuotesMarkdown(fallbackQuotes);
@@ -3949,6 +3956,8 @@ export class ProjectManager {
           : await this.resolveProject(projectId);
         if (requireActive) this.assertWritable(target);
         const isActiveTarget = target === this.active;
+        const insertionOrder =
+          await this.options.getHighlightInsertionOrder?.();
 
         const data = structuredClone(target.data);
         const files: FileChange[] = [];
@@ -4130,6 +4139,7 @@ export class ProjectManager {
             newHighlights,
             fallbackQuotes,
             childNotes,
+            insertionOrder,
           );
           if (updatedNote === undefined || updatedNote === currentNote)
             return false;
@@ -5538,12 +5548,18 @@ export class ProjectManager {
     this.assertWritable(project);
 
     const files: FileChange[] = [];
+    const insertionOrder =
+      existing === undefined
+        ? await this.options.getHighlightInsertionOrder?.()
+        : undefined;
     let content =
       existing ??
       source.highlights.reduce(
         (markdown, highlight) =>
           shouldSyncHighlightToNote(highlight)
-            ? upsertHighlightInMarkdown(markdown, source, highlight)
+            ? upsertHighlightInMarkdown(markdown, source, highlight, {
+                insertionOrder,
+              })
             : markdown,
         createSourceNoteTemplate(source),
       );
@@ -5623,6 +5639,7 @@ export class ProjectManager {
       let noteCreated = false;
       let noteTouched = false;
       let content = previous;
+      let insertionOrder: HighlightInsertionOrder | undefined;
       if (removed) {
         if (previous !== undefined) {
           content = removeHighlightFromMarkdown(previous, highlight.id);
@@ -5630,6 +5647,8 @@ export class ProjectManager {
         }
       } else if (syncToNote && targetNote) {
         noteCreated = previous === undefined;
+        if (insertInNote || noteCreated)
+          insertionOrder = await this.options.getHighlightInsertionOrder?.();
         let nextContent = previous ?? createSourceNoteTemplate(source);
         nextContent = upsertHighlightInMarkdown(
           nextContent,
@@ -5637,6 +5656,7 @@ export class ProjectManager {
           highlight,
           {
             onlyIfPresent: !insertInNote && !noteCreated,
+            insertionOrder,
           },
         );
         if (noteCreated) {
@@ -5646,6 +5666,7 @@ export class ProjectManager {
                 nextContent,
                 source,
                 entry,
+                { insertionOrder },
               );
           }
         }
@@ -5688,6 +5709,7 @@ export class ProjectManager {
                 sourceId,
                 highlight: structuredClone(highlight),
                 created: insertInNote,
+                insertionOrder,
                 ...noteEvent,
               }),
       });

@@ -3,6 +3,7 @@ import type {
   Collection,
   ConnectorStatusResponse,
   GraphImportPayload,
+  HighlightInsertionOrder,
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
@@ -265,6 +266,7 @@ export interface AppSettings extends NoscoSettings {
   syncUrl?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
+  highlightInsertionOrder?: HighlightInsertionOrder;
   spellcheckEnabled?: boolean;
   spellcheckLanguages?: string[];
 }
@@ -761,6 +763,10 @@ export interface ZiegelApi {
   connector: {
     status(): Promise<ConnectorStatusResponse>;
     getToken(): Promise<string>;
+  };
+  annotations: {
+    getHighlightInsertionOrder(): Promise<HighlightInsertionOrder>;
+    setHighlightInsertionOrder(order: HighlightInsertionOrder): Promise<void>;
   };
   shell: {
     openExternal(url: string): Promise<void>;

@@ -1,5 +1,6 @@
 import {
   type HighlightMarkdownEdit,
+  type HighlightUpsertOptions,
   highlightRemovalEdit,
   highlightUpsertEdit,
   type SourceHighlight,
@@ -29,7 +30,7 @@ export function spliceHighlightInTextDoc(
   doc: TextCrdtDoc,
   source: SourceItem,
   highlight: SourceHighlight,
-  options?: { onlyIfPresent?: boolean },
+  options?: HighlightUpsertOptions,
 ): void {
   const edit = highlightUpsertEdit(
     doc.text.toString(),

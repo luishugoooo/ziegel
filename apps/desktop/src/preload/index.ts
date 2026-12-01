@@ -242,6 +242,16 @@ const ziegel: ZiegelApi = {
     status: request('connector', 'status'),
     getToken: request('connector', 'getToken'),
   },
+  annotations: {
+    getHighlightInsertionOrder: request(
+      'annotations',
+      'getHighlightInsertionOrder',
+    ),
+    setHighlightInsertionOrder: request(
+      'annotations',
+      'setHighlightInsertionOrder',
+    ),
+  },
   shell: {
     openExternal: request('shell', 'openExternal'),
     revealProject: request('shell', 'revealProject'),

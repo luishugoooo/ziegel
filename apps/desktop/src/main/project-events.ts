@@ -1,5 +1,6 @@
 import type {
   Collection,
+  HighlightInsertionOrder,
   ProjectData,
   SourceHighlight,
   SourceItem,
@@ -59,6 +60,7 @@ export type ProjectMutationPayload =
       sourceId: string;
       highlight: SourceHighlight;
       created: boolean;
+      insertionOrder?: HighlightInsertionOrder;
       notePath?: string;
       noteContent?: string;
       noteCreated?: boolean;

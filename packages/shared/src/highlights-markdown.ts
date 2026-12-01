@@ -1,5 +1,5 @@
 import { isFreehandHighlight } from './attachments.js';
-import type { SourceHighlight, SourceItem } from './types.js';
+import type { HighlightAnchor, SourceHighlight, SourceItem } from './types.js';
 
 function encodeLinkPart(part: string): string {
   return encodeURIComponent(part).replace(/[()]/g, (char) =>
@@ -191,14 +191,39 @@ export interface HighlightMarkdownEdit extends Span {
   text: string;
 }
 
+export type HighlightInsertionOrder = 'end' | 'source';
+
+export interface HighlightUpsertOptions {
+  onlyIfPresent?: boolean;
+  insertionOrder?: HighlightInsertionOrder;
+}
+
 interface Span {
   start: number;
   end: number;
 }
 
+function anchorPosition(anchor: HighlightAnchor): [number, number, number] {
+  if (anchor.kind !== 'pdf') {
+    return [anchor.sectionIndex, anchor.quote.start, 0];
+  }
+  const points = anchor.rects.length
+    ? anchor.rects
+    : (anchor.strokes?.flatMap((stroke) => stroke.points) ?? []);
+  let x = 1;
+  let y = 1;
+  for (const point of points) {
+    if (point.y < y || (point.y === y && point.x < x)) {
+      ({ x, y } = point);
+    }
+  }
+  return [anchor.page, y, x];
+}
+
 function inspectMarkdown(
   markdown: string,
   highlightId: string,
+  shouldInsertBefore?: (id: string) => boolean,
 ): { block?: Span; insertion: number } {
   const lines = [...markdown.matchAll(/[^\r\n]+(?:\r\n|\n|\r)?|\r\n|\n|\r/g)];
   const closers = new Map<string, number>();
@@ -222,6 +247,7 @@ function inspectMarkdown(
   let fence: string | undefined;
   let inHighlights = false;
   let insertion: number | undefined;
+  let orderedInsertion: number | undefined;
   for (let index = 0; index < lines.length; index++) {
     const { 0: raw, index: start } = lines[index];
     const line = raw.replace(/\r?\n$|\r$/, '');
@@ -244,6 +270,13 @@ function inspectMarkdown(
         const end = close.index + close[0].replace(/\r?\n$|\r$/, '').length;
         return { block: { start, end }, insertion: start };
       }
+      if (
+        inHighlights &&
+        orderedInsertion === undefined &&
+        shouldInsertBefore?.(open[1])
+      ) {
+        orderedInsertion = start;
+      }
       index = closeIndex;
       continue;
     }
@@ -264,14 +297,14 @@ function inspectMarkdown(
       }
     }
   }
-  return { insertion: insertion ?? markdown.length };
+  return { insertion: orderedInsertion ?? insertion ?? markdown.length };
 }
 
 export function upsertHighlightInMarkdown(
   markdown: string,
   source: SourceItem,
   highlight: SourceHighlight,
-  options?: { onlyIfPresent?: boolean },
+  options?: HighlightUpsertOptions,
 ): string {
   const edit = highlightUpsertEdit(markdown, source, highlight, options);
   if (!edit) return markdown;
@@ -287,16 +320,39 @@ export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
   highlight: SourceHighlight,
-  options?: { onlyIfPresent?: boolean },
+  options?: HighlightUpsertOptions,
 ): HighlightMarkdownEdit | undefined;
 export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
   highlight: SourceHighlight,
-  options?: { onlyIfPresent?: boolean },
+  options?: HighlightUpsertOptions,
 ): HighlightMarkdownEdit | undefined {
   const note = markdown || createSourceNoteTemplate(source);
-  const { block, insertion } = inspectMarkdown(note, highlight.id);
+  let shouldInsertBefore: ((id: string) => boolean) | undefined;
+  if (options?.insertionOrder === 'source' && !options.onlyIfPresent) {
+    const highlights = new Map(
+      source.highlights.map((entry) => [entry.id, entry]),
+    );
+    const [page, top, left] = anchorPosition(highlight.anchor);
+    shouldInsertBefore = (id) => {
+      const existing = highlights.get(id);
+      if (
+        !existing ||
+        existing.anchor.kind !== highlight.anchor.kind ||
+        existing.attachmentSha256 !== highlight.attachmentSha256
+      ) {
+        return false;
+      }
+      const [otherPage, otherTop, otherLeft] = anchorPosition(existing.anchor);
+      return (otherPage - page || otherTop - top || otherLeft - left) > 0;
+    };
+  }
+  const { block, insertion } = inspectMarkdown(
+    note,
+    highlight.id,
+    shouldInsertBefore,
+  );
   const eol = note.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const formatted = formatHighlightBlock(highlight).replace(/\n/g, eol);
   if (block) return { ...block, text: formatted };

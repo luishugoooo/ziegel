@@ -19,11 +19,13 @@ import {
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { ProjectManager } from '../src/main/project-manager';
+import { SettingsStore } from '../src/main/settings-store';
 import {
   DiskSyncStorage,
   installLocalSync,
   type LocalSyncEvent,
 } from '../src/main/sync';
+import type { HighlightInput } from '../src/shared/ipc';
 
 const config = {
   remoteProjectId: 'remote-project',
@@ -56,7 +58,13 @@ afterEach(async () => {
 });
 
 function createManager(registry: string) {
-  const manager = new ProjectManager({ registryDir: join(scratch, registry) });
+  const registryDir = join(scratch, registry);
+  const settings = new SettingsStore(registryDir);
+  const manager = new ProjectManager({
+    registryDir,
+    getHighlightInsertionOrder: async () =>
+      (await settings.get()).highlightInsertionOrder,
+  });
   const sync = installLocalSync(manager, (event) => events.push(event));
   cleanups.push(async () => {
     await manager.closeProject();
@@ -383,10 +391,23 @@ for (const worktree of [false, true]) {
 }
 
 test('originating highlight edits are targeted and remote highlight and text updates apply independently', async () => {
+  const settings = new SettingsStore(join(scratch, 'registry'));
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
   const { path } = await manager.ensureLinkedNote(source.id);
+  const input = {
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 3,
+      rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
+    },
+    text: 'A portion of the text',
+    color: 'amber',
+  } satisfies HighlightInput;
+  const later = await manager.addHighlight(source.id, input);
+  await settings.update({ highlightInsertionOrder: 'source' });
   const snapshot = await enable();
   const cloneRoot = join(scratch, 'second-project');
   await cp(root, cloneRoot, { recursive: true });
@@ -408,26 +429,24 @@ test('originating highlight edits are targeted and remote highlight and text upd
     },
   });
   const highlight = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
-    anchor: {
-      kind: 'pdf',
-      page: 1,
-      rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
-    },
-    text: 'A portion of the text',
-    color: 'amber',
+    ...input,
+    anchor: { ...input.anchor, page: 1 },
+    text: 'An earlier portion of the text',
   });
   const firstDoc = await textReplica(path);
-  expect(firstDoc.text.toString()).toContain(
+  const orderedNote = firstDoc.text.toString();
+  expect(orderedNote).toBe(await readFile(join(root, path), 'utf8'));
+  expect(orderedNote.match(/<!-- ziegel:hl:[^ ]+ -->/g)).toEqual([
     `<!-- ziegel:hl:${highlight.id} -->`,
-  );
+    `<!-- ziegel:hl:${later.id} -->`,
+  ]);
   await secondSession.applyRemoteMetaUpdate(
     second.manager,
     active().meta.exportUpdates(beforeMeta),
   );
   expect(
     (await second.manager.getActiveProject())?.project.sources[0]?.highlights,
-  ).toEqual([highlight]);
+  ).toEqual(expect.arrayContaining([later, highlight]));
   expect(await readFile(join(cloneRoot, path), 'utf8')).toBe(noteBefore);
   await secondSession.applyRemoteTextUpdate(
     second.manager,

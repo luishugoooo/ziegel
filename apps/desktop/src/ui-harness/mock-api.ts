@@ -11,6 +11,7 @@ import {
   createSourceNoteTemplate,
   detectDuplicateOrPreprint,
   generateCitekey,
+  type HighlightInsertionOrder,
   type ImportedReferenceEntry,
   isBookCompatibleIsbnMatch,
   type ProjectRegistryEntry,
@@ -383,6 +384,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   };
   let spellcheckVersion = 0;
   let spellcheckEnabled = true;
+  let highlightInsertionOrder: HighlightInsertionOrder = 'end';
   let spellcheckLanguages: string[] = [];
   let spellcheckDocLanguage: string | null = null;
   const spellcheckAvailableLanguages = [
@@ -1407,7 +1409,15 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           const notePath = allocateLinkedNotePath(current, source);
           if (!hadPath) source.updatedAt = nowIso();
           if (!(notePath in current.noteContents)) {
-            current.noteContents[notePath] = createSourceNoteTemplate(source);
+            current.noteContents[notePath] = source.highlights.reduce(
+              (markdown, highlight) =>
+                shouldSyncHighlightToNote(highlight)
+                  ? upsertHighlightInMarkdown(markdown, source, highlight, {
+                      insertionOrder: highlightInsertionOrder,
+                    })
+                  : markdown,
+              createSourceNoteTemplate(source),
+            );
             current.updatedAtByNote[notePath] = nowIso();
           }
           emitProjectUpdated();
@@ -2022,6 +2032,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               current.noteContents[notePath] ?? '',
               source,
               highlight,
+              { insertionOrder: highlightInsertionOrder },
             );
             current.noteContents[notePath] = updated;
             current.updatedAtByNote[notePath] = timestamp;
@@ -2051,7 +2062,10 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               previous,
               source,
               highlight,
-              { onlyIfPresent: wasSynced && Boolean(previous) },
+              {
+                onlyIfPresent: wasSynced && Boolean(previous),
+                insertionOrder: highlightInsertionOrder,
+              },
             );
             if (updated !== previous) {
               current.noteContents[notePath] = updated;
@@ -2732,6 +2746,18 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         })),
       getToken: () =>
         withLatency('connector.getToken', () => 'harness-connector-token'),
+    },
+
+    annotations: {
+      getHighlightInsertionOrder: () =>
+        withLatency(
+          'annotations.getHighlightInsertionOrder',
+          () => highlightInsertionOrder,
+        ),
+      setHighlightInsertionOrder: (order) =>
+        withLatency('annotations.setHighlightInsertionOrder', () => {
+          highlightInsertionOrder = order;
+        }),
     },
 
     shell: {

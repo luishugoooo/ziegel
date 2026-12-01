@@ -374,6 +374,99 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
   );
 });
 
+test('source-order insertion uses PDF position and leaves existing blocks and prose in place', () => {
+  const earlier = {
+    ...highlight,
+    id: 'earlier',
+    anchor: {
+      ...highlight.anchor,
+      rects: [{ x: 0.1, y: 0.4, width: 0.1, height: 0.02 }],
+    },
+  };
+  const later = {
+    ...highlight,
+    id: 'later',
+    anchor: { ...highlight.anchor, page: 5 },
+  };
+  const paper = { ...source, highlights: [later, highlight, earlier] };
+  const note = [
+    '## Highlights',
+    formatHighlightBlock(highlight),
+    'Prose between blocks.',
+    formatHighlightBlock(later),
+    '## Discussion',
+  ].join('\n\n');
+
+  const ordered = upsertHighlightInMarkdown(note, paper, earlier, {
+    insertionOrder: 'source',
+  });
+  expect(ordered).toBe(
+    note.replace(
+      formatHighlightBlock(highlight),
+      (block) => `${formatHighlightBlock(earlier)}\n\n${block}`,
+    ),
+  );
+  const appended = upsertHighlightInMarkdown(note, paper, earlier, {
+    insertionOrder: 'end',
+  });
+  expect(appended).toBe(
+    note.replace(
+      '## Discussion',
+      `${formatHighlightBlock(earlier)}\n\n## Discussion`,
+    ),
+  );
+  const revision = { ...later, anchor: { ...later.anchor, page: 1 } };
+  expect(
+    upsertHighlightInMarkdown(ordered, paper, revision, {
+      insertionOrder: 'source',
+    }),
+  ).toBe(
+    ordered.replace(
+      formatHighlightBlock(later),
+      formatHighlightBlock(revision),
+    ),
+  );
+});
+
+test.each(['epub', 'snapshot'])(
+  'source-order insertion uses %s text offsets',
+  (kind) => {
+    const at = (id, sectionIndex, start) => ({
+      ...highlight,
+      id,
+      anchor: {
+        kind,
+        sectionIndex,
+        ...(kind === 'epub'
+          ? { spineHref: `chapter-${sectionIndex}.html` }
+          : {}),
+        quote: { exact: 'text', prefix: '', suffix: '', start, end: start + 4 },
+      },
+    });
+    const earlier = at('earlier', 0, 20);
+    const later = kind === 'epub' ? at('later', 1, 0) : at('later', 0, 30);
+    const middle = kind === 'epub' ? at('middle', 0, 30) : at('middle', 0, 25);
+    const paper = { ...source, highlights: [earlier, later, middle] };
+    const note = [
+      '## Highlights',
+      formatHighlightBlock(earlier),
+      formatHighlightBlock(later),
+    ]
+      .join('\r\n\r\n')
+      .replace(/(?<!\r)\n/g, '\r\n');
+    expect(
+      upsertHighlightInMarkdown(note, paper, middle, {
+        insertionOrder: 'source',
+      }),
+    ).toBe(
+      note.replace(
+        '<!-- ziegel:hl:later -->',
+        `${formatHighlightBlock(middle).replaceAll('\n', '\r\n')}\r\n\r\n<!-- ziegel:hl:later -->`,
+      ),
+    );
+  },
+);
+
 test('Markdown updates ignore fenced examples and preserve CRLF', () => {
   const eol = '\r\n';
   const demo = [
