@@ -193,7 +193,7 @@ class Workbench {
   paneFocusRequest = $state<{ paneId: PaneId; nonce: number } | null>(null);
   workbenchWidth = $state(0);
   draggedTab = $state<string | null>(null);
-  private tabSaves = new Map<string, () => Promise<void>>();
+  private tabSaves = new Map<string, () => Promise<boolean>>();
   private mountedTabIds = $state<string[]>([]);
   noteJumpTarget = $state<{
     path: string;
@@ -1231,12 +1231,28 @@ class Workbench {
     this.requestPaneFocus(nextPaneId);
   }
 
-  registerTabSave(tab: Tab, save: () => Promise<void>) {
+  registerTabSave(tab: Tab, save: () => Promise<boolean>) {
     const id = tabId(tab);
     this.tabSaves.set(id, save);
     return () => {
       if (this.tabSaves.get(id) === save) this.tabSaves.delete(id);
     };
+  }
+
+  async flushWindowSaves() {
+    const saves = [
+      ...this.noteEditors.values(),
+      ...Array.from(this.typstEditors.values(), ({ flush }) => flush),
+      ...this.tabSaves.values(),
+    ];
+    const results = await Promise.allSettled(saves.map(async (save) => save()));
+    return (
+      results.every(
+        (result) => result.status === 'fulfilled' && result.value,
+      ) &&
+      !this.pendingTypstDrafts.size &&
+      !this.allTabs.some(({ dirty }) => dirty)
+    );
   }
 
   private flushTabSaves(tabs: OpenTab[]) {

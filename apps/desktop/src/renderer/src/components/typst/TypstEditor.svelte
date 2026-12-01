@@ -322,7 +322,14 @@
 
     const unregister = untrack(() =>
       workbench.registerTypstEditor(path, {
-        flush: flushCurrent,
+        flush: async () => {
+          await formatting;
+          if (stagedDraft) {
+            await initializing;
+            if (!ready) return false;
+          }
+          return flushCurrent();
+        },
         format: formatBuffer,
         snapshotDraft: () =>
           ready
@@ -496,7 +503,7 @@
     const session = `${projectKey}\0${path}`;
     const previousClose = closingEditors.get(session);
     const stagedDraft = untrack(() => workbench.takePendingTypstDraft(path));
-    void (async () => {
+    const initializing = (async () => {
       await previousClose;
       if (!active || !isCurrentProject()) return;
       const bufferedDeltas: Array<{ docId: string; delta: Uint8Array }> = [];

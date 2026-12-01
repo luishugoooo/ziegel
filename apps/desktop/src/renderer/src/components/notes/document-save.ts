@@ -105,6 +105,17 @@ export function documentSave(
       }
     },
     flush,
+    async flushLatest() {
+      while (!discarded) {
+        const current = draft;
+        const previous = saved;
+        const ok = await flush();
+        if (discarded) return false;
+        if (!pending && draft === saved) return true;
+        if (draft === current && (!ok || saved === previous)) return false;
+      }
+      return false;
+    },
     cancel() {
       clearTimeout(timer);
       timer = undefined;

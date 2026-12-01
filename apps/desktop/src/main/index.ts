@@ -61,6 +61,7 @@ import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 import { VectorSearchClient } from './vector-search-client';
+import { installWindowLifecycle } from './window-lifecycle';
 import { WindowSession } from './window-session';
 
 const devSandbox = resolveDevSandbox({
@@ -74,6 +75,7 @@ if (devSandbox) {
 }
 
 let mainWindow: BrowserWindow | undefined;
+let windowLifecycle: ReturnType<typeof installWindowLifecycle> | undefined;
 let connector: ConnectorServer | undefined;
 let settingsStore: SettingsStore | undefined;
 let windowSession: WindowSession;
@@ -237,8 +239,16 @@ function installApplicationMenu() {
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
+        {
+          label: 'Reload',
+          accelerator: 'CmdOrCtrl+R',
+          click: () => windowLifecycle?.reload(),
+        },
+        {
+          label: 'Force Reload',
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: () => windowLifecycle?.reload(true),
+        },
         { role: 'toggleDevTools' },
         { type: 'separator' },
         { role: 'resetZoom' },
@@ -290,6 +300,15 @@ function createWindow() {
     },
   });
   mainWindow = window;
+  windowLifecycle = installWindowLifecycle(window, () => {
+    void dialog
+      .showMessageBox(window, {
+        type: 'error',
+        message: 'Could not save all changes.',
+        detail: 'Your drafts are still open. Check the editors and try again.',
+      })
+      .catch(console.error);
+  });
   if (devSandbox) {
     window.on('page-title-updated', (event) => event.preventDefault());
   }
@@ -314,6 +333,7 @@ function createWindow() {
     windowSession.setWindow(normalBounds, maximized);
     if (mainWindow === window) {
       mainWindow = undefined;
+      windowLifecycle = undefined;
       rendererDeepLinkReady = false;
     }
   });
@@ -680,12 +700,15 @@ if (!app.requestSingleInstanceLock()) {
       app.exit(0);
     }
   };
+  app.on('before-quit', (event) => {
+    windowLifecycle?.beforeQuit(event, () => app.quit());
+  });
   app.on('will-quit', (event) => {
     // Electron has closed the windows. Finish cleanup without restarting quit.
     event.preventDefault();
     void shutdownAndExit();
   });
 
-  process.once('SIGTERM', shutdownAndExit);
-  process.once('SIGINT', shutdownAndExit);
+  process.on('SIGTERM', () => app.quit());
+  process.on('SIGINT', () => app.quit());
 }

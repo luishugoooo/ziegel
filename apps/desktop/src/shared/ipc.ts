@@ -807,6 +807,10 @@ export interface ZiegelApi {
     ): Promise<ReferenceFileImportSummary>;
   };
   events: {
+    onWindowSaveRequest?(
+      flush: (id: number) => Promise<boolean>,
+      cancel: (id: number) => void,
+    ): () => void;
     onImportProgress(
       listener: (event: ImportProgressEvent) => void,
     ): () => void;
@@ -1095,3 +1099,8 @@ export interface ReferenceFileImportSummary {
   attachmentsImported: number;
   failedAttachments: number;
 }
+
+export const WINDOW_SAVE_READY = 'ziegel:window-save-ready';
+export const WINDOW_SAVE_REQUEST = 'ziegel:window-save-request';
+export const WINDOW_SAVE_RESULT = 'ziegel:window-save-result';
+export const WINDOW_SAVE_CANCEL = 'ziegel:window-save-cancel';

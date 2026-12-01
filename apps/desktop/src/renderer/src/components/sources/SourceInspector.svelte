@@ -100,9 +100,10 @@
   async function flush() {
     queueEdit();
     while (!destroyed && dirty) {
-      if (!await autosave.flush() && status === 'error') return;
+      if (!await autosave.flush() && status === 'error') return false;
       if (!destroyed) queueEdit();
     }
+    return !destroyed;
   }
 
   const unregister = workbench.registerTabSave(tab, flush);

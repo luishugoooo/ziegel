@@ -1,0 +1,102 @@
+import type { BrowserWindow } from 'electron';
+import {
+  WINDOW_SAVE_CANCEL,
+  WINDOW_SAVE_READY,
+  WINDOW_SAVE_REQUEST,
+  WINDOW_SAVE_RESULT,
+} from '../shared/ipc';
+
+export function installWindowLifecycle(
+  window: BrowserWindow,
+  reportFailure: () => void,
+  timeoutMs = 15_000,
+) {
+  const contents = window.webContents;
+  let ready = false;
+  let requestId = 0;
+  let pending: { id: number; finish: (saved: boolean) => void } | undefined;
+  let transitioning = false;
+  let allowClose = false;
+
+  contents.ipc.on(WINDOW_SAVE_READY, (event) => {
+    if (event.senderFrame === contents.mainFrame) ready = true;
+  });
+  contents.ipc.on(WINDOW_SAVE_RESULT, (event, id: number, saved: boolean) => {
+    if (event.senderFrame === contents.mainFrame && pending?.id === id)
+      pending.finish(saved === true);
+  });
+  contents.on('render-process-gone', () => {
+    ready = false;
+    pending?.finish(false);
+  });
+  window.on('closed', () => pending?.finish(false));
+
+  async function afterSaving(action: () => void) {
+    if (transitioning || window.isDestroyed()) return;
+    transitioning = true;
+    const id = ++requestId;
+    try {
+      if (ready) {
+        const saved = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), timeoutMs);
+          const finish = (saved: boolean) => {
+            clearTimeout(timer);
+            resolve(saved);
+          };
+          pending = { id, finish };
+          try {
+            contents.send(WINDOW_SAVE_REQUEST, id);
+          } catch {
+            finish(false);
+          }
+        });
+        if (window.isDestroyed()) return;
+        if (!saved) {
+          if (ready) contents.send(WINDOW_SAVE_CANCEL, id);
+          reportFailure();
+          return;
+        }
+      }
+      action();
+    } finally {
+      pending = undefined;
+      transitioning = false;
+    }
+  }
+
+  function reload(force = false) {
+    void afterSaving(() => {
+      ready = false;
+      if (force) contents.reloadIgnoringCache();
+      else contents.reload();
+    }).catch(console.error);
+  }
+
+  function close(action: () => void) {
+    void afterSaving(() => {
+      allowClose = true;
+      action();
+    }).catch(console.error);
+  }
+
+  window.on('close', (event) => {
+    if (allowClose || !ready) return;
+    event.preventDefault();
+    close(() => window.close());
+  });
+
+  contents.on('will-prevent-unload', (event) => {
+    // The main process can also see reloads initiated outside the app menu.
+    if (allowClose) event.preventDefault();
+    else reload();
+  });
+
+  return {
+    reload,
+    beforeQuit(event: { preventDefault(): void }, quit: () => void) {
+      if (allowClose || !ready) return;
+      event.preventDefault();
+      close(quit);
+    },
+  };
+}

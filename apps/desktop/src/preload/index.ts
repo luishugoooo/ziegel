@@ -46,6 +46,10 @@ import {
   type TypstDiagnosticsEvent,
   type TypstPreviewStatusEvent,
   type TypstShowDocumentEvent,
+  WINDOW_SAVE_CANCEL,
+  WINDOW_SAVE_READY,
+  WINDOW_SAVE_REQUEST,
+  WINDOW_SAVE_RESULT,
   type ZiegelApi,
   type ZiegelRequests,
 } from '../shared/ipc';
@@ -293,6 +297,20 @@ const ziegel: ZiegelApi = {
     importReferenceFiles: request('import', 'importReferenceFiles'),
   },
   events: {
+    onWindowSaveRequest: (flush, cancel) => {
+      const offRequest = subscribe<number>(WINDOW_SAVE_REQUEST, (id) => {
+        void Promise.resolve()
+          .then(() => flush(id))
+          .catch(() => false)
+          .then((saved) => ipcRenderer.send(WINDOW_SAVE_RESULT, id, saved));
+      });
+      const offCancel = subscribe<number>(WINDOW_SAVE_CANCEL, cancel);
+      ipcRenderer.send(WINDOW_SAVE_READY);
+      return () => {
+        offRequest();
+        offCancel();
+      };
+    },
     onImportProgress: (listener) =>
       subscribe<ImportProgressEvent>(IMPORT_PROGRESS, listener),
     onSpellcheckUpdated: (listener) =>

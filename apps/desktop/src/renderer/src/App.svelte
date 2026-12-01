@@ -3,7 +3,7 @@
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
   import { BookDown, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import FileHistoryDialog from './components/layout/FileHistoryDialog.svelte';
@@ -35,6 +35,7 @@
   import Dialog from './components/ui/Dialog.svelte';
   import Input from './components/ui/Input.svelte';
   import { extractAttachmentPaths, hasAttachmentFiles } from './lib/pdf-drop';
+  import { installWindowSave } from './lib/window-save';
   import { formatShortcut } from './lib/platform';
   import { spellcheck } from './lib/stores/spellcheck.svelte';
   import { theme } from './lib/stores/theme.svelte';
@@ -155,6 +156,10 @@
       workbench.error = 'The desktop project service is unavailable.';
       return stopTheme;
     }
+    const offWindowSave = installWindowSave(window.ziegel.events.onWindowSaveRequest, async () => {
+      await tick();
+      return workbench.flushWindowSaves();
+    });
     const stopWorkbench = workbench.connect();
     const stopSpellcheck = spellcheck.connect();
     const handleDeepLink = (
@@ -183,6 +188,7 @@
     refreshSetupState();
     return () => {
       stopTheme();
+      offWindowSave?.();
       stopWorkbench();
       stopSpellcheck();
       offDeepLink?.();

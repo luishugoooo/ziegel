@@ -478,6 +478,53 @@ describe('documentSave concurrency', () => {
     controller.discard();
   });
 
+  it('drains edits made during an in-flight write before allowing unload', async () => {
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const controller = documentSave(
+      async (content) => {
+        writes.push(content);
+        if (content === 'first') await firstWrite.promise;
+        else {
+          secondStarted.resolve();
+          await secondWrite.promise;
+        }
+      },
+      () => {},
+      () => {},
+    );
+    controller.edit('first');
+    const writing = controller.flush();
+    const saving = controller.flushLatest();
+    controller.edit('second');
+    firstWrite.resolve();
+    await writing;
+    await secondStarted.promise;
+    expect(writes).toEqual(['first', 'second']);
+    secondWrite.resolve();
+    expect(await saving).toBe(true);
+    controller.discard();
+  });
+
+  it('keeps the failed unload draft and can save it on retry', async () => {
+    const writes: string[] = [];
+    const controller = documentSave(
+      async (content) => {
+        writes.push(content);
+        if (writes.length === 1) throw new Error('disk unavailable');
+      },
+      () => {},
+      () => {},
+    );
+    controller.edit('draft');
+    expect(await controller.flushLatest()).toBe(false);
+    expect(await controller.flushLatest()).toBe(true);
+    expect(writes).toEqual(['draft', 'draft']);
+    controller.discard();
+  });
+
   it('handles re-entrant flush() calls from onStatus without duplicate writes or deadlocks', async () => {
     const writes: string[] = [];
     let reentered = false;
