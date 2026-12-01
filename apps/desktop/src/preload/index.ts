@@ -84,6 +84,8 @@ const ziegel: ZiegelApi = {
     signOut: request('sync', 'signOut'),
     setEndpointUrl: request('sync', 'setEndpointUrl'),
     updateNickname: request('sync', 'updateNickname'),
+    requestEmailChange: request('sync', 'requestEmailChange'),
+    verifyEmailChange: request('sync', 'verifyEmailChange'),
     getStatus: request('sync', 'getStatus'),
     listRemoteProjects: request('sync', 'listRemoteProjects'),
     openRemoteProject: request('sync', 'openRemoteProject'),

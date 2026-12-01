@@ -10,6 +10,14 @@ export interface OtpRequestResponse {
 export interface OtpVerifyRequest extends OtpRequest {
   code: string;
 }
+export interface EmailChangeRequest {
+  email: string;
+}
+export type EmailChangeRequestResponse = OtpRequestResponse;
+export interface EmailChangeVerifyRequest extends EmailChangeRequest {
+  code: string;
+}
+export type EmailChangeVerifyResponse = Account;
 export interface PasskeyHandoffRequest {
   challenge: string;
 }
@@ -155,6 +163,8 @@ const invite = (token: string) => `/v1/invites/${segment(token)}`;
 export const routes = {
   otpRequest: '/v1/auth/otp/request',
   otpVerify: '/v1/auth/otp/verify',
+  emailChangeRequest: '/v1/auth/email/request',
+  emailChangeVerify: '/v1/auth/email/verify',
   passkeyHandoff: '/v1/auth/passkey/handoff',
   passkeyExchange: '/v1/auth/passkey/exchange',
   me: '/v1/auth/me',

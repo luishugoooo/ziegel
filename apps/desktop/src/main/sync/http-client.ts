@@ -6,6 +6,8 @@ import {
   type CreateInviteResponse,
   type CreateProjectResponse,
   EMAIL_OTP_PATTERN,
+  type EmailChangeRequestResponse,
+  type EmailChangeVerifyResponse,
   type GetProjectResponse,
   type InvitePreviewResponse,
   type ListInvitesResponse,
@@ -191,6 +193,24 @@ export class SyncHttpClient {
       email,
       code,
     });
+  }
+
+  requestEmailChange(email: string) {
+    return this.json<EmailChangeRequestResponse>(
+      'POST',
+      routes.emailChangeRequest,
+      { email },
+    );
+  }
+
+  verifyEmailChange(email: string, code: string) {
+    if (!EMAIL_OTP_PATTERN.test(code))
+      throw new Error('Enter the six-digit verification code.');
+    return this.json<EmailChangeVerifyResponse>(
+      'POST',
+      routes.emailChangeVerify,
+      { email, code },
+    );
   }
 
   startPasskeyHandoff(challenge: string) {

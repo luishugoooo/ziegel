@@ -517,6 +517,8 @@ export interface ZiegelApi {
     signOut(): Promise<SyncAccount>;
     setEndpointUrl(value: string | null): Promise<SyncAccount>;
     updateNickname(name: string | null): Promise<SyncAccount>;
+    requestEmailChange(email: string): Promise<OtpRequestResponse>;
+    verifyEmailChange(email: string, code: string): Promise<SyncAccount>;
     getStatus(): Promise<SyncStatus>;
     listRemoteProjects(): Promise<HostedProject[]>;
     openRemoteProject(input: OpenRemoteProject): Promise<ProjectSnapshot>;

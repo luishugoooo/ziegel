@@ -287,6 +287,44 @@ export class SyncService {
     return account;
   }
 
+  async requestEmailChange(email: string) {
+    const trimmed = email.trim();
+    if (!trimmed) throw new Error('Enter a new email address.');
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
+    return new SyncHttpClient(endpoint, credential.token).requestEmailChange(
+      trimmed,
+    );
+  }
+
+  async verifyEmailChange(email: string, code: string) {
+    const trimmedEmail = email.trim();
+    const trimmedCode = code.trim();
+    if (!trimmedEmail) throw new Error('Enter a new email address.');
+    const revision = this.authRevision;
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) throw new Error('Sign in to Ziegel Sync first.');
+    const updatedUser = await new SyncHttpClient(
+      endpoint,
+      credential.token,
+    ).verifyEmailChange(trimmedEmail, trimmedCode);
+    if (
+      revision !== this.authRevision ||
+      !(await this.options.authStore.updateUser(
+        endpoint,
+        credential.token,
+        updatedUser,
+      ))
+    ) {
+      throw new Error('Sign-in was superseded.');
+    }
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    return account;
+  }
+
   notify(message: string, kind: SyncNotificationEvent['kind'] = 'info') {
     this.options.onNotification?.({ message, kind });
   }

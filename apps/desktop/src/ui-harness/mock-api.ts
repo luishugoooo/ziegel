@@ -849,6 +849,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       signOut: syncUnavailable,
       setEndpointUrl: syncUnavailable,
       updateNickname: syncUnavailable,
+      requestEmailChange: syncUnavailable,
+      verifyEmailChange: syncUnavailable,
       shareActiveProject: syncUnavailable,
       previewInvite: syncUnavailable,
       joinProject: syncUnavailable,

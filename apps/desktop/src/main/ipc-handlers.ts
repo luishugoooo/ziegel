@@ -456,6 +456,8 @@ export function registerIpcHandlers(
       signOut: async (...args) => sync.signOut(...args),
       setEndpointUrl: async (...args) => sync.setEndpointUrl(...args),
       updateNickname: async (...args) => sync.updateNickname(...args),
+      requestEmailChange: async (...args) => sync.requestEmailChange(...args),
+      verifyEmailChange: async (...args) => sync.verifyEmailChange(...args),
       getStatus: async (...args) => sync.getStatus(...args),
       listRemoteProjects: async () => sync.listRemoteProjects(),
       openRemoteProject: async (input) => {

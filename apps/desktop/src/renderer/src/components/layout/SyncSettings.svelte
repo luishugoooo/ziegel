@@ -15,6 +15,10 @@
   let email = $state('');
   let code = $state('');
   let method = $state<'email' | 'passkey'>();
+  let emailChangeStep = $state<'email' | 'code'>();
+  let newEmail = $state('');
+  let pendingEmail = $state('');
+  let emailChangeCode = $state('');
   let invite = $state('');
   let preview = $state<InvitePreviewResponse>();
   let previewedInvite = $state('');
@@ -93,6 +97,7 @@
       if (event.kind === 'auth-completed') {
         account = event.account;
         syncNicknameDraft(event.account);
+        resetEmailChange();
         method = undefined;
         code = '';
         void run(load);
@@ -115,6 +120,28 @@
     syncNicknameDraft(account);
     method = undefined;
     code = '';
+  }
+
+  function resetEmailChange() {
+    emailChangeStep = undefined;
+    newEmail = '';
+    pendingEmail = '';
+    emailChangeCode = '';
+  }
+
+  async function requestEmailChange() {
+    const target = newEmail.trim();
+    await api.requestEmailChange(target);
+    pendingEmail = target;
+    emailChangeCode = '';
+    emailChangeStep = 'code';
+  }
+
+  async function verifyEmailChange() {
+    account = await api.verifyEmailChange(pendingEmail, emailChangeCode);
+    syncNicknameDraft(account);
+    resetEmailChange();
+    workbench.notify('Email address updated', 'success');
   }
 
   async function saveNickname(value: string | null) {
@@ -146,21 +173,124 @@
         <span class="truncate text-xs text-muted-foreground">
           {account.user.email}
         </span>
-        <Button
-          size="sm"
-          disabled={busy}
-          onclick={() =>
-            void run(async () => {
-              try {
-                account = await api.signOut();
-              } finally {
-                await load();
-              }
-            })}
-        >
-          Sign out
-        </Button>
+        <div class="flex shrink-0 items-center gap-1.5">
+          {#if !emailChangeStep}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onclick={() => {
+                error = '';
+                newEmail = '';
+                pendingEmail = '';
+                emailChangeCode = '';
+                emailChangeStep = 'email';
+              }}
+            >
+              Change email
+            </Button>
+          {/if}
+          <Button
+            size="sm"
+            disabled={busy}
+            onclick={() =>
+              void run(async () => {
+                try {
+                  account = await api.signOut();
+                  resetEmailChange();
+                } finally {
+                  await load();
+                }
+              })}
+          >
+            Sign out
+          </Button>
+        </div>
       </div>
+
+      {#if emailChangeStep === 'email'}
+        <form
+          class="flex items-center gap-2"
+          onsubmit={(event) => {
+            event.preventDefault();
+            if (newEmail.trim()) void run(requestEmailChange);
+          }}
+        >
+          <Input
+            aria-label="New email address"
+            type="email"
+            placeholder="New email address"
+            autocomplete="email"
+            class="w-auto flex-1"
+            bind:value={newEmail}
+            disabled={busy}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="default"
+            disabled={busy || !newEmail.trim()}
+          >
+            Send code
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onclick={() => {
+              error = '';
+              resetEmailChange();
+            }}
+          >
+            Cancel
+          </Button>
+        </form>
+      {:else if emailChangeStep === 'code'}
+        <div class="grid gap-1.5">
+          <span class="truncate text-xs text-muted-foreground">
+            Code sent to {pendingEmail}
+          </span>
+          <form
+            class="flex items-center gap-2"
+            onsubmit={(event) => {
+              event.preventDefault();
+              if (emailChangeCode.trim()) void run(verifyEmailChange);
+            }}
+          >
+            <Input
+              aria-label="Email change verification code"
+              placeholder="Six-digit code"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              class="w-auto flex-1"
+              bind:value={emailChangeCode}
+              disabled={busy}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="default"
+              disabled={busy || !emailChangeCode.trim()}
+            >
+              Verify
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onclick={() => {
+                error = '';
+                emailChangeStep = 'email';
+                emailChangeCode = '';
+              }}
+            >
+              Back
+            </Button>
+          </form>
+        </div>
+      {/if}
 
       <form
         class="flex items-center gap-2"
@@ -411,6 +541,7 @@
               account = await api.setEndpointUrl(endpoint);
               endpoint = account.endpointUrl;
               syncNicknameDraft(account);
+              resetEmailChange();
               method = undefined;
               code = '';
               preview = undefined;

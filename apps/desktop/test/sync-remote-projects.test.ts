@@ -59,6 +59,8 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
   const docUpdates = new Map<string, Map<string, MockDocUpdate[]>>();
   const tickets = new Map<string, string>();
   let currentUser = { id: 'user-1', email: 'ada@example.com', name: 'ada' };
+  let pendingEmailChange: { email: string; code: string } | undefined;
+  const takenEmails = new Set(['taken@example.com']);
   const sockets = new Set<{
     ws: Bun.ServerWebSocket<{ projectId: string }>;
     projectId: string;
@@ -132,6 +134,52 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
           ...currentUser,
           name: trimmed || currentUser.email.split('@')[0] || currentUser.email,
         };
+        return Response.json(currentUser);
+      }
+      if (
+        url.pathname === '/v1/auth/email/request' &&
+        request.method === 'POST'
+      ) {
+        const body = (await request.json()) as { email: string };
+        const normalized = body.email.trim().toLowerCase();
+        if (takenEmails.has(normalized)) {
+          return Response.json(
+            { code: 'conflict', message: 'Email address is already in use' },
+            { status: 409 },
+          );
+        }
+        pendingEmailChange = { email: normalized, code: '654321' };
+        return Response.json({
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        });
+      }
+      if (
+        url.pathname === '/v1/auth/email/verify' &&
+        request.method === 'POST'
+      ) {
+        const body = (await request.json()) as { email: string; code: string };
+        const normalized = body.email.trim().toLowerCase();
+        if (
+          !pendingEmailChange ||
+          pendingEmailChange.email !== normalized ||
+          pendingEmailChange.code !== body.code
+        ) {
+          return Response.json(
+            { code: 'invalid_otp', message: 'Invalid or expired code' },
+            { status: 401 },
+          );
+        }
+        const prevDefault =
+          currentUser.email.split('@')[0] || currentUser.email;
+        currentUser = {
+          ...currentUser,
+          email: normalized,
+          name:
+            currentUser.name === prevDefault
+              ? normalized.split('@')[0] || normalized
+              : currentUser.name,
+        };
+        pendingEmailChange = undefined;
         return Response.json(currentUser);
       }
       if (url.pathname === '/v1/auth/ws-ticket' && request.method === 'POST') {
@@ -529,6 +577,93 @@ describe('remote synced project discovery & opening across devices', () => {
       await slowDevice.sync.signOut();
       slow.resolve();
       await expect(pendingRename).rejects.toThrow('superseded');
+      expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
+    } finally {
+      slowServer.stop(true);
+    }
+  });
+
+  test('requestEmailChange and verifyEmailChange update cached account and handle errors safely', async () => {
+    const server = startMockSyncServer();
+    const root = await makeTempDir('ziegel-email-change-');
+    const device = await makeDevice(root, 'device-a', server.url);
+
+    await expect(
+      device.sync.requestEmailChange('new@example.com'),
+    ).rejects.toThrow('Sign in');
+
+    await device.sync.verifyOtp('ada@example.com', '123456');
+    expect((await device.sync.getAccount()).user?.email).toBe(
+      'ada@example.com',
+    );
+
+    await expect(
+      device.sync.requestEmailChange('taken@example.com'),
+    ).rejects.toThrow('already in use');
+
+    const requested = await device.sync.requestEmailChange(
+      '  ada.new@example.com  ',
+    );
+    expect(Date.parse(requested.expiresAt)).toBeGreaterThan(Date.now());
+
+    await expect(
+      device.sync.verifyEmailChange('ada.new@example.com', 'abc'),
+    ).rejects.toThrow('six-digit');
+    await expect(
+      device.sync.verifyEmailChange('ada.new@example.com', '000000'),
+    ).rejects.toThrow('Invalid or expired code');
+
+    const updated = await device.sync.verifyEmailChange(
+      'ada.new@example.com',
+      ' 654321 ',
+    );
+    expect(updated.user).toEqual({
+      id: 'user-1',
+      email: 'ada.new@example.com',
+      name: 'ada.new',
+    });
+    expect(device.accounts.at(-1)?.user).toEqual(updated.user);
+    expect((await device.sync.getAccount()).user).toEqual(updated.user);
+
+    // A delayed verifyEmailChange response must not resurrect a signed-out session.
+    const slow = Promise.withResolvers<void>();
+    const slowServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === 'POST' && url.pathname === '/v1/auth/otp/verify') {
+          return Response.json({
+            token: 'slow-token',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
+          });
+        }
+        if (req.method === 'POST' && url.pathname === '/v1/auth/email/verify') {
+          await slow.promise;
+          return Response.json({
+            id: 'u-slow',
+            email: 'slow.new@example.com',
+            name: 'slow.new',
+          });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    try {
+      const slowDevice = await makeDevice(
+        root,
+        'device-slow',
+        `http://127.0.0.1:${slowServer.port}`,
+      );
+      await slowDevice.sync.verifyOtp('slow@example.com', '123456');
+      const pending = slowDevice.sync.verifyEmailChange(
+        'slow.new@example.com',
+        '123456',
+      );
+      await slowDevice.sync.signOut();
+      slow.resolve();
+      await expect(pending).rejects.toThrow('superseded');
       expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
     } finally {
       slowServer.stop(true);

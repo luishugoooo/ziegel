@@ -29,6 +29,29 @@
     },
     {
       "method": "POST",
+      "path": "/v1/auth/email/request",
+      "request": {
+        "email": "ada.lovelace@example.test"
+      },
+      "response": {
+        "expiresAt": "2026-11-26T18:00:00.000Z"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/email/verify",
+      "request": {
+        "email": "ada.lovelace@example.test",
+        "code": "040506"
+      },
+      "response": {
+        "id": "user-1",
+        "name": "Ada",
+        "email": "ada.lovelace@example.test"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/auth/passkey/handoff",
       "request": {
         "challenge": "example-challenge"

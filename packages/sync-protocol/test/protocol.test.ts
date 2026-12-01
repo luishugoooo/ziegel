@@ -79,6 +79,8 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
   const expected = [
     routes.otpRequest,
     routes.otpVerify,
+    routes.emailChangeRequest,
+    routes.emailChangeVerify,
     routes.passkeyHandoff,
     routes.passkeyExchange,
     routes.me,
@@ -102,6 +104,11 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
     ?.code;
   expect(otp).toBe('010203');
   expect(EMAIL_OTP_PATTERN.test(otp ?? '')).toBe(true);
+  const emailChangeOtp = rest.cases.find(
+    (item) => item.path === routes.emailChangeVerify,
+  )?.request?.code;
+  expect(emailChangeOtp).toBe('040506');
+  expect(EMAIL_OTP_PATTERN.test(emailChangeOtp ?? '')).toBe(true);
   expect(EMAIL_OTP_PATTERN.test('123456\n')).toBe(false);
   expect(
     rest.cases
