@@ -271,7 +271,7 @@ function inspectMarkdown(
         return { block: { start, end }, insertion: start };
       }
       if (
-        inHighlights &&
+        insertion === undefined &&
         orderedInsertion === undefined &&
         shouldInsertBefore?.(open[1])
       ) {
@@ -294,6 +294,8 @@ function inspectMarkdown(
         label?.toLowerCase() === 'highlights'
       ) {
         inHighlights = true;
+        // Prefer the dedicated section over any matching block before it.
+        orderedInsertion = undefined;
       }
     }
   }

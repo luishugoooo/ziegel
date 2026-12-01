@@ -388,8 +388,11 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
     id: 'later',
     anchor: { ...highlight.anchor, page: 5 },
   };
-  const paper = { ...source, highlights: [later, highlight, earlier] };
+  const outside = { ...later, id: 'outside' };
+  const paper = { ...source, highlights: [later, highlight, earlier, outside] };
   const note = [
+    '## Background',
+    formatHighlightBlock(outside),
     '## Highlights',
     formatHighlightBlock(highlight),
     'Prose between blocks.',
@@ -427,6 +430,32 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
     ),
   );
 });
+
+test.each(['## Reading notes', '# My note'])(
+  'source-order insertion works without a Highlights heading under %s',
+  (heading) => {
+    const earlier = {
+      ...highlight,
+      id: 'earlier',
+      anchor: { ...highlight.anchor, page: 2 },
+    };
+    const paper = { ...source, highlights: [highlight, earlier] };
+    const intro = `${heading}\n\nMy observations.\n\n`;
+    const laterBlock = formatHighlightBlock(highlight);
+    const earlierBlock = formatHighlightBlock(earlier);
+    const note = `${intro}${laterBlock}\n`;
+    expect(
+      upsertHighlightInMarkdown(note, paper, earlier, {
+        insertionOrder: 'source',
+      }),
+    ).toBe(`${intro}${earlierBlock}\n\n${laterBlock}\n`);
+    expect(
+      upsertHighlightInMarkdown(note, paper, earlier, {
+        insertionOrder: 'end',
+      }),
+    ).toBe(`${intro}${laterBlock}\n\n${earlierBlock}\n`);
+  },
+);
 
 test.each(['epub', 'snapshot'])(
   'source-order insertion uses %s text offsets',
