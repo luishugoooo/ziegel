@@ -668,6 +668,12 @@ export function registerIpcHandlers(
         return prepared;
       },
       update: (id, changes) => projects.updateSource(id, changes),
+      async setRead(id, read) {
+        if (typeof read !== 'boolean')
+          throw new Error('Read state must be a boolean.');
+        const actor = await sync.getReadActor();
+        return projects.setSourceRead(id, read, actor);
+      },
       delete: (id) => projects.deleteSource(id),
       lookup: (input) => projects.lookupMetadata(input),
       async importFiles(collectionId) {

@@ -256,6 +256,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     }
     const {
       collectionIds: _,
+      readBy: _readBy,
       attachment: _attachment,
       noteDocId,
       attachmentDocId,
@@ -303,6 +304,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         id,
         reason: 'Invalid attachment document',
       });
+    const readBy = readMemberships(doc.sourceReadBy, id);
     claimedSourcePaths.add(foldedName(path));
     sourceFiles.push({
       path,
@@ -310,6 +312,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         ...fields,
         id,
         ...(attachment && { attachment }),
+        ...(readBy.length && { readBy }),
         collectionIds: readMemberships(data, 'collectionIds').filter((id) =>
           sourceCollectionIds.has(id),
         ),

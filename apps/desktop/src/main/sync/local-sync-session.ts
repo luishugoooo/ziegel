@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
   generateBibtex,
+  LOCAL_READ_KEY,
   type ProjectData,
   type SourceItem,
 } from '@ziegel/shared';
@@ -245,6 +246,7 @@ export class LocalSyncSession {
     config: DiskSyncConfig,
     emit: (event: LocalSyncEvent) => void,
     getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
+    bootstrapAuthorId?: string,
   ) {
     const paths = await scanSyncPaths(storage.root);
     const project = parseProject(
@@ -270,6 +272,7 @@ export class LocalSyncSession {
       versions,
       [...paths.keys(), PROJECT_FILE_PATH],
       true,
+      bootstrapAuthorId,
     );
     await session.recordTextPeerAuthors(versions);
     await session.persist(versions);
@@ -1378,6 +1381,7 @@ export class LocalSyncSession {
     versions: Versions,
     paths: Iterable<string>,
     bootstrap = false,
+    explicitBootstrapAuthorId?: string,
   ) {
     if (!versions.has(this.meta))
       versions.set(this.meta, this.meta.versionVector());
@@ -1446,6 +1450,11 @@ export class LocalSyncSession {
         this.warn({ kind: 'manifest', id: path, reason: String(error) });
       }
     }
+    const bootstrapAuthorId = bootstrap
+      ? explicitBootstrapAuthorId?.trim() ||
+        (await this.getAuthor?.())?.id?.trim() ||
+        undefined
+      : undefined;
     for (const path of metadata) {
       const previous = hashes.files[path];
       try {
@@ -1462,6 +1471,15 @@ export class LocalSyncSession {
           const next = file
             ? parseSource(await readFile(absolute, 'utf8'), path)
             : undefined;
+          if (bootstrapAuthorId && next?.readBy?.includes(LOCAL_READ_KEY)) {
+            next.readBy = [
+              ...new Set(
+                next.readBy.map((entry) =>
+                  entry === LOCAL_READ_KEY ? bootstrapAuthorId : entry,
+                ),
+              ),
+            ].sort();
+          }
           if (previous || next) diffSource(this.meta, manifest, old, next);
         } else if (file) {
           const next = parseProject(

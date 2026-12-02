@@ -488,3 +488,54 @@ test('offline merge retains attachment conflicts and merges an unambiguous ISBN 
       .mergedSourceIds.size,
   ).toBe(0);
 });
+
+test('projects and merges per-user source readBy state across replicas and offline merges', () => {
+  const left = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [source('a', { readBy: ['alice'] }), source('b')],
+    },
+    [],
+  );
+  const right = new MetaCrdtDoc();
+  right.import(left.exportSnapshot());
+
+  const projected = projectMetadata(right).project.sources;
+  expect(projected.find((s) => s.id === 'a')?.readBy).toEqual(['alice']);
+  expect(projected.find((s) => s.id === 'b')?.readBy).toBeUndefined();
+  // Stored in top-level sourceReadBy so older v2 source projectors never see or clobber it.
+  expect(left.sources.get('a')?.toJSON()).not.toHaveProperty('readBy');
+
+  // Concurrent per-user marks converge without conflict.
+  const common = left.versionVector();
+  left.setSourceReadBy('a', 'alice', false);
+  right.setSourceReadBy('a', 'bob', true);
+  const leftUpdate = left.exportUpdates(common);
+  left.import(right.exportUpdates(common));
+  right.import(leftUpdate);
+  expect(
+    projectMetadata(left).project.sources.find((s) => s.id === 'a')?.readBy,
+  ).toEqual(['bob']);
+  expect(
+    projectMetadata(right).project.sources.find((s) => s.id === 'a')?.readBy,
+  ).toEqual(['bob']);
+
+  // Deleting a source cleans up its sourceReadBy entry.
+  left.deleteSource('a');
+  expect(left.sourceReadBy.get('a')).toBeUndefined();
+
+  // Removing the last user omits readBy cleanly.
+  right.setSourceReadBy('b', 'bob', true);
+  right.setSourceReadBy('b', 'bob', false);
+  expect(
+    projectMetadata(right).project.sources.find((s) => s.id === 'b')?.readBy,
+  ).toBeUndefined();
+
+  // Offline merge unions readBy across duplicate sources.
+  const merged = mergeOfflineSources([
+    source('x', { doi: '10.1000/test', readBy: ['alice'] }),
+    source('y', { doi: '10.1000/test', readBy: ['bob', 'alice'] }),
+  ]);
+  expect(merged.sources).toHaveLength(1);
+  expect(merged.sources[0].readBy).toEqual(['alice', 'bob']);
+});

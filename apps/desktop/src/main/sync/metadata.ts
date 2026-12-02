@@ -79,6 +79,11 @@ export function isSyncSource(source: SourceItem) {
           !Object.hasOwn(source, key) ||
           typeof Reflect.get(source, key) === 'string',
       ) &&
+      (source.readBy === undefined ||
+        (Array.isArray(source.readBy) &&
+          source.readBy.every(
+            (id) => typeof id === 'string' && id.length > 0,
+          ))) &&
       typeof source.createdAt === 'string' &&
       typeof source.updatedAt === 'string',
   );
@@ -331,13 +336,14 @@ export function diffSource(
     }
     return;
   }
-  const { id, highlights, collectionIds, ...fields } = next;
+  const { id, highlights, collectionIds, readBy, ...fields } = next;
   if (!sourceFilePath(id)) throw new Error('Invalid source ID');
   const source = meta.sources.ensureMergeableMap(id);
   const {
     id: _id,
     highlights: _highlights,
     collectionIds: _collections,
+    readBy: _readBy,
     ...before
   } = previous ?? {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
@@ -363,6 +369,9 @@ export function diffSource(
     collectionIds,
     (collectionId, present) =>
       meta.setSourceMembership(id, collectionId, present),
+  );
+  diffMemberships(previous?.readBy ?? [], readBy ?? [], (userId, present) =>
+    meta.setSourceReadBy(id, userId, present),
   );
   const previousHighlights = new Map(
     previous?.highlights.map((highlight) => [highlight.id, highlight]),

@@ -2,7 +2,7 @@
   import { chromeViewKey, saveViewState } from './lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { Tooltip } from 'bits-ui';
-  import { BookDown, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
+  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
   import { onMount, tick } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -250,6 +250,7 @@
       sidebarOpen: workbench.sidebarOpen,
       sidebarWidth: workbench.sidebarWidth,
       typstSyncScroll: workbench.typstSyncScroll,
+      autoMarkAsRead: workbench.autoMarkAsRead,
     });
   });
 
@@ -509,6 +510,11 @@
       spellcheck.setDocumentLanguage(null, projectKey);
     }
   });
+  let activeSource = $derived(
+    activeTab && 'sourceId' in activeTab
+      ? workbench.snapshot?.project.sources.find(({ id }) => id === activeTab.sourceId)
+      : undefined,
+  );
   let commands = $derived<PaletteCommand[]>([
     ...(workbench.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
@@ -516,6 +522,11 @@
       { label: 'New Typst file from template', icon: FileCode2, action: () => { typstTemplateOpen = true; } },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
       { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
+      ...(activeSource && workbench.canMarkSourceRead ? [{
+        label: workbench.isSourceRead(activeSource) ? 'Mark source as unread' : 'Mark source as read',
+        icon: CircleCheck,
+        action: () => void workbench.setSourceRead(activeSource.id, !workbench.isSourceRead(activeSource)),
+      }] : []),
       { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
       { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.splitRight() },
       ...(workbench.panes.length > 1 ? [

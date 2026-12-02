@@ -2,6 +2,7 @@ import {
   type AttachmentImportResult,
   type DuplicateMatch,
   type GraphImportPayload,
+  LOCAL_READ_KEY,
   type NoscoBBox,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
@@ -28,6 +29,7 @@ import {
   createNoteLinkIndex,
   noteTitleKey,
 } from '../../../../shared/note-links';
+import { setAutoReadSuppressed } from '../auto-read';
 import { isMac } from '../platform';
 import {
   isTypstImageAsset,
@@ -211,6 +213,8 @@ class Workbench {
   >({});
   typstPreviewStatus = $state<Record<string, TypstPreviewStatusEvent>>({});
   typstSyncScroll = $state(chromeState.typstSyncScroll !== false);
+  autoMarkAsRead = $state(chromeState.autoMarkAsRead === true);
+  readOverrideSeq = $state(0);
   typstJumpTargets = $state<
     Record<string, { line: number; column?: number; nonce: number }>
   >({});
@@ -1731,6 +1735,64 @@ class Workbench {
     );
     if (opened === null && projectId === this.snapshot?.project.meta.id) {
       this.notify('No DOI or URL available for this source.', 'info');
+    }
+  }
+
+  get readUserKey(): string | null {
+    if (this.syncRemoteProjectId) {
+      return this.syncAccount?.user?.id ?? null;
+    }
+    return LOCAL_READ_KEY;
+  }
+
+  get canMarkSourceRead(): boolean {
+    if (this.syncRemoteProjectId && this.syncStatus.role === 'viewer') {
+      return false;
+    }
+    return this.readUserKey !== null;
+  }
+
+  isSourceRead(source: Pick<SourceItem, 'readBy'>): boolean {
+    const readBy = source.readBy;
+    const key = this.readUserKey;
+    return Boolean(key && readBy?.includes(key));
+  }
+
+  async setSourceRead(
+    sourceId: string,
+    read: boolean,
+    options: { manual?: boolean } = {},
+  ): Promise<boolean> {
+    const snapshot = this.snapshot;
+    const source = snapshot?.project.sources.find(
+      (item) => item.id === sourceId,
+    );
+    const key = this.readUserKey;
+    if (!snapshot || !source || !key || !this.canMarkSourceRead) return false;
+    const manual = options.manual !== false;
+    if (manual) {
+      setAutoReadSuppressed(
+        snapshot.project.meta.id,
+        key,
+        sourceId,
+        source.attachment?.sha256,
+        !read,
+      );
+      this.readOverrideSeq++;
+    }
+    if (this.isSourceRead(source) === read) return true;
+    if (manual) {
+      const updated = await this.run(() =>
+        window.ziegel.sources.setRead(sourceId, read),
+      );
+      return updated !== undefined;
+    }
+    try {
+      await window.ziegel.sources.setRead(sourceId, read);
+      return true;
+    } catch {
+      // Automatic background read tracking should stay quiet if read-only or unavailable.
+      return false;
     }
   }
 

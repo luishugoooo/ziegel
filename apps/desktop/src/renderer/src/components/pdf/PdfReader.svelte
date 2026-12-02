@@ -6,9 +6,13 @@
 <script lang="ts">
   import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, WholeWord, X } from 'lucide-svelte';
+  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, WholeWord, X } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
+  import {
+    resolveEffectivePdfPageCount,
+    startAutoReadTracking,
+  } from '../../lib/auto-read';
   import {
     createPdfPresenceClient,
     type PdfViewerPresence,
@@ -280,6 +284,49 @@
       if (activePdfPresence === client) activePdfPresence = undefined;
       remoteViewers = [];
     };
+  });
+
+  let isRead = $derived(workbench.isSourceRead(source));
+  let effectivePdfPages = $derived(
+    pages.length ? resolveEffectivePdfPageCount(pages.length, activeIndex) : 0,
+  );
+
+  $effect(() => {
+    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
+    const alreadyRead = isRead;
+    const id = sourceId;
+    const sha = pdfSha ?? '';
+    const totalPages = pages.length;
+    const projectId = workbench.snapshot?.project.meta.id;
+    const readerKey = workbench.readUserKey;
+    const scrollEl = scroll;
+    void workbench.readOverrideSeq;
+    if (!enabled || alreadyRead || !projectId || !readerKey || !totalPages) return;
+
+    return startAutoReadTracking({
+      kind: 'pdf',
+      projectId,
+      readerKey,
+      sourceId: id,
+      sha,
+      targets: [root],
+      scrollTargets: [scrollEl],
+      isActive: () =>
+        document.visibilityState === 'visible' &&
+        document.hasFocus() &&
+        workbench.focusedPane.activeId === `reader:${id}` &&
+        Boolean(root && !root.closest('[hidden]') && root.offsetParent !== null),
+      sample: () => {
+        const currentPage = untrack(() => pageNumber);
+        const effectivePages = untrack(() => effectivePdfPages) || totalPages;
+        return {
+          unit: currentPage,
+          progress: currentPage,
+          metrics: { kind: 'pdf', effectivePages },
+        };
+      },
+      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
+    });
   });
 
   $effect(() => {
@@ -1547,6 +1594,18 @@
         <button type="button" class="{icon} disabled:opacity-40" title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`} aria-label="Redo highlight change" disabled={busy || !redo.length} onclick={() => replayHighlight('redo')}><Redo2 size={14} /></button>
         <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
         <button type="button" class={icon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={() => onOpenLinkedNote(source.id)}><NotebookText size={14} /></button>
+        {#if workbench.canMarkSourceRead}
+          <button
+            type="button"
+            class={icon}
+            title={isRead ? 'Marked as read — click to mark as unread' : 'Mark as read'}
+            aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
+            aria-pressed={isRead}
+            class:bg-accent={isRead}
+            class:text-ziegel-success={isRead}
+            onclick={() => void workbench.setSourceRead(source.id, !isRead)}
+          ><CircleCheck size={14} /></button>
+        {/if}
         <DropdownMenu
           label="Reader options"
           title="Reader options"

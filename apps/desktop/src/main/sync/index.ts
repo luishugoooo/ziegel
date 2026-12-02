@@ -1,5 +1,5 @@
 import type { ProjectData } from '@ziegel/shared';
-import type { FileRevisionAuthor } from '@ziegel/sync-core';
+import { type FileRevisionAuthor, projectMetadata } from '@ziegel/sync-core';
 import type { ProjectMutationObserver } from '../project-events';
 import type { ProjectManager } from '../project-manager';
 import { type LocalSyncEvent, LocalSyncSession } from './local-sync-session';
@@ -91,19 +91,22 @@ export function installLocalSync(
     async start(
       storage: DiskSyncStorage,
       config: DiskSyncConfig,
-      data: ProjectData,
+      _data: ProjectData,
+      bootstrapAuthorId?: string,
     ) {
       const session = await LocalSyncSession.bootstrapFromDisk(
         storage,
         config,
         emit,
         lifecycle.getAuthor,
+        bootstrapAuthorId,
       );
       try {
+        const projected = projectMetadata(session.meta).project;
         manager.setExternalWatcherManaged(true);
-        await session.start(manager, data);
+        await session.start(manager, projected);
         active = session;
-        return session;
+        return { session, data: projected };
       } catch (error) {
         await session.close();
         manager.setExternalWatcherManaged(false);

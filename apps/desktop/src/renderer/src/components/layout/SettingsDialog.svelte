@@ -487,6 +487,10 @@
                 label="Dim PDF and Typst pages in dark mode"
                 bind:checked={theme.dimPagesInDark}
               />
+              <Checkbox
+                label="Auto-mark sources as read"
+                bind:checked={workbench.autoMarkAsRead}
+              />
               <div class="flex items-center justify-between gap-4">
                 <span>Note font</span>
                 <Select

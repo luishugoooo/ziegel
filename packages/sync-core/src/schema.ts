@@ -67,6 +67,7 @@ export class MetaCrdtDoc extends SyncDocument {
   readonly noteCollections = this.loro.getTree('noteCollections');
   readonly manifest = this.loro.getTree('manifest');
   readonly sources = this.loro.getMap('sources');
+  readonly sourceReadBy = this.loro.getMap('sourceReadBy');
   readonly highlights = this.loro.getMap('highlights');
   readonly peers = this.loro.getMap('peers');
 
@@ -154,7 +155,9 @@ export class MetaCrdtDoc extends SyncDocument {
     changeMembership(node, 'noteCollectionIds', collectionId, present);
   }
 
-  setSource(source: Omit<SourceItem, 'highlights' | 'collectionIds'>): void {
+  setSource(
+    source: Omit<SourceItem, 'highlights' | 'collectionIds' | 'readBy'>,
+  ): void {
     if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
     const { id, attachment: _, ...fields } = source;
     setFields(this.sources.ensureMergeableMap(id), fields);
@@ -179,8 +182,16 @@ export class MetaCrdtDoc extends SyncDocument {
     changeMembership(source, 'collectionIds', collectionId, present);
   }
 
+  setSourceReadBy(sourceId: string, userId: string, read: boolean): void {
+    if (!sourceFilePath(sourceId)) throw new Error('Invalid source ID');
+    const source = this.sources.get(sourceId);
+    if (!(source instanceof LoroMap)) throw new Error('Unknown source');
+    changeMembership(this.sourceReadBy, sourceId, userId, read);
+  }
+
   deleteSource(id: string): void {
     this.sources.delete(id);
+    this.sourceReadBy.delete(id);
   }
 
   setHighlight(highlight: SourceHighlight): void {
@@ -307,7 +318,12 @@ export class MetaCrdtDoc extends SyncDocument {
           doc.setNoteMembership(id, collectionId, true);
       }
     }
-    for (const { highlights, collectionIds, ...source } of project.sources) {
+    for (const {
+      highlights,
+      collectionIds,
+      readBy,
+      ...source
+    } of project.sources) {
       doc.setSource(source);
       const attachment = source.attachment
         ? nodes.get(source.attachment.path)
@@ -321,6 +337,8 @@ export class MetaCrdtDoc extends SyncDocument {
       });
       for (const id of collectionIds)
         doc.setSourceMembership(source.id, id, true);
+      for (const userId of readBy ?? [])
+        doc.setSourceReadBy(source.id, userId, true);
       for (const highlight of highlights) doc.setHighlight(highlight);
     }
     return doc;

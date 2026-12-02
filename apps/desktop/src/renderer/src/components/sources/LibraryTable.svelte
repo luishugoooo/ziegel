@@ -12,6 +12,7 @@
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
+  import SourceIcon from './SourceIcon.svelte';
 
   let { deleteSource }: { deleteSource: (source: SourceItem) => void } = $props();
 
@@ -122,8 +123,8 @@
                   <td class="px-2">
                     <button
                       data-row-title
-                      class="block w-full truncate rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
-                      title={row.title}
+                      class="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
+                      title={workbench.isSourceRead(row.source) ? `${row.title} (Read)` : row.title}
                       onclick={(event) => {
                         if (event.altKey) {
                           workbench.openSource(row.source, { target: 'sibling' });
@@ -134,7 +135,10 @@
                       ondblclick={(event) => {
                         if (!event.altKey) workbench.openSource(row.source);
                       }}
-                    >{row.title}</button>
+                    >
+                      <SourceIcon source={row.source} size={14} strokeWidth={1.75} />
+                      <span class="min-w-0 flex-1 truncate">{row.title}</span>
+                    </button>
                   </td>
                   <td class="truncate px-2 text-xs text-muted-foreground" title={row.author}>{row.author}</td>
                   <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
@@ -153,6 +157,10 @@
                 <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => workbench.openTab({ kind: 'reader', sourceId: row.source.id })}>{row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'}</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
                 <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
+                {#if workbench.canMarkSourceRead}
+                  {@const rowRead = workbench.isSourceRead(row.source)}
+                  <ContextMenu.Item class={menuItem} onSelect={() => void workbench.setSourceRead(row.source.id, !rowRead)}>{rowRead ? 'Mark as unread' : 'Mark as read'}</ContextMenu.Item>
+                {/if}
                 <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => void workbench.run(() => window.ziegel.sources.revealAttachment(row.source.id))}>Reveal in folder</ContextMenu.Item>
                 <ContextMenu.Separator class="my-1 h-px bg-border" />
                 <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteSource(row.source)}>Delete source…</ContextMenu.Item>

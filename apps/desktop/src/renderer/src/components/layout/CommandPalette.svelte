@@ -16,13 +16,11 @@
   } from "@ziegel/shared";
   import { Command } from "bits-ui";
   import {
-    Book,
     BookOpen,
     Cloud,
     FileCode2,
     FileText,
     FolderOpen,
-    Globe,
     NotebookText,
     Search,
     X,
@@ -31,6 +29,7 @@
   import type { SemanticVectorSearchHit } from "../../../../shared/ipc";
   import { authorYear } from "../../lib/sources";
   import { workbench } from "../../lib/stores/workbench.svelte";
+  import SourceIcon from "../sources/SourceIcon.svelte";
   import Dialog from "../ui/Dialog.svelte";
   import { cn } from "../ui/utils";
 
@@ -624,20 +623,13 @@
             >Sources</Command.GroupHeading
           >
           {#each visibleSources as source (source.id)}
-            {@const Icon = source.attachment?.kind === "snapshot" ? Globe : source.attachment
-              ? BookOpen
-              : source.type === "webpage"
-                ? Globe
-                : source.type === "book"
-                  ? Book
-                  : FileText}
             {@const meta = authorYear(source)}
             <Command.Item
               value={`source:${source.id}`}
               class={row}
               onSelect={() => void choose(() => workbench.openSource(source))}
             >
-              <Icon size={14} strokeWidth={1.75} class={iconClass} />
+              <SourceIcon {source} size={14} strokeWidth={1.75} />
               <span class="min-w-0 flex-1 truncate">{source.title}</span>
               {#if meta}
                 <span

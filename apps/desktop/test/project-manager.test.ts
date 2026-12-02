@@ -1297,3 +1297,51 @@ test('moves and deletes Typst files, assets and folder trees without rewriting b
     typstFolders: [{ path: 'typst/papers', name: 'papers' }],
   });
 });
+
+test('tracks per-user readBy via setSourceRead without rewriting references.bib, bumping updatedAt, or leaking across project copies', async () => {
+  const created = await manager.createProject(root, 'ReadState');
+  const added = await manager.addSource({ title: 'Attention Is All You Need' });
+  expect(added.readBy).toBeUndefined();
+  const initialUpdatedAt = added.updatedAt;
+  const bibPath = join(root, 'references.bib');
+  const bibBefore = await readFile(bibPath, 'utf8');
+
+  // Serialized per-user updates never clobber another user's entry.
+  await manager.setSourceRead(added.id, true, 'user-b');
+  const markedBoth = await manager.setSourceRead(added.id, true, 'user-a');
+  expect(markedBoth.readBy).toEqual(['user-a', 'user-b']);
+  expect(markedBoth.updatedAt).toBe(initialUpdatedAt);
+  expect(await readFile(bibPath, 'utf8')).toBe(bibBefore);
+
+  // Copying a source into another project does not carry over readBy IDs.
+  const otherRoot = join(scratch, 'other-project');
+  await manager.createProject(otherRoot, 'Target');
+  const copyResult = await manager.copySourcesFromProject({
+    fromProjectId: created.project.meta.id,
+    sourceIds: [added.id],
+  });
+  expect(copyResult.copied).toHaveLength(1);
+  expect(copyResult.copied[0].readBy).toBeUndefined();
+
+  // Persists across project reload and supports detaching to local read state.
+  const reopened = new ProjectManager({ registryDir });
+  const reloaded = await reopened.openProject(root);
+  expect(
+    reloaded.project.sources.find((s) => s.id === added.id)?.readBy,
+  ).toEqual(['user-a', 'user-b']);
+
+  await reopened.localizeSourceReadBy(created.project.meta.id, root, 'user-a');
+  expect(
+    (await reopened.getActiveProject())?.project.sources.find(
+      (s) => s.id === added.id,
+    )?.readBy,
+  ).toEqual(['local']);
+
+  // Clearing the last user removes readBy cleanly from JSON.
+  const markedUnread = await reopened.setSourceRead(added.id, false, 'local');
+  expect(markedUnread.readBy).toBeUndefined();
+  const persistedJson = JSON.parse(
+    await readFile(join(root, `.ziegel/sources/${added.id}.json`), 'utf8'),
+  );
+  expect('readBy' in persistedJson).toBe(false);
+});

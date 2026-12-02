@@ -134,6 +134,8 @@ export interface SourceHighlight {
   updatedAt: string;
 }
 
+export const LOCAL_READ_KEY = 'local';
+
 export interface SourceItem {
   id: string;
   citekey: string;
@@ -155,6 +157,7 @@ export interface SourceItem {
   abstract?: string;
   tags: string[];
   collectionIds: string[];
+  readBy?: string[];
   attachment?: SourceAttachment;
   /** Relative to the project root, e.g. notes/smith2024.md. */
   notePath?: string;

@@ -9,6 +9,7 @@ import {
   rmdir,
 } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { LOCAL_READ_KEY } from '@ziegel/shared';
 import {
   MetaCrdtDoc,
   projectMetadata,
@@ -497,6 +498,7 @@ export class SyncService {
       if (!project) throw new Error('Open a project first.');
       if (this.active) throw new Error('This project is already linked.');
       const http = await this.accountHttp();
+      const account = await this.getAccount().catch(() => undefined);
       const hosted = await http.createProject(project.project.meta.name);
       let linked = false;
       try {
@@ -513,10 +515,15 @@ export class SyncService {
             } satisfies DiskSyncConfig;
             await storage.saveConfig(config);
             try {
-              const session = await this.local.start(storage, config, data);
+              const { session, data: projected } = await this.local.start(
+                storage,
+                config,
+                data,
+                account?.user?.id,
+              );
               linked = true;
               this.activate(session);
-              return undefined;
+              return { data: projected };
             } catch (error) {
               await storage.unlink();
               throw error;
@@ -913,6 +920,19 @@ export class SyncService {
       id: account.user.id,
       name: account.user.name || account.user.email,
     };
+  }
+
+  async getReadActor(): Promise<string> {
+    if (!this.active) return LOCAL_READ_KEY;
+    if (this.active.config.role === 'viewer') {
+      throw new Error('Viewers cannot update read status.');
+    }
+    const account = await this.getAccount().catch(() => undefined);
+    const userId = account?.user?.id?.trim();
+    if (!userId) {
+      throw new Error('Sign in to update read status in a synced project.');
+    }
+    return userId;
   }
 
   onTextDelta(listener: DocumentListener) {
@@ -1535,14 +1555,24 @@ export class SyncService {
     void this.detach(link).catch((error) => this.problem(link, error));
   }
 
-  private detach(link: ActiveLink) {
-    return this.onProject(link, async () => {
+  private async detach(link: ActiveLink) {
+    const userId = (await this.getAccount().catch(() => undefined))?.user?.id;
+    let detached = false;
+    await this.onProject(link, async () => {
       await this.stop(link);
       await this.local.detach();
       this.active = undefined;
       this.emit();
+      detached = true;
       return undefined;
     });
+    if (detached) {
+      await this.options.manager.localizeSourceReadBy(
+        link.session.projectId,
+        link.session.storage.root,
+        userId,
+      );
+    }
   }
 
   private emitAccount(account: SyncAccount) {

@@ -151,6 +151,7 @@ const ziegel: ZiegelApi = {
     findPdf: request('sources', 'findPdf'),
     openInBrowser: request('sources', 'openInBrowser'),
     update: request('sources', 'update'),
+    setRead: request('sources', 'setRead'),
     delete: request('sources', 'delete'),
     lookup: request('sources', 'lookup'),
     importFiles: request('sources', 'importFiles'),

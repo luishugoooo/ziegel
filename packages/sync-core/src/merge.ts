@@ -199,8 +199,10 @@ export function mergeOfflineSources(
     }
     const notePath = group.find((source) => source.notePath)?.notePath;
     const attachment = group.find((source) => source.attachment)?.attachment;
+    const readBy = union(group.flatMap((source) => source.readBy ?? []));
     const merged: SourceItem = {
       ...first,
+      ...(readBy.length ? { readBy } : { readBy: undefined }),
       attachment,
       notePath,
       highlights: [...highlights.values()].sort((a, b) =>
@@ -214,6 +216,7 @@ export function mergeOfflineSources(
           .sort()
           .at(-1) ?? first.updatedAt,
     };
+    if (!readBy.length) delete merged.readBy;
     result.push(merged);
     if (!notePath) continue;
     const paths = [

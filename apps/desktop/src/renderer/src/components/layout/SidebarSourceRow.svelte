@@ -2,10 +2,11 @@
   import { attachmentLabel } from '@ziegel/shared';
   import type { NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
-  import { Book, BookOpen, File, Globe, NotebookText } from 'lucide-svelte';
+  import { NotebookText } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
   import { authorYear } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
+  import SourceIcon from '../sources/SourceIcon.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
 
   let { source, level, collectionId, trail, deleteSource, renameNote, deleteNote }: {
@@ -52,13 +53,16 @@
       }
     );
   });
-  let Icon = $derived(source.attachment?.kind === 'snapshot' ? Globe : source.attachment ? BookOpen : source.type === 'webpage' ? Globe : source.type === 'book' ? Book : File);
+  let isRead = $derived(workbench.isSourceRead(source));
   const actions = $derived([
     { label: source.attachment ? `Open ${attachmentLabel(source.attachment.kind)}` : 'Open attachment', disabled: !source.attachment?.path, action: () => workbench.openTab({ kind: 'reader', sourceId: source.id }) },
     { label: 'Edit metadata', action: () => workbench.openTab({ kind: 'source', sourceId: source.id }) },
     { label: 'Open linked note', action: () => void workbench.openLinkedNote(source.id) },
     ...(existingLinkedNote
       ? [{ label: 'Rename linked note…', action: () => renameNote(existingLinkedNote) }]
+      : []),
+    ...(workbench.canMarkSourceRead
+      ? [{ label: isRead ? 'Mark as unread' : 'Mark as read', action: () => void workbench.setSourceRead(source.id, !isRead) }]
       : []),
     { label: 'Reveal in folder', disabled: !source.attachment?.path, action: () => void workbench.run(() => window.ziegel.sources.revealAttachment(source.id)) },
     ...(collectionId ? [{
@@ -106,7 +110,7 @@
       >
         <button
           type="button"
-          title={source.title}
+          title={isRead ? `${source.title} (Read)` : source.title}
           class="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left outline-none before:absolute before:inset-0 before:rounded-sm focus-visible:before:ring-1 focus-visible:before:ring-inset focus-visible:before:ring-sidebar-ring/60"
           onclick={(event) => {
             if (event.altKey) {
@@ -119,7 +123,7 @@
             if (!event.altKey) workbench.openSource(source);
           }}
         >
-          <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
+          <SourceIcon {source} size={14} strokeWidth={1.75} />
           <span class="min-w-0 flex-1 truncate">{source.title}</span>
           {#if workbench.sidebarWidth >= 232}
             <span class="max-w-[44%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums">{trail ?? authorYear(source)}</span>

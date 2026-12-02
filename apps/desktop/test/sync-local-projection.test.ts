@@ -798,3 +798,53 @@ test('deleting a source removes its linked note from the CRDT manifest and renam
     false,
   );
 });
+
+test('remaps local read state to the sharing user on live bootstrap and merges per-user readBy edits', async () => {
+  const source = await manager.addSource({ title: 'Collaborative Paper' });
+  await manager.setSourceRead(source.id, true, 'local');
+  const activeProject = await manager.getActiveProject();
+  if (!activeProject) throw new Error('Expected active project');
+  await storage.saveConfig(config);
+
+  // Simulate shareActiveProject(): getAuthor returns undefined until active,
+  // so the authenticated userId is passed explicitly as bootstrapAuthorId.
+  const { session, data: projected } = await sync.start(
+    storage,
+    config,
+    activeProject.project,
+    'user-alice',
+  );
+  await manager.applySyncProjection(activeProject.project.meta.id, {
+    data: projected,
+  });
+
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      ({ id }) => id === source.id,
+    )?.readBy,
+  ).toEqual(['user-alice']);
+  expect(
+    projectMetadata(session.meta).project.sources.find(
+      ({ id }) => id === source.id,
+    )?.readBy,
+  ).toEqual(['user-alice']);
+
+  // Remote collaborator Bob marks the same paper read independently.
+  const remote = new MetaCrdtDoc();
+  remote.import(session.meta.exportSnapshot());
+  remote.setSourceReadBy(source.id, 'user-bob', true);
+  await session.applyRemoteMetaUpdate(
+    manager,
+    remote.exportUpdates(session.meta.versionVector()),
+  );
+  expect(
+    projectMetadata(session.meta).project.sources.find(
+      ({ id }) => id === source.id,
+    )?.readBy,
+  ).toEqual(['user-alice', 'user-bob']);
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      ({ id }) => id === source.id,
+    )?.readBy,
+  ).toEqual(['user-alice', 'user-bob']);
+});

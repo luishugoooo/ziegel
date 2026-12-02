@@ -7,6 +7,7 @@
     ChevronLeft,
     ChevronRight,
     ChevronUp,
+    CircleCheck,
     Copy,
     Ellipsis,
     Globe,
@@ -26,6 +27,10 @@
     X,
   } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
+  import {
+    computeSnapshotScrollMetrics,
+    startAutoReadTracking,
+  } from '../../lib/auto-read';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { HighlightInput, ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { formatShortcut } from '../../lib/platform';
@@ -763,6 +768,65 @@
     };
   });
 
+  let isRead = $derived(workbench.isSourceRead(source));
+
+  $effect(() => {
+    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
+    const alreadyRead = isRead;
+    const id = sourceId;
+    const currentSha = sha;
+    const isEpub = epub;
+    const currentManifest = manifest;
+    const doc = frameDoc;
+    const projectId = workbench.snapshot?.project.meta.id;
+    const readerKey = workbench.readUserKey;
+    void workbench.readOverrideSeq;
+    if (!enabled || alreadyRead || !projectId || !readerKey || !doc || !currentManifest) return;
+
+    const frameWin = doc.defaultView;
+    return startAutoReadTracking({
+      kind: isEpub ? 'epub' : 'snapshot',
+      projectId,
+      readerKey,
+      sourceId: id,
+      sha: currentSha,
+      targets: [root, doc],
+      scrollTargets: [doc, frameWin],
+      selectionTargets: [doc],
+      isActive: () =>
+        document.visibilityState === 'visible' &&
+        (document.hasFocus() || Boolean(doc.hasFocus())) &&
+        workbench.focusedPane.activeId === `reader:${id}` &&
+        Boolean(root && !root.closest('[hidden]') && root.offsetParent !== null),
+      sample: () => {
+        if (isEpub) {
+          const currentSection = untrack(() => sectionIndex);
+          return {
+            unit: currentSection,
+            progress: currentSection,
+            metrics: { kind: 'epub', sectionCount: currentManifest.sectionCount },
+          };
+        }
+        const scrollEl = doc.scrollingElement ?? doc.documentElement;
+        const scrollY = frameWin?.scrollY ?? scrollEl?.scrollTop ?? 0;
+        const scrollHeight = scrollEl?.scrollHeight ?? 0;
+        const viewportHeight = frameWin?.innerHeight ?? frame?.clientHeight ?? 0;
+        const { bucketCount, currentBucket, scrollFraction } =
+          computeSnapshotScrollMetrics(scrollY, scrollHeight, viewportHeight);
+        return {
+          unit: currentBucket,
+          progress: scrollFraction,
+          metrics: {
+            kind: 'snapshot',
+            bucketCount,
+            textLength: untrack(() => content?.canonicalText.length ?? 0),
+          },
+        };
+      },
+      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
+    });
+  });
+
   function focusPane() {
     const pane = workbench.panes.find((item) => item.activeId === `reader:${sourceId}`);
     if (pane) workbench.focusPane(pane.id);
@@ -1176,6 +1240,18 @@
         class:bg-accent={linkedNoteOpen}
         onclick={toggleLinkedNote}
       ><NotebookText size={14} /></button>
+      {#if workbench.canMarkSourceRead}
+        <button
+          type="button"
+          class={icon}
+          title={isRead ? 'Marked as read — click to mark as unread' : 'Mark as read'}
+          aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
+          aria-pressed={isRead}
+          class:bg-accent={isRead}
+          class:text-ziegel-success={isRead}
+          onclick={() => void workbench.setSourceRead(source.id, !isRead)}
+        ><CircleCheck size={14} /></button>
+      {/if}
       <DropdownMenu
         label="Reader options"
         title="Reader options"

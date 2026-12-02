@@ -52,6 +52,7 @@ import {
   isBookCompatibleIsbnMatch,
   isValidCitekey,
   isValidSourceHighlight,
+  LOCAL_READ_KEY,
   listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
@@ -261,6 +262,17 @@ function sourceFields(input: Partial<SourceFields>): Partial<SourceFields> {
   );
 }
 
+function normalizeReadBy(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = sortedUniqueIds(
+    value
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+  );
+  return ids.length ? ids : undefined;
+}
+
 function applySourceFields(source: SourceItem, changes: Partial<SourceFields>) {
   Object.assign(source, sourceFields(changes));
   source.title = requiredName(source.title);
@@ -348,6 +360,19 @@ function validateSource(project: ProjectData, source: SourceItem) {
     !Array.isArray(source.collectionIds)
   ) {
     throw new Error('Authors, tags, and collections must be arrays.');
+  }
+  if (source.readBy !== undefined) {
+    if (
+      !Array.isArray(source.readBy) ||
+      !source.readBy.every(
+        (id) => typeof id === 'string' && id.trim().length > 0,
+      )
+    ) {
+      throw new Error('Read-by list must contain non-empty strings.');
+    }
+    const normalized = normalizeReadBy(source.readBy);
+    if (normalized) source.readBy = normalized;
+    else delete source.readBy;
   }
   for (const id of source.collectionIds)
     findById(project.collections, id, 'Collection');
@@ -1586,10 +1611,14 @@ export class ProjectManager {
               ) {
                 throw new Error(`Invalid source metadata: ${entry.name}`);
               }
-              return {
+              const normalized: SourceItem = {
                 ...(source as SourceItem),
                 collectionIds: sortedUniqueIds(source.collectionIds),
               };
+              const readBy = normalizeReadBy(normalized.readBy);
+              if (readBy) normalized.readBy = readBy;
+              else delete normalized.readBy;
+              return normalized;
             }),
         );
         loaded.sort((left, right) =>
@@ -4950,6 +4979,7 @@ export class ProjectManager {
     data: ProjectData,
     before: SourceItem,
     source: SourceItem,
+    syncBib = true,
   ) {
     this.assertWritable(project);
     const relative = source.notePath;
@@ -4968,7 +4998,7 @@ export class ProjectManager {
           header +
           syncSourceNoteMetadata(existing.slice(header.length), before, source);
         if (content !== existing) {
-          await this.save(project, data, [{ path, content }], true, {
+          await this.save(project, data, [{ path, content }], syncBib, {
             note: { path: relative, content },
             onCommitted: () =>
               this.emitMutation(project, {
@@ -4982,7 +5012,7 @@ export class ProjectManager {
         }
       }
     }
-    await this.save(project, data, [], true, {
+    await this.save(project, data, [], syncBib, {
       onCommitted: () =>
         this.emitMutation(project, {
           type: 'source:upserted',
@@ -5022,6 +5052,67 @@ export class ProjectManager {
       }
       await this.saveSourceEdit(project, data, before, source);
       return structuredClone(source);
+    });
+  }
+
+  setSourceRead(
+    id: string,
+    read: boolean,
+    readerKey: string,
+  ): Promise<SourceItem> {
+    return this.run(async () => {
+      const project = this.requireActive();
+      this.assertWritable(project);
+      const key = readerKey.trim();
+      if (!key) throw new Error('Reader identity is required.');
+      const data = structuredClone(project.data);
+      const source = findById(data.sources, id, 'Source');
+      const before = structuredClone(source);
+      const current = source.readBy ?? [];
+      const next = read
+        ? sortedUniqueIds([...current, key])
+        : current.filter((entry) => entry !== key);
+      if (next.length) source.readBy = next;
+      else delete source.readBy;
+      if (isDeepStrictEqual(before.readBy, source.readBy)) {
+        return structuredClone(source);
+      }
+      validateSource(data, source);
+      await this.saveSourceEdit(project, data, before, source, false);
+      return structuredClone(source);
+    });
+  }
+
+  localizeSourceReadBy(
+    projectId: string,
+    root: string,
+    userId?: string,
+  ): Promise<void> {
+    return this.run(async () => {
+      const project = this.active;
+      if (
+        !project ||
+        project.data.meta.id !== projectId ||
+        project.path !== root
+      ) {
+        return;
+      }
+      const data = structuredClone(project.data);
+      let changed = false;
+      for (const source of data.sources) {
+        if (!source.readBy?.length) continue;
+        const keepLocal =
+          source.readBy.includes(LOCAL_READ_KEY) ||
+          Boolean(userId && source.readBy.includes(userId));
+        const next = keepLocal ? [LOCAL_READ_KEY] : undefined;
+        if (!isDeepStrictEqual(source.readBy, next)) {
+          if (next) source.readBy = next;
+          else delete source.readBy;
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      await this.save(project, data, [], false);
     });
   }
 

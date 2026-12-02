@@ -16,4 +16,5 @@ export {
   subtitleAwareTitleSimilarity,
 } from './title-matching.js';
 export type * from './types.js';
+export { LOCAL_READ_KEY } from './types.js';
 export * from './zotero.js';

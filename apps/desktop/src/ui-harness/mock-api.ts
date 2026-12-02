@@ -1238,6 +1238,22 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           return structuredClone(source);
         }),
 
+      setRead: (id, read) =>
+        withLatency('sources.setRead', () => {
+          const current = requireProject();
+          const source = current.project.sources.find((item) => item.id === id);
+          if (!source) throw new Error(`Source not found: ${id}`);
+          const key = 'local';
+          const existing = source.readBy ?? [];
+          const next = read
+            ? [...new Set([...existing, key])].sort()
+            : existing.filter((entry) => entry !== key);
+          if (next.length) source.readBy = next;
+          else delete source.readBy;
+          emitProjectUpdated();
+          return structuredClone(source);
+        }),
+
       delete: (id) =>
         withLatency('sources.delete', () => {
           const current = requireProject();

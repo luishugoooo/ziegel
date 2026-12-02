@@ -85,6 +85,7 @@ export type SourceFields = Omit<
   | 'citekey'
   | 'createdAt'
   | 'updatedAt'
+  | 'readBy'
   | 'attachment'
   | 'notePath'
   | 'highlights'
@@ -613,6 +614,7 @@ export interface ZiegelApi {
       projectId: string,
     ): Promise<{ url: string; jobId: string } | null>;
     update(id: string, changes: SourceUpdateFields): Promise<SourceItem>;
+    setRead(id: string, read: boolean): Promise<SourceItem>;
     delete(id: string): Promise<void>;
     lookup(input: string): Promise<MetadataLookupResult | null>;
     importFiles(collectionId?: string): Promise<AttachmentImportResult[]>;
