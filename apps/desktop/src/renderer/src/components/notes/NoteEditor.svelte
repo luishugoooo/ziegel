@@ -1126,6 +1126,12 @@
   }
 
   /* ───────────── Live Preview & Source (CodeMirror) ───────────── */
+  .note-editor :global(.cm-selectionLayer) {
+    /* Override CodeMirror's inline stacking order so the highlight fills don't hide selections. */
+    z-index: 1 !important;
+    pointer-events: none;
+  }
+
   .note-editor.note-source-mode :global(.cm-scroller) {
     font-family: var(--font-mono, monospace);
     font-size: 13.5px;
