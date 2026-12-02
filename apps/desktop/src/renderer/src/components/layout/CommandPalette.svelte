@@ -594,17 +594,24 @@
             </Command.Item>
           {/each}
           {#each remoteProjects as entry (entry.id)}
+            {@const billingPaused = entry.syncAvailability === 'billing_paused'}
             <Command.Item
               value={`remote-project:${entry.id}`}
+              disabled={billingPaused}
               class={row}
-              onSelect={() =>
-                void choose(() => void workbench.openRemoteProject(entry.id))}
+              onSelect={() => {
+                if (!billingPaused) {
+                  void choose(() => void workbench.openRemoteProject(entry.id));
+                }
+              }}
             >
               <Cloud size={14} strokeWidth={1.75} class={iconClass} />
               <span class="min-w-0 flex-1 truncate">{entry.name}</span>
               <span
-                class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
-                >Synced</span
+                class="max-w-[42%] shrink-0 truncate text-2xs {billingPaused
+                  ? 'text-ziegel-warning'
+                  : 'text-muted-foreground'}"
+                >{billingPaused ? "Billing paused" : "Synced"}</span
               >
             </Command.Item>
           {/each}

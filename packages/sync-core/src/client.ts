@@ -26,7 +26,14 @@ import { TextCrdtDoc } from './text-doc.js';
 export type SyncState =
   | { status: 'idle' | 'connecting' | 'backoff' | 'catching-up' }
   | { status: 'ready'; role: ProjectRole }
-  | { status: 'fenced-update-required' | 'revoked' | 'failed'; reason: string };
+  | {
+      status:
+        | 'fenced-update-required'
+        | 'revoked'
+        | 'billing-paused'
+        | 'failed';
+      reason: string;
+    };
 
 export interface SyncClientOptions {
   projectId: string;
@@ -418,7 +425,10 @@ export class SyncClient {
         frame.code === 'unsupported_encryption'
       )
         this.fence(frame.message);
-      else if (frame.fatal && frame.code === 'rate_limited') {
+      else if (frame.code === 'subscription_required') {
+        this.disconnect();
+        this.publish({ status: 'billing-paused', reason: frame.message });
+      } else if (frame.fatal && frame.code === 'rate_limited') {
         this.reconnect(connection, new Error(frame.message));
       } else if (frame.fatal) {
         this.disconnect();

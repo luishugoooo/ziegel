@@ -91,12 +91,19 @@
         <ul>
           {#each workbench.remoteProjects as entry (entry.id)}
             {@const opening = workbench.openingRemoteProjectId === entry.id}
+            {@const billingPaused = entry.syncAvailability === 'billing_paused'}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
               <button
-                title={entry.role !== 'owner' ? `${entry.name} (${entry.role})` : entry.name}
-                disabled={workbench.loading}
+                title={billingPaused
+                  ? entry.role === 'owner'
+                    ? 'Restore your subscription to open this project'
+                    : 'Sync is paused until the project owner restores billing'
+                  : entry.role !== 'owner'
+                    ? `${entry.name} (${entry.role})`
+                    : entry.name}
+                disabled={workbench.loading || billingPaused}
                 onclick={() => void workbench.openRemoteProject(entry.id)}
-                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60"
+                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {#if opening}
                   <Loader2 size={14} strokeWidth={1.75} class="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" />
@@ -104,6 +111,9 @@
                   <Cloud size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                 {/if}
                 <span class="truncate">{entry.name}</span>
+                {#if billingPaused}
+                  <span class="ml-auto shrink-0 text-2xs text-ziegel-warning">Paused</span>
+                {/if}
               </button>
               {#if entry.role === 'owner'}
                 <Button

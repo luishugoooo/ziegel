@@ -839,6 +839,11 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   const api: ZiegelApi = {
     sync: {
       getAccount: async () => ({ endpointUrl: 'https://sync.ziegel.example' }),
+      refreshAccount: async () => ({
+        endpointUrl: 'https://sync.ziegel.example',
+      }),
+      billingCheckout: syncUnavailable,
+      billingPortal: syncUnavailable,
       getStatus: async () => ({ state: 'unlinked' }),
       listRemoteProjects: async () => [],
       openRemoteProject: syncUnavailable,

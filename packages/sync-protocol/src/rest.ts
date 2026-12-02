@@ -29,6 +29,34 @@ export interface PasskeyExchangeRequest {
   code: string;
   verifier: string;
 }
+export type BillingInterval = 'monthly' | 'yearly';
+export type BillingStatus =
+  | 'none'
+  | 'comped'
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'unpaid'
+  | 'canceled';
+export interface AccountBilling {
+  enabled: boolean;
+  entitled: boolean;
+  status: BillingStatus;
+  interval?: BillingInterval;
+  currentPeriodEnd?: string;
+  cancelAtPeriodEnd?: boolean;
+  graceEndsAt?: string;
+  hasCustomer: boolean;
+}
+export interface BillingCheckoutRequest {
+  interval: BillingInterval;
+}
+export interface BillingCheckoutResponse {
+  url: string;
+}
+export interface BillingPortalResponse {
+  url: string;
+}
 export interface Account {
   id: string;
   email: string;
@@ -41,7 +69,9 @@ export interface BearerSession {
 }
 export type OtpVerifyResponse = BearerSession;
 export type PasskeyExchangeResponse = BearerSession;
-export type MeResponse = Account;
+export interface MeResponse extends Account {
+  billing?: AccountBilling;
+}
 export interface PatchMeRequest {
   name: string | null;
 }
@@ -60,6 +90,7 @@ export interface WsTicketClaims {
   exp: number;
 }
 
+export type ProjectSyncAvailability = 'active' | 'billing_paused';
 export interface HostedProject {
   id: string;
   name: string;
@@ -67,6 +98,7 @@ export interface HostedProject {
   createdAt: string;
   updatedAt: string;
   encryption: EncryptionMode;
+  syncAvailability?: ProjectSyncAvailability;
 }
 export interface CreateProjectRequest {
   name: string;
@@ -138,6 +170,7 @@ export const API_ERROR_CODES = [
   'conflict',
   'invite_unavailable',
   'quota_exceeded',
+  'subscription_required',
   'payload_too_large',
   'hash_mismatch',
   'rate_limited',
@@ -168,6 +201,8 @@ export const routes = {
   passkeyHandoff: '/v1/auth/passkey/handoff',
   passkeyExchange: '/v1/auth/passkey/exchange',
   me: '/v1/auth/me',
+  billingCheckout: '/v1/billing/checkout',
+  billingPortal: '/v1/billing/portal',
   wsTicket: '/v1/auth/ws-ticket',
   logout: '/v1/auth/logout',
   websocket: '/v1/ws',

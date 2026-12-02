@@ -34,6 +34,7 @@
     syncStatus.state === 'ready'
       ? 'bg-ziegel-success'
       : syncStatus.state === 'paused' ||
+          syncStatus.state === 'billing-paused' ||
           syncStatus.state === 'backoff' ||
           syncStatus.state === 'offline' ||
           syncStatus.state === 'signed-out'
@@ -50,6 +51,7 @@
       offline: 'Sync offline',
       'signed-out': 'Sign in to sync',
       paused: 'Sync paused',
+      'billing-paused': 'Sync paused (billing)',
       connecting: 'Sync connecting…',
       backoff: 'Sync reconnecting…',
       'catching-up': 'Syncing…',
@@ -79,12 +81,18 @@
           ...(workbench.remoteProjects.length
             ? [
                 ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
-                ...workbench.remoteProjects.map((entry): MenuEntry => ({
-                  label: entry.name,
-                  icon: Cloud,
-                  disabled: workbench.loading,
-                  action: () => { void workbench.openRemoteProject(entry.id); },
-                })),
+                ...workbench.remoteProjects.map((entry): MenuEntry => {
+                  const billingPaused =
+                    entry.syncAvailability === 'billing_paused';
+                  return {
+                    label: billingPaused ? `${entry.name} (paused)` : entry.name,
+                    icon: Cloud,
+                    disabled: workbench.loading || billingPaused,
+                    action: () => {
+                      void workbench.openRemoteProject(entry.id);
+                    },
+                  };
+                }),
               ]
             : []),
           ...(workbench.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),

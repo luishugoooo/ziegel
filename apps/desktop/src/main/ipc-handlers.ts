@@ -448,6 +448,9 @@ export function registerIpcHandlers(
   const handlers: ZiegelRequests = {
     sync: {
       getAccount: async (...args) => sync.getAccount(...args),
+      refreshAccount: async (...args) => sync.refreshAccount(...args),
+      billingCheckout: async (...args) => sync.billingCheckout(...args),
+      billingPortal: async (...args) => sync.billingPortal(...args),
       requestOtp: async (...args) => sync.requestOtp(...args),
       verifyOtp: async (...args) => sync.verifyOtp(...args),
       startPasskeySignIn: async (...args) => sync.startPasskeySignIn(...args),

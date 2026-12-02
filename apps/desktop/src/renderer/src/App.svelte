@@ -173,6 +173,11 @@
         workbench.notify('Signed in to Ziegel Sync', 'success');
       } else if (event.kind === 'auth-error') {
         workbench.notify(event.message, 'error');
+      } else if (event.kind === 'billing-return') {
+        void workbench.refreshRemoteProjects(true);
+        if (event.status === 'success' && event.account.billing?.entitled) {
+          workbench.notify('Ziegel Sync subscription active', 'success');
+        }
       }
     };
     const offDeepLink = window.ziegel.events.onSyncDeepLink?.(handleDeepLink);

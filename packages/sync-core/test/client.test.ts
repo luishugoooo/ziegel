@@ -642,3 +642,36 @@ test('prioritizes open docs first and paces ready-time subscribe bursts under th
     client.stop();
   }
 });
+
+test('subscription_required error transitions to billing-paused without blocking local outbox edits', async () => {
+  const h = harness();
+  try {
+    const socket = await connect(h);
+    socket.receive({
+      type: 'error',
+      code: 'subscription_required',
+      message: 'Active subscription required',
+      fatal: true,
+    });
+    await until(() => h.client.state.status === 'billing-paused');
+    expect(h.client.state).toEqual({
+      status: 'billing-paused',
+      reason: 'Active subscription required',
+    });
+
+    // Local edits must continue queueing durably while billing-paused.
+    const doc = new TextCrdtDoc(note);
+    doc.text.insert(0, 'Offline edit during billing pause');
+    const opId = await h.client.enqueue(
+      note,
+      doc.exportUpdates(),
+      'offline-op',
+    );
+    expect(opId).toBe('offline-op');
+    const outbox = await h.storage.listOutbox(welcome.projectId);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].clientOpId).toBe('offline-op');
+  } finally {
+    h.client.stop();
+  }
+});

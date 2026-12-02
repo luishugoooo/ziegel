@@ -16,7 +16,9 @@ import {
   type SyncState,
 } from '@ziegel/sync-core';
 import {
+  type AccountBilling,
   type BearerSession,
+  type BillingInterval,
   type BlobDownloadPolicy,
   type CreateInviteRequest,
   type HostedProject,
@@ -45,6 +47,7 @@ import { manifestBlobs, ProjectBlobs } from './blobs';
 import {
   DEFAULT_SYNC_URL,
   HttpBlobTransferAdapter,
+  isBillingRequiredError,
   normalizeSyncUrl,
   SyncHttpClient,
   SyncHttpError,
@@ -90,6 +93,9 @@ interface Transport {
 
 const MAX_EPHEMERAL_BYTES = 8 * 1024;
 const DESKTOP_MAX_CONCURRENT_CATCHUPS = 3;
+const BILLING_REFRESH_INTERVAL_MS = 15 * 60_000;
+const BILLING_RETURN_MAX_ATTEMPTS = 6;
+const BILLING_RETURN_RETRY_MS = 800;
 
 type DocumentListener = (docId: string, bytes: Uint8Array) => void;
 
@@ -101,8 +107,17 @@ export class SyncService {
   private active?: ActiveLink;
   private staging?: AbortController;
   private handoff?: { endpoint: string; verifier: string; expiresAt: string };
+  private cachedBilling?: {
+    endpointUrl: string;
+    userId: string;
+    billing: AccountBilling;
+  };
+  private billingPollTimer?: ReturnType<typeof setInterval>;
   private pausedTransport = false;
   private authRevision = 0;
+  private refreshSeq = 0;
+  private appliedRefreshSeq = 0;
+  private accountMutationSeq = 0;
   private disposed = false;
   private projectAction = false;
 
@@ -143,6 +158,7 @@ export class SyncService {
       {
         activated: (session) => this.activate(session),
         closed: async () => {
+          this.stopBillingPoll();
           const link = this.active;
           this.active = undefined;
           if (link) await this.stop(link);
@@ -167,14 +183,138 @@ export class SyncService {
     );
   }
 
-  async getAccount() {
+  async getAccount(): Promise<SyncAccount> {
     const endpointUrl = await this.endpoint();
     const credential = await this.credential(endpointUrl);
+    const billing =
+      credential &&
+      this.cachedBilling?.endpointUrl === endpointUrl &&
+      this.cachedBilling.userId === credential.user.id
+        ? this.cachedBilling.billing
+        : undefined;
     return {
       endpointUrl,
       user: credential?.user,
       expiresAt: credential?.expiresAt,
+      ...(billing ? { billing } : {}),
     };
+  }
+
+  async refreshAccount(options?: {
+    reconnectIfEntitled?: boolean;
+  }): Promise<SyncAccount> {
+    const reconnectIfEntitled = options?.reconnectIfEntitled ?? true;
+    const revision = this.authRevision;
+    const requestSeq = ++this.refreshSeq;
+    const startMutationSeq = this.accountMutationSeq;
+    const endpoint = await this.endpoint();
+    const credential = await this.credential(endpoint);
+    if (!credential) {
+      if (
+        revision === this.authRevision &&
+        requestSeq >= this.appliedRefreshSeq
+      ) {
+        this.appliedRefreshSeq = requestSeq;
+        this.cachedBilling = undefined;
+      }
+      return this.getAccount();
+    }
+    const me = await new SyncHttpClient(endpoint, credential.token).getMe();
+    if (
+      this.disposed ||
+      revision !== this.authRevision ||
+      requestSeq < this.appliedRefreshSeq
+    ) {
+      return this.getAccount();
+    }
+    this.appliedRefreshSeq = requestSeq;
+    if (this.accountMutationSeq === startMutationSeq) {
+      const updated = await this.options.authStore.updateUser(
+        endpoint,
+        credential.token,
+        { id: me.id, email: me.email, name: me.name },
+      );
+      if (
+        !updated ||
+        this.disposed ||
+        revision !== this.authRevision ||
+        requestSeq < this.appliedRefreshSeq
+      ) {
+        return this.getAccount();
+      }
+    } else {
+      const current = await this.credential(endpoint);
+      if (
+        !current ||
+        current.token !== credential.token ||
+        this.disposed ||
+        revision !== this.authRevision
+      ) {
+        return this.getAccount();
+      }
+    }
+    this.cachedBilling = me.billing
+      ? { endpointUrl: endpoint, userId: me.id, billing: me.billing }
+      : undefined;
+    const account = await this.getAccount();
+    this.emitAccount(account);
+    if (
+      reconnectIfEntitled &&
+      this.active?.state === 'billing-paused' &&
+      this.active.config.role === 'owner' &&
+      me.billing?.entitled
+    ) {
+      void this.connect(this.active).catch((error) => {
+        if (this.active) this.problem(this.active, error);
+      });
+    }
+    return account;
+  }
+
+  async billingCheckout(interval: BillingInterval): Promise<void> {
+    const http = await this.accountHttp();
+    const { url } = await http.createBillingCheckout(interval);
+    await this.openBillingUrl(url, 'checkout', http.endpointUrl);
+  }
+
+  async billingPortal(): Promise<void> {
+    const http = await this.accountHttp();
+    const { url } = await http.createBillingPortal();
+    await this.openBillingUrl(url, 'portal', http.endpointUrl);
+  }
+
+  async handleBillingReturn(
+    status: 'success' | 'cancel' | 'portal',
+  ): Promise<SyncAccount> {
+    const revision = this.authRevision;
+    const maxAttempts =
+      status === 'success' || status === 'portal'
+        ? BILLING_RETURN_MAX_ATTEMPTS
+        : 1;
+    let account = await this.getAccount();
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (this.disposed || revision !== this.authRevision) break;
+      try {
+        account = await this.refreshAccount({ reconnectIfEntitled: true });
+      } catch {
+        break;
+      }
+      if (account.billing?.entitled || attempt + 1 >= maxAttempts) break;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, BILLING_RETURN_RETRY_MS).unref();
+      });
+    }
+    if (
+      !this.disposed &&
+      revision === this.authRevision &&
+      this.active?.state === 'billing-paused' &&
+      (account.billing?.entitled || this.active.config.role !== 'owner')
+    ) {
+      void this.connect(this.active).catch((error) => {
+        if (this.active) this.problem(this.active, error);
+      });
+    }
+    return account;
   }
 
   async requestOtp(email: string) {
@@ -224,7 +364,10 @@ export class SyncService {
 
   async signOut() {
     const revision = ++this.authRevision;
+    this.appliedRefreshSeq = ++this.refreshSeq;
+    this.accountMutationSeq++;
     this.handoff = undefined;
+    this.cachedBilling = undefined;
     const credential = await this.options.authStore
       .load()
       .catch(() => undefined);
@@ -247,7 +390,10 @@ export class SyncService {
   async setEndpointUrl(value: string | null) {
     const syncUrl = value?.trim() ? normalizeSyncUrl(value) : undefined;
     this.authRevision++;
+    this.appliedRefreshSeq = ++this.refreshSeq;
+    this.accountMutationSeq++;
     this.handoff = undefined;
+    this.cachedBilling = undefined;
     await this.options.settings.update({ syncUrl });
     this.staging?.abort();
     const link = this.active;
@@ -282,6 +428,7 @@ export class SyncService {
     ) {
       throw new Error('Sign-in was superseded.');
     }
+    this.accountMutationSeq++;
     const account = await this.getAccount();
     this.emitAccount(account);
     return account;
@@ -320,6 +467,7 @@ export class SyncService {
     ) {
       throw new Error('Sign-in was superseded.');
     }
+    this.accountMutationSeq++;
     const account = await this.getAccount();
     this.emitAccount(account);
     return account;
@@ -419,6 +567,13 @@ export class SyncService {
         }
       }
       const project = await http.getProject(input.remoteProjectId);
+      if (project.syncAvailability === 'billing_paused') {
+        throw new Error(
+          project.role === 'owner'
+            ? 'Restore your Ziegel Sync subscription before opening this project.'
+            : 'Sync is paused until the project owner restores billing.',
+        );
+      }
       return this.cloneHostedProject(project, http, { policy, custom });
     });
   }
@@ -627,7 +782,12 @@ export class SyncService {
 
   async resumePaused() {
     const link = this.requireLink();
-    await link.session.resume(this.options.manager);
+    if (link.state === 'billing-paused') {
+      await this.refreshAccount().catch(() => undefined);
+    }
+    if (link.session.paused) {
+      await link.session.resume(this.options.manager);
+    }
     await this.connect(link);
   }
 
@@ -762,6 +922,7 @@ export class SyncService {
 
   async dispose() {
     this.disposed = true;
+    this.stopBillingPoll();
     this.staging?.abort();
     const link = this.active;
     this.active = undefined;
@@ -811,6 +972,14 @@ export class SyncService {
     if (endpoint !== (await this.endpoint()) || revision !== this.authRevision)
       throw new Error('Sign-in was superseded.');
     await this.options.authStore.save({ ...session, endpointUrl: endpoint });
+    this.appliedRefreshSeq = ++this.refreshSeq;
+    this.accountMutationSeq++;
+    this.cachedBilling = undefined;
+    try {
+      await this.refreshAccount();
+    } catch {
+      // Offline or older server without /v1/auth/me billing support.
+    }
     const link = this.active;
     if (link) {
       await this.stop(link);
@@ -865,8 +1034,59 @@ export class SyncService {
       state: 'offline',
     };
     this.active = link;
+    this.ensureBillingPoll(link);
     // Activation runs on the manager queue. Connection and projection follow asynchronously.
     void this.connect(link).catch((error) => this.problem(link, error));
+  }
+
+  private ensureBillingPoll(link: ActiveLink) {
+    if (link.config.role !== 'owner') {
+      this.stopBillingPoll();
+      return;
+    }
+    if (this.billingPollTimer) return;
+    this.billingPollTimer = setInterval(() => {
+      if (this.disposed || this.active?.config.role !== 'owner') {
+        this.stopBillingPoll();
+        return;
+      }
+      void this.refreshAccount().catch(() => {});
+    }, BILLING_REFRESH_INTERVAL_MS);
+    this.billingPollTimer.unref();
+  }
+
+  private stopBillingPoll() {
+    if (this.billingPollTimer) {
+      clearInterval(this.billingPollTimer);
+      this.billingPollTimer = undefined;
+    }
+  }
+
+  private async openBillingUrl(
+    rawUrl: string,
+    kind: 'checkout' | 'portal',
+    endpointUrl: string,
+  ) {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) {
+      throw new Error('Sync server returned an invalid billing URL.');
+    }
+    const expectedHost =
+      kind === 'checkout' ? 'checkout.stripe.com' : 'billing.stripe.com';
+    const endpoint = new URL(endpointUrl);
+    const isLocalEndpoint =
+      endpoint.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
+    const isLocalTarget =
+      parsed.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+    const allowed =
+      (parsed.protocol === 'https:' && parsed.hostname === expectedHost) ||
+      (isLocalEndpoint && isLocalTarget);
+    if (!allowed) {
+      throw new Error('Sync server returned an untrusted billing URL.');
+    }
+    await this.options.openExternal(parsed.href);
   }
 
   private async connect(link: ActiveLink) {
@@ -908,12 +1128,20 @@ export class SyncService {
       pendingDocs: new Map(),
       client: this.makeClient(session.storage, config, http, {
         canSend: () => this.active === link && session.canPush,
-        prepareSend: (entry, signal) =>
-          blobs.upload(
-            entry.blobIds ??
-              manifestBlobs(session.meta).map(({ blobId }) => blobId),
-            signal,
-          ),
+        prepareSend: async (entry, signal) => {
+          try {
+            await blobs.upload(
+              entry.blobIds ??
+                manifestBlobs(session.meta).map(({ blobId }) => blobId),
+              signal,
+            );
+          } catch (error) {
+            if (isBillingRequiredError(error) && link.transport === transport) {
+              this.pauseForBilling(link, error.message);
+            }
+            throw error;
+          }
+        },
         onDocument: (docId, snapshot) =>
           this.receive(link, transport, docId, snapshot),
         onEphemeral: (docId, bytes) => {
@@ -926,6 +1154,11 @@ export class SyncService {
           if (error.status === 401) {
             void this.stop(link);
             this.status(link, 'signed-out');
+          } else if (
+            error.status === 402 ||
+            error.response?.code === 'subscription_required'
+          ) {
+            this.pauseForBilling(link, error.message);
           } else this.revoke(link, error.message);
         },
       }),
@@ -964,7 +1197,7 @@ export class SyncService {
         } catch (error) {
           if (
             error instanceof SyncHttpError &&
-            [401, 403, 404].includes(error.status)
+            [401, 402, 403, 404].includes(error.status)
           )
             onTicketDenied?.(error);
           throw error;
@@ -979,6 +1212,10 @@ export class SyncService {
     state: SyncState,
   ) {
     if (link.transport !== transport) return;
+    if (state.status === 'billing-paused') {
+      this.pauseForBilling(link, state.reason);
+      return;
+    }
     if (state.status === 'revoked') {
       if (state.reason === 'Project access revoked')
         this.revoke(link, state.reason);
@@ -1123,6 +1360,10 @@ export class SyncService {
     })()
       .catch((error) => {
         if (!current()) return;
+        if (isBillingRequiredError(error)) {
+          this.pauseForBilling(link, error.message);
+          return;
+        }
         this.problem(link, error);
         // Reapply the durable remote snapshot on reconnect.
         void this.retryProjection(link);
@@ -1202,7 +1443,12 @@ export class SyncService {
       });
     })()
       .catch((error) => {
-        if (link.transport === transport) this.problem(link, error);
+        if (link.transport !== transport) return;
+        if (isBillingRequiredError(error)) {
+          this.pauseForBilling(link, error.message);
+          return;
+        }
+        this.problem(link, error);
       })
       .finally(() => {
         transport.background = undefined;
@@ -1229,13 +1475,26 @@ export class SyncService {
   }
 
   private async cacheBlob(link: ActiveLink, blobId: string) {
-    if (link.config.updateRequired || link.session.paused)
-      throw new Error('Resume sync or update Ziegel to download this file.');
     if ((await fileInfo(await link.session.storage.blobPath(blobId)))?.isFile())
       return;
+    if (link.state === 'billing-paused')
+      throw new Error(
+        link.config.role === 'owner'
+          ? 'Restore your Ziegel Sync subscription to download this file.'
+          : 'Sync is paused until the project owner restores billing.',
+      );
+    if (link.config.updateRequired || link.session.paused)
+      throw new Error('Resume sync or update Ziegel to download this file.');
     const transport = link.transport;
     if (!transport) throw new Error('Connect to sync to download this file.');
-    await transport.blobs.download(blobId);
+    try {
+      await transport.blobs.download(blobId);
+    } catch (error) {
+      if (isBillingRequiredError(error) && link.transport === transport) {
+        this.pauseForBilling(link, error.message);
+      }
+      throw error;
+    }
   }
 
   private async stop(link: ActiveLink) {
@@ -1251,6 +1510,19 @@ export class SyncService {
     }
     await link.stopping;
     await link.session.storage.drainConfig();
+  }
+
+  private pauseForBilling(link: ActiveLink, reason?: string) {
+    if (this.active !== link) return;
+    const fallback =
+      link.config.role === 'owner'
+        ? 'Active subscription required to sync this project.'
+        : 'Sync is paused until the project owner restores billing.';
+    this.status(link, 'billing-paused', reason || fallback);
+    void this.stop(link);
+    if (link.config.role === 'owner') {
+      void this.refreshAccount({ reconnectIfEntitled: false }).catch(() => {});
+    }
   }
 
   private revoke(link: ActiveLink, reason: string) {
@@ -1294,7 +1566,12 @@ export class SyncService {
   }
 
   private problem(link: ActiveLink, error: unknown) {
-    if (this.active === link) this.status(link, link.state, message(error));
+    if (this.active !== link) return;
+    if (isBillingRequiredError(error)) {
+      this.pauseForBilling(link, error.message);
+      return;
+    }
+    this.status(link, link.state, message(error));
   }
 
   private async reserveManagedFolder(parent: string, name: string) {

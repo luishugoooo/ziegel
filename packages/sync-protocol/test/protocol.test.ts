@@ -84,6 +84,8 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
     routes.passkeyHandoff,
     routes.passkeyExchange,
     routes.me,
+    routes.billingCheckout,
+    routes.billingPortal,
     routes.wsTicket,
     routes.logout,
     routes.projects,
@@ -112,7 +114,7 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
   expect(EMAIL_OTP_PATTERN.test('123456\n')).toBe(false);
   expect(
     rest.cases
-      .filter((item) => item.status === 401)
+      .filter((item) => item.status === 401 || item.status === 402)
       .every((item) =>
         API_ERROR_CODES.includes(item.response?.code as 'unauthenticated'),
       ),

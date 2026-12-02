@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { InvitePreviewResponse } from '@ziegel-app/sync-protocol';
   import type { SyncAccount, SyncStatus } from '../../../../shared/ipc';
+  import { billingPlanSummary } from '../../lib/billing-copy';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
@@ -28,6 +29,14 @@
 
   let keepPdfs = $derived(status.blobPolicy === 'offline-all');
   let linked = $derived(Boolean(status.remoteProjectId));
+  let billing = $derived(account?.billing?.enabled ? account.billing : undefined);
+  let billingBlocked = $derived(Boolean(billing && !billing.entitled));
+  let billingNeedsPaymentFix = $derived(
+    Boolean(
+      billing?.hasCustomer &&
+        (billing.status === 'past_due' || billing.status === 'unpaid'),
+    ),
+  );
   let defaultNickname = $derived(
     account?.user
       ? account.user.email.split('@')[0] || account.user.email
@@ -39,6 +48,9 @@
       : '',
   );
   let nicknameChanged = $derived(nickname.trim() !== savedNickname);
+  let endpointDirty = $derived(
+    account ? endpoint !== account.endpointUrl : false,
+  );
   let roleLabel = $derived(
     status.role
       ? status.role[0].toUpperCase() + status.role.slice(1)
@@ -50,6 +62,7 @@
       offline: 'Offline',
       'signed-out': 'Sign in to sync',
       paused: 'Paused',
+      'billing-paused': 'Paused (billing)',
       connecting: 'Connecting…',
       backoff: 'Reconnecting…',
       'catching-up': 'Syncing…',
@@ -83,7 +96,10 @@
   }
 
   async function load() {
-    [account, status] = await Promise.all([api.getAccount(), api.getStatus()]);
+    [account, status] = await Promise.all([
+      api.refreshAccount().catch(() => api.getAccount()),
+      api.getStatus(),
+    ]);
     endpoint = account.endpointUrl;
     syncNicknameDraft(account);
   }
@@ -93,6 +109,15 @@
       if (status.remoteProjectId !== next.remoteProjectId) copied = false;
       status = next;
     });
+    const offAccount = window.ziegel.events.onSyncAccountUpdated?.((next) => {
+      const userChanged = account?.user?.id !== next.user?.id;
+      const endpointChanged = account?.endpointUrl !== next.endpointUrl;
+      const keepEndpoint = endpointDirty && !endpointChanged;
+      const keepNickname = nicknameChanged && !userChanged;
+      account = next;
+      if (!keepEndpoint) endpoint = next.endpointUrl;
+      if (!keepNickname) syncNicknameDraft(next);
+    });
     const offDeepLink = window.ziegel.events.onSyncDeepLink?.((event) => {
       if (event.kind === 'auth-completed') {
         account = event.account;
@@ -101,6 +126,9 @@
         method = undefined;
         code = '';
         void run(load);
+      } else if (event.kind === 'billing-return') {
+        account = event.account;
+        void run(load);
       } else if (event.kind === 'auth-error') {
         error = event.message;
       }
@@ -108,6 +136,7 @@
     void run(load);
     return () => {
       unsubscribe();
+      offAccount?.();
       offDeepLink?.();
     };
   });
@@ -392,6 +421,70 @@
   {/if}
 
   {#if account?.user}
+    {#if billing}
+      <section aria-label="Subscription" class="grid gap-2 border-t pt-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span
+            class="text-xs {billing.status === 'past_due'
+              ? 'text-ziegel-warning'
+              : 'text-muted-foreground'}"
+          >
+            {billingPlanSummary(billing)}
+          </span>
+          <div class="flex items-center gap-1.5">
+            {#if billingNeedsPaymentFix}
+              <Button
+                size="sm"
+                variant="default"
+                disabled={busy}
+                onclick={() => void run(api.billingPortal)}
+              >
+                Update payment method
+              </Button>
+            {:else if billing.entitled}
+              {#if billing.hasCustomer}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onclick={() => void run(api.billingPortal)}
+                >
+                  Manage billing
+                </Button>
+              {/if}
+            {:else}
+              <Button
+                size="sm"
+                variant="default"
+                disabled={busy}
+                onclick={() => void run(() => api.billingCheckout('monthly'))}
+              >
+                Monthly
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onclick={() => void run(() => api.billingCheckout('yearly'))}
+              >
+                Yearly
+              </Button>
+              {#if billing.hasCustomer}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onclick={() => void run(api.billingPortal)}
+                >
+                  Manage billing
+                </Button>
+              {/if}
+            {/if}
+          </div>
+        </div>
+      </section>
+    {/if}
+
     {#if workbench.snapshot}
       <section aria-label="Current project sync" class="grid gap-2.5 border-t pt-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -409,11 +502,20 @@
                 >
                   Resume
                 </Button>
+              {:else if status.state === 'billing-paused'}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onclick={() => void run(api.resumePaused)}
+                >
+                  Retry sync
+                </Button>
               {/if}
               {#if status.role === 'owner'}
                 <Button
                   size="sm"
-                  disabled={busy}
+                  disabled={busy || status.state === 'billing-paused'}
                   onclick={() => void run(copyInvite)}
                 >
                   {copied ? 'Invite copied' : 'Copy editor invite'}
@@ -455,7 +557,7 @@
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || billingBlocked}
                 onclick={() => void run(api.shareActiveProject)}
               >
                 Share project
@@ -463,6 +565,15 @@
             {/if}
           </div>
         </div>
+        {#if linked && status.state === 'billing-paused' && status.role !== 'owner'}
+          <p class="text-xs text-muted-foreground">
+            Sync is paused until the project owner restores billing.
+          </p>
+        {:else if !linked && billingBlocked}
+          <p class="text-xs text-muted-foreground">
+            Subscribe above to start syncing new projects. You can still join shared projects below.
+          </p>
+        {/if}
         {#if linked}
           <Checkbox
             label="Download all synced PDFs automatically"

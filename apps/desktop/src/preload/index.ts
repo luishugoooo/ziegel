@@ -77,6 +77,9 @@ function subscribe<T>(
 const ziegel: ZiegelApi = {
   sync: {
     getAccount: request('sync', 'getAccount'),
+    refreshAccount: request('sync', 'refreshAccount'),
+    billingCheckout: request('sync', 'billingCheckout'),
+    billingPortal: request('sync', 'billingPortal'),
     requestOtp: request('sync', 'requestOtp'),
     verifyOtp: request('sync', 'verifyOtp'),
     startPasskeySignIn: request('sync', 'startPasskeySignIn'),

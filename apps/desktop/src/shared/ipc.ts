@@ -29,6 +29,8 @@ import type {
 } from '@ziegel/sync-core';
 import type {
   Account,
+  AccountBilling,
+  BillingInterval,
   BlobDownloadPolicy,
   CreateInviteRequest,
   CreateInviteResponse,
@@ -422,6 +424,7 @@ export interface SyncAccount {
   endpointUrl: string;
   user?: Account;
   expiresAt?: string;
+  billing?: AccountBilling;
 }
 
 export interface AppInfo {
@@ -453,6 +456,7 @@ export interface SyncStatus {
     | 'catching-up'
     | 'ready'
     | 'revoked'
+    | 'billing-paused'
     | 'fenced-update-required'
     | 'failed';
   projectId?: string;
@@ -482,7 +486,12 @@ export interface SyncEphemeralEvent {
 export type SyncDeepLinkEvent =
   | { kind: 'join'; token: string }
   | { kind: 'auth-completed'; account: SyncAccount }
-  | { kind: 'auth-error'; message: string };
+  | { kind: 'auth-error'; message: string }
+  | {
+      kind: 'billing-return';
+      status: 'success' | 'cancel' | 'portal';
+      account: SyncAccount;
+    };
 
 export interface SyncNotificationEvent {
   message: string;
@@ -510,6 +519,9 @@ export interface FileHistoryRestoreResult {
 export interface ZiegelApi {
   sync: {
     getAccount(): Promise<SyncAccount>;
+    refreshAccount(): Promise<SyncAccount>;
+    billingCheckout(interval: BillingInterval): Promise<void>;
+    billingPortal(): Promise<void>;
     requestOtp(email: string): Promise<OtpRequestResponse>;
     verifyOtp(email: string, code: string): Promise<SyncAccount>;
     startPasskeySignIn(): Promise<{ expiresAt: string }>;

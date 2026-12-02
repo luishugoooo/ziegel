@@ -1,6 +1,9 @@
+export type BillingReturnStatus = 'success' | 'cancel' | 'portal';
+
 export type ParsedDeepLink =
   | { kind: 'join'; token: string }
-  | { kind: 'auth-callback'; code: string };
+  | { kind: 'auth-callback'; code: string }
+  | { kind: 'billing-return'; status: BillingReturnStatus };
 
 const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,256}$/;
 const AUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{4,512}$/;
@@ -34,6 +37,18 @@ export function parseZiegelDeepLink(raw: string): ParsedDeepLink | null {
     const code = url.searchParams.get('code')?.trim() ?? '';
     if (!AUTH_CODE_PATTERN.test(code)) return null;
     return { kind: 'auth-callback', code };
+  }
+
+  if (host === 'billing') {
+    if (!/^\/return\/?$/.test(url.pathname)) return null;
+    const rawStatus = url.searchParams.get('status')?.trim().toLowerCase();
+    const status: BillingReturnStatus =
+      rawStatus === 'success' ||
+      rawStatus === 'cancel' ||
+      rawStatus === 'portal'
+        ? rawStatus
+        : 'portal';
+    return { kind: 'billing-return', status };
   }
 
   return null;

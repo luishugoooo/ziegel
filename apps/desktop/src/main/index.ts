@@ -112,6 +112,19 @@ function dispatchParsedDeepLink(parsed: ParsedDeepLink) {
     pendingRawDeepLinks.push(parsed);
     return;
   }
+  if (parsed.kind === 'billing-return') {
+    void service
+      .handleBillingReturn(parsed.status)
+      .then((account) =>
+        emitDeepLink({
+          kind: 'billing-return',
+          status: parsed.status,
+          account,
+        }),
+      )
+      .catch(() => {});
+    return;
+  }
   void service
     .completePasskeySignIn(parsed.code)
     .then((account) => emitDeepLink({ kind: 'auth-completed', account }))

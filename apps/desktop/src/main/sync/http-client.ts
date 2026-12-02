@@ -1,6 +1,9 @@
 import type { BlobTransferAdapter } from '@ziegel/sync-core';
 import {
   type ApiErrorResponse,
+  type BillingCheckoutResponse,
+  type BillingInterval,
+  type BillingPortalResponse,
   type BlobMeta,
   type CreateInviteRequest,
   type CreateInviteResponse,
@@ -80,6 +83,13 @@ export class SyncHttpError extends Error {
   ) {
     super(response?.message ?? `Sync server returned HTTP ${status}`);
   }
+}
+
+export function isBillingRequiredError(error: unknown): error is SyncHttpError {
+  return (
+    error instanceof SyncHttpError &&
+    (error.status === 402 || error.response?.code === 'subscription_required')
+  );
 }
 
 export class SyncHttpClient {
@@ -228,6 +238,14 @@ export class SyncHttpClient {
 
   getMe() {
     return this.json<MeResponse>('GET', routes.me);
+  }
+  createBillingCheckout(interval: BillingInterval) {
+    return this.json<BillingCheckoutResponse>('POST', routes.billingCheckout, {
+      interval,
+    });
+  }
+  createBillingPortal() {
+    return this.json<BillingPortalResponse>('POST', routes.billingPortal, {});
   }
   updateMe(name: string | null) {
     return this.json<PatchMeResponse>('PATCH', routes.me, { name });
