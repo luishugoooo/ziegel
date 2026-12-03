@@ -6,6 +6,7 @@
   import { byline } from '../notes/note-markdown';
   import { cachedPdfPageLabels, cachePdfPageLabels, readPdfPageLabels } from '../pdf/pdf-document';
   import { pdfPageLabel } from '../pdf/pdf-model';
+  import Input from '../ui/Input.svelte';
   import { formatHighlightCitation, formatQuote, noteExcerpts } from './quote-note';
   import { rankSources } from './typst-language';
 
@@ -52,7 +53,7 @@
   let loading = $state(false);
   let failed = $state(false);
   let pendingInsertion = $state.raw<Row>();
-  let input = $state<HTMLInputElement>();
+  let input = $state<HTMLInputElement | null>(null);
   let list = $state<HTMLDivElement>();
   let options = $derived.by((): Row[] => {
     const query = filter.trim().toLowerCase();
@@ -211,9 +212,17 @@
       {/each}
     </div>
   </div>
-  <div class="mx-2.5 flex items-center gap-1.5 rounded-md border pl-2 focus-within:border-ring">
-    <Search size={13} class="shrink-0 text-muted-foreground" />
-    <input type="search" class="h-7 min-w-0 flex-1 bg-transparent pr-2 text-xs outline-none" placeholder={reader ? 'Filter excerpts…' : tab === 'Notes' ? 'Filter notes…' : 'Filter highlights…'} aria-label={reader ? 'Filter excerpts' : `Filter ${tab.toLowerCase()}`} bind:this={input} bind:value={filter} oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }} />
+  <div class="relative mx-2.5">
+    <Search size={13} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" />
+    <Input
+      type="search"
+      class="bg-transparent pl-7 text-xs"
+      placeholder={reader ? 'Filter excerpts…' : tab === 'Notes' ? 'Filter notes…' : 'Filter highlights…'}
+      aria-label={reader ? 'Filter excerpts' : `Filter ${tab.toLowerCase()}`}
+      bind:ref={input}
+      bind:value={filter}
+      oninput={() => { active = 0; list?.scrollTo({ top: 0 }); }}
+    />
   </div>
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
