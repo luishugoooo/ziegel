@@ -1,9 +1,5 @@
-import type {
-  Collection,
-  SourceAuthor,
-  SourceItem,
-  SourceType,
-} from '@ziegel/shared';
+import type { Collection, SourceItem, SourceType } from '@ziegel/shared';
+import { authorSortKey, formatAuthorName } from '@ziegel/shared';
 
 export const sourceTypes: { value: SourceType; label: string }[] = [
   { value: 'article', label: 'Journal article' },
@@ -42,15 +38,10 @@ export function collectionOptions(
   ];
 }
 
-export function authorName(author: SourceAuthor) {
-  return (
-    author.literal ?? [author.last, author.first].filter(Boolean).join(', ')
-  );
-}
-
 export function authorYear(source: Pick<SourceItem, 'authors' | 'year'>) {
-  const first = source.authors[0];
-  return [first?.literal ?? first?.last, source.year].filter(Boolean).join(' ');
+  return [authorSortKey(source.authors[0]), source.year]
+    .filter(Boolean)
+    .join(' ');
 }
 
 export function matchesSource(source: SourceItem, query: string) {
@@ -58,7 +49,7 @@ export function matchesSource(source: SourceItem, query: string) {
     source.title,
     source.citekey,
     source.year,
-    ...source.authors.map(authorName),
+    ...source.authors.map(formatAuthorName),
   ]
     .join(' ')
     .toLowerCase();

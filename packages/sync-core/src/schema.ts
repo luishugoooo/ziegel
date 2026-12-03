@@ -10,8 +10,7 @@ import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
 import { SyncDocument } from './document.js';
 import { isLogicalName, isManifestPath, sourceFilePath } from './paths.js';
 
-export const CURRENT_APP_SCHEMA_VERSION = 2;
-export const MAX_SUPPORTED_APP_SCHEMA_VERSION = 2;
+export const APP_SCHEMA_VERSION = 1;
 
 export type ManifestEntry = { docId: string; name: string } & (
   | { kind: 'folder' | 'text' }
@@ -253,7 +252,7 @@ export class MetaCrdtDoc extends SyncDocument {
   ): MetaCrdtDoc {
     const doc = new MetaCrdtDoc();
     doc.setProjectMeta(project.meta);
-    doc.meta.set('appSchemaVersion', CURRENT_APP_SCHEMA_VERSION);
+    doc.meta.set('appSchemaVersion', APP_SCHEMA_VERSION);
     for (const tree of ['collections', 'noteCollections'] as const) {
       const pending = new Map(
         project[tree].map((collection) => [collection.id, collection]),

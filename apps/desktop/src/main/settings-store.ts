@@ -20,6 +20,35 @@ function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
+function parseSettings(raw: unknown): AppSettings {
+  const settings = raw as Record<string, unknown> | null;
+  const text = (value: unknown) =>
+    typeof value === 'string' ? value.trim() || undefined : undefined;
+  return {
+    noscoBinaryPath: text(settings?.noscoBinaryPath),
+    noscoModelsPath: text(settings?.noscoModelsPath),
+    projectsDir: text(settings?.projectsDir),
+    startupBehavior:
+      settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
+    syncUrl: text(settings?.syncUrl),
+    embeddingsEnabled: settings?.embeddingsEnabled === true ? true : undefined,
+    setupCompleted: settings?.setupCompleted === true ? true : undefined,
+    connectorToken: text(settings?.connectorToken),
+    highlightInsertionOrder:
+      settings?.highlightInsertionOrder === 'source' ||
+      settings?.highlightInsertionOrder === 'end'
+        ? settings.highlightInsertionOrder
+        : undefined,
+    spellcheckEnabled:
+      typeof settings?.spellcheckEnabled === 'boolean'
+        ? settings.spellcheckEnabled
+        : undefined,
+    spellcheckLanguages: normalizeSpellcheckLanguages(
+      settings?.spellcheckLanguages,
+    ),
+  };
+}
+
 export class SettingsStore {
   private readonly path: string;
   private queue = Promise.resolve();
@@ -31,31 +60,7 @@ export class SettingsStore {
 
   async get(): Promise<AppSettings> {
     try {
-      const settings = JSON.parse(await readFile(this.path, 'utf8'));
-      return {
-        noscoBinaryPath: settings?.noscoBinaryPath?.trim() || undefined,
-        noscoModelsPath: settings?.noscoModelsPath?.trim() || undefined,
-        projectsDir: settings?.projectsDir?.trim() || undefined,
-        startupBehavior:
-          settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
-        syncUrl: settings?.syncUrl?.trim() || undefined,
-        embeddingsEnabled:
-          settings?.embeddingsEnabled === true ? true : undefined,
-        setupCompleted: settings?.setupCompleted === true ? true : undefined,
-        connectorToken: settings?.connectorToken?.trim() || undefined,
-        highlightInsertionOrder:
-          settings?.highlightInsertionOrder === 'source' ||
-          settings?.highlightInsertionOrder === 'end'
-            ? settings.highlightInsertionOrder
-            : undefined,
-        spellcheckEnabled:
-          typeof settings?.spellcheckEnabled === 'boolean'
-            ? settings.spellcheckEnabled
-            : undefined,
-        spellcheckLanguages: normalizeSpellcheckLanguages(
-          settings?.spellcheckLanguages,
-        ),
-      };
+      return parseSettings(JSON.parse(await readFile(this.path, 'utf8')));
     } catch (error) {
       if (isMissing(error)) return {};
       throw error;
@@ -86,26 +91,7 @@ export class SettingsStore {
 
   update(changes: Partial<AppSettings>): Promise<AppSettings> {
     const pending = this.queue.then(async () => {
-      const merged = { ...(await this.get()), ...changes };
-      const settings: AppSettings = {
-        noscoBinaryPath: merged.noscoBinaryPath?.trim() || undefined,
-        noscoModelsPath: merged.noscoModelsPath?.trim() || undefined,
-        projectsDir: merged.projectsDir?.trim() || undefined,
-        startupBehavior:
-          merged.startupBehavior === 'welcome' ? 'welcome' : undefined,
-        syncUrl: merged.syncUrl?.trim() || undefined,
-        embeddingsEnabled: merged.embeddingsEnabled === true ? true : undefined,
-        setupCompleted: merged.setupCompleted === true ? true : undefined,
-        connectorToken: merged.connectorToken?.trim() || undefined,
-        highlightInsertionOrder: merged.highlightInsertionOrder,
-        spellcheckEnabled:
-          typeof merged.spellcheckEnabled === 'boolean'
-            ? merged.spellcheckEnabled
-            : undefined,
-        spellcheckLanguages: normalizeSpellcheckLanguages(
-          merged.spellcheckLanguages,
-        ),
-      };
+      const settings = parseSettings({ ...(await this.get()), ...changes });
       await atomicWrite(
         this.path,
         `${JSON.stringify(settings, null, 2)}\n`,

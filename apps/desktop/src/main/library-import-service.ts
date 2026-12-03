@@ -13,10 +13,9 @@ import {
 import {
   attachmentKindForFilePath,
   type ImportedReferenceEntry,
-  parseBibtexImport,
+  parseBibtex,
   parseCslJson,
   parseRis,
-  zoteroHtmlToMarkdown,
 } from '@ziegel/shared';
 import type {
   BulkImportDuplicatePolicy,
@@ -42,6 +41,7 @@ import type {
   ProjectManager,
 } from './project-manager';
 import { convertZoteroAnnotations } from './zotero/annotation-anchoring';
+import { zoteroHtmlToMarkdown } from './zotero/note-markdown';
 import {
   discoverZoteroInstallations,
   resolveZoteroDir,
@@ -487,7 +487,7 @@ function parseReferenceContent(
 ): ImportedReferenceEntry[] {
   if (format === 'ris') return parseRis(content);
   if (format === 'csl-json') return parseCslJson(content);
-  return parseBibtexImport(content);
+  return parseBibtex(content);
 }
 
 function formatForFilePath(filePath: string): ReferenceFileFormat | undefined {
@@ -740,9 +740,7 @@ export class LibraryImportService {
       for (const [index, batch] of batches.entries()) {
         if (controller.signal.aborted) throw new Error('Import cancelled.');
         let targetProjectId = batch.targetProjectId;
-        let createdProject:
-          | { id: string; name: string; path: string }
-          | undefined;
+        let createdProject: { id: string; path: string } | undefined;
 
         if (batch.mode === 'create') {
           emit(
@@ -757,7 +755,7 @@ export class LibraryImportService {
             },
             true,
           );
-          createdProject = await this.projects.createManagedProjectUnactivated(
+          createdProject = await this.projects.stageManagedImportProject(
             batch.projectName,
           );
           targetProjectId = createdProject.id;
@@ -800,12 +798,18 @@ export class LibraryImportService {
           );
         } catch (error) {
           if (createdProject) {
-            await this.projects
-              .discardUnactivatedManagedProject(
+            try {
+              await this.projects.discardManagedImportProject(
                 createdProject.id,
-                createdProject.path,
-              )
-              .catch(() => undefined);
+              );
+            } catch (cleanupError) {
+              throw new Error(
+                'Import failed and the unfinished project could not be removed.',
+                {
+                  cause: new AggregateError([error, cleanupError]),
+                },
+              );
+            }
           }
           throw error;
         }

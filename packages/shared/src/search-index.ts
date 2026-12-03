@@ -1,20 +1,158 @@
 import {
   abstractSearchChunk,
-  computeSearchTermIdf,
-  hasSearchPhrase,
-  normalizeSearchLimit,
   noteSearchChunk,
   type SemanticPdfIndex,
   type SemanticSearchChunk,
   type SemanticSearchHit,
   type SemanticSearchNote,
-  scoreSemanticSearchChunk,
-  searchTokens,
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
-  zoneWeights,
 } from './nosco.js';
 import type { SourceItem } from './types.js';
+
+export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
+  abstract: 1.4,
+  body: 1.25,
+  caption: 1.15,
+  highlight: 1.2,
+  note: 1.05,
+  reference: 0.65,
+};
+
+export function searchTokens(text: string) {
+  return [...text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)].map(
+    ({ 0: word, index }) => ({
+      word: word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(),
+      index,
+      length: word.length,
+    }),
+  );
+}
+
+export function centeredSnippet(
+  text: string,
+  index: number,
+  length: number,
+): string {
+  const size = 160;
+  if (text.length <= size) return text;
+  const start = Math.max(
+    0,
+    Math.min(
+      text.length - size,
+      index - Math.floor((size - Math.min(length, size)) / 2),
+    ),
+  );
+  const end = start + size;
+  return `${start ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
+}
+
+export function computeSearchTermIdf(
+  totalChunks: number,
+  docFreq: number,
+): number {
+  const n = Math.max(totalChunks, docFreq);
+  return Math.log(1 + (n - docFreq + 0.5) / (docFreq + 0.5));
+}
+
+export function normalizeSearchLimit(limit?: number): number {
+  if (limit === undefined) return 30;
+  if (Number.isNaN(limit) || limit <= 0) return 0;
+  return Number.isFinite(limit) ? Math.trunc(limit) : Number.MAX_SAFE_INTEGER;
+}
+
+export function hasSearchPhrase(
+  text: string,
+  words: readonly string[],
+): boolean {
+  if (words.length <= 1) return false;
+  const tokens = searchTokens(text);
+  for (let i = 0; i <= tokens.length - words.length; i++) {
+    if (tokens[i].word !== words[0]) continue;
+    let matched = true;
+    for (let j = 1; j < words.length; j++) {
+      if (tokens[i + j].word !== words[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
+export function scoreSemanticSearchChunk(
+  hit: SemanticSearchChunk,
+  text: string,
+  words: string[],
+  terms: ReadonlySet<string>,
+  termWeights?: ReadonlyMap<string, number>,
+  totalWeight?: number,
+): SemanticSearchHit | undefined {
+  const tokens = searchTokens(text);
+  const matched = tokens.filter(({ word }) => terms.has(word));
+  if (!matched.length) return undefined;
+  const matchedTerms = new Set(matched.map(({ word }) => word));
+  const allTermsMatched = matchedTerms.size === terms.size;
+  const phrase =
+    words.length > 1 && allTermsMatched
+      ? tokens.findIndex(
+          ({ word }, index) =>
+            word === words[0] &&
+            words.every(
+              (part, offset) => tokens[index + offset]?.word === part,
+            ),
+        )
+      : -1;
+  let coverage: number;
+  if (allTermsMatched) {
+    coverage = 1;
+  } else if (termWeights) {
+    // Accumulate in termWeights insertion order so scores are independent of document word order.
+    let matchedWeight = 0;
+    let denom = totalWeight ?? 0;
+    const computeDenom = denom <= 0;
+    for (const [word, weight] of termWeights) {
+      if (computeDenom && terms.has(word)) denom += weight;
+      if (matchedTerms.has(word)) matchedWeight += weight;
+    }
+    for (const word of terms) {
+      if (termWeights.has(word)) continue;
+      if (computeDenom) denom += 1;
+      if (matchedTerms.has(word)) matchedWeight += 1;
+    }
+    coverage = denom > 0 ? matchedWeight / denom : 0;
+  } else {
+    coverage = matchedTerms.size / terms.size;
+  }
+  const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
+  let anchor = matched[0];
+  let end = anchor;
+  if (phrase >= 0) {
+    anchor = tokens[phrase];
+    end = tokens[phrase + words.length - 1];
+  } else if (termWeights) {
+    let bestWeight = termWeights.get(anchor.word) ?? 1;
+    for (let i = 1; i < matched.length; i++) {
+      const weight = termWeights.get(matched[i].word) ?? 1;
+      if (weight > bestWeight) {
+        bestWeight = weight;
+        anchor = matched[i];
+      }
+    }
+    end = anchor;
+  }
+  return {
+    ...hit,
+    score,
+    fullCoverage: allTermsMatched,
+    snippet: centeredSnippet(
+      text,
+      anchor.index,
+      end.index + end.length - anchor.index,
+    ),
+  };
+}
 
 interface IndexedChunk {
   hit: SemanticSearchChunk;

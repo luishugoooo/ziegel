@@ -74,8 +74,8 @@ describe('page extraction', () => {
         venue: 'arXiv',
         year: '2017',
         authors: [
-          { first: 'Ashish', last: 'Vaswani' },
-          { first: 'Noam', last: 'Shazeer' },
+          { kind: 'person', first: 'Ashish', last: 'Vaswani' },
+          { kind: 'person', first: 'Noam', last: 'Shazeer' },
         ],
         url: 'https://arxiv.org/abs/1706.03762v7',
       },
@@ -112,7 +112,7 @@ describe('page extraction', () => {
       pdfUrl: 'https://www.nature.com/articles/s41586-024-07123-4.pdf',
       source: {
         title: 'An example study',
-        authors: [{ first: 'Alex', last: 'Smith' }],
+        authors: [{ kind: 'person', first: 'Alex', last: 'Smith' }],
         year: '2024',
         venue: 'Nature',
         type: 'article',
@@ -146,7 +146,7 @@ describe('page extraction', () => {
       source: {
         type: 'article',
         title: 'Open research',
-        authors: [{ first: 'Sam', last: 'Lee' }],
+        authors: [{ kind: 'person', first: 'Sam', last: 'Lee' }],
         year: '2025',
         doi: '10.1234/research',
         venue: 'Research Journal',
@@ -171,7 +171,7 @@ describe('page extraction', () => {
       source: {
         type: 'book',
         title: 'Research Methods',
-        authors: [{ first: 'Jo', last: 'Rao' }],
+        authors: [{ kind: 'person', first: 'Jo', last: 'Rao' }],
         year: '2019',
         publisher: 'University Press',
       },
@@ -240,7 +240,7 @@ describe('page extraction', () => {
         title: 'About us',
         type: 'webpage',
         abstract: 'Our team',
-        authors: [{ first: 'Jo', last: 'Rao' }],
+        authors: [{ kind: 'person', first: 'Jo', last: 'Rao' }],
         year: '2026',
       },
     });

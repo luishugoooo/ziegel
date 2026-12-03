@@ -5,9 +5,9 @@ import {
   extractAllIsbns,
   extractArxivId,
   extractMetadataFromHtml,
-  findOpenAccessPdf,
   firstAuthorKey,
   firstAuthorMatches,
+  listOpenAccessPdfCandidates,
   noscoHeaderToSourceFields,
   resolveDoi,
   resolveIsbn,
@@ -35,11 +35,13 @@ test('normalizes PDF identifiers, affiliation markers, ligatures, and subtitles'
     '2401.12345',
   );
   expect(extractArxivId('10.48550/arXiv.2401.12345')).toBe('2401.12345');
-  const authors = [{ first: 'Yajiao', last: 'LIU ¹ , ²' }];
+  const authors = [{ kind: 'person', first: 'Yajiao', last: 'LIU ¹ , ²' }];
   expect(firstAuthorKey(authors)).toBe('liu');
-  expect(firstAuthorMatches(authors, [{ first: 'Y.', last: 'Liu3†' }])).toBe(
-    true,
-  );
+  expect(
+    firstAuthorMatches(authors, [
+      { kind: 'person', first: 'Y.', last: 'Liu3†' },
+    ]),
+  ).toBe(true);
   expect(
     subtitleAwareTitleSimilarity(
       'Fluﬀ, ﬁlm and Straße',
@@ -60,7 +62,7 @@ test('maps sanitized Nosco metadata and edited books and recognizes chapter and 
     }),
   ).toMatchObject({
     title: 'A Title Two',
-    authors: [{ first: 'Ada', last: 'Bell' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Bell' }],
     type: 'book',
     publisher: 'Ziegel Press',
     abstract: 'First Second',
@@ -103,7 +105,7 @@ test('retries a throttled Crossref request and uses the print year and clean edi
     title: 'Music & Sound: Collected essays',
     year: '2021',
     type: 'book',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     venue: 'Ziegel & Oak',
     abstract: 'A & B. C.',
   });
@@ -136,7 +138,7 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
     isbn,
     type: 'book',
     year: '2005',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     publisher: 'Ziegel Press',
   });
   const mods = await resolveIsbn(isbn, async (url) => {
@@ -149,14 +151,14 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
   expect(mods.source).toMatchObject({
     title: 'Ziegel Manual',
     year: '2006',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
   });
 });
 
 test('rejects a cited DOI and incompatible proceedings ISBN before matching a two-word title', async () => {
   const local = {
     title: 'Oak Trees',
-    authors: [{ last: 'Bell²' }],
+    authors: [{ kind: 'person', last: 'Bell²' }],
     isbn: '9780140328721',
     arxivId: '2401.12345',
     abstract: 'A richer abstract already extracted from the PDF.',
@@ -247,11 +249,8 @@ test('extracts scholarly metadata from publisher formats and scopes PDF links', 
       year: '2024',
       doi: '10.1234/chapter',
       authors: [
-        {
-          last: 'Ziegel Research Consortium',
-          literal: 'Ziegel Research Consortium',
-        },
-        { first: 'Ada', last: 'Bell' },
+        { kind: 'org', name: 'Ziegel Research Consortium' },
+        { kind: 'person', first: 'Ada', last: 'Bell' },
       ],
       tags: ['Trees', 'Forests'],
       pages: '10--14',
@@ -323,10 +322,28 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
     },
     pdfUrl: 'https://archive.example/ziegel.pdf',
   });
-  expect(
-    await findOpenAccessPdf(
-      { pmid: '12345', doi: '10.1234/ziegel' },
-      fetchImpl,
-    ),
-  ).toBe('https://archive.example/ziegel.pdf');
+  const candidates = listOpenAccessPdfCandidates(
+    { pmid: '12345', doi: '10.1234/ziegel' },
+    fetchImpl,
+  );
+  expect((await candidates.next()).value?.url).toBe(
+    'https://archive.example/ziegel.pdf',
+  );
+  await candidates.return();
+});
+
+test('ignores arXiv title-search responses declaring a document type', async () => {
+  const requests = [];
+  const candidates = listOpenAccessPdfCandidates(
+    { title: 'Matching Research Paper', year: '2024' },
+    async (url) => {
+      requests.push(new URL(url).hostname);
+      return new Response(`<!DOCTYPE feed><feed><entry>
+        <title>Matching Research Paper</title>
+        <id>https://arxiv.org/abs/2401.00001</id>
+      </entry></feed>`);
+    },
+  );
+  expect((await candidates.next()).done).toBe(true);
+  expect(requests).toEqual(['export.arxiv.org']);
 });

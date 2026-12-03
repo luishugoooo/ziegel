@@ -1,9 +1,6 @@
 import { expect, test } from 'bun:test';
-import {
-  extractEmbeddedPdfUrl,
-  fetchPdfBytes,
-  hasPdfMagic,
-} from '../src/pdf-fetch';
+import { hasPdfMagic } from '@ziegel/shared/identifiers';
+import { extractEmbeddedPdfUrl, fetchPdfBytes } from '../src/pdf-fetch';
 
 const base = 'https://publisher.example';
 const encode = (text: string) => new TextEncoder().encode(text);

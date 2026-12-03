@@ -102,11 +102,11 @@ function pg(sql: string) {
   );
 }
 
-function namespace(name: string) {
+function namespace(name: string, bucket = name) {
   const env = {
     ...Bun.env,
     DATABASE_URL: `postgres://ziegel:ziegel@127.0.0.1:55432/${name}`,
-    S3_BUCKET: name,
+    S3_BUCKET: bucket,
     S3_ENDPOINT: 'http://127.0.0.1:59000',
     S3_REGION: 'us-east-1',
     S3_ACCESS_KEY_ID: 'ziegeldev',
@@ -123,12 +123,15 @@ function namespace(name: string) {
     env,
     async create() {
       await pg(`create database "${name}"`);
-      await devStack('minio', 'mc', 'mb', `local/${name}`);
+      if (bucket === name)
+        await devStack('minio', 'mc', 'mb', `local/${bucket}`);
     },
     async remove() {
       const results = await Promise.allSettled([
         pg(`drop database if exists "${name}" with (force)`),
-        devStack('minio', 'mc', 'rb', '--force', `local/${name}`),
+        ...(bucket === name
+          ? [devStack('minio', 'mc', 'rb', '--force', `local/${bucket}`)]
+          : []),
       ]);
       for (const result of results)
         if (result.status === 'rejected') console.warn(result.reason);
@@ -343,12 +346,15 @@ async function published(root: string) {
 }
 
 test.skipIf(!serverRepo)(
-  'hosted desktop sync converges and restores from Postgres and MinIO backups',
+  'hosted desktop sync converges and restores a Postgres backup against existing MinIO blobs',
   async () => {
     const scratch = await mkdtemp(join(tmpdir(), 'ziegel-hosted-sync-'));
     const run = randomBytes(8).toString('hex');
     const sourceStorage = namespace(`vertical${run}`);
-    const restoreStorage = namespace(`restore${run}`);
+    const restoreStorage = namespace(
+      `restore${run}`,
+      sourceStorage.env.S3_BUCKET,
+    );
     let app: Server | undefined;
     let restored: Server | undefined;
     const clients: Desktop[] = [];

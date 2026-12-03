@@ -18,7 +18,9 @@ function makeSource(overrides) {
     citekey: overrides.citekey ?? 'smith2024',
     type: overrides.type ?? 'article',
     title: overrides.title ?? 'Default Paper Title',
-    authors: overrides.authors ?? [{ first: 'Ada', last: 'Smith' }],
+    authors: overrides.authors ?? [
+      { kind: 'person', first: 'Ada', last: 'Smith' },
+    ],
     year: overrides.year ?? '2024',
     tags: [],
     collectionIds: overrides.collectionIds ?? [],
@@ -232,7 +234,7 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
   cache.works.W100 = {
     openAlexId: 'W100',
     title: 'Paper A',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     year: '2024',
     doi: '10.1000/paper-a',
     citedByCount: 42,
@@ -242,7 +244,7 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
   cache.works.W200 = {
     openAlexId: 'W200',
     title: 'Paper B',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     year: '2023',
     doi: '10.1000/paper-b',
     citedByCount: 80,
@@ -320,8 +322,8 @@ test('ranks forward derivative works by distinct project overlap and bounds inte
   const srcA = makeSource({ id: 'src-a', title: 'Seed A', doi: '10.1000/a' });
   const srcB = makeSource({ id: 'src-b', title: 'Seed B', doi: '10.1000/b' });
   const cache = createEmptyEnrichmentCache();
-  cache.sourceAliases['src-a'] = 'W1';
-  cache.sourceAliases['src-b'] = 'W2';
+  srcA.openAlexId = 'W1';
+  srcB.openAlexId = 'W2';
   cache.works.W1 = {
     openAlexId: 'W1',
     title: 'Seed A',
@@ -490,7 +492,7 @@ test('OpenAlex client handles batching, truncation, and rate-limit distinctions 
   const meta = await resolveOpenAlexWorkByMetadata(
     {
       title: 'Unique Unmatched Monograph',
-      authors: [{ first: 'Grace', last: 'Hopper' }],
+      authors: [{ kind: 'person', first: 'Grace', last: 'Hopper' }],
       year: '2022',
     },
     { fetchImpl },
@@ -589,7 +591,7 @@ test('reconciles enriched external clusters that match an existing project sourc
   cache.works.W555 = {
     openAlexId: 'W555',
     title: 'Canonical Catalog Title of Paper B',
-    authors: [{ last: 'Lee' }],
+    authors: [{ kind: 'person', last: 'Lee' }],
     year: '2021',
     doi: '10.1000/canonical-b',
     referencedWorkIds: [],
@@ -661,7 +663,7 @@ test('coalesces enriched external clusters and prefers clean OpenAlex titles ove
   cache.works.W2913946806 = {
     openAlexId: 'W2913946806',
     title: 'Parameter-Efficient Transfer Learning for NLP',
-    authors: [{ first: 'Neil', last: 'Houlsby' }],
+    authors: [{ kind: 'person', first: 'Neil', last: 'Houlsby' }],
     year: '2019',
     doi: '10.48550/arxiv.1902.00751',
     arxivId: '1902.00751',
@@ -745,7 +747,7 @@ test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonic
   const resolved = await resolveOpenAlexWorkByMetadata(
     {
       title: 'LoRA: Low-Rank Adaptation of Large Language Models',
-      authors: [{ first: 'Edward J.', last: 'Hu' }],
+      authors: [{ kind: 'person', first: 'Edward J.', last: 'Hu' }],
       year: '2021',
     },
     { fetchImpl },

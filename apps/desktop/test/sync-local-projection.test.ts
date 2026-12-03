@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  MAX_SUPPORTED_APP_SCHEMA_VERSION,
+  APP_SCHEMA_VERSION,
   MetaCrdtDoc,
   projectMetadata,
   TextCrdtDoc,
@@ -484,7 +484,7 @@ test('higher remote schema fences ProjectManager writes and survives reopening',
   await manager.createNote('notes/ideas.md', 'Original\n');
   await enable();
   const remote = replica();
-  remote.meta.set('appSchemaVersion', MAX_SUPPORTED_APP_SCHEMA_VERSION + 1);
+  remote.meta.set('appSchemaVersion', APP_SCHEMA_VERSION + 1);
   remote.setProjectMeta({ name: 'Future project' });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   await expect(
@@ -811,7 +811,6 @@ test('remaps local read state to the sharing user on live bootstrap and merges p
   const { session, data: projected } = await sync.start(
     storage,
     config,
-    activeProject.project,
     'user-alice',
   );
   await manager.applySyncProjection(activeProject.project.meta.id, {

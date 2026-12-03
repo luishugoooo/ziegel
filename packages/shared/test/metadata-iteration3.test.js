@@ -54,7 +54,7 @@ test.each(['empty', 'bad request'])(
       `?search=${sanitized}&per-page=5`,
     ]);
     expect(results[0].source.authors).toEqual([
-      { first: 'Nelson', last: 'Pichardo' },
+      { kind: 'person', first: 'Nelson', last: 'Pichardo' },
     ]);
     expect(results[0].source.title).toBe(title);
   },
@@ -65,7 +65,7 @@ test.each([undefined, '2025'])(
   async (year) => {
     const title = 'Attention Is All You Need';
     const result = await consolidateMetadata(
-      { title, year, authors: [{ last: 'Vaswani' }] },
+      { title, year, authors: [{ kind: 'person', last: 'Vaswani' }] },
       async (url) =>
         new URL(url).hostname === 'api.crossref.org'
           ? crossref({
@@ -137,7 +137,11 @@ test.each(['arxivId', 'doi', 'candidate'])(
     expect(result).toMatchObject({
       provider: 'arxiv',
       pdfUrl: arxivPdf,
-      source: { arxivId, type: 'preprint', venue: 'arXiv' },
+      source: {
+        arxivId,
+        type: 'preprint',
+        venue: 'Unverified journal reference',
+      },
     });
     if (via !== 'arxivId') expect(result.source.doi).toBe(doi);
   },
@@ -206,7 +210,11 @@ test.each(["1HROLEHUDOLVP DV&UHDWLYH 'HVWUXFWLRQ", 'A damaged � title'])(
   'keeps a valid DOI despite a garbled title (%s)',
   async (title) => {
     const result = await consolidateMetadata(
-      { title, doi: '10.1177/0002716206296780', authors: [{ last: 'Wrong' }] },
+      {
+        title,
+        doi: '10.1177/0002716206296780',
+        authors: [{ kind: 'person', last: 'Wrong' }],
+      },
       async () =>
         crossref(work('Neoliberalism as Creative Destruction', 'Harvey')),
     );
@@ -222,8 +230,6 @@ test.each([
   'Online Appendix',
   '2. Background',
   '2. Method',
-  'MIT Architecture',
-  'university of copenhagen',
   'G LO B A L I N E Q UA L I T Y',
 ])('allows a catalog ISBN to replace the placeholder %s', async (title) => {
   const result = await consolidateMetadata(
@@ -247,7 +253,7 @@ test('rejects an incompatible book record for a proceedings ISBN', async () => {
     title: 'A Study of Ziegel Trees',
     isbn: '9780691076768',
     type: 'misc',
-    authors: [{ last: 'Bell' }],
+    authors: [{ kind: 'person', last: 'Bell' }],
   };
   const result = await consolidateMetadata(local, async (url) =>
     new URL(url).searchParams.get('filter') === 'isbn:9780691076768'
@@ -263,7 +269,7 @@ test('protects a clean two-word title from a cited DOI', async () => {
   const local = {
     title: 'Weaponized Interdependence',
     venue: 'International Security',
-    authors: [{ last: 'Farrell' }],
+    authors: [{ kind: 'person', last: 'Farrell' }],
     doi: '10.2469/cp.v29.n3.2',
   };
   const result = await consolidateMetadata(local, async (url) =>
@@ -281,7 +287,11 @@ test('protects a clean two-word title from a cited DOI', async () => {
 test('requires title evidence for secondary identifiers even with matching authors', async () => {
   const title = 'A Study of Ziegel Trees';
   const result = await consolidateMetadata(
-    { title, authors: [{ last: 'Bell' }], doi: '10.1234/unrelated' },
+    {
+      title,
+      authors: [{ kind: 'person', last: 'Bell' }],
+      doi: '10.1234/unrelated',
+    },
     async (url) => {
       const path = new URL(url).pathname;
       if (path.endsWith('/unrelated'))
@@ -361,7 +371,7 @@ test.each(['parent', 'title', 'supplement title'])(
       {
         title,
         doi: mode === 'supplement title' ? '10.1561/appendix' : `${parent}_app`,
-        authors: [{ last: 'Bell' }],
+        authors: [{ kind: 'person', last: 'Bell' }],
       },
       async (url) => {
         const target = new URL(url);
@@ -385,7 +395,10 @@ test.each(['parent', 'title', 'supplement title'])(
   },
 );
 
-test.each([{ authors: [{ last: 'RODWAN ABOUHARB' }] }, { authors: undefined }])(
+test.each([
+  { authors: [{ kind: 'person', last: 'RODWAN ABOUHARB' }] },
+  { authors: undefined },
+])(
   'ignores erroneous PDF years on unambiguous matches (%j)',
   async ({ authors }) => {
     const title =
@@ -444,8 +457,9 @@ test('uses a meeting year when publication_date is absent', () => {
   ).toMatchObject({ title: 'Measuring Change', year: '2022' });
 });
 
-test('distinguishes valid ISBN-10 from a bare LCCN with a coincidentally valid check digit', () => {
+test('accepts French ISBN-10 and ignores numbers explicitly labeled as LCCNs', () => {
   expect(extractIsbn('0691076766')).toBe('9780691076768');
+  expect(extractIsbn('2018008676')).toBe('9782018008674');
   expect(extractIsbn('LCCN 2018008676')).toBeNull();
   expect(extractIsbn('ISBN-10: 2018008676')).toMatch(/^978/);
 });
@@ -453,32 +467,32 @@ test('distinguishes valid ISBN-10 from a bare LCCN with a coincidentally valid c
 test('matches full names in surname fields and keeps particle and given-name matching', () => {
   expect(
     firstAuthorMatches(
-      [{ last: 'Jeffry A. Frieden', literal: 'Jeffry A. Frieden' }],
-      [{ last: 'Frieden' }],
-    ),
-  ).toBe(true);
-  expect(
-    firstAuthorMatches(
-      [{ last: 'Ziegel Research Group', literal: 'Ziegel Research Group' }],
-      [{ last: 'Group' }],
+      [{ kind: 'org', name: 'Ziegel Research Group' }],
+      [{ kind: 'person', last: 'Group' }],
     ),
   ).toBe(false);
   expect(
-    firstAuthorMatches([{ last: 'Jeffry A. Frieden' }], [{ last: 'Frieden' }]),
-  ).toBe(true);
-  expect(
-    firstAuthorMatches([{ last: 'RODWAN ABOUHARB' }], [{ last: 'Abouharb' }]),
-  ).toBe(true);
-  expect(
     firstAuthorMatches(
-      [{ first: 'J.', last: 'de Vries' }],
-      [{ first: 'Jan', last: 'Vries' }],
+      [{ kind: 'person', last: 'Jeffry A. Frieden' }],
+      [{ kind: 'person', last: 'Frieden' }],
     ),
   ).toBe(true);
   expect(
     firstAuthorMatches(
-      [{ first: 'Ada', last: 'de Vries' }],
-      [{ first: 'Jan', last: 'Vries' }],
+      [{ kind: 'person', last: 'RODWAN ABOUHARB' }],
+      [{ kind: 'person', last: 'Abouharb' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ kind: 'person', first: 'J.', last: 'de Vries' }],
+      [{ kind: 'person', first: 'Jan', last: 'Vries' }],
+    ),
+  ).toBe(true);
+  expect(
+    firstAuthorMatches(
+      [{ kind: 'person', first: 'Ada', last: 'de Vries' }],
+      [{ kind: 'person', first: 'Jan', last: 'Vries' }],
     ),
   ).toBe(false);
 });

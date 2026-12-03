@@ -4,7 +4,7 @@ import type {
   ConnectorMatchRequest,
   ConnectorMatchResponse,
   ConnectorStatusResponse,
-} from '@ziegel/shared';
+} from '@ziegel/shared/core';
 import { extensionApi } from './browser';
 
 export interface PageDetection {
@@ -53,11 +53,9 @@ export function sendPopupMessage<T extends PopupMessage>(
   return extensionApi().runtime.sendMessage(message);
 }
 
-export const pdfChunkBytes = 256 * 1024;
+export const transferChunkBytes = 256 * 1024;
 
-export const snapshotChunkBytes = pdfChunkBytes;
-
-export interface SnapshotTransfer {
+export interface TransferInfo {
   id: string;
   size: number;
 }

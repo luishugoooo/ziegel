@@ -1,3 +1,4 @@
+import { parseZiegelUrl, type SourceLink } from '@ziegel/shared';
 import type { SyncAccount, SyncDeepLinkEvent } from '../../shared/ipc';
 
 export type BillingReturnStatus = 'success' | 'cancel' | 'portal';
@@ -7,13 +8,7 @@ export type ParsedDeepLink =
   | { kind: 'join'; token: string }
   | { kind: 'auth-callback'; code: string }
   | { kind: 'billing-return'; status: BillingReturnStatus }
-  | {
-      kind: 'source';
-      sourceId: string;
-      projectId?: string;
-      page?: number;
-      highlightId?: string;
-    };
+  | ({ kind: 'source' } & SourceLink);
 
 export interface DeepLinkSyncAdapter {
   completePasskeySignIn(code: string): Promise<SyncAccount>;
@@ -28,26 +23,6 @@ export interface DeepLinkControllerDeps {
 const SCHEME_PREFIX = /^ziegel:\/\//i;
 const JOIN_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,256}$/;
 const AUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{4,512}$/;
-const MAX_IDENTIFIER_LENGTH = 256;
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function isValidIdentifier(value: string): boolean {
-  return (
-    value.length > 0 &&
-    value.length <= MAX_IDENTIFIER_LENGTH &&
-    value !== '.' &&
-    value !== '..' &&
-    !hasControlChars(value)
-  );
-}
-
 function parseRawPathSegments(rawPath: string): string[] | null {
   if (!rawPath) return [];
   if (!rawPath.startsWith('/')) return null;
@@ -101,6 +76,11 @@ export function parseZiegelDeepLink(raw: string): ParsedDeepLink | null {
   const trimmed = raw.trim();
   if (!trimmed || !SCHEME_PREFIX.test(trimmed)) return null;
 
+  if (/^ziegel:\/\/source(?:[/?#]|$)/i.test(trimmed)) {
+    const source = parseZiegelUrl(trimmed);
+    return source ? { kind: 'source', ...source } : null;
+  }
+
   const withoutScheme = trimmed.slice('ziegel://'.length);
   const hashIndex = withoutScheme.indexOf('#');
   const beforeHash =
@@ -142,50 +122,6 @@ export function parseZiegelDeepLink(raw: string): ParsedDeepLink | null {
       return { kind: 'focus' };
     }
     return null;
-  }
-
-  if (host === 'source') {
-    if (pathSegments.length !== 1) return null;
-    const sourceId = pathSegments[0];
-    if (!isValidIdentifier(sourceId)) return null;
-
-    let projectId: string | undefined;
-    if (query.has('project')) {
-      const rawProject = query.get('project')?.trim() ?? '';
-      if (!isValidIdentifier(rawProject) || /[/\\]/.test(rawProject)) {
-        return null;
-      }
-      projectId = rawProject;
-    }
-
-    let page: number | undefined;
-    if (query.has('page')) {
-      const rawPage = query.get('page')?.trim() ?? '';
-      const parsed = Number(rawPage);
-      if (
-        !/^\d+$/.test(rawPage) ||
-        !Number.isSafeInteger(parsed) ||
-        parsed < 1
-      ) {
-        return null;
-      }
-      page = parsed;
-    }
-
-    let highlightId: string | undefined;
-    if (query.has('hl')) {
-      const rawHighlight = query.get('hl')?.trim() ?? '';
-      if (!isValidIdentifier(rawHighlight)) return null;
-      highlightId = rawHighlight;
-    }
-
-    return {
-      kind: 'source',
-      sourceId,
-      ...(projectId ? { projectId } : {}),
-      ...(page !== undefined ? { page } : {}),
-      ...(highlightId ? { highlightId } : {}),
-    };
   }
 
   if (host === 'join') {

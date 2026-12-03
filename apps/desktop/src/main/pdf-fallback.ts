@@ -31,8 +31,8 @@ export function usablePdfTitle(value: string | undefined, fileStem: string) {
 function pdfAuthor(name: string) {
   const author = parseSourceAuthor(name);
   if (!author) return;
-  return author.literal
-    ? { raw_name: author.literal }
+  return author.kind === 'org'
+    ? { raw_name: author.name, organization: author.name }
     : { first_name: author.first, last_name: author.last };
 }
 

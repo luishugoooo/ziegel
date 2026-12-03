@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test';
 import {
   attachmentKindForFilePath,
   buildHighlightLink,
-  buildPageLink,
   buildSourceLink,
   createSourceNoteTemplate,
   extractArxivId,
@@ -17,7 +16,7 @@ import {
   isValidSourceAttachment,
   isValidSourceHighlight,
   parseBibtex,
-  parseZiegelLink,
+  parseZiegelUrl,
   removeHighlightFromMarkdown,
   resolveArxiv,
   resolveDoi,
@@ -38,7 +37,7 @@ const source = {
   citekey: 'vaswani2017attention',
   type: 'inproceedings',
   title: 'Attention Is All You Need',
-  authors: [{ first: 'Ashish', last: 'Vaswani' }],
+  authors: [{ kind: 'person', first: 'Ashish', last: 'Vaswani' }],
   year: '2017',
   venue: 'NeurIPS',
   tags: [],
@@ -68,7 +67,7 @@ test('citekeys fold accents and skip leading stopwords', () => {
   expect(generateCitekey(source)).toBe('vaswani2017attention');
   expect(
     generateCitekey({
-      authors: [{ last: 'García-López' }],
+      authors: [{ kind: 'person', last: 'García-López' }],
       year: '2024',
       title: 'On the rôle of attention',
     }),
@@ -97,8 +96,8 @@ test('BibTeX exports protected titles, authors and verbatim URLs and round trips
     citekey: 'case:Key',
     title: 'PDF & 50% of {data} #_ $ \\ ~^',
     authors: [
-      { first: 'Jane', last: 'Doe' },
-      { last: 'R&D and Labs', literal: 'R&D and Labs' },
+      { kind: 'person', first: 'Jane', last: 'Doe' },
+      { kind: 'org', name: 'R&D and Labs' },
     ],
     url: 'https://example.org/a_b?read=1&part=2#chapter%20one',
     doi: '10.1234/has_underscores',
@@ -111,7 +110,7 @@ test('BibTeX exports protected titles, authors and verbatim URLs and round trips
   expect(output).toContain('booktitle = {NeurIPS}');
   expect(output).toContain('title = {{PDF \\& 50\\% of \\{data\\}');
   expect(output).toContain(`url = {${tricky.url}}`);
-  expect(parseBibtex(output)).toEqual([
+  expect(parseBibtex(output).map(({ source }) => source)).toEqual([
     {
       citekey: tricky.citekey,
       type: tricky.type,
@@ -140,15 +139,15 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
     )
     @misc{snapshot, title={An arXiv Paper}, eprint={1706.03762v2}, archivePrefix={arXiv}}
   `);
-  expect(entries).toEqual([
+  expect(entries.map(({ source }) => source)).toEqual([
     {
       citekey: 'example',
       type: 'inproceedings',
       title: 'A NASA Result with nested braces',
       authors: [
-        { first: 'José', last: 'de la Cruz' },
-        { first: 'Anne', last: 'Brontë' },
-        { last: 'Council for R and D', literal: 'Council for R and D' },
+        { kind: 'person', first: 'José', last: 'de la Cruz' },
+        { kind: 'person', first: 'Anne', last: 'Brontë' },
+        { kind: 'org', name: 'Council for R and D' },
       ],
       venue: 'Proceedings of Example',
       year: '2024',
@@ -171,7 +170,7 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
   ]);
   expect(output).toContain('@unpublished{');
   expect(output).toContain('@online{');
-  expect(parseBibtex(output).map(({ type }) => type)).toEqual([
+  expect(parseBibtex(output).map(({ source }) => source.type)).toEqual([
     'preprint',
     'webpage',
   ]);
@@ -179,6 +178,23 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
 
 test('Ziegel links round trip escaped IDs and validate highlight/page links', () => {
   expect(buildSourceLink('paper')).toBe('ziegel://source/paper');
+  expect(parseZiegelUrl(buildSourceLink('paper'))).toEqual({
+    sourceId: 'paper',
+  });
+  expect(
+    parseZiegelUrl(
+      buildSourceLink('paper', {
+        projectId: 'proj-1',
+        page: 2,
+        highlightId: 'mark',
+      }),
+    ),
+  ).toEqual({
+    sourceId: 'paper',
+    projectId: 'proj-1',
+    page: 2,
+    highlightId: 'mark',
+  });
   expect(buildSourceLink('paper', { projectId: 'proj-1' })).toBe(
     'ziegel://source/paper?project=proj-1',
   );
@@ -194,18 +210,20 @@ test('Ziegel links round trip escaped IDs and validate highlight/page links', ()
   expect(buildHighlightLink('paper', 'selection')).toBe(
     'ziegel://source/paper?hl=selection',
   );
-  expect(buildPageLink('paper', 3)).toBe('ziegel://source/paper?page=3');
+  expect(buildSourceLink('paper', { page: 3 })).toBe(
+    'ziegel://source/paper?page=3',
+  );
   expect(
-    parseZiegelLink(buildHighlightLink('Source / α', 'mark & (1)')),
+    parseZiegelUrl(buildHighlightLink('Source / α', 'mark & (1)')),
   ).toEqual({
     sourceId: 'Source / α',
     highlightId: 'mark & (1)',
   });
-  expect(parseZiegelLink('ziegel://source/paper?page=1')).toEqual({
+  expect(parseZiegelUrl('ziegel://source/paper?page=1')).toEqual({
     sourceId: 'paper',
     page: 1,
   });
-  expect(parseZiegelLink('ziegel://source/paper?page=2&hl=mark')).toEqual({
+  expect(parseZiegelUrl('ziegel://source/paper?page=2&hl=mark')).toEqual({
     sourceId: 'paper',
     page: 2,
     highlightId: 'mark',
@@ -214,12 +232,11 @@ test('Ziegel links round trip escaped IDs and validate highlight/page links', ()
     'https://source/paper?page=1',
     'ziegel://source/a/b?page=1',
     'ziegel://source/%A0?page=1',
-    'ziegel://source/paper?',
     'ziegel://source/paper?page=0',
     'ziegel://source/paper?page=2.1',
     'ziegel://source/paper?page=9007199254740993',
   ])
-    expect(parseZiegelLink(url)).toBeNull();
+    expect(parseZiegelUrl(url)).toBeNull();
 });
 
 test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors', () => {
@@ -589,8 +606,8 @@ test('HTML extraction combines Highwire, Dublin Core, JSON-LD and OpenGraph', ()
       type: 'article',
       doi: '10.1234/signal',
       authors: [
-        { first: 'Jane', last: 'Doe' },
-        { first: 'Mina', last: 'Lee' },
+        { kind: 'person', first: 'Jane', last: 'Doe' },
+        { kind: 'person', first: 'Mina', last: 'Lee' },
       ],
       venue: 'Journal of Signals',
       year: '2024',
@@ -648,8 +665,8 @@ test('Crossref lookup normalizes fields and extracts the direct PDF', async () =
         doi: '10.1234/signal',
         url: 'https://doi.org/10.1234/signal',
         authors: [
-          { first: 'Jane', last: 'Doe' },
-          { last: 'Signal Group', literal: 'Signal Group' },
+          { kind: 'person', first: 'Jane', last: 'Doe' },
+          { kind: 'org', name: 'Signal Group' },
         ],
         year: '2023',
         venue: 'Journal',
@@ -685,8 +702,8 @@ test('arXiv Atom lookup reads repeated authors, XML entities and versioned links
       url: 'https://arxiv.org/abs/1706.03762v2',
       year: '2017',
       authors: [
-        { first: 'Ashish', last: 'Vaswani' },
-        { first: 'Noam', last: 'Shazeer' },
+        { kind: 'person', first: 'Ashish', last: 'Vaswani' },
+        { kind: 'person', first: 'Noam', last: 'Shazeer' },
       ],
       abstract: 'First line and second line.',
       doi: '10.1234/attention',
@@ -794,7 +811,7 @@ test('syncs generated note metadata while preserving custom headings, prose, and
   const next = {
     ...previous,
     title: 'Paper *revised*',
-    authors: [{ first: 'Ada', last: 'Example' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Example' }],
     year: '2026',
     citekey: 'paper:v2',
   };

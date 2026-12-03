@@ -15,7 +15,7 @@ import {
   type ImportedReferenceEntry,
   isBookCompatibleIsbnMatch,
   type ProjectRegistryEntry,
-  parseBibtexImport,
+  parseBibtex,
   parseCslJson,
   parseRis,
   removeHighlightFromMarkdown,
@@ -1282,7 +1282,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           source: {
             title: `Resolved Reference for ${query.trim()}`,
             type: 'article',
-            authors: [{ first: 'Ada', last: 'Lovelace' }],
+            authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
             year: '2026',
             venue: 'Journal of Mock Metadata',
             doi: query.includes('10.') ? query.trim() : undefined,
@@ -1299,7 +1299,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             citekey: `imported${idCounter}`,
             type: 'article',
             title: 'Imported Mock PDF Paper',
-            authors: [{ first: 'Sam', last: 'Researcher' }],
+            authors: [{ kind: 'person', first: 'Sam', last: 'Researcher' }],
             year: '2026',
             tags: [],
             collectionIds: collectionId ? [collectionId] : [],
@@ -1362,7 +1362,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
                     ? 'webpage'
                     : 'article',
               title: base,
-              authors: [{ first: 'Mock', last: 'Author' }],
+              authors: [{ kind: 'person', first: 'Mock', last: 'Author' }],
               year: '2026',
               tags: [],
               collectionIds: importOptions?.collectionId
@@ -1674,9 +1674,9 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           const hauge = current.project.sources.find(
             (s) => s.id === 'src-hauge-2024',
           );
-          if (vance) cache.sourceAliases[vance.id] = 'W9001';
-          if (knuth) cache.sourceAliases[knuth.id] = 'W9002';
-          if (hauge) cache.sourceAliases[hauge.id] = 'W9003';
+          if (vance) vance.openAlexId = 'W9001';
+          if (knuth) knuth.openAlexId = 'W9002';
+          if (hauge) hauge.openAlexId = 'W9003';
           Object.assign(cache.works, {
             W9001: {
               openAlexId: 'W9001',
@@ -1711,7 +1711,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             W9010: {
               openAlexId: 'W9010',
               title: 'As We May Think',
-              authors: [{ first: 'Vannevar', last: 'Bush' }],
+              authors: [{ kind: 'person', first: 'Vannevar', last: 'Bush' }],
               year: '1945',
               venue: 'The Atlantic Monthly',
               doi: '10.1145/227181.227186',
@@ -1722,7 +1722,9 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             W9011: {
               openAlexId: 'W9011',
               title: 'Augmenting Human Intellect: A Conceptual Framework',
-              authors: [{ first: 'Douglas C.', last: 'Engelbart' }],
+              authors: [
+                { kind: 'person', first: 'Douglas C.', last: 'Engelbart' },
+              ],
               year: '1962',
               venue: 'Stanford Research Institute',
               doi: '10.21236/ad0289565',
@@ -1734,7 +1736,9 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               openAlexId: 'W9012',
               title:
                 'Complex Information Processing: A File Structure for the Complex, the Changing and the Indeterminate',
-              authors: [{ first: 'Theodor H.', last: 'Nelson' }],
+              authors: [
+                { kind: 'person', first: 'Theodor H.', last: 'Nelson' },
+              ],
               year: '1965',
               venue: 'ACM National Conference',
               doi: '10.1145/800197.806036',
@@ -1747,8 +1751,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               title:
                 'Local-First Citation Graphs for Exploratory Literature Review',
               authors: [
-                { first: 'Sonia', last: 'Alvarez' },
-                { first: 'Henrik', last: 'Lind' },
+                { kind: 'person', first: 'Sonia', last: 'Alvarez' },
+                { kind: 'person', first: 'Henrik', last: 'Lind' },
               ],
               year: '2026',
               venue: 'CHI 2026',
@@ -1761,7 +1765,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               openAlexId: 'W9021',
               title:
                 'Reactive Document Toolchains for Computational Scholarship',
-              authors: [{ first: 'Mei', last: 'Zhou' }],
+              authors: [{ kind: 'person', first: 'Mei', last: 'Zhou' }],
               year: '2026',
               venue: 'UIST 2026',
               doi: '10.1145/3654777.3676410',
@@ -1817,22 +1821,13 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             throw new Error('The target project is no longer active.');
           }
           const { openAlexId, pdfUrl: _pdfUrl, ...fields } = input.payload;
-          const cache =
-            enrichmentCaches.get(current.id) ?? createEmptyEnrichmentCache();
-          if (openAlexId) {
-            const aliasMatch = Object.entries(cache.sourceAliases).find(
-              ([, oa]) => oa === openAlexId,
+          const byOpenAlexId =
+            openAlexId &&
+            current.project.sources.find(
+              (source) => source.openAlexId === openAlexId,
             );
-            const existingByAlias = aliasMatch
-              ? current.project.sources.find((s) => s.id === aliasMatch[0])
-              : undefined;
-            if (existingByAlias) {
-              return {
-                source: structuredClone(existingByAlias),
-                created: false,
-              };
-            }
-          }
+          if (byOpenAlexId)
+            return { source: structuredClone(byOpenAlexId), created: false };
           const candIds = sourceIdentifiers(fields);
           const exactExisting = current.project.sources.find((existing) => {
             const ids = sourceIdentifiers(existing);
@@ -1885,6 +1880,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             pmid: fields.pmid,
             pmcid: fields.pmcid,
             isbn: fields.isbn,
+            openAlexId,
             url: fields.url,
             tags: [],
             collectionIds: [],
@@ -1893,10 +1889,6 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             updatedAt: timestamp,
           };
           current.project.sources = [...current.project.sources, source];
-          if (openAlexId) {
-            cache.sourceAliases[source.id] = openAlexId;
-            enrichmentCaches.set(current.id, cache);
-          }
           emitProjectUpdated(buildProjectSnapshot(current));
           return { source: structuredClone(source), created: true };
         }),
@@ -2765,6 +2757,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
           ok: true,
           app: 'ziegel' as const,
           version: '0.1.0-harness',
+          authenticated: true,
           activeProjectId: seed.activeProjectId ?? undefined,
           projects: Object.values(seed.projects).map((item) => ({
             id: item.id,
@@ -2803,6 +2796,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
       getAppInfo: () =>
         withLatency('shell.getAppInfo', () => ({
           version: '0.1.0-harness',
+          authenticated: true,
           electron: 'harness',
           platform: 'linux',
         })),
@@ -3022,7 +3016,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             const citekey = generateCitekey(
               {
                 title: `${name} Reference`,
-                authors: [{ first: 'Ashish', last: 'Vaswani' }],
+                authors: [{ kind: 'person', first: 'Ashish', last: 'Vaswani' }],
                 year: '2017',
               },
               new Set(target.project.sources.map((s) => s.citekey)),
@@ -3034,7 +3028,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               id: nextId('src'),
               citekey,
               title: `${name} Reference`,
-              authors: [{ first: 'Ashish', last: 'Vaswani' }],
+              authors: [{ kind: 'person', first: 'Ashish', last: 'Vaswani' }],
               year: '2017',
               type: 'article',
               tags: ['zotero-import'],
@@ -3181,7 +3175,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
                 ? parseRis(request.inline.content)
                 : request.inline.format === 'csl-json'
                   ? parseCslJson(request.inline.content)
-                  : parseBibtexImport(request.inline.content);
+                  : parseBibtex(request.inline.content);
             if (!parsed.some((e) => e.source.title?.trim())) {
               throw new Error(
                 'No valid reference entries with titles were found in the pasted text.',
@@ -3193,7 +3187,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             entries.push({
               source: {
                 title: `Imported Reference (${filePath.split(/[\\/]/).at(-1) ?? 'file'})`,
-                authors: [{ first: 'Alan', last: 'Turing' }],
+                authors: [{ kind: 'person', first: 'Alan', last: 'Turing' }],
                 year: '1950',
                 type: 'article',
                 tags: [],

@@ -1,4 +1,5 @@
 import { extractCleanSnapshotDocument } from './article-extract';
+import { readBoundedBytes } from './read-bounded-bytes';
 
 export const snapshotAssetLimit = 5 * 1024 * 1024;
 export const snapshotHtmlLimit = 25 * 1024 * 1024;
@@ -6,7 +7,6 @@ export const snapshotHtmlLimit = 25 * 1024 * 1024;
 export interface SnapshotAsset {
   url: string;
   token: string;
-  kind: 'resource' | 'stylesheet';
 }
 
 export interface DocumentSnapshot {
@@ -46,15 +46,13 @@ export function publicAssetUrl(
 }
 
 function assetRegistry(assets: SnapshotAsset[], prefix: string) {
-  const tokens = new Map(
-    assets.map((asset) => [`${asset.kind} ${asset.url}`, asset.token]),
-  );
-  return (url: URL, kind: SnapshotAsset['kind'] = 'resource'): string => {
-    const key = `${kind} ${url.href}`;
+  const tokens = new Map(assets.map((asset) => [asset.url, asset.token]));
+  return (url: URL): string => {
+    const key = url.href;
     const existing = tokens.get(key);
     if (existing) return existing;
     const token = `${prefix}${assets.length}_END`;
-    assets.push({ url: url.href, kind, token });
+    assets.push({ url: url.href, token });
     tokens.set(key, token);
     return token;
   };
@@ -72,44 +70,6 @@ function resourceUrl(
     return value;
   const url = publicAssetUrl(value, baseUrl);
   return url ? register(url) : null;
-}
-
-// Match comments and strings as units so CSS content and comments stay intact.
-const cssTokens =
-  /\/\*[\s\S]*?\*\/|@import\b(?:[^;"'()]|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\([^)]*\))*(?:;|$)|\burl\(\s*(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|((?:\\[\s\S]|[^)\\])*))\s*\)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/gi;
-
-function decodeCssUrl(value: string): string {
-  return value
-    .trim()
-    .replace(
-      /\\(?:([0-9a-f]{1,6})(?:\r\n|\s)?|(\r\n|[\s\S]))/gi,
-      (_, hex, escaped) => {
-        if (!hex) return /[\r\n\f]/.test(escaped) ? '' : escaped;
-        const point = Number.parseInt(hex, 16);
-        return String.fromCodePoint(
-          point > 0 && point <= 0x10ffff ? point : 0xfffd,
-        );
-      },
-    );
-}
-
-function rewriteCss(
-  css: string,
-  baseUrl: string,
-  register: ReturnType<typeof assetRegistry>,
-): string {
-  return css.replace(cssTokens, (token, doubleQuoted, singleQuoted, bare) => {
-    if (/^@import/i.test(token)) return '';
-    const value = doubleQuoted ?? singleQuoted ?? bare;
-    if (value === undefined) return token;
-    const url =
-      resourceUrl(decodeCssUrl(value), baseUrl, register) ?? missingResource;
-    return `url("${url.replace(/["\\\r\n\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `)}")`;
-  });
-}
-
-function safeStyleText(css: string): string {
-  return css.replace(/<(?=\/style)/gi, '\\3c ');
 }
 
 export function detectRasterMime(bytes: Uint8Array): string | undefined {
@@ -178,10 +138,7 @@ export function captureDocumentSnapshot(
   doc: Document,
   baseUrl: string,
 ): DocumentSnapshot {
-  const originalMarkup = doc.documentElement.outerHTML;
-  let index = 0;
-  while (originalMarkup.includes(`ZIEGEL_SNAPSHOT_${index}_`)) index++;
-  const prefix = `ZIEGEL_SNAPSHOT_${index}_`;
+  const prefix = `ZIEGEL_SNAPSHOT_${crypto.randomUUID()}_`;
   const assets: SnapshotAsset[] = [];
   const register = assetRegistry(assets, prefix);
 
@@ -199,34 +156,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function readAsset(response: Response): Promise<Uint8Array | undefined> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    if (Number(response.headers.get('content-length')) > snapshotAssetLimit)
-      return;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > snapshotAssetLimit) return;
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return bytes;
-  } finally {
-    // Cancellation stops oversized responses without waiting for the server.
-    void reader.cancel().catch(() => undefined);
-  }
-}
-
 async function runPool<T>(
   items: T[],
   run: (item: T) => Promise<void>,
@@ -239,9 +168,7 @@ async function runPool<T>(
   );
 }
 
-const FONT_MIME_PATTERN =
-  /^(?:font\/[\w.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|opentype)))$/;
-const RASTER_HEADER_PATTERN =
+const rasterHeader =
   /^(?:image\/(?:png|jpe?g|gif|webp|avif)|application\/octet-stream|binary\/octet-stream|)$/;
 
 export async function inlineSnapshotAssets(
@@ -249,39 +176,25 @@ export async function inlineSnapshotAssets(
   signal: AbortSignal,
   fetchAsset: typeof fetch = fetch,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const assets = [...snapshot.assets];
-  const byToken = new Map(assets.map((asset) => [asset.token, asset]));
-  const prefix =
-    assets[0]?.token.replace(/\d+_END$/, '') ?? 'ZIEGEL_SNAPSHOT_0_';
-  const styles = new Map<
-    string,
-    { css: string; prefix: string; tokenToUrl: Map<string, string> }
-  >();
-  const resourceUrls = new Set<string>(
-    assets
-      .filter((asset) => asset.kind === 'resource')
-      .map((asset) => asset.url),
-  );
-  const attempted = new Set<string>();
-  let nextSheetPrefixIndex = 0;
-  function allocateUniquePrefix(text: string): string {
-    for (;;) {
-      const candidate = `ZIEGEL_SNAPSHOT_CSS_${nextSheetPrefixIndex++}_`;
-      if (!text.includes(candidate)) return candidate;
-    }
-  }
-  async function load(
-    asset: SnapshotAsset,
-    validate: (
-      mime: string,
-      bytes?: Uint8Array,
-    ) => string | boolean | undefined,
-    consume: (bytes: Uint8Array, mime: string) => void,
-  ) {
+  const tokens = new Map(snapshot.assets.map(({ token, url }) => [token, url]));
+  const pattern = /ZIEGEL_SNAPSHOT_[a-f0-9-]+_\d+_END/g;
+  const counts = new Map<string, number>();
+  let size = encoder.encode(
+    snapshot.html.replace(pattern, (token) => {
+      const url = tokens.get(token);
+      if (!url) return token;
+      counts.set(url, (counts.get(url) ?? 0) + 1);
+      return missingResource;
+    }),
+  ).length;
+  if (size > snapshotHtmlLimit)
+    throw new Error('This webpage exceeds the 25 MiB snapshot limit.');
+
+  const images = new Map<string, string>();
+  await runPool([...counts], async ([value, count]) => {
     signal.throwIfAborted();
-    const url = publicAssetUrl(asset.url);
-    if (!url || attempted.has(url.href)) return;
-    attempted.add(url.href);
+    const url = publicAssetUrl(value);
+    if (!url) return;
     try {
       const response = await fetchAsset(url.href, {
         credentials: 'omit',
@@ -289,165 +202,42 @@ export async function inlineSnapshotAssets(
         signal,
         referrerPolicy: 'no-referrer',
       });
-      // Reject responses that redirected to a private or non-public host.
-      if (response.url && !publicAssetUrl(response.url)) {
-        await response.body?.cancel();
-        return;
-      }
-      const rawMime =
+      const mimeHint =
         response.headers
           .get('content-type')
           ?.split(';')[0]
-          ?.trim()
+          .trim()
           .toLowerCase() ?? '';
-      if (!response.ok || !validate(rawMime)) {
+      if (
+        !response.ok ||
+        !rasterHeader.test(mimeHint) ||
+        (response.url && !publicAssetUrl(response.url))
+      ) {
         await response.body?.cancel();
         return;
       }
-      const bytes = await readAsset(response);
-      if (!bytes) return;
-      const verified = validate(rawMime, bytes);
-      if (!verified) return;
-      const finalMime = typeof verified === 'string' ? verified : rawMime;
-      consume(bytes, finalMime);
+      const bytes = await readBoundedBytes(response, snapshotAssetLimit);
+      const mime = bytes && detectRasterMime(bytes);
+      if (!mime || !bytes) return;
+      const header = `data:${mime};base64,`;
+      const cost =
+        (header.length +
+          4 * Math.ceil(bytes.length / 3) -
+          missingResource.length) *
+        count;
+      if (size + cost > snapshotHtmlLimit) return;
+      size += cost;
+      images.set(value, header + bytesToBase64(bytes));
     } catch {
       signal.throwIfAborted();
     }
-  }
-
-  function replaceExactPrefix(
-    input: string,
-    targetPrefix: string,
-    resolveToken: (token: string) => string,
-  ): string {
-    return input.replace(
-      new RegExp(`${targetPrefix}\\d+_END`, 'g'),
-      resolveToken,
-    );
-  }
-
-  function fallback(html: string, targetPrefix = prefix): string {
-    return replaceExactPrefix(html, targetPrefix, () => missingResource);
-  }
-
-  const styleTokens = new Set(
-    assets
-      .filter((asset) => asset.kind === 'stylesheet')
-      .map((asset) => asset.token),
-  );
-  const styleReferences = new Map<string, number>();
-  replaceExactPrefix(snapshot.html, prefix, (token) => {
-    if (styleTokens.has(token))
-      styleReferences.set(token, (styleReferences.get(token) ?? 0) + 1);
-    return token;
-  });
-  let size = encoder.encode(
-    fallback(
-      replaceExactPrefix(snapshot.html, prefix, (token) =>
-        styleTokens.has(token) ? '' : token,
-      ),
-    ),
-  ).length;
-  if (size > snapshotHtmlLimit)
-    throw new Error('This webpage exceeds the 25 MiB snapshot limit.');
-
-  await runPool(
-    assets.filter((asset) => asset.kind === 'stylesheet'),
-    async (asset) => {
-      const count = styleReferences.get(asset.token);
-      if (!count || size >= snapshotHtmlLimit) return;
-      await load(
-        asset,
-        (mime) => /^text\/css$/.test(mime),
-        (bytes) => {
-          const rawCss = new TextDecoder().decode(bytes);
-          const sheetPrefix = allocateUniquePrefix(rawCss);
-          const sheetAssets: SnapshotAsset[] = [];
-          const sheetRegister = assetRegistry(sheetAssets, sheetPrefix);
-          const css = safeStyleText(
-            rewriteCss(rawCss, asset.url, sheetRegister),
-          );
-          const cost =
-            encoder.encode(fallback(css, sheetPrefix)).length * count;
-          if (size + cost > snapshotHtmlLimit) return;
-          size += cost;
-          const tokenToUrl = new Map<string, string>();
-          for (const sub of sheetAssets) {
-            tokenToUrl.set(sub.token, sub.url);
-            resourceUrls.add(sub.url);
-          }
-          styles.set(asset.token, { css, prefix: sheetPrefix, tokenToUrl });
-        },
-      );
-    },
-  );
-
-  // Count how many times each resource URL will appear in the final output
-  // without ever scanning fetched CSS for document-level tokens.
-  const urlCounts = new Map<string, number>();
-  replaceExactPrefix(snapshot.html, prefix, (token) => {
-    const asset = byToken.get(token);
-    if (asset?.kind === 'resource') {
-      urlCounts.set(asset.url, (urlCounts.get(asset.url) ?? 0) + 1);
-    }
-    return token;
-  });
-  for (const [styleToken, sheet] of styles) {
-    const styleCount = styleReferences.get(styleToken) ?? 0;
-    if (!styleCount) continue;
-    replaceExactPrefix(sheet.css, sheet.prefix, (subToken) => {
-      const url = sheet.tokenToUrl.get(subToken);
-      if (url) urlCounts.set(url, (urlCounts.get(url) ?? 0) + styleCount);
-      return subToken;
-    });
-  }
-
-  const dataByUrl = new Map<string, string>();
-  await runPool([...resourceUrls], async (url) => {
-    const count = urlCounts.get(url);
-    if (!count || size >= snapshotHtmlLimit) return;
-    await load(
-      { url, token: '', kind: 'resource' },
-      (mime, bytes) => {
-        if (FONT_MIME_PATTERN.test(mime)) return mime;
-        if (!RASTER_HEADER_PATTERN.test(mime)) return false;
-        if (!bytes) return true;
-        return detectRasterMime(bytes);
-      },
-      (bytes, mime) => {
-        const header = `data:${mime};base64,`;
-        const cost =
-          (header.length +
-            4 * Math.ceil(bytes.length / 3) -
-            missingResource.length) *
-          count;
-        if (size + cost > snapshotHtmlLimit) return;
-        size += cost;
-        dataByUrl.set(url, header + bytesToBase64(bytes));
-      },
-    );
   });
 
   signal.throwIfAborted();
-  const resolvedStyles = new Map<string, string>();
-  for (const [styleToken, sheet] of styles) {
-    resolvedStyles.set(
-      styleToken,
-      replaceExactPrefix(sheet.css, sheet.prefix, (subToken) => {
-        const url = sheet.tokenToUrl.get(subToken);
-        return (url && dataByUrl.get(url)) ?? missingResource;
-      }),
-    );
-  }
-  const bytes = encoder.encode(
-    replaceExactPrefix(snapshot.html, prefix, (token) => {
-      const asset = byToken.get(token);
-      if (!asset) return missingResource;
-      if (asset.kind === 'stylesheet') return resolvedStyles.get(token) ?? '';
-      return dataByUrl.get(asset.url) ?? missingResource;
+  return encoder.encode(
+    snapshot.html.replace(pattern, (token) => {
+      const url = tokens.get(token);
+      return url ? (images.get(url) ?? missingResource) : token;
     }),
   );
-  if (bytes.length > snapshotHtmlLimit)
-    throw new Error('This webpage exceeds the 25 MiB snapshot limit.');
-  return bytes;
 }

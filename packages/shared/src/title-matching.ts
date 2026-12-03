@@ -1,3 +1,4 @@
+import { authorSortKey, stripAuthorAffiliations } from './authors.js';
 import type { SourceAuthor } from './types.js';
 
 function words(value: string): string[] {
@@ -64,7 +65,7 @@ export function isCorruptedOrPlaceholderTitle(title: string): boolean {
   const text = title.trim();
   if (
     /\uFFFD/.test(text) ||
-    /^(?:this page intentionally left blank|(?:NBER )?working paper series|discussion paper series|working paper number \d+|MIT Architecture|university of copenhagen)[.\s]*$/i.test(
+    /^(?:this page intentionally left blank|(?:NBER )?working paper series|discussion paper series|working paper number \d+)[.\s]*$/i.test(
       text,
     ) ||
     /^\d+(?:\.\d+)*\.?\s+(?:introduction|background|methods?|related work|conclusion|abstract)\b/i.test(
@@ -87,26 +88,17 @@ export function isCorruptedOrPlaceholderTitle(title: string): boolean {
   );
 }
 
-export function stripAuthorAffiliations(name: string): string {
-  return name
-    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹*†‡§¶#⁎]/g, '')
-    .replace(/[\s,\d]+$/, '')
-    .trim();
-}
-
-export function isOrganizationAuthor(name: string): boolean {
-  return /\b(?:collaboration|consortium|group|committee|university|institute|cent(?:er|re)|team|association|commission|department|foundation|librar(?:y|ies)|ministry|OECD|WHO|World Bank|United Nations)\b/i.test(
-    name,
+function normalizedSurname(author?: SourceAuthor): string {
+  const name = authorSortKey(author);
+  return stripAuthorAffiliations(
+    author?.kind === 'person' ? name.split(',')[0] : name,
   );
 }
 
 export function firstAuthorKey(
   authors: SourceAuthor[] | undefined,
 ): string | undefined {
-  return (
-    words(stripAuthorAffiliations(authors?.[0]?.last ?? '')).join('') ||
-    undefined
-  );
+  return words(normalizedSurname(authors?.[0])).join('') || undefined;
 }
 
 function givenInitialsMatch(rawA: string, rawB: string): boolean {
@@ -144,15 +136,19 @@ export function firstAuthorMatches(
 ): boolean {
   const left = a?.[0];
   const right = b?.[0];
-  if (!left || !right) return false;
+  if (!left || !right || left.kind !== right.kind) return false;
   const surnames = (author: SourceAuthor) => {
-    const tokens = words(stripAuthorAffiliations(author.last));
-    return author.literal && isOrganizationAuthor(author.literal)
+    const tokens = words(normalizedSurname(author));
+    return author.kind === 'org'
       ? [tokens.join('')]
       : [tokens.join(''), tokens.at(-1)];
   };
   const rightNames = surnames(right);
   if (!surnames(left).some((name) => name && rightNames.includes(name)))
     return false;
-  return givenInitialsMatch(left.first ?? '', right.first ?? '');
+  return (
+    left.kind !== 'person' ||
+    right.kind !== 'person' ||
+    givenInitialsMatch(left.first ?? '', right.first ?? '')
+  );
 }

@@ -15,13 +15,12 @@ import {
   computeTypstWordStats,
   countTypstSelectedWords,
   countWordsInText,
-  detectTypstLanguage,
   extractMarkdownProseSpans,
   extractTypstIncludes,
   extractTypstProseSpans,
   formatWordCountLabel,
   formatWordCountTooltip,
-  resolveTypstDocumentFiles,
+  resolveTypstDocumentGraph,
 } from '../src/renderer/src/lib/prose';
 import {
   analyzeProse,
@@ -58,8 +57,8 @@ function makeSource(overrides: Partial<SourceItem> = {}): SourceItem {
     type: 'book',
     title: 'Theory of Communicative Action',
     authors: [
-      { first: 'Jürgen', last: 'Habermas' },
-      { first: 'Claude', last: 'Lévi-Strauss' },
+      { kind: 'person', first: 'Jürgen', last: 'Habermas' },
+      { kind: 'person', first: 'Claude', last: 'Lévi-Strauss' },
     ],
     year: '1981',
     tags: [],
@@ -116,21 +115,6 @@ describe('prose extraction and Typst multi-file word count', () => {
     ]) {
       expect(joined).not.toContain(excluded);
     }
-  });
-
-  test('detects Typst document language from balanced #set text(...) tokens only', () => {
-    expect(
-      detectTypstLanguage(
-        '// #set text(lang: "fr")\n#set text(font: ("Foo", "Bar"), /* lang: "es", */ lang: "de", region: "CH")',
-      ),
-    ).toBe('de-CH');
-    expect(detectTypstLanguage('#set text(lang: "en")')).toBe('en');
-    expect(
-      detectTypstLanguage('\\#set text(lang: "de")\n= Escaped'),
-    ).toBeUndefined();
-    expect(
-      detectTypstLanguage('/* #set text(lang: "es") */\n= Hello'),
-    ).toBeUndefined();
   });
 
   test('extracts Markdown prose skipping frontmatter, code, URLs, LinkTitle, math, citations, and highlight quotes', () => {
@@ -205,7 +189,13 @@ describe('prose extraction and Typst multi-file word count', () => {
       extractTypstIncludes('typst/main.typ', mainDoc, new Set(files.keys())),
     ).toEqual(['typst/chapters/intro.typ', 'typst/chapters/methods.typ']);
 
-    const fromMain = resolveTypstDocumentFiles('typst/main.typ', files);
+    const includes = new Map(
+      [...files].map(([path, text]) => [
+        path,
+        extractTypstIncludes(path, text, new Set(files.keys())),
+      ]),
+    );
+    const fromMain = resolveTypstDocumentGraph('typst/main.typ', includes);
     expect(fromMain.root).toBe('typst/main.typ');
     expect(fromMain.files).toEqual([
       'typst/main.typ',
@@ -214,14 +204,14 @@ describe('prose extraction and Typst multi-file word count', () => {
       'typst/chapters/methods.typ',
     ]);
 
-    const fromChapter = resolveTypstDocumentFiles(
+    const fromChapter = resolveTypstDocumentGraph(
       'typst/chapters/nested.typ',
-      files,
+      includes,
     );
     expect(fromChapter.root).toBe('typst/main.typ');
     expect(fromChapter.files).toEqual(fromMain.files);
 
-    expect(resolveTypstDocumentFiles('typst/unrelated.typ', files)).toEqual({
+    expect(resolveTypstDocumentGraph('typst/unrelated.typ', includes)).toEqual({
       root: 'typst/unrelated.typ',
       files: ['typst/unrelated.typ'],
     });

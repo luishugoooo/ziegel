@@ -1,22 +1,14 @@
-import { storedAttachmentKindForPath } from '@ziegel/shared';
+import {
+  isLegalFilenameSegment,
+  storedAttachmentKindForPath,
+} from '@ziegel/shared';
 
 export const PROJECT_FILE_PATH = '.ziegel/project.json';
 export const REFERENCES_FILE_PATH = 'references.bib';
 
 const roots = new Set(['notes', 'sources', 'typst']);
-const windowsDevice =
-  /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
-
 export function isLogicalName(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    !/[<>:"/\\|?*\p{Cc}\p{Cs}]/u.test(value) &&
-    !/[. ]$/.test(value) &&
-    !/^\.(?:ziegel-|git$)/i.test(value) &&
-    !windowsDevice.test(value.split('.')[0].trimEnd()) &&
-    new TextEncoder().encode(value).length <= 255
-  );
+  return isLegalFilenameSegment(value);
 }
 
 export function isManifestRoot(name: string): boolean {

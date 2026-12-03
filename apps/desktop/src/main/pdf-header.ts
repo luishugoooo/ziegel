@@ -1,11 +1,10 @@
 import { open } from 'node:fs/promises';
+import { hasPdfMagic, pdfHeaderBytes } from '@ziegel/shared/identifiers';
 
-const magic = Buffer.from('%PDF-');
-export const pdfHeaderBytes = 1024;
 export const maxPdfBytes = 100 * 1024 * 1024;
 
 export function hasPdfHeader(buffer: Buffer): boolean {
-  return buffer.subarray(0, pdfHeaderBytes).includes(magic);
+  return hasPdfMagic(buffer);
 }
 
 export async function verifyPdfHeader(path: string): Promise<void> {

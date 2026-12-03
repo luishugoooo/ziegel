@@ -6,6 +6,7 @@ import type {
   VisualCitationNode,
   VisualSimilarityEdge,
 } from '@ziegel/shared';
+import { authorSortKey } from '@ziegel/shared';
 import {
   forceCollide,
   forceLink,
@@ -96,7 +97,7 @@ function extractDisplaySurname(raw: string): string {
 
 export function formatShortLabel(node: VisualCitationNode): string {
   const first = node.authors[0];
-  const rawSurname = first?.literal || first?.last || '';
+  const rawSurname = authorSortKey(first);
   const surname = extractDisplaySurname(rawSurname);
   const lead = surname
     ? surname.length > 18

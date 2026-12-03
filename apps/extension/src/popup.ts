@@ -2,9 +2,10 @@ import type {
   ConnectorImportPayload,
   ConnectorMatchResponse,
   ConnectorStatusResponse,
-} from '@ziegel/shared';
+} from '@ziegel/shared/core';
+import { authorSortKey } from '@ziegel/shared/core';
+import { buildSourceLink } from '@ziegel/shared/ziegel-links';
 import { extensionApi, isFirefoxExtension } from './browser';
-import { buildSavedSourceHref } from './deep-link';
 import { pageFromUrl } from './extractor-fallback';
 import { type PageDetection, sendPopupMessage } from './messages';
 import {
@@ -170,7 +171,7 @@ pairingForm.addEventListener('submit', async (event) => {
     await ext.storage.local.set({ token });
     settings = { ...settings, token };
     await refreshStatus();
-    if (status?.authRequired && !status.authenticated) {
+    if (status && !status.authenticated) {
       setError(pairingError, 'Invalid pairing token. Check Ziegel Settings.');
     }
   } catch {
@@ -202,9 +203,7 @@ function showPage(detection: PageDetection): void {
   titleInput.value = source.title;
   sourceTitle.textContent = source.title;
   sourceTitle.title = source.title;
-  const authors = source.authors
-    ?.map((author) => author.literal ?? author.last)
-    .join(', ');
+  const authors = source.authors?.map(authorSortKey).join(', ');
   const details = [authors, source.year, source.venue]
     .filter(Boolean)
     .join(' · ');
@@ -311,7 +310,7 @@ async function refreshStatus(): Promise<void> {
     () => undefined,
   );
   status = response && 'ok' in response ? response : undefined;
-  const needsPairing = Boolean(status?.authRequired && !status.authenticated);
+  const needsPairing = Boolean(status && !status.authenticated);
   updateConnection(Boolean(status) && !needsPairing);
   loading.hidden = true;
   settingsToggle.disabled = false;
@@ -483,7 +482,9 @@ sourceForm.addEventListener('submit', async (event) => {
   }).catch(() => undefined);
   if (result?.ok) {
     saveState = 'saved';
-    saved.href = buildSavedSourceHref(result.source.id, result.projectId);
+    saved.href = buildSourceLink(result.source.id, {
+      projectId: result.projectId,
+    });
     const pdfUnavailable = wantsPdf && result.attachedKind === null;
     const snapshotUnavailable = wantsSnapshot && result.attachedKind === null;
     if (pdfUnavailable && !page.isDirectPdf) {
@@ -540,7 +541,9 @@ snapshotFallback.addEventListener('click', async () => {
   fallbackBusy = false;
   if (result?.ok && result.attachedKind) {
     fallbackPayload = undefined;
-    saved.href = buildSavedSourceHref(result.source.id, result.projectId);
+    saved.href = buildSourceLink(result.source.id, {
+      projectId: result.projectId,
+    });
     const label = saved.querySelector('span');
     if (label)
       label.textContent =

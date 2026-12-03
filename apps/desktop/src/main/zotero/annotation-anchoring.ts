@@ -2,20 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   type AttachmentKind,
-  convertZoteroInkPaths,
-  convertZoteroPdfRects,
   type EpubHighlightAnchor,
   type HighlightAnchor,
   isValidSourceHighlight,
-  mapZoteroColor,
   type PdfHighlightAnchor,
-  type PdfPageBox,
   type SnapshotHighlightAnchor,
   type SourceHighlight,
-  strokesBoundingBox,
   type TextQuoteAnchor,
 } from '@ziegel/shared';
 import { forEachEpubSectionText } from '../publications/epub-parser';
+import {
+  convertZoteroInkPaths,
+  convertZoteroPdfRects,
+  mapZoteroColor,
+  type PdfPageBox,
+  strokesBoundingBox,
+} from './annotation-geometry';
 import type { ZoteroRawAnnotation } from './zotero-reader';
 
 interface ParsedAnnotationPosition {

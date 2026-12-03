@@ -1,7 +1,7 @@
 import {
   type AttachmentImportResult,
+  type BibliographicFields,
   type DuplicateMatch,
-  type GraphImportPayload,
   LOCAL_READ_KEY,
   type NoscoBBox,
   type NoscoBibItem,
@@ -73,6 +73,7 @@ function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.pmid === after.pmid &&
     before.pmcid === after.pmcid &&
     before.isbn === after.isbn &&
+    before.openAlexId === after.openAlexId &&
     before.attachment?.path === after.attachment?.path &&
     before.attachment?.sha256 === after.attachment?.sha256 &&
     before.collectionIds.length === after.collectionIds.length &&
@@ -82,10 +83,12 @@ function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.authors.length === after.authors.length &&
     before.authors.every((author, index) => {
       const other = after.authors[index];
+      if (author.kind === 'org')
+        return other.kind === 'org' && author.name === other.name;
       return (
+        other.kind === 'person' &&
         author.first === other.first &&
-        author.last === other.last &&
-        author.literal === other.literal
+        author.last === other.last
       );
     })
   );
@@ -1670,7 +1673,7 @@ class Workbench {
   }
 
   async promoteGraphNode(
-    payload: GraphImportPayload,
+    payload: BibliographicFields,
   ): Promise<PromoteGraphNodeResult | null> {
     const projectId = this.snapshot?.project.meta.id;
     if (!projectId || !this.noscoFullAvailable) return null;

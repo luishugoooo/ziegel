@@ -60,7 +60,7 @@ const sampleSources: SourceItem[] = [
     citekey: 'smith2021',
     type: 'article',
     title: 'Situated Cognition and Learning',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     year: 2021,
     collectionIds: [],
     tags: [],

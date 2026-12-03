@@ -62,7 +62,7 @@ function makeSnapshot(): ProjectSnapshot {
           citekey: 'smith2024',
           type: 'article-journal',
           title: 'Smith 2024',
-          authors: [{ first: 'Ada', last: 'Smith' }],
+          authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
           year: 2024,
           attachment: {
             kind: 'pdf',
@@ -380,34 +380,6 @@ describe('workspace-layout persistence', () => {
     expect(loaded?.panes[1].tabs[0].dirty).toBe(false);
     expect(loaded?.panes[2].activeId).toBe('typst:typst/main.typ');
     expect(loaded?.nextPaneSeq).toBe(4);
-  });
-
-  test('restores legacy PDF tabs in place as reader tabs', () => {
-    const snapshot = makeSnapshot();
-    localStorage.setItem(
-      `ziegel:workspace:v2:${snapshot.project.meta.id}`,
-      JSON.stringify({
-        focusedPaneId: 'pane-1',
-        panes: [
-          {
-            id: 'pane-1',
-            activeId: 'pdf:src-1',
-            weight: 1,
-            tabs: [
-              { kind: 'library' },
-              { kind: 'pdf', sourceId: 'src-1', preview: true },
-            ],
-          },
-        ],
-      }),
-    );
-    const pane = loadWorkspaceLayout(snapshot)?.panes[0];
-    expect(pane?.activeId).toBe('reader:src-1');
-    expect(pane?.tabs[1]).toMatchObject({
-      kind: 'reader',
-      sourceId: 'src-1',
-      preview: true,
-    });
   });
 
   test('preserves intentionally saved empty splits and their focus on reload', () => {

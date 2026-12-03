@@ -1,7 +1,9 @@
 import {
+  authorSortKey,
+  formatAuthorName,
   type HighlightColor,
   type NoteLinkReference,
-  parseZiegelLink,
+  parseZiegelUrl,
   type SourceItem,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
@@ -90,15 +92,7 @@ export function highlightColors(sources: SourceItem[]) {
 }
 
 export function byline(source: SourceItem) {
-  return [
-    source.authors
-      .map(
-        ({ literal, first, last }) =>
-          literal || [first, last].filter(Boolean).join(' '),
-      )
-      .join(', '),
-    source.year,
-  ]
+  return [source.authors.map(formatAuthorName).join(', '), source.year]
     .filter(Boolean)
     .join(' · ');
 }
@@ -106,7 +100,7 @@ export function byline(source: SourceItem) {
 export type NotePageLabels = ReadonlyMap<string, readonly string[] | null>;
 
 export function pageLabel(
-  link: NonNullable<ReturnType<typeof parseZiegelLink>>,
+  link: NonNullable<ReturnType<typeof parseZiegelUrl>>,
   sources: SourceItem[],
   linkedSourceId?: string,
   pageLabels?: NotePageLabels,
@@ -132,7 +126,7 @@ export function pageLabel(
         : `PDF page ${page}`;
   if (!source || source.id === linkedSourceId) return location;
   const name = source.authors[0];
-  const reference = [name?.literal || name?.last, source.year]
+  const reference = [authorSortKey(name), source.year]
     .filter(Boolean)
     .join(' ');
   return reference ? `${reference}, ${location}` : location;
@@ -459,7 +453,7 @@ function createNoteParser(
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
-    const link = parseZiegelLink(url);
+    const link = parseZiegelUrl(url);
     if (!link) return '';
     if (onOrphanLink?.()) {
       return '<span class="note-orphan-label">Highlight removed</span>';
@@ -546,7 +540,7 @@ function createNoteParser(
         tokenizer(src) {
           const link = src.matchAll(pageLinks).next().value;
           const url = link?.[2];
-          if (link?.index === 0 && url && parseZiegelLink(url)) {
+          if (link?.index === 0 && url && parseZiegelUrl(url)) {
             return { type: 'ziegel-page', raw: link[0], url };
           }
         },

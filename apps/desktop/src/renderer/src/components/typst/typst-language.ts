@@ -12,6 +12,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view';
 import type { SourceItem, TypstDiagnostic } from '@ziegel/shared';
+import { authorSortKey } from '@ziegel/shared';
 
 const referenceKey = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u;
 const wordCharacter = /[\p{L}\p{N}_]/u;
@@ -582,7 +583,7 @@ function fuzzy(query: string, field: string) {
 }
 
 export function referenceAuthors(source: SourceItem) {
-  return source.authors.map(({ last, literal }) => literal || last).join(', ');
+  return source.authors.map(authorSortKey).join(', ');
 }
 
 export function rankSources(sources: SourceItem[], term: string) {

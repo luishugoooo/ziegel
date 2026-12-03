@@ -1,4 +1,3 @@
-import type { ProjectData } from '@ziegel/shared';
 import { type FileRevisionAuthor, projectMetadata } from '@ziegel/sync-core';
 import type { ProjectMutationObserver } from '../project-events';
 import type { ProjectManager } from '../project-manager';
@@ -91,7 +90,6 @@ export function installLocalSync(
     async start(
       storage: DiskSyncStorage,
       config: DiskSyncConfig,
-      _data: ProjectData,
       bootstrapAuthorId?: string,
     ) {
       const session = await LocalSyncSession.bootstrapFromDisk(

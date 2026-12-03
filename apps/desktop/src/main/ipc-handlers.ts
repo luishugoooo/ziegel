@@ -791,23 +791,7 @@ export function registerIpcHandlers(
             'Citation graph requires Nosco with fulltext models installed.',
           );
         }
-        const knownSourceId = await citationEnrichment.findPromotedSourceId(
-          input.projectId,
-          input.payload.openAlexId,
-        );
-        return projects.promoteGraphSource(
-          input,
-          knownSourceId,
-          input.payload.openAlexId
-            ? (projectRoot, source) =>
-                citationEnrichment.recordPromotedAlias(
-                  input.projectId,
-                  source.id,
-                  input.payload.openAlexId,
-                  projectRoot,
-                )
-            : undefined,
-        );
+        return projects.promoteGraphSource(input);
       },
       search: (query, zones) => semanticIndex.search(query, zones),
       checkEmbeddings: () => embeddingIndex.checkAvailability(),

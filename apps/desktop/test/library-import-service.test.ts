@@ -384,3 +384,40 @@ describe('LibraryImportService', () => {
     }
   });
 });
+
+test('keeps managed import projects undiscoverable until their batch commits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ziegel-import-stage-'));
+  const manager = new ProjectManager({
+    registryDir: root,
+    getProjectsDir: () => join(root, 'projects'),
+  });
+  try {
+    const staged = await manager.stageManagedImportProject('Imported library');
+    expect(await manager.listRecentProjects()).toEqual([]);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      manager.bulkImportIntoProject(
+        staged.id,
+        { collections: [], sources: [] },
+        {
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow('Import cancelled.');
+    await manager.discardManagedImportProject(staged.id);
+    expect(await manager.listRecentProjects()).toEqual([]);
+
+    const next = await manager.stageManagedImportProject('Imported library');
+    const result = await manager.bulkImportIntoProject(next.id, {
+      collections: [],
+      sources: [],
+    });
+    expect(result.projectPath).not.toBe(next.path);
+    expect(await manager.listRecentProjects()).toMatchObject([
+      { id: next.id, path: result.projectPath },
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -292,7 +292,7 @@ describe('per-file edit history & restore (desktop main)', () => {
       const source = await manager.addSource({
         localFilePath,
         title: 'Situated Cognition',
-        authors: [{ first: 'John', last: 'Brown' }],
+        authors: [{ kind: 'person', first: 'John', last: 'Brown' }],
         year: '1989',
       });
       const { path: notePath } = await manager.ensureLinkedNote(source.id);

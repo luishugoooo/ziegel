@@ -347,9 +347,7 @@ export function reorderTabIndex(
 
 interface PersistedPane {
   id: string;
-  tabs: Array<
-    (Tab | { kind: 'pdf'; sourceId: string }) & { preview?: boolean }
-  >;
+  tabs: Array<Tab & { preview?: boolean }>;
   activeId: string | null;
   weight: number;
 }
@@ -439,13 +437,9 @@ export function loadWorkspaceLayout(
             ('filePath' in entry && typeof entry.filePath !== 'string')
           )
             continue;
-          const restored =
-            entry.kind === 'pdf'
-              ? { ...entry, kind: 'reader' as const }
-              : entry;
-          const id = tabId(restored);
+          const id = tabId(entry);
           const tab = tabsById.get(id);
-          if (!tab || tab.kind !== restored.kind || seen.has(id)) continue;
+          if (!tab || tab.kind !== entry.kind || seen.has(id)) continue;
           seen.add(id);
           tabs.push({
             ...tab,
@@ -456,9 +450,7 @@ export function loadWorkspaceLayout(
         }
       }
       const activeId =
-        typeof saved?.activeId === 'string'
-          ? saved.activeId.replace(/^pdf:/, 'reader:')
-          : undefined;
+        typeof saved?.activeId === 'string' ? saved.activeId : undefined;
       return {
         tabs,
         activeId:

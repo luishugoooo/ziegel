@@ -1,3 +1,4 @@
+import { authorSortKey } from './authors.js';
 import type { SourceAuthor } from './types.js';
 
 const stopwords = new Set(['the', 'a', 'an', 'on', 'of', 'in', 'for', 'to']);
@@ -50,8 +51,7 @@ export function generateCitekey(
   existingKeys?: Iterable<string>,
 ): string {
   const author = source.authors?.[0];
-  const surname =
-    sanitizeCitekey(author?.literal || author?.last || '') || 'anon';
+  const surname = sanitizeCitekey(authorSortKey(author)) || 'anon';
   const year = source.year?.match(/\b\d{4}\b/)?.[0] ?? '';
   const words = fold(source.title ?? '').match(/[a-z0-9]+/g) ?? [];
   const titleWord =

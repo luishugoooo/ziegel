@@ -284,10 +284,6 @@ export function extractProseSpans(doc: string, mode: ProseMode): TextSpan[] {
     : extractMarkdownProseSpans(doc);
 }
 
-export function detectTypstLanguage(doc: string): string | undefined {
-  return detectTypstLanguageFromTokens(collectTypstTokens(doc).tokens);
-}
-
 export function extractTypstIncludes(
   filePath: string,
   doc: string,
@@ -376,17 +372,6 @@ export function resolveTypstDocumentGraph(
   if (!visited.has(currentPath)) files.push(currentPath);
 
   return { root, files };
-}
-
-export function resolveTypstDocumentFiles(
-  currentPath: string,
-  filesByPath: ReadonlyMap<string, string>,
-): { root: string; files: string[] } {
-  const includesByPath = new Map<string, string[]>();
-  for (const [path, content] of filesByPath) {
-    includesByPath.set(path, extractTypstIncludes(path, content));
-  }
-  return resolveTypstDocumentGraph(currentPath, includesByPath);
 }
 
 const CJK_RE =

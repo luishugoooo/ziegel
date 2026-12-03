@@ -1,46 +1,38 @@
+import { normalizeOpenAlexId, sourceIdentifiers } from './identifiers.js';
 import {
   createDocumentBibResolver,
-  isBookCompatibleIsbnMatch,
   type NoscoBBox,
   type NoscoBibItem,
   noscoBibItemToSourceFields,
   paragraphs,
   rootSections,
   type SemanticPdfIndex,
-  sourceIdentifiers,
 } from './nosco.js';
 import {
   firstAuthorKey,
   firstAuthorMatches,
-  isCorruptedOrPlaceholderTitle,
   normalizeTitle,
   titleSimilarity,
 } from './title-matching.js';
-import type { SourceAuthor, SourceItem, SourceType } from './types.js';
+import type {
+  BibliographicFields,
+  SourceAuthor,
+  SourceItem,
+  SourceType,
+} from './types.js';
+import {
+  canonicalAliases,
+  extractStrongIds,
+  hasConflictingStrongIds,
+  hasUsableTitle,
+  isBookCompatibleIsbnMatch,
+  type StrongIds,
+  WorkMatcherIndex,
+  yearsCompatible,
+} from './work-matching.js';
 
 export type CitationOrigin = 'local' | 'openalex';
 export type ExternalPaperRole = 'prior' | 'derivative' | 'both';
-
-export interface GraphImportPayload {
-  title: string;
-  authors?: SourceAuthor[];
-  year?: string;
-  venue?: string;
-  type?: SourceType;
-  doi?: string;
-  arxivId?: string;
-  pmid?: string;
-  pmcid?: string;
-  isbn?: string;
-  volume?: string;
-  issue?: string;
-  pages?: string;
-  publisher?: string;
-  abstract?: string;
-  url?: string;
-  pdfUrl?: string;
-  openAlexId?: string;
-}
 
 export interface ProjectGraphNode {
   kind: 'project';
@@ -66,27 +58,18 @@ export interface ProjectGraphNode {
   globalCitedByCount?: number;
 }
 
-export interface ExternalGraphNode {
+export interface ExternalGraphNode extends BibliographicFields {
   kind: 'external';
   id: string;
-  title: string;
   authors: SourceAuthor[];
-  year?: string;
-  venue?: string;
-  doi?: string;
-  arxivId?: string;
-  pmid?: string;
-  pmcid?: string;
-  isbn?: string;
-  url?: string;
-  openAlexId?: string;
   oaPdfUrl?: string;
   role: ExternalPaperRole;
   citedByProjectIds: string[];
   citesProjectIds: string[];
   globalCitedByCount?: number;
-  importPayload: GraphImportPayload;
+  importPayload: BibliographicFields & { pdfUrl?: string };
   aliases: string[];
+  bibKeys?: string[];
 }
 
 export type VisualCitationNode = ProjectGraphNode | ExternalGraphNode;
@@ -121,22 +104,9 @@ export interface VisualCitationContext {
   bboxes?: NoscoBBox[];
 }
 
-export interface EnrichedWorkFact {
+export interface EnrichedWorkFact extends BibliographicFields {
   openAlexId: string;
-  title: string;
   authors: SourceAuthor[];
-  year?: string;
-  venue?: string;
-  type?: SourceType;
-  doi?: string;
-  arxivId?: string;
-  pmid?: string;
-  pmcid?: string;
-  volume?: string;
-  issue?: string;
-  pages?: string;
-  publisher?: string;
-  url?: string;
   oaPdfUrl?: string;
   citedByCount?: number;
   referencedWorkIds: string[];
@@ -163,7 +133,6 @@ export interface CitationEnrichmentCache {
     { openAlexId: string | null; resolvedAt: string }
   >;
   discoveries: Record<string, CitationDiscoveryRecord>;
-  sourceAliases: Record<string, string>;
   lastEnrichedAt?: string;
 }
 
@@ -174,18 +143,7 @@ export function createEmptyEnrichmentCache(): CitationEnrichmentCache {
     sourceResolutions: {},
     bibResolutions: {},
     discoveries: {},
-    sourceAliases: {},
   };
-}
-
-export function normalizeOpenAlexId(value?: string | null): string | undefined {
-  if (!value) return undefined;
-  const trimmed = value.trim();
-  const match =
-    /^(?:https?:\/\/(?:api\.)?openalex\.org\/(?:works\/)?)?(W\d+)$/i.exec(
-      trimmed,
-    );
-  return match ? match[1].toUpperCase() : undefined;
 }
 
 export function sourceEnrichmentFingerprint(
@@ -213,114 +171,24 @@ function fnv1aHex(value: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-interface StrongIds {
-  DOI?: string;
-  arXiv?: string;
-  PMID?: string;
-  PMCID?: string;
-  ISBN?: string;
-  openAlex?: string;
-}
-
-function extractStrongIds(
-  item: Partial<SourceItem>,
-  openAlexId?: string,
-): StrongIds {
-  const base = sourceIdentifiers(item);
-  return {
-    ...base,
-    openAlex: normalizeOpenAlexId(openAlexId),
-  };
-}
-
-function hasConflictingStrongIds(left: StrongIds, right: StrongIds): boolean {
-  for (const key of ['DOI', 'arXiv', 'PMID', 'PMCID', 'openAlex'] as const) {
-    if (left[key] && right[key] && left[key] !== right[key]) return true;
-  }
-  return false;
-}
-
-function canonicalAliases(
-  item: Partial<SourceItem>,
-  openAlexId?: string,
-): string[] {
-  const ids = extractStrongIds(item, openAlexId);
-  const aliases: string[] = [];
-  if (ids.DOI) aliases.push(`doi:${ids.DOI}`);
-  if (ids.arXiv) aliases.push(`arxiv:${ids.arXiv}`);
-  if (ids.PMID) aliases.push(`pmid:${ids.PMID}`);
-  if (ids.PMCID) aliases.push(`pmcid:${ids.PMCID}`);
-  if (ids.openAlex) aliases.push(`openalex:${ids.openAlex}`);
-  if (ids.ISBN && (!item.type || item.type === 'book')) {
-    aliases.push(`isbn:${ids.ISBN}`);
-  }
-  return aliases;
-}
-
-function hasUsableTitle(title?: string): boolean {
-  const trimmed = title?.trim();
-  if (!trimmed || trimmed.length < 4) return false;
-  return !isCorruptedOrPlaceholderTitle(trimmed);
-}
-
-function yearsCompatible(a?: string, b?: string): boolean {
-  if (!a || !b) return true;
-  const na = Number(a);
-  const nb = Number(b);
-  return Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) <= 1;
-}
-
-function pushToMap<T>(map: Map<string, T[]>, key: string | undefined, item: T) {
-  if (!key) return;
-  const list = map.get(key);
-  if (list) list.push(item);
-  else map.set(key, [item]);
-}
-
-interface SourceLookup {
-  byDoi: Map<string, SourceItem[]>;
-  byArxiv: Map<string, SourceItem[]>;
-  byPmid: Map<string, SourceItem[]>;
-  byPmcid: Map<string, SourceItem[]>;
-  byIsbn: Map<string, SourceItem[]>;
-  byOpenAlex: Map<string, SourceItem[]>;
-  byFirstAuthor: Map<string, SourceItem[]>;
-  idsBySource: Map<string, StrongIds>;
+function pushToMap<T>(map: Map<string, T[]>, key: string, value: T) {
+  const values = map.get(key);
+  if (values) values.push(value);
+  else map.set(key, [value]);
 }
 
 function buildSourceLookup(
   sources: SourceItem[],
-  sourceOpenAlexIds: Map<string, string>,
-): SourceLookup {
-  const byDoi = new Map<string, SourceItem[]>();
-  const byArxiv = new Map<string, SourceItem[]>();
-  const byPmid = new Map<string, SourceItem[]>();
-  const byPmcid = new Map<string, SourceItem[]>();
-  const byIsbn = new Map<string, SourceItem[]>();
-  const byOpenAlex = new Map<string, SourceItem[]>();
-  const byFirstAuthor = new Map<string, SourceItem[]>();
-  const idsBySource = new Map<string, StrongIds>();
-  for (const source of sources) {
-    const ids = extractStrongIds(source, sourceOpenAlexIds.get(source.id));
-    idsBySource.set(source.id, ids);
-    pushToMap(byDoi, ids.DOI, source);
-    pushToMap(byArxiv, ids.arXiv, source);
-    pushToMap(byPmid, ids.PMID, source);
-    pushToMap(byPmcid, ids.PMCID, source);
-    pushToMap(byIsbn, ids.ISBN, source);
-    pushToMap(byOpenAlex, ids.openAlex, source);
-    pushToMap(byFirstAuthor, firstAuthorKey(source.authors), source);
-  }
-  return {
-    byDoi,
-    byArxiv,
-    byPmid,
-    byPmcid,
-    byIsbn,
-    byOpenAlex,
-    byFirstAuthor,
-    idsBySource,
-  };
+  openAlexIds: Map<string, string>,
+) {
+  const index = new WorkMatcherIndex<SourceItem>();
+  for (const source of sources)
+    index.add(
+      source,
+      source,
+      extractStrongIds(source, openAlexIds.get(source.id)),
+    );
+  return index;
 }
 
 function pickBestSourceCandidate(
@@ -346,64 +214,19 @@ function pickBestSourceCandidate(
 }
 
 function matchCandidateToProjectSource(
-  candidate: Partial<SourceItem>,
+  candidate: BibliographicFields,
   openAlexId: string | undefined,
-  lookup: SourceLookup,
+  lookup: WorkMatcherIndex<SourceItem>,
 ): SourceItem | undefined {
   const ids = extractStrongIds(candidate, openAlexId);
-  const exact =
-    (ids.openAlex
-      ? pickBestSourceCandidate(candidate, lookup.byOpenAlex.get(ids.openAlex))
-      : undefined) ??
-    (ids.DOI
-      ? pickBestSourceCandidate(candidate, lookup.byDoi.get(ids.DOI))
-      : undefined) ??
-    (ids.arXiv
-      ? pickBestSourceCandidate(candidate, lookup.byArxiv.get(ids.arXiv))
-      : undefined) ??
-    (ids.PMID
-      ? pickBestSourceCandidate(candidate, lookup.byPmid.get(ids.PMID))
-      : undefined) ??
-    (ids.PMCID
-      ? pickBestSourceCandidate(candidate, lookup.byPmcid.get(ids.PMCID))
-      : undefined) ??
-    (ids.ISBN
-      ? pickBestSourceCandidate(
-          candidate,
-          lookup.byIsbn
-            .get(ids.ISBN)
-            ?.filter((src) => isBookCompatibleIsbnMatch(candidate, src)),
-        )
-      : undefined);
-  if (exact) return exact;
-
-  if (!hasUsableTitle(candidate.title)) return undefined;
-  const author = firstAuthorKey(candidate.authors);
-  if (!author) return undefined;
-  const pool = lookup.byFirstAuthor.get(author);
-  if (!pool?.length) return undefined;
-
-  let best: SourceItem | undefined;
-  let bestSim = 0;
-  let matchCount = 0;
-  for (const source of pool) {
-    const srcIds = lookup.idsBySource.get(source.id);
-    if (srcIds && hasConflictingStrongIds(ids, srcIds)) continue;
-    if (!firstAuthorMatches(candidate.authors, source.authors)) continue;
-    if (!yearsCompatible(candidate.year, source.year)) continue;
-    const sim = titleSimilarity(candidate.title ?? '', source.title);
-    if (sim < 0.86) continue;
-    matchCount++;
-    if (sim > bestSim) {
-      bestSim = sim;
-      best = source;
-    }
-  }
-  return matchCount === 1 ? best : undefined;
+  const exact = lookup.exact(candidate, ids)[0]?.matches;
+  if (exact) return pickBestSourceCandidate(candidate, exact);
+  const matches = lookup.fuzzy(candidate, ids);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 interface ExternalCluster {
-  fields: GraphImportPayload;
+  fields: BibliographicFields & { pdfUrl?: string };
   ids: StrongIds;
   aliases: Set<string>;
   citedByProjectIds: Set<string>;
@@ -413,11 +236,13 @@ interface ExternalCluster {
 }
 
 function mergePayloadFields(
-  target: GraphImportPayload,
-  incoming: GraphImportPayload,
+  target: BibliographicFields & { pdfUrl?: string },
+  incoming: BibliographicFields & { pdfUrl?: string },
   preferIncoming = false,
 ) {
-  const pick = <K extends keyof GraphImportPayload>(key: K) => {
+  const pick = <K extends keyof (BibliographicFields & { pdfUrl?: string })>(
+    key: K,
+  ) => {
     const next = incoming[key];
     const curr = target[key];
     if (next === undefined) return;
@@ -459,7 +284,9 @@ function mergePayloadFields(
   pick('openAlexId');
 }
 
-function bibItemToImportPayload(bib: NoscoBibItem): GraphImportPayload {
+function bibItemToImportPayload(
+  bib: NoscoBibItem,
+): BibliographicFields & { pdfUrl?: string } {
   const fields = noscoBibItemToSourceFields(
     bib,
     bib.raw_citation?.trim() || 'Untitled reference',
@@ -483,29 +310,25 @@ function bibItemToImportPayload(bib: NoscoBibItem): GraphImportPayload {
   };
 }
 
-function workFactToImportPayload(fact: EnrichedWorkFact): GraphImportPayload {
+function workFactToImportPayload(
+  fact: EnrichedWorkFact,
+): ExternalGraphNode['importPayload'] {
+  const {
+    oaPdfUrl,
+    citedByCount: _count,
+    referencedWorkIds: _refs,
+    fetchedAt: _date,
+    ...fields
+  } = fact;
   return {
-    title: fact.title,
-    authors: fact.authors.length ? fact.authors : undefined,
-    year: fact.year,
-    venue: fact.venue,
-    type: fact.type,
-    doi: fact.doi,
-    arxivId: fact.arxivId,
-    pmid: fact.pmid,
-    pmcid: fact.pmcid,
-    volume: fact.volume,
-    issue: fact.issue,
-    pages: fact.pages,
-    publisher: fact.publisher,
-    url: fact.url,
-    pdfUrl: fact.oaPdfUrl,
-    openAlexId: fact.openAlexId,
+    ...fields,
+    authors: fields.authors.length ? fields.authors : undefined,
+    pdfUrl: oaPdfUrl,
   };
 }
 
 function canonicalIdFromFields(
-  fields: GraphImportPayload,
+  fields: BibliographicFields & { pdfUrl?: string },
   ids: StrongIds,
 ): string {
   if (ids.DOI) return `ext:doi:${ids.DOI}`;
@@ -531,14 +354,13 @@ function resolvedProjectOpenAlexIds(
   cache?: CitationEnrichmentCache | null,
 ): Map<string, string> {
   const map = new Map<string, string>();
-  if (!cache) return map;
   for (const source of sources) {
-    const alias = normalizeOpenAlexId(cache.sourceAliases[source.id]);
+    const alias = normalizeOpenAlexId(source.openAlexId);
     if (alias) {
       map.set(source.id, alias);
       continue;
     }
-    const res = cache.sourceResolutions[source.id];
+    const res = cache?.sourceResolutions[source.id];
     if (
       res?.openAlexId &&
       res.fingerprint === sourceEnrichmentFingerprint(source)
@@ -550,144 +372,93 @@ function resolvedProjectOpenAlexIds(
   return map;
 }
 
-class ExternalClusterIndex {
-  readonly clusters: ExternalCluster[] = [];
-  private readonly byAlias = new Map<string, ExternalCluster[]>();
-  private readonly byFirstAuthor = new Map<string, ExternalCluster[]>();
+interface ExternalWork extends ExternalCluster {
+  preferred?: boolean;
+  bibKeys: Set<string>;
+}
 
-  reindex(cluster: ExternalCluster) {
-    this.indexCluster(cluster);
-  }
-
-  private indexCluster(cluster: ExternalCluster) {
-    for (const alias of cluster.aliases) {
-      const bucket = this.byAlias.get(alias);
-      if (!bucket) this.byAlias.set(alias, [cluster]);
-      else if (!bucket.includes(cluster)) bucket.push(cluster);
-    }
-    const author = firstAuthorKey(cluster.fields.authors);
-    if (author) {
-      const bucket = this.byFirstAuthor.get(author);
-      if (!bucket) this.byFirstAuthor.set(author, [cluster]);
-      else if (!bucket.includes(cluster)) bucket.push(cluster);
-    }
-  }
-
-  find(
-    payload: GraphImportPayload,
-    openAlexId?: string,
-  ): ExternalCluster | undefined {
-    const ids = extractStrongIds(payload, openAlexId);
-    const aliases = canonicalAliases(payload, openAlexId);
-    for (const alias of aliases) {
-      const bucket = this.byAlias.get(alias);
-      if (!bucket?.length) continue;
-      if (alias.startsWith('isbn:')) {
-        const compatible = bucket.find(
-          (c) =>
-            !hasConflictingStrongIds(ids, c.ids) &&
-            isBookCompatibleIsbnMatch(payload, c.fields),
-        );
-        if (compatible) return compatible;
-        continue;
-      }
-      const exact = bucket.find((c) => !hasConflictingStrongIds(ids, c.ids));
-      if (exact) return exact;
-    }
-
-    if (!hasUsableTitle(payload.title)) return undefined;
-    const author = firstAuthorKey(payload.authors);
-    if (!author) return undefined;
-    const pool = this.byFirstAuthor.get(author);
-    if (!pool?.length) return undefined;
-
-    let best: ExternalCluster | undefined;
-    let bestSim = 0;
-    let matchCount = 0;
-    for (const cluster of pool) {
-      if (hasConflictingStrongIds(ids, cluster.ids)) continue;
-      if (!hasUsableTitle(cluster.fields.title)) continue;
-      if (!firstAuthorMatches(payload.authors, cluster.fields.authors))
-        continue;
-      if (!yearsCompatible(payload.year, cluster.fields.year)) continue;
-      const sim = titleSimilarity(payload.title, cluster.fields.title);
-      if (sim < 0.86) continue;
-      matchCount++;
-      if (sim > bestSim) {
-        bestSim = sim;
-        best = cluster;
-      }
-    }
-    return matchCount === 1 ? best : undefined;
-  }
-
-  upsert(
-    payload: GraphImportPayload,
-    options?: {
-      openAlexId?: string;
-      preferIncoming?: boolean;
-      citedByCount?: number;
-      oaPdfUrl?: string;
+function externalWork(
+  payload: BibliographicFields & { pdfUrl?: string },
+  fact?: EnrichedWorkFact,
+): ExternalWork {
+  const originalIds = extractStrongIds(payload);
+  const fields = { ...payload };
+  if (fact) mergePayloadFields(fields, workFactToImportPayload(fact), true);
+  const ids = extractStrongIds(fields);
+  return {
+    fields,
+    ids: {
+      ...originalIds,
+      ...Object.fromEntries(Object.entries(ids).filter(([, id]) => id)),
     },
-  ): ExternalCluster {
-    const oaId = normalizeOpenAlexId(options?.openAlexId ?? payload.openAlexId);
-    const existing = this.find(payload, oaId);
-    if (existing) {
-      mergePayloadFields(existing.fields, payload, options?.preferIncoming);
-      const mergedOa = oaId ?? existing.ids.openAlex;
-      const nextIds = extractStrongIds(existing.fields, mergedOa);
-      existing.ids = {
-        ...((nextIds.DOI ?? existing.ids.DOI)
-          ? { DOI: nextIds.DOI ?? existing.ids.DOI }
-          : {}),
-        ...((nextIds.arXiv ?? existing.ids.arXiv)
-          ? { arXiv: nextIds.arXiv ?? existing.ids.arXiv }
-          : {}),
-        ...((nextIds.PMID ?? existing.ids.PMID)
-          ? { PMID: nextIds.PMID ?? existing.ids.PMID }
-          : {}),
-        ...((nextIds.PMCID ?? existing.ids.PMCID)
-          ? { PMCID: nextIds.PMCID ?? existing.ids.PMCID }
-          : {}),
-        ...((nextIds.ISBN ?? existing.ids.ISBN)
-          ? { ISBN: nextIds.ISBN ?? existing.ids.ISBN }
-          : {}),
-        ...(mergedOa ? { openAlex: mergedOa } : {}),
-      };
-      for (const alias of canonicalAliases(
-        existing.fields,
-        existing.ids.openAlex,
-      )) {
-        existing.aliases.add(alias);
-      }
-      if (options?.citedByCount !== undefined) {
-        existing.globalCitedByCount = options.citedByCount;
-      }
-      if (options?.oaPdfUrl && !existing.oaPdfUrl) {
-        existing.oaPdfUrl = options.oaPdfUrl;
-        existing.fields.pdfUrl ??= options.oaPdfUrl;
-      }
-      this.indexCluster(existing);
-      return existing;
-    }
-    const copy: GraphImportPayload = {
-      ...payload,
-      ...(oaId ? { openAlexId: oaId } : {}),
-    };
-    const ids = extractStrongIds(copy, oaId);
-    const cluster: ExternalCluster = {
-      fields: copy,
-      ids,
-      aliases: new Set(canonicalAliases(copy, oaId)),
-      citedByProjectIds: new Set(),
-      citesProjectIds: new Set(),
-      globalCitedByCount: options?.citedByCount,
-      oaPdfUrl: options?.oaPdfUrl ?? copy.pdfUrl,
-    };
-    this.clusters.push(cluster);
-    this.indexCluster(cluster);
-    return cluster;
+    aliases: new Set([
+      ...canonicalAliases(payload),
+      ...canonicalAliases(fields),
+    ]),
+    bibKeys: new Set([canonicalIdFromFields(payload, originalIds)]),
+    citedByProjectIds: new Set(),
+    citesProjectIds: new Set(),
+    globalCitedByCount: fact?.citedByCount,
+    oaPdfUrl: fact?.oaPdfUrl ?? fields.pdfUrl,
+    preferred: Boolean(fact),
+  };
+}
+
+function mergeExternalWorks(
+  target: ExternalWork,
+  incoming: ExternalWork,
+): void {
+  mergePayloadFields(
+    target.fields,
+    incoming.fields,
+    incoming.preferred && !target.preferred,
+  );
+  for (const [kind, id] of Object.entries(incoming.ids) as Array<
+    [keyof StrongIds, string | undefined]
+  >) {
+    if (id) target.ids[kind] ??= id;
   }
+  for (const alias of incoming.aliases) target.aliases.add(alias);
+  for (const key of incoming.bibKeys) target.bibKeys.add(key);
+  for (const id of incoming.citedByProjectIds) target.citedByProjectIds.add(id);
+  for (const id of incoming.citesProjectIds) target.citesProjectIds.add(id);
+  target.globalCitedByCount ??= incoming.globalCitedByCount;
+  target.oaPdfUrl ??= incoming.oaPdfUrl;
+  target.preferred ||= incoming.preferred;
+}
+
+function clusterExternalWorks(works: ExternalWork[]) {
+  const index = new WorkMatcherIndex<ExternalWork>();
+  const parents = new Map<ExternalWork, ExternalWork>();
+  function root(work: ExternalWork): ExternalWork {
+    const parent = parents.get(work);
+    if (!parent) return work;
+    const representative = root(parent);
+    parents.set(work, representative);
+    return representative;
+  }
+  for (const work of works) index.add(work, work.fields, work.ids);
+  for (const work of works) {
+    const exact = index
+      .exact(work.fields, work.ids)
+      .flatMap(({ matches }) => matches);
+    const matches = new Set(exact.map(root));
+    matches.delete(root(work));
+    if (!matches.size) {
+      const fuzzy = new Set(index.fuzzy(work.fields, work.ids).map(root));
+      fuzzy.delete(root(work));
+      if (fuzzy.size === 1) matches.add([...fuzzy][0]);
+    }
+    for (const candidate of matches) {
+      const left = root(work);
+      const right = root(candidate);
+      if (left === right || hasConflictingStrongIds(left.ids, right.ids))
+        continue;
+      parents.set(right, left);
+      mergeExternalWorks(left, right);
+    }
+  }
+  return { root, clusters: [...new Set(works.map(root))] };
 }
 
 const MAX_SIMILARITY_NEIGHBORS_PER_NODE = 8;
@@ -795,7 +566,7 @@ export function buildVisualCitationGraph(
 ): VisualCitationGraph {
   const sourceOpenAlexIds = resolvedProjectOpenAlexIds(sources, enrichment);
   const lookup = buildSourceLookup(sources, sourceOpenAlexIds);
-  const clusters = new ExternalClusterIndex();
+  const works: ExternalWork[] = [];
 
   // Track raw edges keyed by `from -> to` so repeated mentions or overlapping
   // local+OpenAlex evidence stay deduplicated.
@@ -826,7 +597,7 @@ export function buildVisualCitationGraph(
   // Track cluster references per project source before canonical IDs are finalized.
   const pendingLocalExternalEdges: Array<{
     fromSourceId: string;
-    cluster: ExternalCluster;
+    cluster: ExternalWork;
     mentions: number;
   }> = [];
 
@@ -868,7 +639,15 @@ export function buildVisualCitationGraph(
         }
         continue;
       }
-      const cluster = clusters.upsert(payload);
+      const bibKey = canonicalIdFromFields(payload, extractStrongIds(payload));
+      const resolved = normalizeOpenAlexId(
+        enrichment?.bibResolutions[bibKey]?.openAlexId,
+      );
+      const cluster = externalWork(
+        payload,
+        resolved ? enrichment?.works[resolved] : undefined,
+      );
+      works.push(cluster);
       cluster.citedByProjectIds.add(source.id);
       pendingLocalExternalEdges.push({
         fromSourceId: source.id,
@@ -878,55 +657,14 @@ export function buildVisualCitationGraph(
     }
   }
 
-  // Pass 2: Attach cached OpenAlex enrichments to existing local external clusters,
-  // and reconcile any enriched cluster that now matches a project source.
-  const clusterToProjectId = new Map<ExternalCluster, string>();
-  if (enrichment) {
-    for (const cluster of clusters.clusters) {
-      const prelimId = clusterCanonicalId(cluster);
-      const resolvedOaId =
-        cluster.ids.openAlex ??
-        normalizeOpenAlexId(enrichment.bibResolutions[prelimId]?.openAlexId);
-      if (!resolvedOaId) continue;
-      const fact = enrichment.works[resolvedOaId];
-      if (!fact) continue;
-      const payload = workFactToImportPayload(fact);
-      mergePayloadFields(cluster.fields, payload, true);
-      cluster.ids = {
-        ...cluster.ids,
-        ...extractStrongIds(cluster.fields, resolvedOaId),
-        openAlex: resolvedOaId,
-      };
-      for (const alias of canonicalAliases(cluster.fields, resolvedOaId)) {
-        cluster.aliases.add(alias);
-      }
-      if (fact.citedByCount !== undefined) {
-        cluster.globalCitedByCount = fact.citedByCount;
-      }
-      if (fact.oaPdfUrl) {
-        cluster.oaPdfUrl = fact.oaPdfUrl;
-        cluster.fields.pdfUrl ??= fact.oaPdfUrl;
-      }
-      clusters.reindex(cluster);
-      const matchedProject = matchCandidateToProjectSource(
-        cluster.fields,
-        resolvedOaId,
-        lookup,
-      );
-      if (matchedProject) {
-        clusterToProjectId.set(cluster, matchedProject.id);
-      }
-    }
-  }
-
   // Track OpenAlex-derived edges referencing clusters before final ID assignment.
   const pendingOpenAlexEdges: Array<{
     from:
       | { kind: 'project'; id: string }
-      | { kind: 'cluster'; cluster: ExternalCluster };
+      | { kind: 'cluster'; cluster: ExternalWork };
     to:
       | { kind: 'project'; id: string }
-      | { kind: 'cluster'; cluster: ExternalCluster };
+      | { kind: 'cluster'; cluster: ExternalWork };
   }> = [];
 
   const projectIdByOpenAlex = new Map<string, string>();
@@ -967,12 +705,8 @@ export function buildVisualCitationGraph(
           }
           continue;
         }
-        const cluster = clusters.upsert(refPayload, {
-          openAlexId: refOaId,
-          preferIncoming: true,
-          citedByCount: refFact.citedByCount,
-          oaPdfUrl: refFact.oaPdfUrl,
-        });
+        const cluster = externalWork(refPayload, refFact);
+        works.push(cluster);
         cluster.citedByProjectIds.add(source.id);
         pendingOpenAlexEdges.push({
           from: { kind: 'project', id: source.id },
@@ -1027,12 +761,8 @@ export function buildVisualCitationGraph(
     for (const [candOaId, citedProjectIds] of rankedDerivatives) {
       const fact = enrichment.works[candOaId];
       if (!fact) continue;
-      const cluster = clusters.upsert(workFactToImportPayload(fact), {
-        openAlexId: candOaId,
-        preferIncoming: true,
-        citedByCount: fact.citedByCount,
-        oaPdfUrl: fact.oaPdfUrl,
-      });
+      const cluster = externalWork(workFactToImportPayload(fact), fact);
+      works.push(cluster);
       for (const projId of citedProjectIds) {
         cluster.citesProjectIds.add(projId);
         pendingOpenAlexEdges.push({
@@ -1043,77 +773,29 @@ export function buildVisualCitationGraph(
     }
   }
 
-  // Coalesce external clusters that now match by strong ID or clean enriched
-  // title/author/year (e.g. a local DOI-less bib item matching an enriched
-  // arXiv/OpenAlex cluster), then assign final deterministic IDs.
-  const coalescedIndex = new ExternalClusterIndex();
-  const survivingByOriginal = new Map<ExternalCluster, ExternalCluster>();
-  const orderedForCoalesce = [...clusters.clusters].sort((a, b) => {
-    const scoreA = (a.ids.openAlex ? 2 : 0) + (a.ids.DOI ? 1 : 0);
-    const scoreB = (b.ids.openAlex ? 2 : 0) + (b.ids.DOI ? 1 : 0);
-    return scoreB - scoreA;
-  });
-  for (const cluster of orderedForCoalesce) {
-    if (clusterToProjectId.has(cluster)) continue;
-    const merged = coalescedIndex.upsert(cluster.fields, {
-      openAlexId: cluster.ids.openAlex,
-      preferIncoming: false,
-      citedByCount: cluster.globalCitedByCount,
-      oaPdfUrl: cluster.oaPdfUrl,
-    });
-    for (const alias of cluster.aliases) merged.aliases.add(alias);
-    for (const pid of cluster.citedByProjectIds)
-      merged.citedByProjectIds.add(pid);
-    for (const pid of cluster.citesProjectIds) merged.citesProjectIds.add(pid);
-    if (
-      cluster.globalCitedByCount !== undefined &&
-      merged.globalCitedByCount === undefined
-    ) {
-      merged.globalCitedByCount = cluster.globalCitedByCount;
-    }
-    if (cluster.oaPdfUrl && !merged.oaPdfUrl) {
-      merged.oaPdfUrl = cluster.oaPdfUrl;
-    }
-    coalescedIndex.reindex(merged);
-    survivingByOriginal.set(cluster, merged);
-  }
-
-  const clusterToId = new Map<ExternalCluster, string>();
-  const clusterByFinalId = new Map<string, ExternalCluster>();
-  for (const cluster of coalescedIndex.clusters) {
-    const id = clusterCanonicalId(cluster);
-    const merged = clusterByFinalId.get(id);
-    if (merged) {
-      mergePayloadFields(merged.fields, cluster.fields, false);
-      for (const alias of cluster.aliases) merged.aliases.add(alias);
-      for (const pid of cluster.citedByProjectIds)
-        merged.citedByProjectIds.add(pid);
-      for (const pid of cluster.citesProjectIds)
-        merged.citesProjectIds.add(pid);
-      if (
-        cluster.globalCitedByCount !== undefined &&
-        merged.globalCitedByCount === undefined
-      ) {
-        merged.globalCitedByCount = cluster.globalCitedByCount;
-      }
-      if (cluster.oaPdfUrl && !merged.oaPdfUrl) {
-        merged.oaPdfUrl = cluster.oaPdfUrl;
-      }
-      clusterToId.set(cluster, id);
-    } else {
-      clusterByFinalId.set(id, cluster);
-      clusterToId.set(cluster, id);
-    }
-  }
-  for (const cluster of clusters.clusters) {
-    const reconciledProjectId = clusterToProjectId.get(cluster);
-    if (reconciledProjectId) {
-      clusterToId.set(cluster, reconciledProjectId);
+  const { root, clusters } = clusterExternalWorks(works);
+  const clusterToId = new Map<ExternalWork, string>();
+  const clusterByFinalId = new Map<string, ExternalWork>();
+  for (const cluster of clusters) {
+    const projectSource = matchCandidateToProjectSource(
+      cluster.fields,
+      cluster.ids.openAlex,
+      lookup,
+    );
+    if (projectSource) {
+      clusterToId.set(cluster, projectSource.id);
       continue;
     }
-    const surviving = survivingByOriginal.get(cluster);
-    const finalId = surviving ? clusterToId.get(surviving) : undefined;
-    if (finalId) clusterToId.set(cluster, finalId);
+    const baseId = clusterCanonicalId(cluster);
+    let id = baseId;
+    for (let suffix = 2; clusterByFinalId.has(id); suffix++)
+      id = `${baseId}:${suffix}`;
+    clusterByFinalId.set(id, cluster);
+    clusterToId.set(cluster, id);
+  }
+  for (const work of works) {
+    const id = clusterToId.get(root(work));
+    if (id) clusterToId.set(work, id);
   }
 
   // Finalize pending local & OpenAlex edges involving external nodes.
@@ -1247,6 +929,7 @@ export function buildVisualCitationGraph(
           : {}),
         importPayload: cluster.fields,
         aliases: [...cluster.aliases].sort(),
+        bibKeys: [...cluster.bibKeys].sort(),
       };
     })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -1293,6 +976,14 @@ export function collectVisualCitationContexts(
     const payload = bibItemToImportPayload(bib);
     const bibIds = extractStrongIds(payload);
     if (hasConflictingStrongIds(bibIds, targetIds)) continue;
+    const bibKey = canonicalIdFromFields(payload, bibIds);
+    if (
+      targetNode.kind === 'external' &&
+      targetNode.bibKeys?.includes(bibKey)
+    ) {
+      matchingBibs.add(bib);
+      continue;
+    }
     const bibAliases = canonicalAliases(payload);
     const resolvedOaId = enrichment
       ? normalizeOpenAlexId(

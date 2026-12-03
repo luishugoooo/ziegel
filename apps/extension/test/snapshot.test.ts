@@ -16,7 +16,6 @@ const signal = new AbortController().signal;
 const PNG_MAGIC = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
 ]);
-const JPEG_MAGIC = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 
 function pngBytes(size = PNG_MAGIC.length): Uint8Array {
   const bytes = new Uint8Array(Math.max(size, PNG_MAGIC.length));
@@ -100,12 +99,13 @@ describe('snapshot DOM capture', () => {
     );
     expect(snapshot.assets).toEqual([
       {
-        kind: 'resource',
-        token: 'ZIEGEL_SNAPSHOT_0_0_END',
+        token: expect.stringMatching(/^ZIEGEL_SNAPSHOT_[a-f0-9-]+_0_END$/),
         url: 'https://articles.example.org/paper/figure.png',
       },
     ]);
-    expect(captureDocumentSnapshot(doc, pageUrl)).toEqual(snapshot);
+    expect(captureDocumentSnapshot(doc, pageUrl).assets[0]?.token).not.toBe(
+      snapshot.assets[0]?.token,
+    );
   });
 
   test('extracts a clean news article without dark-mode site chrome, promos, or comment widgets', () => {
@@ -172,8 +172,7 @@ describe('snapshot DOM capture', () => {
     expect(copy.querySelector('[style]')).toBeNull();
     expect(snapshot.assets).toEqual([
       {
-        kind: 'resource',
-        token: 'ZIEGEL_SNAPSHOT_0_0_END',
+        token: expect.stringMatching(/^ZIEGEL_SNAPSHOT_[a-f0-9-]+_0_END$/),
         url: 'https://img.example.org/f_auto,w_1200/summit.jpg',
       },
     ]);
@@ -258,8 +257,7 @@ describe('snapshot DOM capture', () => {
     );
     expect(snapshot.assets).toEqual([
       {
-        kind: 'resource',
-        token: 'ZIEGEL_SNAPSHOT_0_0_END',
+        token: expect.stringMatching(/^ZIEGEL_SNAPSHOT_[a-f0-9-]+_0_END$/),
         url: 'https://upload.wikimedia.org/riemann-440px.jpg',
       },
     ]);
@@ -295,45 +293,10 @@ describe('snapshot DOM capture', () => {
     expect(imgs[0]?.getAttribute('alt')).toBe('Lazy');
     expect(snapshot.assets).toEqual([
       {
-        kind: 'resource',
-        token: 'ZIEGEL_SNAPSHOT_0_0_END',
+        token: expect.stringMatching(/^ZIEGEL_SNAPSHOT_[a-f0-9-]+_0_END$/),
         url: 'https://articles.example.org/lazy-photo.jpg',
       },
     ]);
-  });
-
-  test('isolates fetched stylesheet text that collides with snapshot token names and sniffs raster magic bytes', async () => {
-    const snapshot: DocumentSnapshot = {
-      html: '<!doctype html><html><head><style>ZIEGEL_SNAPSHOT_0_0_END</style></head><body><img src="ZIEGEL_SNAPSHOT_0_1_END" alt="Icon"></body></html>',
-      assets: [
-        {
-          kind: 'stylesheet',
-          token: 'ZIEGEL_SNAPSHOT_0_0_END',
-          url: 'https://articles.example.org/styles/tricky.css',
-        },
-        {
-          kind: 'resource',
-          token: 'ZIEGEL_SNAPSHOT_0_1_END',
-          url: 'https://articles.example.org/styles/icon.png',
-        },
-      ],
-    };
-    const fetchAsset = fetchWith((url) =>
-      url.endsWith('.css')
-        ? new Response(
-            '.literal { content: "ZIEGEL_SNAPSHOT_0_1_END"; background: url(icon.png); }',
-            { headers: { 'Content-Type': 'text/css' } },
-          )
-        : new Response(JPEG_MAGIC, {
-            // Even with generic octet-stream, valid JPEG magic bytes are detected.
-            headers: { 'Content-Type': 'application/octet-stream' },
-          }),
-    );
-    const html = new TextDecoder().decode(
-      await inlineSnapshotAssets(snapshot, signal, fetchAsset),
-    );
-    expect(html).toContain('content: "ZIEGEL_SNAPSHOT_0_1_END"');
-    expect(html).toContain('background: url("data:image/jpeg;base64,');
   });
 });
 

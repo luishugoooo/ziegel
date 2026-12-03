@@ -1,3 +1,4 @@
+import { isLegalFilenameSegment } from './paths.js';
 import type {
   AttachmentKind,
   FreehandStroke,
@@ -24,7 +25,6 @@ const highlightColors = new Set<HighlightColor>([
   'sage',
   'slate',
 ]);
-const windowsDevice = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -93,18 +93,6 @@ export function attachmentLabel(kind: AttachmentKind): string {
   }
 }
 
-export function isLegalAttachmentFilename(name: unknown): name is string {
-  return (
-    typeof name === 'string' &&
-    name.length > 0 &&
-    !/[<>:"/\\|?*\p{Cc}\p{Cs}]/u.test(name) &&
-    !/[. ]$/.test(name) &&
-    !/^\.(?:ziegel-|git$)/i.test(name) &&
-    !windowsDevice.test(name.split('.')[0].trimEnd()) &&
-    new TextEncoder().encode(name).length <= 255
-  );
-}
-
 /**
  * Returns the attachment kind for a stored project-relative path `sources/<file>`.
  * Enforces exactly one legal filename under `sources/` with `.pdf`, `.epub`, or `.html`.
@@ -115,11 +103,7 @@ export function storedAttachmentKindForPath(
   if (typeof path !== 'string' || !path.startsWith('sources/'))
     return undefined;
   const filename = path.slice('sources/'.length);
-  if (
-    !filename ||
-    filename.includes('/') ||
-    !isLegalAttachmentFilename(filename)
-  )
+  if (!filename || filename.includes('/') || !isLegalFilenameSegment(filename))
     return undefined;
   const dot = filename.lastIndexOf('.');
   if (dot <= 0) return undefined;

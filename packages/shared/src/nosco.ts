@@ -1,17 +1,21 @@
+import { WorkMatcherIndex } from './work-matching.js';
+
+export { isBookCompatibleIsbnMatch } from './work-matching.js';
+
+import {
+  authorSortKey,
+  parseSourceAuthor,
+  stripAuthorAffiliations,
+} from './authors.js';
 import {
   extractArxivId,
   extractDoi,
   extractIsbn,
   extractPmcid,
   extractPmid,
-  parseSourceAuthor,
-} from './metadata.js';
-import {
-  firstAuthorKey,
-  firstAuthorMatches,
-  stripAuthorAffiliations,
-  titleSimilarity,
-} from './title-matching.js';
+  sourceIdentifiers,
+} from './identifiers.js';
+import { firstAuthorMatches, titleSimilarity } from './title-matching.js';
 import type {
   DuplicateMatch,
   HighlightRect,
@@ -44,6 +48,7 @@ export interface NoscoDate {
 }
 
 export interface NoscoPerson {
+  organization?: string;
   title?: string;
   first_name?: string;
   middle_name?: string;
@@ -248,6 +253,8 @@ export interface SemanticPdfIndex {
 export function noscoPersonToSourceAuthor(
   person: NoscoPerson,
 ): SourceAuthor | undefined {
+  if (person.organization?.trim())
+    return { kind: 'org', name: person.organization.trim() };
   const first = [
     stripAuthorAffiliations(person.first_name ?? ''),
     stripAuthorAffiliations(person.middle_name ?? ''),
@@ -255,10 +262,11 @@ export function noscoPersonToSourceAuthor(
     .filter(Boolean)
     .join(' ');
   const last = stripAuthorAffiliations(person.last_name ?? '');
-  if (last) return first ? { first, last } : { last };
+  if (last)
+    return first ? { kind: 'person', first, last } : { kind: 'person', last };
   const author = parseSourceAuthor(person.raw_name);
   if (author) return author;
-  if (first) return { last: first };
+  if (first) return { kind: 'person', last: first };
 }
 
 function authorsFrom(people?: NoscoPerson[]): SourceAuthor[] | undefined {
@@ -734,79 +742,6 @@ function typstContent(text: string): string {
   return `#text("${escaped}")`;
 }
 
-export function sourceIdentifiers(source: Partial<SourceItem>) {
-  return {
-    DOI: extractDoi(source.doi ?? '')?.toLowerCase(),
-    arXiv: extractArxivId(source.arxivId ?? '')
-      ?.toLowerCase()
-      .replace(/v\d+$/, ''),
-    PMID: extractPmid(source.pmid ?? '') ?? undefined,
-    PMCID: extractPmcid(source.pmcid ?? '') ?? undefined,
-    ISBN: extractIsbn(source.isbn ?? '') ?? undefined,
-  };
-}
-
-function identifiers(source: Partial<SourceItem>) {
-  return sourceIdentifiers(source);
-}
-
-/**
- * Proceedings volumes and edited collections share one ISBN across distinct
- * chapters/papers. Only allow ISBN-only identity matching when both records
- * represent compatible book-level works (or share a closely matching title).
- */
-export function isBookCompatibleIsbnMatch(
-  left: Partial<SourceItem>,
-  right: Partial<SourceItem>,
-): boolean {
-  const nonBookTypes = new Set([
-    'inproceedings',
-    'incollection',
-    'article',
-    'preprint',
-  ]);
-  const leftIsPart = left.type !== undefined && nonBookTypes.has(left.type);
-  const rightIsPart = right.type !== undefined && nonBookTypes.has(right.type);
-  if (leftIsPart || rightIsPart) {
-    return (
-      Boolean(left.title && right.title) &&
-      titleSimilarity(left.title ?? '', right.title ?? '') >= 0.86
-    );
-  }
-  if (left.title && right.title) {
-    const sim = titleSimilarity(left.title, right.title);
-    if (sim < 0.6) return false;
-  }
-  return true;
-}
-
-function exactSourceMatches(
-  candidate: Partial<SourceItem>,
-  sources: SourceItem[],
-) {
-  const ids = identifiers(candidate);
-  const indexed = sources.map((source) => ({
-    source,
-    ids: identifiers(source),
-  }));
-  for (const kind of ['DOI', 'arXiv', 'PMID', 'PMCID', 'ISBN'] as const) {
-    const id = ids[kind];
-    if (!id) continue;
-    const matches = indexed
-      .filter((item) => item.ids[kind] === id)
-      .map((item) => item.source);
-    if (matches.length) return { kind, matches };
-  }
-}
-
-function exactSourceMatch(
-  candidate: Partial<SourceItem>,
-  sources: SourceItem[],
-) {
-  const found = exactSourceMatches(candidate, sources);
-  return found ? { kind: found.kind, source: found.matches[0] } : undefined;
-}
-
 function hasPublishedDoi(source: Partial<SourceItem>): boolean {
   const doi = extractDoi(source.doi ?? '');
   return !!doi && !/^10\.48550\/arxiv\./i.test(doi);
@@ -821,7 +756,14 @@ export function detectDuplicateOrPreprint(
   candidate: Partial<SourceItem>,
   existingSources: SourceItem[],
 ): DuplicateMatch | null {
-  const exact = exactSourceMatches(candidate, existingSources);
+  const exact = indexCitationSources(existingSources).exact(
+    candidate,
+    undefined,
+    {
+      allowConflicts: true,
+      isbnParts: true,
+    },
+  )[0];
   if (exact) {
     const existing = exact.matches[0];
     const upgrade =
@@ -859,8 +801,8 @@ export function detectDuplicateOrPreprint(
     !candidate.year ||
     !best.year ||
     Math.abs(Number(candidate.year) - Number(best.year)) <= 1;
-  const candidateIds = identifiers(candidate);
-  const bestIds = identifiers(best);
+  const candidateIds = sourceIdentifiers(candidate);
+  const bestIds = sourceIdentifiers(best);
   const conflictingIdentifier = (
     Object.keys(candidateIds) as Array<keyof typeof candidateIds>
   ).some(
@@ -886,84 +828,30 @@ export function detectDuplicateOrPreprint(
   };
 }
 
-export function matchBibItemToSources(
-  bib: NoscoBibItem,
-  sources: SourceItem[],
-): SourceItem | undefined {
-  const candidate = noscoBibItemToSourceFields(bib, '');
-  const exact = exactSourceMatch(candidate, sources);
-  return exact?.source ?? matchBibCandidateByTitle(candidate, sources);
-}
-
-function matchBibCandidateByTitle(
-  candidate: ReturnType<typeof noscoBibItemToSourceFields>,
-  sources: SourceItem[],
-): SourceItem | undefined {
-  let best: SourceItem | undefined;
-  let bestSimilarity = 0;
-  for (const source of sources) {
-    if (!firstAuthorMatches(candidate.authors, source.authors)) continue;
-    if (
-      candidate.year &&
-      source.year &&
-      !(Math.abs(Number(candidate.year) - Number(source.year)) <= 1)
-    )
-      continue;
-    const similarity = titleSimilarity(candidate.title, source.title);
-    if (similarity >= 0.86 && similarity > bestSimilarity) {
-      best = source;
-      bestSimilarity = similarity;
-    }
-  }
-  return best;
-}
-
-function pushBucket<T>(
-  map: Map<string, T[]>,
-  key: string | undefined,
-  item: T,
-) {
-  if (!key) return;
-  const list = map.get(key);
-  if (list) list.push(item);
-  else map.set(key, [item]);
-}
-
 function indexCitationSources(sources: SourceItem[]) {
-  const byDoi = new Map<string, SourceItem[]>();
-  const byArxiv = new Map<string, SourceItem[]>();
-  const byPmid = new Map<string, SourceItem[]>();
-  const byPmcid = new Map<string, SourceItem[]>();
-  const byIsbn = new Map<string, SourceItem[]>();
-  const byFirstAuthor = new Map<string, SourceItem[]>();
-  for (const source of sources) {
-    const { DOI, arXiv, PMID, PMCID, ISBN } = identifiers(source);
-    pushBucket(byDoi, DOI, source);
-    pushBucket(byArxiv, arXiv, source);
-    pushBucket(byPmid, PMID, source);
-    pushBucket(byPmcid, PMCID, source);
-    pushBucket(byIsbn, ISBN, source);
-    pushBucket(byFirstAuthor, firstAuthorKey(source.authors), source);
-  }
-  return { byDoi, byArxiv, byPmid, byPmcid, byIsbn, byFirstAuthor };
+  const index = new WorkMatcherIndex<SourceItem>();
+  for (const source of sources) index.add(source, source);
+  return index;
 }
 
 function matchBibItemToIndexedSources(
   bib: NoscoBibItem,
-  index: ReturnType<typeof indexCitationSources>,
+  index: WorkMatcherIndex<SourceItem>,
 ): SourceItem | undefined {
   const candidate = noscoBibItemToSourceFields(bib, '');
-  const { DOI, arXiv, PMID, PMCID, ISBN } = identifiers(candidate);
-  const exact =
-    (DOI ? index.byDoi.get(DOI)?.[0] : undefined) ??
-    (arXiv ? index.byArxiv.get(arXiv)?.[0] : undefined) ??
-    (PMID ? index.byPmid.get(PMID)?.[0] : undefined) ??
-    (PMCID ? index.byPmcid.get(PMCID)?.[0] : undefined) ??
-    (ISBN ? index.byIsbn.get(ISBN)?.[0] : undefined);
-  if (exact) return exact;
-  const author = firstAuthorKey(candidate.authors);
-  const matches = author ? index.byFirstAuthor.get(author) : undefined;
-  return matches && matchBibCandidateByTitle(candidate, matches);
+  return (
+    index.exact(candidate, undefined, {
+      isbnParts: true,
+      allowConflicts: true,
+    })[0]?.matches[0] ?? index.fuzzy(candidate, undefined, true)[0]
+  );
+}
+
+export function matchBibItemToSources(
+  bib: NoscoBibItem,
+  sources: SourceItem[],
+): SourceItem | undefined {
+  return matchBibItemToIndexedSources(bib, indexCitationSources(sources));
 }
 
 export interface CitationContext {
@@ -1052,8 +940,8 @@ function bibItemSurnames(bib: NoscoBibItem): string[] {
       continue;
     }
     const parsed = parseSourceAuthor(person.raw_name);
-    if (parsed?.last) {
-      const key = surnameKey(parsed.last);
+    if (parsed) {
+      const key = surnameKey(authorSortKey(parsed));
       if (key) names.push(key);
     }
   }
@@ -1412,154 +1300,6 @@ export interface SemanticSearchHit {
   fullCoverage?: boolean;
 }
 
-export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
-  abstract: 1.4,
-  body: 1.25,
-  caption: 1.15,
-  highlight: 1.2,
-  note: 1.05,
-  reference: 0.65,
-};
-
-export function searchTokens(text: string) {
-  return [...text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)].map(
-    ({ 0: word, index }) => ({
-      word: word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(),
-      index,
-      length: word.length,
-    }),
-  );
-}
-
-export function centeredSnippet(
-  text: string,
-  index: number,
-  length: number,
-): string {
-  const size = 160;
-  if (text.length <= size) return text;
-  const start = Math.max(
-    0,
-    Math.min(
-      text.length - size,
-      index - Math.floor((size - Math.min(length, size)) / 2),
-    ),
-  );
-  const end = start + size;
-  return `${start ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
-}
-
-export type SemanticSearchChunk = Omit<SemanticSearchHit, 'snippet' | 'score'>;
-
-type VisitSearchChunk = (hit: SemanticSearchChunk, content?: string) => void;
-
-export function computeSearchTermIdf(
-  totalChunks: number,
-  docFreq: number,
-): number {
-  const n = Math.max(totalChunks, docFreq);
-  return Math.log(1 + (n - docFreq + 0.5) / (docFreq + 0.5));
-}
-
-export function normalizeSearchLimit(limit?: number): number {
-  if (limit === undefined) return 30;
-  if (Number.isNaN(limit) || limit <= 0) return 0;
-  return Number.isFinite(limit) ? Math.trunc(limit) : Number.MAX_SAFE_INTEGER;
-}
-
-export function hasSearchPhrase(
-  text: string,
-  words: readonly string[],
-): boolean {
-  if (words.length <= 1) return false;
-  const tokens = searchTokens(text);
-  for (let i = 0; i <= tokens.length - words.length; i++) {
-    if (tokens[i].word !== words[0]) continue;
-    let matched = true;
-    for (let j = 1; j < words.length; j++) {
-      if (tokens[i + j].word !== words[j]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return true;
-  }
-  return false;
-}
-
-export function scoreSemanticSearchChunk(
-  hit: SemanticSearchChunk,
-  text: string,
-  words: string[],
-  terms: ReadonlySet<string>,
-  termWeights?: ReadonlyMap<string, number>,
-  totalWeight?: number,
-): SemanticSearchHit | undefined {
-  const tokens = searchTokens(text);
-  const matched = tokens.filter(({ word }) => terms.has(word));
-  if (!matched.length) return undefined;
-  const matchedTerms = new Set(matched.map(({ word }) => word));
-  const allTermsMatched = matchedTerms.size === terms.size;
-  const phrase =
-    words.length > 1 && allTermsMatched
-      ? tokens.findIndex(
-          ({ word }, index) =>
-            word === words[0] &&
-            words.every(
-              (part, offset) => tokens[index + offset]?.word === part,
-            ),
-        )
-      : -1;
-  let coverage: number;
-  if (allTermsMatched) {
-    coverage = 1;
-  } else if (termWeights) {
-    // Accumulate in termWeights insertion order so scores are independent of document word order.
-    let matchedWeight = 0;
-    let denom = totalWeight ?? 0;
-    const computeDenom = denom <= 0;
-    for (const [word, weight] of termWeights) {
-      if (computeDenom && terms.has(word)) denom += weight;
-      if (matchedTerms.has(word)) matchedWeight += weight;
-    }
-    for (const word of terms) {
-      if (termWeights.has(word)) continue;
-      if (computeDenom) denom += 1;
-      if (matchedTerms.has(word)) matchedWeight += 1;
-    }
-    coverage = denom > 0 ? matchedWeight / denom : 0;
-  } else {
-    coverage = matchedTerms.size / terms.size;
-  }
-  const score = zoneWeights[hit.zone] * (coverage + (phrase >= 0 ? 0.75 : 0));
-  let anchor = matched[0];
-  let end = anchor;
-  if (phrase >= 0) {
-    anchor = tokens[phrase];
-    end = tokens[phrase + words.length - 1];
-  } else if (termWeights) {
-    let bestWeight = termWeights.get(anchor.word) ?? 1;
-    for (let i = 1; i < matched.length; i++) {
-      const weight = termWeights.get(matched[i].word) ?? 1;
-      if (weight > bestWeight) {
-        bestWeight = weight;
-        anchor = matched[i];
-      }
-    }
-    end = anchor;
-  }
-  return {
-    ...hit,
-    score,
-    fullCoverage: allTermsMatched,
-    snippet: centeredSnippet(
-      text,
-      anchor.index,
-      end.index + end.length - anchor.index,
-    ),
-  };
-}
-
 function validBBoxes(bboxes?: NoscoBBox[]): NoscoBBox[] | undefined {
   const valid = bboxes?.filter(
     (box) =>
@@ -1711,76 +1451,6 @@ export function noteSearchChunk(note: SemanticSearchNote): SemanticSearchChunk {
   };
 }
 
-export function searchSemanticProject(
-  query: string,
-  sources: SourceItem[],
-  indicesBySourceId: Record<string, SemanticPdfIndex>,
-  options?: {
-    zones?: SemanticSearchHit['zone'][];
-    notes?: SemanticSearchNote[];
-    limit?: number;
-  },
-): SemanticSearchHit[] {
-  const limit = normalizeSearchLimit(options?.limit);
-  if (limit === 0) return [];
-  const words = searchTokens(query).map(({ word }) => word);
-  if (!words.length) return [];
-  const terms = new Set(words);
-  const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
-  if (!zones.size) return [];
-  const entries: Array<{ chunk: SemanticSearchChunk; text: string }> = [];
-  const docFreq = new Map<string, number>();
-  let totalChunks = 0;
-  function collect(chunk: SemanticSearchChunk, content?: string) {
-    const text = content?.replace(/\s+/g, ' ').trim();
-    if (!text) return;
-    const tokens = searchTokens(text);
-    if (!tokens.length) return;
-    totalChunks++;
-    const seen = new Set<string>();
-    for (const { word } of tokens) {
-      if (terms.has(word) && !seen.has(word)) {
-        seen.add(word);
-        docFreq.set(word, (docFreq.get(word) ?? 0) + 1);
-      }
-    }
-    if (seen.size > 0 && zones.has(chunk.zone)) {
-      entries.push({ chunk, text });
-    }
-  }
-  for (const source of sources) {
-    const doc = indicesBySourceId[source.id]?.document;
-    collect(
-      abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
-      doc?.header.abstract_text || source.abstract,
-    );
-    if (doc) visitPdfSearchChunks(source, doc, collect);
-    visitHighlightSearchChunks(source, collect);
-  }
-  for (const note of options?.notes ?? []) {
-    collect(noteSearchChunk(note), note.content);
-  }
-  const orderedTerms = [...terms].sort(
-    (a, b) => (docFreq.get(a) ?? 0) - (docFreq.get(b) ?? 0) || (a < b ? -1 : 1),
-  );
-  const termWeights = new Map<string, number>();
-  let totalWeight = 0;
-  for (const word of orderedTerms) {
-    const weight = computeSearchTermIdf(totalChunks, docFreq.get(word) ?? 0);
-    termWeights.set(word, weight);
-    totalWeight += weight;
-  }
-  const hits: SemanticSearchHit[] = [];
-  for (const { chunk, text } of entries) {
-    const hit = scoreSemanticSearchChunk(
-      chunk,
-      text,
-      words,
-      terms,
-      termWeights,
-      totalWeight,
-    );
-    if (hit) hits.push(hit);
-  }
-  return hits.sort((a, b) => b.score - a.score).slice(0, limit);
-}
+type VisitSearchChunk = (hit: SemanticSearchChunk, content?: string) => void;
+
+export type SemanticSearchChunk = Omit<SemanticSearchHit, 'snippet' | 'score'>;

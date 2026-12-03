@@ -3,6 +3,7 @@ import {
   parseFragment,
   defaultTreeAdapter as tree,
 } from 'parse5';
+import { parseSourceAuthor } from './authors.js';
 import { isValidCitekey } from './citekey.js';
 import {
   extractArxivId,
@@ -10,15 +11,18 @@ import {
   extractIsbn,
   extractPmcid,
   extractPmid,
-  parseSourceAuthor,
-} from './metadata.js';
+} from './identifiers.js';
+import {
+  masterThesisPattern,
+  normalizeImportedReference,
+  parseExtraKeyValues,
+} from './import-normalize.js';
 import type {
   ImportedReferenceEntry,
   SourceAuthor,
   SourceItem,
   SourceType,
 } from './types.js';
-import { parseZoteroExtra } from './zotero.js';
 
 const cslTypes = new Map<string, SourceType>([
   ['article', 'article'],
@@ -48,9 +52,6 @@ const cslTypes = new Map<string, SourceType>([
   ['post', 'webpage'],
   ['post-weblog', 'webpage'],
 ]);
-
-const masterThesisPattern =
-  /\b(?:master(?:'s)?|m\.?\s*(?:sc|s|a|phil|eng|ed|ba|fa)|diplom|magister)\b/i;
 
 type CslRecord = Record<string, unknown>;
 
@@ -88,7 +89,7 @@ function parseCslAuthor(value: unknown): SourceAuthor | undefined {
   const entry = asRecord(value);
   if (!entry) return undefined;
   const literal = cleanText(entry.literal);
-  if (literal) return { last: literal, literal };
+  if (literal) return { kind: 'org', name: literal };
   const family = cleanText(entry.family);
   const nonDropping = cleanText(entry['non-dropping-particle']);
   const dropping = cleanText(entry['dropping-particle']);
@@ -99,9 +100,9 @@ function parseCslAuthor(value: unknown): SourceAuthor | undefined {
   if (suffix && last) last = `${last}, ${suffix}`;
   const firstParts = [given, dropping].filter(Boolean);
   const first = firstParts.join(' ') || undefined;
-  if (!last && first) return { last: first };
+  if (!last && first) return { kind: 'person', last: first };
   if (!last) return undefined;
-  return first ? { first, last } : { last };
+  return first ? { kind: 'person', first, last } : { kind: 'person', last };
 }
 
 function parseSignedYear(value: unknown): string | undefined {
@@ -182,7 +183,7 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
       : typeof item.extra === 'string'
         ? item.extra
         : undefined;
-  const extra = parseZoteroExtra(noteSource);
+  const extra = parseExtraKeyValues(noteSource);
 
   const year = parseCslYear(item.issued);
   const venue =
@@ -262,7 +263,7 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
     tags,
   };
 
-  return { source };
+  return { source: normalizeImportedReference(source) };
 }
 
 export function parseCslJson(input: string): ImportedReferenceEntry[] {

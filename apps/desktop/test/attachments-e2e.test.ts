@@ -137,7 +137,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
   expect(source).toMatchObject({
     title: 'Bricks and Mortar',
     type: 'book',
-    authors: [{ first: 'Ada', last: 'Lovelace' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
     publisher: 'Ziegel Press',
     year: '2025',
     isbn: '9780306406157',

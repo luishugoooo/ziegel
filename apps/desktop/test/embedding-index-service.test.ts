@@ -56,7 +56,7 @@ function makeSource(
     citekey: id,
     type: 'article',
     title: `Source ${id}`,
-    authors: [{ first: 'Ada', last: 'Lovelace' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
     year: '2025',
     abstract: `Default abstract for ${id}.`,
     tags: [],

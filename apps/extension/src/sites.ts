@@ -2,9 +2,15 @@ import {
   extractArxivId,
   extractDoi,
   extractIsbn,
+  parseSourceAuthor,
   type SourceAuthor,
   type SourceType,
-} from '@ziegel/shared';
+} from '@ziegel/shared/core';
+import {
+  plainMetadataText,
+  serializedAbstract,
+} from '@ziegel/shared/page-metadata';
+import { matchAcademicSite } from '@ziegel/shared/site-rules';
 import type { PageDetection } from './messages';
 
 type Source = PageDetection['source'];
@@ -28,39 +34,9 @@ export function httpUrl(value?: string, base?: string): URL | undefined {
 }
 
 export function plainText(value: unknown): string | undefined {
-  const text = clean(value);
-  if (!text) return;
-  const serialized = /^a:\d+:\{/.test(text);
-  const body = serialized
-    ? text.match(/s:7:"content";s:\d+:"([\s\S]*)";\s*\}$/)?.[1]
-    : text;
-  if (!body) return;
-  const stripped = body.replace(/<[^>]+>/g, ' ');
-  return clean(
-    stripped.replace(
-      /&(amp|quot|apos|lt|gt|nbsp|#\d+|#x[\da-f]+);/gi,
-      (match, entity: string) => {
-        if (entity.startsWith('#')) {
-          const code =
-            entity[1].toLowerCase() === 'x'
-              ? Number.parseInt(entity.slice(2), 16)
-              : Number(entity.slice(1));
-          return code <= 0x10ffff ? String.fromCodePoint(code) : match;
-        }
-        return (
-          (
-            {
-              amp: '&',
-              quot: '"',
-              apos: "'",
-              lt: '<',
-              gt: '>',
-              nbsp: ' ',
-            } as Record<string, string>
-          )[entity.toLowerCase()] ?? match
-        );
-      },
-    ),
+  return serializedAbstract(
+    plainMetadataText,
+    typeof value === 'string' ? value : undefined,
   );
 }
 
@@ -68,19 +44,10 @@ export function person(value: unknown): SourceAuthor | undefined {
   const entry = record(value);
   const first = clean(entry.givenName) ?? clean(entry.firstName);
   const last = clean(entry.familyName) ?? clean(entry.lastName);
-  if (last) return { first, last };
+  if (last) return { kind: 'person', first, last };
   const name = clean(value) ?? clean(entry.name) ?? clean(entry.fullName);
   if (!name) return;
-  const comma = name.indexOf(',');
-  if (comma !== -1)
-    return {
-      last: name.slice(0, comma).trim(),
-      first: clean(name.slice(comma + 1)),
-    };
-  const split = name.lastIndexOf(' ');
-  return split === -1
-    ? { last: name }
-    : { first: name.slice(0, split), last: name.slice(split + 1) };
+  return parseSourceAuthor(name);
 }
 
 export function people(value: unknown): SourceAuthor[] | undefined {
@@ -118,23 +85,28 @@ export function json(value?: string | null): unknown {
 }
 
 function assignedJson(script: string, variable: string): unknown {
-  const index = script.indexOf(variable);
-  if (index < 0) return;
-  const start = /^\s*=\s*(?=\{)/.exec(script.slice(index + variable.length));
-  if (!start) return;
-  const offset = index + variable.length + start[0].length;
+  const tokens =
+    /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|[\w$.]+|[{}=]/g;
+  let start: number | undefined;
   let depth = 0;
-  let quoted = false;
-  for (let i = offset; i < script.length; i++) {
-    const char = script[i];
-    if (quoted && char === '\\') {
-      i++;
-      continue;
+  let assignment = false;
+  let candidate = false;
+  for (const match of script.matchAll(tokens)) {
+    const token = match[0];
+    if (token.startsWith('//') || token.startsWith('/*')) continue;
+    if (start !== undefined) {
+      if (token === '{') depth++;
+      if (token === '}' && --depth === 0) {
+        const value = json(script.slice(start, match.index + 1));
+        if (value !== undefined) return value;
+        start = undefined;
+      }
+    } else if (assignment && token === '{') {
+      start = match.index;
+      depth = 1;
     }
-    if (char === '"') quoted = !quoted;
-    if (quoted) continue;
-    if (char === '{') depth++;
-    if (char === '}' && --depth === 0) return json(script.slice(offset, i + 1));
+    assignment = candidate && token === '=';
+    candidate = token === variable;
   }
 }
 
@@ -158,6 +130,7 @@ function siteContext(
   meta: (key: string) => string | undefined = () => undefined,
 ) {
   const { hostname, pathname: path, searchParams } = url;
+  const rule = matchAcademicSite(url);
   const host = (...domains: string[]) =>
     domains.some(
       (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
@@ -189,6 +162,7 @@ function siteContext(
   return {
     url,
     hostname,
+    rule,
     path,
     searchParams,
     page,
@@ -377,30 +351,6 @@ function publisherSite({
         },
       );
   }
-  if (
-    host(
-      'onlinelibrary.wiley.com',
-      'dl.acm.org',
-      'tandfonline.com',
-      'journals.sagepub.com',
-      'science.org',
-      'pnas.org',
-      'pubs.acs.org',
-      'nejm.org',
-    ) &&
-    path.startsWith('/doi/') &&
-    doi
-  ) {
-    const endpoint = `/doi/pdf/${doi}`;
-    const primary = host('onlinelibrary.wiley.com')
-      ? `/doi/pdfdirect/${doi}?download=true`
-      : host('tandfonline.com')
-        ? `${endpoint}?needAccess=true`
-        : host('journals.sagepub.com')
-          ? `${endpoint}?download=true`
-          : endpoint;
-    return result('article', [primary, endpoint]);
-  }
   if (host('pubmed.ncbi.nlm.nih.gov') && /^\/\d+\/?$/.test(path)) {
     const cit = text('.cit');
     const details = /;\s*([\w-]+)(?:\(([^)]+)\))?(?::([\w–-]+))?/.exec(
@@ -482,44 +432,10 @@ function publisherSite({
         { doi: id },
       );
   }
-  if (host('mdpi.com') && /^\/[\dX-]+\/\d+\/\d+\/\d+/i.test(path))
-    return result('article', [
-      `${path.replace(/\/(?:pdf|htm)\/?$|\/$/i, '')}/pdf`,
-    ]);
-  if (host('frontiersin.org') && path.includes('/articles/') && doi)
-    return result('article', [
-      `${path.replace(/\/(?:full|abstract|pdf)\/?$|\/$/i, '')}/pdf`,
-    ]);
   if (host('elifesciences.org') && /^\/articles\/\d+/.test(path))
     return result('article', [
       meta('citation_pdf_url'),
       href('a[href*="/download/"][href*=".pdf"]'),
-    ]);
-  if (host('peerj.com') && /^\/articles\/[\w-]+/.test(path))
-    return result('article', [
-      `/articles/${path.split('/')[2].replace(/\.pdf$/, '')}.pdf`,
-    ]);
-  if (host('aps.org') && doi && /\/(?:abstract|pdf|fulltext)\//.test(path))
-    return result('article', [
-      `https://link.aps.org/pdf/${doi}`,
-      path.replace(/\/(?:abstract|fulltext)\//, '/pdf/'),
-    ]);
-  if (host('iop.org') && path.startsWith('/article/') && doi)
-    return result('article', [`/article/${doi}/pdf`]);
-  if (host('rsc.org') && /\/article(?:landing|html|pdf)\//i.test(path))
-    return result('article', [
-      path.replace(/\/article(?:landing|html)\//i, '/articlepdf/'),
-    ]);
-  if (host('cell.com', 'thelancet.com')) {
-    const pii =
-      /\b(?:PII)?(S\d{4}-\d{3}[\dX]\(\d{2}\)\d{4}[\dX]-[\dX])/i.exec(
-        path,
-      )?.[1] ?? searchParams.get('pii');
-    if (pii) return result('article', [`/action/showPdf?pii=${pii}`]);
-  }
-  if (host('bmj.com') && /^\/content\/\d/.test(path))
-    return result('article', [
-      `${path.replace(/\.(?:full(?:\.pdf)?|abstract)$|\/$/, '')}.full.pdf`,
     ]);
   if (
     host('degruyter.com', 'degruyterbrill.com') &&
@@ -534,16 +450,11 @@ function publisherSite({
           : 'article',
       [`/document/doi/${doi}/pdf`],
     );
-  if (host('muse.jhu.edu') && /\/(article|book)\/\d+/.test(path))
-    return result(path.includes('/book/') ? 'book' : 'article', [
-      `${path.replace(/\/pdf\/?$|\/$/, '')}/pdf`,
-    ]);
-  if (host('annualreviews.org') && doi)
-    return result('article', [`/doi/pdf/${doi}`]);
 }
 
 function computingSite({
   host,
+  rule,
   path,
   searchParams,
   doi,
@@ -558,7 +469,7 @@ function computingSite({
     host('aclanthology.org') &&
     /^\/(?:[A-Z]\d{2}-\d+|\d{4}\.[^/]+)(?:\/|\.pdf|$)/i.test(path)
   )
-    return result('inproceedings', [`${path.replace(/\/$|\.pdf$/, '')}.pdf`], {
+    return result('inproceedings', [rule?.pdfUrl], {
       abstract: text('.acl-abstract span'),
     });
   if (
@@ -580,30 +491,19 @@ function computingSite({
       const value = record(note.content)[name];
       return record(value).value ?? value;
     };
-    return result(
-      'inproceedings',
-      [
-        `/pdf?${new URLSearchParams({ id: searchParams.get('id') ?? '' })}`,
-        clean(field('pdf')),
-      ],
-      {
-        title: clean(field('title')),
-        authors: people(field('authors')),
-        abstract: plainText(field('abstract')),
-        venue: clean(field('venue')) ?? clean(field('venueid')),
-        year:
-          typeof note.cdate === 'number'
-            ? year(new Date(note.cdate).getUTCFullYear())
-            : undefined,
-      },
-    );
+    return result('inproceedings', [rule?.pdfUrl, clean(field('pdf'))], {
+      title: clean(field('title')),
+      authors: people(field('authors')),
+      abstract: plainText(field('abstract')),
+      venue: clean(field('venue')) ?? clean(field('venueid')),
+      year:
+        typeof note.cdate === 'number'
+          ? year(new Date(note.cdate).getUTCFullYear())
+          : undefined,
+    });
   }
-  if (host('proceedings.mlr.press') && /^\/v\d+\/[^/]+\.html$/.test(path)) {
-    const stem = path.replace(/\.html$/, '');
-    return result('inproceedings', [
-      meta('citation_pdf_url'),
-      `${stem}/${stem.split('/').at(-1)}.pdf`,
-    ]);
+  if (host('proceedings.mlr.press') && rule) {
+    return result(rule.type, [meta('citation_pdf_url'), rule.pdfUrl]);
   }
   if (
     host('neurips.cc', 'nips.cc') &&
@@ -651,6 +551,7 @@ function computingSite({
 
 function repositorySite({
   host,
+  rule,
   path,
   searchParams,
   meta,
@@ -672,29 +573,19 @@ function repositorySite({
       `/sol3/Delivery.cfm?${new URLSearchParams({ abstractid: searchParams.get('abstract_id') ?? '' })}`,
     ]);
   if (host('nber.org') && /^\/papers\/[a-z]\d+/i.test(path))
-    return result(
-      'techreport',
-      [
-        meta('citation_pdf_url'),
-        `/system/files/working_papers/${path.split('/')[2]}/${path.split('/')[2]}.pdf`,
-      ],
-      {
-        publisher:
-          meta('citation_technical_report_institution') ??
-          'National Bureau of Economic Research',
-        abstract:
-          plainText(meta('citation_abstract')) ??
-          text('.page-header__intro-inner > p, .paper-abstract, .abstract'),
-      },
-    );
+    return result('techreport', [meta('citation_pdf_url'), rule?.pdfUrl], {
+      publisher:
+        meta('citation_technical_report_institution') ??
+        'National Bureau of Economic Research',
+      abstract:
+        plainText(meta('citation_abstract')) ??
+        text('.page-header__intro-inner > p, .paper-abstract, .abstract'),
+    });
   if (
     host('hal.science', 'archives-ouvertes.fr') &&
     /^\/(?:hal|tel|halshs|inria|pasteur)-\d+(?:v\d+)?(?:\/|$)/.test(path)
   )
-    return result('preprint', [
-      meta('citation_pdf_url'),
-      `/${path.split('/')[1]}/document`,
-    ]);
+    return result('preprint', [meta('citation_pdf_url'), rule?.pdfUrl]);
   if (host('zenodo.org') && /^\/records?\/\d+/.test(path))
     return result('misc', [
       href('a[href*="/files/"][href*=".pdf"]:not([href*="preview"])'),
@@ -847,6 +738,12 @@ export function extractSite(
     computingSite(context) ??
     repositorySite(context) ??
     bookSite(context) ??
-    journalPlatform(context)
+    journalPlatform(context) ??
+    (context.rule
+      ? context.result(context.rule.type, [
+          context.rule.pdfUrl,
+          ...(context.rule.pdfFallbackUrls ?? []),
+        ])
+      : undefined)
   );
 }

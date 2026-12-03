@@ -3,6 +3,7 @@ import { createWriteStream, type Stats } from 'node:fs';
 import {
   copyFile,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   realpath,
@@ -29,6 +30,8 @@ import {
   type AttachmentKind,
   attachmentExtensionForKind,
   attachmentKindForFilePath,
+  authorSortKey,
+  buildSourceLink,
   type Collection,
   type ConnectorImportPayload,
   type ConnectorImportResponse,
@@ -59,13 +62,15 @@ import {
   type MetadataLookupResult,
   type NoscoHeader,
   type NoteSummary,
+  normalizeOpenAlexId,
   normalizeTitle,
   noscoBibItemToSourceFields,
   noscoHeaderToSourceFields,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
-  parseZiegelLink,
+  parseSourceAuthor,
+  parseZiegelUrl,
   removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
   type SourceHighlight,
@@ -248,6 +253,7 @@ const editableSourceKeys = [
   'pmid',
   'pmcid',
   'isbn',
+  'openAlexId',
   'url',
   'abstract',
   'tags',
@@ -413,6 +419,7 @@ interface StagedAttachment {
   kind: AttachmentKind;
   sha256: string;
   canonicalText?: string;
+  epubMetadata?: Awaited<ReturnType<typeof extractEpubMetadata>>;
 }
 
 async function stageAttachment(
@@ -437,6 +444,7 @@ async function stageAttachment(
   try {
     await mkdir(dirname(destination), { recursive: true });
     let canonicalText: string | undefined;
+    let epubMetadata: StagedAttachment['epubMetadata'];
     if (kind === 'pdf') {
       if (input.localFilePath) {
         await copyFile(input.localFilePath, temporary);
@@ -461,7 +469,7 @@ async function stageAttachment(
     } else if (kind === 'epub') {
       if (!input.localFilePath) throw new Error('Missing EPUB file.');
       await copyFile(input.localFilePath, temporary);
-      await extractEpubMetadata(temporary);
+      epubMetadata = await extractEpubMetadata(temporary);
     } else {
       if (!input.snapshotBytes && !input.localFilePath)
         throw new Error('Missing HTML snapshot file.');
@@ -485,7 +493,8 @@ async function stageAttachment(
       path: temporary,
       kind,
       sha256,
-      ...(canonicalText !== undefined ? { canonicalText } : {}),
+      canonicalText,
+      epubMetadata,
     };
   } catch (error) {
     await rm(temporary, { force: true });
@@ -533,6 +542,7 @@ function mergeMissingMetadata(
     'pmid',
     'pmcid',
     'isbn',
+    'openAlexId',
     'url',
     'abstract',
   ] as const;
@@ -675,7 +685,7 @@ function firstAuthorSurnameKeys(
   const first = authors?.[0];
   if (!first) return [];
   const primary = firstAuthorKey([first]);
-  const tokens = first.last
+  const tokens = authorSortKey(first)
     .normalize('NFKD')
     .replace(/[ßẞ]/g, 'ss')
     .replace(/\p{M}/gu, '')
@@ -855,11 +865,13 @@ function preferredAvailableCitekey(
     {
       ...source,
       title: source.title.slice(0, 80),
-      authors: source.authors.slice(0, 1).map(({ first, last, literal }) => ({
-        first,
-        last: last.slice(0, 80),
-        literal: literal?.slice(0, 80),
-      })),
+      authors: source.authors
+        .slice(0, 1)
+        .map((author) =>
+          author.kind === 'org'
+            ? { ...author, name: author.name.slice(0, 80) }
+            : { ...author, last: author.last.slice(0, 80) },
+        ),
     },
     usedKeys,
   );
@@ -1070,11 +1082,13 @@ function availableCitekey(source: SourceItem, sources: SourceItem[]) {
     {
       ...source,
       title: source.title.slice(0, 80),
-      authors: source.authors.slice(0, 1).map(({ first, last, literal }) => ({
-        first,
-        last: last.slice(0, 80),
-        literal: literal?.slice(0, 80),
-      })),
+      authors: source.authors
+        .slice(0, 1)
+        .map((author) =>
+          author.kind === 'org'
+            ? { ...author, name: author.name.slice(0, 80) }
+            : { ...author, last: author.last.slice(0, 80) },
+        ),
     },
     sources.map(({ citekey }) => citekey),
   );
@@ -1195,6 +1209,20 @@ function byTypstPath(left: { path: string }, right: { path: string }) {
   return left.path.localeCompare(right.path);
 }
 
+type PendingBrowserJob = {
+  jobId: string;
+  projectId: string;
+  projectPath: string;
+  sourceId: string;
+  title: string;
+  fingerprint: string;
+  generation: number;
+  source: Partial<SourceItem> & { title: string };
+  openUrl?: string;
+  expiresAt: number;
+  fulfilledSha256?: string;
+};
+
 export class ProjectManager {
   private readonly publications = new PublicationService();
   private active?: OpenProject;
@@ -1216,22 +1244,11 @@ export class ProjectManager {
     string,
     Promise<PdfFetchStatusEvent>
   >();
-  private readonly pendingBrowserJobs = new Map<
+  private readonly stagedImportProjects = new Map<
     string,
-    {
-      jobId: string;
-      projectId: string;
-      projectPath: string;
-      sourceId: string;
-      title: string;
-      fingerprint: string;
-      generation: number;
-      source: Partial<SourceItem> & { title: string };
-      openUrl?: string;
-      expiresAt: number;
-      fulfilledSha256?: string;
-    }
+    { root: string; path: string; name: string }
   >();
+  private readonly pendingBrowserJobs = new Map<string, PendingBrowserJob>();
   private activePdfFetchCount = 0;
   private readonly pdfFetchWaiters: Array<() => void> = [];
 
@@ -1613,6 +1630,9 @@ export class ProjectManager {
               }
               const normalized: SourceItem = {
                 ...(source as SourceItem),
+                authors: source.authors
+                  .map(parseSourceAuthor)
+                  .filter((author) => author !== undefined),
                 collectionIds: sortedUniqueIds(source.collectionIds),
               };
               const readBy = normalizeReadBy(normalized.readBy);
@@ -2058,91 +2078,95 @@ export class ProjectManager {
 
   createManagedProject(name: string): Promise<ProjectSnapshot> {
     return this.run(async () => {
-      const created = await this.createManagedDirectory(name, true);
-      return created.snapshot as ProjectSnapshot;
+      const projectName = requiredName(name);
+      const root = await this.ensureManagedRoot();
+      const path = await this.allocateManagedDirectory(
+        root,
+        projectName,
+        mkdir,
+      );
+      return this.create(path, projectName);
     });
   }
 
-  /**
-   * Create a managed Ziegel project on disk and add it to the recents registry
-   * without switching the currently active project. Used for multi-project imports.
-   */
-  createManagedProjectUnactivated(
+  stageManagedImportProject(
     name: string,
-  ): Promise<{ id: string; name: string; path: string }> {
+  ): Promise<{ id: string; path: string }> {
     return this.run(async () => {
-      const created = await this.createManagedDirectory(name, false);
-      return {
-        id: created.project.data.meta.id,
-        name: created.project.data.meta.name,
-        path: created.project.path,
-      };
-    });
-  }
-
-  /**
-   * Remove an unpublished managed project created during a failed or cancelled
-   * multi-project import and clean up its recents entry.
-   */
-  discardUnactivatedManagedProject(
-    projectId: string,
-    projectRoot: string,
-  ): Promise<void> {
-    return this.run(async () => {
-      if (this.active?.data.meta.id === projectId) return;
-      const managedRoot = await this.options.getProjectsDir?.();
-      if (!managedRoot) return;
-      const realManagedRoot = await realpath(managedRoot).catch(() =>
-        resolve(managedRoot),
-      );
-      const realTarget = await realpath(projectRoot).catch(() =>
-        resolve(projectRoot),
-      );
-      if (isInsideDir(realTarget, realManagedRoot)) {
-        await rm(realTarget, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
-      }
-      const entries = await this.registry();
-      const filtered = entries.filter(
-        (entry) => entry.id !== projectId && entry.path !== realTarget,
-      );
-      if (filtered.length !== entries.length) {
-        await atomicWrite(this.registryPath, json(filtered));
+      const projectName = requiredName(name);
+      const root = await this.ensureManagedRoot();
+      const stagingRoot = join(root, '.ziegel-imports');
+      await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+      if ((await realpath(stagingRoot)) !== stagingRoot)
+        throw new Error('Invalid managed import directory.');
+      const path = await mkdtemp(join(stagingRoot, 'project-'));
+      try {
+        const project = await this.createUnactivated(path, projectName, false);
+        const id = project.data.meta.id;
+        this.stagedImportProjects.set(id, { root, path, name: projectName });
+        return { id, path };
+      } catch (error) {
+        try {
+          await rm(path, { recursive: true, force: true });
+        } catch (cleanupError) {
+          throw new AggregateError(
+            [error, cleanupError],
+            'Could not clean up the unfinished import.',
+          );
+        }
+        throw error;
       }
     });
   }
 
-  private async createManagedDirectory(
-    name: string,
-    shouldActivate: boolean,
-  ): Promise<{ project: OpenProject; snapshot?: ProjectSnapshot }> {
-    const projectName = requiredName(name);
+  discardManagedImportProject(projectId: string): Promise<void> {
+    return this.run(async () => {
+      const project = this.stagedImportProjects.get(projectId);
+      if (!project) return;
+      await rm(project.path, { recursive: true, force: true });
+      this.stagedImportProjects.delete(projectId);
+    });
+  }
+
+  private async ensureManagedRoot(): Promise<string> {
     const dir = await this.options.getProjectsDir?.();
     if (!dir) throw new Error('No managed projects folder is configured.');
     await mkdir(dir, { recursive: true });
-    const slug = slugifyProjectName(projectName);
+    return realpath(dir);
+  }
+
+  private async allocateManagedDirectory(
+    root: string,
+    name: string,
+    create: (path: string) => Promise<unknown>,
+  ): Promise<string> {
+    const slug = slugifyProjectName(name);
     for (let suffix = 1; ; suffix++) {
-      const candidate = join(dir, suffix === 1 ? slug : `${slug}-${suffix}`);
+      const candidate = join(root, suffix === 1 ? slug : `${slug}-${suffix}`);
       if (await fileInfo(candidate)) continue;
       try {
-        await mkdir(candidate);
+        await create(candidate);
+        return candidate;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw error;
+        if (
+          !['EEXIST', 'ENOTEMPTY'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          throw error;
       }
-      if (shouldActivate) {
-        const snapshot = await this.create(candidate, projectName);
-        return { project: this.requireActive(), snapshot };
-      }
-      const project = await this.createUnactivated(candidate, projectName);
-      return { project };
     }
+  }
+
+  private async resolveImportProject(projectId: string): Promise<OpenProject> {
+    const staged = this.stagedImportProjects.get(projectId);
+    return staged ? this.load(staged.path) : this.resolveProject(projectId);
   }
 
   private async createUnactivated(
     path: string,
     projectName: string,
+    register = true,
   ): Promise<OpenProject> {
     const location = resolve(path);
     await mkdir(location, { recursive: true });
@@ -2185,7 +2209,6 @@ export class ProjectManager {
       mkdir(dirname(notes), { recursive: true }),
       mkdir(dirname(typstDir), { recursive: true }),
     ]);
-    const registry = await this.registryWithProject(root, project.data.meta);
     await commitFiles(root, [
       { path: bib, content: generateBibtex([]) },
       {
@@ -2195,10 +2218,22 @@ export class ProjectManager {
     ]);
     // The registry indexes projects across volumes. Publish it only after
     // the project is complete so recovery never follows a registry path.
-    await atomicWrite(this.registryPath, registry).catch((error: unknown) =>
-      console.warn('Could not update recent projects:', error),
-    );
+    if (register) await this.rememberNewProject(root, project.data.meta);
     return project;
+  }
+
+  private async rememberNewProject(
+    root: string,
+    meta: ProjectData['meta'],
+  ): Promise<void> {
+    try {
+      await atomicWrite(
+        this.registryPath,
+        await this.registryWithProject(root, meta),
+      );
+    } catch (error) {
+      console.warn('Could not update recent projects:', error);
+    }
   }
 
   private async create(path: string, projectName: string) {
@@ -2337,7 +2372,7 @@ export class ProjectManager {
     );
     const projects: OpenProject[] = [];
     for (const child of children) {
-      if (!child.isDirectory()) continue;
+      if (!child.isDirectory() || child.name === '.ziegel-imports') continue;
       const project = await this.load(join(root, child.name), false).catch(
         () => undefined,
       );
@@ -2533,6 +2568,7 @@ export class ProjectManager {
         ok,
         app: 'ziegel',
         version,
+        authenticated: true,
         activeProjectId: this.active?.data.meta.id,
         projects,
       };
@@ -2777,7 +2813,8 @@ export class ProjectManager {
         identifiers = parsed.options;
       } else if (kind === 'epub') {
         staged = await stageAttachment(stagingDest, 'epub', { localFilePath });
-        const meta = await extractEpubMetadata(staged.path);
+        const meta = staged.epubMetadata;
+        if (!meta) throw new Error('Missing staged EPUB metadata.');
         fields = {
           title: meta.title || stem,
           type: 'book',
@@ -3036,30 +3073,21 @@ export class ProjectManager {
 
   async promoteGraphSource(
     input: PromoteGraphNodeInput,
-    knownSourceId?: string,
-    onCommitted?: (projectRoot: string, source: SourceItem) => Promise<void>,
   ): Promise<PromoteGraphNodeResult> {
     const outcome = await this.run(async () => {
       const project = this.requireActive(input.projectId);
       const sources = project.data.sources;
-      if (knownSourceId) {
-        const byAlias = sources.find((item) => item.id === knownSourceId);
-        if (byAlias) {
-          await onCommitted?.(project.path, byAlias);
-          return {
-            project: {
-              path: project.path,
-              data: structuredClone(project.data),
-            },
-            source: structuredClone(byAlias),
-            created: false,
-          };
-        }
-      }
-      const { openAlexId: _openAlexId, pdfUrl, ...fields } = input.payload;
+      const { pdfUrl, ...fields } = input.payload;
+      const openAlexId = normalizeOpenAlexId(fields.openAlexId);
+      fields.openAlexId = openAlexId;
       const candIds = sourceIdentifiers(fields);
       const exactExisting = sources.find((existing) => {
         const ids = sourceIdentifiers(existing);
+        if (
+          openAlexId &&
+          openAlexId === normalizeOpenAlexId(existing.openAlexId)
+        )
+          return true;
         if (candIds.DOI && ids.DOI === candIds.DOI) return true;
         if (candIds.arXiv && ids.arXiv === candIds.arXiv) return true;
         if (candIds.PMID && ids.PMID === candIds.PMID) return true;
@@ -3073,14 +3101,24 @@ export class ProjectManager {
         }
         return false;
       });
-      if (exactExisting) {
-        await onCommitted?.(project.path, exactExisting);
+      const reuseSource = async (existing: SourceItem) => {
+        let source = existing;
+        if (openAlexId && !existing.openAlexId) {
+          const data = structuredClone(project.data);
+          const updated = data.sources.find(({ id }) => id === existing.id);
+          if (!updated) throw new Error('The target source no longer exists.');
+          updated.openAlexId = openAlexId;
+          updated.updatedAt = now();
+          await this.saveSourceEdit(project, data, existing, updated);
+          source = updated;
+        }
         return {
           project: { path: project.path, data: structuredClone(project.data) },
-          source: structuredClone(exactExisting),
-          created: false,
+          source: structuredClone(source),
+          created: false as const,
         };
-      }
+      };
+      if (exactExisting) return reuseSource(exactExisting);
       // ISBN was already checked with book-level compatibility above; omit it here
       // so distinct proceedings chapters sharing an ISBN cannot falsely match.
       const dup = detectDuplicateOrPreprint(
@@ -3091,28 +3129,17 @@ export class ProjectManager {
         const matched = sources.find(
           (item) => item.id === dup.existingSourceId,
         );
-        if (matched) {
-          await onCommitted?.(project.path, matched);
-          return {
-            project: {
-              path: project.path,
-              data: structuredClone(project.data),
-            },
-            source: structuredClone(matched),
-            created: false,
-          };
-        }
+        if (matched) return reuseSource(matched);
       }
       const source = await this.insertSource(project, {
         ...fields,
         pdfUrl: undefined,
         localFilePath: undefined,
       });
-      await onCommitted?.(project.path, source);
       return {
         project: { path: project.path, data: structuredClone(project.data) },
         source,
-        created: true,
+        created: true as const,
         initialPdfUrl: pdfUrl,
       };
     });
@@ -3729,16 +3756,17 @@ export class ProjectManager {
               content = content.replace(
                 /ziegel:\/\/source\/[^\s<>"')]+/gi,
                 (link) => {
-                  const parsed = parseZiegelLink(link);
+                  const parsed = parseZiegelUrl(link);
                   if (parsed?.sourceId !== original.id) return link;
-                  const query = new URLSearchParams(
-                    link.slice(link.indexOf('?') + 1),
-                  );
-                  const highlight =
-                    parsed.highlightId && highlightIds.get(parsed.highlightId);
-                  if (highlight) query.set('hl', highlight);
-                  else query.delete('hl');
-                  return `ziegel://source/${encodeURIComponent(source.id)}?${query}`;
+                  return buildSourceLink(source.id, {
+                    projectId: parsed.projectId
+                      ? destination.data.meta.id
+                      : undefined,
+                    page: parsed.page,
+                    highlightId: parsed.highlightId
+                      ? highlightIds.get(parsed.highlightId)
+                      : undefined,
+                  });
                 },
               );
               const assetPaths: string[] = [];
@@ -3841,7 +3869,7 @@ export class ProjectManager {
       checkCancelled();
       const target = requireActive
         ? this.requireActive(projectId)
-        : await this.resolveProject(projectId);
+        : await this.resolveImportProject(projectId);
       if (requireActive) this.assertWritable(target);
 
       const validColIds = new Set(target.data.collections.map((c) => c.id));
@@ -3987,7 +4015,7 @@ export class ProjectManager {
         checkCancelled();
         const target = requireActive
           ? this.requireActive(projectId)
-          : await this.resolveProject(projectId);
+          : await this.resolveImportProject(projectId);
         if (requireActive) this.assertWritable(target);
         const isActiveTarget = target === this.active;
         const insertionOrder =
@@ -4479,10 +4507,21 @@ export class ProjectManager {
           }
         }
 
+        const stagedProject = this.stagedImportProjects.get(projectId);
+        let publishedPath = target.path;
+        if (stagedProject) {
+          publishedPath = await this.allocateManagedDirectory(
+            stagedProject.root,
+            stagedProject.name,
+            (path) => rename(stagedProject.path, path),
+          );
+          this.stagedImportProjects.delete(projectId);
+          await this.rememberNewProject(publishedPath, data.meta);
+        }
         return {
           projectId: data.meta.id,
           projectName: data.meta.name,
-          projectPath: target.path,
+          projectPath: publishedPath,
           collectionsCreated: createdCollections.length,
           importedSources,
           mergedSources,
@@ -4556,85 +4595,6 @@ export class ProjectManager {
         source: structuredClone(existing),
         reason: match.reason,
         confidence: match.confidence,
-      };
-    });
-  }
-
-  async attachPdfToPendingJob(
-    jobId: string,
-    localPdfPath: string,
-  ): Promise<Omit<ConnectorImportResponse, 'ok'>> {
-    this.prunePendingBrowserJobs();
-    const job = this.pendingBrowserJobs.get(jobId);
-    if (!job) {
-      throw new Error(
-        'The pending PDF attachment job has expired or was not found.',
-      );
-    }
-    await verifyPdfHeader(localPdfPath);
-    const sha256 = await computeFileSha256(localPdfPath);
-    return this.run(async () => {
-      const currentJob = this.pendingBrowserJobs.get(jobId);
-      if (!currentJob || currentJob.expiresAt <= Date.now()) {
-        throw new Error(
-          'The pending PDF attachment job has expired or was not found.',
-        );
-      }
-      const project = await this.resolveProject(currentJob.projectId);
-      this.assertWritable(project);
-      const data = structuredClone(project.data);
-      const source = data.sources.find(
-        (entry) => entry.id === currentJob.sourceId,
-      );
-      if (!source) {
-        this.pendingBrowserJobs.delete(jobId);
-        throw new Error('The target source no longer exists.');
-      }
-      if (source.attachment) {
-        if (
-          source.attachment.kind === 'pdf' &&
-          source.attachment.sha256 === sha256
-        ) {
-          return {
-            projectId: project.data.meta.id,
-            source: structuredClone(source),
-            attachedKind: 'pdf' as const,
-            status: 'upgraded' as const,
-          };
-        }
-        throw new Error('This source already has an attachment.');
-      }
-      if (
-        this.getSourceGeneration(currentJob.projectId, currentJob.sourceId) !==
-          currentJob.generation ||
-        sourceIdentityFingerprint(source) !== currentJob.fingerprint
-      ) {
-        this.pendingBrowserJobs.delete(jobId);
-        throw new Error(
-          'The target source changed before the PDF was attached.',
-        );
-      }
-      source.updatedAt = now();
-      const destination = await projectPath(
-        project.path,
-        `sources/${randomUUID()}.pdf`,
-        'sources',
-      );
-      const staged = await stageAttachment(destination, 'pdf', {
-        localFilePath: localPdfPath,
-      });
-      try {
-        await this.saveSourceWithAttachment(project, data, source, {}, staged);
-      } catch (error) {
-        await rm(staged.path, { force: true }).catch(() => undefined);
-        throw error;
-      }
-      currentJob.fulfilledSha256 = sha256;
-      return {
-        projectId: project.data.meta.id,
-        source: structuredClone(source),
-        attachedKind: 'pdf' as const,
-        status: 'upgraded' as const,
       };
     });
   }
@@ -4786,14 +4746,24 @@ export class ProjectManager {
           const data = structuredClone(target.data);
 
           let existing: SourceItem | undefined;
+          let pendingJob: PendingBrowserJob | undefined;
           if (payload.pendingJobId) {
             this.prunePendingBrowserJobs();
             const job = this.pendingBrowserJobs.get(payload.pendingJobId);
             existing = data.sources.find((item) => item.id === job?.sourceId);
+            if (!job || job.projectId !== data.meta.id || !existing) {
+              throw new Error(
+                'The pending attachment changed. Reopen the connector.',
+              );
+            }
             if (
-              !job ||
-              job.projectId !== data.meta.id ||
-              !existing ||
+              stagedSha256 &&
+              job.fulfilledSha256 === stagedSha256 &&
+              existing.attachment?.sha256 === stagedSha256
+            )
+              return { source: structuredClone(existing), status: 'upgraded' };
+            if (
+              existing.attachment ||
               job.generation !==
                 this.getSourceGeneration(data.meta.id, existing.id) ||
               job.fingerprint !== sourceIdentityFingerprint(existing)
@@ -4802,6 +4772,11 @@ export class ProjectManager {
                 'The pending attachment changed. Reopen the connector.',
               );
             }
+            if (staged?.kind !== 'pdf')
+              throw new Error(
+                attachmentError ?? 'No usable PDF was available.',
+              );
+            pendingJob = job;
           }
           if (
             payload.targetSourceId &&
@@ -4884,6 +4859,10 @@ export class ProjectManager {
               {},
               stagedToCommit,
             );
+            if (pendingJob) {
+              pendingJob.fulfilledSha256 = stagedSha256;
+              this.pendingBrowserJobs.set(pendingJob.jobId, pendingJob);
+            }
             return {
               source: structuredClone(existing),
               status: 'upgraded',

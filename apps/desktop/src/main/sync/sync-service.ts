@@ -504,7 +504,7 @@ export class SyncService {
       try {
         await this.options.manager.applySyncProjection(
           project.project.meta.id,
-          async ({ path, data }) => {
+          async ({ path }) => {
             if (path !== project.path || this.active) return;
             const storage = new DiskSyncStorage(path);
             const config = {
@@ -518,7 +518,6 @@ export class SyncService {
               const { session, data: projected } = await this.local.start(
                 storage,
                 config,
-                data,
                 account?.user?.id,
               );
               linked = true;

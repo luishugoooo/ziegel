@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { formatAuthorName } from '@ziegel/shared';
   import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, WholeWord, X } from 'lucide-svelte';
@@ -1043,7 +1044,7 @@
   }
 
   function paperDetails(paper: Partial<SourceItem>) {
-    return [paper.authors?.map(({ first, last, literal }) => literal || [first, last].filter(Boolean).join(' ')).join(', '),
+    return [paper.authors?.map(formatAuthorName).join(', '),
       paper.year, paper.venue].filter(Boolean).join(' · ');
   }
 

@@ -1,29 +1,21 @@
 import { extensionApi } from './browser';
-import { extractPage } from './extractor';
-import { messageType, pdfChunkBytes, snapshotChunkBytes } from './messages';
+import { detectAcademicPage, extractPage } from './extractor';
+import { messageType } from './messages';
 import { fetchPdfBytes } from './pdf-fetch';
-import {
-  bytesToBase64,
-  captureDocumentSnapshot,
-  snapshotHtmlLimit,
-} from './snapshot';
+import { captureDocumentSnapshot, snapshotHtmlLimit } from './snapshot';
+import { TransferBuffer } from './transfer-buffer';
 
 const ext = extensionApi();
 let lastUrl = '';
 let lastDetection: boolean | undefined;
 let timer: number;
-let pendingPdf: { id: string; bytes: Uint8Array; url: string } | undefined;
-
-let pendingSnapshot: typeof pendingPdf;
+const transfers = new TransferBuffer();
 
 function notifyDetection(): void {
   const pageUrl = location.href;
-  const detectedAcademic = extractPage(document)?.detectedAcademic ?? false;
+  const detectedAcademic = detectAcademicPage(document);
   if (pageUrl === lastUrl && detectedAcademic === lastDetection) return;
-  if (pageUrl !== lastUrl) {
-    pendingPdf = undefined;
-    pendingSnapshot = undefined;
-  }
+  if (pageUrl !== lastUrl) transfers.clear();
   lastUrl = pageUrl;
   lastDetection = detectedAcademic;
   void ext.runtime
@@ -41,10 +33,25 @@ function scheduleDetection(): void {
 ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== ext.runtime.id) return;
   const type = messageType(message);
+  if (type === 'ZIEGEL_CHECK_PAGE') {
+    notifyDetection();
+    return;
+  }
   if (type === 'ZIEGEL_EXTRACT_PAGE') {
     sendResponse(extractPage(document) ?? null);
+    return;
   }
   if (typeof message !== 'object' || !message) return;
+  if (
+    type === 'ZIEGEL_READ_TRANSFER_CHUNK' &&
+    'id' in message &&
+    'offset' in message
+  ) {
+    sendResponse(
+      transfers.read(message.id, message.offset, location.href) ?? null,
+    );
+    return;
+  }
   if (
     type === 'ZIEGEL_CAPTURE_SNAPSHOT' &&
     'pageUrl' in message &&
@@ -60,33 +67,10 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         return;
       }
-      const id = crypto.randomUUID();
-      pendingSnapshot = { id, bytes, url: location.href };
-      window.setTimeout(() => {
-        if (pendingSnapshot?.id === id) pendingSnapshot = undefined;
-      }, 30_000);
-      sendResponse({ id, size: bytes.length });
+      sendResponse(transfers.begin(bytes, location.href));
     } catch {
       sendResponse(null);
     }
-    return;
-  }
-  if (
-    type === 'ZIEGEL_READ_SNAPSHOT_CHUNK' &&
-    pendingSnapshot?.url === location.href &&
-    'id' in message &&
-    message.id === pendingSnapshot.id &&
-    'offset' in message &&
-    typeof message.offset === 'number' &&
-    Number.isInteger(message.offset) &&
-    message.offset >= 0 &&
-    message.offset < pendingSnapshot.bytes.length
-  ) {
-    const end = message.offset + snapshotChunkBytes;
-    sendResponse(
-      bytesToBase64(pendingSnapshot.bytes.subarray(message.offset, end)),
-    );
-    if (end >= pendingSnapshot.bytes.length) pendingSnapshot = undefined;
     return;
   }
   if (
@@ -106,41 +90,32 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse(null);
           return;
         }
-        const id = crypto.randomUUID();
-        pendingPdf = { id, bytes: result.bytes, url };
-        window.setTimeout(() => {
-          if (pendingPdf?.id === id) pendingPdf = undefined;
-        }, 30_000);
-        sendResponse({ id, size: result.bytes.length });
+        sendResponse(transfers.begin(result.bytes, url));
       },
     );
     return true;
-  }
-  if (
-    type === 'ZIEGEL_READ_PDF_CHUNK' &&
-    pendingPdf &&
-    pendingPdf.url === location.href &&
-    'id' in message &&
-    message.id === pendingPdf.id &&
-    'offset' in message &&
-    typeof message.offset === 'number' &&
-    Number.isInteger(message.offset) &&
-    message.offset >= 0 &&
-    message.offset < pendingPdf.bytes.length
-  ) {
-    const end = message.offset + pdfChunkBytes;
-    const chunk = pendingPdf.bytes.subarray(message.offset, end);
-    sendResponse(bytesToBase64(chunk));
-    if (end >= pendingPdf.bytes.length) pendingPdf = undefined;
   }
   return undefined;
 });
 
 notifyDetection();
 if (document.head) {
-  new MutationObserver(() => {
-    if (location.href !== lastUrl) notifyDetection();
-    else scheduleDetection();
+  const signals =
+    'meta[content], link[rel="canonical"], link[type="application/pdf"], script[type="application/ld+json"]';
+  const relevant = (node: Node) =>
+    node instanceof Element
+      ? node.matches(signals) || Boolean(node.querySelector(signals))
+      : node.parentElement?.matches(signals);
+  new MutationObserver((changes) => {
+    if (
+      changes.some(
+        ({ target, addedNodes, removedNodes, type }) =>
+          (target !== document.head && relevant(target)) ||
+          (type === 'childList' &&
+            [...addedNodes, ...removedNodes].some(relevant)),
+      )
+    )
+      scheduleDetection();
   }).observe(document.head, {
     subtree: true,
     childList: true,
@@ -156,6 +131,3 @@ window.addEventListener('pageshow', (event) => {
     notifyDetection();
   }
 });
-window.setInterval(() => {
-  if (location.href !== lastUrl) notifyDetection();
-}, 250);

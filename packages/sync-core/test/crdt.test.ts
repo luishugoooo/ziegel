@@ -315,7 +315,7 @@ test('platform-agnostic package sources have no Node or Electron imports', async
   }
 });
 
-test('schema v2 projects attachment blobs and validates each kind of highlight after replication', () => {
+test('schema v1 projects attachment blobs and validates each kind of highlight after replication', () => {
   const quote = { exact: 'A quote', prefix: '', suffix: '', start: 0, end: 7 };
   const anchors = [
     highlight.anchor,
@@ -332,6 +332,7 @@ test('schema v2 projects attachment blobs and validates each kind of highlight a
   }));
   const sources = anchors.map((anchor, i) =>
     source(`source-${i}`, {
+      openAlexId: `W${i + 1}`,
       attachment: {
         kind: anchor.kind,
         path: files[i].path,
@@ -357,9 +358,9 @@ test('schema v2 projects attachment blobs and validates each kind of highlight a
       anchor: invalidAnchor,
     });
   }
-  expect(doc.appSchemaVersion).toBe(2);
-  expect(isSupportedAppSchema(2)).toBe(true);
-  for (const version of [1, 3, '2', undefined])
+  expect(doc.appSchemaVersion).toBe(1);
+  expect(isSupportedAppSchema(1)).toBe(true);
+  for (const version of [0, 2, 3, '1', undefined])
     expect(isSupportedAppSchema(version)).toBe(false);
   const replica = new MetaCrdtDoc();
   replica.import(doc.exportSnapshot());

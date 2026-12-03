@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatAuthorName } from '@ziegel/shared';
   import type { ConflictAction, AttachmentConflict } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -17,7 +18,7 @@
 {#if conflict}
   {@const source = conflict.existingSource}
   {@const byline = [
-    source.authors.map((author) => author.literal || [author.first, author.last].filter(Boolean).join(' ')).join(', '),
+    source.authors.map(formatAuthorName).join(', '),
     source.year,
     source.venue,
   ].filter(Boolean).join(' · ')}

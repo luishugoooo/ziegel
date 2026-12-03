@@ -5,19 +5,19 @@ import type {
   ConnectorMatchRequest,
   ConnectorMatchResponse,
   ConnectorStatusResponse,
-} from '@ziegel/shared';
+} from '@ziegel/shared/core';
+import { hasPdfMagic } from '@ziegel/shared/identifiers';
 import { extensionApi } from './browser';
 import { isPdfUrl } from './extractor-fallback';
 import {
   type ImportResponse,
   type MatchResponse,
   messageType,
-  pdfChunkBytes,
-  type SnapshotTransfer,
   type StatusResponse,
-  snapshotChunkBytes,
+  type TransferInfo,
+  transferChunkBytes,
 } from './messages';
-import { fetchPdfBytes, hasPdfMagic } from './pdf-fetch';
+import { fetchPdfBytes } from './pdf-fetch';
 import { connectorOrigin, readSettings } from './settings';
 import {
   type DocumentSnapshot,
@@ -96,26 +96,41 @@ async function fetchPagePdf(
     { type: 'ZIEGEL_FETCH_PAGE_PDF', pageUrl },
     { frameId: 0 },
   );
+  const bytes = await readTransfer(tabId, info, 100 * 1024 * 1024);
+  return bytes && hasPdfMagic(bytes) ? bytes : undefined;
+}
+
+async function readTransfer(
+  tabId: number,
+  info: TransferInfo | null,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (
     !info ||
-    !Number.isInteger(info.size) ||
+    typeof info.id !== 'string' ||
+    !Number.isSafeInteger(info.size) ||
     info.size <= 0 ||
-    info.size > 100 * 1024 * 1024
+    info.size > maxBytes
   )
     return;
   const bytes = new Uint8Array(info.size);
-  for (let offset = 0; offset < bytes.length; offset += pdfChunkBytes) {
-    const encoded = await ext.tabs.sendMessage<string>(
+  for (let offset = 0; offset < bytes.length; offset += transferChunkBytes) {
+    signal?.throwIfAborted();
+    const encoded = await ext.tabs.sendMessage<string | null>(
       tabId,
-      { type: 'ZIEGEL_READ_PDF_CHUNK', id: info.id, offset },
+      { type: 'ZIEGEL_READ_TRANSFER_CHUNK', id: info.id, offset },
       { frameId: 0 },
     );
+    if (!encoded) return;
     const chunk = atob(encoded);
-    if (chunk.length !== Math.min(pdfChunkBytes, bytes.length - offset)) return;
+    if (chunk.length !== Math.min(transferChunkBytes, bytes.length - offset))
+      return;
     for (let i = 0; i < chunk.length; i++)
       bytes[offset + i] = chunk.charCodeAt(i);
   }
-  return hasPdfMagic(bytes) ? bytes : undefined;
+  signal?.throwIfAborted();
+  return bytes;
 }
 
 async function fetchCandidatePdfBytes(
@@ -170,35 +185,13 @@ async function uploadPageSnapshot(
   });
   async function capture(): Promise<string> {
     const info = await ext.tabs.sendMessage<
-      SnapshotTransfer | { error: string } | null
+      TransferInfo | { error: string } | null
     >(tabId, { type: 'ZIEGEL_CAPTURE_SNAPSHOT', pageUrl }, { frameId: 0 });
     signal.throwIfAborted();
     if (info && 'error' in info) throw new Error(info.error);
-    if (
-      !info ||
-      !Number.isInteger(info.size) ||
-      info.size <= 0 ||
-      info.size > snapshotHtmlLimit
-    ) {
-      throw new Error('Could not capture this webpage.');
-    }
-    const bytes = new Uint8Array(info.size);
-    for (let offset = 0; offset < bytes.length; offset += snapshotChunkBytes) {
-      const encoded = await ext.tabs.sendMessage<string>(
-        tabId,
-        { type: 'ZIEGEL_READ_SNAPSHOT_CHUNK', id: info.id, offset },
-        { frameId: 0 },
-      );
-      signal.throwIfAborted();
-      const chunk = atob(encoded);
-      if (
-        chunk.length !== Math.min(snapshotChunkBytes, bytes.length - offset)
-      ) {
-        throw new Error('The webpage snapshot transfer was interrupted.');
-      }
-      for (let i = 0; i < chunk.length; i++)
-        bytes[offset + i] = chunk.charCodeAt(i);
-    }
+    const bytes = await readTransfer(tabId, info, snapshotHtmlLimit, signal);
+    if (!bytes)
+      throw new Error('The webpage snapshot transfer was interrupted.');
 
     const snapshot = JSON.parse(
       new TextDecoder().decode(bytes),
@@ -260,27 +253,6 @@ async function importSource(
     const bytes = captureSnapshot
       ? undefined
       : await fetchCandidatePdfBytes(payload, tabId).catch(() => undefined);
-    if (bytes && payload.pendingJobId && !payload.collectionId) {
-      const attached = await connectorRequest(
-        `/api/jobs/${encodeURIComponent(payload.pendingJobId)}/attach-pdf`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/pdf' },
-          body: bytes,
-        },
-      );
-      if (attached.ok) {
-        const body = (await attached
-          .json()
-          .catch(() => null)) as ConnectorImportResponse | null;
-        if (body?.ok === true) return body;
-      }
-      return {
-        ok: false,
-        error:
-          'Could not attach the PDF. Reopen the connector to refresh the match.',
-      };
-    }
     const attachmentUploadId =
       snapshotUploadId ??
       (bytes ? await uploadPdfBytes(bytes).catch(() => undefined) : undefined);
@@ -352,15 +324,25 @@ function cancelSnapshot(tabId: number): void {
 
 ext.tabs.onRemoved.addListener(cancelSnapshot);
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
-  if (change.status === 'loading' || change.url !== undefined) {
+  if (
+    change.status !== 'loading' &&
+    change.url === undefined &&
+    change.status !== 'complete'
+  )
+    return;
+  if (change.status === 'loading' || change.url !== undefined)
     cancelSnapshot(tabId);
-    const url = URL.parse(change.url ?? tab.url ?? '');
-    setToolbarIcon(
-      Boolean(
-        url && ['http:', 'https:'].includes(url.protocol) && isPdfUrl(url),
-      ),
-      tabId,
-    );
+  const url = URL.parse(change.url ?? tab.url ?? '');
+  if (!url || !['http:', 'https:'].includes(url.protocol)) {
+    setToolbarIcon(false, tabId);
+  } else if (isPdfUrl(url)) {
+    setToolbarIcon(true, tabId);
+  } else {
+    void ext.tabs
+      .sendMessage(tabId, { type: 'ZIEGEL_CHECK_PAGE' }, { frameId: 0 })
+      .catch(() => {
+        if (change.status === 'complete') setToolbarIcon(false, tabId);
+      });
   }
 });
 

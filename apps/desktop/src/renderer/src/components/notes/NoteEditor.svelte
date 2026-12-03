@@ -18,7 +18,7 @@
     EditorView,
     keymap,
   } from '@codemirror/view';
-  import { parseZiegelLink, type SourceItem } from '@ziegel/shared';
+  import { parseZiegelUrl, type SourceItem } from '@ziegel/shared';
   import { BookOpen, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
@@ -132,7 +132,7 @@
   let linkedSourceIds = $derived.by(() => {
     const ids = new Set<string>();
     for (const match of content.matchAll(pageLinks)) {
-      const link = parseZiegelLink(match[1] ?? match[2]);
+      const link = parseZiegelUrl(match[1] ?? match[2]);
       if (link) ids.add(link.sourceId);
     }
     return JSON.stringify([...ids]);
@@ -929,7 +929,7 @@
     if (target.dataset.notePath) {
       openNote(target.dataset.notePath);
     } else if (target.dataset.ziegel) {
-      const link = parseZiegelLink(target.dataset.ziegel);
+      const link = parseZiegelUrl(target.dataset.ziegel);
       if (link)
         onJumpToHighlight(
           link.sourceId,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatAuthorName } from '@ziegel/shared';
   import { attachmentLabel } from '@ziegel/shared';
   import type {
     ExternalGraphNode,
@@ -170,7 +171,7 @@
         n.year,
         n.venue,
         n.doi,
-        ...n.authors.map((a) => `${a.first ?? ''} ${a.last} ${a.literal ?? ''}`),
+        ...n.authors.map(formatAuthorName),
       ]
         .filter(Boolean)
         .join(' ')

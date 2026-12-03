@@ -93,9 +93,11 @@ export function buildAcademicAllowlist(
   for (const source of sources) {
     add(source.citekey);
     for (const author of source.authors) {
-      add(author.first);
-      add(author.last);
-      add(author.literal);
+      if (author.kind === 'org') add(author.name);
+      else {
+        add(author.first);
+        add(author.last);
+      }
     }
   }
   return words;

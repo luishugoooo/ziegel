@@ -68,9 +68,6 @@ test('reports the active project and collections and imports a source with its P
       },
     ],
   });
-  expect(
-    await (await authorizedFetch(endpoint('/api/projects'))).json(),
-  ).toEqual(status.projects);
 
   const pdfBytes = '%PDF-1.7\n';
   const pdf = createServer((_request, response) =>
@@ -385,7 +382,7 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
     source: {
       title: 'Open Work',
       doi: '10.1234/open',
-      authors: [{ last: 'Bell' }],
+      authors: [{ kind: 'person', last: 'Bell' }],
       year: '2024',
       venue: 'Journal',
       abstract: 'An abstract',

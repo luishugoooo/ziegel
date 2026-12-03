@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
+  isSourceAuthor,
   isValidSourceAttachment,
   isValidSourceHighlight,
   type ProjectData,
@@ -36,13 +37,7 @@ export function isSyncSource(source: SourceItem) {
       typeof source.citekey === 'string' &&
       sourceTypes.has(source.type) &&
       Array.isArray(source.authors) &&
-      source.authors.every(
-        (author) =>
-          author &&
-          typeof author.last === 'string' &&
-          (author.first === undefined || typeof author.first === 'string') &&
-          (author.literal === undefined || typeof author.literal === 'string'),
-      ) &&
+      source.authors.every(isSourceAuthor) &&
       Array.isArray(source.tags) &&
       source.tags.every((tag) => typeof tag === 'string') &&
       Array.isArray(source.collectionIds) &&
@@ -72,6 +67,7 @@ export function isSyncSource(source: SourceItem) {
         'pmid',
         'pmcid',
         'isbn',
+        'openAlexId',
         'url',
         'abstract',
       ].every(

@@ -10,23 +10,9 @@ export function hasOsFiles(dataTransfer: DataTransfer | null): boolean {
   return Boolean(dataTransfer.files.length || types.includes('Files'));
 }
 
-export function hasPdfFiles(dataTransfer: DataTransfer | null): boolean {
-  return hasOsFiles(dataTransfer);
-}
-
 export function extractFilePaths(dataTransfer: DataTransfer | null): string[] {
   const paths = new Set<string>();
   for (const file of Array.from(dataTransfer?.files ?? [])) {
-    const path = window.ziegel.files.getPath(file);
-    if (path) paths.add(path);
-  }
-  return [...paths];
-}
-
-export function extractPdfPaths(dataTransfer: DataTransfer | null): string[] {
-  const paths = new Set<string>();
-  for (const file of Array.from(dataTransfer?.files ?? [])) {
-    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') continue;
     const path = window.ziegel.files.getPath(file);
     if (path) paths.add(path);
   }

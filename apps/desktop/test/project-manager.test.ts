@@ -57,7 +57,7 @@ test('creates and reopens a portable project with collections, unique citekeys, 
   await writeFile(localFilePath, '%PDF-1.7\n');
   const input = {
     title: 'The Ziegel Study',
-    authors: [{ first: 'Ada', last: 'Smith' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     year: '2024',
     collectionIds: [collection.id],
   };
@@ -583,7 +583,7 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
   const edited = await manager.updateSource(source.id, {
     title: 'Revised title',
     year: '2026',
-    authors: [{ first: 'Ada', last: 'Example' }],
+    authors: [{ kind: 'person', first: 'Ada', last: 'Example' }],
     citekey: '  ada:paper.v2  ',
     tags: ['methods', 'reading'],
   });

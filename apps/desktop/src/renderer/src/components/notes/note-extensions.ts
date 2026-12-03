@@ -28,7 +28,7 @@ import {
 import {
   type HighlightColor,
   type NoteSummary,
-  parseZiegelLink,
+  parseZiegelUrl,
   type SourceItem,
 } from '@ziegel/shared';
 import {
@@ -125,7 +125,7 @@ class PageLinkWidget extends WidgetType {
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const link = parseZiegelLink(this.url);
+      const link = parseZiegelUrl(this.url);
       if (link)
         this.jump(
           link.sourceId,
@@ -1109,7 +1109,7 @@ function decorate(state: EditorState, context: NoteContext) {
     const from = match.index ?? 0;
     if (inCodeOrMath(state, from)) continue;
     const url = match[1] ?? match[2];
-    const link = parseZiegelLink(url);
+    const link = parseZiegelUrl(url);
     if (!link) continue;
     const to = from + match[0].length;
     while (blocks[blockIndex] && blocks[blockIndex].end < from) blockIndex++;
@@ -1584,7 +1584,7 @@ function decorate(state: EditorState, context: NoteContext) {
         const linkMarks = node.node.getChildren('LinkMark');
         if (!urlNode || linkMarks.length < 2) return true;
         const rawUrl = state.sliceDoc(urlNode.from, urlNode.to).trim();
-        if (parseZiegelLink(rawUrl)) return false;
+        if (parseZiegelUrl(rawUrl)) return false;
         const openBracket = linkMarks[0];
         const closeBracket = linkMarks.find(
           (mark) =>
@@ -3091,7 +3091,7 @@ export const noteExtensions = [
 
       const ziegelEl = event.target.closest<HTMLElement>('[data-ziegel]');
       if (ziegelEl?.dataset.ziegel) {
-        const link = parseZiegelLink(ziegelEl.dataset.ziegel);
+        const link = parseZiegelUrl(ziegelEl.dataset.ziegel);
         if (link) {
           event.preventDefault();
           context.jump(link.sourceId, link.page, link.highlightId, false);

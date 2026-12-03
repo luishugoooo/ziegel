@@ -445,7 +445,6 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     ).json();
     expect(unauthStatus).toMatchObject({
       ok: true,
-      authRequired: true,
       authenticated: false,
       projects: [],
     });
@@ -483,14 +482,29 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
       pendingJob: { jobId: prepared.jobId, sourceId: metaOnly.id },
     });
 
-    // Attach PDF via job endpoint (idempotent on retry with same bytes)
     const pdfBytes = makePdfWithText('Paywalled Paper full text');
-    const attach1 = await fetch(url(`/api/jobs/${prepared.jobId}/attach-pdf`), {
-      method: 'POST',
-      headers: { ...authed, 'Content-Type': 'application/pdf' },
-      body: pdfBytes,
-    });
-    expect(attach1.status).toBe(200);
+    const attach = async () => {
+      const upload = await fetch(url('/api/attachment-uploads/pdf'), {
+        method: 'POST',
+        headers: { ...authed, 'Content-Type': 'application/pdf' },
+        body: pdfBytes,
+      });
+      expect(upload.status).toBe(201);
+      const { uploadId } = await upload.json();
+      return fetch(url('/api/import'), {
+        method: 'POST',
+        headers: { ...authed, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: project.project.meta.id,
+          pendingJobId: prepared.jobId,
+          attachmentUploadId: uploadId,
+          attachmentKind: 'pdf',
+          source: { title: 'Paywalled Paper', doi: '10.1234/paywalled' },
+        }),
+      });
+    };
+    const attach1 = await attach();
+    expect(attach1.status).toBe(201);
     expect(await attach1.json()).toMatchObject({
       ok: true,
       projectId: project.project.meta.id,
@@ -499,15 +513,8 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
       source: { id: metaOnly.id, citekey: metaOnly.citekey, tags: ['keep-me'] },
     });
 
-    const attachRetry = await fetch(
-      url(`/api/jobs/${prepared.jobId}/attach-pdf`),
-      {
-        method: 'POST',
-        headers: { ...authed, 'Content-Type': 'application/pdf' },
-        body: pdfBytes,
-      },
-    );
-    expect(attachRetry.status).toBe(200);
+    const attachRetry = await attach();
+    expect(attachRetry.status).toBe(201);
     expect(await attachRetry.json()).toMatchObject({
       ok: true,
       projectId: project.project.meta.id,
@@ -564,7 +571,7 @@ test('connector leaves ambiguous matches separate and rejects stale upgrade requ
   await manager.createProject(join(scratch, 'project'), 'Project');
   const fields = {
     title: 'Two documents with similar titles',
-    authors: [{ last: 'Hayes' }],
+    authors: [{ kind: 'person', last: 'Hayes' }],
   };
   const source = await manager.addSource({
     ...fields,
@@ -647,7 +654,7 @@ test('listOpenAccessPdfCandidates yields direct source.url PDFs, ACL Anthology t
   for await (const c of listOpenAccessPdfCandidates(
     {
       title: 'DiffusionNER: Boundary Diffusion for Named Entity Recognition',
-      authors: [{ first: 'Yongliang', last: 'Shen' }],
+      authors: [{ kind: 'person', first: 'Yongliang', last: 'Shen' }],
       doi: '10.18653/v1/2023.acl-long.215',
       year: '2023',
     },

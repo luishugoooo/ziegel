@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import {
+  arxivDoi,
   type CitationEnrichmentCache,
   createEmptyEnrichmentCache,
-  extractArxivId,
   extractDoi,
   fetchOpenAlexForwardCitations,
   fetchOpenAlexWorksByDois,
@@ -50,10 +50,7 @@ function lookupDoiForCandidate(candidate: {
 }): string | undefined {
   const direct = extractDoi(candidate.doi ?? '')?.toLowerCase();
   if (direct) return direct;
-  const arxiv = extractArxivId(candidate.arxivId ?? '')
-    ?.toLowerCase()
-    .replace(/v\d+$/i, '');
-  return arxiv ? `10.48550/arxiv.${arxiv}` : undefined;
+  return arxivDoi(candidate.arxivId ?? '');
 }
 
 async function loadCacheFromDisk(
@@ -76,7 +73,6 @@ async function loadCacheFromDisk(
         sourceResolutions: raw.sourceResolutions,
         bibResolutions: raw.bibResolutions ?? {},
         discoveries: raw.discoveries ?? {},
-        sourceAliases: raw.sourceAliases ?? {},
         ...(typeof raw.lastEnrichedAt === 'string'
           ? { lastEnrichedAt: raw.lastEnrichedAt }
           : {}),
@@ -111,6 +107,9 @@ export class CitationEnrichmentService {
     controller: AbortController;
   };
   private jobSeq = 0;
+  private projectEpoch = 0;
+  private readonly cacheWrites = new Map<string, Promise<void>>();
+
   private readonly unsubscribe: () => void;
 
   constructor(private readonly options: CitationEnrichmentServiceOptions) {
@@ -121,12 +120,14 @@ export class CitationEnrichmentService {
 
   dispose(): void {
     this.cancelJob();
+    this.projectEpoch++;
     this.unsubscribe();
   }
 
   private handleProjectUpdated(event: ProjectUpdatedEvent): void {
     if (!event.activeProjectId) {
       this.cancelJob();
+      this.projectEpoch++;
       this.activeProject = undefined;
       return;
     }
@@ -136,6 +137,7 @@ export class CitationEnrichmentService {
       this.activeProject.path !== event.snapshot.path
     ) {
       this.cancelJob();
+      this.projectEpoch++;
       this.activeProject = {
         projectId: event.projectId,
         path: event.snapshot.path,
@@ -159,10 +161,28 @@ export class CitationEnrichmentService {
     this.cancelJob();
   }
 
+  private async serializeCache(
+    root: string,
+    write: () => Promise<void>,
+  ): Promise<void> {
+    const pending = (this.cacheWrites.get(root) ?? Promise.resolve()).then(
+      write,
+    );
+    const settled = pending.catch(() => undefined);
+    this.cacheWrites.set(root, settled);
+    try {
+      await pending;
+    } finally {
+      if (this.cacheWrites.get(root) === settled) this.cacheWrites.delete(root);
+    }
+  }
+
   private async ensureProjectCache(
     projectId: string,
     root: string,
   ): Promise<CitationEnrichmentCache> {
+    const epoch = this.projectEpoch;
+    await this.cacheWrites.get(root);
     if (
       this.activeProject?.projectId === projectId &&
       this.activeProject.path === root &&
@@ -171,66 +191,26 @@ export class CitationEnrichmentService {
       return this.activeProject.cache;
     }
     const cache = await loadCacheFromDisk(root);
-    this.activeProject = { projectId, path: root, cache };
+    const location = await this.options.projects.getActiveProjectLocation();
+    if (
+      epoch === this.projectEpoch &&
+      location?.projectId === projectId &&
+      location.path === root
+    ) {
+      this.activeProject = { projectId, path: root, cache };
+    }
     return cache;
   }
 
   async readActiveCache(): Promise<CitationEnrichmentCache | null> {
     const location = await this.options.projects.getActiveProjectLocation();
     if (!location) return null;
-    return this.ensureProjectCache(location.projectId, location.path);
-  }
-
-  async findPromotedSourceId(
-    projectId: string,
-    openAlexId?: string,
-  ): Promise<string | undefined> {
-    const normalized = normalizeOpenAlexId(openAlexId);
-    if (!normalized) return undefined;
-    const location = await this.options.projects.getActiveProjectLocation();
-    if (!location || location.projectId !== projectId) return undefined;
+    const epoch = this.projectEpoch;
     const cache = await this.ensureProjectCache(
       location.projectId,
       location.path,
     );
-    for (const [sourceId, alias] of Object.entries(cache.sourceAliases)) {
-      if (normalizeOpenAlexId(alias) === normalized) return sourceId;
-    }
-    return undefined;
-  }
-
-  async recordPromotedAlias(
-    projectId: string,
-    sourceId: string,
-    openAlexId?: string,
-    projectRoot?: string,
-  ): Promise<void> {
-    const normalized = normalizeOpenAlexId(openAlexId);
-    if (!normalized) return;
-    let root = projectRoot;
-    if (!root) {
-      const location = await this.options.projects.getActiveProjectLocation();
-      if (!location || location.projectId !== projectId) return;
-      root = location.path;
-    }
-    const cache =
-      this.activeProject?.projectId === projectId &&
-      this.activeProject.path === root &&
-      this.activeProject.cache
-        ? this.activeProject.cache
-        : await loadCacheFromDisk(root);
-    if (cache.sourceAliases[sourceId] === normalized) return;
-    const updated = {
-      ...cache,
-      sourceAliases: { ...cache.sourceAliases, [sourceId]: normalized },
-    };
-    if (
-      this.activeProject?.projectId === projectId &&
-      this.activeProject.path === root
-    ) {
-      this.activeProject.cache = updated;
-    }
-    await saveCacheToDisk(root, updated);
+    return epoch === this.projectEpoch ? cache : null;
   }
 
   private async isFullNoscoAvailable(): Promise<boolean> {
@@ -246,7 +226,10 @@ export class CitationEnrichmentService {
     force?: boolean;
     focusSourceId?: string;
   }): Promise<CitationEnrichmentStatusEvent> {
+    const epoch = this.projectEpoch;
     const project = await this.options.projects.getActiveProjectContext();
+    if (epoch !== this.projectEpoch)
+      throw new Error('The active project changed.');
     if (!project) {
       throw new Error('Open a project first.');
     }
@@ -324,8 +307,8 @@ export class CitationEnrichmentService {
 
       for (const source of sourcesToResolve) {
         const fp = sourceEnrichmentFingerprint(source);
-        const aliasOa = normalizeOpenAlexId(working.sourceAliases[source.id]);
-        if (aliasOa && !force && working.works[aliasOa]) continue;
+        const aliasOa = normalizeOpenAlexId(source.openAlexId);
+        if (aliasOa) continue;
         const cachedRes = working.sourceResolutions[source.id];
         if (
           !force &&
@@ -380,8 +363,8 @@ export class CitationEnrichmentService {
       }
 
       // Fetch missing work facts for aliased sources (e.g. promoted DOI-less works).
-      const missingAliasIds = Object.values(working.sourceAliases)
-        .map((id) => normalizeOpenAlexId(id))
+      const missingAliasIds = sourcesToResolve
+        .map((source) => normalizeOpenAlexId(source.openAlexId))
         .filter((id): id is string =>
           Boolean(id && (force || !working.works[id])),
         );
@@ -405,7 +388,7 @@ export class CitationEnrichmentService {
       const resolvedProjectIds: string[] = [];
       let focusOpenAlexId: string | undefined;
       for (const source of project.sources) {
-        const alias = normalizeOpenAlexId(working.sourceAliases[source.id]);
+        const alias = normalizeOpenAlexId(source.openAlexId);
         const res = working.sourceResolutions[source.id];
         const oaId =
           alias ??
@@ -452,17 +435,17 @@ export class CitationEnrichmentService {
           );
 
         const extWithDoi: Array<{
-          id: string;
+          bibKeys: string[];
           doi: string;
           fallback?: {
-            id: string;
+            bibKeys: string[];
             title: string;
             authors: SourceItem['authors'];
             year?: string;
           };
         }> = [];
         const extWithoutDoi: Array<{
-          id: string;
+          bibKeys: string[];
           title: string;
           authors: SourceItem['authors'];
           year?: string;
@@ -472,7 +455,13 @@ export class CitationEnrichmentService {
           if (node.kind !== 'external') continue;
           if (!force && node.openAlexId && working.works[node.openAlexId])
             continue;
-          if (!force && working.bibResolutions[node.id]?.openAlexId === null)
+          const bibKeys = node.bibKeys ?? [node.id];
+          if (
+            !force &&
+            bibKeys.every(
+              (key) => working.bibResolutions[key]?.openAlexId === null,
+            )
+          )
             continue;
           const doi = lookupDoiForCandidate(node);
           const eligibleForMetadata =
@@ -480,12 +469,12 @@ export class CitationEnrichmentService {
           if (doi) {
             if (extWithDoi.length < MAX_EXTERNAL_REF_DOI_FETCH) {
               extWithDoi.push({
-                id: node.id,
+                bibKeys,
                 doi,
                 ...(eligibleForMetadata
                   ? {
                       fallback: {
-                        id: node.id,
+                        bibKeys,
                         title: node.title,
                         authors: node.authors,
                         year: node.year,
@@ -499,7 +488,7 @@ export class CitationEnrichmentService {
             eligibleForMetadata
           ) {
             extWithoutDoi.push({
-              id: node.id,
+              bibKeys,
               title: node.title,
               authors: node.authors,
               year: node.year,
@@ -512,24 +501,26 @@ export class CitationEnrichmentService {
             extWithDoi.map((entry) => entry.doi),
             reqOptions,
           );
-          for (const { id, doi, fallback } of extWithDoi) {
+          for (const { bibKeys, doi, fallback } of extWithDoi) {
             const fact = byDoi.get(doi);
             if (fact) {
               working.works[fact.openAlexId] = fact;
-              working.bibResolutions[id] = {
-                openAlexId: fact.openAlexId,
-                resolvedAt: now,
-              };
+              for (const key of bibKeys)
+                working.bibResolutions[key] = {
+                  openAlexId: fact.openAlexId,
+                  resolvedAt: now,
+                };
             } else if (
               fallback &&
               extWithoutDoi.length < MAX_EXTERNAL_REF_METADATA_LOOKUPS
             ) {
               extWithoutDoi.push(fallback);
             } else {
-              working.bibResolutions[id] = {
-                openAlexId: null,
-                resolvedAt: now,
-              };
+              for (const key of bibKeys)
+                working.bibResolutions[key] = {
+                  openAlexId: null,
+                  resolvedAt: now,
+                };
             }
           }
         }
@@ -539,15 +530,17 @@ export class CitationEnrichmentService {
           const fact = await resolveOpenAlexWorkByMetadata(entry, reqOptions);
           if (fact) {
             working.works[fact.openAlexId] = fact;
-            working.bibResolutions[entry.id] = {
-              openAlexId: fact.openAlexId,
-              resolvedAt: now,
-            };
+            for (const key of entry.bibKeys)
+              working.bibResolutions[key] = {
+                openAlexId: fact.openAlexId,
+                resolvedAt: now,
+              };
           } else {
-            working.bibResolutions[entry.id] = {
-              openAlexId: null,
-              resolvedAt: now,
-            };
+            for (const key of entry.bibKeys)
+              working.bibResolutions[key] = {
+                openAlexId: null,
+                resolvedAt: now,
+              };
           }
         }
       }
@@ -614,18 +607,17 @@ export class CitationEnrichmentService {
       }
 
       working.lastEnrichedAt = now;
-      // Preserve any sourceAliases written concurrently by node promotion during enrichment.
-      if (
-        this.activeProject?.projectId === project.projectId &&
-        this.activeProject.path === project.path &&
-        this.activeProject.cache
-      ) {
-        working.sourceAliases = {
-          ...working.sourceAliases,
-          ...this.activeProject.cache.sourceAliases,
-        };
-      }
-      await saveCacheToDisk(project.path, working);
+      await this.serializeCache(project.path, async () => {
+        if (!isCurrent()) return;
+        await saveCacheToDisk(project.path, working);
+        if (isCurrent()) {
+          this.activeProject = {
+            projectId: project.projectId,
+            path: project.path,
+            cache: working,
+          };
+        }
+      });
       if (!isCurrent()) {
         return {
           projectId: project.projectId,
@@ -634,11 +626,6 @@ export class CitationEnrichmentService {
         };
       }
 
-      this.activeProject = {
-        projectId: project.projectId,
-        path: project.path,
-        cache: working,
-      };
       this.activeJob = undefined;
       return emit({
         projectId: project.projectId,

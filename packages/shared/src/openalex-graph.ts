@@ -1,22 +1,20 @@
+import type { EnrichedWorkFact } from './citation-graph.js';
+import { extractDoi, normalizeOpenAlexId } from './identifiers.js';
+import { clean, type Data, list, record } from './metadata-fields.js';
 import {
-  type EnrichedWorkFact,
-  normalizeOpenAlexId,
-} from './citation-graph.js';
-import {
-  extractArxivId,
-  extractDoi,
-  extractPmcid,
-  extractPmid,
-  parseSourceAuthor,
-} from './metadata.js';
+  fetchOpenAlexJson,
+  type OpenAlexRequestOptions,
+  parseOpenAlexWork,
+} from './providers/openalex.js';
+
+export { OpenAlexRateLimitError } from './http-client.js';
+export type { OpenAlexRequestOptions } from './providers/openalex.js';
+
 import {
   firstAuthorMatches,
   subtitleAwareTitleSimilarity,
 } from './title-matching.js';
-import type { SourceAuthor, SourceItem, SourceType } from './types.js';
-
-type Fetch = typeof globalThis.fetch;
-type Data = Record<string, unknown>;
+import type { SourceItem } from './types.js';
 
 const OPENALEX_BASE = 'https://api.openalex.org/works';
 const OPENALEX_SELECT = [
@@ -35,266 +33,14 @@ const OPENALEX_SELECT = [
   'referenced_works',
 ].join(',');
 const OPENALEX_BATCH_SIZE = 50;
-const REQUEST_TIMEOUT_MS = 10_000;
-const MAX_RETRY_WAIT_MS = 10_000;
-
-export class OpenAlexRateLimitError extends Error {
-  readonly kind: 'throttled' | 'daily_budget';
-  readonly retryAfterMs?: number;
-
-  constructor(
-    message: string,
-    kind: 'throttled' | 'daily_budget',
-    retryAfterMs?: number,
-  ) {
-    super(message);
-    this.name = 'OpenAlexRateLimitError';
-    this.kind = kind;
-    this.retryAfterMs = retryAfterMs;
-  }
-}
-
-export interface OpenAlexRequestOptions {
-  fetchImpl?: Fetch;
-  signal?: AbortSignal;
-  apiKey?: string;
-}
-
-function record(value: unknown): Data {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Data)
-    : {};
-}
-
-function list(value: unknown): unknown[] {
-  return value === undefined || value === null
-    ? []
-    : Array.isArray(value)
-      ? value
-      : [value];
-}
-
-function clean(value: unknown): string | undefined {
-  return typeof value === 'string'
-    ? value.replace(/\s+/g, ' ').trim() || undefined
-    : undefined;
-}
-
-function httpUrl(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  try {
-    const parsed = new URL(value);
-    if (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      !parsed.username &&
-      !parsed.password
-    ) {
-      return parsed.href;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-const openAlexTypes: Record<string, SourceType> = {
-  article: 'article',
-  'journal-article': 'article',
-  'conference-paper': 'inproceedings',
-  'proceedings-article': 'inproceedings',
-  preprint: 'preprint',
-  'posted-content': 'preprint',
-  book: 'book',
-  'book-chapter': 'incollection',
-  dissertation: 'phdthesis',
-  report: 'techreport',
-};
-
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
-  if (signal?.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException('Aborted', 'AbortError'),
-    );
-  }
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-function parseRetryAfterMs(header: string | null): number | undefined {
-  if (!header) return undefined;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const timestamp = Date.parse(header);
-  if (Number.isFinite(timestamp)) return Math.max(0, timestamp - Date.now());
-  return undefined;
-}
-
-async function fetchOpenAlexJson(
-  url: string,
-  options: OpenAlexRequestOptions = {},
-): Promise<Data> {
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const { signal, apiKey } = options;
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'User-Agent':
-      'Ziegel/0.1 (+https://github.com/luishugoooo/ziegel; mailto:support@ziegel.app)',
-    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-  };
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await fetchImpl(url, { headers, signal: combined });
-    if (response.ok) {
-      return record(await response.json());
-    }
-    const status = response.status;
-    const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
-    const bodyText = await response.text().catch(() => '');
-
-    if (status === 429) {
-      const budgetExhausted =
-        (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_WAIT_MS) ||
-        /\b(daily|budget|quota|limit exceeded)\b/i.test(bodyText);
-      if (budgetExhausted) {
-        throw new OpenAlexRateLimitError(
-          'OpenAlex daily request limit reached. Try again later.',
-          'daily_budget',
-          retryAfterMs,
-        );
-      }
-      if (attempt < 2) {
-        const wait = Math.min(
-          MAX_RETRY_WAIT_MS,
-          retryAfterMs ?? 300 * (attempt + 1),
-        );
-        await abortableSleep(wait, signal);
-        continue;
-      }
-      throw new OpenAlexRateLimitError(
-        'OpenAlex is temporarily rate-limiting requests. Try again shortly.',
-        'throttled',
-        retryAfterMs,
-      );
-    }
-    if (status === 503 && attempt < 1) {
-      await abortableSleep(400, signal);
-      continue;
-    }
-    let detail = '';
-    if (bodyText) {
-      try {
-        const parsed = record(JSON.parse(bodyText));
-        const msg = clean(parsed.message) ?? clean(parsed.error);
-        if (msg) detail = ` ${msg.slice(0, 200)}`;
-      } catch {
-        const trimmed = clean(bodyText);
-        if (trimmed) detail = ` ${trimmed.slice(0, 200)}`;
-      }
-    }
-    const error = Object.assign(
-      new Error(`OpenAlex request failed (HTTP ${status}).${detail}`),
-      { status, url, body: bodyText.slice(0, 500) },
-    );
-    throw error;
-  }
-  throw new Error('OpenAlex request failed after retries.');
-}
-
-export function parseOpenAlexWorkFact(
+function parseOpenAlexWorkFact(
   raw: unknown,
   fetchedAt = new Date().toISOString(),
 ): EnrichedWorkFact | undefined {
-  const work = record(raw);
-  const openAlexId = normalizeOpenAlexId(clean(work.id));
-  const title = clean(work.title) ?? clean(work.display_name);
-  if (!openAlexId || !title) return undefined;
-
-  const ids = record(work.ids);
-  const doi = extractDoi(clean(work.doi) ?? clean(ids.doi) ?? '') ?? undefined;
-  const pmid = extractPmid(clean(ids.pmid) ?? '') ?? undefined;
-  const pmcid = extractPmcid(clean(ids.pmcid) ?? '') ?? undefined;
-
-  const location = record(work.primary_location);
-  const bestOa = record(work.best_oa_location);
-  const venue = record(location.source);
-  const biblio = record(work.biblio);
-  const landingUrl = httpUrl(clean(location.landing_page_url));
-  const bestLandingUrl = httpUrl(clean(bestOa.landing_page_url));
-  const arxivId =
-    extractArxivId(clean(ids.arxiv) ?? '') ??
-    extractArxivId(doi ?? '') ??
-    extractArxivId(bestLandingUrl ?? '') ??
-    extractArxivId(landingUrl ?? '') ??
-    undefined;
-
-  const authors = list(work.authorships)
-    .map((entry) =>
-      parseSourceAuthor(record(record(entry).author).display_name),
-    )
-    .filter((author): author is SourceAuthor => author !== undefined);
-
-  const rawType = clean(work.type) ?? '';
-  const citedBy = Number(work.cited_by_count);
-  const referencedWorkIds = [
-    ...new Set(
-      list(work.referenced_works)
-        .map((item) => normalizeOpenAlexId(clean(item)))
-        .filter((id): id is string => id !== undefined),
-    ),
-  ];
-
-  const yearNum = Number(work.publication_year);
-  const year =
-    Number.isSafeInteger(yearNum) && yearNum >= 1000 && yearNum <= 2999
-      ? String(yearNum)
-      : undefined;
-
-  const pages =
-    [clean(biblio.first_page), clean(biblio.last_page)]
-      .filter(Boolean)
-      .join('--') || undefined;
-
-  return {
-    openAlexId,
-    title,
-    authors,
-    ...(year ? { year } : {}),
-    ...(clean(venue.display_name) ? { venue: clean(venue.display_name) } : {}),
-    ...(Object.hasOwn(openAlexTypes, rawType)
-      ? { type: openAlexTypes[rawType] }
-      : {}),
-    ...(doi ? { doi } : {}),
-    ...(arxivId ? { arxivId } : {}),
-    ...(pmid ? { pmid } : {}),
-    ...(pmcid ? { pmcid } : {}),
-    ...(clean(biblio.volume) ? { volume: clean(biblio.volume) } : {}),
-    ...(clean(biblio.issue) ? { issue: clean(biblio.issue) } : {}),
-    ...(pages ? { pages } : {}),
-    ...(clean(venue.host_organization_name)
-      ? { publisher: clean(venue.host_organization_name) }
-      : {}),
-    url: landingUrl ?? (doi ? `https://doi.org/${doi}` : undefined),
-    oaPdfUrl:
-      httpUrl(clean(bestOa.pdf_url)) ?? httpUrl(clean(location.pdf_url)),
-    ...(Number.isFinite(citedBy) && citedBy >= 0
-      ? { citedByCount: Math.trunc(citedBy) }
-      : {}),
-    referencedWorkIds,
-    fetchedAt,
-  };
+  const parsed = parseOpenAlexWork(raw);
+  if (!parsed?.openAlexId || !parsed.title) return;
+  const { locations: _, pdfUrls: _pdfs, openAlexId, title, ...fields } = parsed;
+  return { ...fields, openAlexId, title, fetchedAt };
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {

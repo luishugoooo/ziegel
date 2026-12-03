@@ -1,79 +1,13 @@
 import { isFreehandHighlight } from './attachments.js';
+import { formatAuthorName } from './authors.js';
 import type { HighlightAnchor, SourceHighlight, SourceItem } from './types.js';
-
-function encodeLinkPart(part: string): string {
-  return encodeURIComponent(part).replace(/[()]/g, (char) =>
-    char === '(' ? '%28' : '%29',
-  );
-}
-
-export function buildSourceLink(
-  sourceId: string,
-  options?: { projectId?: string; page?: number; highlightId?: string },
-): string {
-  const params: string[] = [];
-  if (options?.projectId) {
-    params.push(`project=${encodeLinkPart(options.projectId)}`);
-  }
-  if (
-    options?.page !== undefined &&
-    Number.isSafeInteger(options.page) &&
-    options.page >= 1
-  ) {
-    params.push(`page=${options.page}`);
-  }
-  if (options?.highlightId) {
-    params.push(`hl=${encodeLinkPart(options.highlightId)}`);
-  }
-  const base = `ziegel://source/${encodeLinkPart(sourceId)}`;
-  return params.length ? `${base}?${params.join('&')}` : base;
-}
+import { buildSourceLink } from './ziegel-links.js';
 
 export function buildHighlightLink(
   sourceId: string,
   highlightId: string,
 ): string {
   return buildSourceLink(sourceId, { highlightId });
-}
-
-export function buildPageLink(sourceId: string, page: number): string {
-  return buildSourceLink(sourceId, { page });
-}
-
-export function parseZiegelLink(
-  url: string,
-): { sourceId: string; page?: number; highlightId?: string } | null {
-  const match = /^ziegel:\/\/source\/([^/?#\s]+)\?([^#\s]*)$/i.exec(url);
-  if (!match) return null;
-  const query = new URLSearchParams(match[2]);
-  const rawPage = query.get('page');
-  const rawHighlightId = query.get('hl');
-  let page: number | undefined;
-  if (rawPage !== null) {
-    const parsed = Number(rawPage);
-    if (
-      !rawPage ||
-      !/^\d+$/.test(rawPage) ||
-      !Number.isSafeInteger(parsed) ||
-      parsed < 1
-    ) {
-      return null;
-    }
-    page = parsed;
-  }
-  const highlightId = rawHighlightId || undefined;
-  if (page === undefined && !highlightId) return null;
-  try {
-    const sourceId = decodeURIComponent(match[1]);
-    if (!sourceId) return null;
-    return {
-      sourceId,
-      ...(page !== undefined ? { page } : {}),
-      ...(highlightId ? { highlightId } : {}),
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function shouldSyncHighlightToNote(
@@ -132,10 +66,7 @@ function inlineText(value: string): string {
 type NoteMetadata = Pick<SourceItem, 'title' | 'authors' | 'year' | 'citekey'>;
 
 function sourceNoteByline(source: NoteMetadata): string {
-  const authors = source.authors.map(
-    ({ first, last, literal }) =>
-      literal || [first, last].filter(Boolean).join(' '),
-  );
+  const authors = source.authors.map(formatAuthorName);
   const byline = [authors.filter(Boolean).join(', '), source.year]
     .filter(Boolean)
     .join(' · ');

@@ -3,6 +3,7 @@ import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   buildCitationGraph,
+  buildSourceLink,
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
   collectVisualCitationContexts,
@@ -727,7 +728,7 @@ export class SemanticIndexService {
       png,
       slug,
       (source, link) =>
-        `![${label}](${link})\n*${caption ? `${label}: ${caption}` : label}* ([p. ${input.page}](ziegel://source/${encodeURIComponent(source.id)}?page=${input.page}))`,
+        `![${label}](${link})\n*${caption ? `${label}: ${caption}` : label}* ([p. ${input.page}](${buildSourceLink(source.id, { page: input.page })}))`,
     );
   }
 }

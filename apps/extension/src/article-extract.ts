@@ -1,4 +1,9 @@
 import { Readability } from '@mozilla/readability';
+import {
+  type PageMetadataBag,
+  schemaObjects,
+} from '@ziegel/shared/page-metadata';
+import { collectPageMetadata } from './page-metadata-bag';
 
 export interface SrcsetCandidate {
   url: string;
@@ -411,116 +416,51 @@ function isInsideMath(el: Element): boolean {
 }
 
 function promoteMathElements(root: Element): void {
-  // Wikipedia / MediaWiki math: promote <math> out of hidden wrapper, drop SVG fallback.
-  for (const wrapper of Array.from(
-    root.querySelectorAll('.mwe-math-element'),
+  for (const wrapper of root.querySelectorAll(
+    '.mwe-math-element, .katex-display, .katex, mjx-container',
   )) {
+    if (!root.contains(wrapper)) continue;
     const math = wrapper.querySelector('math');
     if (!math) continue;
-    const isDisplay =
+    const mediaWiki = wrapper.classList.contains('mwe-math-element');
+    const display =
+      math.getAttribute('display') === 'block' ||
       Boolean(wrapper.querySelector('.mwe-math-mathml-display')) ||
-      math.getAttribute('display') === 'block';
-    for (const annotation of Array.from(
-      math.querySelectorAll('annotation, annotation-xml'),
-    )) {
-      annotation.remove();
-    }
-    if (isDisplay) math.setAttribute('display', 'block');
+      wrapper.classList.contains('katex-display') ||
+      wrapper.getAttribute('display') === 'true';
+    if (display) math.setAttribute('display', 'block');
     math.removeAttribute('style');
     math.removeAttribute('aria-hidden');
-    wrapper.replaceChildren(math);
+    if (mediaWiki) wrapper.replaceChildren(math);
+    else wrapper.replaceWith(math);
   }
-
-  // KaTeX: promote <math> from .katex-mathml, drop .katex-html spans.
-  for (const katex of Array.from(
-    root.querySelectorAll('.katex-display, .katex'),
-  )) {
-    if (!root.contains(katex)) continue;
-    const math = katex.querySelector('math');
-    if (!math) continue;
-    const isDisplay = katex.classList.contains('katex-display');
-    for (const annotation of Array.from(
-      math.querySelectorAll('annotation, annotation-xml'),
-    )) {
-      annotation.remove();
-    }
-    if (isDisplay) math.setAttribute('display', 'block');
-    math.removeAttribute('style');
-    math.removeAttribute('aria-hidden');
-    katex.replaceWith(math);
-  }
-
-  // MathJax v3: promote <math> from mjx-assistive-mml if present.
-  for (const mjx of Array.from(root.querySelectorAll('mjx-container'))) {
-    const math = mjx.querySelector('mjx-assistive-mml math, math');
-    if (!math) continue;
-    const isDisplay = mjx.getAttribute('display') === 'true';
-    for (const annotation of Array.from(
-      math.querySelectorAll('annotation, annotation-xml'),
-    )) {
-      annotation.remove();
-    }
-    if (isDisplay) math.setAttribute('display', 'block');
-    math.removeAttribute('style');
-    math.removeAttribute('aria-hidden');
-    mjx.replaceWith(math);
-  }
-
-  // Strip stray <annotation> elements from any standalone MathML.
-  for (const annotation of Array.from(
-    root.querySelectorAll('math annotation, math annotation-xml'),
+  for (const annotation of root.querySelectorAll(
+    'math annotation, math annotation-xml',
   )) {
     annotation.remove();
   }
 }
 
-function readMeta(doc: Document, names: string[]): string | undefined {
-  const wanted = new Set(names.map((name) => name.toLowerCase()));
-  const metas = Array.from(doc.querySelectorAll('meta[content]'));
-  for (const name of wanted) {
-    for (const el of metas) {
-      const prop = el.getAttribute('property')?.toLowerCase();
-      const attrName = el.getAttribute('name')?.toLowerCase();
-      if (prop === name || attrName === name) {
-        const content = cleanSpace(el.getAttribute('content'));
-        if (content) return content;
-      }
-    }
-  }
-  return undefined;
+function readMeta(bag: PageMetadataBag, names: string[]): string | undefined {
+  return names
+    .map((name) => bag.meta.get(name.toLowerCase())?.[0])
+    .find(Boolean);
 }
 
-function readJsonLdArticle(doc: Document): Record<string, unknown> | undefined {
-  for (const script of Array.from(
-    doc.querySelectorAll('script[type="application/ld+json"]'),
-  )) {
-    try {
-      const parsed = JSON.parse(script.textContent ?? '');
-      const queue: unknown[] = Array.isArray(parsed) ? [...parsed] : [parsed];
-      while (queue.length) {
-        const item = queue.shift();
-        if (!item || typeof item !== 'object') continue;
-        const record = item as Record<string, unknown>;
-        if (Array.isArray(record['@graph'])) queue.push(...record['@graph']);
-        const rawType = record['@type'];
-        const types = Array.isArray(rawType) ? rawType : [rawType];
-        if (
-          types.some(
-            (type) =>
-              typeof type === 'string' &&
-              /(?:Article|BlogPosting|NewsArticle|ScholarlyArticle|Report|WebPage)$/i.test(
-                type,
-              ),
-          )
-        ) {
-          return record;
-        }
-      }
-    } catch {
-      // Ignore malformed JSON-LD.
-    }
-  }
-  return undefined;
+function readJsonLdArticle(
+  bag: PageMetadataBag,
+): Record<string, unknown> | undefined {
+  return bag.jsonLd
+    .flatMap(schemaObjects)
+    .find((node) =>
+      (Array.isArray(node['@type']) ? node['@type'] : [node['@type']]).some(
+        (type) =>
+          typeof type === 'string' &&
+          /(?:Article|BlogPosting|NewsArticle|ScholarlyArticle|Report|WebPage)$/i.test(
+            type,
+          ),
+      ),
+    );
 }
 
 function extractAuthorNames(value: unknown): string | undefined {
@@ -576,18 +516,18 @@ function formatPublishedDate(
 
 function extractPageMetadata(
   doc: Document,
-  baseUrl: string,
+  bag: PageMetadataBag,
 ): ExtractedMetadata {
-  const ld = readJsonLdArticle(doc);
+  const ld = readJsonLdArticle(bag);
   const lang =
     cleanSpace(
       doc.documentElement.getAttribute('lang') ??
-        readMeta(doc, ['og:locale'])?.replace('_', '-'),
+        readMeta(bag, ['og:locale'])?.replace('_', '-'),
     ) || undefined;
   const dir = cleanSpace(doc.documentElement.getAttribute('dir')) || undefined;
-  const hostname = URL.parse(baseUrl)?.hostname.replace(/^www\./, '');
+  const hostname = URL.parse(bag.url)?.hostname.replace(/^www\./, '');
   const siteName =
-    readMeta(doc, ['og:site_name', 'application-name']) ??
+    readMeta(bag, ['og:site_name', 'application-name']) ??
     (typeof ld?.publisher === 'object' &&
     ld.publisher &&
     'name' in ld.publisher &&
@@ -621,7 +561,7 @@ function extractPageMetadata(
   const title =
     firstHeading ||
     ldHeadline ||
-    cleanTitle(readMeta(doc, ['og:title', 'twitter:title']), siteName) ||
+    cleanTitle(readMeta(bag, ['og:title', 'twitter:title']), siteName) ||
     cleanTitle(doc.title, siteName);
 
   const kicker =
@@ -647,7 +587,7 @@ function extractPageMetadata(
     );
   const byline =
     extractAuthorNames(ld?.author) ??
-    readMeta(doc, ['author', 'article:author', 'dc.creator', 'byl']) ??
+    readMeta(bag, ['author', 'article:author', 'dc.creator', 'byl']) ??
     cleanSpace(bylineEl?.textContent) ??
     undefined;
 
@@ -656,7 +596,7 @@ function extractPageMetadata(
   );
   const publishedRaw =
     (typeof ld?.datePublished === 'string' ? ld.datePublished : undefined) ??
-    readMeta(doc, [
+    readMeta(bag, [
       'article:published_time',
       'datePublished',
       'pubdate',
@@ -679,9 +619,9 @@ function extractPageMetadata(
   };
 }
 
-function isMediaWikiPage(doc: Document): boolean {
+function isMediaWikiPage(doc: Document, bag: PageMetadataBag): boolean {
   if (doc.querySelector('#mw-content-text .mw-parser-output')) return true;
-  const generator = readMeta(doc, ['generator']);
+  const generator = readMeta(bag, ['generator']);
   return Boolean(generator && /MediaWiki/i.test(generator));
 }
 
@@ -1025,8 +965,9 @@ export function extractCleanSnapshotDocument(
   baseUrl: string,
   registerResource: (value: string) => string | null,
 ): ExtractedArticle {
-  const meta = extractPageMetadata(doc, baseUrl);
-  const mediaWiki = isMediaWikiPage(doc);
+  const bag = collectPageMetadata(doc, baseUrl);
+  const meta = extractPageMetadata(doc, bag);
+  const mediaWiki = isMediaWikiPage(doc, bag);
   const { cloneDoc, cloneRoot } = createWorkingDocument(doc);
   const win = doc.defaultView;
 

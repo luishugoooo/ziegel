@@ -198,7 +198,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     payload: {
       title: 'Graph Neural Networks for Chemistry',
       type: 'inproceedings',
-      authors: [{ last: 'Chen' }],
+      authors: [{ kind: 'person', last: 'Chen' }],
       year: '2023',
       isbn: '978-0-306-40615-7',
     },
@@ -208,7 +208,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
     payload: {
       title: 'Reinforcement Learning in Robotics',
       type: 'inproceedings',
-      authors: [{ last: 'Patel' }],
+      authors: [{ kind: 'person', last: 'Patel' }],
       year: '2023',
       isbn: '978-0-306-40615-7',
     },
@@ -360,32 +360,13 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
 
   // Promoting a DOI-less OpenAlex work atomically records its alias so repeat promotion is idempotent.
   if (derivative?.kind !== 'external') throw new Error('expected derivative');
-  const promoted = await projects.promoteGraphSource(
-    {
-      projectId: proj.project.meta.id,
-      payload: derivative.importPayload,
-    },
-    undefined,
-    (projectRoot, source) =>
-      enrichment.recordPromotedAlias(
-        proj.project.meta.id,
-        source.id,
-        derivative.openAlexId,
-        projectRoot,
-      ),
-  );
-  const knownId = await enrichment.findPromotedSourceId(
-    proj.project.meta.id,
-    derivative.openAlexId,
-  );
-  expect(knownId).toBe(promoted.source.id);
-  const repeat = await projects.promoteGraphSource(
-    {
-      projectId: proj.project.meta.id,
-      payload: derivative.importPayload,
-    },
-    knownId,
-  );
+  const input = {
+    projectId: proj.project.meta.id,
+    payload: derivative.importPayload,
+  };
+  const promoted = await projects.promoteGraphSource(input);
+  expect(promoted.source.openAlexId).toBe(derivative.openAlexId);
+  const repeat = await projects.promoteGraphSource(input);
   expect(repeat.created).toBe(false);
   expect(repeat.source.id).toBe(promoted.source.id);
 
@@ -454,7 +435,7 @@ test('defaultExternalThreshold adapts from ≥1 to ≥2 to ≥3 based on graph d
     sourceId: id,
     citekey: id,
     title: `Paper ${id}`,
-    authors: [{ last: 'Author' }],
+    authors: [{ kind: 'person', last: 'Author' }],
     collectionIds: [],
     hasPdf: true,
     hasNoscoIndex: true,
@@ -465,12 +446,15 @@ test('defaultExternalThreshold adapts from ≥1 to ≥2 to ≥3 based on graph d
     kind: 'external' as const,
     id,
     title: `External ${id}`,
-    authors: [{ last: 'Ref' }],
+    authors: [{ kind: 'person', last: 'Ref' }],
     role: 'prior' as const,
     citedByProjectIds,
     citesProjectIds: [],
     aliases: [],
-    importPayload: { title: `External ${id}`, authors: [{ last: 'Ref' }] },
+    importPayload: {
+      title: `External ${id}`,
+      authors: [{ kind: 'person', last: 'Ref' }],
+    },
   });
 
   // 2 papers with disjoint references -> falls back to ≥1.

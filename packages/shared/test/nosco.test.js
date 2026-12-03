@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import {
+  abstractSearchChunk,
   buildCitationGraph,
   buildSemanticOutline,
+  computeSearchTermIdf,
   consolidateMetadata,
   dehyphenateText,
   detectDuplicateOrPreprint,
@@ -11,19 +13,25 @@ import {
   formatTableAsMarkdown,
   formatTableAsTypst,
   matchBibItemToSources,
+  normalizeSearchLimit,
   normalizeTitle,
   noscoBibItemToSourceFields,
   noscoHeaderToSourceFields,
   noscoPersonToSourceAuthor,
+  noteSearchChunk,
   reconcileSelectionText,
   removeHighlightFromMarkdown,
   resolveDataCite,
   resolveDoi,
   resolveSearchChunkBBoxes,
   SemanticSearchIndex,
-  searchSemanticProject,
+  scoreSemanticSearchChunk,
+  searchTokens,
   titleSimilarity,
   upsertHighlightInMarkdown,
+  visitHighlightSearchChunks,
+  visitPdfSearchChunks,
+  zoneWeights,
 } from '@ziegel/shared';
 
 function source(id, fields = {}) {
@@ -77,7 +85,7 @@ test('Nosco header and bibliography fields map all publication data', () => {
     }),
   ).toMatchObject({
     title: 'Paper',
-    authors: [{ first: 'Jane Q.', last: 'Doe' }],
+    authors: [{ kind: 'person', first: 'Jane Q.', last: 'Doe' }],
     year: '2021',
     doi: '10.1234/article',
     arxivId: '2108.12345v2',
@@ -101,8 +109,8 @@ test('Nosco header and bibliography fields map all publication data', () => {
     noscoHeaderToSourceFields({ title: 'A book', isbn: '978-0-14-032872-1' }),
   ).toMatchObject({ title: 'A book', isbn: '9780140328721', type: 'book' });
   expect(noscoPersonToSourceAuthor({ raw_name: 'Ziegel Group' })).toEqual({
-    last: 'Ziegel Group',
-    literal: 'Ziegel Group',
+    kind: 'org',
+    name: 'Ziegel Group',
   });
   expect(
     noscoPersonToSourceAuthor({ email: 'author@example.com' }),
@@ -127,7 +135,7 @@ test('Nosco header and bibliography fields map all publication data', () => {
     title: 'Chapter',
     type: 'incollection',
     venue: 'Collected Works',
-    authors: [{ last: 'Doe' }],
+    authors: [{ kind: 'person', last: 'Doe' }],
     year: '2020',
     pages: '7--9',
     volume: '4',
@@ -270,7 +278,7 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
   const paper = source('paper', {
     title,
     doi: '10.1234/paper',
-    authors: [{ first: 'Jane', last: 'García' }],
+    authors: [{ kind: 'person', first: 'Jane', last: 'García' }],
     year: '2020',
   });
   const preprint = source('preprint', {
@@ -282,7 +290,9 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
   expect(titleSimilarity(title, 'Etude of Semantic PDF Extraction')).toBe(1);
   expect(titleSimilarity('ab', 'xy')).toBe(0);
   expect(
-    firstAuthorMatches(paper.authors, [{ first: 'J.', last: 'Garcia' }]),
+    firstAuthorMatches(paper.authors, [
+      { kind: 'person', first: 'J.', last: 'Garcia' },
+    ]),
   ).toBe(true);
   expect(
     detectDuplicateOrPreprint(
@@ -324,13 +334,15 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
       .existingSourceId,
   ).toBe('book');
   expect(
-    detectDuplicateOrPreprint({ title, authors: [{ last: 'Garcia' }] }, [paper])
-      .kind,
+    detectDuplicateOrPreprint(
+      { title, authors: [{ kind: 'person', last: 'Garcia' }] },
+      [paper],
+    ).kind,
   ).toBe('duplicate');
   expect(detectDuplicateOrPreprint({ title }, [paper]).kind).toBe('duplicate');
   expect(
     detectDuplicateOrPreprint(
-      { title, authors: [{ first: 'John', last: 'Garcia' }] },
+      { title, authors: [{ kind: 'person', first: 'John', last: 'Garcia' }] },
       [paper],
     ),
   ).toBeNull();
@@ -438,7 +450,7 @@ test('citation graph maps references and collects nested and annex contexts', ()
 test('citation graph preserves identifier precedence and fuzzy match ordering', () => {
   const title =
     'Modeling the long term effects of persistent seasonal ocean temperature changes';
-  const authors = [{ first: 'Maria', last: 'García-López' }];
+  const authors = [{ kind: 'person', first: 'Maria', last: 'García-López' }];
   const fuzzy = {
     title,
     authors: [{ first_name: 'M.', last_name: 'Garcia Lopez' }],
@@ -459,7 +471,7 @@ test('citation graph preserves identifier precedence and fuzzy match ordering', 
     source('wrong-year', { title, authors, year: '2023' }),
     source('wrong-first-name', {
       title,
-      authors: [{ first: 'Elena', last: 'Garcia Lopez' }],
+      authors: [{ kind: 'person', first: 'Elena', last: 'Garcia Lopez' }],
     }),
     source('low-similarity', { title: 'Completely unrelated work', authors }),
     source('similar', { title: `${title} worldwide`, authors }),
@@ -541,6 +553,71 @@ test('citation graph normalizes each source identifier once across 500 sources w
     expect(graph.citedBySource[id]).toHaveLength(50);
   }
 });
+
+function searchSemanticProject(query, sources, indicesBySourceId, options) {
+  const limit = normalizeSearchLimit(options?.limit);
+  if (limit === 0) return [];
+  const words = searchTokens(query).map(({ word }) => word);
+  if (!words.length) return [];
+  const terms = new Set(words);
+  const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
+  if (!zones.size) return [];
+  const entries = [];
+  const docFreq = new Map();
+  let totalChunks = 0;
+  function collect(chunk, content) {
+    const text = content?.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const tokens = searchTokens(text);
+    if (!tokens.length) return;
+    totalChunks++;
+    const seen = new Set();
+    for (const { word } of tokens) {
+      if (terms.has(word) && !seen.has(word)) {
+        seen.add(word);
+        docFreq.set(word, (docFreq.get(word) ?? 0) + 1);
+      }
+    }
+    if (seen.size > 0 && zones.has(chunk.zone)) {
+      entries.push({ chunk, text });
+    }
+  }
+  for (const source of sources) {
+    const doc = indicesBySourceId[source.id]?.document;
+    collect(
+      abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
+      doc?.header.abstract_text || source.abstract,
+    );
+    if (doc) visitPdfSearchChunks(source, doc, collect);
+    visitHighlightSearchChunks(source, collect);
+  }
+  for (const note of options?.notes ?? []) {
+    collect(noteSearchChunk(note), note.content);
+  }
+  const orderedTerms = [...terms].sort(
+    (a, b) => (docFreq.get(a) ?? 0) - (docFreq.get(b) ?? 0) || (a < b ? -1 : 1),
+  );
+  const termWeights = new Map();
+  let totalWeight = 0;
+  for (const word of orderedTerms) {
+    const weight = computeSearchTermIdf(totalChunks, docFreq.get(word) ?? 0);
+    termWeights.set(word, weight);
+    totalWeight += weight;
+  }
+  const hits = [];
+  for (const { chunk, text } of entries) {
+    const hit = scoreSemanticSearchChunk(
+      chunk,
+      text,
+      words,
+      terms,
+      termWeights,
+      totalWeight,
+    );
+    if (hit) hits.push(hit);
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+}
 
 test('semantic search weights zones, filters, centers snippets and returns jump info', () => {
   const highlight = {
@@ -823,7 +900,7 @@ test('DOI lookup falls back to DataCite and records the provider in consolidatio
       year: '2024',
       type: 'preprint',
       publisher: 'Zenodo',
-      authors: [{ first: 'Jane', last: 'Doe' }],
+      authors: [{ kind: 'person', first: 'Jane', last: 'Doe' }],
       abstract: 'Research summary',
       tags: ['PDF'],
     },
@@ -844,7 +921,7 @@ test('DOI lookup falls back to DataCite and records the provider in consolidatio
 test('title consolidation rejects unrelated and wrong-author results and accepts an exact match with a different year', async () => {
   const local = {
     title: 'Robust Semantic PDF Extraction',
-    authors: [{ first: 'Jane', last: 'Doe' }],
+    authors: [{ kind: 'person', first: 'Jane', last: 'Doe' }],
     year: '2024',
     abstract: 'Local abstract',
     tags: ['local'],
@@ -1015,20 +1092,20 @@ test('noscoBibItemToSourceFields extracts CoRR arXiv IDs from raw citations', ()
 test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata recovers direct-PDF landing pages', async () => {
   expect(
     firstAuthorMatches(
-      [{ first: 'SM', last: 'Huse' }],
-      [{ first: 'Susan M.', last: 'Huse' }],
+      [{ kind: 'person', first: 'SM', last: 'Huse' }],
+      [{ kind: 'person', first: 'Susan M.', last: 'Huse' }],
     ),
   ).toBe(true);
   expect(
     firstAuthorMatches(
-      [{ first: 'CT', last: 'Parker' }],
-      [{ first: 'Charles Thomas', last: 'Parker' }],
+      [{ kind: 'person', first: 'CT', last: 'Parker' }],
+      [{ kind: 'person', first: 'Charles Thomas', last: 'Parker' }],
     ),
   ).toBe(true);
   expect(
     firstAuthorMatches(
-      [{ first: 'JM', last: 'Huse' }],
-      [{ first: 'Susan M.', last: 'Huse' }],
+      [{ kind: 'person', first: 'JM', last: 'Huse' }],
+      [{ kind: 'person', first: 'Susan M.', last: 'Huse' }],
     ),
   ).toBe(false);
 
@@ -1037,8 +1114,8 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
       title:
         'Government Fragmentation and Fiscal Policy Outcomes: Evidence from OECD Countries',
       authors: [
-        { first: 'Yianos', last: 'Kontopoulos' },
-        { first: 'Roberto', last: 'Perotti' },
+        { kind: 'person', first: 'Yianos', last: 'Kontopoulos' },
+        { kind: 'person', first: 'Roberto', last: 'Perotti' },
       ],
       year: '1999',
     },

@@ -22,6 +22,7 @@ import {
   win32,
 } from 'node:path';
 import { storedAttachmentKindForPath } from '@ziegel/shared';
+import { isLegalFilenameSegment } from '@ziegel/shared/paths';
 
 export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -100,10 +101,7 @@ export async function projectPath(
     Array.from(path).some((char) => char.charCodeAt(0) < 32) ||
     parts.some(
       (part) =>
-        !part ||
-        /[. ]$/.test(part) ||
-        /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part) ||
-        (kind !== undefined && part.startsWith('.ziegel-')),
+        !isLegalFilenameSegment(part, { allowInternal: kind === undefined }),
     ) ||
     (directory &&
       !path.startsWith(`${directory}/`) &&

@@ -184,14 +184,8 @@ export function buildAugmentedEnv(
 
 let cachedShellPath: Promise<string | undefined> | undefined;
 
-export function resetRuntimeEnvCache() {
-  cachedShellPath = undefined;
-}
-
-export async function getRuntimeEnv(
-  options: { refresh?: boolean } = {},
-): Promise<NodeJS.ProcessEnv> {
-  if (options.refresh || !cachedShellPath) {
+export async function getRuntimeEnv(): Promise<NodeJS.ProcessEnv> {
+  if (!cachedShellPath) {
     cachedShellPath = readLoginShellPath();
   }
   const shellPath = await cachedShellPath;

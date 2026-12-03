@@ -1,3 +1,4 @@
+import { formatAuthorName, parseSourceAuthor } from './authors.js';
 import { isValidCitekey } from './citekey.js';
 import {
   extractArxivId,
@@ -5,15 +6,18 @@ import {
   extractIsbn,
   extractPmcid,
   extractPmid,
-  parseSourceAuthor,
-} from './metadata.js';
+} from './identifiers.js';
+import {
+  masterThesisPattern,
+  normalizeImportedReference,
+} from './import-normalize.js';
+import { normalizeImportFilePath } from './paths.js';
 import type {
   ImportedReferenceEntry,
   SourceAuthor,
   SourceItem,
   SourceType,
 } from './types.js';
-import { decodeFileUri } from './zotero.js';
 
 const risTypes = new Map<string, SourceType>([
   ['JOUR', 'article'],
@@ -47,9 +51,6 @@ const risTypes = new Map<string, SourceType>([
   ['WEB', 'webpage'],
 ]);
 
-const masterThesisPattern =
-  /\b(?:master(?:'s)?|m\.?\s*(?:sc|s|a|phil|eng|ed|ba|fa)|diplom|magister)\b/i;
-
 function firstValue(
   tags: Map<string, string[]>,
   ...keys: string[]
@@ -74,29 +75,11 @@ function allValues(tags: Map<string, string[]>, ...keys: string[]): string[] {
   return result;
 }
 
-function parseRisAuthor(raw: string): SourceAuthor | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const parts = trimmed.split(',').map((part) => part.trim());
-  if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
-    // Standard RIS three-part personal name: `Surname, Given, Suffix`
-    return { last: `${parts[0]}, ${parts[2]}`, first: parts[1] };
-  }
-  return parseSourceAuthor(trimmed);
-}
-
 function extractRisPmid(value: string): string | undefined {
   const pmPrefix = /^PM:\s*(\d{1,9})\b/i.exec(value.trim());
   if (pmPrefix) return pmPrefix[1];
   const pmid = extractPmid(value);
   return pmid ?? undefined;
-}
-
-function normalizeFilePath(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed || /^https?:\/\//i.test(trimmed)) return undefined;
-  if (/^file:\/\//i.test(trimmed)) return decodeFileUri(trimmed);
-  return trimmed;
 }
 
 function recordToEntry(
@@ -118,9 +101,9 @@ function recordToEntry(
   const seenAuthors = new Set<string>();
   const authors: SourceAuthor[] = [];
   for (const name of fallbackAuthors) {
-    const parsed = parseRisAuthor(name);
+    const parsed = parseSourceAuthor(name);
     if (!parsed) continue;
-    const key = `${(parsed.literal ?? parsed.last).toLowerCase()}|${(parsed.first ?? '').toLowerCase()}`;
+    const key = `${formatAuthorName(parsed).toLowerCase()}`;
     if (seenAuthors.has(key)) continue;
     seenAuthors.add(key);
     authors.push(parsed);
@@ -191,7 +174,7 @@ function recordToEntry(
   const filePaths: string[] = [];
   const seenFiles = new Set<string>();
   for (const rawFile of allValues(tags, 'L1', 'L2', 'L4')) {
-    const normalized = normalizeFilePath(rawFile);
+    const normalized = normalizeImportFilePath(rawFile);
     if (normalized && !seenFiles.has(normalized)) {
       seenFiles.add(normalized);
       filePaths.push(normalized);
@@ -220,7 +203,7 @@ function recordToEntry(
   };
 
   return {
-    source,
+    source: normalizeImportedReference(source),
     ...(filePaths.length ? { filePaths } : {}),
   };
 }

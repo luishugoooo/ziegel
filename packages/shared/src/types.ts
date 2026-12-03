@@ -21,11 +21,9 @@ export interface Collection {
   createdAt: string;
 }
 
-export interface SourceAuthor {
-  first?: string;
-  last: string;
-  literal?: string;
-}
+export type SourceAuthor =
+  | { kind: 'person'; last: string; first?: string }
+  | { kind: 'org'; name: string };
 
 export type SourceType =
   | 'article'
@@ -136,12 +134,10 @@ export interface SourceHighlight {
 
 export const LOCAL_READ_KEY = 'local';
 
-export interface SourceItem {
-  id: string;
-  citekey: string;
-  type: SourceType;
+export interface BibliographicFields {
   title: string;
-  authors: SourceAuthor[];
+  type?: SourceType;
+  authors?: SourceAuthor[];
   year?: string;
   venue?: string;
   volume?: string;
@@ -153,8 +149,17 @@ export interface SourceItem {
   pmid?: string;
   pmcid?: string;
   isbn?: string;
+  openAlexId?: string;
   url?: string;
   abstract?: string;
+  tags?: string[];
+}
+
+export interface SourceItem extends BibliographicFields {
+  id: string;
+  citekey: string;
+  type: SourceType;
+  authors: SourceAuthor[];
   tags: string[];
   collectionIds: string[];
   readBy?: string[];
@@ -260,7 +265,7 @@ export interface ConnectorPendingJob {
 
 export interface ConnectorMatchRequest {
   projectId?: string;
-  source: Partial<SourceItem> & { title: string };
+  source: BibliographicFields;
   pageUrl?: string;
 }
 
@@ -278,7 +283,7 @@ export interface ConnectorImportPayload {
   collectionId?: string;
   targetSourceId?: string;
   pendingJobId?: string;
-  source: Partial<SourceItem> & { title: string };
+  source: BibliographicFields;
   pdfUrl?: string;
   pdfFallbackUrls?: string[];
   attachmentUploadId?: string;
@@ -296,7 +301,7 @@ export interface ConnectorAttachmentUploadResponse {
 
 export interface ConnectorImportResponse {
   ok: true;
-  projectId?: string;
+  projectId: string;
   source: SourceItem;
   attachedKind: AttachmentKind | null;
   status?: 'imported' | 'upgraded' | 'duplicate';
@@ -307,8 +312,7 @@ export interface ConnectorStatusResponse {
   ok: boolean;
   app: 'ziegel';
   version: string;
-  authRequired?: boolean;
-  authenticated?: boolean;
+  authenticated: boolean;
   activeProjectId?: string;
   projects: Array<{
     id: string;
@@ -319,7 +323,7 @@ export interface ConnectorStatusResponse {
 }
 
 export interface MetadataLookupResult {
-  source: Partial<SourceItem> & { title: string };
+  source: BibliographicFields;
   pdfUrl?: string;
   pdfUrls?: string[];
   resolvedFrom:
@@ -357,7 +361,7 @@ export type AttachmentImportResult =
     };
 
 export interface MetadataConsolidationResult {
-  source: Partial<SourceItem> & { title: string };
+  source: BibliographicFields;
   upgraded: boolean;
   provider?:
     | 'crossref'

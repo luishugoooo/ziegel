@@ -1,20 +1,9 @@
+import { hasPdfMagic } from '@ziegel/shared/identifiers';
+import { readBoundedBytes } from './read-bounded-bytes';
 import { httpUrl, plainText } from './sites';
 
 const maxPdfBytes = 100 * 1024 * 1024;
 const timeout = 25_000;
-
-export function hasPdfMagic(bytes: Uint8Array): boolean {
-  const signature = [0x25, 0x50, 0x44, 0x46, 0x2d];
-  for (
-    let offset = 0;
-    offset <= Math.min(bytes.length, 1024) - signature.length;
-    offset++
-  ) {
-    if (signature.every((byte, index) => bytes[offset + index] === byte))
-      return true;
-  }
-  return false;
-}
 
 export function extractEmbeddedPdfUrl(
   html: string,
@@ -73,41 +62,6 @@ export function extractEmbeddedPdfUrl(
   }
 }
 
-async function readBytes(
-  response: Response,
-  maxBytes: number,
-): Promise<Uint8Array<ArrayBuffer> | undefined> {
-  if (!response.body) return;
-  if (Number(response.headers.get('content-length')) > maxBytes) {
-    await response.body.cancel();
-    return;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel();
-        return;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
-}
-
 type PdfFetchResult =
   | { ok: true; bytes: Uint8Array<ArrayBuffer>; finalUrl: string }
   | { ok: false };
@@ -151,7 +105,7 @@ export async function fetchPdfBytes(
           await response.body?.cancel();
           break;
         }
-        const bytes = await readBytes(response, maxBytes);
+        const bytes = await readBoundedBytes(response, maxBytes);
         if (!bytes) break;
         if (hasPdfMagic(bytes)) return { ok: true, bytes, finalUrl };
         if (

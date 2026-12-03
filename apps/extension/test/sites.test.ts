@@ -254,7 +254,7 @@ test('decodes embedded IEEE bibliographic metadata and keeps the stamp viewer as
     source: {
       title: 'An IEEE study',
       type: 'inproceedings',
-      authors: [{ first: 'Jo', last: 'Rao' }],
+      authors: [{ kind: 'person', first: 'Jo', last: 'Rao' }],
       year: '2024',
       pages: '1--8',
       doi: '10.1109/example',
@@ -291,7 +291,7 @@ test('reads OpenReview v2 notes and removes serialized bioRxiv abstract markup',
     extractSite(new URL('https://openreview.net/forum?id=one'), page)?.source,
   ).toMatchObject({
     title: 'A review',
-    authors: [{ first: 'Jo', last: 'Rao' }],
+    authors: [{ kind: 'person', first: 'Jo', last: 'Rao' }],
     abstract: 'Our study.',
   });
   const meta = (key: string) =>

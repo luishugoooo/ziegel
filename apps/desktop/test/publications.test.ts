@@ -152,8 +152,8 @@ describe('EPUB', () => {
         type: 'book',
         title: 'Reader & Book',
         authors: [
-          { first: 'Ada', last: 'Stone' },
-          { first: 'Ben', last: 'Fields' },
+          { kind: 'person', first: 'Ada', last: 'Stone' },
+          { kind: 'person', first: 'Ben', last: 'Fields' },
         ],
         publisher: 'Library Press',
         year: '2021',

@@ -10,8 +10,9 @@ import {
   extractIsbn,
   isValidCitekey,
   mapZoteroItemType,
+  normalizeImportedReference,
   normalizeZoteroYear,
-  parseZoteroExtra,
+  parseExtraKeyValues,
   type SourceAuthor,
   type SourceItem,
 } from '@ziegel/shared';
@@ -1148,10 +1149,10 @@ function loadItemCreators(
     if (!last && !first) continue;
     const author: SourceAuthor =
       row.fieldMode === 1
-        ? { last: last || first, literal: last || first }
+        ? { kind: 'org', name: last || first }
         : first
-          ? { first, last: last || first }
-          : { last };
+          ? { kind: 'person', first, last: last || first }
+          : { kind: 'person', last };
     let roles = byItemAndRole.get(row.itemID);
     if (!roles) {
       roles = new Map();
@@ -1219,7 +1220,7 @@ function buildSourceFromZotero(
   tags: string[],
   bbtKey?: string,
 ): Partial<SourceItem> & { title: string } {
-  const extra = parseZoteroExtra(fields.get('extra'));
+  const extra = parseExtraKeyValues(fields.get('extra'));
   const title =
     firstField(
       fields,
@@ -1268,7 +1269,7 @@ function buildSourceFromZotero(
       Boolean(candidate && isValidCitekey(candidate)),
   );
 
-  return {
+  return normalizeImportedReference({
     ...(citekey ? { citekey } : {}),
     type,
     title,
@@ -1289,7 +1290,7 @@ function buildSourceFromZotero(
       ? { abstract: fields.get('abstractNote') }
       : {}),
     tags,
-  };
+  });
 }
 
 /**

@@ -1,12 +1,17 @@
 import { generateCitekey } from './citekey.js';
-import { extractArxivId, extractPmcid, extractPmid } from './metadata.js';
+import { extractArxivId, extractPmcid, extractPmid } from './identifiers.js';
+import {
+  masterThesisPattern,
+  normalizeImportedReference,
+  parseExtraKeyValues,
+} from './import-normalize.js';
+import { normalizeImportFilePath } from './paths.js';
 import type {
   ImportedReferenceEntry,
   SourceAuthor,
   SourceItem,
   SourceType,
 } from './types.js';
-import { decodeFileUri, parseZoteroExtra } from './zotero.js';
 
 const exportTypes: Record<SourceType, string> = {
   article: 'article',
@@ -58,7 +63,7 @@ function escapeField(value: string): string {
 }
 
 function formatAuthor(author: SourceAuthor): string {
-  if (author.literal) return `{${escapeField(author.literal)}}`;
+  if (author.kind === 'org') return `{${escapeField(author.name)}}`;
   const last = escapeField(author.last);
   // Protect separators that are part of a personal name.
   const surname = /,|\band\b/i.test(last) ? `{${last}}` : last;
@@ -232,10 +237,10 @@ function splitAtTopLevel(value: string, separator: RegExp): string[] {
 function parseAuthors(value: string): SourceAuthor[] {
   return splitAtTopLevel(value, /^\s+and\s+/i)
     .filter(Boolean)
-    .map((name) => {
+    .map((name): SourceAuthor => {
       if (name.startsWith('{') && readGrouped(name, 0)?.end === name.length) {
         const literal = decodeText(name);
-        return { last: literal, literal };
+        return { kind: 'org', name: literal };
       }
       const parts = splitAtTopLevel(name, /^,/);
       if (parts.length > 1) {
@@ -243,7 +248,9 @@ function parseAuthors(value: string): SourceAuthor[] {
           parts.length === 3 ? parts.slice(0, 2).join(', ') : parts[0],
         );
         const first = decodeText(parts.at(-1) ?? '');
-        return first ? { last, first } : { last };
+        return first
+          ? { kind: 'person', last, first }
+          : { kind: 'person', last };
       }
       const words = splitAtTopLevel(name, /^\s+/);
       const particle = words.findIndex(
@@ -253,9 +260,11 @@ function parseAuthors(value: string): SourceAuthor[] {
       const split = particle < 0 ? words.length - 1 : particle;
       const first = decodeText(words.slice(0, split).join(' '));
       const last = decodeText(words.slice(split).join(' '));
-      return first ? { last, first } : { last };
+      return first ? { kind: 'person', last, first } : { kind: 'person', last };
     })
-    .filter(({ last }) => Boolean(last));
+    .filter((author) =>
+      Boolean(author.kind === 'org' ? author.name : author.last),
+    );
 }
 
 type Token = { value: string; end: number };
@@ -294,10 +303,6 @@ class BibtexReader {
   );
 
   constructor(private readonly input: string) {}
-
-  read(): Array<Partial<SourceItem>> {
-    return this.readEntries().map((entry) => entry.source);
-  }
 
   readEntries(): ImportedReferenceEntry[] {
     const entries: ImportedReferenceEntry[] = [];
@@ -484,10 +489,7 @@ function splitFileRecordParts(record: string): string[] {
 }
 
 function normalizeAttachmentPath(raw: string): string | undefined {
-  const unescaped = unescapeBibtexPath(raw);
-  if (!unescaped || /^https?:\/\//i.test(unescaped)) return undefined;
-  if (/^file:\/\//i.test(unescaped)) return decodeFileUri(unescaped);
-  return unescaped;
+  return normalizeImportFilePath(unescapeBibtexPath(raw));
 }
 
 /**
@@ -609,7 +611,7 @@ function toSource(
       ?.trim()
       .replace(/\\([%&_#{}])/g, '$1');
   const noteText = text('note', 'annote');
-  const noteExtra = parseZoteroExtra(noteText);
+  const noteExtra = parseExtraKeyValues(noteText);
   const arxivId =
     verbatim('arxivid') ??
     (text('eprinttype', 'archiveprefix')?.toLowerCase() === 'arxiv'
@@ -631,7 +633,7 @@ function toSource(
     type:
       arxivId && ['misc', 'unpublished', 'online'].includes(type)
         ? 'preprint'
-        : type === 'thesis' && thesisType === 'mathesis'
+        : type === 'thesis' && masterThesisPattern.test(thesisType ?? '')
           ? 'mastersthesis'
           : (importAliases.get(type) ?? 'misc'),
     title: text('title'),
@@ -660,16 +662,9 @@ function toSource(
       .map(decodeText)
       .filter(Boolean),
   };
-  for (const key of Object.keys(source) as Array<keyof SourceItem>) {
-    if (source[key] === undefined) delete source[key];
-  }
-  return source;
+  return normalizeImportedReference(source);
 }
 
-export function parseBibtex(input: string): Array<Partial<SourceItem>> {
-  return new BibtexReader(input).read();
-}
-
-export function parseBibtexImport(input: string): ImportedReferenceEntry[] {
+export function parseBibtex(input: string): ImportedReferenceEntry[] {
   return new BibtexReader(input).readEntries();
 }

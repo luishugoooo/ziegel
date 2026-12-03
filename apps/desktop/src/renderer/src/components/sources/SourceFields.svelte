@@ -1,6 +1,6 @@
 <script lang="ts" module>
-  import type { SourceAuthor, SourceItem } from '@ziegel/shared';
-  import { authorName } from '../../lib/sources';
+  import { parseSourceAuthor, type SourceItem } from '@ziegel/shared';
+  import { formatAuthorName } from '@ziegel/shared';
   import type { SourceInput } from '../../../../shared/ipc';
 
   const basic = [
@@ -17,7 +17,7 @@
     return {
       title: source?.title ?? '',
       type: source?.type ?? 'misc',
-      authorText: (source?.authors ?? []).map(authorName).join('; '),
+      authorText: (source?.authors ?? []).map(formatAuthorName).join('; '),
       year: source?.year ?? '',
       venue: source?.venue ?? '',
       doi: source?.doi ?? '',
@@ -36,26 +36,13 @@
 
   export type SourceDraft = ReturnType<typeof sourceDraft>;
 
-  function parseAuthors(value: string): SourceAuthor[] {
-    return value.split(';').map((name) => name.trim()).filter(Boolean).map((name) => {
-      const comma = name.indexOf(',');
-      if (comma === -1) {
-        const space = name.lastIndexOf(' ');
-        return space === -1 ? { last: name } : { last: name.slice(space + 1), first: name.slice(0, space) };
-      }
-      const last = name.slice(0, comma).trim();
-      const first = name.slice(comma + 1).trim();
-      return first ? { last, first } : { last };
-    });
-  }
-
   function parseTags(value: string): string[] {
     return [...new Set(value.split(',').map((tag) => tag.trim()).filter(Boolean))];
   }
 
   export function sourceInput(draft: SourceDraft, original?: Partial<SourceItem>): SourceInput {
     const authors = original && draft.authorText === sourceDraft(original).authorText
-      ? original.authors ?? [] : parseAuthors(draft.authorText);
+      ? original.authors ?? [] : draft.authorText.split(';').map(parseSourceAuthor).filter((author) => author !== undefined);
     const tags = original && draft.tagsText === sourceDraft(original).tagsText
       ? original.tags ?? [] : parseTags(draft.tagsText);
     const fields = Object.fromEntries([...basic, ...extended, { key: 'abstract' as const }].map(({ key }) => [key, draft[key].trim() || undefined]));

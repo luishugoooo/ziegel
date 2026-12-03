@@ -486,8 +486,8 @@ test.each([
         id,
         citekey: expectedKey,
         authors: [
-          { first: 'Doug', last: 'McAdam' },
-          { first: 'Sidney', last: 'Tarrow' },
+          { kind: 'person', first: 'Doug', last: 'McAdam' },
+          { kind: 'person', first: 'Sidney', last: 'Tarrow' },
         ],
         attachment,
       },
@@ -690,7 +690,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   });
   const edited = await projects.updateSource(original.id, {
     title: 'A revised red ziegel',
-    authors: [{ last: 'Example' }],
+    authors: [{ kind: 'person', last: 'Example' }],
     year: '2026',
   });
   const plain = await projects.addSource({ title: 'Paper without a PDF' });
@@ -965,7 +965,7 @@ test('joins adjacent PDF title lines, ranks identifiers across pages, and enrich
     source: {
       title: 'The Ziegel Research Handbook',
       doi: '10.1234/ziegel',
-      authors: [{ first: 'Ada', last: 'Bell' }],
+      authors: [{ kind: 'person', first: 'Ada', last: 'Bell' }],
     },
   });
 });

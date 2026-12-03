@@ -6,6 +6,7 @@ import type {
   SourceItem,
 } from '@ziegel/shared';
 import { isValidSourceHighlight } from '@ziegel/shared';
+import { parseSourceAuthor } from '@ziegel/shared/core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type LoroTreeNode } from 'loro-crdt';
 import {
@@ -18,7 +19,7 @@ import {
   sourceFilePath,
 } from './paths.js';
 import {
-  MAX_SUPPORTED_APP_SCHEMA_VERSION,
+  APP_SCHEMA_VERSION,
   type ManifestEntry,
   type MetaCrdtDoc,
   readMemberships,
@@ -189,7 +190,7 @@ function projectManifest(
 }
 
 export function isSupportedAppSchema(version: unknown): boolean {
-  return version === MAX_SUPPORTED_APP_SCHEMA_VERSION;
+  return version === APP_SCHEMA_VERSION;
 }
 
 export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
@@ -271,6 +272,16 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     ) {
       warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
       continue;
+    }
+    fields.authors = Array.from(fields.authors, parseSourceAuthor).filter(
+      (author) => author !== undefined,
+    );
+    if (
+      fields.openAlexId !== undefined &&
+      typeof fields.openAlexId !== 'string'
+    ) {
+      warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
+      delete fields.openAlexId;
     }
     const noteEntry =
       typeof noteDocId === 'string'

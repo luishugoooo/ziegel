@@ -1,8 +1,8 @@
 import type {
   AttachmentImportResult,
+  BibliographicFields,
   Collection,
   ConnectorStatusResponse,
-  GraphImportPayload,
   HighlightInsertionOrder,
   MetadataConsolidationResult,
   MetadataLookupResult,
@@ -408,7 +408,7 @@ export interface CitationEnrichmentStatusEvent {
 
 export interface PromoteGraphNodeInput {
   projectId: string;
-  payload: GraphImportPayload;
+  payload: BibliographicFields & { pdfUrl?: string };
 }
 
 export interface PromoteGraphNodeResult {

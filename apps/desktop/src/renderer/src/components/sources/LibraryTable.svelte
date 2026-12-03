@@ -6,7 +6,8 @@
   import { ContextMenu } from 'bits-ui';
   import { ArrowDown, ArrowUp, BookOpen, Globe, NotebookText, Pencil } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
-  import { authorName, collectionOptions, matchesSource } from '../../lib/sources';
+  import { formatAuthorName } from '@ziegel/shared';
+  import { collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
@@ -37,7 +38,7 @@
     .map((source) => ({
       source,
       title: source.title,
-      author: source.authors.map(authorName).join('; '),
+      author: source.authors.map(formatAuthorName).join('; '),
       year: source.year ?? '',
     }))
     .sort((first, second) => (descending ? -1 : 1) * first[sort].localeCompare(second[sort], undefined, { numeric: true })));

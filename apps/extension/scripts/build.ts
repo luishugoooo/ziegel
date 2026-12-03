@@ -1,5 +1,5 @@
 import { watch } from 'node:fs';
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { generateIcons } from './generate-icons';
 
@@ -89,22 +89,6 @@ function parseTargets(argv: string[]): ExtensionTarget[] {
   );
 }
 
-async function cleanLegacyRootFiles(): Promise<void> {
-  await Promise.all(
-    [
-      'background.js',
-      'content.js',
-      'popup.js',
-      'popup.html',
-      'popup.css',
-      'manifest.json',
-      'icons',
-    ].map((entry) =>
-      rm(join(distRoot, entry), { recursive: true, force: true }),
-    ),
-  );
-}
-
 async function bundlePopupFont(outdir: string): Promise<void> {
   const filename = 'inter-latin-wght-normal.woff2';
   const font = Bun.resolveSync(
@@ -171,7 +155,6 @@ async function buildTarget(
 }
 
 async function build(targets: ExtensionTarget[]): Promise<void> {
-  await cleanLegacyRootFiles();
   const baseManifest = (await Bun.file(
     join(src, 'manifest.json'),
   ).json()) as BaseManifest;
