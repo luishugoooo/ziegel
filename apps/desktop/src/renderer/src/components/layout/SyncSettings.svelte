@@ -129,7 +129,7 @@
       } else if (event.kind === 'billing-return') {
         account = event.account;
         void run(load);
-      } else if (event.kind === 'auth-error') {
+      } else if (event.kind === 'auth-error' || event.kind === 'billing-error') {
         error = event.message;
       }
     });

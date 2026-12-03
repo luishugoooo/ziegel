@@ -296,6 +296,7 @@ export interface ConnectorAttachmentUploadResponse {
 
 export interface ConnectorImportResponse {
   ok: true;
+  projectId?: string;
   source: SourceItem;
   attachedKind: AttachmentKind | null;
   status?: 'imported' | 'upgraded' | 'duplicate';

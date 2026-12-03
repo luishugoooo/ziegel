@@ -4596,6 +4596,7 @@ export class ProjectManager {
           source.attachment.sha256 === sha256
         ) {
           return {
+            projectId: project.data.meta.id,
             source: structuredClone(source),
             attachedKind: 'pdf' as const,
             status: 'upgraded' as const,
@@ -4630,6 +4631,7 @@ export class ProjectManager {
       }
       currentJob.fulfilledSha256 = sha256;
       return {
+        projectId: project.data.meta.id,
         source: structuredClone(source),
         attachedKind: 'pdf' as const,
         status: 'upgraded' as const,
@@ -4924,6 +4926,7 @@ export class ProjectManager {
           }).catch(console.warn);
       }
       return {
+        projectId: project.data.meta.id,
         source,
         attachedKind: source.attachment?.kind ?? null,
         status,

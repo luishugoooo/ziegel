@@ -3,6 +3,7 @@ import {
   attachmentKindForFilePath,
   buildHighlightLink,
   buildPageLink,
+  buildSourceLink,
   createSourceNoteTemplate,
   extractArxivId,
   extractDoi,
@@ -177,6 +178,19 @@ test('BibTeX parses macros, nested values, TeX accents, and common aliases', () 
 });
 
 test('Ziegel links round trip escaped IDs and validate highlight/page links', () => {
+  expect(buildSourceLink('paper')).toBe('ziegel://source/paper');
+  expect(buildSourceLink('paper', { projectId: 'proj-1' })).toBe(
+    'ziegel://source/paper?project=proj-1',
+  );
+  expect(
+    buildSourceLink('Source / α', {
+      projectId: 'proj & 1',
+      page: 4,
+      highlightId: 'mark (1)',
+    }),
+  ).toBe(
+    'ziegel://source/Source%20%2F%20%CE%B1?project=proj%20%26%201&page=4&hl=mark%20%281%29',
+  );
   expect(buildHighlightLink('paper', 'selection')).toBe(
     'ziegel://source/paper?hl=selection',
   );

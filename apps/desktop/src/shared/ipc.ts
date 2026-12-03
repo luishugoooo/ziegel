@@ -492,6 +492,14 @@ export type SyncDeepLinkEvent =
       kind: 'billing-return';
       status: 'success' | 'cancel' | 'portal';
       account: SyncAccount;
+    }
+  | { kind: 'billing-error'; message: string }
+  | {
+      kind: 'source';
+      sourceId: string;
+      projectId?: string;
+      page?: number;
+      highlightId?: string;
     };
 
 export interface SyncNotificationEvent {

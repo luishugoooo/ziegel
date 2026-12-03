@@ -61,8 +61,12 @@ describe('deep-link parser', () => {
     });
   });
 
-  test('ignores internal ziegel://source/... links and rejects malformed or traversal inputs', () => {
-    expect(parseZiegelDeepLink('ziegel://source/src-1?page=4')).toBeNull();
+  test('parses ziegel://source/... links and rejects malformed or traversal inputs', () => {
+    expect(parseZiegelDeepLink('ziegel://source/src-1?page=4')).toEqual({
+      kind: 'source',
+      sourceId: 'src-1',
+      page: 4,
+    });
     expect(parseZiegelDeepLink('ziegel://join/../../etc/passwd')).toBeNull();
     expect(parseZiegelDeepLink('ziegel://join/a/b')).toBeNull();
     expect(parseZiegelDeepLink('ziegel://join/short')).toBeNull();

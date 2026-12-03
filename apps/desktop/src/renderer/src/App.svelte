@@ -53,6 +53,10 @@
   let syncDialogOpen = $state(false);
   let syncDialogMode = $state<'share' | 'join'>('share');
   let syncJoinToken = $state('');
+  let syncJoinNonce = $state(0);
+  const pendingUiDeepLinks: Array<
+    Extract<import('../../shared/ipc').SyncDeepLinkEvent, { kind: 'join' | 'source' }>
+  > = [];
   let historyDialogOpen = $state(false);
   let historyFilePath = $state('');
   let sourceOpen = $state(false);
@@ -148,6 +152,28 @@
     wasSettingsOpen = open;
   });
 
+  function applyUiDeepLink(
+    event: Extract<
+      import('../../shared/ipc').SyncDeepLinkEvent,
+      { kind: 'join' | 'source' }
+    >,
+  ) {
+    if (event.kind === 'join') {
+      syncJoinToken = event.token;
+      syncJoinNonce += 1;
+      syncDialogMode = 'join';
+      syncDialogOpen = true;
+    } else {
+      void workbench.openDeepLinkSource(event);
+    }
+  }
+
+  $effect(() => {
+    if (setupPhase !== 'done' || !pendingUiDeepLinks.length) return;
+    const queued = pendingUiDeepLinks.splice(0, pendingUiDeepLinks.length);
+    for (const event of queued) applyUiDeepLink(event);
+  });
+
   onMount(() => {
     const stopTheme = theme.connect();
     if (!window.ziegel) {
@@ -165,13 +191,15 @@
     const handleDeepLink = (
       event: import('../../shared/ipc').SyncDeepLinkEvent,
     ) => {
-      if (event.kind === 'join') {
-        syncJoinToken = event.token;
-        syncDialogMode = 'join';
-        syncDialogOpen = true;
+      if (event.kind === 'join' || event.kind === 'source') {
+        if (setupPhase !== 'done') {
+          pendingUiDeepLinks.push(event);
+        } else {
+          applyUiDeepLink(event);
+        }
       } else if (event.kind === 'auth-completed') {
         workbench.notify('Signed in to Ziegel Sync', 'success');
-      } else if (event.kind === 'auth-error') {
+      } else if (event.kind === 'auth-error' || event.kind === 'billing-error') {
         workbench.notify(event.message, 'error');
       } else if (event.kind === 'billing-return') {
         void workbench.refreshRemoteProjects(true);
@@ -845,6 +873,7 @@
     bind:open={syncDialogOpen}
     bind:mode={syncDialogMode}
     initialToken={syncJoinToken}
+    initialTokenNonce={syncJoinNonce}
   />
   <FileHistoryDialog bind:open={historyDialogOpen} filePath={historyFilePath} />
   <Dialog bind:open={nameOpen} title={nameTitle} busy={nameBusy}>

@@ -30,7 +30,6 @@ import {
   SYNC_NOTIFICATION,
   SYNC_STATUS_UPDATED,
   SYNC_TEXT_DELTA,
-  type SyncDeepLinkEvent,
   TOOLCHAIN_PROGRESS,
   type ToolchainProgressEvent,
   TYPST_DIAGNOSTICS,
@@ -50,11 +49,7 @@ import { SemanticIndexService } from './semantic-index-service';
 import { SettingsStore } from './settings-store';
 import { SpellcheckService } from './spellcheck-service';
 import { SyncAuthStore } from './sync/auth-store';
-import {
-  findDeepLinkInArgv,
-  type ParsedDeepLink,
-  parseZiegelDeepLink,
-} from './sync/deep-link';
+import { bindDeepLinkWebContents, DeepLinkController } from './sync/deep-link';
 import { SyncService } from './sync/sync-service';
 import { TinymistLspService } from './tinymist-lsp';
 import { TinymistPreviewProxy } from './tinymist-preview-proxy';
@@ -88,58 +83,32 @@ let embeddingIndex: EmbeddingIndexService | undefined;
 let libraryImportService: LibraryImportService | undefined;
 let citationEnrichmentService: CitationEnrichmentService | undefined;
 let spellcheckService: SpellcheckService | undefined;
-let rendererDeepLinkReady = false;
-const pendingRawDeepLinks: ParsedDeepLink[] = [];
-const pendingDeepLinkEvents: SyncDeepLinkEvent[] = [];
+let appInitialized = false;
+let windowReadyToShow = false;
 
-function emitDeepLink(event: SyncDeepLinkEvent) {
-  if (mainWindow && !mainWindow.isDestroyed() && rendererDeepLinkReady) {
+function focusOrCreateWindow() {
+  if (quitting) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (windowReadyToShow) mainWindow.show();
+    mainWindow.focus();
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    return;
+  }
+  if (appInitialized) {
+    createWindow();
+    if (process.platform === 'darwin') app.focus({ steal: true });
+  }
+}
+
+const deepLinks = new DeepLinkController({
+  focusOrCreateWindow,
+  sendEvent: (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.webContents.send(SYNC_DEEP_LINK, event);
-  } else {
-    pendingDeepLinkEvents.push(event);
-  }
-}
-
-function dispatchParsedDeepLink(parsed: ParsedDeepLink) {
-  if (mainWindow?.isMinimized()) mainWindow.restore();
-  mainWindow?.focus();
-  if (parsed.kind === 'join') {
-    emitDeepLink({ kind: 'join', token: parsed.token });
-    return;
-  }
-  const service = syncService;
-  if (!service) {
-    pendingRawDeepLinks.push(parsed);
-    return;
-  }
-  if (parsed.kind === 'billing-return') {
-    void service
-      .handleBillingReturn(parsed.status)
-      .then((account) =>
-        emitDeepLink({
-          kind: 'billing-return',
-          status: parsed.status,
-          account,
-        }),
-      )
-      .catch(() => {});
-    return;
-  }
-  void service
-    .completePasskeySignIn(parsed.code)
-    .then((account) => emitDeepLink({ kind: 'auth-completed', account }))
-    .catch((error: unknown) =>
-      emitDeepLink({
-        kind: 'auth-error',
-        message: error instanceof Error ? error.message : String(error),
-      }),
-    );
-}
-
-function handleDeepLinkUrl(raw: string) {
-  const parsed = parseZiegelDeepLink(raw);
-  if (parsed) dispatchParsedDeepLink(parsed);
-}
+    return true;
+  },
+});
 
 function registerProtocolClient() {
   if (process.defaultApp) {
@@ -313,19 +282,28 @@ function createWindow() {
     },
   });
   mainWindow = window;
-  windowLifecycle = installWindowLifecycle(window, () => {
-    void dialog
-      .showMessageBox(window, {
-        type: 'error',
-        message: 'Could not save all changes.',
-        detail: 'Your drafts are still open. Check the editors and try again.',
-      })
-      .catch(console.error);
-  });
+  windowReadyToShow = false;
+  deepLinks.markRendererNotReady();
+  windowLifecycle = installWindowLifecycle(
+    window,
+    () => {
+      void dialog
+        .showMessageBox(window, {
+          type: 'error',
+          message: 'Could not save all changes.',
+          detail:
+            'Your drafts are still open. Check the editors and try again.',
+        })
+        .catch(console.error);
+    },
+    undefined,
+    () => deepLinks.markRendererNotReady(),
+  );
   if (devSandbox) {
     window.on('page-title-updated', (event) => event.preventDefault());
   }
   window.once('ready-to-show', () => {
+    if (mainWindow === window) windowReadyToShow = true;
     if (windowSession.maximized) window.maximize();
     window.show();
   });
@@ -347,9 +325,11 @@ function createWindow() {
     if (mainWindow === window) {
       mainWindow = undefined;
       windowLifecycle = undefined;
-      rendererDeepLinkReady = false;
+      windowReadyToShow = false;
+      deepLinks.markRendererNotReady();
     }
   });
+  bindDeepLinkWebContents(window.webContents, deepLinks);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {
     const destination = new URL(url);
@@ -389,14 +369,12 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('open-url', (event, url) => {
     event.preventDefault();
-    handleDeepLinkUrl(url);
+    deepLinks.handleUrl(url);
   });
 
   app.on('second-instance', (_event, argv) => {
-    if (mainWindow?.isMinimized()) mainWindow.restore();
-    mainWindow?.focus();
-    const parsed = findDeepLinkInArgv(argv);
-    if (parsed) dispatchParsedDeepLink(parsed);
+    deepLinks.focusWindow();
+    deepLinks.handleArgv(argv);
   });
 
   void app
@@ -535,12 +513,8 @@ if (!app.requestSingleInstanceLock()) {
       sync.onEphemeral((docId, payload) => {
         mainWindow?.webContents.send(SYNC_EPHEMERAL, { docId, payload });
       });
-      while (pendingRawDeepLinks.length) {
-        const next = pendingRawDeepLinks.shift();
-        if (next) dispatchParsedDeepLink(next);
-      }
-      const initialDeepLink = findDeepLinkInArgv(process.argv);
-      if (initialDeepLink) dispatchParsedDeepLink(initialDeepLink);
+      deepLinks.setSyncService(sync);
+      deepLinks.handleArgv(process.argv);
       const semanticIndex = new SemanticIndexService(
         projects,
         nosco,
@@ -631,10 +605,7 @@ if (!app.requestSingleInstanceLock()) {
             NOSCO_AVAILABILITY_UPDATED,
             availability,
           ),
-        () => {
-          rendererDeepLinkReady = true;
-          return pendingDeepLinkEvents.splice(0, pendingDeepLinkEvents.length);
-        },
+        () => deepLinks.consumePendingEvents(),
       );
       await connector.start();
       const launchSettings = await settings.get();
@@ -661,6 +632,7 @@ if (!app.requestSingleInstanceLock()) {
           );
       }
       if (!quitting) {
+        appInitialized = true;
         if (!mainWindow) createWindow();
         if (!devSandbox) {
           void toolchains
@@ -681,7 +653,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 
   app.on('activate', () => {
-    if (connector && !mainWindow && !quitting) createWindow();
+    if (appInitialized && !mainWindow && !quitting) createWindow();
   });
 
   app.on('window-all-closed', () => {

@@ -251,6 +251,12 @@ class Workbench {
   private remoteProjectRequest = 0;
   private lastRemoteProjectsFetch = 0;
   private nextPaneSeq = 2;
+  private initialLoadDone?: () => void;
+  private initialLoad = new Promise<void>((resolve) => {
+    this.initialLoadDone = resolve;
+  });
+  private activeProjectTransition: Promise<unknown> | null = null;
+  private deepLinkSourceQueue: Promise<unknown> = Promise.resolve();
 
   get projectKey() {
     return this.snapshot
@@ -506,6 +512,8 @@ class Workbench {
       })
       .finally(() => {
         if (connected) this.loading = false;
+        this.initialLoadDone?.();
+        this.initialLoadDone = undefined;
       });
     void this.refreshRecents();
     void this.refreshNoscoAvailability();
@@ -1038,28 +1046,37 @@ class Workbench {
     if (this.loading) return false;
     this.loading = true;
     this.error = null;
-    try {
-      const saving = this.flushTabSaves(this.allTabs);
-      if (saving) await saving;
-      if (!this.confirmClose(this.allTabs)) return false;
-      const snapshot = await action();
-      if (
-        snapshot &&
-        (this.snapshot?.project.meta.id !== snapshot.project.meta.id ||
-          this.snapshot.path !== snapshot.path)
-      ) {
-        this.acceptSnapshot(snapshot);
+    const transition = (async () => {
+      try {
+        const saving = this.flushTabSaves(this.allTabs);
+        if (saving) await saving;
+        if (!this.confirmClose(this.allTabs)) return false;
+        const snapshot = await action();
+        if (
+          snapshot &&
+          (this.snapshot?.project.meta.id !== snapshot.project.meta.id ||
+            this.snapshot.path !== snapshot.path)
+        ) {
+          this.acceptSnapshot(snapshot);
+        }
+        if (snapshot === undefined) this.acceptSnapshot(null);
+        if (snapshot !== null) await this.refreshRecents();
+        return snapshot !== null;
+      } catch (error) {
+        this.error = errorMessage(error);
+        this.notify(this.error, 'error');
+        return false;
+      } finally {
+        this.loading = false;
       }
-      if (snapshot === undefined) this.acceptSnapshot(null);
-      if (snapshot !== null) await this.refreshRecents();
-      return snapshot !== null;
-    } catch (error) {
-      this.error = errorMessage(error);
-      this.notify(this.error, 'error');
-      return false;
-    } finally {
-      this.loading = false;
-    }
+    })();
+    this.activeProjectTransition = transition;
+    void transition.finally(() => {
+      if (this.activeProjectTransition === transition) {
+        this.activeProjectTransition = null;
+      }
+    });
+    return transition;
   }
 
   async run<T>(action: () => Promise<T>): Promise<T | undefined> {
@@ -1402,6 +1419,73 @@ class Workbench {
       { kind: source.attachment ? 'reader' : 'source', sourceId: source.id },
       options,
     );
+  }
+
+  private async waitForProjectTransition() {
+    await this.initialLoad;
+    while (this.activeProjectTransition) {
+      await this.activeProjectTransition;
+    }
+  }
+
+  openDeepLinkSource(target: {
+    sourceId: string;
+    projectId?: string;
+    page?: number;
+    highlightId?: string;
+  }): Promise<boolean> {
+    const run = this.deepLinkSourceQueue.then(async () => {
+      await this.waitForProjectTransition();
+      const targetProjectId = target.projectId;
+      if (
+        targetProjectId &&
+        this.snapshot?.project.meta.id !== targetProjectId
+      ) {
+        const opened = await this.changeProject(() =>
+          window.ziegel.projects.openRecent(targetProjectId),
+        );
+        if (!opened) return false;
+      }
+      if (!this.snapshot) {
+        this.notify('Open a project to view that source.', 'info');
+        return false;
+      }
+      let source = this.snapshot.project.sources.find(
+        ({ id }) => id === target.sourceId,
+      );
+      if (!source) {
+        const latest = await window.ziegel.projects
+          .getActive()
+          .catch(() => null);
+        if (
+          latest &&
+          latest.project.meta.id === this.snapshot.project.meta.id
+        ) {
+          this.acceptSnapshot(latest);
+          source = latest.project.sources.find(
+            ({ id }) => id === target.sourceId,
+          );
+        }
+      }
+      if (!source) {
+        this.notify('Could not find that source in the project.', 'info');
+        return false;
+      }
+      if (
+        (target.page !== undefined || target.highlightId) &&
+        source.attachment
+      ) {
+        this.jumpToLocation(source.id, {
+          page: target.page,
+          highlightId: target.highlightId,
+        });
+      } else {
+        this.openSource(source);
+      }
+      return true;
+    });
+    this.deepLinkSourceQueue = run.catch(() => undefined);
+    return run;
   }
 
   jumpToHighlight(

@@ -493,6 +493,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attach1.status).toBe(200);
     expect(await attach1.json()).toMatchObject({
       ok: true,
+      projectId: project.project.meta.id,
       attachedKind: 'pdf',
       status: 'upgraded',
       source: { id: metaOnly.id, citekey: metaOnly.citekey, tags: ['keep-me'] },
@@ -509,6 +510,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(attachRetry.status).toBe(200);
     expect(await attachRetry.json()).toMatchObject({
       ok: true,
+      projectId: project.project.meta.id,
       attachedKind: 'pdf',
       status: 'upgraded',
     });
@@ -543,6 +545,7 @@ test('ConnectorServer enforces pairing token, detects duplicates, upgrades metad
     expect(dupImport.status).toBe(201);
     expect(await dupImport.json()).toMatchObject({
       ok: true,
+      projectId: project.project.meta.id,
       status: 'duplicate',
       attachedKind: 'pdf',
       source: { id: metaOnly.id, collectionIds: [col.id] },

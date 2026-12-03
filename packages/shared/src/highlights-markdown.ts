@@ -7,20 +7,37 @@ function encodeLinkPart(part: string): string {
   );
 }
 
+export function buildSourceLink(
+  sourceId: string,
+  options?: { projectId?: string; page?: number; highlightId?: string },
+): string {
+  const params: string[] = [];
+  if (options?.projectId) {
+    params.push(`project=${encodeLinkPart(options.projectId)}`);
+  }
+  if (
+    options?.page !== undefined &&
+    Number.isSafeInteger(options.page) &&
+    options.page >= 1
+  ) {
+    params.push(`page=${options.page}`);
+  }
+  if (options?.highlightId) {
+    params.push(`hl=${encodeLinkPart(options.highlightId)}`);
+  }
+  const base = `ziegel://source/${encodeLinkPart(sourceId)}`;
+  return params.length ? `${base}?${params.join('&')}` : base;
+}
+
 export function buildHighlightLink(
   sourceId: string,
   highlightId: string,
 ): string {
-  return (
-    'ziegel://source/' +
-    encodeLinkPart(sourceId) +
-    '?hl=' +
-    encodeLinkPart(highlightId)
-  );
+  return buildSourceLink(sourceId, { highlightId });
 }
 
 export function buildPageLink(sourceId: string, page: number): string {
-  return `ziegel://source/${encodeLinkPart(sourceId)}?page=${page}`;
+  return buildSourceLink(sourceId, { page });
 }
 
 export function parseZiegelLink(

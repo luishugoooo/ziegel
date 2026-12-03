@@ -25,12 +25,14 @@
     open?: boolean;
     mode?: 'share' | 'join';
     initialToken?: string;
+    initialTokenNonce?: number;
   }
 
   let {
     open = $bindable(false),
     mode = $bindable<'share' | 'join'>('share'),
     initialToken = '',
+    initialTokenNonce = 0,
   }: Props = $props();
 
   const api = window.ziegel.sync;
@@ -41,6 +43,8 @@
   let authMethod = $state<'email' | 'passkey'>();
   let busy = $state(false);
   let error = $state('');
+  let previewSeq = 0;
+  let pendingReload = false;
 
   // Share mode state
   let inviteRole = $state<MemberRole>('editor');
@@ -92,10 +96,23 @@
     try {
       await action();
     } catch (cause) {
-      error = errorMessage(cause);
+      if (!pendingReload) error = errorMessage(cause);
     } finally {
       busy = false;
+      if (pendingReload && open) {
+        pendingReload = false;
+        void run(load);
+      }
     }
+  }
+
+  function scheduleLoad() {
+    previewSeq += 1;
+    if (busy) {
+      pendingReload = true;
+      return;
+    }
+    void run(load);
   }
 
   function isInviteActive(invite: ProjectInvite, now = Date.now()) {
@@ -123,28 +140,37 @@
     invites = inviteRes.invites.filter((invite) => isInviteActive(invite, now));
   }
 
+  async function previewInviteToken(value: string, expectedSeq: number) {
+    const nextPreview = await api.previewInvite(value);
+    if (expectedSeq !== previewSeq || inviteInput.trim() !== value) return;
+    preview = nextPreview;
+    previewedInput = value;
+  }
+
   async function load() {
-    [account, status] = await Promise.all([
+    const seq = ++previewSeq;
+    const [nextAccount, nextStatus] = await Promise.all([
       api.refreshAccount().catch(() => api.getAccount()),
       api.getStatus(),
     ]);
+    account = nextAccount;
+    status = nextStatus;
     await refreshRemoteLists();
-    if (
-      mode === 'join' &&
-      account?.user &&
-      inviteInput.trim() &&
-      inviteInput.trim() !== previewedInput
-    ) {
-      const value = inviteInput.trim();
-      preview = await api.previewInvite(value);
-      previewedInput = value;
+    if (seq !== previewSeq) return;
+    const value = inviteInput.trim();
+    if (mode === 'join' && account?.user && value && value !== previewedInput) {
+      await previewInviteToken(value, seq);
     }
   }
 
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      pendingReload = false;
+      return;
+    }
     const currentMode = mode;
     const token = initialToken;
+    void initialTokenNonce;
     untrack(() => {
       error = '';
       copiedInvite = false;
@@ -153,7 +179,7 @@
         preview = undefined;
         previewedInput = '';
       }
-      void run(load);
+      scheduleLoad();
     });
     const offStatus = window.ziegel.events.onSyncStatusUpdated((next) => {
       const projectChanged = status.remoteProjectId !== next.remoteProjectId;
@@ -171,11 +197,11 @@
         account = event.account;
         authMethod = undefined;
         code = '';
-        void run(load);
+        scheduleLoad();
       } else if (event.kind === 'billing-return') {
         account = event.account;
-        void run(load);
-      } else if (event.kind === 'auth-error') {
+        scheduleLoad();
+      } else if (event.kind === 'auth-error' || event.kind === 'billing-error') {
         error = event.message;
       }
     });
@@ -651,9 +677,9 @@
             void run(submitJoin);
           } else if (inviteInput.trim()) {
             void run(async () => {
+              const seq = ++previewSeq;
               const value = inviteInput.trim();
-              preview = await api.previewInvite(value);
-              previewedInput = value;
+              await previewInviteToken(value, seq);
             });
           }
         }}

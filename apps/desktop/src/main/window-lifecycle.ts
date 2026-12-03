@@ -10,6 +10,7 @@ export function installWindowLifecycle(
   window: BrowserWindow,
   reportFailure: () => void,
   timeoutMs = 15_000,
+  onReload?: () => void,
 ) {
   const contents = window.webContents;
   let ready = false;
@@ -67,6 +68,7 @@ export function installWindowLifecycle(
   function reload(force = false) {
     void afterSaving(() => {
       ready = false;
+      onReload?.();
       if (force) contents.reloadIgnoringCache();
       else contents.reload();
     }).catch(console.error);

@@ -4,6 +4,7 @@ import type {
   ConnectorStatusResponse,
 } from '@ziegel/shared';
 import { extensionApi, isFirefoxExtension } from './browser';
+import { buildSavedSourceHref } from './deep-link';
 import { pageFromUrl } from './extractor-fallback';
 import { type PageDetection, sendPopupMessage } from './messages';
 import {
@@ -56,7 +57,7 @@ const snapshotFallback = element<HTMLButtonElement>('snapshot-fallback');
 const save = element<HTMLButtonElement>('save');
 const saveLabel = element('save-label');
 const saveSpinner = element('save-spinner');
-const saved = element('saved');
+const saved = element<HTMLAnchorElement>('saved');
 const saveError = element('save-error');
 
 let settings: Settings = { port: DEFAULT_PORT, autoClose: false };
@@ -482,6 +483,7 @@ sourceForm.addEventListener('submit', async (event) => {
   }).catch(() => undefined);
   if (result?.ok) {
     saveState = 'saved';
+    saved.href = buildSavedSourceHref(result.source.id, result.projectId);
     const pdfUnavailable = wantsPdf && result.attachedKind === null;
     const snapshotUnavailable = wantsSnapshot && result.attachedKind === null;
     if (pdfUnavailable && !page.isDirectPdf) {
@@ -538,6 +540,7 @@ snapshotFallback.addEventListener('click', async () => {
   fallbackBusy = false;
   if (result?.ok && result.attachedKind) {
     fallbackPayload = undefined;
+    saved.href = buildSavedSourceHref(result.source.id, result.projectId);
     const label = saved.querySelector('span');
     if (label)
       label.textContent =

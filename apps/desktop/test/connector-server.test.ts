@@ -96,6 +96,7 @@ test('reports the active project and collections and imports a source with its P
     const body = await imported.json();
     expect(body).toMatchObject({
       ok: true,
+      projectId: project.project.meta.id,
       attachedKind: 'pdf',
       source: { title: 'Field Notes', collectionIds: [collection.id] },
     });
