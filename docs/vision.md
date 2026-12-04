@@ -9,7 +9,7 @@
 
 ## Tech choices
 - Electron + Svelte
-- Tailwind + shadcn-svelte
+- Tailwind + Bits UI with custom Svelte wrappers
 - This the root directory of this project acts as a monorepo for all packages.
 
 ## Design

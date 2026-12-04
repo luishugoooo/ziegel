@@ -2,8 +2,12 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
+  type BibliographicFields,
   consolidateMetadata,
   firstAuthorMatches,
+  type MetadataConsolidationResult,
+  type NoscoExtractionStatus,
+  type NoscoPageFailure,
   noscoInspectToSourceFields,
   titleSimilarity,
 } from '@ziegel/shared';
@@ -14,7 +18,35 @@ if (!directory) {
   throw new Error('Pass a directory for corpus PDFs and an optional manifest.');
 }
 
-const manifest = JSON.parse(
+type CorpusExpectation = Pick<
+  BibliographicFields,
+  'title' | 'type' | 'year'
+> & {
+  authors?: { first?: string; last: string }[];
+  doi?: string | null;
+};
+
+interface CorpusEntry {
+  id: string;
+  filename: string;
+  sourceUrl: string;
+  sha256?: string;
+  expected: CorpusExpectation;
+}
+
+interface CorpusRow {
+  id: string;
+  expected: CorpusExpectation;
+  local: BibliographicFields;
+  extractionStatus: NoscoExtractionStatus;
+  failedPages: NoscoPageFailure[];
+  localScores: ReturnType<typeof score>;
+  consolidated?: BibliographicFields;
+  provider?: MetadataConsolidationResult['provider'];
+  consolidatedScores?: ReturnType<typeof score>;
+}
+
+const manifest: CorpusEntry[] = JSON.parse(
   await readFile(
     manifestPath ??
       new URL('../test/fixtures/pdf-metadata-corpus.json', import.meta.url),
@@ -24,10 +56,13 @@ const manifest = JSON.parse(
 const nosco = new NoscoService();
 await mkdir(directory, { recursive: true });
 
-function score(actual, expected) {
+function score(actual: BibliographicFields, expected: CorpusExpectation) {
   return {
     title: titleSimilarity(actual.title, expected.title) >= 0.9,
-    firstAuthor: firstAuthorMatches(actual.authors, expected.authors),
+    firstAuthor: firstAuthorMatches(
+      actual.authors,
+      expected.authors?.map((author) => ({ kind: 'person', ...author })),
+    ),
     year: actual.year === expected.year,
     type: actual.type === expected.type,
     ...(expected.doi !== undefined && {
@@ -38,7 +73,7 @@ function score(actual, expected) {
   };
 }
 
-const rows = [];
+const rows: CorpusRow[] = [];
 for (const entry of manifest) {
   if (
     !entry.filename ||
@@ -49,7 +84,8 @@ for (const entry of manifest) {
   }
   const path = resolve(directory, entry.filename);
   let bytes = await readFile(path).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
+      throw error;
   });
   const downloaded = !bytes;
   if (!bytes) {
@@ -84,7 +120,7 @@ for (const entry of manifest) {
       .map(({ value }) => value),
     titleIsFallback: fields.title === stem,
   };
-  const row = {
+  const row: CorpusRow = {
     id: entry.id,
     expected: entry.expected,
     local: fields,

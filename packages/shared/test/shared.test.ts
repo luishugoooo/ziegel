@@ -25,17 +25,20 @@ import {
   resolveIdentifierOrUrl,
   resolveIsbn,
   resolveUrl,
+  type SourceHighlight,
+  type SourceItem,
   sanitizeCitekey,
   scanHighlightEmbeds,
   shouldSyncHighlightToNote,
   storedAttachmentKindForPath,
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
-} from '@ziegel/shared';
+} from '../src/index.js';
+import { mockHttp } from './fixtures';
 
 const timestamp = '2026-11-20T12:00:00Z';
 const sha = 'a'.repeat(64);
-const source = {
+const source: SourceItem = {
   id: 'paper',
   citekey: 'vaswani2017attention',
   type: 'inproceedings',
@@ -64,7 +67,7 @@ const highlight = {
   color: 'ziegel',
   createdAt: timestamp,
   updatedAt: timestamp,
-};
+} satisfies SourceHighlight;
 
 test('citekeys fold accents and skip leading stopwords', () => {
   expect(generateCitekey(source)).toBe('vaswani2017attention');
@@ -106,7 +109,7 @@ test('BibTeX exports protected titles, authors and verbatim URLs and round trips
     doi: '10.1234/has_underscores',
     abstract: 'An abstract with a "quote".',
     tags: ['analysis', 'computing'],
-  };
+  } satisfies SourceItem;
   const output = generateBibtex([tricky]);
   expect(output).toContain('@inproceedings{case:Key,');
   expect(output).toContain('author = {Doe, Jane and {R\\&D and Labs}}');
@@ -285,7 +288,7 @@ test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors'
     color: 'sage',
     createdAt: timestamp,
     updatedAt: timestamp,
-  };
+  } satisfies SourceHighlight;
   const snapshotHighlight = {
     id: 'hl-snap',
     sourceId: 'web',
@@ -305,7 +308,7 @@ test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors'
     color: 'amber',
     createdAt: timestamp,
     updatedAt: timestamp,
-  };
+  } satisfies SourceHighlight;
   expect(isValidSourceHighlight(highlight, 'paper')).toBe(true);
   expect(isValidSourceHighlight(epubHighlight, 'book')).toBe(true);
   expect(isValidSourceHighlight(snapshotHighlight, 'web')).toBe(true);
@@ -393,7 +396,7 @@ test('highlight insertion and deletion preserve notes while edits leave embeds i
         },
       ],
     },
-  };
+  } satisfies SourceHighlight;
   expect(isFreehandHighlight(highlight)).toBe(false);
   expect(isFreehandHighlight(freehand)).toBe(true);
   expect(shouldSyncHighlightToNote(highlight)).toBe(true);
@@ -487,18 +490,20 @@ test.each(['## Reading notes', '# My note'])(
   },
 );
 
-test.each(['epub', 'snapshot'])(
+test.each(['epub', 'snapshot'] as const)(
   'source-order insertion uses %s text offsets',
   (kind) => {
-    const at = (id, sectionIndex, start) => ({
+    const at = (
+      id: string,
+      sectionIndex: number,
+      start: number,
+    ): SourceHighlight => ({
       ...highlight,
       id,
       anchor: {
-        kind,
-        sectionIndex,
         ...(kind === 'epub'
-          ? { spineHref: `chapter-${sectionIndex}.html` }
-          : {}),
+          ? { kind, sectionIndex, spineHref: `chapter-${sectionIndex}.html` }
+          : { kind, sectionIndex: 0 }),
         quote: { exact: 'text', prefix: '', suffix: '', start, end: start + 4 },
       },
     });
@@ -635,7 +640,7 @@ test('HTML extraction combines Highwire, Dublin Core, JSON-LD and OpenGraph', ()
 });
 
 test('Crossref lookup normalizes fields and extracts the direct PDF', async () => {
-  const mockFetch = async (url) => {
+  const mockFetch = mockHttp(async (url) => {
     expect(url).toBe('https://api.crossref.org/works/10.1234/signal');
     return Response.json({
       message: {
@@ -658,7 +663,7 @@ test('Crossref lookup normalizes fields and extracts the direct PDF', async () =
         ],
       },
     });
-  };
+  });
   expect(await resolveDoi('https://doi.org/10.1234/signal', mockFetch)).toEqual(
     {
       source: {
@@ -684,7 +689,7 @@ test('Crossref lookup normalizes fields and extracts the direct PDF', async () =
 });
 
 test('arXiv Atom lookup reads repeated authors, XML entities and versioned links', async () => {
-  const mockFetch = async (url) => {
+  const mockFetch = mockHttp(async (url) => {
     expect(url).toBe('https://export.arxiv.org/api/query?id_list=1706.03762v2');
     return new Response(`<?xml version="1.0"?>
       <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -695,7 +700,7 @@ test('arXiv Atom lookup reads repeated authors, XML entities and versioned links
             and second line.</summary><arxiv:doi>10.1234/attention</arxiv:doi>
         </entry>
       </feed>`);
-  };
+  });
   expect(await resolveArxiv('1706.03762v2', mockFetch)).toEqual({
     source: {
       title: 'Attention & Memory',
@@ -717,7 +722,7 @@ test('arXiv Atom lookup reads repeated authors, XML entities and versioned links
 });
 
 test('Open Library lookup and automatic ISBN and BibTeX routing', async () => {
-  const mockFetch = async (url) => {
+  const mockFetch = mockHttp(async (url) => {
     expect(new URL(url).searchParams.get('bibkeys')).toBe('ISBN:9780140328721');
     return Response.json({
       'ISBN:9780140328721': {
@@ -727,7 +732,7 @@ test('Open Library lookup and automatic ISBN and BibTeX routing', async () => {
         publish_date: 'October 1988',
       },
     });
-  };
+  });
   const book = await resolveIdentifierOrUrl(
     'ISBN 978-0-14-032872-1',
     mockFetch,
@@ -741,9 +746,9 @@ test('Open Library lookup and automatic ISBN and BibTeX routing', async () => {
   });
   const imported = await resolveIdentifierOrUrl(
     '@book{x, title={A book}}',
-    () => {
+    mockHttp(() => {
       throw new Error('BibTeX import should be local');
-    },
+    }),
   );
   expect(imported).toMatchObject({
     resolvedFrom: 'bibtex',
@@ -755,14 +760,14 @@ test('URL lookup enriches page metadata and falls back on provider errors', asyn
   const url = 'https://example.org/signal';
   const page =
     '<meta name="citation_doi" content="10.1234/signal"><title>Web title</title><a href="/signal.pdf">PDF</a>';
-  const requests = [];
-  const mockFetch = async (target) => {
+  const requests: string[] = [];
+  const mockFetch = mockHttp(async (target) => {
     requests.push(target);
     if (target === url) return new Response(page);
     return Response.json({
       message: { title: ['Provider title'], type: 'journal-article' },
     });
-  };
+  });
   const enriched = await resolveIdentifierOrUrl(url, mockFetch);
   expect(requests).toEqual([
     url,
@@ -773,8 +778,11 @@ test('URL lookup enriches page metadata and falls back on provider errors', asyn
     source: { title: 'Provider title' },
     pdfUrl: 'https://example.org/signal.pdf',
   });
-  const fallback = await resolveUrl(url, async (target) =>
-    target === url ? new Response(page) : new Response(null, { status: 503 }),
+  const fallback = await resolveUrl(
+    url,
+    mockHttp(async (target) =>
+      target === url ? new Response(page) : new Response(null, { status: 503 }),
+    ),
   );
   expect(fallback).toMatchObject({
     resolvedFrom: 'url',
@@ -785,18 +793,21 @@ test('URL lookup enriches page metadata and falls back on provider errors', asyn
 
 test('URL lookup uses an arXiv identifier declared on a different site', async () => {
   const url = 'https://example.org/paper';
-  const lookups = [];
-  const found = await resolveUrl(url, async (target) => {
-    lookups.push(target);
-    if (target === url) {
+  const lookups: string[] = [];
+  const found = await resolveUrl(
+    url,
+    mockHttp(async (target) => {
+      lookups.push(target);
+      if (target === url) {
+        return new Response(
+          '<meta name="DC.identifier" content="repository-42"><meta name="DC.identifier" content="arXiv:1706.03762">',
+        );
+      }
       return new Response(
-        '<meta name="DC.identifier" content="repository-42"><meta name="DC.identifier" content="arXiv:1706.03762">',
+        '<feed><entry><title>arXiv title</title></entry></feed>',
       );
-    }
-    return new Response(
-      '<feed><entry><title>arXiv title</title></entry></feed>',
-    );
-  });
+    }),
+  );
   expect(lookups).toEqual([
     url,
     'https://export.arxiv.org/api/query?id_list=1706.03762',
@@ -810,7 +821,7 @@ test('URL lookup uses an arXiv identifier declared on a different site', async (
 
 test('syncs generated note metadata while preserving custom headings, prose, and fenced code', () => {
   const previous = { ...source, citekey: 'paper.v1' };
-  const next = {
+  const next: SourceItem = {
     ...previous,
     title: 'Paper *revised*',
     authors: [{ kind: 'person', first: 'Ada', last: 'Example' }],

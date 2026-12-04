@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   decodeFrame,
@@ -12,39 +10,21 @@ import {
   META_DOC_ID,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
-import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
-import { SyncAuthStore } from '../src/main/sync/auth-store';
 import { DiskSyncStorage } from '../src/main/sync/storage';
-import { SyncService } from '../src/main/sync/sync-service';
 import type { SyncAccount, SyncNotificationEvent } from '../src/shared/ipc';
 
-const tempDirs: string[] = [];
+import { createSyncHarness } from './helpers/sync-harness';
+import { trackTempDirs } from './helpers/temp-dir';
+
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 const cleanups: Array<() => Promise<void> | void> = [];
-
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeAuthStore(registryDir: string) {
-  return new SyncAuthStore(registryDir, {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => Buffer.from(value, 'utf8'),
-    decryptString: (value) => value.toString('utf8'),
-  });
-}
 
 afterEach(async () => {
   while (cleanups.length) {
     const cleanup = cleanups.pop();
     if (cleanup) await cleanup();
   }
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 interface MockDocUpdate {
@@ -368,25 +348,17 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
 async function makeDevice(root: string, name: string, endpointUrl: string) {
   const registryDir = join(root, name);
   const projectsDir = join(registryDir, 'projects');
-  const manager = new ProjectManager({
-    registryDir,
-    getProjectsDir: () => projectsDir,
-  });
-  const settings = new SettingsStore(registryDir);
-  const authStore = makeAuthStore(registryDir);
   const accounts: SyncAccount[] = [];
   const notifications: SyncNotificationEvent[] = [];
-  const sync = new SyncService({
-    manager,
-    settings,
-    authStore,
-    getProjectsDir: () => projectsDir,
-    openExternal: async () => {},
-    appVersion: '0.1.0',
-    endpointOverride: endpointUrl,
-    onAccount: (account) => accounts.push(account),
-    onNotification: (event) => notifications.push(event),
-  });
+  const { manager, settings, authStore, sync } = createSyncHarness(
+    registryDir,
+    projectsDir,
+    {
+      endpointOverride: endpointUrl,
+      onAccount: (account) => accounts.push(account),
+      onNotification: (event) => notifications.push(event),
+    },
+  );
   cleanups.push(async () => {
     await manager.closeProject();
     await sync.dispose();

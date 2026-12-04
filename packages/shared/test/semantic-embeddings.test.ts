@@ -9,8 +9,11 @@ import {
   formatEmbeddingQuery,
   LEXICAL_STRONG_SCORE,
   SEMANTIC_PROMOTE_SCORE,
+  type SemanticSearchHit,
   truncateAndNormalizeEmbedding,
-} from '@ziegel/shared';
+  type VectorSearchHitLike,
+} from '../src/index.js';
+import { pdfIndex, source } from './fixtures';
 
 test('prompt and truncated normalized coordinates', () => {
   expect(formatEmbeddingQuery(' a\n b ')).toBe(
@@ -32,26 +35,37 @@ test('prompt and truncated normalized coordinates', () => {
     expect(() => truncateAndNormalizeEmbedding(bad)).toThrow();
 });
 test('tokenizer budgets full prompts and preserves lexical anchors', async () => {
-  const source = { id: 's', title: 'long'.repeat(200), abstract: 'fallback' };
-  const doc = {
-    header: { abstract_text: 'abc '.repeat(100) },
-    physical_page_count: 3,
+  const paper = source('s', {
+    title: 'long'.repeat(200),
+    abstract: 'fallback',
+  });
+  const index = pdfIndex('hash', 3, {
+    header: { schema_version: 2, abstract_text: 'abc '.repeat(100) },
     body: [
       {
         title: 'Intro',
         elements: [
-          { Paragraph: { text: 'xyz'.repeat(200), bboxes: [{ page: 2 }] } },
+          {
+            Paragraph: {
+              text: 'xyz'.repeat(200),
+              bboxes: [{ page: 2, x: 0, y: 0, width: 1, height: 1 }],
+            },
+          },
         ],
       },
     ],
-    figures: [{ caption: 'caption', bboxes: [{ page: 3 }] }],
-    references: [{ raw_citation: 'ignored' }],
-  };
-  const p = await buildSourceEmbeddingPassages(
-    source,
-    { document: doc },
-    { maxTokens: 90, countTokens: async (s) => s.length },
-  );
+    figures: [
+      {
+        caption: 'caption',
+        bboxes: [{ page: 3, x: 0, y: 0, width: 1, height: 1 }],
+      },
+    ],
+    references: [{ schema_version: 2, raw_citation: 'ignored' }],
+  });
+  const p = await buildSourceEmbeddingPassages(paper, index, {
+    maxTokens: 90,
+    countTokens: async (s) => s.length,
+  });
   expect(new Set(p.flatMap((v) => v.lexicalIds))).toEqual(
     new Set(['s:abstract', 's:body:0', 's:caption:0']),
   );
@@ -70,36 +84,59 @@ test('tokenizer budgets full prompts and preserves lexical anchors', async () =>
 });
 
 test('collectSourceEmbeddingInputs skips punctuation and numeric PDF fragments', () => {
-  const source = { id: 's', title: 'Paper Title', abstract: '...' };
-  const doc = {
-    header: { abstract_text: '   ' },
-    physical_page_count: 2,
+  const paper = source('s', { title: 'Paper Title', abstract: '...' });
+  const index = pdfIndex('hash', 2, {
+    header: { schema_version: 2, abstract_text: '   ' },
     body: [
       {
         title: 'Results',
         elements: [
-          { Paragraph: { text: '.', bboxes: [{ page: 1 }] } },
-          { Paragraph: { text: ').3', bboxes: [{ page: 1 }] } },
-          { Paragraph: { text: '2017 2018 2019', bboxes: [{ page: 1 }] } },
+          {
+            Paragraph: {
+              text: '.',
+              bboxes: [{ page: 1, x: 0, y: 0, width: 1, height: 1 }],
+            },
+          },
+          {
+            Paragraph: {
+              text: ').3',
+              bboxes: [{ page: 1, x: 0, y: 0, width: 1, height: 1 }],
+            },
+          },
+          {
+            Paragraph: {
+              text: '2017 2018 2019',
+              bboxes: [{ page: 1, x: 0, y: 0, width: 1, height: 1 }],
+            },
+          },
           {
             Paragraph: {
               text: 'Valid prose passage explaining the finding.',
-              bboxes: [{ page: 2 }],
+              bboxes: [{ page: 2, x: 0, y: 0, width: 1, height: 1 }],
             },
           },
         ],
       },
     ],
-    figures: [{ caption: 'Fig. 1', bboxes: [{ page: 2 }] }],
+    figures: [
+      {
+        caption: 'Fig. 1',
+        bboxes: [{ page: 2, x: 0, y: 0, width: 1, height: 1 }],
+      },
+    ],
     references: [],
-  };
-  const { items } = collectSourceEmbeddingInputs(source, { document: doc });
+  });
+  const { items } = collectSourceEmbeddingInputs(paper, index);
   expect(items.map((item) => item.text)).toEqual([
     'Valid prose passage explaining the finding.',
   ]);
 });
 
-const lex = (id, score, overrides = {}) => ({
+const lex = (
+  id: string,
+  score: number,
+  overrides: Partial<SemanticSearchHit> = {},
+): SemanticSearchHit => ({
   id,
   sourceId: 's1',
   zone: 'body',
@@ -110,7 +147,12 @@ const lex = (id, score, overrides = {}) => ({
   ...overrides,
 });
 
-const vec = (id, score, lexicalIds = [], overrides = {}) => ({
+const vec = (
+  id: string,
+  score: number,
+  lexicalIds: string[] = [],
+  overrides: Partial<VectorSearchHitLike> = {},
+): VectorSearchHitLike => ({
   id: `vec:${id}`,
   sourceId: 's1',
   zone: 'body',
@@ -210,7 +252,7 @@ test('balancePdfSearchHits promotes strong semantic hits over high-IDF partial l
 
 test('fitEmbeddingQuery respects custom tokenizers, supports opt-in UTF-8 fast path, and avoids surrogate splits', async () => {
   let calls = 0;
-  const countTokens = async (text) => {
+  const countTokens = async (text: string) => {
     calls++;
     return Math.ceil(text.length / 4) + 4;
   };

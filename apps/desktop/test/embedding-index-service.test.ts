@@ -34,8 +34,9 @@ import type {
   EmbeddingsAvailability,
   EmbeddingsHardwareCheck,
   ProjectChangeEvent,
-  ProjectSnapshot,
 } from '../src/shared/ipc';
+import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
+import { makeSnapshot, makeSource } from './helpers/fixtures';
 
 const passingHardware: EmbeddingsHardwareCheck = {
   supported: true,
@@ -49,30 +50,6 @@ const passingHardware: EmbeddingsHardwareCheck = {
   downloadBytes: 333_152_354,
   reasons: [],
 };
-
-function makeSource(
-  id: string,
-  overrides: Partial<SourceItem> = {},
-): SourceItem {
-  const now = '2026-01-01T00:00:00.000Z';
-  return {
-    id,
-    citekey: id,
-    type: 'article',
-    title: `Source ${id}`,
-    authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
-    year: '2025',
-    abstract: `Default abstract for ${id}.`,
-    tags: [],
-    collectionIds: [],
-    highlights: [],
-    createdAt: now,
-    updatedAt: now,
-    ...overrides,
-  };
-}
-
-import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
 
 function makePdfIndex(
   sha256: string,
@@ -105,34 +82,6 @@ function makePdfIndex(
       })),
     }),
   );
-}
-
-function makeSnapshot(
-  projectId: string,
-  path: string,
-  sources: SourceItem[],
-): ProjectSnapshot {
-  const now = '2026-01-01T00:00:00.000Z';
-  return {
-    path,
-    project: {
-      meta: {
-        id: projectId,
-        name: projectId,
-        createdAt: now,
-        updatedAt: now,
-        version: 1,
-      },
-      collections: [],
-      noteCollections: [],
-      noteCollectionIds: {},
-      sources,
-    },
-    notes: [],
-    typstFiles: [],
-    typstAssets: [],
-    typstFolders: [],
-  };
 }
 
 class FakeProjectManager {

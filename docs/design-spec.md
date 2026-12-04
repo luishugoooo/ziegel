@@ -1,6 +1,6 @@
 # Ziegel — Design Specification
 
-Status: v1, implementation-ready. Applies to the desktop app (Electron + Svelte 5 + Tailwind v4 + shadcn-svelte) and the Chromium extension ("Ziegel Connector").
+Applies to the desktop app (Electron, Svelte 5, and Tailwind v4) and Ziegel Connector for Chromium and Firefox.
 
 ## 0. Principles
 
@@ -10,7 +10,7 @@ Status: v1, implementation-ready. Applies to the desktop app (Electron + Svelte 
 4. **Dense but legible.** 13px UI, 26px rows, a 4px grid. Content (notes, PDFs, Typst) gets the space, not the chrome.
 5. **Paper is truth.** PDF and Typst pages stay paper-white in both themes. Dark mode only dims them a little.
 
-Shared tokens live in a monorepo package (suggested: `packages/ui/src/styles/ziegel.css`), imported by both the desktop renderer and the extension.
+The desktop renderer and connector share the palette from `@ziegel/ui/styles/tokens.css`.
 
 ---
 
@@ -18,218 +18,11 @@ Shared tokens live in a monorepo package (suggested: `packages/ui/src/styles/zie
 
 All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
 
-### 1.1 `ziegel.css` — copy as-is
+### 1.1 Shared design tokens
 
-```css
-@import "tailwindcss";
-@import "tw-animate-css";
+`@ziegel/ui/styles/tokens.css` owns the light and dark OKLCH palette used by the desktop and connector. The desktop imports it alongside Tailwind in `app.css`, where it defines the workspace chrome, chart, highlight, and syntax tokens and maps them to Tailwind utilities with `@theme inline`. The connector bundles the shared palette through `popup.css`.
 
-@custom-variant dark (&:is(.dark *));
-
-/* ───────────── LIGHT · warm parchment ───────────── */
-:root {
-  --radius: 0.5rem; /* → sm 4px · md 6px · lg 8px · xl 12px */
-
-  --background: oklch(0.982 0.006 82);          /* editor / content surface  #fbf9f5 */
-  --foreground: oklch(0.235 0.018 55);          /* warm ink                  #251c16 */
-  --card: oklch(0.99 0.004 85);
-  --card-foreground: oklch(0.235 0.018 55);
-  --popover: oklch(0.994 0.003 85);
-  --popover-foreground: oklch(0.235 0.018 55);
-  --primary: oklch(0.515 0.135 33);             /* ziegel red                 #a74430 */
-  --primary-foreground: oklch(0.985 0.008 80);
-  --secondary: oklch(0.94 0.013 78);
-  --secondary-foreground: oklch(0.30 0.02 55);
-  --muted: oklch(0.948 0.011 78);
-  --muted-foreground: oklch(0.505 0.02 60);     /* 5.6:1 on background */
-  --accent: oklch(0.928 0.016 76);              /* hover / selected fill */
-  --accent-foreground: oklch(0.235 0.018 55);
-  --destructive: oklch(0.545 0.19 24);          /* crimson, distinct from ziegel rust */
-  --border: oklch(0.892 0.014 76);
-  --input: oklch(0.865 0.016 74);
-  --ring: oklch(0.60 0.12 34);
-
-  --chart-1: oklch(0.76 0.14 75);
-  --chart-2: oklch(0.60 0.15 32);
-  --chart-3: oklch(0.64 0.08 140);
-  --chart-4: oklch(0.58 0.07 245);
-  --chart-5: oklch(0.55 0.06 330);
-
-  --sidebar: oklch(0.958 0.011 78);             /* chrome: sidebar, titlebar, tab strip  #f5f0e9 */
-  --sidebar-foreground: oklch(0.30 0.018 55);
-  --sidebar-primary: oklch(0.515 0.135 33);
-  --sidebar-primary-foreground: oklch(0.985 0.008 80);
-  --sidebar-accent: oklch(0.918 0.017 74);
-  --sidebar-accent-foreground: oklch(0.22 0.02 50);
-  --sidebar-border: oklch(0.885 0.014 76);
-  --sidebar-ring: oklch(0.60 0.12 34);
-
-  /* Ziegel-specific */
-  --ziegel-mark: oklch(0.56 0.145 33);           /* brand mark */
-  --ziegel-indicator: var(--primary);            /* active tab, focused pane */
-  --ziegel-indicator-idle: oklch(0.80 0.02 70);  /* active tab, unfocused pane */
-  --ziegel-canvas: oklch(0.925 0.012 75);        /* behind PDF / Typst pages */
-  --ziegel-paper: oklch(0.997 0.002 90);
-  --ziegel-page-filter: none;
-  --ziegel-link: oklch(0.48 0.12 34);            /* page-jump links, @cite keys */
-  --ziegel-selection: oklch(0.515 0.135 33 / 0.16);
-  --ziegel-pdf-selection: oklch(0.45 0.04 60 / 0.24);
-  --ziegel-active-line: oklch(0.955 0.011 78);
-  --ziegel-drop: oklch(0.515 0.135 33 / 0.08);   /* split / drag drop zones */
-  --ziegel-success: oklch(0.56 0.09 145);
-  --ziegel-warning: oklch(0.66 0.14 70);
-  --ziegel-info: oklch(0.55 0.07 245);
-  --ziegel-scrollbar: oklch(0.235 0.018 55 / 0.18);
-
-  --ziegel-shadow-popover: 0 1px 2px oklch(0.3 0.03 50 / 0.06), 0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
-  --ziegel-shadow-dialog:  0 2px 4px oklch(0.3 0.03 50 / 0.06), 0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
-  --ziegel-shadow-paper:   0 0 0 1px oklch(0.3 0.03 50 / 0.06), 0 1px 3px oklch(0.3 0.03 50 / 0.10);
-
-  /* Highlight swatches (UI dots, note-block borders). See §2 for page overlays. */
-  --hl-amber: oklch(0.76 0.14 75);
-  --hl-ziegel: oklch(0.60 0.15 32);
-  --hl-sage:  oklch(0.64 0.08 140);
-  --hl-slate: oklch(0.58 0.07 245);
-  --hl-tint-mix: 12%;
-
-  /* Syntax (Typst + Markdown code) */
-  --syn-keyword:  oklch(0.48 0.12 340);   /* #let #set #show #import */
-  --syn-function: oklch(0.48 0.10 250);
-  --syn-string:   oklch(0.50 0.10 140);
-  --syn-number:   oklch(0.52 0.09 200);
-  --syn-math:     oklch(0.52 0.11 70);    /* $ … $ */
-  --syn-ref:      oklch(0.48 0.12 34);    /* @key, <label> */
-  --syn-comment:  oklch(0.62 0.02 70);    /* italic */
-  --syn-punct:    oklch(0.505 0.02 60);
-}
-
-/* ───────────── DARK · roasted walnut ───────────── */
-.dark {
-  --background: oklch(0.205 0.012 55);          /* #1c1612 */
-  --foreground: oklch(0.91 0.016 78);           /* warm cream #e7e0d6 */
-  --card: oklch(0.232 0.013 55);
-  --card-foreground: oklch(0.91 0.016 78);
-  --popover: oklch(0.248 0.014 55);
-  --popover-foreground: oklch(0.91 0.016 78);
-  --primary: oklch(0.68 0.12 34);               /* rosy ziegel #d87b66 */
-  --primary-foreground: oklch(0.20 0.02 45);
-  --secondary: oklch(0.27 0.013 55);
-  --secondary-foreground: oklch(0.88 0.014 78);
-  --muted: oklch(0.255 0.012 55);
-  --muted-foreground: oklch(0.68 0.018 70);     /* 6.2:1 on background */
-  --accent: oklch(0.29 0.015 55);
-  --accent-foreground: oklch(0.94 0.012 78);
-  --destructive: oklch(0.66 0.18 24);
-  --border: oklch(0.30 0.013 58);
-  --input: oklch(0.34 0.014 58);
-  --ring: oklch(0.68 0.12 34);
-
-  --chart-1: oklch(0.80 0.13 78);
-  --chart-2: oklch(0.70 0.14 32);
-  --chart-3: oklch(0.74 0.08 140);
-  --chart-4: oklch(0.72 0.07 245);
-  --chart-5: oklch(0.70 0.06 330);
-
-  --sidebar: oklch(0.178 0.011 55);             /* #15100d */
-  --sidebar-foreground: oklch(0.86 0.015 78);
-  --sidebar-primary: oklch(0.68 0.12 34);
-  --sidebar-primary-foreground: oklch(0.20 0.02 45);
-  --sidebar-accent: oklch(0.265 0.015 55);
-  --sidebar-accent-foreground: oklch(0.95 0.012 78);
-  --sidebar-border: oklch(0.27 0.012 58);
-  --sidebar-ring: oklch(0.68 0.12 34);
-
-  --ziegel-mark: oklch(0.70 0.13 34);
-  --ziegel-indicator-idle: oklch(0.40 0.015 60);
-  --ziegel-canvas: oklch(0.155 0.01 55);
-  --ziegel-paper: oklch(0.997 0.002 90);         /* pages stay paper */
-  --ziegel-page-filter: brightness(0.93);        /* gentle dim; user can disable */
-  --ziegel-link: oklch(0.76 0.11 36);
-  --ziegel-selection: oklch(0.68 0.12 34 / 0.26);
-  --ziegel-active-line: oklch(0.232 0.013 55);
-  --ziegel-drop: oklch(0.68 0.12 34 / 0.10);
-  --ziegel-success: oklch(0.74 0.09 145);
-  --ziegel-warning: oklch(0.80 0.13 78);
-  --ziegel-info: oklch(0.72 0.07 245);
-  --ziegel-scrollbar: oklch(0.91 0.016 78 / 0.16);
-
-  --ziegel-shadow-popover: 0 1px 2px oklch(0 0 0 / 0.30), 0 8px 24px -6px oklch(0 0 0 / 0.60);
-  --ziegel-shadow-dialog:  0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.70);
-  --ziegel-shadow-paper:   0 0 0 1px oklch(0 0 0 / 0.40), 0 2px 8px oklch(0 0 0 / 0.45);
-
-  --hl-amber: oklch(0.80 0.13 78);
-  --hl-ziegel: oklch(0.70 0.14 32);
-  --hl-sage:  oklch(0.74 0.08 140);
-  --hl-slate: oklch(0.72 0.07 245);
-  --hl-tint-mix: 16%;
-
-  --syn-keyword:  oklch(0.76 0.10 340);
-  --syn-function: oklch(0.78 0.08 250);
-  --syn-string:   oklch(0.78 0.09 140);
-  --syn-number:   oklch(0.78 0.08 200);
-  --syn-math:     oklch(0.80 0.10 75);
-  --syn-ref:      oklch(0.76 0.11 36);
-  --syn-comment:  oklch(0.58 0.02 70);
-  --syn-punct:    oklch(0.68 0.018 70);
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
-
-  --color-ziegel-mark: var(--ziegel-mark);
-  --color-ziegel-indicator: var(--ziegel-indicator);
-  --color-ziegel-indicator-idle: var(--ziegel-indicator-idle);
-  --color-ziegel-canvas: var(--ziegel-canvas);
-  --color-ziegel-paper: var(--ziegel-paper);
-  --color-ziegel-link: var(--ziegel-link);
-  --color-ziegel-success: var(--ziegel-success);
-  --color-ziegel-warning: var(--ziegel-warning);
-  --color-ziegel-info: var(--ziegel-info);
-  --color-hl-amber: var(--hl-amber);
-  --color-hl-ziegel: var(--hl-ziegel);
-  --color-hl-sage: var(--hl-sage);
-  --color-hl-slate: var(--hl-slate);
-
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-
-  --shadow-popover: var(--ziegel-shadow-popover);
-  --shadow-dialog: var(--ziegel-shadow-dialog);
-  --shadow-paper: var(--ziegel-shadow-paper);
-}
-```
+The light palette uses warm parchment and ink. The dark palette uses roasted walnut and warm cream. Both use terracotta for the brand and primary actions. The desktop reader can locally opt into the light palette with `.reader-light`.
 
 ### 1.2 Base layer
 
@@ -361,7 +154,7 @@ Jump behavior: scroll so the highlight's top sits at 30% of the viewport height.
 - **UI:** Inter. **Notes:** Source Serif 4 by default, with a setting for Serif | Sans. **Typst/code:** JetBrains Mono with ligatures off (`font-variant-ligatures: none`).
 - Use `tabular-nums` for page numbers, zoom %, counts, line/col, and years in lists.
 
-### 3.2 Type scale (overrides Tailwind defaults on purpose, so shadcn components get denser automatically)
+### 3.2 Type scale (denser Tailwind text utilities)
 
 ```css
 @theme {
@@ -409,15 +202,17 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | 2 | Popovers, menus, autocomplete, selection toolbar, hover cards, tooltips | `bg-popover border shadow-popover rounded-md` |
 | 3 | Dialogs, command palette | `bg-popover border shadow-dialog rounded-lg`; overlay `bg-black/25 dark:bg-black/50`, no blur |
 
-- **Focus:** shadcn's 3px ring is too heavy. Use `focus-visible:ring-2 focus-visible:ring-ring/40` on controls. Rows and tabs use `focus-visible:ring-1 ring-inset ring-sidebar-ring/60`. Inset field rings and leave clearance for outer rings at scroll edges.
+- **Focus:** Use `focus-visible:ring-2 focus-visible:ring-ring/40` on controls. Rows and tabs use `focus-visible:ring-1 ring-inset ring-sidebar-ring/60`. Inset field rings and leave clearance for outer rings at scroll edges.
 - **Motion:** 100ms for color/hover, 150ms for popover in (fade + `scale-[.98]`), 200ms for collapse/expand. Easing `--ease-snappy`. No bounce. Respect `prefers-reduced-motion`.
 
-### 3.5 shadcn-svelte overrides (apply once in `components/ui`)
+### 3.5 UI primitives
 
-| Component | Override |
+The desktop uses Bits UI for headless interaction primitives and custom Svelte wrappers in `components/ui` for Ziegel styling and behavior. Tailwind utilities use the palette from `@ziegel/ui`.
+
+| Component | Styling |
 |---|---|
 | Button | sizes per §3.3. `ghost` is the default in chrome/toolbars. `default` (primary) at most once per surface |
-| Tooltip | `bg-foreground text-background text-xs px-2 py-1 rounded-sm`, 500ms delay. Shortcut shown as `opacity-60 ml-2` (shadcn's `bg-primary` tooltip is too loud) |
+| Tooltip | `bg-foreground text-background text-xs px-2 py-1 rounded-sm`, 500ms delay. Shortcut shown as `opacity-60 ml-2` |
 | Dropdown / context menu | item `h-7 px-2 gap-2 text-sm rounded-sm`, shortcut `ml-auto text-2xs text-muted-foreground`, `min-w-44`, separator `my-1` |
 | Input | `h-7 px-2 text-sm`, focus `border-ring ring-2 ring-inset ring-ring/25` |
 | Dialog | `max-w-md p-5 gap-4`. Title `text-base font-semibold`. Omit Description unless it carries required info |
@@ -456,7 +251,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
   - **Project switcher:** ghost button `h-6.5 px-2 gap-1.5 rounded-md`, containing the brick mark (16px, `text-ziegel-mark`), the project name (`text-sm font-medium truncate`), and `chevron-down` 12px `text-muted-foreground`. The menu lists recent projects (`h-7` rows; the active one has a `check`), then a separator, then *New project…*, *Open project…*, *Settings* `Ctrl ,`.
   - **Sidebar toggle:** `panel-left` icon button, right-aligned in the segment. When the sidebar is collapsed, the segment shrinks to fit the switcher and toggle.
 - **Center:** command trigger `h-6.5 w-full max-w-80 rounded-md border bg-background/60 px-2 text-xs text-muted-foreground`. Placeholder "Search or run a command", with a `kbd` hint on the right (`text-2xs`). It opens the command palette (level 3).
-- **Right:** OS window controls only. Theme, settings, and sync live in the palette and the project menu, not in the chrome.
+- **Right:** The OS window controls sit at the edge. For a linked project, show a clickable 6px sync status dot beside them. Color and the tooltip convey the current sync state, and the tooltip includes the project role when available. Clicking the dot opens Share / Sync project.
 
 ### 4.3 Tab bar & split panes
 
@@ -468,11 +263,11 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
   - Dirty state: a 6px `bg-foreground/50` dot replaces the close button and turns into `x` on hover.
   - Preview tabs (single-click open) have an *italic* label.
   - Type icons: PDF `book-open` · Note `notebook-text` · Typst `file-code-2` · Preview `eye` · Library `library`. Icons are monochrome; the label carries identity.
-- **Tab bar actions** (right side, `px-1 gap-0.5`, icon buttons `size-6`, `text-muted-foreground`): `columns-2` *Split right* (`Ctrl \`) and `ellipsis` (close others, move to other pane, close pane).
-- **Panes:** at most 2, side by side (left/right) in v1.
-  - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click resets to 50/50.
+- **Tab bar actions** (right side, `px-1 gap-0.5`, icon buttons `size-6`, `text-muted-foreground`): `columns-2` *Split right* (`Ctrl \`) and `ellipsis` (close others, move to another pane, close pane).
+- **Panes:** one or more side-by-side panes, each with its own tab strip. Allow approximately `floor(containerWidth / 320px)` panes, accounting for 1px splitters and always allowing a single pane. Disable additional splits when they would take a pane below 320px.
+  - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click equalizes the two adjacent panes.
   - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
-- **Linked pairs:** opening a source's note, a page-jump link, or a Typst preview always targets the **sibling pane**. If there is only one pane, the app splits first. The tab you came from is never replaced.
+- **Linked pairs:** opening a source's note, a page-jump link, or a Typst preview targets the adjacent pane on the right, or the one on the left when the current pane is rightmost. With one pane, split if space permits. If the destination tab is already open elsewhere, reveal it there.
 - **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl K` commands). No illustration and no heading.
 
 ### 4.4 Sidebar
@@ -528,7 +323,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 
 ### 4.6 Markdown note editor
 
-The suggested engine is CodeMirror 6 with live-preview decorations, so notes and Typst share one editor.
+Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Markdown and inline decorations. **Source** shows raw Markdown. Use `Mod-E` (`Cmd-E` on macOS, `Ctrl-E` elsewhere) to toggle between them.
 
 - **Column:** `max-w-[72ch] mx-auto px-10 pt-8 pb-[40vh]`, `font-serif text-note`. Paragraph spacing `0.75em`.
 - **Headings:** `font-sans font-semibold tracking-[-0.01em]`.
@@ -537,7 +332,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   - H3 `text-[15px] mt-5 mb-1.5`.
   - `#` markers show only on the active line, in `text-muted-foreground/60`.
 - **Source line** (source-linked notes only): one non-editable widget under H1, `h-6 text-xs text-muted-foreground font-sans`. It shows `book-open` 12px and "Smith & Lee 2021 · Situated cognition…". Clicking it opens the PDF in the sibling pane.
-- **Synced highlight block:**
+- **Synced highlight card:** Store each highlight as a single `![[hl:<id>]]` line. Edit mode renders the line as one atomic card with the quote, page link, and annotation. Source mode exposes the embed line.
 
   ```
   ┃ "Quoted passage from the PDF, which may wrap                 p. 12 ↗
@@ -545,28 +340,10 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
   ┃ Comment from the PDF annotation (editable, syncs back).
   ```
 
-  ```css
-  .hl-block {
-    --hl: var(--hl-amber);                                  /* set per data-color */
-    margin: 12px 0; padding: 8px 12px 8px 14px;
-    border-left: 3px solid var(--hl);
-    border-radius: 0 6px 6px 0;
-    background: color-mix(in oklab, var(--hl) var(--hl-tint-mix), var(--background));
-  }
-  .hl-block[data-color="ziegel"] { --hl: var(--hl-ziegel); }
-  .hl-block[data-color="sage"]  { --hl: var(--hl-sage); }
-  .hl-block[data-color="slate"] { --hl: var(--hl-slate); }
-  .hl-block .hl-quote   { font: inherit; color: var(--foreground); cursor: default; } /* read-only mirror */
-  .hl-block .hl-comment { margin-top: 4px; font: 400 13px/1.55 var(--font-sans);
-                          color: color-mix(in oklab, var(--foreground) 82%, transparent); }
-  .hl-block .page-link  { float: right; margin-left: 12px; }
-  .hl-block[data-orphan] { border-left-style: dashed; border-left-color: var(--muted-foreground);
-                           background: var(--muted); }            /* highlight deleted in PDF */
-  ```
+  - The card uses the highlight color for its left border and tint. The quote mirrors the reader selection. Edits to the annotation sync back to the highlight.
+  - The options menu contains color swatches, **Unlink highlight** (convert to ordinary Markdown), **Remove embed**, and **Delete highlight**.
+  - An unresolved embed displays "Highlight unavailable" and retains the option to remove the embed.
 
-  - The quote is read-only. If the user tries to type in it, the left border flashes once (`--primary`, 300ms). The comment is editable and syncs back.
-  - On hover, an `ellipsis` button `size-5` appears top-right with: Change color, Unlink, Delete highlight.
-  - An orphaned block replaces the page link with "Highlight removed" (`text-2xs text-muted-foreground`).
 - **Page-jump link** (inline or in a block):
 
   ```css
@@ -586,7 +363,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 - **`@citekey` in notes:** `text-ziegel-link font-sans font-medium text-[0.9em]`, no underline. After 400ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and one ghost button "Open PDF".
 - **Other Markdown:**
   - Links: `text-ziegel-link underline underline-offset-3 decoration-ziegel-link/40`.
-  - Math uses LaTeX syntax with `$...$` for inline equations and `$$` on its own lines for display equations. Read mode and live preview render with KaTeX. Moving the caret into an equation reveals its source.
+  - Math uses LaTeX syntax with `$...$` for inline equations and `$$` on its own lines for display equations. Edit mode renders equations with KaTeX. Moving the caret into an equation reveals its source.
   - Inline code: `font-mono text-[0.85em] bg-muted px-1 rounded-sm`.
   - Code blocks: `bg-muted rounded-md p-3 font-mono text-[13px]`, using `--syn-*`.
   - Plain blockquote: `border-l-2 border-border pl-3 text-muted-foreground`.
@@ -657,7 +434,7 @@ The suggested engine is CodeMirror 6 with live-preview decorations, so notes and
 
 ### 4.8 Browser extension popup ("Ziegel Connector")
 
-The popup imports the same `ziegel.css`. It follows `prefers-color-scheme` by adding `.dark` on `<html>`.
+The popup bundles the shared palette from `@ziegel/ui`. It follows `prefers-color-scheme` by adding `.dark` on `<html>`.
 
 ```
 +--------------------------------------+  340px
@@ -677,7 +454,7 @@ The popup imports the same `ziegel.css`. It follows `prefers-color-scheme` by ad
 
 - `body { width: 340px; max-height: 560px; }`, `bg-background text-sm`. No outer card, no rounded container. Sections are divided by `border-b`.
 - **Header:** `h-10 px-3 flex items-center gap-2`. Brick mark 16px `text-ziegel-mark`, then "Ziegel" (`text-sm font-semibold`), then a spacer. Next is a connection dot `size-1.5 rounded-full`: `bg-ziegel-success` when connected, `bg-muted-foreground/50` when the app is offline. The dot has a tooltip and no label. Last is a `settings` icon button `size-6`.
-- **Item:** `p-3 space-y-1`. Type icon 14px muted, inline-start. Title `text-base font-semibold line-clamp-3`. Meta `text-xs text-muted-foreground truncate`. No identifiers or badges.
+- **Item:** `p-3 space-y-1`. Type icon 14px muted, inline-start. Title `text-base font-semibold line-clamp-3`. The pencil button toggles an inline title input. The edited title is used when saving. Meta `text-xs text-muted-foreground truncate`.
 - **Options:** `px-3 pb-3 grid grid-cols-[72px_1fr] items-center gap-x-2 gap-y-2`.
   - Labels `text-xs text-muted-foreground`. Selects `h-7`; the collection select includes "None".
   - Attachment row: checkbox and "Attach PDF", with the size in `text-muted-foreground`. Webpages without a PDF get "Save snapshot" instead.
@@ -685,7 +462,8 @@ The popup imports the same `ziegel.css`. It follows `prefers-color-scheme` by ad
 - **States:**
   - Saving: button disabled, with a spinner and "Saving…".
   - Saved: button becomes `variant="secondary"` with `check text-ziegel-success` and "Saved · Open in Ziegel" (deep link `ziegel://`). Optional auto-close after 2.5s (setting).
-  - Multiple items: the item section becomes a list (`max-h-60 overflow-auto`). The header line `text-xs text-muted-foreground` reads "5 items · Select all". Rows `h-8 gap-2` have a checkbox, the title (`text-sm truncate`), and the year (`text-2xs text-muted-foreground tabular-nums`). The button reads "Save 3 items".
+  - Pairing required: show a pairing screen where the user pastes the token from Ziegel Settings. A successful connection returns to capture.
+  - PDF unavailable: keep the saved source and offer "Save webpage snapshot instead" for a regular webpage. The fallback attaches the snapshot to the existing source.
   - No metadata: the title is the page title, the meta is the domain, and the button reads "Save webpage".
   - App offline: the item and options are replaced by `p-4 space-y-2`: `plug-zap` 16px muted, "Ziegel isn't running" (`text-sm font-medium`), "Open the desktop app to save sources." (`text-xs text-muted-foreground`), and an outline button `h-7` "Retry".
   - Error: one `text-xs text-destructive` line above the button.
@@ -695,41 +473,10 @@ The popup imports the same `ziegel.css`. It follows `prefers-color-scheme` by ad
 
 ## 5. Brand mark
 
-The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides.
+The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides. The canonical paths and viewBox are defined in `@ziegel/ui/brand-mark`. The desktop component and the icon and popup generators consume that definition.
 
-```svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="currentColor">
-  <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
-  <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
-  <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
-</svg>
-```
-
-Svelte usage (`ZiegelMark.svelte`):
-
-```svelte
-<script lang="ts">
-  let { size = 16, class: cls = "" }: { size?: number; class?: string } = $props();
-</script>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width={size} height={size} fill="currentColor" aria-hidden="true" class="text-ziegel-mark {cls}">
-  <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
-  <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
-  <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
-</svg>
-```
 
 - **Sizes:** 16px (titlebar, popup header), 20px (about/onboarding inline), 32px (empty pane, `opacity-10`). Use the same 64-unit viewBox at every size.
 - **Color:** always `currentColor`, using `text-ziegel-mark` for brand moments and `text-muted-foreground` for watermark use. Never use gradients, outlines, or multi-color fills.
 - **App icon** (1024px): a rounded square with a 225.28px corner radius filled with `#a74430`. The 64-unit mark is scaled by 16 and filled with `#fbf9f5`.
 - **Wordmark:** "Ziegel" in Inter 600, tracking −0.01em, set beside the mark with a gap of 0.4× the mark size. There is no custom logotype.
-
-```svg
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="225.28" fill="#a74430"/>
-  <g transform="scale(16)" fill="#fbf9f5">
-    <path fill-rule="evenodd" d="M 11.31 28.43 Q 10.00 27.70 11.31 26.97 L 34.19 14.23 Q 35.50 13.50 36.81 14.23 L 52.69 23.07 Q 54.00 23.80 52.69 24.53 L 29.81 37.27 Q 28.50 38.00 27.19 37.27 Z M 17.22 28.03 Q 16.65 27.71 17.22 27.39 L 20.92 25.33 Q 21.49 25.01 22.06 25.33 L 25.55 27.26 Q 26.12 27.58 25.55 27.90 L 21.84 29.96 Q 21.27 30.28 20.70 29.96 Z M 24.23 24.12 Q 23.66 23.80 24.23 23.48 L 27.93 21.43 Q 28.50 21.11 29.07 21.43 L 32.56 23.36 Q 33.13 23.68 32.56 24.00 L 28.85 26.06 Q 28.28 26.38 27.71 26.06 Z M 31.24 20.22 Q 30.67 19.90 31.24 19.58 L 34.95 17.52 Q 35.52 17.20 36.09 17.52 L 39.57 19.46 Q 40.14 19.78 39.57 20.10 L 35.87 22.15 Q 35.30 22.47 34.73 22.15 Z M 24.43 32.04 Q 23.86 31.72 24.43 31.40 L 28.14 29.35 Q 28.71 29.03 29.28 29.35 L 32.76 31.28 Q 33.33 31.60 32.76 31.92 L 29.06 33.98 Q 28.49 34.30 27.92 33.98 Z M 31.44 28.14 Q 30.87 27.82 31.44 27.50 L 35.15 25.44 Q 35.72 25.12 36.29 25.44 L 39.77 27.38 Q 40.34 27.70 39.77 28.02 L 36.07 30.07 Q 35.50 30.39 34.93 30.07 Z M 38.46 24.23 Q 37.89 23.91 38.46 23.59 L 42.16 21.54 Q 42.73 21.22 43.30 21.54 L 46.79 23.47 Q 47.36 23.79 46.79 24.11 L 43.08 26.17 Q 42.51 26.49 41.94 26.17 Z"/>
-    <path d="M 10.00 32.40 Q 10.00 30.90 11.31 31.63 L 25.53 39.54 Q 26.84 40.27 26.84 41.77 L 26.84 48.37 Q 26.84 49.87 25.53 49.14 L 11.31 41.23 Q 10.00 40.50 10.00 39.00 Z"/>
-    <path d="M 30.16 41.78 Q 30.16 40.28 31.47 39.55 L 52.69 27.73 Q 54.00 27.00 54.00 28.50 L 54.00 35.10 Q 54.00 36.60 52.69 37.33 L 31.47 49.15 Q 30.16 49.88 30.16 48.38 Z"/>
-  </g>
-</svg>
-```

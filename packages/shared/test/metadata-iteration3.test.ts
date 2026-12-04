@@ -1,17 +1,23 @@
 import { expect, test } from 'bun:test';
 import {
+  type BibliographicFields,
   consolidateMetadata,
   extractIsbn,
   firstAuthorMatches,
   noscoHeaderToSourceFields,
   searchCrossrefByTitle,
   searchOpenAlexByTitle,
-} from '../dist/index.js';
+} from '../src/index.js';
+import { mockHttp } from './fixtures';
 
 const missing = () => new Response(null, { status: 404 });
-const crossref = (message) => Response.json({ message });
-const openAlex = (...results) => Response.json({ results });
-const work = (title, family, fields = {}) => ({
+const crossref = (message: unknown) => Response.json({ message });
+const openAlex = (...results: unknown[]) => Response.json({ results });
+const work = (
+  title: string,
+  family: string,
+  fields: Record<string, unknown> = {},
+) => ({
   title: [title],
   type: 'journal-article',
   author: [{ family }],
@@ -23,11 +29,11 @@ test.each(['empty', 'bad request'])(
   async (failure) => {
     const title =
       'New Social Movements: A Critical Review, [1979]* (Draft)? "|';
-    const requests = [];
+    const requests: string[] = [];
     const results = await searchOpenAlexByTitle(
       title,
       'Pichardo',
-      async (url) => {
+      mockHttp(async (url) => {
         requests.push(new URL(url).search);
         if (requests.length === 1) {
           return failure === 'empty'
@@ -45,7 +51,7 @@ test.each(['empty', 'bad request'])(
             authorships: [{ author: { display_name: 'Nelson Pichardo' } }],
           },
         );
-      },
+      }),
     );
     const sanitized =
       'New%20Social%20Movements%20A%20Critical%20Review%201979%20Draft';
@@ -66,7 +72,7 @@ test.each([undefined, '2025'])(
     const title = 'Attention Is All You Need';
     const result = await consolidateMetadata(
       { title, year, authors: [{ kind: 'person', last: 'Vaswani' }] },
-      async (url) =>
+      mockHttp(async (url) =>
         new URL(url).hostname === 'api.crossref.org'
           ? crossref({
               items: [
@@ -84,6 +90,7 @@ test.each([undefined, '2025'])(
               doi: '10.1234/canonical',
               authorships: [{ author: { display_name: 'Ashish Vaswani' } }],
             }),
+      ),
     );
     expect(result).toMatchObject({
       provider: 'openalex',
@@ -97,10 +104,11 @@ test('retries Crossref 429 twice with immediate Retry-After', async () => {
   const response = await searchCrossrefByTitle(
     'Ziegel Trees',
     undefined,
-    async () =>
+    mockHttp(async () =>
       ++calls < 3
         ? new Response(null, { status: 429, headers: { 'Retry-After': '0' } })
         : crossref({ items: [work('Ziegel Trees', 'Bell')] }),
+    ),
   );
   expect(calls).toBe(3);
   expect(response[0].source.title).toBe('Ziegel Trees');
@@ -118,19 +126,19 @@ function atom(extra = '') {
 test.each(['arxivId', 'doi', 'candidate'])(
   'routes arXiv %s through Atom before generic DOI lookup',
   async (via) => {
-    const calls = [];
+    const calls: string[] = [];
     const result = await consolidateMetadata(
       {
         title: 'A Study of Trees',
         venue: 'The Matrix',
         ...(via === 'arxivId' ? { arxivId } : via === 'doi' ? { doi } : {}),
       },
-      async (url) => {
+      mockHttp(async (url) => {
         calls.push(new URL(url).hostname);
         return atom(
           '<arxiv:journal_ref>Unverified journal reference</arxiv:journal_ref>',
         );
-      },
+      }),
       { candidateDois: via === 'candidate' ? ['10.1234/cited', doi] : [] },
     );
     expect(calls).toEqual(['export.arxiv.org']);
@@ -150,10 +158,10 @@ test.each(['arxivId', 'doi', 'candidate'])(
 test.each(['crossref', 'openalex'])(
   'upgrades an Atom publication link through %s and preserves arXiv PDF',
   async (provider) => {
-    const calls = [];
+    const calls: string[] = [];
     const result = await consolidateMetadata(
       { title: 'A Study of Trees', doi },
-      async (url) => {
+      mockHttp(async (url) => {
         const endpoint = new URL(url);
         calls.push(endpoint.hostname);
         if (endpoint.hostname === 'export.arxiv.org')
@@ -173,7 +181,7 @@ test.each(['crossref', 'openalex'])(
           });
         }
         return missing();
-      },
+      }),
     );
     expect(calls[0]).toBe('export.arxiv.org');
     expect(result).toMatchObject({
@@ -190,13 +198,13 @@ test.each(['crossref', 'openalex'])(
 );
 
 test('uses a separate publication DOI when the source also has an arXiv identifier', async () => {
-  const calls = [];
+  const calls: string[] = [];
   const result = await consolidateMetadata(
     { title: 'A Study of Trees', doi: '10.1234/trees', arxivId },
-    async (url) => {
+    mockHttp(async (url) => {
       calls.push(new URL(url).hostname);
       return crossref(work('A Study of Trees', 'Bell'));
-    },
+    }),
   );
   expect(calls).toEqual(['api.crossref.org']);
   expect(result.source).toMatchObject({
@@ -215,8 +223,9 @@ test.each(["1HROLEHUDOLVP DV&UHDWLYH 'HVWUXFWLRQ", 'A damaged � title'])(
         doi: '10.1177/0002716206296780',
         authors: [{ kind: 'person', last: 'Wrong' }],
       },
-      async () =>
+      mockHttp(async () =>
         crossref(work('Neoliberalism as Creative Destruction', 'Harvey')),
+      ),
     );
     expect(result.source.title).toBe('Neoliberalism as Creative Destruction');
   },
@@ -234,12 +243,13 @@ test.each([
 ])('allows a catalog ISBN to replace the placeholder %s', async (title) => {
   const result = await consolidateMetadata(
     { title, isbn: '0691076766', type: 'misc', venue: 'Unrelated local venue' },
-    async (url) =>
+    mockHttp(async (url) =>
       new URL(url).hostname === 'api.crossref.org'
         ? crossref({
             items: [work('Global Inequality', 'Milanovic', { type: 'book' })],
           })
         : missing(),
+    ),
   );
   expect(result.source).toMatchObject({
     title: 'Global Inequality',
@@ -249,37 +259,43 @@ test.each([
 });
 
 test('rejects an incompatible book record for a proceedings ISBN', async () => {
-  const local = {
+  const local: BibliographicFields = {
     title: 'A Study of Ziegel Trees',
     isbn: '9780691076768',
     type: 'misc',
     authors: [{ kind: 'person', last: 'Bell' }],
   };
-  const result = await consolidateMetadata(local, async (url) =>
-    new URL(url).searchParams.get('filter') === 'isbn:9780691076768'
-      ? crossref({
-          items: [work('A Study of Ziegel Trees', 'Smith', { type: 'book' })],
-        })
-      : missing(),
+  const result = await consolidateMetadata(
+    local,
+    mockHttp(async (url) =>
+      new URL(url).searchParams.get('filter') === 'isbn:9780691076768'
+        ? crossref({
+            items: [work('A Study of Ziegel Trees', 'Smith', { type: 'book' })],
+          })
+        : missing(),
+    ),
   );
   expect(result).toEqual({ source: local, upgraded: false });
 });
 
 test('protects a clean two-word title from a cited DOI', async () => {
-  const local = {
+  const local: BibliographicFields = {
     title: 'Weaponized Interdependence',
     venue: 'International Security',
     authors: [{ kind: 'person', last: 'Farrell' }],
     doi: '10.2469/cp.v29.n3.2',
   };
-  const result = await consolidateMetadata(local, async (url) =>
-    String(url).endsWith('cp.v29.n3.2')
-      ? crossref(
-          work('Anti-Money-Laundering', 'Wille', {
-            'container-title': ['CFA Publications'],
-          }),
-        )
-      : missing(),
+  const result = await consolidateMetadata(
+    local,
+    mockHttp(async (url) =>
+      String(url).endsWith('cp.v29.n3.2')
+        ? crossref(
+            work('Anti-Money-Laundering', 'Wille', {
+              'container-title': ['CFA Publications'],
+            }),
+          )
+        : missing(),
+    ),
   );
   expect(result.upgraded).toBe(false);
 });
@@ -292,7 +308,7 @@ test('requires title evidence for secondary identifiers even with matching autho
       authors: [{ kind: 'person', last: 'Bell' }],
       doi: '10.1234/unrelated',
     },
-    async (url) => {
+    mockHttp(async (url) => {
       const path = new URL(url).pathname;
       if (path.endsWith('/unrelated'))
         return crossref(work('Historical Patterns of Migration', 'Smith'));
@@ -300,7 +316,7 @@ test('requires title evidence for secondary identifiers even with matching autho
         return crossref(work('Harvesting Rainwater for Gardens', 'Bell'));
       if (path.endsWith('/ziegel')) return crossref(work(title, 'Bell'));
       return missing();
-    },
+    }),
     { candidateDois: ['10.1234/cited', '10.1234/ziegel'] },
   );
   expect(result.source).toMatchObject({ title, doi: '10.1234/ziegel' });
@@ -310,8 +326,9 @@ test('does not upgrade to a preprint cited by the PDF', async () => {
   const local = { title: 'Forest Canopy Dynamics in Winter' };
   const result = await consolidateMetadata(
     local,
-    async (url) =>
+    mockHttp(async (url) =>
       new URL(url).hostname === 'export.arxiv.org' ? atom() : missing(),
+    ),
     { candidateDois: [doi] },
   );
   expect(result).toEqual({ source: local, upgraded: false });
@@ -322,7 +339,7 @@ test.each([false, true])(
   async (matchingDoi) => {
     const result = await consolidateMetadata(
       { title: 'A Study of Trees', arxivId: `${arxivId}v2` },
-      async () => atom(),
+      mockHttp(async () => atom()),
       {
         candidateDois: [
           '10.48550/arxiv.2301.99999',
@@ -340,10 +357,10 @@ test('skips secondary identifiers for a filename without title evidence', async 
   let requests = 0;
   const result = await consolidateMetadata(
     local,
-    async () => {
+    mockHttp(async () => {
       requests++;
       return missing();
-    },
+    }),
     {
       titleIsFallback: true,
       candidateDois: ['10.1234/cited', doi],
@@ -357,7 +374,9 @@ test('skips secondary identifiers for a filename without title evidence', async 
 test.each(['10.6028/NIST.SP.800-63b', '10.17487/RFC9114'])(
   'maps standards and technical report DOI %s without a provider',
   (id) => {
-    expect(noscoHeaderToSourceFields({ doi: id }).type).toBe('techreport');
+    expect(noscoHeaderToSourceFields({ schema_version: 2, doi: id }).type).toBe(
+      'techreport',
+    );
   },
 );
 
@@ -366,14 +385,14 @@ test.each(['parent', 'title', 'supplement title'])(
   async (mode) => {
     const title = 'Parsing Party Polarization in Congress';
     const parent = '10.1561/100.00022039';
-    const calls = [];
+    const calls: URL[] = [];
     const result = await consolidateMetadata(
       {
         title,
         doi: mode === 'supplement title' ? '10.1561/appendix' : `${parent}_app`,
         authors: [{ kind: 'person', last: 'Bell' }],
       },
-      async (url) => {
+      mockHttp(async (url) => {
         const target = new URL(url);
         calls.push(target);
         if (target.pathname.endsWith(parent) && mode === 'parent')
@@ -383,7 +402,7 @@ test.each(['parent', 'title', 'supplement title'])(
         if (target.searchParams.has('query.title'))
           return crossref({ items: [work(title, 'Bell', { DOI: parent })] });
         return missing();
-      },
+      }),
     );
     expect(result.source).toMatchObject({ title, doi: parent });
     expect(calls[0].pathname).toBe(
@@ -404,8 +423,8 @@ test.each([
     const title =
       'Historical Patterns Across Modern Democratic Political Institutions';
     const result = await consolidateMetadata(
-      { title, year: '2016', authors },
-      async (url) =>
+      { title, year: '2016', authors: authors && [...authors] },
+      mockHttp(async (url) =>
         new URL(url).searchParams.has('query.title')
           ? crossref({
               items: [
@@ -413,6 +432,7 @@ test.each([
               ],
             })
           : missing(),
+      ),
     );
     expect(result.source.year).toBe('2003');
   },
@@ -428,7 +448,7 @@ test.each(['book-chapter', 'reference-entry'])(
     });
     const result = await consolidateMetadata(
       { title, type: 'book', doi: '10.1234/chapter' },
-      async () => crossref(remote),
+      mockHttp(async () => crossref(remote)),
     );
     expect(result.source).toMatchObject({
       type: 'incollection',
@@ -440,6 +460,7 @@ test.each(['book-chapter', 'reference-entry'])(
 test('uses a meeting year when publication_date is absent', () => {
   expect(
     noscoHeaderToSourceFields({
+      schema_version: 2,
       title: 'Affluence and Reconfiguration in Action',
       meeting: 'USENIX OSDI 2023',
     }),
@@ -450,6 +471,7 @@ test('uses a meeting year when publication_date is absent', () => {
   });
   expect(
     noscoHeaderToSourceFields({
+      schema_version: 2,
       title: 'Measuring Change',
       meeting: 'USENIX OSDI 2023',
       publication_date: { year: 2022 },

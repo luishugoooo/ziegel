@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
+  type BibliographicFields,
   consolidateMetadata,
   extractAllDois,
   extractAllIsbns,
@@ -12,8 +13,10 @@ import {
   resolveDoi,
   resolveIsbn,
   resolvePubmed,
+  type SourceAuthor,
   subtitleAwareTitleSimilarity,
-} from '../dist/index.js';
+} from '../src/index.js';
+import { mockHttp } from './fixtures';
 
 test('normalizes PDF identifiers, affiliation markers, ligatures, and subtitles', () => {
   expect(
@@ -35,7 +38,9 @@ test('normalizes PDF identifiers, affiliation markers, ligatures, and subtitles'
     '2401.12345',
   );
   expect(extractArxivId('10.48550/arXiv.2401.12345')).toBe('2401.12345');
-  const authors = [{ kind: 'person', first: 'Yajiao', last: 'LIU ¹ , ²' }];
+  const authors: SourceAuthor[] = [
+    { kind: 'person', first: 'Yajiao', last: 'LIU ¹ , ²' },
+  ];
   expect(firstAuthorKey(authors)).toBe('liu');
   expect(
     firstAuthorMatches(authors, [
@@ -53,6 +58,7 @@ test('normalizes PDF identifiers, affiliation markers, ligatures, and subtitles'
 test('maps sanitized Nosco metadata and edited books and recognizes chapter and arXiv DOIs', () => {
   expect(
     noscoHeaderToSourceFields({
+      schema_version: 2,
       title: 'A\u00ad Title\u200b\nTwo',
       authors: [],
       editors: [{ first_name: 'Ada', last_name: 'Bell ¹ , ²' }],
@@ -68,38 +74,47 @@ test('maps sanitized Nosco metadata and edited books and recognizes chapter and 
     abstract: 'First Second',
   });
   expect(
-    noscoHeaderToSourceFields({ doi: '10.1007/978-0-14-032872-1_3' }).type,
+    noscoHeaderToSourceFields({
+      schema_version: 2,
+      doi: '10.1007/978-0-14-032872-1_3',
+    }).type,
   ).toBe('incollection');
   expect(
-    noscoHeaderToSourceFields({ doi: '10.48550/arXiv.2401.12345' }),
+    noscoHeaderToSourceFields({
+      schema_version: 2,
+      doi: '10.48550/arXiv.2401.12345',
+    }),
   ).toMatchObject({ type: 'preprint', arxivId: '2401.12345' });
 });
 
 test('retries a throttled Crossref request and uses the print year and clean edited title', async () => {
   let calls = 0;
-  const work = await resolveDoi('10.1234/edited', async (_url, options) => {
-    expect(new Headers(options.headers).get('User-Agent')).toContain(
-      'mailto:support@ziegel.app',
-    );
-    if (++calls === 1)
-      return new Response(null, {
-        status: 429,
-        headers: { 'Retry-After': '0' },
+  const work = await resolveDoi(
+    '10.1234/edited',
+    mockHttp(async (_url, options) => {
+      expect(new Headers(options?.headers).get('User-Agent')).toContain(
+        'mailto:support@ziegel.app',
+      );
+      if (++calls === 1)
+        return new Response(null, {
+          status: 429,
+          headers: { 'Retry-After': '0' },
+        });
+      return Response.json({
+        message: {
+          title: ['<i>Music &amp; Sound</i>'],
+          subtitle: ['Collected essays'],
+          type: 'reference-book',
+          editor: [{ family: 'Smith', given: 'Ada' }],
+          published: { 'date-parts': [[2020]] },
+          'published-online': { 'date-parts': [[2019]] },
+          'published-print': { 'date-parts': [[2021]] },
+          'container-title': ['Ziegel &amp; Oak'],
+          abstract: '<jats:p>A &amp; B.</jats:p><jats:p>C.</jats:p>',
+        },
       });
-    return Response.json({
-      message: {
-        title: ['<i>Music &amp; Sound</i>'],
-        subtitle: ['Collected essays'],
-        type: 'reference-book',
-        editor: [{ family: 'Smith', given: 'Ada' }],
-        published: { 'date-parts': [[2020]] },
-        'published-online': { 'date-parts': [[2019]] },
-        'published-print': { 'date-parts': [[2021]] },
-        'container-title': ['Ziegel &amp; Oak'],
-        abstract: '<jats:p>A &amp; B.</jats:p><jats:p>C.</jats:p>',
-      },
-    });
-  });
+    }),
+  );
   expect(calls).toBe(2);
   expect(work.source).toMatchObject({
     title: 'Music & Sound: Collected essays',
@@ -113,26 +128,29 @@ test('retries a throttled Crossref request and uses the print year and clean edi
 
 test('uses a book-level ISBN catalog record and falls back to MODS when catalogs fail', async () => {
   const isbn = '9780140328721';
-  const match = await resolveIsbn(isbn, async (url) => {
-    const host = new URL(url).hostname;
-    if (host === 'api.crossref.org')
-      return Response.json({
-        message: { items: [{ title: ['Chapter'], type: 'book-chapter' }] },
-      });
-    if (host === 'lobid.org')
-      return Response.json({
-        member: [
-          {
-            title: 'Das Buch',
-            otherTitleInformation: ['Ein Handbuch'],
-            isbn: [isbn],
-            contribution: [{ agent: { label: 'Smith, Ada' } }],
-            publication: [{ startDate: '2005', publishedBy: 'Ziegel Press' }],
-          },
-        ],
-      });
-    throw new Error('Unavailable');
-  });
+  const match = await resolveIsbn(
+    isbn,
+    mockHttp(async (url) => {
+      const host = new URL(url).hostname;
+      if (host === 'api.crossref.org')
+        return Response.json({
+          message: { items: [{ title: ['Chapter'], type: 'book-chapter' }] },
+        });
+      if (host === 'lobid.org')
+        return Response.json({
+          member: [
+            {
+              title: 'Das Buch',
+              otherTitleInformation: ['Ein Handbuch'],
+              isbn: [isbn],
+              contribution: [{ agent: { label: 'Smith, Ada' } }],
+              publication: [{ startDate: '2005', publishedBy: 'Ziegel Press' }],
+            },
+          ],
+        });
+      throw new Error('Unavailable');
+    }),
+  );
   expect(match.source).toMatchObject({
     title: 'Das Buch: Ein Handbuch',
     isbn,
@@ -141,13 +159,16 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
     authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     publisher: 'Ziegel Press',
   });
-  const mods = await resolveIsbn(isbn, async (url) => {
-    if (!String(url).includes('sru.k10plus.de'))
-      return new Response(null, { status: 404 });
-    return new Response(
-      '<searchRetrieveResponse><records><record><recordData><mods><titleInfo><title>Ziegel Manual</title></titleInfo><name><namePart type="family">Smith</namePart><namePart type="given">Ada</namePart></name><originInfo><dateIssued encoding="w3cdtf">2006</dateIssued></originInfo></mods></recordData></record></records></searchRetrieveResponse>',
-    );
-  });
+  const mods = await resolveIsbn(
+    isbn,
+    mockHttp(async (url) => {
+      if (!String(url).includes('sru.k10plus.de'))
+        return new Response(null, { status: 404 });
+      return new Response(
+        '<searchRetrieveResponse><records><record><recordData><mods><titleInfo><title>Ziegel Manual</title></titleInfo><name><namePart type="family">Smith</namePart><namePart type="given">Ada</namePart></name><originInfo><dateIssued encoding="w3cdtf">2006</dateIssued></originInfo></mods></recordData></record></records></searchRetrieveResponse>',
+      );
+    }),
+  );
   expect(mods.source).toMatchObject({
     title: 'Ziegel Manual',
     year: '2006',
@@ -156,7 +177,7 @@ test('uses a book-level ISBN catalog record and falls back to MODS when catalogs
 });
 
 test('rejects a cited DOI and incompatible proceedings ISBN before matching a two-word title', async () => {
-  const local = {
+  const local: BibliographicFields = {
     title: 'Oak Trees',
     authors: [{ kind: 'person', last: 'Bell²' }],
     isbn: '9780140328721',
@@ -166,14 +187,14 @@ test('rejects a cited DOI and incompatible proceedings ISBN before matching a tw
     type: 'inproceedings',
     year: '2024',
   };
-  const work = (title, family, type, doi) => ({
+  const work = (title: string, family: string, type: string, doi?: string) => ({
     title: [title],
     author: [{ family }],
     type,
     DOI: doi,
     published: { 'date-parts': [[2024]] },
   });
-  const fetchImpl = async (url) => {
+  const fetchImpl = mockHttp(async (url) => {
     const target = new URL(url);
     if (target.pathname.endsWith('/cited'))
       return Response.json({
@@ -203,7 +224,7 @@ test('rejects a cited DOI and incompatible proceedings ISBN before matching a tw
         },
       });
     throw new Error('Provider unavailable');
-  };
+  });
   const result = await consolidateMetadata(
     { ...local, title: 'Oak Trees: An Introduction', doi: '10.1234/cited' },
     fetchImpl,
@@ -284,7 +305,7 @@ test('classifies generic JSON-LD as a webpage and ignores reference-list COinS',
 });
 
 test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', async () => {
-  const fetchImpl = async (url) => {
+  const fetchImpl = mockHttp(async (url) => {
     if (String(url).includes('api.openalex.org'))
       throw new Error('Unavailable');
     expect(new URL(url).searchParams.get('query')).toBe('EXT_ID:12345');
@@ -311,7 +332,7 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
         ],
       },
     });
-  };
+  });
   expect(await resolvePubmed('12345', fetchImpl)).toMatchObject({
     source: {
       title: 'Ziegel Study',
@@ -329,20 +350,20 @@ test('resolves PubMed metadata and falls through to Europe PMC for an OA PDF', a
   expect((await candidates.next()).value?.url).toBe(
     'https://archive.example/ziegel.pdf',
   );
-  await candidates.return();
+  await candidates.return(undefined);
 });
 
 test('ignores arXiv title-search responses declaring a document type', async () => {
-  const requests = [];
+  const requests: string[] = [];
   const candidates = listOpenAccessPdfCandidates(
     { title: 'Matching Research Paper', year: '2024' },
-    async (url) => {
+    mockHttp(async (url) => {
       requests.push(new URL(url).hostname);
       return new Response(`<!DOCTYPE feed><feed><entry>
         <title>Matching Research Paper</title>
         <id>https://arxiv.org/abs/2401.00001</id>
       </entry></feed>`);
-    },
+    }),
   );
   expect((await candidates.next()).done).toBe(true);
   expect(requests).toEqual(['export.arxiv.org']);

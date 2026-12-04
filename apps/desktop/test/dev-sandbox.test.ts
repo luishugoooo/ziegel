@@ -1,23 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveDevSandbox } from '../src/main/dev-sandbox';
 
-const tempDirs: string[] = [];
+import { trackTempDirs } from './helpers/temp-dir';
 
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 
 afterEach(async () => {
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 describe('dev throwaway sandbox', () => {

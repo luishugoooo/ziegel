@@ -1,30 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroDoc } from 'loro-crdt/base64';
-import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
-import { SyncAuthStore } from '../src/main/sync/auth-store';
 import { DiskSyncStorage } from '../src/main/sync/storage';
-import { SyncService } from '../src/main/sync/sync-service';
 
-const tempDirs: string[] = [];
+import { createSyncHarness } from './helpers/sync-harness';
+import { trackTempDirs } from './helpers/temp-dir';
 
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeAuthStore(registryDir: string) {
-  return new SyncAuthStore(registryDir, {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => Buffer.from(value, 'utf8'),
-    decryptString: (value) => value.toString('utf8'),
-  });
-}
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 
 async function setupSyncedProject(options?: {
   role?: 'owner' | 'editor' | 'viewer';
@@ -35,12 +19,11 @@ async function setupSyncedProject(options?: {
   const projectsDir = join(root, 'projects');
   const projectDir = join(projectsDir, 'paper');
 
-  const manager = new ProjectManager({
+  const { manager, authStore, sync } = createSyncHarness(
     registryDir,
-    getProjectsDir: () => projectsDir,
-  });
-  const settings = new SettingsStore(registryDir);
-  const authStore = makeAuthStore(registryDir);
+    projectsDir,
+    { endpointOverride: 'http://127.0.0.1:41999' },
+  );
   if (options?.user !== undefined) {
     await authStore.save({
       endpointUrl: 'http://127.0.0.1:41999',
@@ -61,15 +44,6 @@ async function setupSyncedProject(options?: {
     });
   }
 
-  const sync = new SyncService({
-    manager,
-    settings,
-    authStore,
-    getProjectsDir: () => projectsDir,
-    openExternal: async () => {},
-    appVersion: '0.1.0',
-    endpointOverride: 'http://127.0.0.1:41999',
-  });
   await sync.setOnline(false);
 
   await manager.createProject(projectDir, 'History Paper');
@@ -90,10 +64,7 @@ async function setupSyncedProject(options?: {
 }
 
 afterEach(async () => {
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 describe('per-file edit history & restore (desktop main)', () => {

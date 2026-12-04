@@ -1,17 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LoroDoc } from 'loro-crdt/base64';
-import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
-import { SyncAuthStore } from '../src/main/sync/auth-store';
 import {
   findDeepLinkInArgv,
   parseZiegelDeepLink,
 } from '../src/main/sync/deep-link';
 import { DiskSyncStorage } from '../src/main/sync/storage';
-import { SyncService } from '../src/main/sync/sync-service';
 import {
   collaboratorColor,
   collaboratorInitials,
@@ -19,27 +14,13 @@ import {
   createPdfPresenceClient,
 } from '../src/renderer/src/lib/collab-codemirror';
 
-const tempDirs: string[] = [];
+import { createSyncHarness } from './helpers/sync-harness';
+import { trackTempDirs } from './helpers/temp-dir';
 
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeAuthStore(registryDir: string) {
-  return new SyncAuthStore(registryDir, {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => Buffer.from(value, 'utf8'),
-    decryptString: (value) => value.toString('utf8'),
-  });
-}
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 
 afterEach(async () => {
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 describe('deep-link parser', () => {
@@ -97,28 +78,20 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
     const projectDir = join(projectsDir, 'paper');
     const noteEvents: Array<{ path: string; origin?: string }> = [];
 
-    const manager = new ProjectManager({
+    const { manager, authStore, sync } = createSyncHarness(
       registryDir,
-      getProjectsDir: () => projectsDir,
-      onNoteUpdated: (event) =>
-        noteEvents.push({ path: event.path, origin: event.origin }),
-    });
-    const settings = new SettingsStore(registryDir);
-    const authStore = makeAuthStore(registryDir);
+      projectsDir,
+      { endpointOverride: 'http://127.0.0.1:41999' },
+      {
+        onNoteUpdated: (event) =>
+          noteEvents.push({ path: event.path, origin: event.origin }),
+      },
+    );
     await authStore.save({
       endpointUrl: 'http://127.0.0.1:41999',
       token: 'bearer-test-token',
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       user: { id: 'user-ada', email: 'ada@example.com', name: 'Ada Lovelace' },
-    });
-    const sync = new SyncService({
-      manager,
-      settings,
-      authStore,
-      getProjectsDir: () => projectsDir,
-      openExternal: async () => {},
-      appVersion: '0.1.0',
-      endpointOverride: 'http://127.0.0.1:41999',
     });
     await sync.setOnline(false);
 
@@ -246,19 +219,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
     const projectsDir = join(root, 'projects');
     const projectDir = join(projectsDir, 'readonly-paper');
 
-    const manager = new ProjectManager({
-      registryDir,
-      getProjectsDir: () => projectsDir,
-    });
-    const settings = new SettingsStore(registryDir);
-    const authStore = makeAuthStore(registryDir);
-    const sync = new SyncService({
-      manager,
-      settings,
-      authStore,
-      getProjectsDir: () => projectsDir,
-      openExternal: async () => {},
-      appVersion: '0.1.0',
+    const { manager, sync } = createSyncHarness(registryDir, projectsDir, {
       endpointOverride: 'http://127.0.0.1:41999',
     });
     await sync.setOnline(false);
@@ -300,19 +261,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
     const registryDir = join(root, 'registry');
     const projectsDir = join(root, 'projects');
     const projectDir = join(projectsDir, 'paper');
-    const manager = new ProjectManager({
-      registryDir,
-      getProjectsDir: () => projectsDir,
-    });
-    const settings = new SettingsStore(registryDir);
-    const authStore = makeAuthStore(registryDir);
-    const sync = new SyncService({
-      manager,
-      settings,
-      authStore,
-      getProjectsDir: () => projectsDir,
-      openExternal: async () => {},
-      appVersion: '0.1.0',
+    const { manager, sync } = createSyncHarness(registryDir, projectsDir, {
       endpointOverride: 'http://127.0.0.1:41999',
     });
     await sync.setOnline(false);

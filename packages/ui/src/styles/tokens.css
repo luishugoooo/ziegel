@@ -1,0 +1,71 @@
+/* ───────────── LIGHT · warm parchment ───────────── */
+:root,
+.reader-light {
+  color-scheme: light;
+  --radius: 0.5rem; /* → sm 4px · md 6px · lg 8px · xl 12px */
+
+  --background: oklch(0.982 0.006 82); /* editor / content surface  #fbf9f5 */
+  --foreground: oklch(0.235 0.018 55); /* warm ink                  #251c16 */
+  --card: oklch(0.99 0.004 85);
+  --card-foreground: oklch(0.235 0.018 55);
+  --popover: oklch(0.994 0.003 85);
+  --popover-foreground: oklch(0.235 0.018 55);
+  --primary: oklch(0.515 0.135 33); /* ziegel red                 #a74430 */
+  --primary-foreground: oklch(0.985 0.008 80);
+  --secondary: oklch(0.94 0.013 78);
+  --secondary-foreground: oklch(0.3 0.02 55);
+  --muted: oklch(0.948 0.011 78);
+  --muted-foreground: oklch(0.505 0.02 60); /* 5.6:1 on background */
+  --accent: oklch(0.928 0.016 76); /* hover / selected fill */
+  --accent-foreground: oklch(0.235 0.018 55);
+  --destructive: oklch(0.545 0.19 24); /* crimson, distinct from ziegel rust */
+  --border: oklch(0.892 0.014 76);
+  --input: oklch(0.865 0.016 74);
+  --ring: oklch(0.6 0.12 34);
+
+  /* Ziegel-specific */
+  --ziegel-mark: oklch(0.56 0.145 33); /* brand mark */
+  --ziegel-success: oklch(0.56 0.09 145);
+  --ziegel-warning: oklch(0.66 0.14 70);
+  --ziegel-info: oklch(0.55 0.07 245);
+
+  --ziegel-shadow-popover:
+    0 1px 2px oklch(0.3 0.03 50 / 0.06),
+    0 4px 16px -2px oklch(0.3 0.03 50 / 0.12);
+  --ziegel-shadow-dialog:
+    0 2px 4px oklch(0.3 0.03 50 / 0.06),
+    0 16px 40px -8px oklch(0.3 0.03 50 / 0.22);
+}
+
+/* ───────────── DARK · roasted walnut ───────────── */
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.205 0.012 55); /* #1c1612 */
+  --foreground: oklch(0.91 0.016 78); /* warm cream #e7e0d6 */
+  --card: oklch(0.232 0.013 55);
+  --card-foreground: oklch(0.91 0.016 78);
+  --popover: oklch(0.248 0.014 55);
+  --popover-foreground: oklch(0.91 0.016 78);
+  --primary: oklch(0.68 0.12 34); /* rosy ziegel #d87b66 */
+  --primary-foreground: oklch(0.2 0.02 45);
+  --secondary: oklch(0.27 0.013 55);
+  --secondary-foreground: oklch(0.88 0.014 78);
+  --muted: oklch(0.255 0.012 55);
+  --muted-foreground: oklch(0.68 0.018 70); /* 6.2:1 on background */
+  --accent: oklch(0.29 0.015 55);
+  --accent-foreground: oklch(0.94 0.012 78);
+  --destructive: oklch(0.66 0.18 24);
+  --border: oklch(0.3 0.013 58);
+  --input: oklch(0.34 0.014 58);
+  --ring: oklch(0.68 0.12 34);
+
+  --ziegel-mark: oklch(0.7 0.13 34);
+  --ziegel-success: oklch(0.74 0.09 145);
+  --ziegel-warning: oklch(0.8 0.13 78);
+  --ziegel-info: oklch(0.72 0.07 245);
+
+  --ziegel-shadow-popover:
+    0 1px 2px oklch(0 0 0 / 0.3), 0 8px 24px -6px oklch(0 0 0 / 0.6);
+  --ziegel-shadow-dialog:
+    0 2px 6px oklch(0 0 0 / 0.35), 0 24px 56px -12px oklch(0 0 0 / 0.7);
+}

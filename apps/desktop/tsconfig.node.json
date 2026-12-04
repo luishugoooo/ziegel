@@ -5,14 +5,17 @@
     "tsBuildInfoFile": "out/cache/node.tsbuildinfo",
     "noEmit": true,
     "lib": ["ES2022"],
-    "types": ["node", "electron"]
+    "types": ["node", "electron", "bun"]
   },
   "include": [
     "electron.vite.config.ts",
     "vite.ui.config.ts",
-    "scripts/dev-ui.ts",
+    "scripts/*.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
-    "src/shared/**/*.ts"
+    "src/shared/**/*.ts",
+    "../../scripts/brand-mark.ts",
+    "../../packages/ui/src/brand-mark.ts",
+    "../../packages/sync-protocol/src/**/*.ts"
   ]
 }

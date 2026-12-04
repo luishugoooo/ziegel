@@ -13,6 +13,7 @@
     "src/renderer/src/**/*.ts",
     "src/renderer/src/**/*.svelte",
     "src/shared/**/*.ts",
-    "src/ui-harness/**/*.ts"
+    "src/ui-harness/**/*.ts",
+    "../../packages/sync-protocol/src/**/*.ts"
   ]
 }

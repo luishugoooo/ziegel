@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EditorState } from '@codemirror/state';
-import type { SourceItem } from '@ziegel/shared';
 import { SettingsStore } from '../src/main/settings-store';
 import {
   resolveSpellcheckLanguage,
@@ -31,6 +30,7 @@ import {
   setWritingContext,
   writingExtensions,
 } from '../src/renderer/src/lib/writing-extension';
+import { makeSource } from './helpers/fixtures';
 
 const tempDirs: string[] = [];
 
@@ -47,26 +47,6 @@ function createMockBackend(knownWords: string[]): SpellcheckBackend {
     isWordMisspelled: (word) => !dict.has(word.normalize('NFC').toLowerCase()),
     getWordSuggestions: (word) =>
       dict.has(word.normalize('NFC').toLowerCase()) ? [] : ['fixed'],
-  };
-}
-
-function makeSource(overrides: Partial<SourceItem> = {}): SourceItem {
-  return {
-    id: 'src-1',
-    citekey: 'habermas1981',
-    type: 'book',
-    title: 'Theory of Communicative Action',
-    authors: [
-      { kind: 'person', first: 'Jürgen', last: 'Habermas' },
-      { kind: 'person', first: 'Claude', last: 'Lévi-Strauss' },
-    ],
-    year: '1981',
-    tags: [],
-    collectionIds: [],
-    highlights: [],
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    ...overrides,
   };
 }
 
@@ -267,7 +247,19 @@ describe('spellcheck and repeated-word checks', () => {
       'café',
       'résumé',
     ]);
-    const academicWords = buildAcademicAllowlist([makeSource()]);
+    const academicWords = buildAcademicAllowlist([
+      makeSource('src-1', {
+        citekey: 'habermas1981',
+        type: 'book',
+        title: 'Theory of Communicative Action',
+        authors: [
+          { kind: 'person', first: 'Jürgen', last: 'Habermas' },
+          { kind: 'person', first: 'Claude', last: 'Lévi-Strauss' },
+        ],
+        year: '1981',
+        abstract: undefined,
+      }),
+    ]);
 
     const doc =
       'Habermas’s paper uses Cafe\u0301 and re\u0301sume\u0301 self-attention and self-atention for PDFs with CodeMirror (cf. Fig. 1, COVID-19). Also writting and customterm and dictterm.';

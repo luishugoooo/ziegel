@@ -76,6 +76,14 @@ export default defineConfig({
     svelte({ configFile: resolve(desktopDir, 'svelte.config.js') }),
     ziegelUiHarnessPlugin(),
   ],
+  resolve: {
+    alias: {
+      '@ziegel-app/sync-protocol': resolve(
+        desktopDir,
+        '../../packages/sync-protocol/src/index.ts',
+      ),
+    },
+  },
   server: {
     port: Number(process.env.PORT) || DEFAULT_PORT,
     strictPort: true,

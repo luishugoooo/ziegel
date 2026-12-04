@@ -6,13 +6,18 @@ import {
   fetchOpenAlexForwardCitations,
   fetchOpenAlexWorksByDois,
   fetchOpenAlexWorksByIds,
+  type NoscoBibItem,
+  type NoscoSection,
   normalizeOpenAlexId,
   OpenAlexRateLimitError,
   resolveOpenAlexWorkByMetadata,
+  type SemanticPdfIndex,
+  type SourceItem,
   sourceEnrichmentFingerprint,
-} from '../dist/index.js';
+} from '../src/index.js';
+import { mockHttp, pdfIndex } from './fixtures';
 
-function makeSource(overrides) {
+function makeSource(overrides: Partial<SourceItem>): SourceItem {
   return {
     id: overrides.id ?? 'src-1',
     citekey: overrides.citekey ?? 'smith2024',
@@ -31,19 +36,20 @@ function makeSource(overrides) {
   };
 }
 
-function makeNoscoIndex(references, body = [], engine = 'nosco') {
-  return {
-    version: 1,
-    sha256: 'a'.repeat(64),
-    extractedAt: '2026-01-01T00:00:00Z',
-    engine,
-    document: {
-      header: {},
-      physical_page_count: 3,
+function makeNoscoIndex(
+  references: Omit<NoscoBibItem, 'schema_version'>[],
+  body: NoscoSection[] = [],
+  engine: SemanticPdfIndex['engine'] = 'nosco',
+): SemanticPdfIndex {
+  return pdfIndex(
+    'a'.repeat(64),
+    3,
+    {
       body,
-      references,
+      references: references.map((ref) => ({ schema_version: 2, ...ref })),
     },
-  };
+    engine,
+  );
 }
 
 test('deduplicates shared missing references across multiple project papers by DOI, arXiv, PMID, and fuzzy title', () => {
@@ -292,7 +298,7 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
   const fallbackB = makeNoscoIndex(
     [{ id: 'b0', title: 'Should Be Ignored', doi: '10.1000/ignored' }],
     [],
-    'fallback',
+    'inspect',
   );
 
   const graph = buildVisualCitationGraph(
@@ -302,6 +308,7 @@ test('strictly ignores fallback indices while deduplicating repeated callouts an
   );
 
   const nodeB = graph.nodes.find((n) => n.id === 'src-b');
+  if (!nodeB) throw new Error('Expected source B');
   expect(nodeB).toMatchObject({ hasPdf: true, hasNoscoIndex: false });
   expect(graph.nodes.some((n) => n.doi === '10.1000/ignored')).toBe(false);
 
@@ -385,6 +392,7 @@ test('ranks forward derivative works by distinct project overlap and bounds inte
   const w10 = graph.nodes.find(
     (n) => n.kind === 'external' && n.openAlexId === 'W10',
   );
+  if (!w20 || !w10) throw new Error('Expected both OpenAlex works');
   expect(graph.edges.some((e) => e.from === w20.id && e.to === w10.id)).toBe(
     true,
   );
@@ -423,8 +431,8 @@ test('bounds similarity pairs on hub-heavy review papers', () => {
 test('OpenAlex client handles batching, truncation, and rate-limit distinctions cleanly', async () => {
   expect(normalizeOpenAlexId('https://openalex.org/w12345')).toBe('W12345');
 
-  const urls = [];
-  const fetchImpl = async (url) => {
+  const urls: string[] = [];
+  const fetchImpl = mockHttp(async (url) => {
     const decoded = decodeURIComponent(String(url));
     urls.push(String(url));
     if (decoded.includes('filter=doi:')) {
@@ -484,7 +492,7 @@ test('OpenAlex client handles batching, truncation, and rate-limit distinctions 
       });
     }
     return new Response(null, { status: 404 });
-  };
+  });
 
   const byDoi = await fetchOpenAlexWorksByDois(['10.1000/TEST'], { fetchImpl });
   expect(byDoi.get('10.1000/test')?.openAlexId).toBe('W42');
@@ -508,19 +516,21 @@ test('OpenAlex client handles batching, truncation, and rate-limit distinctions 
   expect(forward.works[0]?.openAlexId).toBe('W99');
 
   // Exhausted daily budget produces a typed OpenAlexRateLimitError without leaking URLs.
-  const budgetFetch = async () =>
-    new Response('Daily budget exceeded', {
-      status: 429,
-      headers: { 'Retry-After': '3600' },
-    });
+  const budgetFetch = mockHttp(
+    async () =>
+      new Response('Daily budget exceeded', {
+        status: 429,
+        headers: { 'Retry-After': '3600' },
+      }),
+  );
   await expect(
     fetchOpenAlexWorksByIds(['W1'], { fetchImpl: budgetFetch }),
   ).rejects.toBeInstanceOf(OpenAlexRateLimitError);
 
   // Transient network errors propagate instead of turning into cached negative matches.
-  const networkFail = async () => {
+  const networkFail = mockHttp(async () => {
     throw new Error('ECONNRESET');
-  };
+  });
   await expect(
     resolveOpenAlexWorkByMetadata(
       { title: 'Unique Unmatched Monograph', year: '2022' },
@@ -586,7 +596,7 @@ test('reconciles enriched external clusters that match an existing project sourc
     'src-a': noscoA,
   });
   const localExt = unenriched.nodes.find((n) => n.kind === 'external');
-  expect(localExt).toBeDefined();
+  if (!localExt) throw new Error('Expected a local external work');
 
   // Cached OpenAlex fact reveals that this local reference is actually src-b's DOI.
   const cache = createEmptyEnrichmentCache();
@@ -616,6 +626,7 @@ test('reconciles enriched external clusters that match an existing project sourc
   );
   expect(edge).toMatchObject({ origins: ['local'], localMentionCount: 1 });
   const nodeB = reconciled.nodes.find((n) => n.id === 'src-b');
+  if (!nodeB) throw new Error('Expected source B');
   expect(
     collectVisualCitationContexts(srcA, noscoA, nodeB, cache),
   ).toHaveLength(1);
@@ -694,7 +705,7 @@ test('coalesces enriched external clusters and prefers clean OpenAlex titles ove
 });
 
 test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonical duplicate titles', async () => {
-  const fetchImpl = async (url) => {
+  const fetchImpl = mockHttp(async (url) => {
     const decoded = decodeURIComponent(String(url));
     if (decoded.includes('filter=doi:')) {
       return Response.json({
@@ -738,7 +749,7 @@ test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonic
         },
       ],
     });
-  };
+  });
 
   const byDoi = await fetchOpenAlexWorksByDois(['10.48550/arxiv.2104.09864'], {
     fetchImpl,
@@ -762,7 +773,7 @@ test('OpenAlex DOI fetch indexes journal works by ids.arxiv and resolves canonic
 });
 
 test('OpenAlex DOI fetch filters comma DOIs, bisects HTTP 400 batches, and surfaces API error details', async () => {
-  const fetchImpl = async (url) => {
+  const fetchImpl = mockHttp(async (url) => {
     const decoded = decodeURIComponent(String(url));
     if (decoded.includes('10.1000/bad-edge')) {
       return Response.json(
@@ -783,7 +794,7 @@ test('OpenAlex DOI fetch filters comma DOIs, bisects HTTP 400 batches, and surfa
         },
       ],
     });
-  };
+  });
 
   // Comma-containing DOI is filtered out upfront; HTTP 400 on `10.1000/bad-edge`
   // bisects the batch so `10.1000/good` still resolves cleanly.

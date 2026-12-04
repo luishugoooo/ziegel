@@ -1,6 +1,8 @@
 import { watch } from 'node:fs';
 import { copyFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { markSize } from '@ziegel/ui/brand-mark';
+import { markSvgPaths } from '../../../scripts/brand-mark';
 import { generateIcons } from './generate-icons';
 
 export type ExtensionTarget = 'chromium' | 'firefox';
@@ -122,12 +124,13 @@ async function bundlePopupFont(outdir: string): Promise<void> {
 async function buildTarget(
   target: ExtensionTarget,
   baseManifest: BaseManifest,
+  popupHtml: string,
 ): Promise<void> {
   const outdir = join(distRoot, target);
   await mkdir(outdir, { recursive: true });
   const result = await Bun.build({
-    entrypoints: ['background', 'content', 'popup'].map((name) =>
-      join(src, `${name}.ts`),
+    entrypoints: ['background.ts', 'content.ts', 'popup.ts', 'popup.css'].map(
+      (name) => join(src, name),
     ),
     outdir,
     target: 'browser',
@@ -145,9 +148,7 @@ async function buildTarget(
       join(outdir, 'manifest.json'),
       `${JSON.stringify(manifest, null, 2)}\n`,
     ),
-    ...['popup.html', 'popup.css'].map((name) =>
-      copyFile(join(src, name), join(outdir, name)),
-    ),
+    Bun.write(join(outdir, 'popup.html'), popupHtml),
   ]);
   console.info(
     `Built Ziegel Connector (${target}) in apps/extension/dist/${target}`,
@@ -158,7 +159,12 @@ async function build(targets: ExtensionTarget[]): Promise<void> {
   const baseManifest = (await Bun.file(
     join(src, 'manifest.json'),
   ).json()) as BaseManifest;
-  await Promise.all(targets.map((target) => buildTarget(target, baseManifest)));
+  const template = await Bun.file(join(src, 'popup.html')).text();
+  const mark = `<svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 ${markSize} ${markSize}" width="16" height="16" aria-hidden="true">${markSvgPaths.join('')}</svg>`;
+  const popupHtml = template.replace('<!-- ziegel-mark -->', mark);
+  await Promise.all(
+    targets.map((target) => buildTarget(target, baseManifest, popupHtml)),
+  );
 }
 
 if (import.meta.main) {
@@ -181,9 +187,14 @@ if (import.meta.main) {
       building = false;
     }
 
-    watch(src, { recursive: true }, () => {
+    const tokenStyles = dirname(
+      Bun.resolveSync('@ziegel/ui/styles/tokens.css', import.meta.dir),
+    );
+    const onChange = () => {
       void rebuild();
-    });
+    };
+    watch(src, { recursive: true }, onChange);
+    watch(tokenStyles, onChange);
     await rebuild();
   } else {
     await build(targets);

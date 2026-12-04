@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NativeImage } from 'electron';
 import {
@@ -17,24 +16,18 @@ import {
 import { hasOsFiles } from '../src/renderer/src/lib/pdf-drop';
 import type { NativeDragTarget, ZiegelApi } from '../src/shared/ipc';
 
-const tempDirs: string[] = [];
+import { trackTempDirs } from './helpers/temp-dir';
 
-async function makeTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'ziegel-reveal-drag-'));
-  tempDirs.push(dir);
-  return dir;
-}
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 
 afterEach(async () => {
   clearInternalFileDrag();
-  for (const dir of tempDirs.splice(0)) {
-    await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 describe('ProjectManager reveal and drag path resolution', () => {
   test('resolves note and PDF paths inside the active project and rejects missing or invalid paths', async () => {
-    const root = await makeTempDir();
+    const root = await makeTempDir('ziegel-reveal-drag-');
     const projectDir = join(root, 'workspace');
     const samplePdf = join(root, 'paper.pdf');
     await writeFile(samplePdf, '%PDF-1.4\n%ziegel test\n');

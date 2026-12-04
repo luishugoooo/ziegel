@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   type AccountBilling,
@@ -11,34 +10,19 @@ import {
   LORO_BINARY_FORMAT_VERSION,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
-import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
-import { SyncAuthStore } from '../src/main/sync/auth-store';
 import { parseZiegelDeepLink } from '../src/main/sync/deep-link';
 import { DiskSyncStorage } from '../src/main/sync/storage';
-import { SyncService } from '../src/main/sync/sync-service';
 import {
   billingGraceRemainingText,
   billingPlanSummary,
 } from '../src/renderer/src/lib/billing-copy';
 import type { SyncStatus } from '../src/shared/ipc';
 
-const tempDirs: string[] = [];
+import { createSyncHarness } from './helpers/sync-harness';
+import { trackTempDirs } from './helpers/temp-dir';
+
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 const cleanups: Array<() => Promise<void> | void> = [];
-
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeAuthStore(registryDir: string) {
-  return new SyncAuthStore(registryDir, {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => Buffer.from(value, 'utf8'),
-    decryptString: (value) => value.toString('utf8'),
-  });
-}
 
 async function waitFor(fn: () => boolean, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
@@ -54,10 +38,7 @@ afterEach(async () => {
     const cleanup = cleanups.pop();
     if (cleanup) await cleanup();
   }
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 function startBillingMockServer() {
@@ -379,27 +360,19 @@ describe('SyncService billing lifecycle', () => {
     const root = await makeTempDir('ziegel-billing-');
     const projectsDir = join(root, 'projects');
     const registryDir = join(root, 'registry');
-    const manager = new ProjectManager({
-      registryDir,
-      getProjectsDir: () => projectsDir,
-    });
-    const settings = new SettingsStore(registryDir);
-    await settings.update({ syncUrl: server.url });
-    const authStore = makeAuthStore(registryDir);
     const openedUrls: string[] = [];
     const statuses: SyncStatus[] = [];
-
-    const service = new SyncService({
+    const {
       manager,
       settings,
-      authStore,
-      getProjectsDir: () => projectsDir,
+      sync: service,
+    } = createSyncHarness(registryDir, projectsDir, {
       openExternal: async (url) => {
         openedUrls.push(url);
       },
-      appVersion: '0.1.0',
       onStatus: (status) => statuses.push(status),
     });
+    await settings.update({ syncUrl: server.url });
     cleanups.push(async () => {
       await manager.closeProject();
       await service.dispose();

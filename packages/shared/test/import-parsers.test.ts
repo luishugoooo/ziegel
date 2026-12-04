@@ -9,7 +9,7 @@ import {
   parseCslJson,
   parseExtraKeyValues,
   parseRis,
-} from '@ziegel/shared';
+} from '../src/index.js';
 
 test('parseBibtexFileField handles Zotero, Better BibTeX, JabRef, UNC, colons, and file URIs', () => {
   expect(

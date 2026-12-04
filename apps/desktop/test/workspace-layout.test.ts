@@ -19,6 +19,7 @@ import {
   saveWorkspaceLayout,
 } from '../src/renderer/src/lib/workspace-layout';
 import type { ProjectSnapshot } from '../src/shared/ipc';
+import { makeSnapshot, makeSource } from './helpers/fixtures';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -44,39 +45,35 @@ function createMemoryStorage(): Storage {
   };
 }
 
-function makeSnapshot(): ProjectSnapshot {
+function makeWorkspaceSnapshot(): ProjectSnapshot {
   const now = '2026-11-22T00:00:00.000Z';
+  const snapshot = makeSnapshot('proj-1', '/tmp/project', [
+    makeSource('src-1', {
+      citekey: 'smith2024',
+      type: 'article',
+      title: 'Smith 2024',
+      authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
+      year: '2024',
+      abstract: undefined,
+      attachment: {
+        kind: 'pdf',
+        path: 'sources/smith2024.pdf',
+        sha256: 'a'.repeat(64),
+      },
+      createdAt: now,
+      updatedAt: now,
+    }),
+  ]);
   return {
-    path: '/tmp/project',
+    ...snapshot,
     project: {
+      ...snapshot.project,
       meta: {
-        id: 'proj-1',
+        ...snapshot.project.meta,
         name: 'Test Project',
         createdAt: now,
         updatedAt: now,
       },
-      collections: [],
-      noteCollections: [],
-      sources: [
-        {
-          id: 'src-1',
-          citekey: 'smith2024',
-          type: 'article-journal',
-          title: 'Smith 2024',
-          authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
-          year: 2024,
-          attachment: {
-            kind: 'pdf',
-            path: 'sources/smith2024.pdf',
-            sha256: 'a'.repeat(64),
-          },
-          collectionIds: [],
-          tags: [],
-          highlights: [],
-          createdAt: now,
-          updatedAt: now,
-        },
-      ],
     },
     notes: [
       {
@@ -325,7 +322,7 @@ describe('workspace-layout persistence', () => {
   });
 
   test('round-trips a 3-pane layout with weights, focus, and preview flags', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeWorkspaceSnapshot();
     const panes: Pane[] = [
       {
         id: 'pane-1',
@@ -392,7 +389,7 @@ describe('workspace-layout persistence', () => {
   });
 
   test('preserves intentionally saved empty splits and their focus on reload', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeWorkspaceSnapshot();
     const panes: Pane[] = [
       {
         id: 'pane-1',
@@ -426,7 +423,7 @@ describe('workspace-layout persistence', () => {
   });
 
   test('drops panes emptied by removed files and deduplicates tabs across panes', () => {
-    const snapshot = makeSnapshot();
+    const snapshot = makeWorkspaceSnapshot();
     const panes: Pane[] = [
       {
         id: 'pane-1',

@@ -7,7 +7,7 @@ Run from the Ziegel repository root with a Nosco binary and its models installed
 ```sh
 bun run build:shared
 NOSCO_BIN=/path/to/nosco NOSCO_MODELS=/path/to/models \
-  bun apps/desktop/scripts/evaluate-pdf-metadata.mjs /tmp/ziegel-pdf-corpus
+  bun apps/desktop/scripts/evaluate-pdf-metadata.ts /tmp/ziegel-pdf-corpus
 ```
 
 The evaluator downloads missing PDFs and prints JSON with the extracted fields and per-field matches. It uses the same local extraction path as desktop PDF import. Use a Nosco v2 executable on PATH or set `NOSCO_BIN` to its path. Set `ZIEGEL_CORPUS_ONLINE=1` to score provider consolidation too. Provider responses can change between runs.

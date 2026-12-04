@@ -1,8 +1,12 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { markSize } from '@ziegel/ui/brand-mark';
 
-import { markSize, markSpans, markSvgPaths } from '../../../scripts/brand-mark';
+import {
+  encodePng,
+  markSpans,
+  markSvgPaths,
+} from '../../../scripts/brand-mark';
 
 const tile = [0xa7, 0x44, 0x30] as const;
 const paper = [0xfb, 0xf9, 0xf5] as const;
@@ -48,40 +52,6 @@ function fillSpan(coverage: Float64Array, start: number, end: number): void {
   for (let x = Math.floor(start); x < Math.ceil(end); x++) {
     coverage[x] += Math.min(x + 1, end) - Math.max(x, start);
   }
-}
-
-function crc32(buffer: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let i = 0; i < 8; i++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type: string, data: Uint8Array): Uint8Array {
-  const buffer = new Uint8Array(12 + data.length);
-  const view = new DataView(buffer.buffer);
-  view.setUint32(0, data.length);
-  buffer.set(new TextEncoder().encode(type), 4);
-  buffer.set(data, 8);
-  view.setUint32(8 + data.length, crc32(buffer.subarray(4, 8 + data.length)));
-  return buffer;
-}
-
-function encodePng(size: number): Buffer {
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size, 0);
-  header.writeUInt32BE(size, 4);
-  header.set([8, 6], 8);
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', header),
-    chunk('IDAT', deflateSync(rasterize(size))),
-    chunk('IEND', new Uint8Array(0)),
-  ]);
 }
 
 const icoSizes = [16, 24, 32, 48, 64, 128, 256];
@@ -143,7 +113,9 @@ function getImage(images: Map<number, Buffer>, size: number): Buffer {
 export async function generateIcons(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true });
   const sizes = new Set([...icoSizes, ...icnsEntries.map(([, size]) => size)]);
-  const images = new Map([...sizes].map((size) => [size, encodePng(size)]));
+  const images = new Map(
+    [...sizes].map((size) => [size, encodePng(size, rasterize(size))]),
+  );
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <rect width="1024" height="1024" rx="225.28" fill="#a74430"/>
   <g transform="scale(16)" fill="#fbf9f5">

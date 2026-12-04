@@ -1,21 +1,21 @@
-# Local Semantic PDF Engine (`grobid-rust`)
+# Local Semantic PDF Engine (Nosco)
 
-**Status:** Implemented (Phases 1–3 via `nosco` CLI; installer bundling & asset license audit pending)
+**Status:** Nosco integration is implemented. The sections below outline the original feature roadmap.
 
 **Goal:** Turn every PDF dropped into Ziegel from a flat page image into a structured, coordinate-mapped research object—locally, offline, in milliseconds, with zero cloud dependency.
 
-By bundling a pure-Rust GROBID sidecar (`grobid-cli` + compacted `.gcrf`/`.glex` assets; ~25–50 ms cold start, ~50–100 MB RSS, ~10 MB compressed installer footprint) alongside Ziegel's existing `pdfjs-dist` renderer and metadata resolvers, Ziegel can own the entire document lifecycle from ingestion to citation authoring.
+The Electron main process invokes the Nosco CLI for structured extraction and uses `pdfjs-dist` for rendering and fallback metadata. Ziegel can install the pinned Nosco binary and compact models from Settings.
 
 ## Architecture
 
 - **Sidecar binary:** Invoked on demand from the Electron main process (matching the existing `typst` CLI pattern)—zero idle daemon RAM, crash-isolated, cross-platform.
 - **Cached document index:** Background full-document parses cache structured JSON (sections, paragraphs, parsed references, inline callouts, figure/table bounding boxes) under `.ziegel/cache/` keyed by PDF content hash.
 - **Layered extraction pipeline:**
-  1. **Local parse (`grobid-rust` header + `pdfjs` XMP/links):** Extract structured title, split authors, year, abstract, DOI/arXiv/ISBN, and venue hints in ~50–150 ms.
+  1. **Local parse (Nosco inspection + PDF.js metadata):** Extract structured title, split authors, year, abstract, DOI/arXiv/ISBN, and venue hints.
   2. **Online consolidation (`@ziegel/shared`):** Resolve DOI/arXiv/ISBN via Crossref, arXiv, DataCite, or Open Library; when no identifier is present, query Crossref/OpenAlex with the extracted title + first author behind a strict title/author similarity gate to fill canonical volume, issue, pages, publisher, and published-version upgrades.
   3. **Safety nets:** Fall back to `pdfjs-dist` identifier/text heuristics on malformed legacy PDFs, and reserve an optional vision-LLM / OCR hook strictly for scanned image-only PDFs.
 
-## Phased Superpowers
+## Feature roadmap
 
 ### Phase 1 — Effortless Ingestion & Canonical Citations
 - **Zero-touch PDF import:** Dragging and dropping any born-digital PDF onto the Sources sidebar, a collection, or the import dialog produces publication-grade metadata, citekey, and abstract offline, then silently upgrades to canonical bibliographic fields when online.
@@ -38,7 +38,5 @@ By bundling a pure-Rust GROBID sidecar (`grobid-cli` + compacted `.gcrf`/`.glex`
 - **Structured context for optional AI:** If Ziegel later adds opt-in cross-paper synthesis, pass clean section slices (`Methods`, `Results`) instead of raw PDF dumps.
 
 ## Prerequisites & Guardrails
-- **Upstream readiness:** Complete and benchmark `grobid-rust` end-to-end (`grobid-pdf` + `grobid-features` + `grobid-engine`) against GROBID's gold corpora and real-world scholarly PDFs.
-- **Header-first bundle option:** Support shipping the slim header model subset first, then enabling the full cascade once fulltext/reference UI ships.
 - **Asset license audit:** Verify redistribution notices for every lexicon file packed into `.glex` alongside Apache-2.0 `.gcrf` models before shipping packaged installers.
 - **Quiet UI discipline:** Every overlay, hover card, and sidebar cue follows `docs/design-spec.md`—progressive disclosure on hover/click, zero passive chrome clutter.

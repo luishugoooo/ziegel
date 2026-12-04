@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   abstractSearchChunk,
+  type BibliographicFields,
   buildCitationGraph,
   buildSemanticOutline,
   computeSearchTermIdf,
@@ -13,6 +14,10 @@ import {
   formatTableAsMarkdown,
   formatTableAsTypst,
   matchBibItemToSources,
+  type NoscoBibItem,
+  type NoscoCallout,
+  type NoscoDocument,
+  type NoscoHeader,
   normalizeSearchLimit,
   normalizeTitle,
   noscoBibItemToSourceFields,
@@ -24,7 +29,14 @@ import {
   resolveDataCite,
   resolveDoi,
   resolveSearchChunkBBoxes,
+  type SemanticPdfIndex,
+  type SemanticSearchChunk,
+  type SemanticSearchHit,
   SemanticSearchIndex,
+  type SemanticSearchNote,
+  type SourceAuthor,
+  type SourceHighlight,
+  type SourceItem,
   scoreSemanticSearchChunk,
   searchTokens,
   titleSimilarity,
@@ -32,39 +44,46 @@ import {
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
   zoneWeights,
-} from '@ziegel/shared';
+} from '../src/index.js';
+import { mockHttp, pdfIndex, source } from './fixtures';
 
-function source(id, fields = {}) {
-  return {
-    id,
-    citekey: id,
-    type: 'article',
-    title: id,
-    authors: [],
-    tags: [],
-    collectionIds: [],
-    highlights: [],
-    createdAt: '',
-    updatedAt: '',
-    ...fields,
-  };
-}
-
-const box = (page, y) => ({ page, x: 10, y, width: 50, height: 10 });
-const paragraph = (text, page, y, callouts) => ({
+const box = (page: number, y: number) => ({
+  page,
+  x: 10,
+  y,
+  width: 50,
+  height: 10,
+});
+const paragraph = (
+  text: string,
+  page: number,
+  y: number,
+  callouts?: NoscoCallout[],
+) => ({
   Paragraph: { text, bboxes: [box(page, y)], callouts },
 });
-const index = (fields) => ({
-  version: 1,
-  sha256: 'hash',
-  extractedAt: '',
-  engine: 'nosco',
-  document: { header: {}, physical_page_count: 6, ...fields },
-});
+
+type IndexFields = Omit<Partial<NoscoDocument>, 'header' | 'references'> & {
+  header?: Omit<NoscoHeader, 'schema_version'>;
+  references?: Omit<NoscoBibItem, 'schema_version'>[];
+};
+
+function index({
+  header,
+  references,
+  ...fields
+}: IndexFields): SemanticPdfIndex {
+  return pdfIndex('hash', 6, {
+    ...fields,
+    header: { schema_version: 2, ...header },
+    references: references?.map((ref) => ({ schema_version: 2, ...ref })),
+  });
+}
 
 test('Nosco header and bibliography fields map all publication data', () => {
   expect(
     noscoHeaderToSourceFields({
+      schema_version: 2,
       title: ' Paper ',
       authors: [
         { first_name: 'Jane', middle_name: 'Q.', last_name: 'Doe' },
@@ -100,13 +119,20 @@ test('Nosco header and bibliography fields map all publication data', () => {
     url: 'https://example.com/paper',
   });
   expect(
-    noscoHeaderToSourceFields({ arxiv_id: '2108.12345' }, 'Fallback'),
+    noscoHeaderToSourceFields(
+      { schema_version: 2, arxiv_id: '2108.12345' },
+      'Fallback',
+    ),
   ).toMatchObject({
     title: 'Fallback',
     type: 'preprint',
   });
   expect(
-    noscoHeaderToSourceFields({ title: 'A book', isbn: '978-0-14-032872-1' }),
+    noscoHeaderToSourceFields({
+      schema_version: 2,
+      title: 'A book',
+      isbn: '978-0-14-032872-1',
+    }),
   ).toMatchObject({ title: 'A book', isbn: '9780140328721', type: 'book' });
   expect(noscoPersonToSourceAuthor({ raw_name: 'Ziegel Group' })).toEqual({
     kind: 'org',
@@ -117,6 +143,7 @@ test('Nosco header and bibliography fields map all publication data', () => {
   ).toBeUndefined();
   expect(
     noscoBibItemToSourceFields({
+      schema_version: 2,
       title: 'Chapter',
       book_title: 'Collected Works',
       authors: [{ last_name: 'Doe' }],
@@ -147,7 +174,11 @@ test('Nosco header and bibliography fields map all publication data', () => {
     url: 'https://example.com/chapter',
   });
   expect(
-    noscoBibItemToSourceFields({ page_range: 'a–b', first_page: 'c' }).pages,
+    noscoBibItemToSourceFields({
+      schema_version: 2,
+      page_range: 'a–b',
+      first_page: 'c',
+    }).pages,
   ).toBe('a–b');
 });
 
@@ -207,7 +238,7 @@ test('selection reconciliation restores punctuation and preserves contained UTF-
     'column reordering of well-known, self-contained coalesced PDF-ready text',
   );
   const text = 'Éva said “column ordering [1]” and cited [2].';
-  const callout = (label) => {
+  const callout = (label: string): NoscoCallout => {
     const start = Buffer.byteLength(text.slice(0, text.indexOf(label)));
     return {
       kind: 'Bibr',
@@ -330,19 +361,19 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
         doi: '10.48550/arXiv.2108.12345',
       },
       [preprint],
-    ).kind,
+    )?.kind,
   ).toBe('duplicate');
   expect(
     detectDuplicateOrPreprint({ isbn: '9780140328721' }, [book])
-      .existingSourceId,
+      ?.existingSourceId,
   ).toBe('book');
   expect(
     detectDuplicateOrPreprint(
       { title, authors: [{ kind: 'person', last: 'Garcia' }] },
       [paper],
-    ).kind,
+    )?.kind,
   ).toBe('duplicate');
-  expect(detectDuplicateOrPreprint({ title }, [paper]).kind).toBe('duplicate');
+  expect(detectDuplicateOrPreprint({ title }, [paper])?.kind).toBe('duplicate');
   expect(
     detectDuplicateOrPreprint(
       { title, authors: [{ kind: 'person', first: 'John', last: 'Garcia' }] },
@@ -354,13 +385,23 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
   ).toBeNull();
   expect(
     matchBibItemToSources(
-      { title, authors: [{ last_name: 'Garcia' }], date: { year: 2021 } },
+      {
+        schema_version: 2,
+        title,
+        authors: [{ last_name: 'Garcia' }],
+        date: { year: 2021 },
+      },
       [paper],
     ),
   ).toBe(paper);
   expect(
     matchBibItemToSources(
-      { title, authors: [{ last_name: 'Garcia' }], date: { year: 2022 } },
+      {
+        schema_version: 2,
+        title,
+        authors: [{ last_name: 'Garcia' }],
+        date: { year: 2022 },
+      },
       [paper],
     ),
   ).toBeUndefined();
@@ -369,9 +410,14 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
 test('citation graph maps references and collects nested and annex contexts', () => {
   const citing = source('citing', { doi: '10.1234/citing' });
   const cited = source('cited', { doi: '10.1234/cited' });
-  const bib = { id: 'b1', label: '1.', doi: '10.1234/CITED' };
-  const self = { id: 'b2', doi: citing.doi };
-  const unknown = { label: '3' };
+  const bib: NoscoBibItem = {
+    schema_version: 2,
+    id: 'b1',
+    label: '1.',
+    doi: '10.1234/CITED',
+  };
+  const self: NoscoBibItem = { schema_version: 2, id: 'b2', doi: citing.doi };
+  const unknown: NoscoBibItem = { schema_version: 2, label: '3' };
   const indices = {
     citing: index({
       references: [bib, self, unknown],
@@ -465,8 +511,11 @@ test('citation graph maps references and collects nested and annex contexts', ()
 test('citation graph preserves identifier precedence and fuzzy match ordering', () => {
   const title =
     'Modeling the long term effects of persistent seasonal ocean temperature changes';
-  const authors = [{ kind: 'person', first: 'Maria', last: 'García-López' }];
+  const authors: SourceAuthor[] = [
+    { kind: 'person', first: 'Maria', last: 'García-López' },
+  ];
   const fuzzy = {
+    schema_version: 2 as const,
     title,
     authors: [{ first_name: 'M.', last_name: 'Garcia Lopez' }],
     date: { year: 2021 },
@@ -569,7 +618,14 @@ test('citation graph normalizes each source identifier once across 500 sources w
   }
 });
 
-function searchSemanticProject(query, sources, indicesBySourceId, options) {
+type SearchOptions = NonNullable<Parameters<SemanticSearchIndex['search']>[1]>;
+
+function searchSemanticProject(
+  query: string,
+  sources: SourceItem[],
+  indicesBySourceId: Record<string, SemanticPdfIndex>,
+  options?: SearchOptions & { notes?: SemanticSearchNote[] },
+): SemanticSearchHit[] {
   const limit = normalizeSearchLimit(options?.limit);
   if (limit === 0) return [];
   const words = searchTokens(query).map(({ word }) => word);
@@ -577,10 +633,10 @@ function searchSemanticProject(query, sources, indicesBySourceId, options) {
   const terms = new Set(words);
   const zones = new Set(options?.zones ?? Object.keys(zoneWeights));
   if (!zones.size) return [];
-  const entries = [];
-  const docFreq = new Map();
+  const entries: { chunk: SemanticSearchChunk; text: string }[] = [];
+  const docFreq = new Map<string, number>();
   let totalChunks = 0;
-  function collect(chunk, content) {
+  function collect(chunk: SemanticSearchChunk, content?: string) {
     const text = content?.replace(/\s+/g, ' ').trim();
     if (!text) return;
     const tokens = searchTokens(text);
@@ -612,14 +668,14 @@ function searchSemanticProject(query, sources, indicesBySourceId, options) {
   const orderedTerms = [...terms].sort(
     (a, b) => (docFreq.get(a) ?? 0) - (docFreq.get(b) ?? 0) || (a < b ? -1 : 1),
   );
-  const termWeights = new Map();
+  const termWeights = new Map<string, number>();
   let totalWeight = 0;
   for (const word of orderedTerms) {
     const weight = computeSearchTermIdf(totalChunks, docFreq.get(word) ?? 0);
     termWeights.set(word, weight);
     totalWeight += weight;
   }
-  const hits = [];
+  const hits: SemanticSearchHit[] = [];
   for (const { chunk, text } of entries) {
     const hit = scoreSemanticSearchChunk(
       chunk,
@@ -634,8 +690,25 @@ function searchSemanticProject(query, sources, indicesBySourceId, options) {
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+function searchHighlight(
+  sourceId: string,
+  fields: Pick<
+    SourceHighlight,
+    'id' | 'text' | 'anchor' | 'section' | 'annotation'
+  >,
+): SourceHighlight {
+  return {
+    sourceId,
+    attachmentSha256: 'a'.repeat(64),
+    color: 'amber',
+    createdAt: '',
+    updatedAt: '',
+    ...fields,
+  };
+}
+
 test('semantic search weights zones, filters, centers snippets and returns jump info', () => {
-  const highlight = {
+  const highlight = searchHighlight('paper', {
     id: 'h',
     section: 'Design',
     text: 'SEMANTIC PDF',
@@ -644,7 +717,7 @@ test('semantic search weights zones, filters, centers snippets and returns jump 
       page: 2,
       rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
     },
-  };
+  });
   const paper = source('paper', { highlights: [highlight] });
   const indices = {
     paper: index({
@@ -731,7 +804,7 @@ test('semantic search index matches scan results through incremental changes', (
   let paper = source('paper', {
     abstract: 'Café theory metadata',
     highlights: [
-      {
+      searchHighlight('paper', {
         id: 'h',
         text: 'Café',
         annotation: 'theory initial',
@@ -740,13 +813,13 @@ test('semantic search index matches scan results through incremental changes', (
           page: 2,
           rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
         },
-      },
+      }),
     ],
   });
   const other = source('other', {
     abstract: 'Café theory',
     highlights: [
-      {
+      searchHighlight('other', {
         id: 'other-h',
         text: 'Café theory',
         anchor: {
@@ -754,7 +827,7 @@ test('semantic search index matches scan results through incremental changes', (
           page: 4,
           rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.02 }],
         },
-      },
+      }),
     ],
   });
   let pdf = index({
@@ -793,7 +866,11 @@ test('semantic search index matches scan results through incremental changes', (
   searchIndex.setSourceMetadata(other);
   searchIndex.setNote(otherNote);
 
-  function compare(sources, indices, notes) {
+  function compare(
+    sources: SourceItem[],
+    indices: Record<string, SemanticPdfIndex>,
+    notes: SemanticSearchNote[],
+  ) {
     for (const query of [
       'cafe theory',
       'café café',
@@ -806,12 +883,13 @@ test('semantic search index matches scan results through incremental changes', (
       'note',
       '??',
     ]) {
-      for (const options of [
+      const cases: SearchOptions[] = [
         {},
         { zones: ['body', 'note', 'abstract'], limit: 3 },
         { zones: [] },
         { limit: -1 },
-      ]) {
+      ];
+      for (const options of cases) {
         expect(searchIndex.search(query, options)).toEqual(
           searchSemanticProject(query, sources, indices, { ...options, notes }),
         );
@@ -838,7 +916,7 @@ test('semantic search index matches scan results through incremental changes', (
     title: 'Updated paper',
     abstract: 'Café theory revised',
     highlights: [
-      {
+      searchHighlight('paper', {
         id: 'new',
         text: 'Café theory revised',
         anchor: {
@@ -852,7 +930,7 @@ test('semantic search index matches scan results through incremental changes', (
             end: 19,
           },
         },
-      },
+      }),
     ],
   };
   searchIndex.setSourceMetadata(paper);
@@ -900,12 +978,12 @@ test('DOI lookup falls back to DataCite and records the provider in consolidatio
       },
     },
   };
-  const lookup = async (url) => {
+  const lookup = mockHttp(async (url) => {
     if (url === 'https://api.crossref.org/works/10.5281/zenodo.123')
       return new Response(null, { status: 404 });
     expect(url).toBe('https://api.datacite.org/dois/10.5281%2Fzenodo.123');
     return Response.json(payload);
-  };
+  });
   const direct = await resolveDataCite('10.5281/zenodo.123', lookup);
   expect(await resolveDoi('10.5281/zenodo.123', lookup)).toEqual(direct);
   expect(direct).toMatchObject({
@@ -934,7 +1012,7 @@ test('DOI lookup falls back to DataCite and records the provider in consolidatio
 });
 
 test('title consolidation rejects unrelated and wrong-author results and accepts an exact match with a different year', async () => {
-  const local = {
+  const local: BibliographicFields = {
     title: 'Robust Semantic PDF Extraction',
     authors: [{ kind: 'person', first: 'Jane', last: 'Doe' }],
     year: '2024',
@@ -957,9 +1035,11 @@ test('title consolidation rejects unrelated and wrong-author results and accepts
     { ...canonical, title: ['Semantic Retrieval for Biomedical Images'] },
     { ...canonical, author: [{ given: 'John', family: 'Doe' }] },
   ];
-  const fetchWith =
-    (items, works = []) =>
-    async (url) => {
+  const fetchWith = (
+    items: Record<string, unknown>[],
+    works: Record<string, unknown>[] = [],
+  ) =>
+    mockHttp(async (url) => {
       const query = new URL(url);
       if (query.hostname === 'api.crossref.org') {
         expect(query.searchParams.get('query.title')).toBe(local.title);
@@ -973,7 +1053,7 @@ test('title consolidation rejects unrelated and wrong-author results and accepts
         );
       else expect(query.searchParams.get('search')).toBe(local.title);
       return Response.json({ results: works });
-    };
+    });
 
   expect(await consolidateMetadata(local, fetchWith(outliers))).toEqual({
     source: local,
@@ -1022,15 +1102,18 @@ test('title consolidation rejects unrelated and wrong-author results and accepts
     pdfUrl: 'https://example.com/open.pdf',
   });
   expect(
-    await consolidateMetadata(local, () => {
-      throw new Error('Offline');
-    }),
+    await consolidateMetadata(
+      local,
+      mockHttp(() => {
+        throw new Error('Offline');
+      }),
+    ),
   ).toEqual({ source: local, upgraded: false });
 });
 
 test('arXiv consolidation retains the arXiv ID and OA PDF after DOI resolution', async () => {
   const local = { title: 'Local', arxivId: '2108.12345v3', tags: ['saved'] };
-  const lookup = async (url) => {
+  const lookup = mockHttp(async (url) => {
     if (url.startsWith('https://export.arxiv.org/'))
       return new Response(
         '<feed><entry><title>Preprint</title><summary>Abstract</summary><doi>10.1234/final</doi></entry></feed>',
@@ -1038,7 +1121,7 @@ test('arXiv consolidation retains the arXiv ID and OA PDF after DOI resolution',
     return Response.json({
       message: { title: ['Journal title'], type: 'journal-article' },
     });
-  };
+  });
   expect(await consolidateMetadata(local, lookup)).toMatchObject({
     upgraded: true,
     provider: 'crossref',
@@ -1067,7 +1150,7 @@ test('section text extends the highlight link without changing Markdown updates'
     text: 'A quotation',
     createdAt: '2026-11-20T12:00:00Z',
     updatedAt: '2026-11-20T12:00:00Z',
-  };
+  } satisfies SourceHighlight;
   const withSection = { ...highlight, section: ' Methods\n [Analysis] ' };
   const link = '[p. 2](ziegel://source/paper?hl=h)';
   expect(formatHighlightBlock(highlight)).toBe(`> A quotation\n\n${link}`);
@@ -1090,6 +1173,7 @@ test('section text extends the highlight link without changing Markdown updates'
 
 test('noscoBibItemToSourceFields extracts CoRR arXiv IDs from raw citations', () => {
   const withCorr = noscoBibItemToSourceFields({
+    schema_version: 2,
     title: 'Few-shot natural language generation for task-oriented dialog',
     raw_citation:
       'Baolin Peng et al. 2020. Few-shot natural language generation for task-oriented dialog. CoRR, abs/2002.12328.',
@@ -1127,7 +1211,7 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
       ],
       year: '1999',
     },
-    async (url) => {
+    mockHttp(async (url) => {
       if (String(url).startsWith('https://api.openalex.org/')) {
         return Response.json({
           results: [
@@ -1154,7 +1238,7 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
         });
       }
       return Response.json({ message: { items: [] } });
-    },
+    }),
   );
   expect(consolidated.upgraded).toBe(true);
   expect(consolidated.pdfUrl).toBe('https://www.nber.org/chapters/c8024.pdf');
@@ -1163,7 +1247,7 @@ test('firstAuthorMatches handles compact uppercase initials and openAlexMetadata
 test('semantic search weights rare query terms above stopwords, anchors snippets on rare terms, and matches scan when pruning high-frequency postings', () => {
   const searchIndex = new SemanticSearchIndex();
   const sources = [];
-  const indices = {};
+  const indices: Record<string, SemanticPdfIndex> = {};
   // Create enough chunks containing common words to trigger posting-list skipping (limit=5).
   for (let i = 0; i < 40; i++) {
     const id = `paper-${i}`;

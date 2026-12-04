@@ -1,8 +1,8 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { markSize } from '@ziegel/ui/brand-mark';
 
-import { markSize, markSpans } from '../../../scripts/brand-mark';
+import { encodePng, markSpans } from '../../../scripts/brand-mark';
 
 const rgb = [0xc5, 0x5c, 0x46] as const;
 const samples = 8;
@@ -25,38 +25,11 @@ function rasterize(size: number): Float32Array {
   return coverage;
 }
 
-function crc32(buffer: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let i = 0; i < 8; i++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function chunk(type: string, data: Uint8Array): Uint8Array {
-  const buffer = new Uint8Array(12 + data.length);
-  const view = new DataView(buffer.buffer);
-  view.setUint32(0, data.length);
-  buffer.set(new TextEncoder().encode(type), 4);
-  buffer.set(data, 8);
-  view.setUint32(8 + data.length, crc32(buffer.subarray(4, 8 + data.length)));
-  return buffer;
-}
-
-function encodePng(
+function rgbaScanlines(
   size: number,
   coverage: Float32Array,
   opacity: number,
-): Blob {
-  const header = new Uint8Array(13);
-  const view = new DataView(header.buffer);
-  view.setUint32(0, size);
-  view.setUint32(4, size);
-  header.set([8, 6], 8); // 8 bits per channel, RGBA.
-
+): Uint8Array {
   // Each scanline starts with a zero byte for the PNG "None" filter.
   const stride = size * 4 + 1;
   const pixels = new Uint8Array(stride * size);
@@ -68,12 +41,7 @@ function encodePng(
     }
   }
 
-  return new Blob([
-    Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
-    chunk('IHDR', header),
-    chunk('IDAT', deflateSync(pixels)),
-    chunk('IEND', new Uint8Array(0)),
-  ]);
+  return pixels;
 }
 
 export async function generateIcons(directory: string): Promise<void> {
@@ -84,11 +52,11 @@ export async function generateIcons(directory: string): Promise<void> {
       return [
         Bun.write(
           join(directory, `ziegel-${size}.png`),
-          encodePng(size, coverage, 1),
+          encodePng(size, rgbaScanlines(size, coverage, 1)),
         ),
         Bun.write(
           join(directory, `ziegel-dim-${size}.png`),
-          encodePng(size, coverage, 0.45),
+          encodePng(size, rgbaScanlines(size, coverage, 0.45)),
         ),
       ];
     }),

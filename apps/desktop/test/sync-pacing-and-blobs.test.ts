@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   decodeFrame,
@@ -12,9 +11,6 @@ import {
   routes,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
-import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
-import { SyncAuthStore } from '../src/main/sync/auth-store';
 import { ProjectBlobs } from '../src/main/sync/blobs';
 import {
   HttpBlobTransferAdapter,
@@ -22,24 +18,12 @@ import {
   SyncHttpError,
 } from '../src/main/sync/http-client';
 import { DiskSyncStorage } from '../src/main/sync/storage';
-import { SyncService } from '../src/main/sync/sync-service';
 
-const tempDirs: string[] = [];
+import { createSyncHarness } from './helpers/sync-harness';
+import { trackTempDirs } from './helpers/temp-dir';
+
+const { makeTempDir, removeTempDirs } = trackTempDirs();
 const cleanups: Array<() => Promise<void> | void> = [];
-
-async function makeTempDir(prefix: string) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-function makeAuthStore(registryDir: string) {
-  return new SyncAuthStore(registryDir, {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => Buffer.from(value, 'utf8'),
-    decryptString: (value) => value.toString('utf8'),
-  });
-}
 
 async function until(predicate: () => boolean, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -52,10 +36,7 @@ afterEach(async () => {
     const cleanup = cleanups.pop();
     if (cleanup) await cleanup();
   }
-  while (tempDirs.length) {
-    const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
+  await removeTempDirs();
 });
 
 describe('desktop sync priority-first catch-up pacing', () => {
@@ -147,26 +128,16 @@ describe('desktop sync priority-first catch-up pacing', () => {
     cleanups.push(() => server.stop(true));
 
     const endpoint = `http://127.0.0.1:${server.port}`;
-    const manager = new ProjectManager({
+    const { manager, authStore, sync } = createSyncHarness(
       registryDir,
-      getProjectsDir: () => projectsDir,
-    });
-    const settings = new SettingsStore(registryDir);
-    const authStore = makeAuthStore(registryDir);
+      projectsDir,
+      { endpointOverride: endpoint },
+    );
     await authStore.save({
       endpointUrl: endpoint,
       token: 'pace-token',
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       user: { id: 'u1', email: 'ada@example.com', name: 'Ada' },
-    });
-    const sync = new SyncService({
-      manager,
-      settings,
-      authStore,
-      getProjectsDir: () => projectsDir,
-      openExternal: async () => {},
-      appVersion: '0.1.0',
-      endpointOverride: endpoint,
     });
     cleanups.push(() => sync.dispose());
 
