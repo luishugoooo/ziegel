@@ -13,6 +13,24 @@ export class TextCrdtDoc extends SyncDocument {
   readonly text = this.loro.getText('text');
   readonly meta = this.loro.getMap('meta');
 
+  override import(bytes: Uint8Array): void {
+    this.importWithNormalization(bytes);
+  }
+
+  importWithNormalization(bytes: Uint8Array): Uint8Array | undefined {
+    super.import(bytes);
+    const content = this.text.toString();
+    const normalized = normalizeSyncText(content);
+    if (content === normalized) return;
+    const before = this.versionVector();
+    try {
+      this.text.update(normalized);
+      return this.exportUpdates(before);
+    } finally {
+      before.free();
+    }
+  }
+
   /** Marks an empty newly created document so it produces a durable Loro op/snapshot. */
   markInitialized(): void {
     if (this.meta.get('created') !== true) this.meta.set('created', true);
@@ -21,9 +39,10 @@ export class TextCrdtDoc extends SyncDocument {
 
 function applyEdit(text: LoroText, edit: HighlightMarkdownEdit): void {
   const { start, end } = edit;
-  if (text.slice(start, end) === edit.text) return;
+  const replacement = normalizeSyncText(edit.text);
+  if (text.slice(start, end) === replacement) return;
   if (end > start) text.delete(start, end - start);
-  if (edit.text) text.insert(start, edit.text);
+  if (replacement) text.insert(start, replacement);
 }
 
 export function spliceHighlightInTextDoc(
@@ -49,7 +68,11 @@ export function removeHighlightInTextDoc(
   if (edit) applyEdit(doc.text, edit);
 }
 
+export function normalizeSyncText(content: string): string {
+  return content.replace(/\r\n?/g, '\n');
+}
+
 export function applyTextDiffToLoroText(text: LoroText, next: string): void {
   // Loro's WASM implementation applies a Myers character diff to the container.
-  text.update(next);
+  text.update(normalizeSyncText(next));
 }

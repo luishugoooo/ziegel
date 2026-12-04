@@ -404,19 +404,45 @@ export function rectStyle({ x, y, width, height }: HighlightRect) {
   return `left:${x * 100}%;top:${y * 100}%;width:${width * 100}%;height:${height * 100}%`;
 }
 
+const nearObservers = new Map<
+  Element | null,
+  {
+    observer: IntersectionObserver;
+    callbacks: Map<Element, (visible: boolean) => void>;
+  }
+>();
+
 export function observeNear(
   node: HTMLElement,
   callback: (visible: boolean) => void,
 ) {
-  const observer = new IntersectionObserver(
-    ([entry]) => callback(entry.isIntersecting),
-    {
-      root: node.closest('[data-pdf-scroll]'),
-      rootMargin: '600px 0px',
-    },
-  );
+  const root = node.closest('[data-pdf-scroll]');
+  let group = nearObservers.get(root);
+  if (!group) {
+    const callbacks = new Map<Element, (visible: boolean) => void>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries)
+          callbacks.get(entry.target)?.(entry.isIntersecting);
+      },
+      { root, rootMargin: '600px 0px' },
+    );
+    group = { observer, callbacks };
+    nearObservers.set(root, group);
+  }
+
+  const { observer, callbacks } = group;
+  callbacks.set(node, callback);
   observer.observe(node);
-  return { destroy: () => observer.disconnect() };
+  return {
+    destroy() {
+      observer.unobserve(node);
+      callbacks.delete(node);
+      if (callbacks.size) return;
+      observer.disconnect();
+      nearObservers.delete(root);
+    },
+  };
 }
 
 export interface FindHit {

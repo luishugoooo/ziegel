@@ -1,42 +1,15 @@
 <script lang="ts">
-  import type { HighlightColor, SourceHighlight, SourceItem } from '@ziegel/shared';
-  import {
-    ArrowUpRight,
-    Check,
-    ChevronDown,
-    ChevronLeft,
-    ChevronRight,
-    ChevronUp,
-    CircleCheck,
-    Copy,
-    Ellipsis,
-    Globe,
-    Highlighter,
-    ListTree,
-    MessageSquare,
-    MessageSquarePlus,
-    Minus,
-    NotebookText,
-    PanelLeft,
-    Plus,
-    Quote,
-    Redo2,
-    Search,
-    Trash2,
-    Undo2,
-    X,
-  } from 'lucide-svelte';
+  import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+  import { ChevronLeft, ChevronRight, Globe, Minus, Plus } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
-  import {
-    computeSnapshotScrollMetrics,
-    startAutoReadTracking,
-  } from '../../lib/auto-read';
+  import { computeSnapshotScrollMetrics, type AutoReadSample } from '../../lib/auto-read';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
-  import type { HighlightInput, ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
-  import { formatShortcut } from '../../lib/platform';
+  import type { ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import { theme } from '../../lib/stores/theme.svelte';
   import { colors } from '../pdf/pdf-model';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from './ReaderShell.svelte';
+  import { createHighlightController, type ReaderAnchor } from './highlights.svelte';
   import { applyHighlightMarks, buildCanonicalTextMap, captureSelectionAnchor, clearHighlightMarks, resolveTextQuoteAnchor } from './dom-anchoring';
 
   interface Props {
@@ -50,83 +23,16 @@
   }
 
   let { source, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onShortcut }: Props = $props();
-  type Change = { before?: SourceHighlight; after?: SourceHighlight };
-  type Selection = NonNullable<ReturnType<typeof captureSelectionAnchor>>;
-  type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
-  type Popup = { anchor: ReaderAnchor; selection?: Selection; highlight?: SourceHighlight };
   type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; position?: { x: number; y: number }; nonce: number };
 
-  const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40';
-  const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent disabled:opacity-40';
-  const modes = ['paper', 'sepia', 'night'] as const;
-  const palettes = {
-    paper: {
-      paper: '#fbf9f5',
-      surface: '#f3efe8',
-      border: '#e5dfd5',
-      ink: '#251c16',
-      muted: '#6c6258',
-      link: '#96402b',
-      selection: 'rgba(167, 68, 48, 0.16)',
-      hlInk: '#251c16',
-      amber: 'rgba(240, 180, 60, 0.36)',
-      ziegel: 'rgba(226, 104, 84, 0.28)',
-      sage: 'rgba(120, 170, 105, 0.32)',
-      slate: 'rgba(96, 140, 190, 0.30)',
-      amberStrong: 'rgba(240, 180, 60, 0.68)',
-      ziegelStrong: 'rgba(226, 104, 84, 0.54)',
-      sageStrong: 'rgba(120, 170, 105, 0.58)',
-      slateStrong: 'rgba(96, 140, 190, 0.56)',
-      ring: 'rgba(150, 64, 43, 0.45)',
-    },
-    sepia: {
-      paper: '#f4ead8',
-      surface: '#ebdec6',
-      border: '#dccdb2',
-      ink: '#3a2b1d',
-      muted: '#74604a',
-      link: '#8c3d28',
-      selection: 'rgba(140, 61, 40, 0.18)',
-      hlInk: '#3a2b1d',
-      amber: 'rgba(232, 168, 48, 0.38)',
-      ziegel: 'rgba(218, 98, 76, 0.30)',
-      sage: 'rgba(112, 160, 96, 0.34)',
-      slate: 'rgba(92, 134, 180, 0.32)',
-      amberStrong: 'rgba(232, 168, 48, 0.68)',
-      ziegelStrong: 'rgba(218, 98, 76, 0.56)',
-      sageStrong: 'rgba(112, 160, 96, 0.60)',
-      slateStrong: 'rgba(92, 134, 180, 0.56)',
-      ring: 'rgba(140, 61, 40, 0.45)',
-    },
-    night: {
-      paper: '#1f1b18',
-      surface: '#282320',
-      border: '#3a332d',
-      ink: '#e7e0d6',
-      muted: '#a4988b',
-      link: '#df8c76',
-      selection: 'rgba(223, 140, 118, 0.28)',
-      hlInk: '#f4eee6',
-      amber: 'rgba(235, 179, 83, 0.30)',
-      ziegel: 'rgba(232, 122, 101, 0.30)',
-      sage: 'rgba(144, 184, 136, 0.28)',
-      slate: 'rgba(128, 170, 206, 0.30)',
-      amberStrong: 'rgba(235, 179, 83, 0.56)',
-      ziegelStrong: 'rgba(232, 122, 101, 0.56)',
-      sageStrong: 'rgba(144, 184, 136, 0.52)',
-      slateStrong: 'rgba(128, 170, 206, 0.55)',
-      ring: 'rgba(223, 140, 118, 0.55)',
-    },
-  };
-
-  let root: HTMLDivElement;
+  let shell: ReturnType<typeof ReaderShell> | undefined;
+  let root = $state<HTMLDivElement>();
+  let palette = $state<HTMLSpanElement>();
   let frame = $state<HTMLIFrameElement>();
   let frameDoc = $state.raw<Document>();
   let style = $state.raw<HTMLStyleElement>();
   let readerWidth = $state(0);
   let readerHeight = $state(0);
-  let popupWidth = $state(0);
-  let popupHeight = $state(0);
 
   // Derive primitive identifiers so highlight updates never reload the iframe.
   let sourceId = $derived(source.id);
@@ -155,74 +61,27 @@
   let manifestError = $state(false);
   let retry = $state(0);
 
-  let panel = $state(false);
-  let tab = $state<'annotations' | 'outline'>('annotations');
-  let mode = $state<(typeof modes)[number]>('paper');
+  let mode = $state<ReaderMode>('paper');
   let zoom = $state(typeof savedPosition.zoom === 'number' && Number.isFinite(savedPosition.zoom)
     ? Math.max(70, Math.min(200, savedPosition.zoom)) : 100);
 
   let findOpen = $state(false);
-  let findInput = $state<HTMLInputElement>();
   let query = $state('');
   let searching = $state(false);
   let hits = $state.raw<ReaderSearchHit[]>([]);
   let hitIndex = $state(0);
   let activeHit = $derived(findOpen ? hits[hitIndex] : undefined);
 
-  let color = $state<HighlightColor>('amber');
-  let autoHighlight = $state(false);
-  let popup = $state.raw<Popup>();
-  let composer = $state(false);
-  let annotation = $state('');
-  let commentInput = $state<HTMLTextAreaElement>();
-  let busy = $state(false);
-  let undo = $state.raw<Change[]>([]);
-  let redo = $state.raw<Change[]>([]);
-
-  // Optimistic highlight edits mirror PdfReader so marks appear immediately without reloading.
-  let edits = $state.raw(new Map<string, SourceHighlight | null>());
-  let highlights = $derived.by(() => {
-    const result = new Map(source.highlights.map((highlight) => [highlight.id, highlight]));
-    for (const [id, highlight] of edits) {
-      if (highlight?.sourceId === sourceId) result.set(id, highlight);
-      else if (highlight === null) result.delete(id);
-    }
-    return [...result.values()];
-  });
-
-  // Track active pointer drag inside the iframe so the menu never appears while selecting.
   let selecting = false;
-  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
-
-  $effect(() => {
-    const current = new Map(source.highlights.map((entry) => [entry.id, entry]));
-    const id = sourceId;
-    for (const [key, value] of edits) {
-      const authoritative = current.get(key);
-      const synced = value && authoritative && (
-        authoritative.updatedAt > value.updatedAt ||
-        (authoritative.updatedAt === value.updatedAt &&
-          authoritative.color === value.color && authoritative.annotation === value.annotation)
-      );
-      if (value === null ? !authoritative : value.sourceId !== id || synced) {
-        const next = new Map(edits);
-        next.delete(key);
-        edits = next;
-      }
-    }
+  const controller = createHighlightController({
+    source: () => source,
+    isCurrent,
+    clearSelection: () => frameDoc?.getSelection()?.removeAllRanges(),
+    focusContent: () => frame?.focus({ preventScroll: true }),
+    notify: (message) => workbench.notify(message, 'error'),
   });
-
-  $effect(() => {
-    const latest = highlights;
-    untrack(() => {
-      if (!popup?.highlight || composer) return;
-      const updated = latest.find((entry) => entry.id === popup?.highlight?.id);
-      if (!updated || !isCurrent(updated)) dismiss();
-      else if (updated !== popup.highlight) {
-        popup = { ...popup, highlight: updated };
-      }
-    });
-  });
+  const highlights = $derived(controller.highlights);
+  const { dismiss } = controller;
 
   $effect(() => {
     const id = sourceId;
@@ -262,7 +121,24 @@
   $effect(() => {
     const stylesheet = style;
     if (!stylesheet) return;
-    const p = palettes[mode];
+    if (!palette) return;
+    const matchesTheme = mode === (theme.dark ? 'night' : 'paper');
+    const tokens = getComputedStyle(matchesTheme ? document.documentElement : palette);
+    const token = (name: string) => tokens.getPropertyValue(name).trim();
+    const p = {
+      paper: token('--reader-paper') || token('--background'),
+      surface: token('--muted'),
+      border: token('--border'),
+      ink: token('--foreground'),
+      muted: token('--muted-foreground'),
+      link: token('--ziegel-link'),
+      selection: token('--ziegel-selection'),
+      ring: token('--ring'),
+    };
+    const markStyles = colors.map((color) => {
+      const fill = `color-mix(in oklch, ${token(`--hl-${color}`)} 38%, transparent)`;
+      return `mark[data-ziegel-color="${color}"] { background: ${fill} !important; }`;
+    }).join('\n');
     stylesheet.textContent = `
       :root {
         color-scheme: ${mode === 'night' ? 'dark' : 'light'};
@@ -453,30 +329,19 @@
 
       /* Highlights: always readable foreground contrast, matching PDF reader palette */
       mark[data-ziegel-hl] {
-        color: ${p.hlInk} !important;
+        color: ${p.ink} !important;
         cursor: pointer;
         border-radius: 2px;
         padding: 0.04em 0;
         box-decoration-break: clone;
         -webkit-box-decoration-break: clone;
+        --hl-ring: ${p.ring};
       }
       mark[data-ziegel-hl]:hover {
         box-shadow: 0 0 0 1px ${p.ring};
       }
-      mark[data-ziegel-color="amber"] { background: ${p.amber} !important; --hl-fill: ${p.amber}; --hl-strong: ${p.amberStrong}; }
-      mark[data-ziegel-color="ziegel"] { background: ${p.ziegel} !important; --hl-fill: ${p.ziegel}; --hl-strong: ${p.ziegelStrong}; }
-      mark[data-ziegel-color="sage"] { background: ${p.sage} !important; --hl-fill: ${p.sage}; --hl-strong: ${p.sageStrong}; }
-      mark[data-ziegel-color="slate"] { background: ${p.slate} !important; --hl-fill: ${p.slate}; --hl-strong: ${p.slateStrong}; }
+      ${markStyles}
       mark[data-ziegel-active] { box-shadow: 0 0 0 1px ${p.ring}; }
-      mark[data-ziegel-pulse] { animation: ziegel-hl-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
-      @keyframes ziegel-hl-pulse {
-        0% { background: var(--hl-strong, ${p.amberStrong}) !important; box-shadow: 0 0 0 0 ${p.ring}; }
-        40% { box-shadow: 0 0 0 3px transparent; }
-        100% { background: var(--hl-fill, ${p.amber}) !important; box-shadow: 0 0 0 0 transparent; }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        mark[data-ziegel-pulse] { animation: none; }
-      }
     `;
   });
 
@@ -566,9 +431,12 @@
         visibleMark?.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
         for (const mark of marks) {
           mark.setAttribute('data-ziegel-active', '');
-          mark.removeAttribute('data-ziegel-pulse');
-          void mark.offsetWidth;
-          mark.setAttribute('data-ziegel-pulse', '');
+          if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            mark.animate([
+              { boxShadow: '0 0 0 2px var(--hl-ring)' },
+              { boxShadow: '0 0 0 4px transparent' },
+            ], { duration: 700, iterations: 2 });
+          }
         }
         if (!visibleMark && next.highlightId) workbench.notify('Highlight location unavailable', 'info');
       } else if (next.fragment) {
@@ -621,7 +489,7 @@
   let viewportMeasured = false;
   $effect(() => {
     const measured = Math.min(readerWidth, readerHeight) > 0;
-    if (viewportMeasured && !untrack(() => composer)) dismiss();
+    if (viewportMeasured && !untrack(() => controller.composer)) dismiss();
     viewportMeasured = measured;
   });
 
@@ -629,18 +497,12 @@
     return highlight.attachmentSha256 === sha && highlight.anchor.kind === attachmentKind;
   }
 
-  function dismiss() {
-    popup = undefined;
-    composer = false;
-  }
-
   function navigate(next: Omit<Location, 'nonce'>) {
     if (!Number.isInteger(next.sectionIndex) || next.sectionIndex < 0 ||
       (manifest && next.sectionIndex >= manifest.sectionCount)) return;
     dismiss();
     frameDoc?.getSelection()?.removeAllRanges();
-    for (const mark of frameDoc?.querySelectorAll('mark[data-ziegel-pulse]') ?? []) {
-      mark.removeAttribute('data-ziegel-pulse');
+    for (const mark of frameDoc?.querySelectorAll('mark[data-ziegel-active]') ?? []) {
       mark.removeAttribute('data-ziegel-active');
     }
     destination = { ...next, nonce: ++navSeq };
@@ -674,27 +536,30 @@
     return endRect ? frameAnchor(endRect) : undefined;
   }
 
-  function inspectSelection(delay = 80) {
-    clearTimeout(selectionTimer);
-    selectionTimer = setTimeout(() => {
-      const doc = frameDoc;
-      if (!doc || selecting || composer) return;
-      const selection = captureSelectionAnchor(doc);
-      const anchor = selection ? selectionEndAnchor(doc) : undefined;
-      if (selection && anchor) {
-        composer = false;
-        popup = { selection, anchor };
-        if (autoHighlight) void save(color);
-      } else if (popup?.selection) {
-        dismiss();
-      }
-    }, delay);
+  function inspectSelection() {
+    const doc = frameDoc;
+    const section = content;
+    if (!doc || !section || selecting || controller.composer || controller.busy) return;
+    const selection = captureSelectionAnchor(doc);
+    const anchor = selection ? selectionEndAnchor(doc) : undefined;
+    if (selection && anchor) {
+      const { quote, text, section: heading } = selection;
+      controller.select({
+        attachmentSha256: sha,
+        anchor: epub
+          ? { kind: 'epub', sectionIndex: section.sectionIndex, spineHref: section.href, quote }
+          : { kind: 'snapshot', sectionIndex: 0, quote },
+        text,
+        section: heading,
+      }, anchor);
+    } else if (controller.popup?.selection) dismiss();
   }
 
   function finishPointerSelection() {
     if (!selecting) return;
     selecting = false;
-    inspectSelection(80);
+    const doc = frameDoc;
+    queueMicrotask(() => { if (doc === frameDoc) inspectSelection(); });
   }
 
   $effect(() => {
@@ -706,38 +571,26 @@
       focusPane();
       if (event.button !== 0) return;
       selecting = true;
-      clearTimeout(selectionTimer);
-      if (composer) saveComment();
-      if (popup) dismiss();
+      controller.saveComment();
+      dismiss();
     }
 
     function onFrameSelectionChange() {
-      if (selecting || composer) return;
-      const sel = doc!.getSelection();
-      if ((!sel?.rangeCount || sel.isCollapsed) && popup?.selection) {
-        dismiss();
-      }
-    }
-
-    function onFrameKeyUp(event: KeyboardEvent) {
-      if (selecting || composer) return;
-      const mod = event.metaKey || event.ctrlKey;
-      if (
-        event.shiftKey ||
-        event.key === 'Shift' ||
-        (mod && event.key.toLowerCase() === 'a')
-      ) {
-        inspectSelection(120);
-      }
+      inspectSelection();
     }
 
     function onFrameKeyDown(event: KeyboardEvent) {
-      keydown(event, true);
+      const target = event.target as HTMLElement | null;
+      const link = target?.closest?.<HTMLElement>('a[role="link"]');
+      if (event.key === 'Enter' && link) {
+        event.preventDefault();
+        link.click();
+      } else shell?.handleKey(event, true);
     }
 
     function onFrameScroll() {
       if (doc === frameDoc) savePosition();
-      if (!composer) dismiss();
+      if (!controller.composer) dismiss();
     }
 
     doc.addEventListener('selectionchange', onFrameSelectionChange);
@@ -748,11 +601,8 @@
     doc.addEventListener('click', frameClick);
     if (frameWin) frameWin.addEventListener('keydown', onFrameKeyDown);
     else doc.addEventListener('keydown', onFrameKeyDown);
-    doc.addEventListener('keyup', onFrameKeyUp);
     doc.addEventListener('scroll', onFrameScroll);
-    frameWin?.addEventListener('scroll', onFrameScroll);
     return () => {
-      clearTimeout(selectionTimer);
       selecting = false;
       doc.removeEventListener('selectionchange', onFrameSelectionChange);
       doc.removeEventListener('focusin', focusPane);
@@ -762,70 +612,42 @@
       doc.removeEventListener('click', frameClick);
       if (frameWin) frameWin.removeEventListener('keydown', onFrameKeyDown);
       else doc.removeEventListener('keydown', onFrameKeyDown);
-      doc.removeEventListener('keyup', onFrameKeyUp);
       doc.removeEventListener('scroll', onFrameScroll);
-      frameWin?.removeEventListener('scroll', onFrameScroll);
     };
   });
 
-  let isRead = $derived(workbench.isSourceRead(source));
-
-  $effect(() => {
-    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
-    const alreadyRead = isRead;
-    const id = sourceId;
-    const currentSha = sha;
-    const isEpub = epub;
-    const currentManifest = manifest;
+  function tracking() {
     const doc = frameDoc;
-    const projectId = workbench.snapshot?.project.meta.id;
-    const readerKey = workbench.readUserKey;
-    void workbench.readOverrideSeq;
-    if (!enabled || alreadyRead || !projectId || !readerKey || !doc || !currentManifest) return;
-
+    const currentManifest = manifest;
+    if (!doc || !currentManifest) return;
     const frameWin = doc.defaultView;
-    return startAutoReadTracking({
-      kind: isEpub ? 'epub' : 'snapshot',
-      projectId,
-      readerKey,
-      sourceId: id,
-      sha: currentSha,
-      targets: [root, doc],
-      scrollTargets: [doc, frameWin],
-      selectionTargets: [doc],
-      isActive: () =>
-        document.visibilityState === 'visible' &&
-        (document.hasFocus() || Boolean(doc.hasFocus())) &&
-        workbench.focusedPane.activeId === `reader:${id}` &&
-        Boolean(root && !root.closest('[hidden]') && root.offsetParent !== null),
-      sample: () => {
-        if (isEpub) {
-          const currentSection = untrack(() => sectionIndex);
+    const kind = epub ? 'epub' as const : 'snapshot' as const;
+    return {
+      kind,
+      frame: doc,
+      scrollTargets: [doc],
+      sample: (): AutoReadSample => {
+        if (kind === 'epub') {
           return {
-            unit: currentSection,
-            progress: currentSection,
-            metrics: { kind: 'epub', sectionCount: currentManifest.sectionCount },
+            unit: sectionIndex,
+            progress: sectionIndex,
+            metrics: { kind, sectionCount: currentManifest.sectionCount },
           };
         }
         const scrollEl = doc.scrollingElement ?? doc.documentElement;
-        const scrollY = frameWin?.scrollY ?? scrollEl?.scrollTop ?? 0;
-        const scrollHeight = scrollEl?.scrollHeight ?? 0;
-        const viewportHeight = frameWin?.innerHeight ?? frame?.clientHeight ?? 0;
-        const { bucketCount, currentBucket, scrollFraction } =
-          computeSnapshotScrollMetrics(scrollY, scrollHeight, viewportHeight);
+        const { bucketCount, currentBucket, scrollFraction } = computeSnapshotScrollMetrics(
+          frameWin?.scrollY ?? scrollEl?.scrollTop ?? 0,
+          scrollEl?.scrollHeight ?? 0,
+          frameWin?.innerHeight ?? frame?.clientHeight ?? 0,
+        );
         return {
           unit: currentBucket,
           progress: scrollFraction,
-          metrics: {
-            kind: 'snapshot',
-            bucketCount,
-            textLength: untrack(() => content?.canonicalText.length ?? 0),
-          },
+          metrics: { kind, bucketCount, textLength: content?.canonicalText.length ?? 0 },
         };
       },
-      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
-    });
-  });
+    };
+  }
 
   function focusPane() {
     const pane = workbench.panes.find((item) => item.activeId === `reader:${sourceId}`);
@@ -834,19 +656,15 @@
 
   function frameAnchor(rect: DOMRectReadOnly): ReaderAnchor {
     const frameBounds = frame?.getBoundingClientRect();
-    const rootBounds = root.getBoundingClientRect();
-    const offsetX = (frameBounds?.left ?? 0) - rootBounds.left;
-    const offsetY = (frameBounds?.top ?? 0) - rootBounds.top;
+    const rootBounds = root?.getBoundingClientRect();
+    const offsetX = (frameBounds?.left ?? 0) - (rootBounds?.left ?? 0);
+    const offsetY = (frameBounds?.top ?? 0) - (rootBounds?.top ?? 0);
     return {
       left: offsetX + rect.left,
       right: offsetX + rect.right,
       top: offsetY + rect.top,
       bottom: offsetY + rect.bottom,
     };
-  }
-
-  function clampOverlay(position: number, available: number, size: number) {
-    return Math.max(8, Math.min(position, available - size - 8));
   }
 
   function openUrl(value: string) {
@@ -860,12 +678,6 @@
     }
   }
 
-  function openHighlight(highlight: SourceHighlight, anchor: ReaderAnchor) {
-    frameDoc?.getSelection()?.removeAllRanges();
-    composer = false;
-    popup = { highlight, anchor };
-  }
-
   function frameClick(event: MouseEvent) {
     const target = event.target as Element | null;
     if (!target?.closest) return;
@@ -876,8 +688,7 @@
       ?? target.closest<HTMLElement>('mark[data-ziegel-hl]');
     const highlight = mark && highlights.find(({ id }) => id === mark.dataset.ziegelHl);
     if (highlight && mark) {
-      clearTimeout(selectionTimer);
-      openHighlight(highlight, frameAnchor(mark.getBoundingClientRect()));
+      controller.show(highlight, frameAnchor(mark.getBoundingClientRect()));
       return;
     }
     dismiss();
@@ -895,25 +706,8 @@
     if (index !== undefined) navigate({ sectionIndex: index, fragment });
   }
 
-  function toggleLinkedNote() {
-    const noteId = source.notePath && `note:${source.notePath}`;
-    const sibling = noteId && workbench.panes.find(({ activeId }) => activeId === noteId);
-    if (sibling && linkedNoteOpen) void workbench.closeTab(sibling.id, noteId);
-    else onOpenLinkedNote(sourceId);
-  }
-
-  function toggleFind(open = !findOpen) {
-    findOpen = open;
-    if (open) void tick().then(() => {
-      findInput?.focus();
-      findInput?.select();
-    });
-    else frame?.focus({ preventScroll: true });
-  }
-
   export function openFind() {
-    toggleFind(true);
-    return true;
+    return shell?.openFind() ?? false;
   }
 
   function stepHit(direction: number) {
@@ -923,221 +717,12 @@
     navigate({ sectionIndex: hit.sectionIndex, hit });
   }
 
-  function keydown(event: KeyboardEvent, inFrame: boolean) {
-    if (!inFrame && (root?.closest('[hidden]') ||
-      workbench.panes.find(({ id }) => id === workbench.focusedPaneId)?.activeId !== `reader:${sourceId}`)) return;
-    const modifier = event.metaKey || event.ctrlKey;
-    const key = event.key.toLowerCase();
-    const target = event.target as HTMLElement | null;
-    const inEditable = Boolean(target?.isContentEditable || target?.closest?.('input, textarea, select'));
-
-    if (inFrame && key === 'enter') {
-      target?.closest<HTMLElement>('a[role="link"]')?.click();
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (popup) {
-        event.preventDefault();
-        if (composer) {
-          composer = false;
-          frame?.focus({ preventScroll: true });
-        } else {
-          frameDoc?.getSelection()?.removeAllRanges();
-          dismiss();
-        }
-      } else if (findOpen) {
-        event.preventDefault();
-        toggleFind(false);
-      }
-      return;
-    }
-    if (modifier && !event.altKey && !composer && !inEditable) {
-      const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
-        : key === 'y' && event.ctrlKey && !event.shiftKey ? 'redo'
-        : undefined;
-      if (direction && (direction === 'undo' ? undo : redo).length) {
-        event.preventDefault();
-        event.stopPropagation();
-        void replay(direction);
-        return;
-      }
-    }
-    if (inFrame) {
-      onShortcut?.(event);
-      if (event.defaultPrevented) return;
-    }
-    if (composer || modifier || event.altKey || inEditable) return;
-    const selected = colors[Number(event.key) - 1];
-    if (popup) {
-      if (selected) {
-        event.preventDefault();
-        void save(selected);
-      } else if (key === 'c') {
-        event.preventDefault();
-        editComment();
-      }
-    }
-  }
-
-  function record(change: Change) {
-    undo = [...undo, change];
-    redo = [];
-  }
-
-  async function save(selected: HighlightColor, comment?: string) {
-    const current = popup;
-    const section = content;
-    if (!current || !section || busy) return;
-    const before = current.highlight;
-    const selection = current.selection;
-    if (comment === undefined) color = selected;
-    if (before && before.color === selected && (comment === undefined || (before.annotation ?? '') === comment)) {
-      composer = false;
-      return;
-    }
-    const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
-    const id = sourceId;
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
-    try {
-      let after: SourceHighlight;
-      if (before) {
-        after = await window.ziegel.highlights.update(id, before.id, changes);
-      } else if (selection) {
-        const { quote, text, section: heading } = selection;
-        const anchor: HighlightInput['anchor'] = epub
-          ? { kind: 'epub', sectionIndex: section.sectionIndex, spineHref: section.href, quote }
-          : { kind: 'snapshot', sectionIndex: 0, quote };
-        after = await window.ziegel.highlights.add(id, { attachmentSha256: sha, anchor, text, section: heading, ...changes });
-      } else return;
-      if (sourceId !== id) return;
-      edits = new Map(edits).set(after.id, after);
-      record({ before, after });
-      frameDoc?.getSelection()?.removeAllRanges();
-      if (popup === current) {
-        openHighlight(after, current.anchor);
-      }
-    } catch {
-      workbench.notify('Could not save the highlight.', 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function remove() {
-    const current = popup;
-    const before = current?.highlight;
-    if (!before || busy) return;
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: before.sourceId });
-    try {
-      await window.ziegel.highlights.delete(before.sourceId, before.id);
-      if (sourceId !== before.sourceId) return;
-      edits = new Map(edits).set(before.id, null);
-      record({ before });
-      if (popup === current) dismiss();
-    } catch {
-      workbench.notify('Could not delete the highlight.', 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function replay(direction: 'undo' | 'redo') {
-    const history = direction === 'undo' ? undo : redo;
-    const change = history.at(-1);
-    if (busy || composer || !change) return;
-    const [from, to] = direction === 'undo' ? [change.after, change.before] : [change.before, change.after];
-    const id = sourceId;
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
-    clearTimeout(selectionTimer);
-    frameDoc?.getSelection()?.removeAllRanges();
-    dismiss();
-    try {
-      if (to) {
-        const { id: highlightId, createdAt, attachmentSha256, anchor, text, section, color: hlColor, annotation: hlAnnotation, author } = to;
-        const restored = from
-          ? await window.ziegel.highlights.update(id, highlightId, { color: hlColor, annotation: hlAnnotation ?? '' })
-          : await window.ziegel.highlights.add(
-              id,
-              { attachmentSha256, anchor, text, section, color: hlColor, annotation: hlAnnotation, ...(author ? { author } : {}) },
-              { id: highlightId, createdAt },
-            );
-        if (sourceId !== id) return;
-        edits = new Map(edits).set(highlightId, restored);
-      } else if (from) {
-        await window.ziegel.highlights.delete(id, from.id);
-        if (sourceId !== id) return;
-        edits = new Map(edits).set(from.id, null);
-      }
-      if (direction === 'undo') {
-        undo = undo.slice(0, -1);
-        redo = [...redo, change];
-      } else {
-        redo = redo.slice(0, -1);
-        undo = [...undo, change];
-      }
-    } catch {
-      workbench.notify(`Could not ${direction} the highlight change.`, 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  function editComment() {
-    if (busy || !popup) return;
-    annotation = popup.highlight?.annotation ?? '';
-    composer = true;
-    void tick().then(() => commentInput?.focus());
-  }
-
-  function saveComment() {
-    if (!composer || busy || !popup) return;
-    const trimmed = annotation.trim();
-    if (!popup.highlight && !trimmed) {
-      composer = false;
-      return;
-    }
-    if (popup.highlight && trimmed === (popup.highlight.annotation ?? '').trim()) {
-      composer = false;
-      return;
-    }
-    void save(popup.highlight?.color ?? color, trimmed);
-  }
-
-  async function writeClipboard(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      frameDoc?.getSelection()?.removeAllRanges();
-      dismiss();
-    } catch {
-      workbench.notify('Could not copy to the clipboard.', 'error');
-    }
-  }
-
-  function popupText(): string {
-    return popup?.highlight?.text ?? popup?.selection?.text ?? '';
-  }
-
-  function closeOutside(event: PointerEvent) {
-    if (!(event.target instanceof Node)) return;
-    const inPopup =
-      event.target instanceof Element &&
-      Boolean(event.target.closest('[data-dom-highlight-popup]'));
-    if (popup && !inPopup) {
-      if (composer) saveComment();
-      dismiss();
-    }
-  }
 </script>
 
 <svelte:window
-  onkeydown={(event) => keydown(event, false)}
-  onpointerdown={closeOutside}
   onpointerup={finishPointerSelection}
   onpointercancel={finishPointerSelection}
-  onresize={() => { if (!composer) dismiss(); }}
+  onresize={() => { if (!controller.composer) dismiss(); }}
 />
 
 {#snippet toc(items: ReaderTocItem[], depth: number)}
@@ -1154,23 +739,19 @@
   {/each}
 {/snippet}
 
-<div
-  class="reader relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
-  bind:this={root}
-  bind:clientWidth={readerWidth}
-  bind:clientHeight={readerHeight}
+<ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
+  bind:mode bind:findOpen bind:query {source} {controller}
+  {linkedNoteOpen} {onOpenLinkedNote} {onOpenSourceInspector} {onShortcut} {tracking}
+  findStatus={searching ? 'Searching…' : hits.length ? `${hitIndex + 1} / ${hits.length}` : query.trim() ? '0 / 0' : ''}
+  findCount={hits.length} onFindStep={stepHit} focusContent={() => frame?.focus({ preventScroll: true })}
+  options={source.url ? [{ label: 'Open original URL', action: () => openUrl(source.url!) }] : []}
+  annotationLocation={(highlight) => highlight.section}
+  onAnnotation={(highlight) => {
+    if (highlight.anchor.kind !== 'pdf') navigate({ sectionIndex: highlight.anchor.sectionIndex, highlightId: highlight.id });
+  }}
+  citation={() => `@${source.citekey}`}
 >
-  <div class="dom-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
-    <button
-      type="button"
-      class={icon}
-      title="Side panel"
-      aria-label="Side panel"
-      aria-pressed={panel}
-      class:bg-accent={panel}
-      onclick={() => { panel = !panel; }}
-    ><PanelLeft size={14} /></button>
-
+  {#snippet navigation()}
     <div class="flex min-w-0 items-center gap-0.5 text-xs tabular-nums">
       {#if epub}
         <button type="button" class={icon} title="Previous chapter" aria-label="Previous chapter" disabled={sectionIndex === 0} onclick={() => navigate({ sectionIndex: sectionIndex - 1 })}><ChevronLeft size={14} /></button>
@@ -1183,269 +764,44 @@
       <button type="button" class="{paneButton} shrink-0 px-1.5 tabular-nums" title="Reset font size" aria-label="Reset font size" onclick={() => { setZoom(100); }}>{zoom}%</button>
       <button type="button" class={icon} title="Increase font size" aria-label="Increase font size" disabled={zoom >= 200} onclick={() => { setZoom(zoom + 10); }}><Plus size={14} /></button>
     </div>
-
-    <div class="flex items-center gap-0.5">
-      {#each colors as swatch, index (swatch)}
+  {/snippet}
+  {#snippet outline()}
+    {#if manifest?.toc.length}
+      {@render toc(manifest.toc, 0)}
+    {:else if epub && manifest?.sections.length}
+      {#each manifest.sections as section (section.index)}
         <button
           type="button"
-          class="swatch-button grid size-5 place-items-center rounded-sm hover:bg-accent"
-          title={`${swatch} (${index + 1})`}
-          aria-label={`Select ${swatch}`}
-          aria-pressed={color === swatch}
-          onclick={() => { color = swatch; }}
-        >
-          <span class="swatch size-3" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
-        </button>
+          class="block w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-sidebar-accent/60"
+          class:bg-sidebar-accent={section.index === sectionIndex}
+          onclick={() => navigate({ sectionIndex: section.index })}
+        >{section.title ?? `Chapter ${section.index + 1}`}</button>
       {/each}
-      <button
-        type="button"
-        class={icon}
-        title="Highlight on select"
-        aria-label="Highlight on select"
-        aria-pressed={autoHighlight}
-        class:bg-accent={autoHighlight}
-        onclick={() => { autoHighlight = !autoHighlight; }}
-      ><Highlighter size={14} /></button>
-      <button
-        type="button"
-        class={icon}
-        title={`Undo highlight change (${formatShortcut('Z')})`}
-        aria-label="Undo highlight change"
-        disabled={busy || !undo.length}
-        onclick={() => void replay('undo')}
-      ><Undo2 size={14} /></button>
-      <button
-        type="button"
-        class={icon}
-        title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`}
-        aria-label="Redo highlight change"
-        disabled={busy || !redo.length}
-        onclick={() => void replay('redo')}
-      ><Redo2 size={14} /></button>
-      <button
-        type="button"
-        class={icon}
-        title={`Find (${formatShortcut('F')})`}
-        aria-label="Find"
-        aria-pressed={findOpen}
-        class:bg-accent={findOpen}
-        onclick={() => toggleFind()}
-      ><Search size={14} /></button>
-      <button
-        type="button"
-        class={icon}
-        title="Linked note"
-        aria-label="Linked note"
-        aria-pressed={linkedNoteOpen}
-        class:bg-accent={linkedNoteOpen}
-        onclick={toggleLinkedNote}
-      ><NotebookText size={14} /></button>
-      {#if workbench.canMarkSourceRead}
-        <button
-          type="button"
-          class={icon}
-          title={isRead ? 'Marked as read — click to mark as unread' : 'Mark as read'}
-          aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
-          aria-pressed={isRead}
-          class:bg-accent={isRead}
-          class:text-ziegel-success={isRead}
-          onclick={() => void workbench.setSourceRead(source.id, !isRead)}
-        ><CircleCheck size={14} /></button>
-      {/if}
-      <DropdownMenu
-        label="Reader options"
-        title="Reader options"
-        align="end"
-        class="reader-icon"
-        items={[
-          { label: 'Paper', icon: mode === 'paper' ? Check : undefined, action: () => { mode = 'paper'; } },
-          { label: 'Sepia', icon: mode === 'sepia' ? Check : undefined, action: () => { mode = 'sepia'; } },
-          { label: 'Night', icon: mode === 'night' ? Check : undefined, action: () => { mode = 'night'; } },
-          { separator: true },
-          ...(source.url ? [{ label: 'Open original URL', action: () => openUrl(source.url!) }] : []),
-          { label: 'Open externally', action: () => void workbench.run(() => window.ziegel.sources.openAttachmentExternal(sourceId)) },
-          { label: 'Reveal in folder', action: () => void workbench.run(() => window.ziegel.sources.revealAttachment(sourceId)) },
-          { label: 'Edit metadata', action: () => onOpenSourceInspector(sourceId) },
-        ]}
-      >
-        {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
-      </DropdownMenu>
-    </div>
-  </div>
-
-  {#if findOpen}
-    <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); stepHit(1); }}>
-      <input
-        bind:this={findInput}
-        bind:value={query}
-        class="ziegel-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs"
-        aria-label="Find in attachment"
-        placeholder="Find in attachment"
-        onkeydown={(event) => {
-          if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); stepHit(-1); }
-        }}
-      />
-      <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">
-        {searching ? 'Searching…' : hits.length ? `${hitIndex + 1} / ${hits.length}` : query.trim() ? '0 / 0' : ''}
-      </span>
-      <button type="button" class={icon} aria-label="Previous result" title="Previous match" disabled={!hits.length} onclick={() => stepHit(-1)}><ChevronUp size={14} /></button>
-      <button type="submit" class={icon} aria-label="Next result" title="Next match" disabled={!hits.length}><ChevronDown size={14} /></button>
-      <button type="button" class={icon} aria-label="Close find" title="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
-    </form>
-  {/if}
-
-  <div class="flex min-h-0 flex-1">
-    {#if panel}
-      <aside class="flex w-56 max-w-[45%] shrink-0 flex-col border-r bg-sidebar" aria-label="Reader side panel">
-        <div class="flex h-7 shrink-0 justify-center border-b">
-          <button type="button" class={icon} aria-label="Annotations" title="Annotations" aria-pressed={tab === 'annotations'} class:bg-accent={tab === 'annotations'} onclick={() => { tab = 'annotations'; }}><Highlighter size={14} /></button>
-          <button type="button" class={icon} aria-label="Outline" title="Outline" aria-pressed={tab === 'outline'} class:bg-accent={tab === 'outline'} onclick={() => { tab = 'outline'; }}><ListTree size={14} /></button>
-        </div>
-        <div class="min-h-0 flex-1 overflow-auto p-1">
-          {#if tab === 'outline'}
-            {#if manifest?.toc.length}
-              {@render toc(manifest.toc, 0)}
-            {:else if epub && manifest?.sections.length}
-              {#each manifest.sections as section (section.index)}
-                <button
-                  type="button"
-                  class="block w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-sidebar-accent/60"
-                  class:bg-sidebar-accent={section.index === sectionIndex}
-                  onclick={() => navigate({ sectionIndex: section.index })}
-                >{section.title ?? `Chapter ${section.index + 1}`}</button>
-              {/each}
-            {:else}
-              <p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>
-            {/if}
-          {:else}
-            {#each highlights as highlight (highlight.id)}
-              {@const anchor = highlight.anchor}
-              {@const current = isCurrent(highlight) && anchor.kind !== 'pdf'}
-              <button
-                type="button"
-                class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
-                disabled={!current}
-                onclick={() => {
-                  if (anchor.kind !== 'pdf') navigate({ sectionIndex: anchor.sectionIndex, highlightId: highlight.id });
-                }}
-              >
-                <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
-                <span class="min-w-0 flex-1">
-                  <span class="line-clamp-2 text-xs">{highlight.text || highlight.annotation || 'Annotation'}</span>
-                  {#if highlight.annotation && highlight.text}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
-                  {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
-                </span>
-                {#if highlight.section}
-                  <span class="max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={highlight.section}>{highlight.section}</span>
-                {/if}
-              </button>
-            {:else}
-              <p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>
-            {/each}
-          {/if}
-        </div>
-      </aside>
-    {/if}
-
-    {#if error || (manifestError && !content)}
-      <div class="grid flex-1 place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
-        <p>{error || 'Could not open this attachment.'}</p>
-        <button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button>
-      </div>
-    {:else if content}
-      {#key content}
-        <iframe
-          bind:this={frame}
-          title={content.title ?? source.title}
-          sandbox="allow-same-origin"
-          referrerpolicy="no-referrer"
-          srcdoc={content.html}
-          onload={onLoad}
-          class="h-full min-w-0 flex-1 border-0"
-        ></iframe>
-      {/key}
     {:else}
-      <div class="grid flex-1 place-content-center text-xs text-muted-foreground" role="status">Loading…</div>
+      <p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>
     {/if}
-  </div>
+  {/snippet}
 
-  {#if popup}
-    <div
-      class="absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
-      class:w-72={composer}
-      class:w-max={!composer}
-      bind:offsetWidth={popupWidth}
-      bind:offsetHeight={popupHeight}
-      data-dom-highlight-popup
-      style:max-height="{Math.max(0, readerHeight - 16)}px"
-      style:max-width="{Math.max(0, readerWidth - 16)}px"
-      style:left="{clampOverlay(popup.anchor.right - 20, readerWidth, popupWidth)}px"
-      style:top="{clampOverlay(
-        popup.anchor.top >= popupHeight + 16 ? popup.anchor.top - popupHeight - 8 : popup.anchor.bottom + 8,
-        readerHeight, popupHeight
-      )}px"
-    >
-      {#if composer}
-        <textarea
-          class="block min-h-10 max-h-40 w-full resize-none bg-transparent px-1 py-0.5 text-sm outline-none [field-sizing:content]"
-          placeholder="Add a comment…"
-          aria-label="Highlight comment"
-          bind:this={commentInput}
-          bind:value={annotation}
-          onblur={(event) => {
-            if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-dom-highlight-popup]'))) saveComment();
-          }}
-          onkeydown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); saveComment(); }
-            if (event.key === 'Escape') { event.stopPropagation(); composer = false; frame?.focus({ preventScroll: true }); }
-          }}
-        ></textarea>
-        <div class="flex items-center justify-between gap-2 px-1">
-          <span class="text-2xs text-muted-foreground">↵ save · ⇧↵ newline · esc</span>
-          <button type="button" class={paneButton} disabled={busy} onclick={saveComment}>Save</button>
-        </div>
-      {:else}
-        <div class="flex h-6 items-center gap-0.5">
-          {#each colors as swatch (swatch)}
-            <button
-              type="button"
-              class={icon}
-              title={swatch}
-              aria-label={`Highlight in ${swatch}`}
-              disabled={busy}
-              onclick={() => void save(swatch)}
-            >
-              <span class="swatch size-3.5" data-active={popup.highlight?.color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
-            </button>
-          {/each}
-          <span class="mx-0.5 h-4 w-px bg-border"></span>
-          {#if popup.highlight}
-            {@const highlightId = popup.highlight.id}
-            {#if popup.highlight.author?.name}
-              <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={popup.highlight.author.name}>{popup.highlight.author.name}</span>
-            {/if}
-            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void writeClipboard(popupText())}><Copy size={14} /></button>
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => void writeClipboard(`@${source.citekey}`)}><Quote size={14} /></button>
-            <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
-            <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(sourceId, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
-            <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={() => void remove()}><Trash2 size={14} /></button>
-          {:else}
-            <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>
-            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void writeClipboard(popupText())}><Copy size={14} /></button>
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => void writeClipboard(`@${source.citekey}`)}><Quote size={14} /></button>
-          {/if}
-        </div>
-      {/if}
+  <span hidden class:dark={mode === 'night'} class:reader-light={mode !== 'night'}
+    class:reader-sepia={mode === 'sepia'} data-reader-palette bind:this={palette}></span>
+  {#if error || (manifestError && !content)}
+    <div class="grid flex-1 place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
+      <p>{error || 'Could not open this attachment.'}</p>
+      <button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button>
     </div>
+  {:else if content}
+    {#key content}
+      <iframe
+        bind:this={frame}
+        title={content.title ?? source.title}
+        sandbox="allow-same-origin"
+        referrerpolicy="no-referrer"
+        srcdoc={content.html}
+        onload={onLoad}
+        class="h-full min-w-0 flex-1 border-0"
+      ></iframe>
+    {/key}
+  {:else}
+    <div class="grid flex-1 place-content-center text-xs text-muted-foreground" role="status">Loading…</div>
   {/if}
-</div>
-
-<style>
-  .reader { container-type: inline-size; container-name: dom-reader; }
-  @container dom-reader (max-width: 380px) {
-    .dom-tools .reader-icon { width: 20px; }
-    .dom-tools .swatch-button { width: 17px; }
-  }
-  .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
-  .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }
-</style>
+</ReaderShell>

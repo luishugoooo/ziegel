@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   cp,
   mkdir,
@@ -11,6 +12,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   APP_SCHEMA_VERSION,
   MetaCrdtDoc,
@@ -54,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
+  await storage.close();
   await rm(scratch, { recursive: true, force: true });
 });
 
@@ -122,10 +125,8 @@ async function textReplica(path: string) {
   return remote;
 }
 
-test('stores documents under injective paths and preserves ordered outbox across restart', async () => {
-  await expect(
-    readFile(join(root, '.ziegel/sync/config.json')),
-  ).rejects.toThrow();
+test('stores distinct document IDs and preserves ordered outbox across restart', async () => {
+  await expect(readFile(join(root, '.ziegel/sync/state.db'))).rejects.toThrow();
   const ids = [
     '../../escape',
     'Case',
@@ -150,7 +151,7 @@ test('stores documents under injective paths and preserves ordered outbox across
       storage.appendOutbox('p', {
         docId,
         clientOpId: String(seq),
-        payload: Uint8Array.of(seq),
+        payload: new TextCrdtDoc(docId).exportUpdates(),
       }),
     ),
   );
@@ -172,6 +173,7 @@ test('stores documents under injective paths and preserves ordered outbox across
     ids.filter((_, index) => index !== 2),
   );
   await expect(readFile(join(root, 'escape'))).rejects.toThrow();
+  await reopened.close();
 });
 
 test('quarantines untrusted manifest and source paths while projecting valid siblings', async () => {
@@ -257,9 +259,20 @@ test('repairs an interrupted projection before parsing ProjectManager metadata o
   const snapshot = await enable();
   await manager.closeProject();
   const count = (await storage.listOutbox(snapshot.project.meta.id)).length;
-  await storage.beginProjection();
-  await writeFile(join(root, '.ziegel/project.json'), '{"meta":');
-  await writeFile(join(root, 'notes/ideas.md'), 'Stale note\n');
+  const interrupted = {
+    '.ziegel/project.json': '{"meta":',
+    'notes/ideas.md': 'Stale note\n',
+  };
+  await storage.beginProjection({
+    files: Object.fromEntries(
+      Object.entries(interrupted).map(([path, bytes]) => [
+        path,
+        { next: createHash('sha256').update(bytes).digest('hex') },
+      ]),
+    ),
+  });
+  for (const [path, bytes] of Object.entries(interrupted))
+    await writeFile(join(root, path), bytes);
   const temporary = 'notes/.ziegel-f0c9fb44-6e28-4a6b-82f9-130ab9e6986a';
   await writeFile(join(root, temporary), 'Interrupted staging');
   const reopened = await manager.openRecent(snapshot.project.meta.id);
@@ -506,7 +519,7 @@ test('higher remote schema fences ProjectManager writes and survives reopening',
   ).toBeGreaterThan(0);
 });
 
-test('reconciles offline duplicate sources and citekey collisions during remote projection', async () => {
+test('preserves offline duplicate sources and note histories while disambiguating citekeys', async () => {
   const original = await manager.addSource({ title: 'A Repeated Paper' });
   const { path } = await manager.ensureLinkedNote(original.id);
   await manager.writeNote(path, 'Existing observations');
@@ -531,7 +544,7 @@ test('reconciles offline duplicate sources and citekey collisions during remote 
   remote.setSource({
     ...original,
     id: '0-duplicate',
-    citekey: 'duplicate2026',
+    citekey: original.citekey,
     notePath: 'notes/duplicate.md',
   });
   remote.setSourceDocuments('0-duplicate', { noteDocId: duplicate.docId });
@@ -545,24 +558,30 @@ test('reconciles offline duplicate sources and citekey collisions during remote 
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
 
   const sources = (await manager.getActiveProject())?.project.sources ?? [];
-  expect(sources.map((source) => source.id).sort()).toEqual([
-    '0-duplicate',
-    'collision-a',
-    'collision-b',
-  ]);
+  expect(sources.map((source) => source.id).sort()).toEqual(
+    ['0-duplicate', 'collision-a', 'collision-b', original.id].sort(),
+  );
   expect(sources.find(({ id }) => id === 'collision-b')?.citekey).toBe(
-    'same2026b',
+    'same2026a',
+  );
+  expect(sources.find(({ id }) => id === original.id)?.citekey).toBe(
+    `${original.citekey}a`,
   );
   expect(await readFile(join(root, 'notes/duplicate.md'), 'utf8')).toBe(
-    'Offline observations\n\nExisting observations',
+    'Offline observations',
   );
-  await expect(readFile(join(root, path))).rejects.toThrow();
+  expect(await readFile(join(root, path), 'utf8')).toBe(
+    'Existing observations',
+  );
+  expect(await active().exportTextSnapshot(duplicate.docId)).toEqual(
+    duplicate.exportSnapshot(),
+  );
   expect(events).toContainEqual({
     type: 'citekey-collision',
     projectId: snapshot.project.meta.id,
     sourceId: 'collision-b',
     previous: 'same2026',
-    next: 'same2026b',
+    next: 'same2026a',
   });
   expect(
     (await storage.listOutbox(snapshot.project.meta.id)).length,
@@ -647,7 +666,7 @@ test('scoped crash recovery repairs only journaled paths and preserves unrelated
   expect(await storage.hasProjectionJournal()).toBe(false);
 });
 
-test('duplicate-source reconciliation rewrites highlight links in an inherited retained note', async () => {
+test('offline duplicates retain the original source highlight links', async () => {
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const losing = await manager.addSource({
@@ -668,7 +687,6 @@ test('duplicate-source reconciliation rewrites highlight links in an inherited r
   const { path } = await manager.ensureLinkedNote(losing.id);
   await enable();
   const remote = replica();
-  // Winning source has lexicographically smaller ID and NO notePath, so it inherits `path`.
   remote.setSource({
     ...losing,
     id: '000-winner',
@@ -677,8 +695,8 @@ test('duplicate-source reconciliation rewrites highlight links in an inherited r
   });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   const content = await readFile(join(root, path), 'utf8');
-  expect(content).toContain(`ziegel://source/000-winner?hl=${hl.id}`);
-  expect(content).not.toContain(`ziegel://source/${losing.id}?`);
+  expect(content).toContain(`ziegel://source/${losing.id}?hl=${hl.id}`);
+  expect(content).not.toContain('ziegel://source/000-winner?');
 });
 
 test('registers a snapshot blob before publishing its source and removes the last detached reference', async () => {
@@ -692,6 +710,12 @@ test('registers a snapshot blob before publishing its source and removes the las
   if (result.status !== 'imported' || !result.source.attachment)
     throw new Error('Expected a new snapshot source with an attachment');
   const { attachment } = result.source;
+  const upload = (await storage.listOutbox(active().projectId)).at(-1);
+  expect(upload?.blobIds).toEqual([attachment.sha256]);
+  await manager.renameProject('Renamed project with attachment');
+  const rename = (await storage.listOutbox(active().projectId)).at(-1);
+  expect(rename?.blobIds).toEqual([]);
+  expect(rename?.clientOpId).not.toBe(upload?.clientOpId);
   const source = await manager.updateSource(result.source.id, {
     doi: '10.1234/first',
   });
@@ -848,4 +872,208 @@ test('remaps local read state to the sharing user on live bootstrap and merges p
       ({ id }) => id === source.id,
     )?.readBy,
   ).toEqual(['user-alice', 'user-bob']);
+});
+
+test('rolls back both document checkpoints, the outbox batch and dirty paths on a partial SQL failure', async () => {
+  await storage.saveConfig(config);
+  const sqlite = new DatabaseSync(join(root, '.ziegel/sync/state.db'));
+  sqlite.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON outbox WHEN NEW.op_id = 'second'
+    BEGIN SELECT RAISE(ABORT, 'second operation rejected'); END;`);
+  const first = new TextCrdtDoc('first');
+  first.text.insert(0, 'First');
+  const second = new TextCrdtDoc('second');
+  second.text.insert(0, 'Second');
+  const docs = new Map(
+    [first, second].map((doc) => [
+      doc.docId,
+      { seq: 0, snapshot: doc.exportSnapshot() },
+    ]),
+  );
+  const entries = [first, second].map((doc) => ({
+    docId: doc.docId,
+    clientOpId: doc.docId,
+    payload: doc.exportUpdates(),
+  }));
+  const dirty = [{ path: 'notes/first.md' }, { path: 'notes/second.md' }];
+  await expect(storage.commit(docs, entries, dirty)).rejects.toThrow(
+    'needs recovery',
+  );
+  await storage.close();
+
+  const reopened = new DiskSyncStorage(root);
+  expect(await reopened.listOutbox('p')).toEqual([]);
+  expect(await reopened.dirtyPaths()).toEqual(new Map());
+  for (const id of docs.keys())
+    expect(await reopened.loadDocument('p', id)).toBeUndefined();
+  sqlite.exec('DROP TRIGGER fail_second');
+  sqlite.close();
+  await reopened.commit(docs, entries, dirty);
+  await reopened.close();
+  expect((await storage.listOutbox('p')).map(({ docId }) => docId)).toEqual([
+    'first',
+    'second',
+  ]);
+  expect([...(await storage.dirtyPaths())].map(([path]) => path)).toEqual(
+    dirty.map(({ path }) => path),
+  );
+  for (const id of docs.keys())
+    expect(await storage.loadDocument('p', id)).toMatchObject(
+      docs.get(id) ?? {},
+    );
+});
+
+test('preserves an external edit made after the projector prepares a replacement', async () => {
+  const path = 'notes/race.md';
+  await manager.createNote(path, 'Heading\nBody\n');
+  await enable();
+  const remote = await textReplica(path);
+  const from = remote.versionVector();
+  remote.text.insert(0, 'Remote\n');
+
+  const session = active();
+  const original = session.storage.beginProjection.bind(session.storage);
+  session.storage.beginProjection = async (journal) => {
+    await original(journal);
+    await writeFile(join(root, path), 'Heading\nBody\nExternal\n');
+  };
+  try {
+    await expect(
+      session.applyRemoteTextUpdate(
+        manager,
+        remote.docId,
+        remote.exportUpdates(from),
+      ),
+    ).rejects.toThrow('Local file conflicts');
+    expect(await readFile(join(root, path), 'utf8')).toBe(
+      'Heading\nBody\nExternal\n',
+    );
+    expect((await session.storage.dirtyPaths()).has(path)).toBe(true);
+  } finally {
+    session.storage.beginProjection = original;
+  }
+  await manager.applySyncProjection(session.projectId, () =>
+    session.projectCachedBlobs(),
+  );
+  expect(await readFile(join(root, path), 'utf8')).toBe(
+    'Remote\nHeading\nBody\nExternal\n',
+  );
+});
+
+test('merges a newer disk save from the frontier of an ingested edit', async () => {
+  const path = 'notes/ingestion-race.md';
+  await manager.createNote(path, 'Heading\nBody\n');
+  await enable();
+  const mirror = await textReplica(path);
+  const from = mirror.versionVector();
+  mirror.text.insert(0, 'Mirror\n');
+
+  const session = active();
+  const commit = session.storage.commit.bind(session.storage);
+  let injected = false;
+  session.storage.commit = async (...args) => {
+    await commit(...args);
+    if (injected) return;
+    injected = true;
+    await writeFile(join(root, path), 'Heading\nUpdated body\nFollow-up\n');
+  };
+  try {
+    await writeFile(join(root, path), 'Heading\nUpdated body\n');
+    await session.applyLocalMirrorDelta(
+      manager,
+      mirror.docId,
+      mirror.exportUpdates(from),
+    );
+    expect(await readFile(join(root, path), 'utf8')).toBe(
+      'Mirror\nHeading\nUpdated body\nFollow-up\n',
+    );
+  } finally {
+    session.storage.commit = commit;
+    from.free();
+  }
+});
+
+test('refuses to unlink a project with an unreadable outbox operation', async () => {
+  await storage.saveConfig(config);
+  const path = join(root, '.ziegel/sync/state.db');
+  const db = new DatabaseSync(path);
+  db.prepare(
+    'INSERT INTO outbox (doc_id, op_id, update_blob, blob_deps_json) VALUES (?, ?, ?, ?)',
+  ).run(Buffer.from('note', 'utf16le'), 'unsent', Uint8Array.of(1), '[]');
+  db.close();
+  await expect(storage.unlink()).rejects.toThrow('Sync state needs recovery');
+  expect(await storage.loadConfig()).toEqual(config);
+  expect(await readFile(path)).toBeInstanceOf(Buffer);
+});
+
+test('scope confirmed blob uploads by linked remote and history generation across reopen', async () => {
+  const hash = 'a'.repeat(64);
+  await storage.confirmUpload('project-one', 'generation-one', hash);
+  await storage.close();
+  expect(await storage.hasUploaded('project-one', 'generation-one', hash)).toBe(
+    true,
+  );
+  expect(await storage.hasUploaded('project-one', 'generation-two', hash)).toBe(
+    false,
+  );
+  expect(await storage.hasUploaded('project-two', 'generation-one', hash)).toBe(
+    false,
+  );
+});
+
+test('commits Wire v2 cursor and dirty intent together, and preserves the cursor through local edits', async () => {
+  const path = 'notes/cursor.md';
+  await manager.createNote(path, 'Initial\n');
+  await enable();
+  const remote = await textReplica(path);
+  const from = remote.versionVector();
+  remote.text.insert(0, 'Remote\n');
+
+  const session = active();
+  const generation = {
+    historyGeneration: 'server-generation',
+    role: 'owner',
+  } as const;
+  await session.commitRemote(remote.docId, undefined, {
+    ...generation,
+    seq: 0,
+    resetHistory: true,
+  });
+  const sql = new DatabaseSync(join(root, '.ziegel/sync/state.db'));
+  sql.exec(`CREATE TRIGGER fail_projection BEFORE INSERT ON projection_state
+    BEGIN SELECT RAISE(ABORT, 'intent rejected'); END;`);
+  const payload = remote.exportUpdates(from);
+  const frame = { ...generation, seq: 1, payload };
+  await expect(
+    session.commitRemote(remote.docId, payload, frame),
+  ).rejects.toThrow('needs recovery');
+  expect(await storage.loadCursor(remote.docId)).toEqual({
+    historyGeneration: generation.historyGeneration,
+    seq: 0,
+  });
+  expect((await textReplica(path)).text.toString()).toBe('Initial\n');
+  sql.exec('DROP TRIGGER fail_projection');
+  sql.close();
+
+  await session.commitRemote(remote.docId, payload, frame);
+  expect(await storage.loadCursor(remote.docId)).toEqual({
+    historyGeneration: generation.historyGeneration,
+    seq: 1,
+  });
+  expect((await storage.dirtyPaths()).has(path)).toBe(true);
+  await manager.writeNote(path, 'Local\nRemote\nInitial\n');
+  expect((await storage.loadCursor(remote.docId))?.seq).toBe(1);
+
+  await session.commitRemote(remote.docId, undefined, {
+    historyGeneration: 'restored-generation',
+    role: 'owner',
+    seq: 0,
+    resetHistory: true,
+  });
+  const recovered = await storage.loadDocument('local', remote.docId);
+  expect(recovered).toMatchObject({
+    seq: 0,
+    historyGeneration: 'restored-generation',
+  });
+  expect(recovered?.recoverySnapshot).toEqual(recovered?.snapshot);
+  from.free();
 });

@@ -28,7 +28,7 @@
     renderScale?: number;
     rotation: number;
     highlights?: PdfAnchoredHighlight[];
-    pulse?: string;
+    pulse?: { id: string; nonce: number };
     findHit?: FindHit;
     thumbnail?: boolean;
     drawMode?: boolean;
@@ -367,6 +367,29 @@
     const rects = locateSnippetRects(target.snippet, container, rotation);
     onSnippetLocated?.(page.pageNumber, target.nonce, rects);
   });
+
+  function animatePulse(node: Element, nonce: number | undefined) {
+    let animation: Animation | undefined;
+    function update(value: number | undefined) {
+      animation?.cancel();
+      if (value === undefined || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const isRect = node.classList.contains('hl-rect');
+      const target = isRect ? node : node.querySelector('.hl-stroke, .ink-stroke');
+      if (!target) return;
+      const ring = getComputedStyle(node).getPropertyValue('--hl-ring').trim();
+      const strong = 'var(--hl-strong)';
+      const fill = 'var(--hl-fill)';
+      const effect = isRect
+        ? [{ backgroundColor: strong, boxShadow: `0 0 0 3px ${ring}` },
+          { backgroundColor: fill, boxShadow: '0 0 0 5px transparent' }]
+        : target.classList.contains('hl-stroke')
+          ? [{ stroke: strong, filter: `drop-shadow(0 0 4px ${ring})` }, { stroke: fill, filter: 'none' }]
+          : [{ filter: `drop-shadow(0 0 4px ${ring})` }, { filter: 'none' }];
+      animation = target.animate(effect, { duration: 700, iterations: 2, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    }
+    update(nonce);
+    return { update, destroy: () => animation?.cancel() };
+  }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (References and figures are also available in the side panel.) -->
@@ -386,7 +409,6 @@
   }}
   onclick={clickCallout}
   use:observeNear={(near) => (visible = near)}
-  data-pdf-page={thumbnail ? undefined : page.pageNumber}
   style:width="{viewport.width}px"
   style:height="{viewport.height}px"
   style:--total-scale-factor={viewport.scale * page.userUnit}
@@ -405,7 +427,8 @@
               class="hl-rect"
               data-highlight={highlight.id}
               data-color={highlight.color}
-              data-pulse={pulse === highlight.id ? '' : undefined}
+              data-pulse={pulse?.id === highlight.id ? '' : undefined}
+              use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
               tabindex={index === 0 ? 0 : -1}
               aria-label={`Highlight: ${highlight.text}`}
               style={rectStyle(rotateRect(rect, rotation))}
@@ -424,7 +447,8 @@
                     class="hl-stroke-group"
                     data-highlight={highlight.id}
                     data-color={highlight.color}
-                    data-pulse={pulse === highlight.id ? '' : undefined}
+                    data-pulse={pulse?.id === highlight.id ? '' : undefined}
+                    use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
                   >
                     <path class="hl-stroke" d={pathD} stroke-width={strokeWidth} />
                     <path
@@ -481,7 +505,8 @@
                     class="ink-stroke-group"
                     data-highlight={highlight.id}
                     data-color={highlight.color}
-                    data-pulse={pulse === highlight.id ? '' : undefined}
+                    data-pulse={pulse?.id === highlight.id ? '' : undefined}
+                    use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
                   >
                     <path class="ink-stroke" d={pathD} stroke-width={strokeWidth} />
                     <path
@@ -592,25 +617,9 @@
     }
   }
   .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; outline: 1px solid var(--ziegel-info); }
-  @keyframes hl-pulse {
-    0% { background: var(--hl-strong); box-shadow: 0 0 0 0 var(--hl-ring); }
-    40% { box-shadow: 0 0 0 4px transparent; }
-    100% { background: var(--hl-fill); box-shadow: 0 0 0 0 transparent; }
-  }
-  @keyframes hl-stroke-pulse {
-    0% { stroke: var(--hl-strong); filter: drop-shadow(0 0 3px var(--hl-ring)); }
-    100% { stroke: var(--hl-fill); filter: none; }
-  }
-  @keyframes ink-stroke-pulse {
-    0% { filter: drop-shadow(0 0 4px var(--hl-ring)); }
-    100% { filter: none; }
-  }
-  .hl-rect[data-pulse] { animation: hl-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
-  .hl-stroke-group[data-pulse] .hl-stroke { animation: hl-stroke-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
-  .ink-stroke-group[data-pulse] .ink-stroke { animation: ink-stroke-pulse 700ms cubic-bezier(0.2, 0, 0, 1) 2; }
   @media (prefers-reduced-motion: reduce) {
-    .hl-rect[data-pulse] { animation: none; background: var(--hl-strong); }
-    .hl-stroke-group[data-pulse] .hl-stroke { animation: none; stroke: var(--hl-strong); }
-    .ink-stroke-group[data-pulse] .ink-stroke { animation: none; filter: drop-shadow(0 0 2px var(--hl-ring)); }
+    .hl-rect[data-pulse] { background: var(--hl-strong); }
+    .hl-stroke-group[data-pulse] .hl-stroke { stroke: var(--hl-strong); }
+    .ink-stroke-group[data-pulse] .ink-stroke { filter: drop-shadow(0 0 2px var(--hl-ring)); }
   }
 </style>

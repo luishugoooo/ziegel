@@ -29,19 +29,28 @@ export function installLocalSync(
         active.assertWritable();
     },
     onProjectOpening: async ({ projectPath }) => {
+      await opening?.storage.close();
       opening = undefined;
       const storage = new DiskSyncStorage(projectPath);
-      const config = await storage.loadConfig();
-      if (!config) return;
-      const session = await LocalSyncSession.open(
-        storage,
-        config,
-        emit,
-        lifecycle.getAuthor,
-      );
-      const { repaired, data } = await session.reconcileOnStartup();
-      opening = session;
-      return { reload: repaired, data };
+      try {
+        const config = await storage.loadConfig();
+        if (!config) {
+          await storage.close();
+          return;
+        }
+        const session = await LocalSyncSession.open(
+          storage,
+          config,
+          emit,
+          lifecycle.getAuthor,
+        );
+        const { repaired, data } = await session.reconcileOnStartup();
+        opening = session;
+        return { reload: repaired, data };
+      } catch (error) {
+        await storage.close();
+        throw error;
+      }
     },
     onProjectMutation: async (event, data) => {
       if (event.type === 'project:closed') {
@@ -50,8 +59,12 @@ export function installLocalSync(
         try {
           await session?.close(true);
         } finally {
-          await lifecycle.closed?.();
-          if (session) manager.setExternalWatcherManaged(false);
+          try {
+            await lifecycle.closed?.();
+          } finally {
+            await session?.storage.close();
+            if (session) manager.setExternalWatcherManaged(false);
+          }
         }
       } else if (event.type === 'project:activated') {
         if (
@@ -121,6 +134,8 @@ export function installLocalSync(
     },
     async dispose() {
       remove();
+      await opening?.storage.close();
+      opening = undefined;
       const session = active;
       active = undefined;
       try {
@@ -134,6 +149,7 @@ export function installLocalSync(
           );
       } finally {
         await session?.close();
+        await session?.storage.close();
         manager.setExternalWatcherManaged(false);
       }
     },

@@ -1,37 +1,30 @@
-<script module lang="ts">
-  // The sibling may still be loading when the source-opening callback returns.
-  let citedPageRequest: { sourceId: string; page: number; expires: number } | undefined;
-</script>
-
 <script lang="ts">
-  import { formatAuthorName } from '@ziegel/shared';
-  import { attachmentLabel, buildSemanticOutline, formatTableAsMarkdown, formatTableAsTypst, isFreehandHighlight, matchBibItemToSources, noscoBibItemToSourceFields, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
-  import type { FreehandStroke, FreehandTool, HighlightColor, HighlightRect, NoscoBBox, NoscoBibItem, NoscoFigure, NoscoFootnote, NoscoTable, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { ArrowUpRight, BookMarked, BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Copy, Ellipsis, Highlighter, Image, LayoutGrid, ListTree, LoaderCircle, MessageSquare, MessageSquarePlus, Minus, NotebookText, PanelLeft, Pencil, Plus, Quote, Redo2, Search, Trash2, Undo2, WholeWord, X } from 'lucide-svelte';
+  import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
+  import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
+  import { BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
-  import {
-    resolveEffectivePdfPageCount,
-    startAutoReadTracking,
-  } from '../../lib/auto-read';
-  import {
-    createPdfPresenceClient,
-    type PdfViewerPresence,
-  } from '../../lib/collab-codemirror';
+  import { SvelteMap } from 'svelte/reactivity';
+  import { resolveEffectivePdfPageCount } from '../../lib/auto-read';
+  import { createPdfPresenceClient, type PdfViewerPresence } from '../../lib/collab-codemirror';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
-  import { formatShortcut } from '../../lib/platform';
+  import { syncStore } from '../../lib/stores/sync.svelte';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import { formatPageCitation } from '../typst/typst-markup';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
+  import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
+  import { createHighlightController, type ReaderAnchor } from '../reader/highlights.svelte';
+  import PdfCitationCard from './PdfCitationCard.svelte';
   import PdfPage from './PdfPage.svelte';
+  import PdfReferencesPanel from './PdfReferencesPanel.svelte';
+  import PdfSemanticPeek, { type Visual, visualLabel } from './PdfSemanticPeek.svelte';
   import { openPdfDocument } from './pdf-document';
-  import { clampZoom, colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, observeNear, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { createPdfReferences } from './pdf-references.svelte';
   import { selectPdfText } from './pdf-text-selection';
   import { createPdfWheelScroll } from './pdf-wheel-scroll';
-
-  import { calloutParagraphs, type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
+  import { type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect } from './semantic-overlay';
 
   interface Props {
     source: SourceItem;
@@ -52,28 +45,26 @@
   let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
-  type Passage = { page: number; text: string; rects: HighlightRect[]; section?: string };
-  type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
-  type Popup = { anchor: ReaderAnchor; passage: Passage; highlight?: PdfAnchoredHighlight };
-  type HighlightChange = { before?: SourceHighlight; after?: SourceHighlight };
-  type Visual = { kind: 'Figure'; item: NoscoFigure } | { kind: 'Table'; item: NoscoTable };
-  type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
   type Zoom = 'width' | 'page' | number;
   type ZoomAnchor = { x: number; y: number; page?: HTMLElement | null };
-  const icon = 'reader-icon grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40';
-  const paneButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent';
-  let root: HTMLDivElement;
+  let shell: ReturnType<typeof ReaderShell> | undefined;
+  let semanticPeek: ReturnType<typeof PdfSemanticPeek> | undefined;
+  let root = $state<HTMLDivElement>();
   let scroll = $state<HTMLDivElement>();
   let pdf = $state.raw<PDFDocumentProxy>();
-  let pages = $state.raw<PDFPageProxy[]>([]);
-  let outline = $state.raw<Outline>([]);
+  const pages = new SvelteMap<number, PDFPageProxy | null>();
+  const pageRequests = new Map<number, Promise<PDFPageProxy | undefined>>();
+  const pageCount = $derived(pdf?.numPages ?? 0);
+  const pageNumbers = $derived(Array.from({ length: pageCount }, (_, index) => index + 1));
+  let firstPage = $state.raw<PDFPageProxy>();
+  let documentOutline = $state.raw<Outline>([]);
   let loadError = $state('');
   let retry = $state(0);
   let sourceId = $derived(source.id);
   let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
   let pdfSha = $derived(source.attachment?.sha256);
   const positionKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'pdf', source.id, pdfSha ?? ''));
-  let savedPosition = readViewState(positionKey);
+  let savedPosition: Record<string, unknown> = {};
   let positionReady = false;
   let pageNumber = $state(1);
   let pageInput = $state('1');
@@ -87,34 +78,21 @@
   let fitPage = $state(1);
   let pinchBasePercent = $state<number | null>(null);
   let pinchTimer: ReturnType<typeof setTimeout> | undefined;
-  let viewport = $derived(pages[fitPage - 1]?.getViewport({ scale: 1, rotation: (pages[fitPage - 1].rotate + rotation) % 360 }));
+  const defaultViewport = $derived(firstPage && pageViewport(firstPage));
+  const fitProxy = $derived(pages.get(fitPage) ?? firstPage);
+  const viewport = $derived(fitProxy && pageViewport(fitProxy));
   let percent = $derived(typeof zoom === 'number' ? zoom : viewport ? Math.max(10, Math.floor(100 * Math.min((width - 32) / viewport.width, zoom === 'page' ? (height - 32) / viewport.height : Infinity))) : 100);
   let renderPercent = $derived(pinchBasePercent ?? percent);
   let displayPercent = $derived(Math.round(percent));
   let customZoom = $derived(typeof zoom === 'number' && !zoomSteps.includes(displayPercent) ? displayPercent : null);
-  let mode = $state<'paper' | 'sepia' | 'night'>('paper');
-  let panel = $state(false);
-  let tab = $state<'annotations' | 'outline' | 'pages' | 'references'>('annotations');
-  let color = $state<HighlightColor>('amber');
-  let autoHighlight = $state(false);
+  let mode = $state<ReaderMode>('paper');
   let wholeWords = $state(true);
   let drawMode = $state(false);
   let drawStyle = $state<FreehandTool>('highlighter');
-  let freehandTempSeq = 0;
-  let popup = $state.raw<Popup>();
-  let composer = $state(false);
-  let popupWidth = $state(0);
-  let popupHeight = $state(0);
-  let annotation = $state('');
-  let commentInput = $state<HTMLTextAreaElement>();
-  let busy = $state(false);
-  let undo = $state.raw<HighlightChange[]>([]);
-  let redo = $state.raw<HighlightChange[]>([]);
-  let pulse = $state<string>();
+  let pulse = $state.raw<{ id: string; nonce: number }>();
   let pulseTimer: ReturnType<typeof setTimeout>;
-  let selectTimer: ReturnType<typeof setTimeout>;
+  let selectionSequence = 0;
   let findOpen = $state(false);
-  let findInput = $state<HTMLInputElement>();
   let query = $state('');
   let textPages = $state.raw<string[]>([]);
   let indexing = $state(false);
@@ -131,15 +109,17 @@
   });
   let activeMatch = $derived(findOpen ? matches[matchIndex] : undefined);
   let pendingFindHit: FindHit | undefined;
-  let edits = $state.raw(new Map<string, SourceHighlight | null>());
-  let highlights = $derived.by(() => {
-    const result = new Map(source.highlights.map((highlight) => [highlight.id, highlight]));
-    for (const [id, highlight] of edits) {
-      if (highlight?.sourceId === source.id) result.set(id, highlight);
-      else if (highlight === null) result.delete(id);
-    }
-    return [...result.values()];
+  const controller = createHighlightController({
+    source: () => source,
+    isCurrent: isCurrentHighlight,
+    clearSelection: () => getSelection()?.removeAllRanges(),
+    focusContent: () => scroll?.focus({ preventScroll: true }),
+    onCreated: (highlight) => onHighlightCreated?.(highlight),
+    notify: (message) => onNotify ? onNotify(message, 'error') : workbench.notify(message, 'error'),
   });
+  const highlights = $derived(controller.highlights);
+  const { dismiss } = controller;
+
   function isCurrentHighlight(highlight: SourceHighlight): highlight is PdfAnchoredHighlight {
     return highlight.anchor.kind === 'pdf' && highlight.attachmentSha256 === source.attachment?.sha256;
   }
@@ -155,88 +135,39 @@
     return new Map([...groups].sort(([a], [b]) => a - b));
   });
 
-  let fetchedIndex = $state.raw<SemanticPdfIndex | null | undefined>(undefined);
-  let activeIndex = $derived(semanticIndex !== undefined ? semanticIndex : fetchedIndex);
+  const activeIndex = $derived(semanticIndex);
   let pageLabels = $derived(source.attachment?.pageLabels ??
     (activeIndex?.sha256 === pdfSha ? activeIndex?.pageLabels : null) ?? null);
   let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
-  let semanticOutline = $derived(!outline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
+  let semanticOutline = $derived(!documentOutline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
   let visuals = $derived<Visual[]>([
     ...(activeIndex?.document.figures ?? []).map((item) => ({ kind: 'Figure' as const, item })),
     ...(activeIndex?.document.tables ?? []).map((item) => ({ kind: 'Table' as const, item })),
   ]);
-  let references = $derived(activeIndex?.document.references ?? []);
-  let citedBy = $derived.by(() => {
-    const citing = new Map<string, { source: SourceItem; pages: Set<number> }>();
-    for (const entry of citationGraph?.citedBySource[source.id] ?? []) {
-      const paper = sources.find(({ id }) => id === entry.citingSourceId);
-      if (!paper) continue;
-      const item = citing.get(paper.id) ?? { source: paper, pages: new Set<number>() };
-      for (const context of entry.contexts) if (context.page) item.pages.add(context.page);
-      citing.set(paper.id, item);
-    }
-    return [...citing.values()];
+  const references = createPdfReferences({
+    source: () => source,
+    sources: () => sources,
+    addSource: () => onAddReferenceSource,
+    notify: (message) => onNotify?.(message, 'error'),
   });
-  let referencePages = $derived.by(() => {
-    const result = new Map<NoscoBibItem, Set<number>>();
-    const doc = activeIndex?.document;
-    if (!doc) return result;
-    for (const paragraph of calloutParagraphs(doc)) {
-      // Nosco locates paragraphs. A multi-page paragraph starts on its first box.
-      const page = paragraph.bboxes?.[0]?.page;
-      if (!page) continue;
-      for (const callout of paragraph.callouts ?? []) {
-        for (const bib of resolveBibItems(callout, doc)) {
-          const pages = result.get(bib) ?? new Set<number>();
-          pages.add(page);
-          result.set(bib, pages);
-        }
-      }
-    }
-    for (const [page, targets] of pageCallouts) {
-      for (const target of targets) {
-        for (const bib of resolveBibItems(target.callout, doc)) {
-          const pages = result.get(bib) ?? new Set<number>();
-          pages.add(page);
-          result.set(bib, pages);
-        }
-      }
-    }
-    return result;
-  });
-  let referenceTab = $state<'references' | 'citedBy'>('references');
-  let referenceView = $derived(!references.length ? 'citedBy' : !citedBy.length ? 'references' : referenceTab);
-  let referenceFilter = $state('');
-  let expanded = $state.raw<NoscoBibItem>();
-  let imported = $state.raw(new Map<NoscoBibItem, SourceItem>());
-  let importing = $state.raw(new Set<NoscoBibItem>());
+  const hasReferences = $derived(Boolean(activeIndex?.document.references?.length || citationGraph?.citedBySource[source.id]?.length));
   let pageCallouts = $state.raw(new Map<number, CalloutTarget[]>());
-  let citedRefs = $derived(popup?.highlight && activeIndex
-    ? findCalloutsInHighlight(popup.highlight, activeIndex, pageCallouts.get(popup.highlight.anchor.page))
+  const popupHighlight = $derived(controller.popup?.highlight);
+  const citedRefs = $derived(popupHighlight && isCurrentHighlight(popupHighlight) && activeIndex
+    ? findCalloutsInHighlight(popupHighlight, activeIndex, pageCallouts.get(popupHighlight.anchor.page))
     : []);
-  let showCitedRefs = $state(false);
-  let peek = $state.raw<Peek>();
-  let peekElement = $state<HTMLDivElement>();
-  let peekHeight = $state(0);
-  let peekWidth = $state(0);
+  let expandedCitations = $state.raw<SourceHighlight>();
+  const showCitedRefs = $derived(Boolean(popupHighlight && expandedCitations === popupHighlight && citedRefs.length));
   let readerWidth = $state(0);
   let readerHeight = $state(0);
-  let peekTimer: ReturnType<typeof setTimeout>;
-  let peekBusy = $state(false);
-  let crop = $derived.by(() => {
-    if (!peek || !('visual' in peek)) return;
-    const bbox = peek.visual.item.bboxes?.[0];
-    const page = bbox && pages[bbox.page - 1];
-    if (!page || !bbox) return;
-    const { item, kind } = peek.visual;
-    const key = `${activeIndex?.sha256}:${kind}:${item.id ?? item.label}:${bbox.page}:${bbox.x}:${bbox.y}:${bbox.width}:${bbox.height}`;
-    return renderBBoxCropToPng(page, bbox, mode, 2, key);
-  });
   let targetPulse = $state.raw<{ rectsByPage: Map<number, HighlightRect[]>; primaryPage: number; nonce: number }>();
   let pendingSnippet = $state.raw<{ page: number; snippet: string; nonce: number; searchedCover?: boolean }>();
   let targetPulseSeq = 0;
   let jumpedNonce: number | undefined;
+  let goToSequence = 0;
   let highlightedJumpNonce: number | undefined;
+  let resolvingJumpNonce: number | undefined;
+  const presenceUserId = $derived(syncStore.account?.user?.id);
   let remoteViewers = $state<PdfViewerPresence[]>([]);
   let activePdfPresence = $state.raw<ReturnType<typeof createPdfPresenceClient>>();
 
@@ -246,90 +177,49 @@
     remoteViewers = [];
     activePdfPresence = undefined;
     if (!linkedProject) return;
-    let alive = true;
-    let client: ReturnType<typeof createPdfPresenceClient> | undefined;
-    let offEphemeral: (() => void) | undefined;
-    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-    void window.ziegel.sync
-      ?.getAccount()
-      .then((account) => {
-        if (!alive || !account.user) return;
-        const user = {
-          id: account.user.id,
-          name: account.user.name || account.user.email,
-        };
-        client = createPdfPresenceClient({
-          user,
-          onBroadcast: (payload) => {
-            void window.ziegel.sync?.sendEphemeral('meta', payload).catch(() => {});
-          },
-        });
-        activePdfPresence = client;
-        client.setViewing(id, untrack(() => pageNumber));
-        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
-          if (!alive || event.docId !== 'meta' || !client) return;
-          client.applyRemote(event.payload);
-          remoteViewers = client.getViewersForSource(id);
-        });
-        heartbeatTimer = setInterval(() => {
-          if (!alive || !client) return;
-          client.setViewing(id, untrack(() => pageNumber));
-          remoteViewers = client.getViewersForSource(id);
-        }, 15_000);
-      })
-      .catch(() => {});
+    const userId = presenceUserId;
+    if (!userId) return;
+    const account = untrack(() => syncStore.account?.user);
+    if (!account) return;
+    const client = createPdfPresenceClient({
+      user: { id: userId, name: account.name || account.email },
+      onBroadcast: (payload) => {
+        void window.ziegel.sync?.sendEphemeral('meta', payload).catch(() => {});
+      },
+    });
+    activePdfPresence = client;
+    const offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+      if (event.docId !== 'meta') return;
+      client.applyRemote(event.payload);
+      remoteViewers = client.getViewersForSource(id);
+    });
+    const timer = setInterval(() => {
+      client.setViewing(id, pageNumber);
+      remoteViewers = client.getViewersForSource(id);
+    }, 15_000);
     return () => {
-      alive = false;
-      clearInterval(heartbeatTimer);
+      clearInterval(timer);
       offEphemeral?.();
-      client?.clear();
-      if (activePdfPresence === client) activePdfPresence = undefined;
+      client.clear();
+      activePdfPresence = undefined;
       remoteViewers = [];
     };
   });
 
-  let isRead = $derived(workbench.isSourceRead(source));
-  let effectivePdfPages = $derived(
-    pages.length ? resolveEffectivePdfPageCount(pages.length, activeIndex) : 0,
-  );
+  const effectivePages = $derived(resolveEffectivePdfPageCount(pageCount, activeIndex));
 
-  $effect(() => {
-    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
-    const alreadyRead = isRead;
-    const id = sourceId;
-    const sha = pdfSha ?? '';
-    const totalPages = pages.length;
-    const projectId = workbench.snapshot?.project.meta.id;
-    const readerKey = workbench.readUserKey;
-    const scrollEl = scroll;
-    void workbench.readOverrideSeq;
-    if (!enabled || alreadyRead || !projectId || !readerKey || !totalPages) return;
-
-    return startAutoReadTracking({
-      kind: 'pdf',
-      projectId,
-      readerKey,
-      sourceId: id,
-      sha,
-      targets: [root],
-      scrollTargets: [scrollEl],
-      isActive: () =>
-        document.visibilityState === 'visible' &&
-        document.hasFocus() &&
-        workbench.focusedPane.activeId === `reader:${id}` &&
-        Boolean(root && !root.closest('[hidden]') && root.offsetParent !== null),
-      sample: () => {
-        const currentPage = untrack(() => pageNumber);
-        const effectivePages = untrack(() => effectivePdfPages) || totalPages;
-        return {
-          unit: currentPage,
-          progress: currentPage,
-          metrics: { kind: 'pdf', effectivePages },
-        };
-      },
-      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
-    });
-  });
+  function tracking() {
+    if (!pageCount || !scroll) return;
+    return {
+      kind: 'pdf' as const,
+      scrollTargets: [scroll],
+      sample: () => ({
+        unit: pageNumber,
+        progress: pageNumber,
+        metrics: { kind: 'pdf' as const, effectivePages },
+      }),
+    };
+  }
 
   $effect(() => {
     const page = pageNumber;
@@ -339,65 +229,15 @@
 
   $effect(() => {
     const name =
-      workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
+      syncStore.account?.user?.name || syncStore.account?.user?.email;
     if (name) activePdfPresence?.setUserName(name);
   });
 
   $effect(() => {
-    const latest = highlights;
-    untrack(() => {
-      if (!popup?.highlight || composer) return;
-      const updated = latest.find((entry) => entry.id === popup?.highlight?.id);
-      if (!updated || !isCurrentHighlight(updated)) dismiss();
-      else if (updated !== popup.highlight) {
-        popup = { ...popup, highlight: updated, passage: { ...updated, ...updated.anchor } };
-      }
-    });
-  });
-
-  $effect(() => {
-    const id = sourceId;
-    fetchedIndex = undefined;
-    if (!pdfPath || semanticIndex !== undefined) return;
-    let current = true;
-    let receivedUpdate = false;
-    const unsubscribe = window.ziegel.events.onSemanticIndexUpdated((event) => {
-      if (event.sourceId !== id) return;
-      receivedUpdate = true;
-      fetchedIndex = event.index;
-    });
-    void window.ziegel.semantic.getIndex(id).then((index) => {
-      if (current && !receivedUpdate) fetchedIndex = index;
-    }).catch(() => {
-      if (current && !receivedUpdate) fetchedIndex = null;
-    });
-    return () => { current = false; unsubscribe(); };
-  });
-
-  $effect(() => {
-    const id = sourceId;
-    const loaded = pages;
-    function applyCitedPage() {
-      const request = citedPageRequest;
-      if (request?.sourceId !== id || !loaded.length || request.expires < Date.now()) return;
-      citedPageRequest = undefined;
-      void tick().then(() => {
-        if (pages === loaded && sourceId === id) goTo(request.page);
-      });
-    }
-    applyCitedPage();
-    window.addEventListener('ziegel:cited-page', applyCitedPage);
-    return () => window.removeEventListener('ziegel:cited-page', applyCitedPage);
-  });
-
-  $effect(() => {
     void activeIndex;
-    untrack(() => {
-      pageCallouts = new Map();
-      imported = new Map();
-      expanded = undefined;
-      closePeek();
-    });
+    pageCallouts = new Map();
+    expandedCitations = undefined;
+    untrack(closePeek);
   });
 
   $effect(() => {
@@ -406,8 +246,10 @@
     // Annotation updates replace the source record without changing the PDF.
     void retry;
     pdf = undefined;
-    pages = [];
-    outline = [];
+    pages.clear();
+    pageRequests.clear();
+    firstPage = undefined;
+    documentOutline = [];
     textPages = [];
     matchIndex = 0;
     loadError = '';
@@ -424,12 +266,14 @@
     drawMode = false;
     clearPinch();
     dismiss();
-    closePeek();
+    untrack(closePeek);
+    pulse = undefined;
     targetPulse = undefined;
+    goToSequence++;
     pendingSnippet = undefined;
     jumpedNonce = undefined;
     highlightedJumpNonce = undefined;
-    referenceFilter = '';
+    resolvingJumpNonce = undefined;
     lastScrollTop = 0;
     untrack(() => { if (scroll) scroll.scrollTop = 0; });
     if (!path) return;
@@ -443,24 +287,18 @@
         task = openPdfDocument(bytes);
         const document = await task.promise;
         if (stopped) return;
-        const result: PDFPageProxy[] = [];
-        for (let start = 1; start <= document.numPages; start += 32) {
-          const batch = await Promise.all(Array.from(
-            { length: Math.min(32, document.numPages - start + 1) },
-            (_, index) => document.getPage(start + index),
-          ));
-          if (stopped) return;
-          result.push(...batch);
-        }
+        const first = await document.getPage(1);
+        if (stopped) return;
         const savedFitPage = savedPosition.fitPage;
         if (typeof savedFitPage === 'number' && Number.isSafeInteger(savedFitPage)) {
-          fitPage = Math.max(1, Math.min(result.length, savedFitPage));
+          fitPage = Math.max(1, Math.min(document.numPages, savedFitPage));
         }
         pageInput = labelForPage(1);
         pdf = document;
-        pages = result;
+        firstPage = first;
+        pages.set(1, first);
         void document.getOutline().then((items) => {
-          if (!stopped) outline = items ?? [];
+          if (!stopped) documentOutline = items ?? [];
         }).catch(() => {});
       } catch (error) {
         if (!stopped) loadError = error instanceof Error ? error.message : 'Could not open the PDF.';
@@ -469,32 +307,51 @@
     void load();
     return () => {
       stopped = true;
+      goToSequence++;
       clearTimeout(pulseTimer);
-      clearTimeout(selectTimer);
-      clearTimeout(peekTimer);
+      selectionSequence++;
       void task?.destroy().catch(() => {});
     };
   });
 
+  function pageViewport(page: PDFPageProxy, scale = 1) {
+    return page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 });
+  }
+
+  function loadPage(number: number) {
+    const document = pdf;
+    if (!document || number < 1 || number > document.numPages) return Promise.resolve(undefined);
+    const cached = pages.get(number);
+    if (cached !== undefined) return Promise.resolve(cached ?? undefined);
+    const pending = pageRequests.get(number);
+    if (pending) return pending;
+    const request = document.getPage(number).then((page) => {
+      if (pdf !== document) return undefined;
+      pages.set(number, page);
+      return page;
+    }).catch(() => {
+      if (pdf === document) pages.set(number, null);
+      return undefined;
+    }).finally(() => {
+      if (pageRequests.get(number) === request) pageRequests.delete(number);
+    });
+    pageRequests.set(number, request);
+    return request;
+  }
+
+  function loadNear(node: HTMLElement, number: number) {
+    return observeNear(node, (near) => { if (near) void loadPage(number); });
+  }
+
   $effect(() => {
-    const current = new Map(source.highlights.map((entry) => [entry.id, entry]));
-    const id = source.id;
-    for (const [key, value] of edits) {
-      const authoritative = current.get(key);
-      const synced = value && authoritative && (
-        authoritative.updatedAt > value.updatedAt ||
-        (authoritative.updatedAt === value.updatedAt &&
-          authoritative.color === value.color && authoritative.annotation === value.annotation)
-      );
-      if (value === null ? !authoritative : value.sourceId !== id || synced) {
-        const next = new Map(edits);
-        next.delete(key);
-        edits = next;
-      }
-    }
+    const number = fitPage;
+    const document = pdf;
+    if (document) untrack(() => void loadPage(number));
   });
 
-  function extractPageText(page: PDFPageProxy) {
+  async function extractPageText(number: number) {
+    const page = await loadPage(number);
+    if (!page) return '';
     return page.getTextContent().then((content) =>
       content.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' '),
     ).catch(() => '');
@@ -502,10 +359,10 @@
 
   $effect(() => {
     const target = jumpTarget;
-    const loaded = pages;
+    const loaded = pdf;
     const index = activeIndex;
-    if (!target || !loaded.length) return;
-    if (highlightedJumpNonce === target.nonce) return;
+    if (!target || !loaded) return;
+    if (highlightedJumpNonce === target.nonce || resolvingJumpNonce === target.nonce) return;
 
     const requested = highlights.find(({ id }) => id === target.highlightId);
     if (requested && !isCurrentHighlight(requested)) {
@@ -520,7 +377,7 @@
       pendingSnippet = undefined;
       onConsumeJumpTarget?.(target.nonce);
       void tick().then(() => {
-        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, target.highlightId, true, target.y);
+        if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, target.highlightId, true, target.y);
       });
       return;
     }
@@ -532,8 +389,15 @@
         : [];
     if (resolvedBoxes.length) {
       const rectsByPage = new Map<number, HighlightRect[]>();
+      let pendingGeometry = false;
       for (const box of resolvedBoxes) {
-        const page = loaded[box.page - 1];
+        if (box.page < 1 || box.page > loaded.numPages) continue;
+        const page = pages.get(box.page);
+        if (page === undefined) {
+          untrack(() => void loadPage(box.page));
+          pendingGeometry = true;
+          continue;
+        }
         if (!page) continue;
         const rect = boxRect(page, box);
         if (rect.width <= 0 || rect.height <= 0) continue;
@@ -541,6 +405,7 @@
         group.push(rect);
         rectsByPage.set(box.page, group);
       }
+      if (pendingGeometry) return;
       if (rectsByPage.size) {
         const defaultPage = rectsByPage.has(targetPage)
           ? targetPage
@@ -553,24 +418,25 @@
           onConsumeJumpTarget?.(target.nonce);
           const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
           void tick().then(() => {
-            if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
+            if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
           });
         };
         if (rectsByPage.size > 1 && target.snippet) {
           const snippet = target.snippet;
           const candidatePages = [...rectsByPage.keys()];
-          jumpedNonce = target.nonce;
+          resolvingJumpNonce = target.nonce;
           void (async () => {
             let chosen = defaultPage;
             for (const candidate of candidatePages) {
-              const text = await extractPageText(loaded[candidate - 1]);
-              if (jumpTarget !== target || pages !== loaded) return;
+              const text = await extractPageText(candidate);
+              if (jumpTarget !== target || pdf !== loaded) return;
               if (matchesSnippetText(snippet, text)) {
                 chosen = candidate;
                 break;
               }
             }
-            if (jumpTarget !== target || pages !== loaded) return;
+            if (jumpTarget !== target || pdf !== loaded) return;
+            resolvingJumpNonce = undefined;
             jumpToResolved(chosen);
           })();
           return;
@@ -586,7 +452,7 @@
       pendingSnippet = undefined;
       onConsumeJumpTarget?.(target.nonce);
       void tick().then(() => {
-        if (pages === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, undefined, true, target.y);
+        if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, undefined, true, target.y);
       });
       return;
     }
@@ -594,7 +460,8 @@
     if (jumpedNonce !== target.nonce) {
       jumpedNonce = target.nonce;
       void tick().then(() => {
-        if (jumpTarget === target && pages === loaded && highlightedJumpNonce !== target.nonce) goTo(targetPage);
+        if (pdf === loaded && jumpedNonce === target.nonce &&
+            (!jumpTarget || jumpTarget.nonce === target.nonce)) goTo(targetPage);
       });
     }
 
@@ -609,23 +476,22 @@
   });
 
   $effect(() => {
-    const loaded = pages;
-    if (!findOpen || !loaded.length) return;
+    const loaded = pdf;
+    if (!findOpen || !loaded) return;
+    const total = loaded.numPages;
     indexing = true;
     let stopped = false;
     async function indexPages() {
       const extracted: string[] = [];
-      for (const page of loaded) {
-        const text = await page.getTextContent().then((content) =>
-          content.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' '),
-        ).catch(() => '');
+      for (let number = 1; number <= total; number++) {
+        const text = await extractPageText(number);
         if (stopped) return;
         extracted.push(text);
       }
       textPages = extracted;
       indexing = false;
     }
-    if (textPages.length === loaded.length) indexing = false;
+    if (textPages.length === total) indexing = false;
     else void indexPages();
     return () => { stopped = true; };
   });
@@ -657,18 +523,27 @@
 
   function submitPageInput(event: SubmitEvent) {
     event.preventDefault();
-    const page = resolvePdfPageInput(pageInput, pageNumber, pages.length, pageLabels);
+    const page = resolvePdfPageInput(pageInput, pageNumber, pageCount, pageLabels);
     if (page !== undefined) goTo(page);
     pageInput = labelForPage(pageNumber);
   }
 
-  function copyPassageCitation() {
-    if (popup) void writeClipboard(formatPageCitation(source.citekey, labelForPage(popup.passage.page)));
+  function passageCitation() {
+    const anchor = (controller.popup?.highlight ?? controller.popup?.selection)?.anchor;
+    return formatPageCitation(source.citekey, labelForPage(anchor?.kind === 'pdf' ? anchor.page : pageNumber));
   }
 
   function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>) {
-    if (!scroll || !pages.length) return;
-    const number = Math.max(1, Math.min(pages.length, page));
+    if (!scroll || !pageCount) return;
+    const number = Math.max(1, Math.min(pageCount, page));
+    const sequence = ++goToSequence;
+    if ((highlightId || y !== undefined || rects?.length) && pages.get(number) === undefined) {
+      void loadPage(number).then(async () => {
+        await tick();
+        if (sequence === goToSequence) goTo(number, highlightId, animate, y, rects, rectsByPage);
+      });
+      return;
+    }
     const element = pageElement(number);
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
@@ -725,18 +600,14 @@
         ? rectsByPage
         : new Map([[number, nextRects]])
       : undefined;
-    targetPulse = undefined;
-    pulse = undefined;
     clearTimeout(pulseTimer);
-    const pulseNonce = ++targetPulseSeq;
-    void tick().then(() => {
-      pulse = highlight ? highlight.id : undefined;
-      targetPulse = pulseMap ? { rectsByPage: pulseMap, primaryPage: number, nonce: pulseNonce } : undefined;
-      pulseTimer = setTimeout(() => {
-        pulse = undefined;
-        if (targetPulse?.nonce === pulseNonce) targetPulse = undefined;
-      }, pulseMap ? 10_000 : 1450);
-    });
+    const nonce = ++targetPulseSeq;
+    pulse = highlight ? { id: highlight.id, nonce } : undefined;
+    targetPulse = pulseMap ? { rectsByPage: pulseMap, primaryPage: number, nonce } : undefined;
+    pulseTimer = setTimeout(() => {
+      pulse = undefined;
+      if (targetPulse?.nonce === nonce) targetPulse = undefined;
+    }, pulseMap ? 10_000 : 1450);
   }
 
   function handleSnippetLocated(page: number, nonce: number, rects: HighlightRect[]) {
@@ -750,15 +621,15 @@
       goTo(page, undefined, true, top, rects);
       return;
     }
-    if (!current.searchedCover && page === 1 && pages.length > 1) {
-      const loaded = pages;
+    if (!current.searchedCover && page === 1 && pageCount > 1) {
+      const loaded = pdf;
       const snippet = current.snippet;
-      const limit = Math.min(loaded.length, 3);
+      const limit = Math.min(pageCount, 3);
       pendingSnippet = undefined;
       void (async () => {
         for (let candidate = 2; candidate <= limit; candidate++) {
-          const text = await extractPageText(loaded[candidate - 1]);
-          if (jumpTarget?.nonce !== nonce || pages !== loaded) return;
+          const text = await extractPageText(candidate);
+          if (jumpTarget?.nonce !== nonce || pdf !== loaded) return;
           if (matchesSnippetText(snippet, text)) {
             goTo(candidate);
             pendingSnippet = { page: candidate, snippet, nonce, searchedCover: true };
@@ -779,7 +650,7 @@
 
   function pageAt(reference: number) {
     let low = 1;
-    let high = pages.length;
+    let high = pageCount;
     while (low < high) {
       const middle = Math.ceil((low + high) / 2);
       if ((pageElement(middle)?.getBoundingClientRect().top ?? Infinity) <= reference) low = middle;
@@ -789,7 +660,7 @@
   }
 
   function trackPage() {
-    if (!scroll || !pages.length) return;
+    if (!scroll || !pageCount) return;
     const number = pageAt(scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28);
     if (pageNumber !== number) {
       pageNumber = number;
@@ -800,11 +671,18 @@
   // Fit zoom needs the pane dimensions before the saved page has its final size.
   $effect(() => {
     const container = scroll;
-    if (!container || !pages.length || !width || !height || !container.clientHeight || positionReady) return;
+    if (!container || !pageCount || !width || !height || !container.clientHeight || positionReady) return;
+    const { page, offset, left } = savedPosition;
+    const restore = !jumpTarget && jumpedNonce === undefined && typeof page === 'number' && Number.isSafeInteger(page)
+      ? Math.max(1, Math.min(pageCount, page)) : undefined;
+    if (restore !== undefined && pages.get(restore) === undefined) {
+      untrack(() => void loadPage(restore));
+      return;
+    }
+    if (pages.get(fitPage) === undefined) return;
     untrack(() => {
-      const { page, offset, left } = savedPosition;
-      if (!jumpTarget && jumpedNonce === undefined && typeof page === 'number' && Number.isSafeInteger(page)) {
-        const element = pageElement(Math.max(1, Math.min(pages.length, page)));
+      if (restore !== undefined) {
+        const element = pageElement(restore);
         if (element) {
           const bounds = element.getBoundingClientRect();
           const fraction = typeof offset === 'number' && Number.isFinite(offset) ? offset : 0;
@@ -820,7 +698,7 @@
   });
 
   function savePosition() {
-    if (!positionReady || !scroll?.clientHeight || !pages.length) return;
+    if (!positionReady || !scroll?.clientHeight || !pageCount) return;
     const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28;
     const page = pageAt(reference);
     const bounds = pageElement(page)?.getBoundingClientRect();
@@ -841,7 +719,7 @@
       savePosition();
     }
     closePeek();
-    if (!composer) dismiss();
+    if (!controller.composer) dismiss();
   }
 
   $effect(() => {
@@ -874,7 +752,7 @@
       // A taller viewport can clamp scrollTop before the observer runs.
       const clamped = scrollTop >= container.scrollHeight - nextHeight;
       const reference = top + (clamped ? Math.max(0, lastScrollTop - scrollTop) : 0);
-      const page = pages.length ? pageElement(pageAt(reference)) : undefined;
+      const page = pageCount ? pageElement(pageAt(reference)) : undefined;
       const bounds = page?.getBoundingClientRect();
       const ratio = bounds?.height ? Math.max(0, Math.min(1, (reference - bounds.top) / bounds.height)) : 0;
       // Keep any gap or padding at the viewport edge in CSS pixels.
@@ -883,7 +761,7 @@
         width = nextWidth;
         height = nextHeight;
         closePeek();
-        if (!composer) dismiss();
+        if (!controller.composer) dismiss();
       });
       if (page?.isConnected) {
         const next = page.getBoundingClientRect();
@@ -909,7 +787,7 @@
     const scrollWheel = createPdfWheelScroll(container);
     function wheel(event: WheelEvent) {
       scrollWheel(event);
-      if (!event.ctrlKey || !pages.length) return;
+      if (!event.ctrlKey || !pageCount) return;
       event.preventDefault();
       if (!event.deltaY) return;
       const next = zoomFromWheel(percent, event.deltaY, event.deltaMode);
@@ -985,87 +863,45 @@
     return noscoBBoxToNormalizedRect(bbox, [x0, y0, x1, y1], angle);
   }
 
-  function jumpToBox(bbox: NoscoBBox) {
-    const page = pages[bbox.page - 1];
+  async function jumpToBox(bbox: NoscoBBox) {
+    closePeek();
+    const page = await loadPage(bbox.page);
     if (!page) return;
     const rect = boxRect(page, bbox);
-    closePeek();
+    await tick();
     goTo(bbox.page, undefined, true, rotateRect(rect, rotation).y, rect.width && rect.height ? [rect] : undefined);
   }
 
-  function jumpToSection(item: SemanticOutlineItem) {
+  async function jumpToSection(item: SemanticOutlineItem) {
     if (!item.page) return;
-    const page = pages[item.page - 1];
-    if (item.y !== undefined && page) {
-      jumpToBox({ page: item.page, x: page.view[0], y: item.y, width: page.view[2] - page.view[0], height: 0 });
-    } else goTo(item.page);
+    if (item.y === undefined) {
+      goTo(item.page);
+      return;
+    }
+    const page = await loadPage(item.page);
+    if (page) void jumpToBox({ page: item.page, x: page.view[0], y: item.y, width: page.view[2] - page.view[0], height: 0 });
   }
 
   function rememberCallouts(page: number, targets: CalloutTarget[]) {
     untrack(() => { pageCallouts = new Map(pageCallouts).set(page, targets); });
   }
 
-  function matchedSource(bib: NoscoBibItem) {
-    const added = imported.get(bib);
-    return (added && (sources.find(({ id }) => id === added.id) ?? added)) ?? matchBibItemToSources(bib, sources);
-  }
-
   function openSource(paper: SourceItem, page?: number) {
-    if (paper.id === source.id && page !== undefined) {
-      goTo(page);
-    } else if (paper.attachment?.path && onOpenSourceReader) {
-      if (page !== undefined && paper.attachment.kind === 'pdf') citedPageRequest = { sourceId: paper.id, page, expires: Date.now() + 30_000 };
-      onOpenSourceReader(paper.id);
-      if (page !== undefined) window.dispatchEvent(new Event('ziegel:cited-page'));
+    if (paper.id === source.id && page !== undefined) goTo(page);
+    else if (paper.attachment?.path && onOpenSourceReader) {
+      if (page !== undefined && paper.attachment.kind === 'pdf') {
+        workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' });
+      } else onOpenSourceReader(paper.id);
     } else onOpenSourceInspector(paper.id);
     closePeek();
   }
 
-  async function addReference(bib: NoscoBibItem) {
-    if (importing.has(bib) || !onAddReferenceSource) return;
-    const id = source.id;
-    importing = new Set(importing).add(bib);
-    try {
-      const added = await onAddReferenceSource(bib);
-      if (added && source.id === id) imported = new Map(imported).set(bib, added);
-    } catch {
-      onNotify?.('Could not add the reference.', 'error');
-    } finally {
-      const remaining = new Set(importing);
-      remaining.delete(bib);
-      importing = remaining;
-    }
-  }
-
-  function paperDetails(paper: Partial<SourceItem>) {
-    return [paper.authors?.map(formatAuthorName).join(', '),
-      paper.year, paper.venue].filter(Boolean).join(' · ');
-  }
-
-  function matchesFilter(paper: Partial<SourceItem>, raw = '') {
-    return `${paper.title} ${paperDetails(paper)} ${raw}`.toLowerCase().includes(referenceFilter.trim().toLowerCase());
-  }
-
-  function visualLabel({ kind, item }: Visual) {
-    return item.label ? (/^\D/u.test(item.label) ? item.label : `${kind} ${item.label}`) : item.header || kind;
-  }
-
-  function cancelPeekClose() {
-    clearTimeout(peekTimer);
-  }
-
   function closePeek() {
-    cancelPeekClose();
-    peek = undefined;
-  }
-
-  function schedulePeekClose() {
-    cancelPeekClose();
-    peekTimer = setTimeout(closePeek, 180);
+    semanticPeek?.close();
   }
 
   function readerAnchor(anchor: DOMRect): ReaderAnchor {
-    const { left, top } = root.getBoundingClientRect();
+    const { left = 0, top = 0 } = root?.getBoundingClientRect() ?? {};
     return {
       left: anchor.left - left,
       right: anchor.right - left,
@@ -1074,96 +910,25 @@
     };
   }
 
-  function clampOverlay(position: number, available: number, size: number) {
-    return Math.max(8, Math.min(position, available - size - 8));
-  }
-
-  function openVisual(visual: Visual, anchor: DOMRect) {
-    cancelPeekClose();
-    dismiss();
-    peek = { visual, anchor: readerAnchor(anchor) };
-  }
-
-  function openCallout(target: CalloutTarget, anchor: DOMRect) {
-    const doc = activeIndex?.document;
-    if (!doc) return;
-    const bibs = resolveBibItems(target.callout, doc);
-    const visual = resolveFigureOrTable(target.callout, doc);
-    const footnote = !bibs.length && !visual ? resolveFootnote(target.callout, doc) : undefined;
-    if (!bibs.length && !visual && !footnote) return;
-    clearTimeout(selectTimer);
-    if (bibs.length) {
-      cancelPeekClose();
-      dismiss();
-      peek = { bibs, anchor: readerAnchor(anchor) };
-    } else if (visual) openVisual(visual, anchor);
-    else if (footnote) {
-      cancelPeekClose();
-      dismiss();
-      peek = { footnote, anchor: readerAnchor(anchor) };
-    }
-  }
-
-  async function captureVisual(visual: Visual, image: Awaited<ReturnType<typeof renderBBoxCropToPng>>, clip: boolean) {
-    const bbox = visual.item.bboxes?.[0];
-    if (!bbox || peekBusy) return;
-    peekBusy = true;
-    try {
-      if (clip) {
-        await window.ziegel.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
-          page: bbox.page, label: visualLabel(visual), caption: visual.item.caption ?? undefined });
-      } else {
-        const blob = new Blob([Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      }
-      onNotify?.(clip ? 'Clipped figure to note' : 'Copied image', 'success');
-    } catch {
-      onNotify?.(clip ? 'Could not clip to the note.' : 'Could not copy the image.', 'error');
-    } finally {
-      peekBusy = false;
-    }
-  }
-
   function closeOutside(event: PointerEvent) {
-    if (!(event.target instanceof Node)) return;
-    if (event.button === 0 && scroll?.contains(event.target)) clearTimeout(selectTimer);
-    if (peek && !peekElement?.contains(event.target)) closePeek();
-    const inPopup =
-      event.target instanceof Element &&
-      Boolean(event.target.closest('[data-highlight-popup]'));
-    if (showCitedRefs && !inPopup) {
-      showCitedRefs = false;
-    }
-    if (popup && !inPopup && !scroll?.contains(event.target)) {
-      if (composer) saveComment();
-      dismiss();
-    }
-  }
-
-  function dismiss() {
-    popup = undefined;
-    composer = false;
-    showCitedRefs = false;
+    if (!(event.target instanceof Element)) return;
+    if (event.button === 0) selectionSequence++;
+    if (event.target.closest('[data-highlight-popup]')) return;
+    expandedCitations = undefined;
   }
 
   function startTextDrag() {
-    if (composer) saveComment();
+    controller.saveComment();
     dismiss();
-  }
-
-  function openHighlight(highlight: PdfAnchoredHighlight, anchor: ReaderAnchor) {
-    if (highlight.id.startsWith('__freehand_')) return;
-    getSelection()?.removeAllRanges();
-    composer = false;
-    showCitedRefs = false;
-    popup = { passage: { ...highlight, ...highlight.anchor }, highlight, anchor };
   }
 
   function inspectSelection(event: PointerEvent) {
     if (drawMode || !(event.target instanceof Element) || !scroll?.contains(event.target) || event.button !== 0) return;
     const { clientX, clientY } = event;
-    clearTimeout(selectTimer);
-    selectTimer = setTimeout(() => {
+    const sequence = ++selectionSequence;
+    const document = pdf;
+    queueMicrotask(() => {
+      if (sequence !== selectionSequence || document !== pdf || controller.busy) return;
       const selection = getSelection();
       const startPage = selection?.anchorNode?.parentElement?.closest<HTMLElement>('[data-pdf-page]');
       const endPage = selection?.focusNode?.parentElement?.closest('[data-pdf-page]');
@@ -1177,7 +942,7 @@
         }) : undefined;
         const entry = highlights.find((highlight) => highlight.id === hit?.dataset.highlight);
         if (entry && hit && isCurrentHighlight(entry)) {
-          openHighlight(entry, readerAnchor(hit.getBoundingClientRect()));
+          controller.show(entry, readerAnchor(hit.getBoundingClientRect()));
           return;
         }
         if (page) {
@@ -1189,7 +954,7 @@
           for (let i = pageEntries.length - 1; i >= 0; i--) {
             const candidate = pageEntries[i];
             if (isFreehandHighlight(candidate) && hitTestFreehandHighlight(localX, localY, candidate.anchor, rotation, pageBounds.width, pageBounds.height)) {
-              openHighlight(candidate, readerAnchor(new DOMRect(clientX - 6, clientY - 6, 12, 12)));
+              controller.show(candidate, readerAnchor(new DOMRect(clientX - 6, clientY - 6, 12, 12)));
               return;
             }
           }
@@ -1205,217 +970,36 @@
       const visibleRects = Array.from(clientRects).filter((rect) => rect.width > 0 && rect.height > 0);
       const anchor = forward ? visibleRects.at(-1) : visibleRects[0];
       if (!rects.length || !anchor) return;
-      composer = false;
       const number = Number(startPage.dataset.pdfPage);
-      const page = pages[number - 1];
-      const size = page && { width: Math.max(1, page.view[2] - page.view[0]), height: Math.max(1, page.view[3] - page.view[1]) };
+      const page = pages.get(number);
+      const size = page ? { width: Math.max(1, page.view[2] - page.view[0]), height: Math.max(1, page.view[3] - page.view[1]) } : undefined;
       const absoluteRects = page && size ? rects.map((rect) => {
         const unrotated = rotateRect(rect, -page.rotate);
         return { ...unrotated, x: unrotated.x + page.view[0] / size.width, y: unrotated.y + page.view[1] / size.height };
       }) : undefined;
       const reconciled = reconcileSelectionText(text, activeIndex?.document, number, absoluteRects, size);
-      popup = { anchor: readerAnchor(anchor), passage: { page: number, text: reconciled.text, rects, section: reconciled.section } };
-      if (autoHighlight) void saveHighlight(color);
-    }, 80);
-  }
-
-  function recordHighlightChange(change: HighlightChange) {
-    undo = [...undo, change];
-    redo = [];
-  }
-
-  async function createFreehand(page: number, strokes: FreehandStroke[], rects: HighlightRect[]) {
-    const id = source.id;
-    const attachmentSha256 = source.attachment?.sha256;
-    if (!attachmentSha256) return;
-    const anchor = { kind: 'pdf' as const, page, rects, strokes };
-    const selectedColor = color;
-    const tempId = `__freehand_${++freehandTempSeq}`;
-    const timestamp = new Date().toISOString();
-    const optimistic: SourceHighlight = {
-      id: tempId,
-      sourceId: id,
-      attachmentSha256,
-      anchor,
-      text: '',
-      color: selectedColor,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    };
-    edits = new Map(edits).set(tempId, optimistic);
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
-    try {
-      const created = await window.ziegel.highlights.add(id, {
-        attachmentSha256,
-        anchor,
-        text: '',
-        color: selectedColor,
-      });
-      if (source.id !== id) return;
-      const next = new Map(edits);
-      next.delete(tempId);
-      next.set(created.id, created);
-      edits = next;
-      recordHighlightChange({ after: created });
-      onHighlightCreated?.(created);
-    } catch {
-      const next = new Map(edits);
-      next.delete(tempId);
-      edits = next;
-      onNotify?.('Could not save the annotation.', 'error');
-    }
-  }
-
-  async function replayHighlight(direction: 'undo' | 'redo') {
-    const history = direction === 'undo' ? undo : redo;
-    const change = history.at(-1);
-    if (busy || composer || !change) return;
-    const [from, to] = direction === 'undo'
-      ? [change.after, change.before]
-      : [change.before, change.after];
-    const id = source.id;
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
-    clearTimeout(selectTimer);
-    getSelection()?.removeAllRanges();
-    dismiss();
-    scroll?.focus({ preventScroll: true });
-    try {
-      if (to) {
-        const { id: highlightId, createdAt, attachmentSha256, anchor, text, section, color, annotation, author } = to;
-        const restored = from
-          ? await window.ziegel.highlights.update(id, highlightId, { color, annotation })
-          : await window.ziegel.highlights.add(
-              id,
-              { attachmentSha256, anchor, text, section, color, annotation, ...(author ? { author } : {}) },
-              { id: highlightId, createdAt },
-            );
-        if (source.id !== id) return;
-        edits = new Map(edits).set(highlightId, restored);
-      } else if (from) {
-        await window.ziegel.highlights.delete(id, from.id);
-        if (source.id !== id) return;
-        edits = new Map(edits).set(from.id, null);
-      }
-      if (direction === 'undo') {
-        undo = undo.slice(0, -1);
-        redo = [...redo, change];
-      } else {
-        redo = redo.slice(0, -1);
-        undo = [...undo, change];
-      }
-    } catch {
-      onNotify?.(`Could not ${direction} the highlight change.`, 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function saveHighlight(selected: HighlightColor, comment?: string) {
-    const current = popup;
-    if (!current || busy) return;
-    const id = source.id;
-    const before = current.highlight;
-    const attachmentSha256 = source.attachment?.sha256;
-    if (!attachmentSha256) return;
-    const { page, rects, text, section } = current.passage;
-    if (comment === undefined) color = selected;
-    if (before && before.color === selected && (comment === undefined || before.annotation === comment)) {
-      return;
-    }
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
-    const changes = { color: selected, ...(comment !== undefined ? { annotation: comment } : {}) };
-    try {
-      const highlight = before
-        ? await window.ziegel.highlights.update(id, before.id, changes)
-        : await window.ziegel.highlights.add(id, { attachmentSha256, anchor: { kind: 'pdf', page, rects }, text, section, ...changes });
-      if (source.id !== id) return;
-      edits = new Map(edits).set(highlight.id, highlight);
-      recordHighlightChange({ before, after: highlight });
-      if (popup === current && isCurrentHighlight(highlight)) {
-        const focused = document.activeElement;
-        if (focused === document.body || focused?.closest('[data-highlight-popup]')) {
-          scroll?.focus({ preventScroll: true });
-        }
-        openHighlight(highlight, current.anchor);
-      }
-      if (!before) onHighlightCreated?.(highlight);
-    } catch {
-      onNotify?.('Could not save the highlight.', 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function removeHighlight() {
-    const current = popup;
-    const highlight = current?.highlight;
-    if (!highlight || busy) return;
-    busy = true;
-    workbench.pinOpenTab({ kind: 'reader', sourceId: highlight.sourceId });
-    try {
-      await window.ziegel.highlights.delete(highlight.sourceId, highlight.id);
-      if (source.id !== highlight.sourceId) return;
-      edits = new Map(edits).set(highlight.id, null);
-      recordHighlightChange({ before: highlight });
-      if (popup === current) {
-        scroll?.focus({ preventScroll: true });
-        dismiss();
-      }
-    } catch {
-      onNotify?.('Could not delete the highlight.', 'error');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function writeClipboard(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      getSelection()?.removeAllRanges();
-      dismiss();
-    } catch {
-      onNotify?.('Could not copy to the clipboard.', 'error');
-    }
-  }
-
-  function editComment() {
-    if (busy || !popup) return;
-    annotation = popup.highlight?.annotation ?? '';
-    composer = true;
-    void tick().then(() => commentInput?.focus());
-  }
-
-  function saveComment() {
-    if (!composer || busy || !popup) return;
-    const trimmed = annotation.trim();
-    if (!popup.highlight && !trimmed) {
-      composer = false;
-      return;
-    }
-    if (
-      popup.highlight &&
-      trimmed === (popup.highlight.annotation ?? '').trim()
-    ) {
-      composer = false;
-      return;
-    }
-    void saveHighlight(popup.highlight?.color ?? color, trimmed);
-  }
-
-  function toggleFind(open = !findOpen) {
-    findOpen = open;
-    if (open) void tick().then(() => {
-      findInput?.focus();
-      findInput?.select();
+      if (!pdfSha) return;
+      controller.select({
+        attachmentSha256: pdfSha,
+        anchor: { kind: 'pdf', page: number, rects },
+        text: reconciled.text,
+        section: reconciled.section,
+      }, readerAnchor(anchor));
     });
-    else scroll?.focus({ preventScroll: true });
+  }
+
+  function createFreehand(page: number, strokes: FreehandStroke[], rects: HighlightRect[]) {
+    if (!pdfSha) return;
+    void controller.addFreehand({
+      attachmentSha256: pdfSha,
+      anchor: { kind: 'pdf', page, rects, strokes },
+      text: '',
+      color: controller.color,
+    });
   }
 
   export function openFind() {
-    toggleFind(true);
-    return true;
+    return shell?.openFind() ?? false;
   }
 
   function findNext(direction: number) {
@@ -1433,541 +1017,245 @@
     return true;
   }
 
-  function keydown(event: KeyboardEvent) {
-    if (!(event.target instanceof Node) || !root?.contains(event.target)) {
-      if (event.target !== document.body || (!popup && !peek && !drawMode && !(event.key === 'Escape' && findOpen))) return;
+  function closeSemanticOverlay() {
+    if (semanticPeek?.isOpen()) {
+      closePeek();
+      return true;
     }
-    const target = event.target;
-    if (
-      (event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented &&
-      target instanceof HTMLElement && root?.contains(target) && !target.isContentEditable &&
-      !target.closest('input, textarea, select') && !composer
-    ) {
-      const key = event.key.toLowerCase();
-      const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
-        : key === 'y' && event.ctrlKey && !event.shiftKey ? 'redo'
-        : undefined;
-      if (direction && (direction === 'undo' ? undo : redo).length) {
-        event.preventDefault();
-        event.stopPropagation();
-        void replayHighlight(direction);
-        return;
-      }
-    }
-    if (event.key === 'Escape') {
-      if (peek) closePeek();
-      else if (showCitedRefs) showCitedRefs = false;
-      else if (popup) {
-        if (composer) composer = false;
-        else {
-          getSelection()?.removeAllRanges();
-          dismiss();
-        }
-      } else if (findOpen) toggleFind(false);
-      else if (drawMode) drawMode = false;
-      return;
-    }
-    if (composer || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select'))) return;
-    const selected = colors[Number(event.key) - 1];
-    if (popup) {
-      if (selected) {
-        event.preventDefault();
-        void saveHighlight(selected);
-      } else if (event.key.toLowerCase() === 'c') {
-        event.preventDefault();
-        editComment();
-      }
-    } else if (drawMode && selected) {
-      event.preventDefault();
-      color = selected;
-    }
+    if (!showCitedRefs) return false;
+    expandedCitations = undefined;
+    return true;
   }
 </script>
 
-<svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} onkeydown={keydown} />
+<svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} />
 
-<div class="reader relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" bind:this={root} bind:clientWidth={readerWidth} bind:clientHeight={readerHeight}>
-    <div class="pdf-tools chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
-      <button type="button" class={icon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
-      <div class="flex items-center gap-0.5 text-xs tabular-nums">
-        <form class="flex items-center gap-1" onsubmit={submitPageInput}>
-          <input aria-label="Page number" title={hasCustomPageLabels ? 'Enter a page label or # followed by the PDF page number' : 'Go to page'} inputmode={hasCustomPageLabels ? 'text' : 'numeric'} class="ziegel-field-focus page-input h-6 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = labelForPage(pageNumber); }} disabled={!pages.length} />
-          {#if hasCustomPageLabels}
-            <span class="whitespace-nowrap text-muted-foreground" title="Position in PDF">({pageNumber}/{pages.length})</span>
-          {:else}
-            <span class="whitespace-nowrap text-muted-foreground">/ {pages.length || '–'}</span>
-          {/if}
-        </form>
-        <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
-        <Select
-          label="Zoom"
-          class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
-          value={zoom === 'width' || zoom === 'page' ? zoom : String(displayPercent)}
-          options={[
-            {
-              value: 'width',
-              label: 'Fit width',
-              triggerLabel: `${displayPercent}%`,
-            },
-            {
-              value: 'page',
-              label: 'Fit page',
-              triggerLabel: `${displayPercent}%`,
-            },
-            ...(customZoom !== null
-              ? [{ value: String(customZoom), label: `${customZoom}%` }]
-              : []),
-            ...zoomSteps.map((step) => ({
-              value: String(step),
-              label: `${step}%`,
-            })),
-          ]}
-          onValueChange={(value) => {
-            changeZoom(value === 'width' || value === 'page' ? value : Number(value));
-          }}
-        />
-        <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
-      </div>
-      <div class="flex items-center gap-0.5">
-        {#if remoteViewers.length}
-          <div class="mr-1 flex items-center gap-1" aria-label="Collaborators viewing this PDF">
-            {#each remoteViewers as viewer (viewer.userId)}
-              <Tooltip label={`${viewer.name} · p. ${labelForPage(viewer.page)}`}>
-                {#snippet trigger(props)}
-                  <button
-                    {...props}
-                    type="button"
-                    class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-medium text-background focus-visible:ring-2 focus-visible:ring-ring/40"
-                    style:background={viewer.color}
-                    aria-label={`Jump to ${viewer.name} on page ${labelForPage(viewer.page)}`}
-                    onclick={() => goTo(viewer.page)}
-                  >
-                    {viewer.initials}
-                  </button>
-                {/snippet}
-              </Tooltip>
-            {/each}
-          </div>
+<ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
+  bind:mode bind:findOpen bind:query {source} {controller}
+  {linkedNoteOpen} {onOpenLinkedNote} {onOpenSourceInspector} {tracking}
+  findStatus={indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}
+  keepHighlightOnPointerDown={(target) => Boolean(scroll?.contains(target))}
+  findCount={matches.length} onFindStep={findNext} onFindInput={() => { matchIndex = 0; }}
+  findUnavailable={activeIndex?.isScanned && !indexing && !textPages.some((text) => text.trim()) ? 'Scanned PDF — text search unavailable' : undefined}
+  focusContent={() => scroll?.focus({ preventScroll: true })}
+  colorTools={drawMode} onAutoHighlight={() => { drawMode = false; }}
+  options={[
+    { label: 'Select whole words', icon: wholeWords ? Check : undefined, action: () => { wholeWords = !wholeWords; } },
+    { label: 'Rotate clockwise', action: () => { rotation = (rotation + 90) % 360; changeZoom(zoom); } },
+  ]}
+  annotations={[...[...byPage.values()].flat(), ...highlights.filter((highlight) => !isCurrentHighlight(highlight))]}
+  annotationLocation={(highlight) => [
+    highlight.author?.name,
+    highlight.anchor.kind === 'pdf' ? `p. ${labelForPage(highlight.anchor.page)}` : undefined,
+    highlight.section,
+  ].filter(Boolean).join(' · ')}
+  onAnnotation={(highlight) => {
+    if (highlight.anchor.kind === 'pdf') goTo(highlight.anchor.page, highlight.id, true);
+  }}
+  citation={passageCitation}
+  highlightDetails={showCitedRefs ? citationDetails : undefined}
+  references={hasReferences ? referencesPanel : undefined}
+  beforeEscape={closeSemanticOverlay}
+  afterEscape={() => { if (!drawMode) return false; drawMode = false; return true; }}
+>
+  {#snippet navigation()}
+    <div class="flex items-center gap-0.5 text-xs tabular-nums">
+      <form class="flex items-center gap-1" onsubmit={submitPageInput}>
+        <input aria-label="Page number" title={hasCustomPageLabels ? 'Enter a page label or # followed by the PDF page number' : 'Go to page'} inputmode={hasCustomPageLabels ? 'text' : 'numeric'} class="ziegel-field-focus page-input h-6 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = labelForPage(pageNumber); }} disabled={!pageCount} />
+        {#if hasCustomPageLabels}
+          <span class="whitespace-nowrap text-muted-foreground" title="Position in PDF">({pageNumber}/{pageCount})</span>
+        {:else}
+          <span class="whitespace-nowrap text-muted-foreground">/ {pageCount || '–'}</span>
         {/if}
-        {#each colors as swatch, index (swatch)}
-          <button type="button" class="swatch-button grid size-5 place-items-center rounded-sm hover:bg-accent" title={`${swatch} (${index + 1})`} aria-label={`Select ${swatch}`} aria-pressed={color === swatch} onclick={() => { color = swatch; }}>
-            <span class="swatch size-3" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
-          </button>
-        {/each}
-        <button type="button" class={icon} title="Select whole words" aria-label="Select whole words" aria-pressed={wholeWords} class:bg-accent={wholeWords} onclick={() => { wholeWords = !wholeWords; }}><WholeWord size={14} /></button>
-        <button type="button" class={icon} title="Highlight on select" aria-label="Highlight on select" aria-pressed={autoHighlight} class:bg-accent={autoHighlight} onclick={() => { autoHighlight = !autoHighlight; if (autoHighlight) drawMode = false; }}><Highlighter size={14} /></button>
-        <button
-          type="button"
-          class={icon}
-          title="Freehand annotate"
-          aria-label="Freehand annotate"
-          aria-pressed={drawMode}
-          class:bg-accent={drawMode}
-          onclick={() => {
-            drawMode = !drawMode;
-            if (drawMode) {
-              autoHighlight = false;
-              getSelection()?.removeAllRanges();
-              dismiss();
-              closePeek();
-            }
-          }}
-        ><Pencil size={14} /></button>
-        {#if drawMode}
-          <button
-            type="button"
-            class={icon}
-            title={drawStyle === 'highlighter' ? 'Stroke: Highlighter (click for pen)' : 'Stroke: Pen (click for highlighter)'}
-            aria-label={drawStyle === 'highlighter' ? 'Switch to pen stroke' : 'Switch to highlighter stroke'}
-            onclick={() => { drawStyle = drawStyle === 'highlighter' ? 'pen' : 'highlighter'; }}
-          >
-            <span class="stroke-indicator" data-style={drawStyle} style:--dot={`var(--hl-${color})`}></span>
-          </button>
-        {/if}
-        <button type="button" class="{icon} disabled:opacity-40" title={`Undo highlight change (${formatShortcut('Z')})`} aria-label="Undo highlight change" disabled={busy || !undo.length} onclick={() => replayHighlight('undo')}><Undo2 size={14} /></button>
-        <button type="button" class="{icon} disabled:opacity-40" title={`Redo highlight change (${formatShortcut('Shift', 'Z')})`} aria-label="Redo highlight change" disabled={busy || !redo.length} onclick={() => replayHighlight('redo')}><Redo2 size={14} /></button>
-        <button type="button" class={icon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
-        <button type="button" class={icon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={() => onOpenLinkedNote(source.id)}><NotebookText size={14} /></button>
-        {#if workbench.canMarkSourceRead}
-          <button
-            type="button"
-            class={icon}
-            title={isRead ? 'Marked as read — click to mark as unread' : 'Mark as read'}
-            aria-label={isRead ? 'Mark as unread' : 'Mark as read'}
-            aria-pressed={isRead}
-            class:bg-accent={isRead}
-            class:text-ziegel-success={isRead}
-            onclick={() => void workbench.setSourceRead(source.id, !isRead)}
-          ><CircleCheck size={14} /></button>
-        {/if}
-        <DropdownMenu
-          label="Reader options"
-          title="Reader options"
-          align="end"
-          class="reader-icon"
-          items={[
-            { label: 'Paper', icon: mode === 'paper' ? Check : undefined, action: () => { mode = 'paper'; } },
-            { label: 'Sepia', icon: mode === 'sepia' ? Check : undefined, action: () => { mode = 'sepia'; } },
-            { label: 'Night', icon: mode === 'night' ? Check : undefined, action: () => { mode = 'night'; } },
-            { separator: true },
-            { label: 'Rotate clockwise', action: () => { rotation = (rotation + 90) % 360; changeZoom(zoom); } },
-            {
-              label: 'Open externally',
-              action: () => {
-                void window.ziegel.sources.openAttachmentExternal(source.id).catch(() => {
-                  onNotify?.('Could not open the PDF externally.', 'error');
-                });
-              },
-            },
-            {
-              label: 'Reveal in folder',
-              action: () => {
-                void window.ziegel.sources.revealAttachment(source.id).catch(() => {
-                  onNotify?.('Could not reveal the PDF in folder.', 'error');
-                });
-              },
-            },
-            { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
-          ]}
-        >
-          {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
-        </DropdownMenu>
-      </div>
-    </div>
-
-    {#if findOpen}
-      {#if activeIndex?.isScanned && !textPages.some((text) => text.trim())}
-        <div class="flex min-h-8 shrink-0 items-center justify-between border-b px-2 text-xs text-muted-foreground">
-          <span>Scanned PDF — text search unavailable</span>
-          <button type="button" class={icon} aria-label="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
-        </div>
-      {:else}
-      <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); findNext(1); }}>
-        <input class="ziegel-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs" aria-label="Find in PDF" placeholder="Find in PDF" bind:this={findInput} bind:value={query} oninput={() => { matchIndex = 0; }} onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); findNext(-1); } }} />
-        <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">{indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}</span>
-        <button type="button" class={icon} aria-label="Previous match" title="Previous match" onclick={() => findNext(-1)}><ChevronUp size={14} /></button>
-        <button type="submit" class={icon} aria-label="Next match" title="Next match"><ChevronDown size={14} /></button>
-        <button type="button" class={icon} aria-label="Close find" title="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
       </form>
-      {/if}
-    {/if}
+      <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
+      <Select
+        label="Zoom"
+        class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
+        value={zoom === 'width' || zoom === 'page' ? zoom : String(displayPercent)}
+        options={[
+          {
+            value: 'width',
+            label: 'Fit width',
+            triggerLabel: `${displayPercent}%`,
+          },
+          {
+            value: 'page',
+            label: 'Fit page',
+            triggerLabel: `${displayPercent}%`,
+          },
+          ...(customZoom !== null
+            ? [{ value: String(customZoom), label: `${customZoom}%` }]
+            : []),
+          ...zoomSteps.map((step) => ({
+            value: String(step),
+            label: `${step}%`,
+          })),
+        ]}
+        onValueChange={(value) => {
+          changeZoom(value === 'width' || value === 'page' ? value : Number(value));
+        }}
+      />
+      <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
+    </div>
+  {/snippet}
 
-    <div class="flex min-h-0 flex-1">
-      {#if panel}
-        <aside class="flex w-56 max-w-[45%] shrink-0 flex-col border-r bg-sidebar" aria-label="PDF side panel">
-          <div class="flex h-7 shrink-0 justify-center border-b">
-            <button type="button" class={icon} aria-label="Annotations" title="Annotations" aria-pressed={tab === 'annotations'} class:bg-accent={tab === 'annotations'} onclick={() => { tab = 'annotations'; }}><Highlighter size={14} /></button>
-            <button type="button" class={icon} aria-label="Outline" title="Outline" aria-pressed={tab === 'outline'} class:bg-accent={tab === 'outline'} onclick={() => { tab = 'outline'; }}><ListTree size={14} /></button>
-            <button type="button" class={icon} aria-label="Page thumbnails" title="Page thumbnails" aria-pressed={tab === 'pages'} class:bg-accent={tab === 'pages'} onclick={() => { tab = 'pages'; }}><LayoutGrid size={14} /></button>
-            {#if references.length || citedBy.length}
-              <button type="button" class={icon} aria-label="References and cited by" title="References and cited by" aria-pressed={tab === 'references'} class:bg-accent={tab === 'references'} onclick={() => { tab = 'references'; }}><BookOpen size={14} /></button>
-            {/if}
-          </div>
-          <div class="min-h-0 flex-1 overflow-auto p-1" data-pdf-scroll>
-            {#if tab === 'annotations'}
-              {#each byPage as [page, entries] (page)}
-                <div class="mb-1">
-                  {#each entries as highlight (highlight.id)}
-                    {@const freehand = isFreehandHighlight(highlight)}
-                    <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-sidebar-accent/60" onclick={() => goTo(page, highlight.id, true)}>
-                      <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
-                      <span class="min-w-0 flex-1">
-                        {#if freehand}
-                          {#if highlight.annotation}
-                            <span class="line-clamp-2 text-xs">{highlight.annotation}</span>
-                          {:else}
-                            <span class="line-clamp-1 text-xs text-muted-foreground">{highlight.anchor.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight'}</span>
-                          {/if}
-                        {:else}
-                          <span class="line-clamp-2 text-xs">{highlight.text}</span>
-                          {#if highlight.annotation}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
-                        {/if}
-                      </span>
-                      <span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={[highlight.author?.name, highlight.section].filter(Boolean).join(' · ')}>{highlight.author?.name ? `${highlight.author.name} · ` : ''}p. {labelForPage(page)}{highlight.section ? ` · ${highlight.section}` : ''}</span>
-                    </button>
-                  {/each}
-                </div>
-              {/each}
-              {#each highlights.filter((highlight) => !isCurrentHighlight(highlight)) as highlight (highlight.id)}
-                <div class="px-2 py-1 text-xs text-muted-foreground">
-                  <div class="line-clamp-2">{highlight.text || highlight.annotation || 'Freehand annotation'}</div>
-                  <div class="text-2xs">Original attachment changed</div>
-                </div>
-              {/each}
-              {#if !highlights.length}<p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>{/if}
-            {:else if tab === 'outline'}
-              {@render outlineRows(outline, 0)}
-              {#if !outline.length}{@render semanticRows(semanticOutline)}{/if}
-              {#if !outline.length && !semanticOutline.length}<p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>{/if}
-              {#if visuals.length}
-                <details class="mt-1 border-t pt-1">
-                  <summary class="cursor-pointer px-2 py-1 text-xs font-medium">Figures &amp; tables</summary>
-                  {#each visuals as visual}
-                    {@const bbox = visual.item.bboxes?.[0]}
-                    <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
-                      <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : openVisual(visual, event.currentTarget.getBoundingClientRect())}>
-                        <span>{visualLabel(visual)}</span>
-                        {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {labelForPage(bbox.page)}</span>{/if}
-                        <span class="block truncate text-muted-foreground">{visual.item.caption ?? ''}</span>
-                      </button>
-                      <button type="button" class={icon} title="Peek" aria-label={`Peek at ${visualLabel(visual)}`} onclick={(event) => openVisual(visual, event.currentTarget.getBoundingClientRect())}><Image size={14} /></button>
-                    </div>
-                  {/each}
-                </details>
-              {/if}
-            {:else if tab === 'references' && (references.length || citedBy.length)}
-              <div class="flex justify-center gap-0.5 rounded-sm bg-muted p-0.5">
-                <button type="button" class={paneButton} class:bg-background={referenceView === 'references'} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
-                <button type="button" class={paneButton} class:bg-background={referenceView === 'citedBy'} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
-              </div>
-              <input type="search" class="ziegel-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
-              {#if referenceView === 'references'}
-                {#each references.filter((bib) => matchesFilter(noscoBibItemToSourceFields(bib, bib.raw_citation ?? ''), bib.raw_citation)) as bib}
-                  {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
-                  {@const matched = matchedSource(bib)}
-                  <div class="group rounded-sm hover:bg-sidebar-accent/60 focus-within:bg-sidebar-accent/60">
-                    <div class="flex items-center">
-                      <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" aria-expanded={expanded === bib} onclick={() => { expanded = expanded === bib ? undefined : bib; }}>
-                        <span class="block truncate" title={paper.title}>{paper.title}</span>
-                        <span class="block truncate text-2xs text-muted-foreground">{paperDetails(paper)}</span>
-                      </button>
-                      {#if matched || onAddReferenceSource}
-                        <button type="button" class="{icon} opacity-0 group-hover:opacity-100 focus-visible:opacity-100" disabled={importing.has(bib)} title={matched ? 'Open source' : 'Add to project'} aria-label={matched ? 'Open source' : 'Add to project'} onclick={() => matched ? openSource(matched) : void addReference(bib)}>
-                          {#if matched}<ArrowUpRight size={14} />{:else if importing.has(bib)}<LoaderCircle size={14} class="animate-spin" />{:else}<Plus size={14} />{/if}
-                        </button>
-                      {/if}
-                    </div>
-                    {#if expanded === bib}
-                      {@const citedPages = [...(referencePages.get(bib) ?? [])].sort((a, b) => a - b)}
-                      <div class="px-2 pb-1 text-2xs text-muted-foreground">
-                        {#if citedPages.length}
-                          Cited on
-                          {#each citedPages as page}<button type="button" class="mr-1 text-ziegel-link hover:underline" onclick={() => goTo(page)}>p. {labelForPage(page)}</button>{/each}
-                        {:else}
-                          No citation pages available.
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
-                {:else}
-                  <p class="px-2 py-1 text-xs text-muted-foreground">No matching references.</p>
-                {/each}
-              {:else}
-                {#each citedBy.filter(({ source }) => matchesFilter(source)) as citing (citing.source.id)}
-                  <div class="rounded-sm px-2 py-1 text-xs hover:bg-sidebar-accent/60">
-                    <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
-                    <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
-                    {#each [...citing.pages].sort((a, b) => a - b) as page}
-                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachment?.pageLabels)}</button>
-                    {/each}
-                  </div>
-                {:else}
-                  <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
-                {/each}
-              {/if}
-            {:else}
-              {#each pages as page (page.pageNumber)}
-                <button type="button" class="flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60" class:bg-sidebar-accent={page.pageNumber === pageNumber} onclick={() => goTo(page.pageNumber)}>
-                  <PdfPage {page} scale={75 / page.getViewport({ scale: 1, rotation: (page.rotate + rotation) % 360 }).width} {rotation} thumbnail />
-                  <span class="max-w-full truncate" title={labelForPage(page.pageNumber)}>{labelForPage(page.pageNumber)}</span>
-                </button>
-              {/each}
-            {/if}
-          </div>
-        </aside>
-      {/if}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
-      <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto [overflow-anchor:none] bg-ziegel-canvas outline-none" data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll} use:selectPdfText={{ wholeWords, disabled: drawMode, onDragStart: startTextDrag }}>
-        {#if loadError}
-          <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
-        {:else if !pages.length}
-          <div class="grid h-full place-content-center text-xs text-muted-foreground" role="status">Opening PDF…</div>
-        {:else}
-          <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
-            {#each pages as page (page.pageNumber)}
-              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(page.pageNumber)} {pulse} semanticIndex={activeIndex ?? null}
-                {drawMode} drawColor={color} {drawStyle}
-                onDrawStart={() => { if (composer) saveComment(); dismiss(); closePeek(); scroll?.focus({ preventScroll: true }); }}
-                onFreehandCreate={createFreehand}
-                targetPulse={targetPulse?.rectsByPage.has(page.pageNumber) ? { rects: targetPulse.rectsByPage.get(page.pageNumber)!, nonce: targetPulse.nonce } : undefined}
-                onTargetPulseEnd={targetPulse?.primaryPage === page.pageNumber ? clearTargetPulse : undefined}
-                snippetTarget={pendingSnippet?.page === page.pageNumber ? pendingSnippet : undefined}
-                onSnippetLocated={handleSnippetLocated}
-                onCalloutHover={openCallout} onCalloutClick={openCallout} onCalloutLeave={schedulePeekClose} onCalloutTargets={rememberCallouts}
-                findHit={activeMatch?.page === page.pageNumber ? activeMatch : undefined} onHighlight={(highlight, anchor) => openHighlight(highlight, readerAnchor(anchor))} onRendered={() => settleMatch(page.pageNumber)} />
-            {/each}
-          </div>
-        {/if}
+  {#snippet tools()}
+    {#if remoteViewers.length}
+      <div class="mr-1 flex items-center gap-1" aria-label="Collaborators viewing this PDF">
+        {#each remoteViewers as viewer (viewer.userId)}
+          <Tooltip label={`${viewer.name} · p. ${labelForPage(viewer.page)}`}>
+            {#snippet trigger(props)}
+              <button
+                {...props}
+                type="button"
+                class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-medium text-background focus-visible:ring-2 focus-visible:ring-ring/40"
+                style:background={viewer.color}
+                aria-label={`Jump to ${viewer.name} on page ${labelForPage(viewer.page)}`}
+                onclick={() => goTo(viewer.page)}
+              >
+                {viewer.initials}
+              </button>
+            {/snippet}
+          </Tooltip>
+        {/each}
       </div>
-    </div>
-
-  {#if popup}
-    <div
-      class="absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
-      class:w-72={composer || showCitedRefs}
-      class:w-max={!composer && !showCitedRefs}
-      bind:offsetWidth={popupWidth}
-      bind:offsetHeight={popupHeight}
-      data-highlight-popup
-      style:max-height="{Math.max(0, readerHeight - 16)}px"
-      style:max-width="{Math.max(0, readerWidth - 16)}px"
-      style:left="{clampOverlay(popup.anchor.right - 20, readerWidth, popupWidth)}px"
-      style:top="{clampOverlay(
-        popup.anchor.top >= popupHeight + 16 ? popup.anchor.top - popupHeight - 8 : popup.anchor.bottom + 8,
-        readerHeight, popupHeight
-      )}px"
-    >
-      {#if composer}
-        <textarea
-          class="block min-h-10 max-h-40 w-full resize-none bg-transparent px-1 py-0.5 text-sm outline-none [field-sizing:content]"
-          placeholder="Add a comment…"
-          aria-label="Highlight comment"
-          bind:this={commentInput}
-          bind:value={annotation}
-          onblur={(event) => {
-            if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-highlight-popup]'))) saveComment();
-          }}
-          onkeydown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); saveComment(); }
-            if (event.key === 'Escape') { event.stopPropagation(); composer = false; scroll?.focus({ preventScroll: true }); }
-          }}
-        ></textarea>
-        <div class="flex items-center justify-between gap-2 px-1">
-          <span class="text-2xs text-muted-foreground">↵ save · ⇧↵ newline · esc</span>
-          <button type="button" class={paneButton} disabled={busy} onclick={saveComment}>Save</button>
-        </div>
-      {:else}
-        <div class="flex h-6 items-center gap-0.5">
-          {#each colors as swatch (swatch)}
-            <button type="button" class={icon} title={swatch} aria-label={`Highlight in ${swatch}`} disabled={busy} onclick={() => saveHighlight(swatch)}>
-              <span class="swatch size-3.5" data-active={popup.highlight?.color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
-            </button>
-          {/each}
-          <span class="mx-0.5 h-4 w-px bg-border"></span>
-          {#if popup.highlight}
-            {@const highlightId = popup.highlight.id}
-            {@const freehand = isFreehandHighlight(popup.highlight)}
-            {#if popup.highlight.author?.name}
-              <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={popup.highlight.author.name}>{popup.highlight.author.name}</span>
-            {/if}
-            {#if citedRefs.length}
-              <button type="button" class={icon} title={`Cites ${citedRefs.length} references`} aria-label={`Cites ${citedRefs.length} references`} aria-expanded={showCitedRefs} onclick={() => { showCitedRefs = !showCitedRefs; }}><BookMarked size={14} /></button>
-            {/if}
-            {#if !freehand}
-              <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
-            {/if}
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={copyPassageCitation}><Quote size={14} /></button>
-            <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={busy} onclick={editComment}><MessageSquare size={14} /></button>
-            {#if !freehand || popup.highlight.annotation?.trim()}
-              <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenLinkedNote(source.id, highlightId); dismiss(); }}><ArrowUpRight size={14} /></button>
-            {/if}
-            <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={busy} onclick={removeHighlight}><Trash2 size={14} /></button>
-          {:else}
-            <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={busy} onclick={editComment}><MessageSquarePlus size={14} /></button>
-            <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => { if (popup) void writeClipboard(popup.passage.text); }}><Copy size={14} /></button>
-            <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={copyPassageCitation}><Quote size={14} /></button>
-          {/if}
-        </div>
-        {#if showCitedRefs && citedRefs.length}
-          <div class="max-h-64 divide-y overflow-auto">
-            {#each citedRefs as bib}
-              <div class="p-2">{@render citationCard(bib)}</div>
-            {/each}
-          </div>
-        {/if}
-      {/if}
-    </div>
-  {/if}
-
-  {#if peek}
-    <div
-      role="group"
-      aria-label={'bibs' in peek ? 'Citation' : 'footnote' in peek ? `Note ${peek.footnote.label ?? ''}`.trim() : visualLabel(peek.visual)}
-      class="absolute z-40 w-80 overflow-auto rounded-lg border bg-popover p-2.5 shadow-popover"
-      bind:this={peekElement}
-      bind:offsetWidth={peekWidth}
-      bind:offsetHeight={peekHeight}
-      style:max-width="{Math.max(0, readerWidth - 16)}px"
-      style:max-height="{Math.max(0, readerHeight - 16)}px"
-      style:left="{clampOverlay(peek.anchor.left, readerWidth, peekWidth)}px"
-      style:top="{clampOverlay(
-        peek.anchor.bottom + 6 + peekHeight <= readerHeight - 8 ? peek.anchor.bottom + 6 : peek.anchor.top - peekHeight - 6,
-        readerHeight, peekHeight
-      )}px"
-      onpointerenter={cancelPeekClose}
-      onpointerleave={schedulePeekClose}
-    >
-      {#if 'bibs' in peek}
-        {#if peek.bibs.length === 1}
-          {@render citationCard(peek.bibs[0])}
-        {:else}
-          <div class="divide-y">
-            {#each peek.bibs as bib}
-              <div class="py-2 first:pt-0 last:pb-0">{@render citationCard(bib)}</div>
-            {/each}
-          </div>
-        {/if}
-      {:else if 'footnote' in peek}
-        {#if peek.footnote.label}<p class="text-xs font-medium text-muted-foreground">Note {peek.footnote.label}</p>{/if}
-        {#if peek.footnote.text}<p class="mt-0.5 text-xs">{peek.footnote.text}</p>{/if}
-      {:else}
-        {@const visual = peek.visual}
-        {@const bbox = visual.item.bboxes?.[0]}
-        <p class="text-sm font-semibold">{visualLabel(visual)}</p>
-        {#if visual.item.caption}<p class="mt-1 text-xs text-muted-foreground">{visual.item.caption}</p>{/if}
-        {#if crop}
-          {#await crop}
-            <p class="py-2 text-xs text-muted-foreground" role="status">Loading preview…</p>
-          {:then image}
-            <img class="mt-2 max-h-60 max-w-full object-contain" src={image.dataUrl} alt={visualLabel(visual)} />
-            <div class="mt-1 flex flex-wrap gap-0.5">
-              {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => jumpToBox(bbox)}><ArrowUpRight size={12} />Jump to p. {labelForPage(bbox.page)}</button>{/if}
-              <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}><Copy size={12} />Copy image</button>
-              <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Clip to note</button>
-            </div>
-          {:catch}
-            <p class="py-2 text-xs text-muted-foreground">Preview unavailable.</p>
-            {#if bbox}<button type="button" class={paneButton} onclick={() => jumpToBox(bbox)}>Jump to p. {labelForPage(bbox.page)}</button>{/if}
-          {/await}
-        {/if}
-        {#if visual.kind === 'Table' && visual.item.rows?.length}
-          <div class="mt-1 flex flex-wrap gap-0.5">
-            <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsMarkdown(visual.item))}>Copy Markdown</button>
-            <button type="button" class={paneButton} onclick={() => writeClipboard(formatTableAsTypst(visual.item))}>Copy Typst</button>
-          </div>
-        {/if}
-      {/if}
-    </div>
-  {/if}
-</div>
-
-{#snippet citationCard(bib: NoscoBibItem)}
-  {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
-  {@const matched = matchedSource(bib)}
-  <p class="line-clamp-2 text-sm font-semibold" title={paper.title}>{paper.title}</p>
-  {#if paperDetails(paper)}<p class="mt-0.5 text-xs text-muted-foreground">{paperDetails(paper)}</p>{/if}
-  {#if bib.raw_citation && (!bib.title || !paperDetails(paper))}<p class="mt-1 text-xs text-muted-foreground">{bib.raw_citation}</p>{/if}
-  <div class="mt-1 flex flex-wrap items-center gap-2">
-    {#if paper.doi}
-      {@const doi = paper.doi}
-      <button type="button" class="text-xs text-ziegel-link hover:underline" title={paper.doi} onclick={() => window.ziegel.shell.openExternal(`https://doi.org/${encodeURI(doi)}`)}>DOI <span aria-hidden="true">↗</span></button>
     {/if}
-    {#if paper.arxivId}
-      <button type="button" class="text-xs text-ziegel-link hover:underline" onclick={() => window.ziegel.shell.openExternal(`https://arxiv.org/abs/${paper.arxivId}`)}>arXiv <span aria-hidden="true">↗</span></button>
-    {/if}
-    {#if matched}
-      <span class="ml-auto text-2xs text-muted-foreground">In project</span>
-      <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{matched.attachment && onOpenSourceReader ? `Open ${attachmentLabel(matched.attachment.kind)}` : 'Open source'}</button>
-      {#if matched.attachment?.path && onOpenSourceReader}
-        <button type="button" class={icon} title="Inspect" aria-label="Inspect" onclick={() => { onOpenSourceInspector(matched.id); closePeek(); }}><ArrowUpRight size={14} /></button>
-      {/if}
-    {:else if onAddReferenceSource}
-      <button type="button" class="{paneButton} ml-auto flex items-center gap-1 bg-muted font-medium" disabled={importing.has(bib)} onclick={() => addReference(bib)}>
-        {#if importing.has(bib)}<LoaderCircle size={12} class="animate-spin" />{/if}
-        Add to project
+    <button
+      type="button"
+      class={icon}
+      title="Freehand annotate"
+      aria-label="Freehand annotate"
+      aria-pressed={drawMode}
+      class:bg-accent={drawMode}
+      onclick={() => {
+        drawMode = !drawMode;
+        if (drawMode) {
+          controller.autoHighlight = false;
+          getSelection()?.removeAllRanges();
+          dismiss();
+          closePeek();
+        }
+      }}
+    ><Pencil size={14} /></button>
+    {#if drawMode}
+      <button
+        type="button"
+        class={icon}
+        title={drawStyle === 'highlighter' ? 'Stroke: Highlighter (click for pen)' : 'Stroke: Pen (click for highlighter)'}
+        aria-label={drawStyle === 'highlighter' ? 'Switch to pen stroke' : 'Switch to highlighter stroke'}
+        onclick={() => { drawStyle = drawStyle === 'highlighter' ? 'pen' : 'highlighter'; }}
+      >
+        <span class="stroke-indicator" data-style={drawStyle} style:--dot={`var(--hl-${controller.color})`}></span>
       </button>
     {/if}
+  {/snippet}
+
+  {#snippet outline()}
+    {@render outlineRows(documentOutline, 0)}
+    {#if !documentOutline.length}{@render semanticRows(semanticOutline)}{/if}
+    {#if !documentOutline.length && !semanticOutline.length}<p class="px-2 py-1 text-xs text-muted-foreground">No document outline.</p>{/if}
+    {#if visuals.length}
+      <details class="mt-1 border-t pt-1">
+        <summary class="cursor-pointer px-2 py-1 text-xs font-medium">Figures &amp; tables</summary>
+        {#each visuals as visual}
+          {@const bbox = visual.item.bboxes?.[0]}
+          <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
+            <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : semanticPeek?.showVisual(visual, readerAnchor(event.currentTarget.getBoundingClientRect()))}>
+              <span>{visualLabel(visual)}</span>
+              {#if bbox}<span class="ml-1 text-2xs text-muted-foreground">p. {labelForPage(bbox.page)}</span>{/if}
+              <span class="block truncate text-muted-foreground">{visual.item.caption ?? ''}</span>
+            </button>
+            <button type="button" class={icon} title="Peek" aria-label={`Peek at ${visualLabel(visual)}`} onclick={(event) => semanticPeek?.showVisual(visual, readerAnchor(event.currentTarget.getBoundingClientRect()))}><Image size={14} /></button>
+          </div>
+        {/each}
+      </details>
+    {/if}
+  {/snippet}
+
+  {#snippet thumbnails()}
+    {#each pageNumbers as number (number)}
+      {@const page = pages.get(number)}
+      <button type="button" class="flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60"
+        class:bg-sidebar-accent={number === pageNumber} onclick={() => goTo(number)}>
+        {#if page}
+          <PdfPage {page} scale={75 / pageViewport(page).width} {rotation} thumbnail />
+        {:else if defaultViewport}
+          <span class="block bg-ziegel-paper shadow-paper" style:width="75px"
+            style:height="{75 * defaultViewport.height / defaultViewport.width}px" use:loadNear={number}></span>
+        {/if}
+        <span class="max-w-full truncate" title={labelForPage(number)}>{labelForPage(number)}</span>
+      </button>
+    {/each}
+  {/snippet}
+
+  {#snippet highlightActions()}
+    {#if citedRefs.length}
+      <button type="button" class={icon} title="Cited references" aria-label="Cited references"
+        aria-expanded={showCitedRefs} onclick={() => { expandedCitations = showCitedRefs ? undefined : popupHighlight; }}><BookMarked size={14} /></button>
+    {/if}
+  {/snippet}
+
+  {#snippet overlay()}
+    <PdfSemanticPeek bind:this={semanticPeek} {source} index={activeIndex} {mode} width={readerWidth} height={readerHeight}
+      {loadPage} {references} {openSource} {onOpenSourceReader} {onOpenSourceInspector} {onNotify}
+      onJump={jumpToBox} {labelForPage} onShow={() => { selectionSequence++; dismiss(); }} />
+  {/snippet}
+
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
+  <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-ziegel-canvas outline-none"
+    data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll}
+    use:selectPdfText={{ wholeWords, disabled: drawMode, onDragStart: startTextDrag }}>
+    {#if loadError}
+      <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
+    {:else if !defaultViewport}
+      <div class="grid h-full place-content-center text-xs text-muted-foreground" role="status">Opening PDF…</div>
+    {:else}
+      <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
+        {#each pageNumbers as number (number)}
+          {@const page = pages.get(number)}
+          <div class="shrink-0" data-pdf-page={number}>
+            {#if page}
+              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(number)} {pulse} semanticIndex={activeIndex ?? null}
+                {drawMode} drawColor={controller.color} {drawStyle}
+                onDrawStart={() => { startTextDrag(); closePeek(); scroll?.focus({ preventScroll: true }); }}
+                onFreehandCreate={createFreehand}
+                targetPulse={targetPulse?.rectsByPage.has(number) ? { rects: targetPulse.rectsByPage.get(number)!, nonce: targetPulse.nonce } : undefined}
+                onTargetPulseEnd={targetPulse?.primaryPage === number ? clearTargetPulse : undefined}
+                snippetTarget={pendingSnippet?.page === number ? pendingSnippet : undefined}
+                onSnippetLocated={handleSnippetLocated}
+                onCalloutHover={(target, anchor) => semanticPeek?.showCallout(target, readerAnchor(anchor))}
+                onCalloutClick={(target, anchor) => semanticPeek?.showCallout(target, readerAnchor(anchor))}
+                onCalloutLeave={() => semanticPeek?.scheduleClose()} onCalloutTargets={rememberCallouts}
+                findHit={activeMatch?.page === number ? activeMatch : undefined}
+                onHighlight={(highlight, anchor) => controller.show(highlight, readerAnchor(anchor))}
+                onRendered={() => settleMatch(number)} />
+            {:else}
+              <div class="grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"
+                style:width="{defaultViewport.width * percent / 100}px"
+                style:height="{defaultViewport.height * percent / 100}px" use:loadNear={number}>
+                {#if page === null}Page unavailable{/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</ReaderShell>
+
+{#snippet referencesPanel()}
+  <PdfReferencesPanel {source} {sources} {citationGraph} index={activeIndex} {references} {pageCallouts}
+    {openSource} onGoTo={goTo} {labelForPage} />
+{/snippet}
+
+{#snippet citationDetails()}
+  <div class="max-h-64 divide-y overflow-auto">
+    {#each citedRefs as bib}
+      <div class="p-2">
+        <PdfCitationCard {bib} {references} {openSource} {onOpenSourceReader} {onOpenSourceInspector} onClose={closePeek} />
+      </div>
+    {/each}
   </div>
 {/snippet}
 
@@ -1989,15 +1277,7 @@
 {/snippet}
 
 <style>
-  .reader { container-type: inline-size; container-name: pdf-reader; }
   .page-input { field-sizing: content; min-width: 32px; max-width: 112px; }
-  @container pdf-reader (max-width: 380px) {
-    .pdf-tools .reader-icon { width: 20px; }
-    .pdf-tools .swatch-button { width: 17px; }
-    .pdf-tools .page-input { min-width: 24px; max-width: 80px; }
-  }
-  .swatch { display: block; border-radius: 50%; background: var(--dot); box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12); }
-  .swatch[data-active] { outline: 1px solid var(--dot); outline-offset: 2px; }
   .stroke-indicator { display: block; border-radius: 999px; background: var(--dot); transform: rotate(-28deg); }
   .stroke-indicator[data-style="highlighter"] { width: 12px; height: 5px; opacity: 0.6; }
   .stroke-indicator[data-style="pen"] { width: 12px; height: 2px; opacity: 0.95; }

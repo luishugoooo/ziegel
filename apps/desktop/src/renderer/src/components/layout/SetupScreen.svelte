@@ -85,20 +85,10 @@
       <ZiegelMark size={20} /> Welcome to Ziegel
     </h1>
     <section
-      aria-label="Recommended setup"
+      aria-label="PDF engine setup"
       class="grid gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
     >
-      <div class="flex items-baseline justify-between gap-2">
-        <h2 class="text-sm font-medium">PDF engine · Nosco</h2>
-        <span class="text-xs text-muted-foreground">Recommended</span>
-      </div>
-      <p class="text-xs leading-relaxed text-muted-foreground">
-        {#if isHeaderOnly}
-          Header models are installed. Install the full Nosco model pack for local section outlines, citation linking, and full-text PDF search.
-        {:else}
-          Install managed Nosco to extract paper metadata, section outlines, and citation links locally.
-        {/if}
-      </p>
+      <h2 class="text-sm font-medium">PDF engine · Nosco</h2>
       {#if installing}
         <div class="grid gap-1.5">
           <div class="text-xs tabular-nums text-muted-foreground" role="status">
@@ -122,7 +112,7 @@
       <div class="flex items-center gap-2 pt-0.5">
         <Button variant="default" disabled={busy} onclick={() => void installNosco()}>
           <Download size={14} strokeWidth={1.75} />
-          {installing ? 'Installing…' : error ? 'Retry install' : 'Install managed Nosco'}
+          {installing ? 'Installing…' : error ? 'Retry install' : isHeaderOnly ? 'Install full Nosco models' : 'Install managed Nosco'}
         </Button>
         <Button variant="outline" disabled={busy} onclick={() => void skipSetup()}>
           Skip for now

@@ -31,6 +31,9 @@ export function trackEditorPosition(
       : 0;
   let pending = shouldRestoreScroll() && (top > 0 || left > 0);
   let observer: ResizeObserver | undefined;
+  let lastSaved:
+    | { anchor: number; head: number; top: number; left: number }
+    | undefined;
 
   function save() {
     // Hidden tabs can report zero scroll offsets while retaining their position.
@@ -39,7 +42,15 @@ export function trackEditorPosition(
       left = scroll.scrollLeft;
     }
     const { anchor, head } = view.state.selection.main;
-    saveViewState(key, { anchor, head, top, left });
+    if (
+      lastSaved?.anchor === anchor &&
+      lastSaved.head === head &&
+      lastSaved.top === top &&
+      lastSaved.left === left
+    )
+      return;
+    lastSaved = { anchor, head, top, left };
+    saveViewState(key, lastSaved);
   }
 
   if (pending) {

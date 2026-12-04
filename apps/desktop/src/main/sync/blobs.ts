@@ -16,7 +16,6 @@ export function manifestBlobs(meta: MetaCrdtDoc) {
 }
 
 export class ProjectBlobs {
-  private readonly uploaded = new Set<string>();
   private readonly verified = new Set<string>();
   private readonly downloads = new Map<string, Promise<void>>();
 
@@ -27,9 +26,14 @@ export class ProjectBlobs {
     private readonly signal: AbortSignal,
   ) {}
 
-  async upload(blobIds: readonly string[], signal: AbortSignal) {
+  async upload(
+    blobIds: readonly string[],
+    signal: AbortSignal,
+    generation: string,
+  ) {
     for (const blobId of blobIds) {
-      if (this.uploaded.has(blobId)) continue;
+      if (await this.storage.hasUploaded(this.remoteId, generation, blobId))
+        continue;
       if (!(await this.transfer.head(this.remoteId, blobId, signal))) {
         const path = await this.storage.blobPath(blobId);
         const file = await fileInfo(path);
@@ -45,14 +49,17 @@ export class ProjectBlobs {
           signal,
         );
       }
-      this.uploaded.add(blobId);
+      signal.throwIfAborted();
+      await this.storage.confirmUpload(this.remoteId, generation, blobId);
     }
   }
 
   download(blobId: string) {
     let pending = this.downloads.get(blobId);
     if (!pending) {
-      pending = this.cache(blobId).finally(() => this.downloads.delete(blobId));
+      pending = this.cache(blobId)
+        .then(() => this.storage.blobAvailable(blobId))
+        .finally(() => this.downloads.delete(blobId));
       this.downloads.set(blobId, pending);
     }
     return pending;

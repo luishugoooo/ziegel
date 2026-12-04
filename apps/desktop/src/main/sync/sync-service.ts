@@ -87,10 +87,13 @@ interface Transport {
   blobs: ProjectBlobs;
   abort: AbortController;
   subscribed: Set<string>;
-  remoteMeta?: Uint8Array;
+  downloaded: Set<string>;
   background?: Promise<void>;
-  pendingDocs: Map<string, Uint8Array>;
-  draining?: Promise<void>;
+  assetsChanged?: boolean;
+  assetRetry?: ReturnType<typeof setTimeout>;
+  projectionRetry?: ReturnType<typeof setTimeout>;
+  projecting?: boolean;
+  projectionRequested?: boolean;
 }
 
 const MAX_EPHEMERAL_BYTES = 8 * 1024;
@@ -641,6 +644,7 @@ export class SyncService {
     if (prior) await this.stop(prior);
     try {
       await this.initialProjection(storage, config, http, abort);
+      await storage.close();
       abort.signal.throwIfAborted();
       const destination =
         custom || (await this.reserveManagedFolder(parent, project.name));
@@ -660,6 +664,7 @@ export class SyncService {
       return await this.options.manager.openProject(destination);
     } finally {
       if (this.staging === abort) this.staging = undefined;
+      await storage.close();
       await rm(root, { recursive: true, force: true });
       if (prior && this.active === prior) await this.connect(prior);
     }
@@ -779,14 +784,12 @@ export class SyncService {
 
   async ensureBlobAvailable(blobId: string) {
     const link = this.requireLink();
-    await this.onProject(link, async () => {
-      const entry = manifestBlobs(link.session.meta).find(
-        (blob) => blob.blobId === blobId,
-      );
-      if (!entry) throw new Error('Unknown project blob.');
-      await this.cacheBlob(link, blobId);
-      return link.session.projectCachedBlobs();
-    });
+    if (
+      !manifestBlobs(link.session.meta).some((blob) => blob.blobId === blobId)
+    )
+      throw new Error('Unknown project blob.');
+    await this.cacheBlob(link, blobId);
+    await this.onProject(link, () => link.session.projectCachedBlobs());
   }
 
   async resumePaused() {
@@ -1147,15 +1150,16 @@ export class SyncService {
       abort,
       blobs,
       subscribed: new Set(),
-      pendingDocs: new Map(),
+      downloaded: new Set(),
       client: this.makeClient(session.storage, config, http, {
         canSend: () => this.active === link && session.canPush,
-        prepareSend: async (entry, signal) => {
+        prepareSend: async (entry, signal, generation) => {
           try {
             await blobs.upload(
               entry.blobIds ??
                 manifestBlobs(session.meta).map(({ blobId }) => blobId),
               signal,
+              generation,
             );
           } catch (error) {
             if (isBillingRequiredError(error) && link.transport === transport) {
@@ -1164,8 +1168,37 @@ export class SyncService {
             throw error;
           }
         },
-        onDocument: (docId, snapshot) =>
-          this.receive(link, transport, docId, snapshot),
+        replica: {
+          loadCursor: (docId) => session.storage.loadCursor(docId),
+          commit: (docId, frame, signal) => {
+            let committed: Awaited<
+              ReturnType<LocalSyncSession['commitRemote']>
+            >;
+            const task = this.onProject(link, async () => {
+              signal.throwIfAborted();
+              committed = await session.commitRemote(
+                docId,
+                frame.payload,
+                frame,
+              );
+              return undefined;
+            }).then(() => {
+              signal.throwIfAborted();
+              if (!committed) throw new Error('Project is no longer active.');
+              return committed;
+            });
+            // A close or unlink can hold the manager queue while stopping transport.
+            return abortable(task, signal);
+          },
+          onReady: (docId) => {
+            if (link.transport !== transport) return;
+            if (docId === META_DOC_ID) {
+              this.subscribe(transport, session.meta, link.openDocs);
+              this.downloadAttachments(link, transport);
+            }
+            this.requestProjection(link, transport);
+          },
+        },
         onEphemeral: (docId, bytes) => {
           for (const listener of this.presence) listener(docId, bytes);
         },
@@ -1207,7 +1240,7 @@ export class SyncService {
       projectId: config.remoteProjectId,
       clientId: this.clientId,
       appVersion: this.options.appVersion,
-      storage: storage.transport,
+      storage,
       openSocket: async (projectId, signal) => {
         try {
           const { ticket } = await http.mintWsTicket(projectId, signal);
@@ -1292,118 +1325,36 @@ export class SyncService {
       .catch((error) => this.problem(link, error));
   }
 
-  private receive(
-    link: ActiveLink,
-    transport: Transport,
-    docId: string,
-    snapshot: Uint8Array,
-  ) {
-    if (link.transport !== transport) return;
-    transport.pendingDocs.set(docId, snapshot);
-    if (docId === META_DOC_ID) {
-      transport.remoteMeta = snapshot;
-      // Subscribe to any newly added text documents immediately without cloning
-      // the full local metadata document. Removals unsubscribe after merge.
-      try {
-        const remote = new MetaCrdtDoc();
-        remote.import(snapshot);
-        const added: string[] = [];
-        for (const entry of projectMetadata(remote).entries) {
-          if (entry.kind === 'text' && !transport.subscribed.has(entry.docId)) {
-            added.push(entry.docId);
-          }
-        }
-        const openFirst: string[] = [];
-        const rest: string[] = [];
-        for (const id of added) {
-          if (link.openDocs.has(id)) openFirst.push(id);
-          else rest.push(id);
-        }
-        for (const id of openFirst) {
-          transport.subscribed.add(id);
-          void transport.client.subscribe(id, { priority: true });
-        }
-        for (const id of rest) {
-          transport.subscribed.add(id);
-          void transport.client.subscribe(id);
-        }
-      } catch {
-        // Invalid metadata will be caught and surfaced inside drainProjection.
-      }
-    }
-    this.drainProjection(link, transport);
-  }
-
-  private drainProjection(link: ActiveLink, transport: Transport) {
-    if (transport.draining) return;
-    const { session } = link;
-    const current = () =>
-      link.transport === transport && !link.config.updateRequired;
-    // Coalesce superseded snapshots per document so slow asset downloads never
-    // retain an unbounded chain of full snapshots in memory.
-    transport.draining = (async () => {
-      while (transport.pendingDocs.size > 0 && current()) {
-        const docId = transport.pendingDocs.has(META_DOC_ID)
-          ? META_DOC_ID
-          : (transport.pendingDocs.keys().next().value as string);
-        const snapshot = transport.pendingDocs.get(docId);
-        transport.pendingDocs.delete(docId);
-        if (!snapshot) continue;
-        if (docId === META_DOC_ID) {
-          const remote = new MetaCrdtDoc();
-          remote.import(snapshot);
-          if (remote.meta.get('id') !== session.projectId)
-            throw new Error('Incoming metadata changes the project ID');
-          for (const blob of manifestBlobs(remote)) {
-            if (!blob.path.startsWith('sources/'))
-              await transport.blobs.download(blob.blobId);
-          }
-          await session.applyRemoteMetaUpdate(
-            this.options.manager,
-            snapshot,
-            current,
-          );
-          if (current()) {
-            this.subscribe(transport, session.meta, link.openDocs);
-            this.downloadAttachments(link, transport);
-          }
-        } else {
-          await session.applyRemoteTextUpdate(
-            this.options.manager,
-            docId,
-            snapshot,
-            current,
-            (delta) => {
-              for (const listener of this.mirrors) listener(docId, delta);
-            },
-          );
-        }
-      }
-    })()
+  private requestProjection(link: ActiveLink, transport: Transport) {
+    transport.projectionRequested = true;
+    if (transport.projecting || transport.projectionRetry) return;
+    transport.projecting = true;
+    const retry = () => {
+      if (link.transport !== transport) return;
+      transport.projectionRetry = setTimeout(() => {
+        transport.projectionRetry = undefined;
+        this.requestProjection(link, transport);
+      }, 1000);
+      transport.projectionRetry.unref();
+    };
+    void this.onProject(link, () => {
+      transport.projectionRequested = false;
+      if (link.transport === transport)
+        return link.session.projectCachedBlobs();
+    })
+      .then(() => {
+        if (link.session.projectionNeedsRetry) retry();
+      })
       .catch((error) => {
-        if (!current()) return;
-        if (isBillingRequiredError(error)) {
-          this.pauseForBilling(link, error.message);
-          return;
-        }
+        if (link.transport !== transport) return;
         this.problem(link, error);
-        // Reapply the durable remote snapshot on reconnect.
-        void this.retryProjection(link);
+        retry();
       })
       .finally(() => {
-        transport.draining = undefined;
-        if (transport.pendingDocs.size > 0 && current()) {
-          this.drainProjection(link, transport);
-        }
+        transport.projecting = false;
+        if (link.transport === transport && transport.projectionRequested)
+          this.requestProjection(link, transport);
       });
-  }
-
-  private async retryProjection(link: ActiveLink) {
-    await this.stop(link);
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 1500).unref();
-    });
-    await this.connect(link).catch((error) => this.problem(link, error));
   }
 
   private subscribe(
@@ -1436,33 +1387,38 @@ export class SyncService {
   }
 
   private downloadAttachments(link: ActiveLink, transport: Transport) {
-    if (
-      link.config.blobPolicy !== 'offline-all' ||
-      !transport.remoteMeta ||
-      transport.background
-    )
-      return;
-    const snapshot = transport.remoteMeta;
+    transport.assetsChanged = true;
+    if (transport.background || transport.assetRetry) return;
+    const blobs = manifestBlobs(link.session.meta).filter(
+      (blob) =>
+        !blob.path.startsWith('sources/') ||
+        link.config.blobPolicy === 'offline-all',
+    );
+    transport.assetsChanged = false;
     transport.background = (async () => {
-      const meta = new MetaCrdtDoc();
-      meta.import(snapshot);
-      for (const blob of manifestBlobs(meta)) {
-        if (
-          link.transport !== transport ||
-          link.config.blobPolicy !== 'offline-all'
-        )
-          break;
-        if (blob.path.startsWith('sources/'))
-          await transport.blobs.download(blob.blobId);
-      }
-      await this.onProject(link, () => {
-        if (
-          link.transport === transport &&
-          !link.session.paused &&
-          !link.config.updateRequired
-        )
-          return link.session.projectCachedBlobs();
-      });
+      const remaining = blobs.filter(
+        ({ blobId }) => !transport.downloaded.has(blobId),
+      );
+      // Keep smaller assets independent of a slow source attachment.
+      const download = async (sources: boolean) => {
+        for (const { path, blobId } of remaining) {
+          if (path.startsWith('sources/') !== sources) continue;
+          if (
+            link.transport !== transport ||
+            (sources && link.config.blobPolicy !== 'offline-all')
+          )
+            return;
+          await transport.blobs.download(blobId);
+          transport.downloaded.add(blobId);
+          this.requestProjection(link, transport);
+        }
+      };
+      const results = await Promise.allSettled([
+        download(false),
+        download(true),
+      ]);
+      for (const result of results)
+        if (result.status === 'rejected') throw result.reason;
     })()
       .catch((error) => {
         if (link.transport !== transport) return;
@@ -1471,10 +1427,15 @@ export class SyncService {
           return;
         }
         this.problem(link, error);
+        transport.assetRetry = setTimeout(() => {
+          transport.assetRetry = undefined;
+          this.downloadAttachments(link, transport);
+        }, 1000);
+        transport.assetRetry.unref();
       })
       .finally(() => {
         transport.background = undefined;
-        if (link.transport === transport && transport.remoteMeta !== snapshot)
+        if (link.transport === transport && transport.assetsChanged)
           this.downloadAttachments(link, transport);
       });
   }
@@ -1493,12 +1454,17 @@ export class SyncService {
       if ((await computeFileSha256(absolute)) === entry.blobId) return;
     }
     await this.cacheBlob(link, entry.blobId);
+    await storage.markDirty([{ path, docId: entry.docId }]);
     await this.onProject(link, () => link.session.projectCachedBlobs());
   }
 
   private async cacheBlob(link: ActiveLink, blobId: string) {
-    if ((await fileInfo(await link.session.storage.blobPath(blobId)))?.isFile())
+    if (
+      (await fileInfo(await link.session.storage.blobPath(blobId)))?.isFile()
+    ) {
+      await link.session.storage.blobAvailable(blobId);
       return;
+    }
     if (link.state === 'billing-paused')
       throw new Error(
         link.config.role === 'owner'
@@ -1523,6 +1489,8 @@ export class SyncService {
     const transport = link.transport;
     if (transport) {
       link.transport = undefined;
+      clearTimeout(transport.assetRetry);
+      clearTimeout(transport.projectionRetry);
       transport.abort.abort();
       transport.client.stop();
       link.stopping = Promise.all([
@@ -1625,7 +1593,7 @@ export class SyncService {
     http: SyncHttpClient,
     abort: AbortController,
   ) {
-    const snapshots = new Map<string, Uint8Array>();
+    const documents = new Set<string>();
     let resolveReady!: () => void;
     let rejectReady!: (error: unknown) => void;
     const ready = new Promise<void>((resolve, reject) => {
@@ -1649,19 +1617,29 @@ export class SyncService {
     const subscription = {
       subscribed: new Set<string>(),
       client: this.makeClient(storage, config, http, {
-        onDocument: (docId, bytes) => {
+        onDocumentReady: (docId) => {
           resetInactivity();
-          snapshots.set(docId, bytes);
+          documents.add(docId);
           if (docId === META_DOC_ID) {
-            manifest = new MetaCrdtDoc();
-            manifest.import(bytes);
-            this.subscribe(subscription, manifest);
-          }
-          if (
+            void storage
+              .loadDocument(config.remoteProjectId, docId)
+              .then((record) => {
+                if (!record) throw new Error('Hosted project has no metadata.');
+                manifest = new MetaCrdtDoc();
+                manifest.import(record.snapshot);
+                this.subscribe(subscription, manifest);
+                if (
+                  [...subscription.subscribed].every((id) => documents.has(id))
+                )
+                  resolveReady();
+              })
+              .catch(rejectReady);
+          } else if (
             manifest &&
-            [...subscription.subscribed].every((id) => snapshots.has(id))
-          )
+            [...subscription.subscribed].every((id) => documents.has(id))
+          ) {
             resolveReady();
+          }
         },
         onState: (state) => {
           if (state.status === 'ready') config.role = state.role;
@@ -1681,21 +1659,7 @@ export class SyncService {
       subscription.client.stop();
       await subscription.client.drain();
       if (!manifest) throw new Error('Hosted project has no metadata.');
-      const blobs = new ProjectBlobs(
-        storage,
-        config.remoteProjectId,
-        new HttpBlobTransferAdapter(http),
-        abort.signal,
-      );
-      const files = manifestBlobs(manifest);
-      for (const blob of files) {
-        if (
-          config.blobPolicy === 'offline-all' ||
-          !blob.path.startsWith('sources/')
-        )
-          await blobs.download(blob.blobId);
-      }
-      await LocalSyncSession.fromRemote(storage, config, snapshots, () => {});
+      await LocalSyncSession.fromRemote(storage, config, documents, () => {});
     } finally {
       clearTimeout(inactivityTimer);
       abort.signal.removeEventListener('abort', cancel);
@@ -1703,6 +1667,17 @@ export class SyncService {
       await subscription.client.drain();
     }
   }
+}
+
+function abortable<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    void task
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 function message(error: unknown) {

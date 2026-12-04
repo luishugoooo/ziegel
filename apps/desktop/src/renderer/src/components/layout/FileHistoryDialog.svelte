@@ -6,6 +6,7 @@
     FileRevision,
     FileRevisionFrontier,
   } from '../../../../shared/ipc';
+  import { isReadOnly as isSyncReadOnly, syncStore } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Dialog from '../ui/Dialog.svelte';
@@ -55,12 +56,7 @@
   );
   let isCurrentSelected = $derived(selectedIndex === 0);
   let isReadOnly = $derived(
-    readOnly ||
-      !workbench.syncStatus.remoteProjectId ||
-      workbench.syncStatus.role === 'viewer' ||
-      workbench.syncStatus.state === 'paused' ||
-      workbench.syncStatus.state === 'fenced-update-required' ||
-      workbench.syncStatus.state === 'revoked',
+    readOnly || !syncStore.status.remoteProjectId || isSyncReadOnly(syncStore.status),
   );
 
   let diffLines = $derived.by<DiffLine[]>(() => {

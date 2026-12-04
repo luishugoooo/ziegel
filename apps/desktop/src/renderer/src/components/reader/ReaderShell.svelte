@@ -1,0 +1,297 @@
+<script module lang="ts">
+  export const readerIcon = 'grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40';
+  export const readerButton = 'rounded-sm px-2 py-1 text-xs hover:bg-accent disabled:opacity-40';
+  export type ReaderMode = 'paper' | 'sepia' | 'night';
+</script>
+
+<script lang="ts">
+  import { isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
+  import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, NotebookText, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
+  import { type Snippet, tick, untrack } from 'svelte';
+  import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
+  import { formatShortcut } from '../../lib/platform';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { colors } from '../pdf/pdf-model';
+  import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
+  import HighlightPopover from './HighlightPopover.svelte';
+  import type { HighlightController } from './highlights.svelte';
+
+  type Tracking = Pick<AutoReadTrackingOptions, 'kind' | 'scrollTargets' | 'sample'> & { frame?: Document };
+  type Tab = 'annotations' | 'outline' | 'pages' | 'references';
+  let {
+    source, controller, linkedNoteOpen, onOpenLinkedNote, onOpenSourceInspector,
+    root = $bindable(), width = $bindable(0), height = $bindable(0),
+    mode = $bindable('paper'), findOpen = $bindable(false), query = $bindable(''),
+    findStatus, findCount, findUnavailable, onFindStep, onFindInput, focusContent,
+    tracking, navigation, tools, options = [], children, overlay, outline, thumbnails,
+    references, annotations, annotationLocation, onAnnotation, citation,
+    highlightActions, highlightDetails, colorTools = false, onAutoHighlight,
+    beforeEscape, afterEscape, onShortcut, keepHighlightOnPointerDown,
+  }: {
+    source: SourceItem;
+    controller: HighlightController;
+    linkedNoteOpen: boolean;
+    onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
+    onOpenSourceInspector: (sourceId: string) => void;
+    root?: HTMLDivElement;
+    width?: number;
+    height?: number;
+    mode?: ReaderMode;
+    findOpen?: boolean;
+    query?: string;
+    findStatus: string;
+    findCount: number;
+    findUnavailable?: string;
+    onFindStep: (direction: number) => void;
+    onFindInput?: () => void;
+    focusContent: () => void;
+    tracking: () => Tracking | undefined;
+    navigation: Snippet;
+    tools?: Snippet;
+    options?: MenuEntry[];
+    children: Snippet;
+    overlay?: Snippet;
+    outline: Snippet;
+    thumbnails?: Snippet;
+    references?: Snippet;
+    annotations?: SourceHighlight[];
+    annotationLocation?: (highlight: SourceHighlight) => string | undefined;
+    onAnnotation: (highlight: SourceHighlight) => void;
+    citation: () => string;
+    highlightActions?: Snippet;
+    highlightDetails?: Snippet;
+    colorTools?: boolean;
+    onAutoHighlight?: () => void;
+    beforeEscape?: () => boolean;
+    afterEscape?: () => boolean;
+    onShortcut?: (event: KeyboardEvent) => void;
+    keepHighlightOnPointerDown?: (target: Element) => boolean;
+  } = $props();
+
+  let panel = $state(false);
+  let tab = $state<Tab>('annotations');
+  let findInput = $state<HTMLInputElement>();
+  const isRead = $derived(workbench.isSourceRead(source));
+  const sourceId = $derived(source.id);
+  const attachmentSha = $derived(source.attachment?.sha256 ?? '');
+  const activeProjectId = $derived(workbench.snapshot?.project.meta.id);
+  const entries = $derived(annotations ?? controller.highlights);
+  const tabs = $derived([
+    { id: 'annotations' as const, label: 'Annotations', icon: Highlighter },
+    { id: 'outline' as const, label: 'Outline', icon: ListTree },
+    ...(thumbnails ? [{ id: 'pages' as const, label: 'Page thumbnails', icon: LayoutGrid }] : []),
+    ...(references ? [{ id: 'references' as const, label: 'References and cited by', icon: BookOpen }] : []),
+  ]);
+  const activeTab = $derived(tabs.some(({ id }) => id === tab) ? tab : 'annotations');
+
+  $effect(() => {
+    const id = sourceId;
+    const projectId = activeProjectId;
+    const readerKey = workbench.readUserKey;
+    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
+    const element = root;
+    void workbench.readOverrideSeq;
+    if (!enabled || isRead || !element || !projectId || !readerKey) return;
+    const config = tracking();
+    if (!config) return;
+    const { frame, ...options } = config;
+    return startAutoReadTracking({
+      ...options,
+      sourceId: id, projectId, readerKey,
+      sha: attachmentSha,
+      targets: [element, frame],
+      selectionTargets: frame ? [frame] : undefined,
+      isActive: () =>
+        document.visibilityState === 'visible' &&
+        (document.hasFocus() || Boolean(frame?.hasFocus())) &&
+        workbench.focusedPane.activeId === `reader:${id}` &&
+        !element.closest('[hidden]') && element.offsetParent !== null,
+      sample: () => untrack(options.sample),
+      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
+    });
+  });
+
+  function annotationFallback(highlight: SourceHighlight) {
+    if (!isFreehandHighlight(highlight) || highlight.anchor.kind !== 'pdf') return 'Annotation';
+    return highlight.anchor.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight';
+  }
+
+  function toggleLinkedNote() {
+    const noteId = source.notePath && `note:${source.notePath}`;
+    const sibling = noteId && workbench.panes.find(({ activeId }) => activeId === noteId);
+    if (sibling && linkedNoteOpen) void workbench.closeTab(sibling.id, noteId);
+    else onOpenLinkedNote(source.id);
+  }
+
+  function toggleFind(open = !findOpen) {
+    findOpen = open;
+    if (open) void tick().then(() => { findInput?.focus(); findInput?.select(); });
+    else focusContent();
+  }
+
+  export function openFind() {
+    toggleFind(true);
+    return true;
+  }
+
+  function closeOutside(event: PointerEvent) {
+    const target = event.target;
+    if (!controller.popup || !(target instanceof Element)) return;
+    if (root?.contains(target) &&
+        (target.closest('[data-highlight-popup]') || keepHighlightOnPointerDown?.(target))) return;
+    controller.saveComment();
+    controller.dismiss();
+  }
+
+  export function handleKey(event: KeyboardEvent, inFrame = false) {
+    if (event.defaultPrevented || event.isComposing || root?.closest('[hidden]')) return;
+    if (!inFrame && workbench.focusedPane.activeId !== `reader:${source.id}`) return;
+    const target = event.target as HTMLElement | null;
+    if (!inFrame && target && target !== document.body && !root?.contains(target)) return;
+    const key = event.key.toLowerCase();
+    const mod = event.metaKey || event.ctrlKey;
+    const editable = target?.isContentEditable || target?.closest?.('input,textarea,select');
+    if (key === 'escape') {
+      if (!beforeEscape?.()) {
+        if (controller.composer) controller.cancelComment();
+        else if (controller.popup) { controller.clearSelection(); controller.dismiss(); }
+        else if (findOpen) toggleFind(false);
+        else if (!afterEscape?.()) return;
+      }
+      event.preventDefault();
+      return;
+    }
+
+    if (mod && !event.altKey && !editable && !controller.composer) {
+      const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
+        : key === 'y' && event.ctrlKey && !event.shiftKey ? 'redo' : undefined;
+      if (direction && (direction === 'undo' ? controller.canUndo : controller.canRedo)) {
+        event.preventDefault();
+        event.stopPropagation();
+        void controller.replay(direction);
+        return;
+      }
+    }
+
+    if (inFrame) onShortcut?.(event);
+    if (event.defaultPrevented || mod || event.altKey || editable || controller.composer) return;
+    const swatch = colors[Number(key) - 1];
+    if (swatch && (controller.popup || colorTools || controller.autoHighlight)) {
+      event.preventDefault();
+      if (controller.popup) void controller.save(swatch);
+      else controller.color = swatch;
+    } else if (key === 'c' && controller.popup) {
+      event.preventDefault();
+      controller.editComment();
+    }
+  }
+</script>
+
+<svelte:window onkeydown={(event) => handleKey(event)} onpointerdown={closeOutside} />
+
+<div class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
+  bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
+  <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
+    <button type="button" class={readerIcon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
+    {@render navigation()}
+    <div class="flex items-center gap-0.5">
+      {@render tools?.()}
+      {#if colorTools || controller.autoHighlight}
+        {#each colors as swatch, index (swatch)}
+          <button type="button" class={readerIcon} title={`${swatch} (${index + 1})`} aria-label={`Select ${swatch}`} aria-pressed={controller.color === swatch} onclick={() => { controller.color = swatch; }}>
+            <span class="hl-dot" data-active={controller.color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
+          </button>
+        {/each}
+      {/if}
+      <button type="button" class={readerIcon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
+      <button type="button" class={readerIcon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={toggleLinkedNote}><NotebookText size={14} /></button>
+      {#if workbench.canMarkSourceRead}
+        <button type="button" class={readerIcon} title={isRead ? 'Mark as unread' : 'Mark as read'}
+          aria-label={isRead ? 'Mark as unread' : 'Mark as read'} aria-pressed={isRead}
+          class:bg-accent={isRead} class:text-ziegel-success={isRead}
+          onclick={() => void workbench.setSourceRead(source.id, !isRead)}><CircleCheck size={14} /></button>
+      {/if}
+      <DropdownMenu label="Reader options" title="Reader options" align="end" items={[
+        { label: 'Highlight on select', icon: controller.autoHighlight ? Check : undefined, action: () => {
+          controller.autoHighlight = !controller.autoHighlight;
+          if (controller.autoHighlight) onAutoHighlight?.();
+        } },
+        { label: 'Undo highlight change', icon: Undo2, shortcut: formatShortcut('Z'), disabled: controller.busy || !controller.canUndo, action: () => void controller.replay('undo') },
+        { label: 'Redo highlight change', icon: Redo2, shortcut: formatShortcut('Shift', 'Z'), disabled: controller.busy || !controller.canRedo, action: () => void controller.replay('redo') },
+        { separator: true },
+        ...(['paper', 'sepia', 'night'] as const).map((value) => ({
+          label: value[0].toUpperCase() + value.slice(1), icon: mode === value ? Check : undefined, action: () => { mode = value; },
+        })),
+        { separator: true },
+        ...options,
+        { label: 'Open externally', action: () => void workbench.run(() => window.ziegel.sources.openAttachmentExternal(source.id)) },
+        { label: 'Reveal in folder', action: () => void workbench.run(() => window.ziegel.sources.revealAttachment(source.id)) },
+        { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
+      ]}>
+        {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}
+      </DropdownMenu>
+    </div>
+  </div>
+
+  {#if findOpen}
+    <form class="flex h-8 shrink-0 items-center gap-1 border-b px-2" onsubmit={(event) => { event.preventDefault(); if (!findUnavailable) onFindStep(1); }}>
+      {#if findUnavailable}
+        <span class="flex-1 text-xs text-muted-foreground">{findUnavailable}</span>
+      {:else}
+        <input bind:this={findInput} bind:value={query} oninput={onFindInput}
+          class="ziegel-field-focus h-6 w-56 min-w-0 rounded-sm border border-input px-2 text-xs"
+          aria-label="Find in attachment" placeholder="Find in attachment"
+          onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) { event.preventDefault(); onFindStep(-1); } }} />
+        <span class="whitespace-nowrap px-1 text-2xs tabular-nums text-muted-foreground" aria-live="polite">{findStatus}</span>
+        <button type="button" class={readerIcon} aria-label="Previous match" disabled={!findCount} onclick={() => onFindStep(-1)}><ChevronUp size={14} /></button>
+        <button type="submit" class={readerIcon} aria-label="Next match" disabled={!findCount}><ChevronDown size={14} /></button>
+      {/if}
+      <button type="button" class={readerIcon} aria-label="Close find" onclick={() => toggleFind(false)}><X size={14} /></button>
+    </form>
+  {/if}
+
+  <div class="flex min-h-0 flex-1">
+    {#if panel}
+      <aside class="flex w-56 max-w-[45%] shrink-0 flex-col border-r bg-sidebar" aria-label="Reader side panel">
+        <div class="flex h-7 shrink-0 justify-center border-b">
+          {#each tabs as item (item.id)}
+            <button type="button" class={readerIcon} aria-label={item.label} title={item.label} aria-pressed={activeTab === item.id} class:bg-accent={activeTab === item.id} onclick={() => { tab = item.id; }}>
+              <item.icon size={14} />
+            </button>
+          {/each}
+        </div>
+        <div class="min-h-0 flex-1 overflow-auto p-1" data-pdf-scroll={thumbnails ? '' : undefined}>
+          {#if activeTab === 'outline'}
+            {@render outline()}
+          {:else if activeTab === 'pages'}
+            {@render thumbnails?.()}
+          {:else if activeTab === 'references'}
+            {@render references?.()}
+          {:else}
+            {#each entries as highlight (highlight.id)}
+              {@const current = controller.isCurrent(highlight)}
+              {@const label = annotationLocation?.(highlight)}
+              <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
+                disabled={!current || highlight.id.startsWith('__freehand_')} onclick={() => onAnnotation(highlight)}>
+                <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
+                <span class="min-w-0 flex-1">
+                  <span class="line-clamp-2 text-xs">{highlight.text || highlight.annotation || annotationFallback(highlight)}</span>
+                  {#if highlight.annotation && highlight.text}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
+                  {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
+                </span>
+                {#if label}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={label}>{label}</span>{/if}
+              </button>
+            {:else}
+              <p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>
+            {/each}
+          {/if}
+        </div>
+      </aside>
+    {/if}
+    {@render children()}
+  </div>
+
+  <HighlightPopover {controller} {width} {height} {citation} actions={highlightActions} details={highlightDetails}
+    onOpenNote={(id) => onOpenLinkedNote(source.id, id)} />
+  {@render overlay?.()}
+</div>

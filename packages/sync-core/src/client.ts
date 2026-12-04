@@ -18,7 +18,7 @@ import type {
   SyncStorageAdapter,
   WebSocketFactory,
 } from './adapters.js';
-import type { SyncDocument } from './document.js';
+import { SyncDocument } from './document.js';
 import { isSupportedAppSchema } from './projection.js';
 import { MetaCrdtDoc } from './schema.js';
 import { TextCrdtDoc } from './text-doc.js';
@@ -35,6 +35,21 @@ export type SyncState =
       reason: string;
     };
 
+export interface ReplicaCommit {
+  seq: number;
+  historyGeneration: string;
+  role: ProjectRole;
+  payload?: Uint8Array;
+  resetHistory?: boolean;
+  clearRecovery?: boolean;
+}
+
+export interface ReplicaCursor {
+  schemaVersion?: unknown;
+  recoverySnapshot?: Uint8Array;
+  serverVersion?: DurableDocument['serverVersion'];
+}
+
 export interface SyncClientOptions {
   projectId: string;
   clientId: string;
@@ -42,13 +57,30 @@ export interface SyncClientOptions {
   storage: SyncStorageAdapter;
   openSocket: WebSocketFactory;
   onState?: (state: SyncState) => void;
+  /** A caller-owned replica that imports frames and commits the server cursor atomically. */
+  replica?: {
+    loadCursor(
+      docId: string,
+    ): Promise<Pick<DurableDocument, 'seq' | 'historyGeneration'> | undefined>;
+    commit(
+      docId: string,
+      frame: ReplicaCommit,
+      signal: AbortSignal,
+    ): Promise<ReplicaCursor>;
+    onReady(docId: string): void;
+  };
   /** A durable server snapshot for the local replica. Import into the local document
    * (including outbox edits) before projecting it to disk. */
   onDocument?: (docId: string, snapshot: Uint8Array) => void;
+  onDocumentReady?: (docId: string) => void;
   onEphemeral?: (docId: string, payload: Uint8Array) => void;
   onError?: (error: unknown) => void;
   canSend?: () => boolean;
-  prepareSend?: (entry: OutboxEntry, signal: AbortSignal) => Promise<void>;
+  prepareSend?: (
+    entry: OutboxEntry,
+    signal: AbortSignal,
+    generation: string,
+  ) => Promise<void>;
   maxConcurrentCatchups?: number;
 }
 
@@ -81,7 +113,8 @@ interface SnapshotAssembly {
 }
 
 interface Subscription {
-  document: SyncDocument;
+  document?: SyncDocument;
+  cursor?: ReplicaCursor;
   seq: number;
   caughtUp: boolean;
   snapshot?: SnapshotAssembly;
@@ -108,8 +141,9 @@ interface Connection {
   deadline?: ReturnType<typeof setTimeout>;
 }
 
-function makeDocument(docId: string): SyncDocument {
-  return docId === META_DOC_ID ? new MetaCrdtDoc() : new TextCrdtDoc(docId);
+function makeDocument(docId: string, local = false): SyncDocument {
+  if (docId === META_DOC_ID) return new MetaCrdtDoc();
+  return local ? new TextCrdtDoc(docId) : new SyncDocument(docId);
 }
 
 export class SyncClient {
@@ -224,7 +258,7 @@ export class SyncClient {
   /** Reconstructs the local replica, including edits queued before a restart. */
   loadLocalDocument(docId: string): Promise<SyncDocument> {
     return this.serialize(async () => {
-      const document = makeDocument(docId);
+      const document = makeDocument(docId, true);
       const record = await this.options.storage.loadDocument(
         this.options.projectId,
         docId,
@@ -399,13 +433,44 @@ export class SyncClient {
   ): Promise<void> {
     if (connection.subscriptions.has(docId) || this.connection !== connection)
       return;
+    const welcome = connection.welcome;
+    const historyGeneration = welcome?.historyGeneration;
+    if (this.options.replica && welcome) {
+      const record = await this.options.replica.loadCursor(docId);
+      if (this.connection !== connection) return;
+      const sameHistory = record?.historyGeneration === historyGeneration;
+      const afterSeq = sameHistory ? (record?.seq ?? 0) : 0;
+      const cursor = await this.options.replica.commit(
+        docId,
+        {
+          seq: afterSeq,
+          historyGeneration: welcome.historyGeneration,
+          role: welcome.role,
+          resetHistory: !sameHistory,
+        },
+        connection.abort.signal,
+      );
+      if (this.connection !== connection) return;
+      connection.subscriptions.set(docId, {
+        seq: afterSeq,
+        caughtUp: false,
+        cursor,
+        recoverySnapshot: cursor.recoverySnapshot,
+      });
+      this.send(connection, {
+        type: 'subscribe',
+        docId,
+        afterSeq,
+        historyGeneration,
+      });
+      return;
+    }
     const record = await this.options.storage.loadDocument(
       this.options.projectId,
       docId,
     );
     if (this.connection !== connection) return;
     const document = makeDocument(docId);
-    const historyGeneration = connection.welcome?.historyGeneration;
     const sameHistory = record?.historyGeneration === historyGeneration;
     let recoverySnapshot = record?.recoverySnapshot;
     if (record && sameHistory) document.import(record.snapshot);
@@ -527,7 +592,7 @@ export class SyncClient {
         if (subscription.snapshot || subscription.seq !== frame.highWaterSeq)
           throw new Error('Catch-up sequence gap');
         let snapshot: Uint8Array | undefined;
-        if (subscription.dirty) {
+        if (subscription.dirty && subscription.document) {
           snapshot = subscription.document.exportSnapshot();
           await this.saveDocument(
             connection,
@@ -579,10 +644,11 @@ export class SyncClient {
   }
 
   private checkSchema(subscription: Subscription): boolean {
-    const document = subscription.document as MetaCrdtDoc;
-    if (subscription.seq === 0 && document.appSchemaVersion === undefined)
-      return true;
-    if (isSupportedAppSchema(document.appSchemaVersion)) return true;
+    const schema = subscription.cursor
+      ? subscription.cursor.schemaVersion
+      : (subscription.document as MetaCrdtDoc).appSchemaVersion;
+    if (subscription.seq === 0 && schema === undefined) return true;
+    if (isSupportedAppSchema(schema)) return true;
     this.fence('Unsupported app schema');
     return false;
   }
@@ -654,6 +720,11 @@ export class SyncClient {
       snapshot,
       recoverySnapshot: subscription.recoverySnapshot,
     };
+    const version = subscription.document?.versionVector();
+    if (version) {
+      record.serverVersion = [...version.toJSON()];
+      version.free();
+    }
     return this.options.storage.saveDocument(
       this.options.projectId,
       docId,
@@ -669,10 +740,36 @@ export class SyncClient {
     payload: Uint8Array,
     isSnapshot = false,
   ): Promise<void> {
-    subscription.document.import(payload);
+    if (this.options.replica && connection.welcome) {
+      subscription.cursor = await this.options.replica.commit(
+        docId,
+        {
+          seq,
+          historyGeneration: connection.welcome.historyGeneration,
+          role: connection.welcome.role,
+          payload,
+        },
+        connection.abort.signal,
+      );
+      if (this.connection !== connection) return;
+      subscription.recoverySnapshot = subscription.cursor.recoverySnapshot;
+      subscription.seq = seq;
+      if (
+        docId === META_DOC_ID &&
+        subscription.caughtUp &&
+        !this.checkSchema(subscription)
+      )
+        return;
+      this.project(connection, docId, subscription);
+      if (subscription.caughtUp) await this.flush(connection);
+      return;
+    }
+    const { document } = subscription;
+    if (!document) throw new Error('Missing sync replica');
+    document.import(payload);
     // Fence before awaiting disk I/O so callbacks and sends stop immediately.
     if (docId === META_DOC_ID && subscription.caughtUp) {
-      const meta = subscription.document as MetaCrdtDoc;
+      const meta = document as MetaCrdtDoc;
       if (!isSupportedAppSchema(meta.appSchemaVersion))
         this.fence('Unsupported app schema');
     }
@@ -682,7 +779,7 @@ export class SyncClient {
       (subscription.unsavedUpdates ?? 0) + 1 >= CATCHUP_CHECKPOINT_UPDATES;
     let snapshot: Uint8Array | undefined;
     if (shouldPersist) {
-      snapshot = subscription.document.exportSnapshot();
+      snapshot = document.exportSnapshot();
       await this.saveDocument(connection, docId, subscription, snapshot, seq);
       if (this.connection !== connection) return;
       subscription.dirty = false;
@@ -709,10 +806,15 @@ export class SyncClient {
       this.desired.has(docId) &&
       (docId !== META_DOC_ID || subscription.seq > 0)
     ) {
-      this.options.onDocument?.(
-        docId,
-        snapshot ?? subscription.document.exportSnapshot(),
-      );
+      if (this.options.replica) this.options.replica.onReady(docId);
+      else {
+        this.options.onDocumentReady?.(docId);
+        if (subscription.document)
+          this.options.onDocument?.(
+            docId,
+            snapshot ?? subscription.document.exportSnapshot(),
+          );
+      }
     }
   }
 
@@ -837,7 +939,10 @@ export class SyncClient {
       const source = subscription.recoverySnapshot;
       if (!source) return;
       recovery.import(source);
-      const version = subscription.document.versionVector();
+      const version = subscription.document?.versionVector();
+      const known = subscription.cursor
+        ? new Map(subscription.cursor.serverVersion)
+        : (version?.toJSON() ?? new Map<string, number>());
       const entry = {
         docId,
         clientOpId: crypto.randomUUID(),
@@ -854,23 +959,36 @@ export class SyncClient {
           DEFAULT_MAX_FRAME_BYTES,
         ) - frameBytes;
       try {
-        const payload = recoveryUpdate(recovery, version.toJSON(), limit);
+        const payload = recoveryUpdate(recovery, known, limit);
         if (payload) subscription.recoveryEntry = { ...entry, payload };
       } catch (error) {
         connection.blockedDocs.add(docId);
         this.options.onError?.(error);
         return;
       } finally {
-        version.free();
+        version?.free();
       }
       if (!subscription.recoveryEntry) {
         subscription.recoverySnapshot = undefined;
-        await this.saveDocument(
-          connection,
-          docId,
-          subscription,
-          subscription.document.exportSnapshot(),
-        );
+        if (this.options.replica && connection.welcome) {
+          subscription.cursor = await this.options.replica.commit(
+            docId,
+            {
+              seq: subscription.seq,
+              historyGeneration: connection.welcome.historyGeneration,
+              role: connection.welcome.role,
+              clearRecovery: true,
+            },
+            connection.abort.signal,
+          );
+        } else if (subscription.document) {
+          await this.saveDocument(
+            connection,
+            docId,
+            subscription,
+            subscription.document.exportSnapshot(),
+          );
+        }
         return;
       }
     }
@@ -921,7 +1039,11 @@ export class SyncClient {
       if (!connection.preparing.has(entry.docId)) {
         connection.preparing.set(entry.docId, entry.clientOpId);
         // Keep receiving role changes and revocation while a blob is uploading.
-        void prepare(entry, connection.abort.signal)
+        void prepare(
+          entry,
+          connection.abort.signal,
+          connection.welcome.historyGeneration,
+        )
           .then(() =>
             this.serialize(async () => {
               if (this.connection !== connection) return;

@@ -432,6 +432,11 @@ test.skipIf(!serverRepo)(
         'typst/figure.png',
         'notes/assets/clipping.png',
       ];
+      await until(
+        'clone assets materialized',
+        () =>
+          paths.every((path) => existsSync(join(custom, path))) || undefined,
+      );
       for (const path of paths)
         expect(await readFile(join(custom, path))).toEqual(
           await readFile(join(root, path)),
@@ -596,6 +601,12 @@ test.skipIf(!serverRepo)(
           expect.objectContaining({ id: highlight.id }),
           expect.objectContaining({ id: newerHighlight.id }),
         ]),
+      );
+      await until(
+        'restored assets materialized',
+        () =>
+          converged.every((path) => existsSync(join(recovered.path, path))) ||
+          undefined,
       );
       for (const path of converged)
         expect(await readFile(join(recovered.path, path))).toEqual(

@@ -1,7 +1,14 @@
 import { COPYFILE_EXCL } from 'node:constants';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readdir, rm, rmdir } from 'node:fs/promises';
-import { posix } from 'node:path';
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  rm,
+  rmdir,
+  writeFile,
+} from 'node:fs/promises';
+import { dirname, posix } from 'node:path';
 import { generateBibtex } from '@ziegel/shared';
 import {
   attachmentKindForPath,
@@ -110,7 +117,15 @@ function sha256(content: string) {
 type Frontiers = NonNullable<ProjectedFile['frontiers']>;
 type TextProjection = { content: string; frontiers: Frontiers };
 
+class ProjectionConflict extends Error {
+  constructor(path: string) {
+    super(`Local file conflicts with projection: ${path}`);
+  }
+}
+
 export class ProjectProjector {
+  needsRetry = false;
+
   constructor(
     private readonly storage: DiskSyncStorage,
     private readonly warn: (warning: ProjectionWarning) => void,
@@ -121,11 +136,20 @@ export class ProjectProjector {
     metaFrontiers: Frontiers,
     readText: (docId: string) => Promise<TextProjection | undefined>,
     repair: boolean | ProjectionJournal = false,
-    ingested: ReadonlySet<string> = new Set(),
+    checkCheckout: () => Promise<void> = async () => {},
   ): Promise<SyncProjectionUpdate> {
+    this.needsRetry = false;
     const { root } = this.storage;
     const previous = await this.storage.loadProjectedHashes();
-    const next: ProjectedHashes = { files: Object.create(null), folders: [] };
+    const next: ProjectedHashes = {
+      files: Object.assign(Object.create(null), previous.files),
+      folders: [],
+    };
+    const dirty = await this.storage.dirtyPaths();
+    const finished = new Set<string>();
+    const waiting = new Map<string, string>();
+    const desiredPaths = new Set<string>();
+    const previousFolders = previous.folders;
     const changes: FileChange[] = [];
     const journalFiles: NonNullable<ProjectionJournal['files']> = {};
     const updatedNotes: NonNullable<SyncProjectionUpdate['updatedNotes']> = [];
@@ -137,74 +161,96 @@ export class ProjectProjector {
     const data = structuredClone(projection.project);
     data.sources = [];
     let typstChanged = false;
-    const repairAll =
-      repair === true || (typeof repair === 'object' && repair.all === true);
-    const repairMap =
-      typeof repair === 'object' && !repair.all ? repair.files : undefined;
+    const journal =
+      typeof repair === 'object'
+        ? repair
+        : await this.storage.loadProjectionJournal();
+    const repairAll = repair === true || journal?.all === true;
+    const repairMap = journal?.files;
+    const selected = (path: string) =>
+      repairAll || dirty.has(path) || Object.hasOwn(repairMap ?? {}, path);
+    if (dirty.size || journal || repair) await checkCheckout();
 
     for (const warning of projection.warnings) this.warn(warning);
     const quarantine = (
       kind: 'manifest' | 'source',
       id: string,
       error: unknown,
-    ) =>
+    ) => {
+      if (
+        error instanceof ProjectionConflict ||
+        (error instanceof Error && 'code' in error)
+      )
+        this.needsRetry = true;
       this.warn({
         kind,
         id,
         reason: error instanceof Error ? error.message : String(error),
       });
+    };
     const track = (path: string, file: ProjectedFile) => {
       next.files[path] = file;
+      finished.add(path);
     };
-    const needsWrite = async (path: string, absolute: string, hash: string) => {
-      if (!(await fileInfo(absolute))) return true;
-      const before = Object.hasOwn(previous.files, path)
-        ? previous.files[path]
+    const inspect = async (path: string, absolute: string, hash: string) => {
+      const actual = (await fileInfo(absolute))
+        ? await computeFileSha256(absolute)
         : undefined;
-      const journaled =
-        repairMap && Object.hasOwn(repairMap, path)
-          ? repairMap[path]
-          : undefined;
-      const repairPath = repairAll || journaled !== undefined;
-      if (!repairPath && before?.sha256 === hash) return false;
-      const actual = await computeFileSha256(absolute);
-      if (actual === hash) return false;
+      if (actual === hash) return { changed: false, actual };
+      const before = previous.files[path]?.sha256;
+      const expected = dirty.get(path)?.hash ?? before;
+      const journaled = Object.hasOwn(repairMap ?? {}, path)
+        ? repairMap?.[path]
+        : undefined;
       if (
-        path !== PROJECT_FILE_PATH &&
+        actual !== undefined &&
         path !== REFERENCES_FILE_PATH &&
-        !ingested.has(path) &&
-        before?.sha256 !== actual
+        expected !== actual &&
+        journaled?.previous !== actual &&
+        journaled?.next !== actual
       ) {
-        const knownJournalState =
-          journaled !== undefined &&
-          (actual === journaled.previous || actual === journaled.next);
-        if (!repairAll && !knownJournalState) {
-          throw new Error(`Local file conflicts with projection: ${path}`);
-        }
-        if (repairAll && !before) {
-          throw new Error(`Local file conflicts with projection: ${path}`);
-        }
+        throw new ProjectionConflict(path);
       }
-      return true;
+      return { changed: true, actual };
     };
+    const guard =
+      (path: string, validate: () => Promise<string>, expected?: string) =>
+      async () => {
+        await checkCheckout();
+        const absolute = await validate();
+        const actual = (await fileInfo(absolute))
+          ? await computeFileSha256(absolute)
+          : undefined;
+        if (actual !== expected) throw new ProjectionConflict(path);
+        return absolute;
+      };
     const write = async (
       path: string,
       validate: () => Promise<string>,
       content: string,
       file: Omit<ProjectedFile, 'sha256'>,
     ) => {
+      desiredPaths.add(path);
+      if (!selected(path)) return;
       const absolute = await validate();
       const hash = sha256(content);
-      const changed = await needsWrite(path, absolute, hash);
-      track(path, { ...file, sha256: hash });
+      const { changed, actual } = await inspect(path, absolute, hash);
       if (changed) {
-        changes.push({ path: absolute, content, validate });
-        journalFiles[path] = {
-          previous: previous.files[path]?.sha256,
-          next: hash,
-        };
+        await checkCheckout();
+        await validate();
+        await mkdir(dirname(absolute), { recursive: true });
+        const temporary = sibling(absolute);
+        await writeFile(temporary, content, { flag: 'wx' });
+        staged.push({ temporary, validate });
+        changes.push({
+          path: absolute,
+          staged: temporary,
+          validate: guard(path, validate, actual),
+        });
+        journalFiles[path] = { previous: actual, next: hash };
       }
-      if (!changed && !ingested.has(path)) return;
+      track(path, { ...file, sha256: hash });
+      if (!changed && previous.files[path]?.sha256 === hash) return;
       if (file.kind === 'text' && path.startsWith('notes/'))
         updatedNotes.push({ path, content });
       if (path.startsWith('typst/')) typstChanged = true;
@@ -213,17 +259,25 @@ export class ProjectProjector {
     try {
       for (const entry of projection.entries) {
         const { path, docId, kind } = entry;
+        desiredPaths.add(path);
+        if (!selected(path)) {
+          if (kind === 'folder' && previousFolders.includes(path))
+            next.folders.push(path);
+          continue;
+        }
         try {
           if (kind === 'folder') {
             // A folder may contain unrelated local files. Check only the path
             // itself during creation, and check the subtree before removal.
             const absolute = await syncPath(root, path, true);
             if (!(await fileInfo(absolute))) {
+              await checkCheckout();
               await syncPath(root, path, true);
               await mkdir(absolute, { recursive: true });
               if (path.startsWith('typst/')) typstChanged = true;
             }
             next.folders.push(path);
+            finished.add(path);
             continue;
           }
           if (syncFileKind(path) !== kind)
@@ -238,15 +292,13 @@ export class ProjectProjector {
                 docId,
                 frontiers: text.frontiers,
               });
-            else if (Object.hasOwn(previous.files, path))
-              track(path, previous.files[path]);
           } else if ('blobId' in entry) {
             const { blobId } = entry;
-            if (await needsWrite(path, absolute, blobId)) {
+            const { changed, actual } = await inspect(path, absolute, blobId);
+            if (changed) {
               const blob = await this.storage.blobPath(blobId);
               if (!(await fileInfo(blob))) {
-                if (Object.hasOwn(previous.files, path))
-                  track(path, previous.files[path]);
+                waiting.set(path, blobId);
                 continue;
               }
               if ((await computeFileSha256(blob)) !== blobId)
@@ -255,9 +307,13 @@ export class ProjectProjector {
               const temporary = sibling(absolute);
               await copyFile(blob, temporary, COPYFILE_EXCL);
               staged.push({ temporary, validate });
-              changes.push({ path: absolute, staged: temporary, validate });
+              changes.push({
+                path: absolute,
+                staged: temporary,
+                validate: guard(path, validate, actual),
+              });
               journalFiles[path] = {
-                previous: previous.files[path]?.sha256,
+                previous: actual,
                 next: blobId,
               };
               if (path.startsWith('typst/')) typstChanged = true;
@@ -268,8 +324,6 @@ export class ProjectProjector {
           }
         } catch (error) {
           quarantine('manifest', docId, error);
-          if (Object.hasOwn(previous.files, path))
-            track(path, previous.files[path]);
         }
       }
 
@@ -290,12 +344,17 @@ export class ProjectProjector {
       );
       for (const { path, source: raw } of projection.sourceFiles) {
         const source = structuredClone(raw);
+        desiredPaths.add(path);
+        if (!selected(path)) {
+          if (previous.files[path]) data.sources.push(source);
+          continue;
+        }
         try {
           if (!isSyncSource(source)) throw new Error('Invalid source metadata');
           if (source.notePath) {
             const path = source.notePath;
             if (syncFileKind(path) !== 'text') delete source.notePath;
-            else
+            else if (selected(path))
               await syncPath(root, path).catch((error) => {
                 quarantine('source', source.id, error);
                 delete source.notePath;
@@ -304,7 +363,7 @@ export class ProjectProjector {
           if (source.attachment) {
             const path = source.attachment.path;
             if (syncFileKind(path) !== 'blob') delete source.attachment;
-            else
+            else if (selected(path))
               await syncPath(root, path).catch((error) => {
                 quarantine('source', source.id, error);
                 delete source.attachment;
@@ -318,8 +377,7 @@ export class ProjectProjector {
           data.sources.push(source);
         } catch (error) {
           quarantine('source', source.id, error);
-          if (Object.hasOwn(previous.files, path))
-            track(path, previous.files[path]);
+          if (previous.files[path]) data.sources.push(source);
         }
       }
 
@@ -344,10 +402,12 @@ export class ProjectProjector {
       );
 
       const foldedPaths = new Map(
-        Object.keys(next.files).map((path) => [foldedName(path), path]),
+        [...desiredPaths].map((path) => [foldedName(path), path]),
       );
       for (const [path, file] of Object.entries(previous.files)) {
-        if (Object.hasOwn(next.files, path) || !isSyncPath(path)) continue;
+        if (desiredPaths.has(path) || !isSyncPath(path) || !selected(path))
+          continue;
+        delete next.files[path];
         try {
           const validate = () => syncPath(root, path);
           const absolute = await validate();
@@ -356,14 +416,22 @@ export class ProjectProjector {
             const renamed = foldedPaths.get(foldedName(path));
             if (renamed) {
               const nextInfo = await fileInfo(await syncPath(root, renamed));
-              if (info.dev === nextInfo?.dev && info.ino === nextInfo.ino)
+              if (info.dev === nextInfo?.dev && info.ino === nextInfo.ino) {
+                finished.add(path);
                 continue;
+              }
             }
             // An untracked replacement at an old path belongs to the user.
-            if ((await computeFileSha256(absolute)) !== file.sha256) continue;
-            changes.push({ path: absolute, validate });
-            journalFiles[path] = { previous: file.sha256 };
+            const actual = await computeFileSha256(absolute);
+            if (actual === (dirty.get(path)?.hash ?? file.sha256)) {
+              changes.push({
+                path: absolute,
+                validate: guard(path, validate, actual),
+              });
+              journalFiles[path] = { previous: actual };
+            }
           }
+          finished.add(path);
           if (file.kind === 'text' && path.startsWith('notes/'))
             updatedNotes.push({ path, content: null });
           if (path.startsWith('typst/')) typstChanged = true;
@@ -376,11 +444,13 @@ export class ProjectProjector {
       const hasJournaledChanges = changes.length > 0;
       if (hasJournaledChanges) {
         await this.storage.beginProjection({ files: journalFiles });
-        await commitFiles(root, changes);
+        // Each replacement checks its own baseline immediately before installation.
+        // Partial materialization is recovered through the durable install journal.
+        for (const change of changes) await commitFiles(root, [change]);
       }
 
       const folders = new Set(next.folders);
-      for (const path of [...previous.folders].sort(
+      for (const path of [...previousFolders].sort(
         (a, b) => b.length - a.length,
       )) {
         if (
@@ -389,12 +459,20 @@ export class ProjectProjector {
           !isManifestPath(path)
         )
           continue;
+        if (!selected(path)) {
+          folders.add(path);
+          continue;
+        }
         try {
           const absolute = await syncPath(root, path, true);
-          if (!(await fileInfo(absolute))) continue;
-          await assertNoSymlinksInTree(absolute, path);
-          if ((await readdir(absolute)).length) continue;
-          await rmdir(await syncPath(root, path, true));
+          if (await fileInfo(absolute)) {
+            await assertNoSymlinksInTree(absolute, path);
+            if (!(await readdir(absolute)).length) {
+              await checkCheckout();
+              await rmdir(await syncPath(root, path, true));
+            }
+          }
+          finished.add(path);
           if (path.startsWith('typst/')) typstChanged = true;
         } catch (error) {
           folders.add(path);
@@ -402,8 +480,22 @@ export class ProjectProjector {
         }
       }
       next.folders = [...folders].sort();
-      await this.storage.saveProjectedHashes(next);
-      await this.storage.endProjection();
+      for (const path of dirty.keys()) {
+        if (
+          !desiredPaths.has(path) &&
+          !previous.files[path] &&
+          !folders.has(path)
+        )
+          finished.add(path);
+      }
+      await this.storage.finishProjection(next, finished, waiting);
+      // A download can finish between checking its cache path and deferring it.
+      for (const hash of new Set(waiting.values())) {
+        if ((await fileInfo(await this.storage.blobPath(hash)))?.isFile()) {
+          await this.storage.blobAvailable(hash);
+          this.needsRetry = true;
+        }
+      }
       return { data, updatedNotes, typstChanged, updatedPdfHashes };
     } finally {
       await Promise.allSettled(

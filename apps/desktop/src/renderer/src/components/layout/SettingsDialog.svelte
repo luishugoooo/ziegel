@@ -617,9 +617,6 @@
                 <div class="min-w-0">
                   <div>
                     Projects folder
-                    {#if projectsDir && !projectsDir.custom}
-                      <span class="ml-1 text-2xs text-muted-foreground">Default</span>
-                    {/if}
                   </div>
                   {#if projectsDir}
                     <div class="wrap-break-word font-mono text-2xs text-muted-foreground">
@@ -880,7 +877,7 @@
             </div>
           </div>
         {:else if activeTab === 'sync'}
-          <SyncSettings />
+          <SyncSettings onOpenProject={() => { open = false; }} />
         {:else}
           <div class="grid gap-4">
             <div class="flex items-center gap-2.5">

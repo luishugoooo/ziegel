@@ -4,6 +4,8 @@ export interface DurableDocument {
   historyGeneration?: string;
   /** A full-history source for restoring edits missing from the server generation. */
   recoverySnapshot?: Uint8Array;
+  /** Server-confirmed operations, independent of local edits in the checkpoint. */
+  serverVersion?: [peer: string, counter: number][];
   seq: number;
   snapshot: Uint8Array;
 }

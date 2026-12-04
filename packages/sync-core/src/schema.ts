@@ -162,6 +162,12 @@ export class MetaCrdtDoc extends SyncDocument {
     setFields(this.sources.ensureMergeableMap(id), fields);
   }
 
+  setSourceCitekey(id: string, citekey: string): void {
+    const source = this.sources.get(id);
+    if (!(source instanceof LoroMap)) throw new Error('Unknown source');
+    source.set('citekey', citekey);
+  }
+
   setSourceDocuments(
     sourceId: string,
     fields: { noteDocId?: string; attachmentDocId?: string },

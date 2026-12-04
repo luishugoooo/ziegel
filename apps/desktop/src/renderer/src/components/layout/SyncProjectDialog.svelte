@@ -7,8 +7,9 @@
   } from '@ziegel-app/sync-protocol';
   import { Check, Copy, FolderOpen, Trash2 } from 'lucide-svelte';
   import { untrack } from 'svelte';
-  import type { SyncAccount, SyncStatus } from '../../../../shared/ipc';
-  import { billingPlanSummary } from '../../lib/billing-copy';
+  import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
+  import BillingActionBar from './BillingActionBar.svelte';
+  import SyncAuthForm from './SyncAuthForm.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
@@ -36,11 +37,11 @@
   }: Props = $props();
 
   const api = window.ziegel.sync;
-  let account = $state<SyncAccount>();
-  let status = $state<SyncStatus>({ state: 'unlinked' });
-  let email = $state('');
-  let code = $state('');
-  let authMethod = $state<'email' | 'passkey'>();
+  const account = $derived(syncStore.account);
+  const status = $derived(syncStore.status);
+  const userId = $derived(account?.user?.id);
+  const remoteProjectId = $derived(status.remoteProjectId);
+  const projectRole = $derived(status.role);
   let busy = $state(false);
   let error = $state('');
   let previewSeq = 0;
@@ -64,31 +65,8 @@
   let isOwner = $derived(status.role === 'owner');
   let billing = $derived(account?.billing?.enabled ? account.billing : undefined);
   let billingBlocked = $derived(Boolean(billing && !billing.entitled));
-  let billingNeedsPaymentFix = $derived(
-    Boolean(
-      billing?.hasCustomer &&
-        (billing.status === 'past_due' || billing.status === 'unpaid'),
-    ),
-  );
   let keepPdfs = $derived(status.blobPolicy === 'offline-all');
   let title = $derived(mode === 'join' ? 'Join synced project' : 'Share & sync');
-  let statusLabel = $derived(
-    {
-      unlinked: 'Local project',
-      offline: 'Offline',
-      'signed-out': 'Sign in to sync',
-      paused: 'Paused',
-      'billing-paused': 'Paused (billing)',
-      connecting: 'Connecting…',
-      backoff: 'Reconnecting…',
-      'catching-up': 'Syncing…',
-      ready: 'Connected',
-      revoked: 'Access removed',
-      'fenced-update-required': 'Update required',
-      failed: 'Sync failed',
-    }[status.state],
-  );
-
   async function run(action: () => Promise<unknown>) {
     if (busy) return;
     busy = true;
@@ -129,12 +107,16 @@
       invites = [];
       return;
     }
+    const userId = account.user.id;
+    const projectId = status.remoteProjectId;
+    const role = status.role;
     const [memberRes, inviteRes] = await Promise.all([
       api.listMembers().catch(() => ({ members: [] })),
-      status.role === 'owner'
+      role === 'owner'
         ? api.listInvites().catch(() => ({ invites: [] }))
         : Promise.resolve({ invites: [] }),
     ]);
+    if (!open || account?.user?.id !== userId || status.remoteProjectId !== projectId || status.role !== role) return;
     const now = Date.now();
     members = memberRes.members;
     invites = inviteRes.invites.filter((invite) => isInviteActive(invite, now));
@@ -149,12 +131,6 @@
 
   async function load() {
     const seq = ++previewSeq;
-    const [nextAccount, nextStatus] = await Promise.all([
-      api.refreshAccount().catch(() => api.getAccount()),
-      api.getStatus(),
-    ]);
-    account = nextAccount;
-    status = nextStatus;
     await refreshRemoteLists();
     if (seq !== previewSeq) return;
     const value = inviteInput.trim();
@@ -163,66 +139,62 @@
     }
   }
 
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let handledShare = 0;
   $effect(() => {
-    if (!open) {
-      pendingReload = false;
-      return;
-    }
-    const currentMode = mode;
+    const request = syncStore.shareRequest;
+    if (request === handledShare) return;
+    handledShare = request;
+    mode = 'share';
+    open = true;
+  });
+
+  $effect(() => {
+    if (!open) return;
     const token = initialToken;
+    const currentMode = mode;
     void initialTokenNonce;
     untrack(() => {
       error = '';
-      copiedInvite = false;
       if (currentMode === 'join' && token) {
         inviteInput = token;
         preview = undefined;
         previewedInput = '';
       }
-      scheduleLoad();
     });
-    const offStatus = window.ziegel.events.onSyncStatusUpdated((next) => {
-      const projectChanged = status.remoteProjectId !== next.remoteProjectId;
-      status = next;
-      if (projectChanged) {
-        copiedInvite = false;
-        void refreshRemoteLists();
-      }
-    });
-    const offAccount = window.ziegel.events.onSyncAccountUpdated?.((next) => {
-      account = next;
-    });
-    const offDeepLink = window.ziegel.events.onSyncDeepLink((event) => {
-      if (event.kind === 'auth-completed') {
-        account = event.account;
-        authMethod = undefined;
-        code = '';
-        scheduleLoad();
-      } else if (event.kind === 'billing-return') {
-        account = event.account;
-        scheduleLoad();
-      } else if (event.kind === 'auth-error' || event.kind === 'billing-error') {
-        error = event.message;
-      }
-    });
+  });
+
+  $effect(() => {
+    if (!open) return;
+    untrack(() => void run(() => syncStore.refreshAccount()));
     return () => {
-      offStatus();
-      offAccount?.();
-      offDeepLink();
+      pendingReload = false;
+      previewSeq += 1;
     };
   });
 
-  async function completeSignIn() {
-    account =
-      authMethod === 'passkey'
-        ? await api.completePasskeySignIn(code)
-        : await api.verifyOtp(email, code);
-    authMethod = undefined;
-    code = '';
-    await load();
-  }
+  $effect(() => {
+    if (!open) return;
+    void userId;
+    const project = remoteProjectId;
+    void projectRole;
+    void mode;
+    void initialTokenNonce;
+    untrack(() => {
+      copiedInvite = false;
+      scheduleLoad();
+    });
+    return () => {
+      clearTimeout(copyTimer);
+      if (syncStore.status.remoteProjectId !== project) {
+        members = [];
+        invites = [];
+      }
+    };
+  });
 
   async function copyInviteLink() {
+    const seq = previewSeq;
     const result = await api.createInvite({
       role: inviteRole,
       maxUses: 1,
@@ -230,11 +202,13 @@
     });
     const url = new URL(`/join/${result.token}`, account?.endpointUrl).href;
     await navigator.clipboard.writeText(url);
+    if (!open || previewSeq !== seq) return;
     copiedInvite = true;
-    await refreshRemoteLists();
-    setTimeout(() => {
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copiedInvite = false;
     }, 2000);
+    await refreshRemoteLists();
   }
 
   async function pickFolder() {
@@ -279,7 +253,7 @@
           disabled={busy}
           onclick={() =>
             void run(async () => {
-              account = await api.signOut();
+              syncStore.account = await api.signOut();
               members = [];
               invites = [];
             })}
@@ -290,93 +264,7 @@
     {/if}
 
     {#if account && !account.user}
-      {#if authMethod}
-        <form
-          class="grid gap-2"
-          onsubmit={(event) => {
-            event.preventDefault();
-            if (code.trim()) void run(completeSignIn);
-          }}
-        >
-          <Input
-            aria-label={authMethod === 'email'
-              ? 'Email sign-in code'
-              : 'Browser sign-in code'}
-            placeholder={authMethod === 'email'
-              ? '6-digit code'
-              : 'Code from browser'}
-            inputmode={authMethod === 'email' ? 'numeric' : 'text'}
-            autocomplete="one-time-code"
-            bind:value={code}
-            disabled={busy}
-          />
-          <div class="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onclick={() => {
-                authMethod = undefined;
-                code = '';
-              }}
-            >
-              Back
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              variant="default"
-              disabled={busy || !code.trim()}
-            >
-              Sign in
-            </Button>
-          </div>
-        </form>
-      {:else}
-        <form
-          class="grid gap-2"
-          onsubmit={(event) => {
-            event.preventDefault();
-            if (email.trim()) {
-              void run(async () => {
-                await api.requestOtp(email);
-                authMethod = 'email';
-              });
-            }
-          }}
-        >
-          <Input
-            aria-label="Email address"
-            type="email"
-            placeholder="Email address"
-            autocomplete="email"
-            bind:value={email}
-            disabled={busy}
-          />
-          <div class="flex justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onclick={() =>
-                void run(async () => {
-                  await api.startPasskeySignIn();
-                  authMethod = 'passkey';
-                })}
-            >
-              Use passkey
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              variant="default"
-              disabled={busy || !email.trim()}
-            >
-              Send code
-            </Button>
-          </div>
-        </form>
-      {/if}
+      <SyncAuthForm {busy} {run} />
     {:else if account?.user && mode === 'share'}
       {#if !workbench.snapshot}
         <p class="text-xs text-muted-foreground">Open a project to share it.</p>
@@ -398,47 +286,12 @@
               Share project
             </Button>
           </div>
-          {#if billingBlocked}
-            <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border bg-muted/40 px-2.5 py-2">
-              <span class="text-xs text-muted-foreground">
-                {billing ? billingPlanSummary(billing) : 'Subscription required to start syncing'}
-              </span>
-              <div class="flex items-center gap-1.5">
-                {#if billingNeedsPaymentFix}
-                  <Button
-                    size="sm"
-                    variant="default"
-                    disabled={busy}
-                    onclick={() => void run(api.billingPortal)}
-                  >
-                    Update payment method
-                  </Button>
-                {:else}
-                  <Button
-                    size="sm"
-                    variant="default"
-                    disabled={busy}
-                    onclick={() => void run(() => api.billingCheckout('monthly'))}
-                  >
-                    Monthly
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onclick={() => void run(() => api.billingCheckout('yearly'))}
-                  >
-                    Yearly
-                  </Button>
-                {/if}
-              </div>
-            </div>
-          {/if}
+          {#if billingBlocked}<BillingActionBar {busy} {run} />{/if}
         </div>
       {:else}
         <div class="flex items-center justify-between gap-2 border-t pt-3">
           <span class="text-xs text-muted-foreground" role="status">
-            {statusLabel}{status.role ? ` · ${status.role[0].toUpperCase()}${status.role.slice(1)}` : ''}
+            {statusLabel[status.state]}{status.role ? ` · ${status.role[0].toUpperCase()}${status.role.slice(1)}` : ''}
           </span>
           {#if status.state === 'paused'}
             <Button
@@ -466,44 +319,7 @@
             Sync is paused until the project owner restores billing.
           </p>
         {:else if isOwner && billing && (billing.status === 'past_due' || !billing.entitled)}
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border bg-muted/40 px-2.5 py-2">
-            <span
-              class="text-xs {billing.status === 'past_due'
-                ? 'text-ziegel-warning'
-                : 'text-muted-foreground'}"
-            >
-              {billingPlanSummary(billing)}
-            </span>
-            <div class="flex items-center gap-1.5">
-              {#if billingNeedsPaymentFix}
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={busy}
-                  onclick={() => void run(api.billingPortal)}
-                >
-                  Update payment method
-                </Button>
-              {:else}
-                <Button
-                  size="sm"
-                  variant="default"
-                  disabled={busy}
-                  onclick={() => void run(() => api.billingCheckout('monthly'))}
-                >
-                  Monthly
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onclick={() => void run(() => api.billingCheckout('yearly'))}
-                >
-                  Yearly
-                </Button>
-              {/if}
-            </div>
-          </div>
+          <BillingActionBar {busy} {run} />
         {/if}
 
         {#if isOwner}

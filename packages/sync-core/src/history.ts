@@ -1,5 +1,9 @@
 import { type Change, LoroDoc, type PeerID, VersionVector } from 'loro-crdt';
-import { applyTextDiffToLoroText, type TextCrdtDoc } from './text-doc.js';
+import {
+  applyTextDiffToLoroText,
+  normalizeSyncText,
+  type TextCrdtDoc,
+} from './text-doc.js';
 
 export { computeLineDiff, type DiffLine } from './diff.js';
 
@@ -199,7 +203,7 @@ export function readTextRevision(
         counter: entry.counter,
       })),
     );
-    return fork.getText('text').toString();
+    return normalizeSyncText(fork.getText('text').toString());
   } catch {
     throw new Error('Revision frontier could not be found in document.');
   }

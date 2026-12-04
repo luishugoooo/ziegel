@@ -644,6 +644,7 @@ describe('remote synced project discovery & opening across devices', () => {
 
     // A delayed verifyEmailChange response must not resurrect a signed-out session.
     const slow = Promise.withResolvers<void>();
+    const requestStarted = Promise.withResolvers<void>();
     const slowServer = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
@@ -670,6 +671,7 @@ describe('remote synced project discovery & opening across devices', () => {
           });
         }
         if (req.method === 'POST' && url.pathname === '/v1/auth/email/verify') {
+          requestStarted.resolve();
           await slow.promise;
           return Response.json({
             id: 'u-slow',
@@ -691,9 +693,12 @@ describe('remote synced project discovery & opening across devices', () => {
         'slow.new@example.com',
         '123456',
       );
-      await slowDevice.sync.signOut();
+      const outcome = pending.catch((error: unknown) => error);
+      await requestStarted.promise;
+      const signingOut = slowDevice.sync.signOut();
       slow.resolve();
-      await expect(pending).rejects.toThrow('superseded');
+      await signingOut;
+      expect(await outcome).toEqual(new Error('Sign-in was superseded.'));
       expect((await slowDevice.sync.getAccount()).user).toBeUndefined();
     } finally {
       slowServer.stop(true);

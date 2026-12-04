@@ -1,3 +1,5 @@
+import { preferencesKey, readStorageRecord, savePreferences } from '../storage';
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type NoteFont = 'serif' | 'sans';
 
@@ -8,22 +10,33 @@ class ThemePreferences {
   dark = $state(false);
 
   connect() {
-    const mode = localStorage.getItem('ziegel.theme');
+    const preferences = readStorageRecord(preferencesKey);
+    function legacy(key: string) {
+      // Legacy values were stored as plain strings.
+      try {
+        return localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    }
+    const mode = preferences.theme ?? legacy('ziegel.theme');
     this.mode = mode === 'light' || mode === 'dark' ? mode : 'system';
     this.dimPagesInDark =
-      localStorage.getItem('ziegel.dimPagesInDark') !== 'false';
+      (preferences.dimPages ?? legacy('ziegel.dimPagesInDark') !== 'false') !==
+      false;
     this.noteFont =
-      localStorage.getItem('ziegel.noteFont') === 'sans' ? 'sans' : 'serif';
+      (preferences.noteFont ?? legacy('ziegel.noteFont')) === 'sans'
+        ? 'sans'
+        : 'serif';
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const stop = $effect.root(() => {
       $effect(() => {
         this.apply(media.matches);
-        localStorage.setItem('ziegel.theme', this.mode);
-        localStorage.setItem(
-          'ziegel.dimPagesInDark',
-          String(this.dimPagesInDark),
-        );
-        localStorage.setItem('ziegel.noteFont', this.noteFont);
+        savePreferences({
+          theme: this.mode,
+          dimPages: this.dimPagesInDark,
+          noteFont: this.noteFont,
+        });
       });
     });
     const update = (event: MediaQueryListEvent) => this.apply(event.matches);

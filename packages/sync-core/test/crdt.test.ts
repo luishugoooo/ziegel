@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { buildHighlightLink, formatHighlightBlock } from '@ziegel/shared';
+import { formatHighlightBlock } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
   attachmentKindForPath,
@@ -7,9 +7,9 @@ import {
   isManifestPath,
   isSupportedAppSchema,
   MetaCrdtDoc,
-  mergeOfflineSources,
   projectMetadata,
   removeHighlightInTextDoc,
+  resolveCitekeyCollisions,
   spliceHighlightInTextDoc,
   TextCrdtDoc,
 } from '../src/index.js';
@@ -222,85 +222,43 @@ test('Myers ingestion preserves unchanged CRDT ranges across Unicode edits', () 
   expect(right.text.toString()).toBe(left.text.toString());
 });
 
-test('offline duplicates merge transitively with note text, author and collection assignments', () => {
-  const attachment = {
-    kind: 'pdf',
-    path: 'sources/paper.pdf',
-    sha256: 'a'.repeat(64),
-  } as const;
-  const papers = [
-    source('a', {
-      title: 'Unique A',
-      doi: '10.1234/sample',
-      notePath: 'notes/a.md',
-      collectionIds: ['one'],
-    }),
+test('citekey collisions use stable source order and skip reserved suffixes', () => {
+  const sources = [
     source('b', {
-      title: 'The Unique B',
-      doi: 'https://doi.org/10.1234/SAMPLE',
-      notePath: 'notes/b.md',
-      tags: ['tag'],
-      attachment,
-      highlights: [{ ...highlight, sourceId: 'b' }],
+      title: 'Same paper',
+      doi: '10.1000/test',
+      citekey: 'smith2024',
     }),
-    source('c', {
-      title: 'Unique C',
-      attachment,
-      arxivId: '2401.12345v1',
-      collectionIds: ['two'],
+    source('c', { citekey: 'smith2024a' }),
+    source('a', {
+      title: 'Same paper',
+      doi: '10.1000/test',
+      citekey: 'smith2024',
     }),
-    source('d', {
-      title: 'Unique D',
-      arxivId: 'https://arxiv.org/abs/2401.12345v2',
-    }),
-    source('e', { title: 'unique b' }),
-    source('f', { title: 'Distinct paper' }),
-    source('g', { title: 'Distinct second', citekey: 'smith2024b' }),
+    source('d', { citekey: 'smith2024' }),
   ];
-  const notes = new Map([
-    ['notes/a.md', { text: 'First note' }],
-    [
-      'notes/b.md',
-      {
-        text: formatHighlightBlock({ ...highlight, sourceId: 'b' }),
-      },
-    ],
-  ]);
-  const merged = mergeOfflineSources(papers, notes);
-  expect(mergeOfflineSources([...papers].reverse(), notes)).toEqual(merged);
-  expect(merged.sources[0]).toMatchObject({
-    id: 'a',
-    collectionIds: ['one', 'two'],
-    tags: ['tag'],
-    highlights: [highlight],
-  });
-  expect(merged.notes.get('notes/a.md')?.text).toContain(
-    buildHighlightLink('a', highlight.id),
-  );
-  expect(merged.notes.has('notes/b.md')).toBe(false);
-  expect(merged.renames).toEqual([
-    { sourceId: 'f', previous: 'smith2024', next: 'smith2024c' },
+  const expected = [
+    { sourceId: 'b', previous: 'smith2024', next: 'smith2024b' },
+    { sourceId: 'd', previous: 'smith2024', next: 'smith2024c' },
+  ];
+  expect(resolveCitekeyCollisions(sources)).toEqual(expected);
+  expect(resolveCitekeyCollisions([...sources].reverse())).toEqual(expected);
+  expect(sources.map(({ citekey }) => citekey)).toEqual([
+    'smith2024',
+    'smith2024a',
+    'smith2024',
+    'smith2024',
   ]);
 });
 
-test('does not merge same-title sources with conflicting DOIs even via a title-only bridge', () => {
-  const first = source('s1', {
-    citekey: 'smith2024',
-    title: 'Shared Generic Title',
-    doi: '10.1000/first',
-  });
-  const bridge = source('s2', {
-    citekey: 'smith2024b',
-    title: 'Shared Generic Title',
-  });
-  const second = source('s3', {
-    citekey: 'smith2024c',
-    title: 'Shared Generic Title',
-    doi: '10.1000/second',
-  });
-  const merged = mergeOfflineSources([first, bridge, second]);
-  expect(merged.mergedSourceIds.size).toBe(0);
-  expect(merged.sources.map((s) => s.id)).toEqual(['s1', 's2', 's3']);
+test('text edits and imports materialize only LF newlines', () => {
+  const sender = new TextCrdtDoc('note');
+  sender.text.insert(0, 'one\r\ntwo\rthree');
+  const receiver = new TextCrdtDoc('note');
+  receiver.import(sender.exportUpdates());
+  expect(receiver.text.toString()).toBe('one\ntwo\nthree');
+  applyTextDiffToLoroText(receiver.text, 'four\r\nfive\rsix');
+  expect(receiver.text.toString()).toBe('four\nfive\nsix');
 });
 
 test('platform-agnostic package sources have no Node or Electron imports', async () => {
@@ -439,58 +397,7 @@ test('source attachment references follow conflict suffixes and reject malformed
     expect(attachmentKindForPath(path)).toBeUndefined();
 });
 
-test('offline merge retains attachment conflicts and merges an unambiguous ISBN duplicate', () => {
-  const fields = {
-    title: 'Shared Title',
-    doi: '10.1234/conflict',
-    isbn: '978-0-14-032872-1',
-  };
-  const first = source('a', {
-    ...fields,
-    attachment: { kind: 'pdf', path: 'sources/a.pdf', sha256: 'a'.repeat(64) },
-    notePath: 'notes/a.md',
-    highlights: [highlight],
-  });
-  const second = source('b', {
-    ...fields,
-    attachment: { kind: 'pdf', path: 'sources/b.pdf', sha256: 'b'.repeat(64) },
-    notePath: 'notes/b.md',
-    highlights: [
-      {
-        ...highlight,
-        id: 'second',
-        sourceId: 'b',
-        attachmentSha256: 'b'.repeat(64),
-      },
-    ],
-  });
-  const ambiguous = source('c', fields);
-  const notes = new Map([
-    ['notes/a.md', { text: 'First edition' }],
-    ['notes/b.md', { text: 'Second edition' }],
-  ]);
-  const result = mergeOfflineSources([ambiguous, second, first], notes);
-  expect(result.sources.map(({ id }) => id)).toEqual(['a', 'b', 'c']);
-  expect(result.notes).toEqual(notes);
-  expect(result.sources.map(({ highlights }) => highlights)).toEqual([
-    first.highlights,
-    second.highlights,
-    [],
-  ]);
-  const isbnOnly = source('d', {
-    title: 'Different Title',
-    isbn: '9780140328721',
-  });
-  expect(mergeOfflineSources([first, isbnOnly]).mergedSourceIds.get('d')).toBe(
-    'a',
-  );
-  expect(
-    mergeOfflineSources([first, { ...isbnOnly, isbn: '9780140328722' }])
-      .mergedSourceIds.size,
-  ).toBe(0);
-});
-
-test('projects and merges per-user source readBy state across replicas and offline merges', () => {
+test('projects and merges per-user source readBy state across replicas', () => {
   const left = MetaCrdtDoc.bootstrap(
     {
       ...project,
@@ -531,12 +438,4 @@ test('projects and merges per-user source readBy state across replicas and offli
   expect(
     projectMetadata(right).project.sources.find((s) => s.id === 'b')?.readBy,
   ).toBeUndefined();
-
-  // Offline merge unions readBy across duplicate sources.
-  const merged = mergeOfflineSources([
-    source('x', { doi: '10.1000/test', readBy: ['alice'] }),
-    source('y', { doi: '10.1000/test', readBy: ['bob', 'alice'] }),
-  ]);
-  expect(merged.sources).toHaveLength(1);
-  expect(merged.sources[0].readBy).toEqual(['alice', 'bob']);
 });

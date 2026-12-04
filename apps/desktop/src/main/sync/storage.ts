@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
-import { readdir, readFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type {
   DurableDocument,
   OutboxEntry,
@@ -10,19 +10,10 @@ import type {
   BlobDownloadPolicy,
   ProjectRole,
 } from '@ziegel-app/sync-protocol';
-import {
-  atomicWrite,
-  canonicalJson,
-  fileInfo,
-  isMissing,
-  projectPath,
-  sibling,
-} from '../project-files';
+import { decodeImportBlobMeta } from 'loro-crdt';
+import { fileInfo, projectPath, sibling } from '../project-files';
 
 const directory = '.ziegel/sync';
-const LEGACY_DOC_MAGIC = Buffer.from('ZDOC');
-const DOC_MAGIC = Buffer.from('ZDC2');
-const OUTBOX_MAGIC = Buffer.from('ZOUT');
 
 export interface DiskSyncConfig {
   remoteProjectId: string;
@@ -56,164 +47,210 @@ export interface ProjectionJournal {
   files?: Record<string, { previous?: string; next?: string }>;
 }
 
-function hashId(id: string) {
-  // Hash UTF-16 code units to preserve even unpaired surrogates.
-  return createHash('sha256').update(id, 'utf16le').digest('hex');
+export interface ProjectionBaseline {
+  hash: string;
+  text?: { docId: string; frontiers: Frontiers };
 }
 
-function encodeDocument(docId: string, doc: DurableDocument): Buffer {
-  const id = Buffer.from(docId, 'utf16le');
-  const generation = Buffer.from(doc.historyGeneration ?? '', 'utf8');
-  const header = Buffer.allocUnsafe(24);
-  DOC_MAGIC.copy(header, 0);
-  header.writeBigUInt64BE(BigInt(doc.seq), 4);
-  header.writeUInt32BE(id.length, 12);
-  header.writeUInt32BE(generation.length, 16);
-  header.writeUInt32BE(doc.snapshot.length, 20);
-  return Buffer.concat([
-    header,
-    id,
-    generation,
-    doc.snapshot,
-    doc.recoverySnapshot ?? new Uint8Array(),
-  ]);
+export interface ProjectionIntent {
+  path: string;
+  docId?: string;
+  baseline?: ProjectionBaseline;
 }
 
-function decodeDocument(
-  buf: Buffer,
-  expectedDocId: string,
-): DurableDocument | undefined {
-  if (buf.length < 24) return;
-  const magic = buf.subarray(0, 4);
-  if (magic.equals(LEGACY_DOC_MAGIC)) {
-    const end = 24 + buf.readUInt32BE(20);
-    if (
-      end > buf.length ||
-      buf.subarray(24, end).toString('utf16le') !== expectedDocId
-    )
-      return;
-    // The old record carries a snapshot but cannot establish a v2 cursor.
-    return { seq: 0, snapshot: new Uint8Array(buf.subarray(end)) };
+interface ProjectionRow {
+  path: string;
+  materialized_doc_id: string | null;
+  materialized_hash: string;
+  materialized_frontier: string | null;
+  kind: ProjectedFile['kind'];
+}
+
+interface OutboxRow {
+  doc_id: Uint8Array;
+  op_id: string;
+  update_blob: Uint8Array;
+  blob_deps_json: string;
+}
+
+function docKey(id: string) {
+  // SQLite TEXT would replace unpaired UTF-16 surrogates.
+  return Buffer.from(id, 'utf16le');
+}
+
+function recovery(error: unknown) {
+  return new Error(
+    'Sync state needs recovery. Keep the .ziegel/sync directory.',
+    {
+      cause: error,
+    },
+  );
+}
+
+function readValue<T>(db: DatabaseSync, key: string): T | undefined {
+  const row = db.prepare('SELECT value FROM config WHERE key = ?').get(key);
+  return row ? (JSON.parse(row.value as string) as T) : undefined;
+}
+
+function writeValue(db: DatabaseSync, key: string, value: unknown) {
+  db.prepare('INSERT OR REPLACE INTO config VALUES (?, ?)').run(
+    key,
+    JSON.stringify(value),
+  );
+}
+
+function transaction(db: DatabaseSync, action: () => void) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    action();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
-  if (!magic.equals(DOC_MAGIC)) return;
-  const seq = Number(buf.readBigUInt64BE(4));
-  const idEnd = 24 + buf.readUInt32BE(12);
-  const generationEnd = idEnd + buf.readUInt32BE(16);
-  const snapshotEnd = generationEnd + buf.readUInt32BE(20);
-  if (
-    !Number.isSafeInteger(seq) ||
-    snapshotEnd > buf.length ||
-    buf.subarray(24, idEnd).toString('utf16le') !== expectedDocId
-  )
-    return;
-  return {
-    seq,
-    historyGeneration:
-      buf.subarray(idEnd, generationEnd).toString('utf8') || undefined,
-    snapshot: new Uint8Array(buf.subarray(generationEnd, snapshotEnd)),
-    recoverySnapshot:
-      snapshotEnd < buf.length
-        ? new Uint8Array(buf.subarray(snapshotEnd))
-        : undefined,
-  };
 }
 
-function encodeOutboxEntry(entry: OutboxEntry): Buffer {
-  const docIdBytes = Buffer.from(entry.docId, 'utf16le');
-  const opIdBytes = Buffer.from(entry.clientOpId, 'utf16le');
-  const blobsBytes = entry.blobIds
-    ? Buffer.from(JSON.stringify(entry.blobIds), 'utf8')
-    : Buffer.alloc(0);
-  const header = Buffer.allocUnsafe(16);
-  OUTBOX_MAGIC.copy(header, 0);
-  header.writeUInt32BE(docIdBytes.length, 4);
-  header.writeUInt32BE(opIdBytes.length, 8);
-  header.writeUInt32BE(blobsBytes.length, 12);
-  return Buffer.concat([
-    header,
-    docIdBytes,
-    opIdBytes,
-    blobsBytes,
-    entry.payload,
-  ]);
+function writeDocument(db: DatabaseSync, id: string, record: DurableDocument) {
+  db.prepare(`INSERT OR REPLACE INTO documents VALUES (?, ?, ?, ?, ?, ?)`).run(
+    docKey(id),
+    record.snapshot,
+    record.historyGeneration ?? null,
+    record.seq,
+    record.recoverySnapshot ?? null,
+    JSON.stringify(record.serverVersion ?? []),
+  );
 }
 
-function decodeOutboxEntry(buf: Buffer): OutboxEntry | undefined {
-  if (buf.length < 16 || !buf.subarray(0, 4).equals(OUTBOX_MAGIC)) return;
-  const docIdLen = buf.readUInt32BE(4);
-  const opIdLen = buf.readUInt32BE(8);
-  const blobsLen = buf.readUInt32BE(12);
-  const offset = 16 + docIdLen + opIdLen + blobsLen;
-  if (offset > buf.length) return;
-  const docId = buf.subarray(16, 16 + docIdLen).toString('utf16le');
-  const clientOpId = buf
-    .subarray(16 + docIdLen, 16 + docIdLen + opIdLen)
-    .toString('utf16le');
-  const blobIds = blobsLen
-    ? (JSON.parse(
-        buf.subarray(16 + docIdLen + opIdLen, offset).toString('utf8'),
-      ) as string[])
-    : undefined;
-  return {
-    docId,
-    clientOpId,
-    ...(blobIds ? { blobIds } : {}),
-    payload: new Uint8Array(buf.subarray(offset)),
-  };
+function writeOutbox(db: DatabaseSync, entries: readonly OutboxEntry[]) {
+  const insert =
+    db.prepare(`INSERT INTO outbox (doc_id, op_id, update_blob, blob_deps_json)
+    VALUES (?, ?, ?, ?) ON CONFLICT(op_id) DO UPDATE SET op_id = excluded.op_id
+    WHERE outbox.doc_id = excluded.doc_id AND outbox.update_blob = excluded.update_blob
+      AND outbox.blob_deps_json = excluded.blob_deps_json`);
+  for (const entry of entries) {
+    const result = insert.run(
+      docKey(entry.docId),
+      entry.clientOpId,
+      entry.payload,
+      JSON.stringify(entry.blobIds ?? []),
+    );
+    if (!result.changes)
+      throw new Error('Outbox operation ID is already in use');
+  }
 }
 
 export class DiskSyncStorage implements SyncStorageAdapter {
-  private initializing?: Promise<void>;
-  private outboxQueue = Promise.resolve();
-  private documentQueue = Promise.resolve();
+  private database?: Promise<DatabaseSync>;
   private configQueue = Promise.resolve();
-  private readonly outboxCache = new Map<string, OutboxEntry>();
-  private outboxSeq = 0;
-  private hashesCache?: {
-    mtimeMs: number;
-    size: number;
-    ino: number;
-    value: ProjectedHashes;
-  };
 
   constructor(readonly root: string) {}
 
-  // A storage instance is scoped to one local project directory.
-  async loadDocument(
-    _projectId: string,
-    docId: string,
-    scope = 'documents',
-  ): Promise<DurableDocument | undefined> {
-    await this.documentQueue;
-    const buf = await this.readBinary(`${scope}/${hashId(docId)}.bin`);
-    return buf ? decodeDocument(buf, docId) : undefined;
+  private path(path: string) {
+    return projectPath(this.root, `${directory}/${path}`);
   }
 
-  saveDocument(
-    _projectId: string,
-    docId: string,
-    document: DurableDocument,
-    scope = 'documents',
-  ) {
-    const encoded = encodeDocument(docId, document);
-    const result = this.documentQueue.then(() =>
-      this.writeBinary(`${scope}/${hashId(docId)}.bin`, encoded),
-    );
-    this.documentQueue = result.catch(() => undefined);
-    return result;
+  private async existing() {
+    const path = await this.path('state.db');
+    if (await fileInfo(path)) return true;
+    for (const legacy of [
+      'config.json',
+      'documents',
+      'remote-documents',
+      'outbox',
+      'state.db-wal',
+      'state.db-shm',
+    ]) {
+      const absolute = await projectPath(
+        this.root,
+        `${directory}/${legacy}`,
+        undefined,
+        {
+          directory: ['documents', 'remote-documents', 'outbox'].includes(
+            legacy,
+          ),
+        },
+      );
+      if (await fileInfo(absolute))
+        throw recovery(new Error('Sync data exists without a database'));
+    }
+    return false;
   }
 
-  /** The transport cursor must describe server history even after local edits. */
-  get transport(): SyncStorageAdapter {
-    return {
-      loadDocument: (id, doc) => this.loadDocument(id, doc, 'remote-documents'),
-      saveDocument: (id, doc, value) =>
-        this.saveDocument(id, doc, value, 'remote-documents'),
-      appendOutbox: (id, entry) => this.appendOutbox(id, entry),
-      appendOutboxBatch: (id, entries) => this.appendOutboxBatch(id, entries),
-      listOutbox: (id) => this.listOutbox(id),
-      removeOutbox: (id, op) => this.removeOutbox(id, op),
-    };
+  private async open() {
+    if (!this.database) {
+      this.database = (async () => {
+        const exists = await this.existing();
+        const path = await this.path('state.db');
+        if (!exists) {
+          await mkdir(dirname(path), { recursive: true });
+          const ignore = await this.path('.gitignore');
+          await writeFile(ignore, '*\n');
+        }
+        await this.path('state.db-wal');
+        await this.path('state.db-shm');
+        const db = new DatabaseSync(path);
+        try {
+          db.exec(
+            `PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;`,
+          );
+          const version = db.prepare('PRAGMA user_version').get()?.user_version;
+          if (version === 0 && !exists) {
+            db.exec(`
+              BEGIN IMMEDIATE;
+              CREATE TABLE IF NOT EXISTS documents (
+                doc_id BLOB PRIMARY KEY NOT NULL, checkpoint_blob BLOB NOT NULL,
+                server_history_generation TEXT, server_seq INTEGER NOT NULL CHECK(server_seq >= 0),
+                recovery_snapshot_blob BLOB, server_version TEXT NOT NULL
+              ) STRICT;
+              CREATE TABLE IF NOT EXISTS outbox (
+                seq_id INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE,
+                doc_id BLOB NOT NULL, update_blob BLOB NOT NULL,
+                blob_deps_json TEXT NOT NULL CHECK(json_valid(blob_deps_json)),
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
+              ) STRICT;
+              CREATE TABLE IF NOT EXISTS projection_state (
+                path TEXT PRIMARY KEY NOT NULL, doc_id TEXT, materialized_doc_id TEXT,
+                materialized_hash TEXT, materialized_frontier TEXT, kind TEXT,
+                dirty INTEGER NOT NULL DEFAULT 0, expected_old_hash TEXT, expected_old_text TEXT, waiting_blob TEXT
+              ) STRICT;
+              CREATE INDEX IF NOT EXISTS projection_dirty ON projection_state(dirty) WHERE dirty = 1 AND waiting_blob IS NULL;
+              CREATE INDEX IF NOT EXISTS projection_waiting_blob ON projection_state(waiting_blob) WHERE waiting_blob IS NOT NULL;
+              CREATE TABLE IF NOT EXISTS uploaded_blobs (
+                remote_project TEXT NOT NULL, history_generation TEXT NOT NULL,
+                sha256 TEXT NOT NULL, PRIMARY KEY(remote_project, history_generation, sha256)
+              ) STRICT;
+              CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;
+              PRAGMA user_version = 1;
+              COMMIT;
+            `);
+          } else if (version !== 1) {
+            throw new Error('Unsupported or incomplete sync database');
+          }
+          return db;
+        } catch (error) {
+          db.close();
+          throw error;
+        }
+      })().catch((error) => {
+        this.database = undefined;
+        throw error;
+      });
+    }
+    return this.database;
+  }
+
+  private async use<T>(action: (db: DatabaseSync) => T): Promise<T> {
+    try {
+      return action(await this.open());
+    } catch (error) {
+      throw recovery(error);
+    }
+  }
+
+  async close() {
+    const pending = this.database;
+    this.database = undefined;
+    if (pending) (await pending).close();
   }
 
   async unlink() {
@@ -221,11 +258,118 @@ export class DiskSyncStorage implements SyncStorageAdapter {
       directory: true,
     });
     if (!(await fileInfo(path))) return;
-    const hasPending = (await this.listOutbox('')).length > 0;
-    this.outboxCache.clear();
-    this.hashesCache = undefined;
-    if (hasPending) await rename(path, sibling(path, '.unlinked'));
+    if (!(await this.existing())) return;
+    const pending = await this.listOutbox('', true);
+    await this.use((db) => {
+      if (db.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok')
+        throw new Error('Invalid SQLite state');
+    });
+    await this.close();
+    if (pending.length) await rename(path, sibling(path, '.unlinked'));
     else await rm(path, { recursive: true, force: true });
+  }
+
+  loadCursor(docId: string) {
+    return this.use((db) => {
+      const row = db
+        .prepare(
+          'SELECT server_seq, server_history_generation FROM documents WHERE doc_id = ?',
+        )
+        .get(docKey(docId));
+      if (!row) return;
+      return {
+        seq: row.server_seq as number,
+        historyGeneration:
+          typeof row.server_history_generation === 'string'
+            ? row.server_history_generation
+            : undefined,
+      };
+    });
+  }
+
+  loadDocument(_projectId: string, docId: string) {
+    return this.use((db): DurableDocument | undefined => {
+      const row = db
+        .prepare('SELECT * FROM documents WHERE doc_id = ?')
+        .get(docKey(docId));
+      if (!row) return;
+      return {
+        seq: row.server_seq as number,
+        snapshot: row.checkpoint_blob as Uint8Array,
+        historyGeneration:
+          (row.server_history_generation as string | null) ?? undefined,
+        recoverySnapshot:
+          (row.recovery_snapshot_blob as Uint8Array | null) ?? undefined,
+        serverVersion: JSON.parse(row.server_version as string),
+      };
+    });
+  }
+
+  saveDocument(_projectId: string, docId: string, record: DurableDocument) {
+    return this.use((db) => writeDocument(db, docId, record));
+  }
+
+  commit(
+    documents: ReadonlyMap<string, DurableDocument>,
+    entries: readonly OutboxEntry[],
+    intents: Iterable<ProjectionIntent>,
+  ) {
+    return this.use((db) =>
+      transaction(db, () => {
+        for (const [id, record] of documents) writeDocument(db, id, record);
+        writeOutbox(db, entries);
+        this.writeIntents(db, intents);
+      }),
+    );
+  }
+
+  markDirty(intents: Iterable<ProjectionIntent>) {
+    return this.use((db) =>
+      transaction(db, () => this.writeIntents(db, intents)),
+    );
+  }
+
+  private writeIntents(db: DatabaseSync, intents: Iterable<ProjectionIntent>) {
+    const mark =
+      db.prepare(`INSERT INTO projection_state (path, doc_id, dirty, expected_old_hash, expected_old_text)
+      VALUES (?, ?, 1, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET doc_id = excluded.doc_id, dirty = 1, waiting_blob = NULL,
+        expected_old_hash = coalesce(excluded.expected_old_hash, projection_state.expected_old_hash,
+          projection_state.materialized_hash),
+        expected_old_text = CASE WHEN excluded.expected_old_hash IS NULL
+          THEN projection_state.expected_old_text ELSE excluded.expected_old_text END`);
+    for (const intent of intents)
+      mark.run(
+        intent.path,
+        intent.docId ?? null,
+        intent.baseline?.hash ?? null,
+        intent.baseline?.text ? JSON.stringify(intent.baseline.text) : null,
+      );
+  }
+
+  dirtyPaths() {
+    return this.use(
+      (db) =>
+        new Map(
+          db
+            .prepare(
+              'SELECT path, expected_old_hash, expected_old_text FROM projection_state WHERE dirty = 1 AND waiting_blob IS NULL',
+            )
+            .all()
+            .map((row): [string, ProjectionBaseline | undefined] => [
+              row.path as string,
+              typeof row.expected_old_hash === 'string'
+                ? {
+                    hash: row.expected_old_hash,
+                    text:
+                      typeof row.expected_old_text === 'string'
+                        ? JSON.parse(row.expected_old_text)
+                        : undefined,
+                  }
+                : undefined,
+            ]),
+        ),
+    );
   }
 
   appendOutbox(projectId: string, entry: OutboxEntry) {
@@ -233,62 +377,72 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   appendOutboxBatch(_projectId: string, entries: readonly OutboxEntry[]) {
-    return this.queueOutbox(async () => {
-      const existing = await this.readOutboxFiles();
-      const ids = new Set(existing.map(({ entry }) => entry.clientOpId));
-      for (const entry of entries) {
-        if (ids.has(entry.clientOpId)) continue;
-        ids.add(entry.clientOpId);
-        const seq = (++this.outboxSeq).toString(16).padStart(16, '0');
-        const file = `${seq}-${hashId(entry.clientOpId).slice(0, 16)}.bin`;
-        const copy: OutboxEntry = {
-          ...entry,
-          payload: entry.payload.slice(),
-          ...(entry.blobIds ? { blobIds: [...entry.blobIds] } : {}),
+    return this.commit(new Map(), entries, []);
+  }
+
+  listOutbox(_projectId: string, verifyPayload = false) {
+    return this.use((db) => {
+      const rows = db
+        .prepare('SELECT * FROM outbox ORDER BY seq_id')
+        .all() as unknown as OutboxRow[];
+      return rows.map((row): OutboxEntry => {
+        const blobIds: unknown = JSON.parse(row.blob_deps_json);
+        if (
+          !Array.isArray(blobIds) ||
+          !blobIds.every(
+            (id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id),
+          )
+        )
+          throw new Error('Invalid outbox blob dependencies');
+        if (
+          row.doc_id.length % 2 !== 0 ||
+          !row.op_id ||
+          !row.update_blob.length
+        )
+          throw new Error('Invalid outbox operation');
+        if (verifyPayload) {
+          const { partialStartVersionVector, partialEndVersionVector } =
+            decodeImportBlobMeta(row.update_blob, true);
+          partialStartVersionVector.free();
+          partialEndVersionVector.free();
+        }
+        return {
+          docId: Buffer.from(row.doc_id).toString('utf16le'),
+          clientOpId: row.op_id,
+          payload: row.update_blob,
+          blobIds,
         };
-        await this.writeBinary(`outbox/${file}`, encodeOutboxEntry(copy));
-        this.outboxCache.set(file, copy);
-      }
+      });
     });
   }
 
-  async listOutbox(_projectId: string): Promise<OutboxEntry[]> {
-    await this.outboxQueue;
-    return (await this.readOutboxFiles()).map(({ entry }) => entry);
-  }
-
   removeOutbox(_projectId: string, clientOpId: string) {
-    return this.queueOutbox(async () => {
-      const existing = await this.readOutboxFiles();
-      for (const { file, entry } of existing) {
-        if (entry.clientOpId !== clientOpId) continue;
-        await rm(await this.path(`outbox/${file}`), { force: true });
-        this.outboxCache.delete(file);
-      }
+    return this.use((db) => {
+      db.prepare('DELETE FROM outbox WHERE op_id = ?').run(clientOpId);
     });
   }
 
   async peekConfig() {
-    await this.configQueue;
-    if (!(await fileInfo(join(this.root, directory, 'config.json')))) return;
-    return this.read<DiskSyncConfig>('config.json');
+    if (this.database) return this.loadConfig();
+    try {
+      return await this.loadConfig();
+    } finally {
+      await this.close();
+    }
   }
 
   async loadConfig() {
-    await this.configQueue;
-    if (!(await fileInfo(join(this.root, directory, 'config.json')))) return;
-    const config = await this.read<DiskSyncConfig>('config.json');
-    if (config) await this.ensureInitialized();
-    return config;
+    if (!(await this.existing())) return;
+    return this.use((db) => readValue<DiskSyncConfig>(db, 'link'));
   }
 
   saveConfig(config: DiskSyncConfig) {
-    const snapshot = { ...config };
-    const result = this.configQueue.then(() =>
-      this.write('config.json', snapshot),
+    const link = { ...config };
+    const saved = this.configQueue.then(() =>
+      this.use((db) => writeValue(db, 'link', link)),
     );
-    this.configQueue = result.catch(() => {});
-    return result;
+    this.configQueue = saved.catch(() => {});
+    return saved;
   }
 
   drainConfig() {
@@ -296,47 +450,89 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   async loadProjectedHashes(): Promise<ProjectedHashes> {
-    const absolute = await this.path('projected-hashes.json');
-    const info = await fileInfo(absolute);
-    if (!info) {
-      this.hashesCache = undefined;
-      return { files: Object.create(null), folders: [] };
-    }
-    if (
-      this.hashesCache &&
-      this.hashesCache.mtimeMs === info.mtimeMs &&
-      this.hashesCache.size === info.size &&
-      this.hashesCache.ino === info.ino
-    ) {
-      return {
-        files: Object.assign(Object.create(null), this.hashesCache.value.files),
-        folders: [...this.hashesCache.value.folders],
-      };
-    }
-    const parsed = await this.read<ProjectedHashes>('projected-hashes.json');
-    const value: ProjectedHashes = parsed ?? {
-      files: Object.create(null),
-      folders: [],
-    };
-    this.hashesCache = {
-      mtimeMs: info.mtimeMs,
-      size: info.size,
-      ino: info.ino,
-      value,
-    };
-    return {
-      files: Object.assign(Object.create(null), value.files),
-      folders: [...value.folders],
-    };
+    return this.use((db) => {
+      const files: ProjectedHashes['files'] = Object.create(null);
+      const rows = db
+        .prepare(
+          'SELECT * FROM projection_state WHERE materialized_hash IS NOT NULL',
+        )
+        .all() as unknown as ProjectionRow[];
+      for (const row of rows) {
+        files[row.path] = {
+          sha256: row.materialized_hash,
+          kind: row.kind,
+          docId: row.materialized_doc_id ?? undefined,
+          frontiers: row.materialized_frontier
+            ? JSON.parse(row.materialized_frontier)
+            : undefined,
+        };
+      }
+      return { files, folders: readValue<string[]>(db, 'folders') ?? [] };
+    });
   }
 
-  async saveProjectedHashes(hashes: ProjectedHashes) {
-    await this.write('projected-hashes.json', hashes);
-    this.hashesCache = undefined;
+  finishProjection(
+    hashes: ProjectedHashes,
+    paths: Iterable<string>,
+    waiting: ReadonlyMap<string, string>,
+  ) {
+    return this.use((db) =>
+      transaction(db, () => {
+        const set = db.prepare(`INSERT INTO projection_state
+        (path, doc_id, materialized_doc_id, materialized_hash, materialized_frontier, kind)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET
+          doc_id = excluded.doc_id, materialized_doc_id = excluded.materialized_doc_id,
+          materialized_hash = excluded.materialized_hash, materialized_frontier = excluded.materialized_frontier,
+          kind = excluded.kind, dirty = 0, expected_old_hash = NULL, expected_old_text = NULL, waiting_blob = NULL`);
+        const remove = db.prepare(
+          'DELETE FROM projection_state WHERE path = ?',
+        );
+        for (const path of paths) {
+          const file = hashes.files[path];
+          if (file)
+            set.run(
+              path,
+              file.docId ?? null,
+              file.docId ?? null,
+              file.sha256,
+              file.frontiers ? JSON.stringify(file.frontiers) : null,
+              file.kind,
+            );
+          else remove.run(path);
+        }
+        const defer = db.prepare(
+          'UPDATE projection_state SET waiting_blob = ? WHERE path = ? AND dirty = 1',
+        );
+        for (const [path, blob] of waiting) defer.run(blob, path);
+        writeValue(db, 'folders', hashes.folders);
+        db.prepare("DELETE FROM config WHERE key = 'projection-install'").run();
+      }),
+    );
+  }
+
+  waitingBlobs() {
+    return this.use((db) =>
+      db
+        .prepare(
+          'SELECT DISTINCT waiting_blob FROM projection_state WHERE waiting_blob IS NOT NULL',
+        )
+        .all()
+        .map(({ waiting_blob }) => waiting_blob as string),
+    );
+  }
+
+  blobAvailable(hash: string) {
+    return this.use((db) => {
+      db.prepare(
+        'UPDATE projection_state SET waiting_blob = NULL WHERE waiting_blob = ?',
+      ).run(hash);
+    });
   }
 
   loadProjectionJournal() {
-    return this.read<ProjectionJournal>('projection-journal.json');
+    return this.use((db) =>
+      readValue<ProjectionJournal>(db, 'projection-install'),
+    );
   }
 
   async hasProjectionJournal() {
@@ -344,114 +540,32 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   beginProjection(journal: ProjectionJournal = { all: true }) {
-    return this.write('projection-journal.json', journal);
+    return this.use((db) => writeValue(db, 'projection-install', journal));
   }
 
-  async endProjection() {
-    await rm(await this.path('projection-journal.json'), { force: true });
+  hasUploaded(remote: string, generation: string, hash: string) {
+    return this.use(
+      (db) =>
+        !!db
+          .prepare(
+            'SELECT 1 FROM uploaded_blobs WHERE remote_project = ? AND history_generation = ? AND sha256 = ?',
+          )
+          .get(remote, generation, hash),
+    );
+  }
+
+  confirmUpload(remote: string, generation: string, hash: string) {
+    return this.use((db) => {
+      db.prepare('INSERT OR IGNORE INTO uploaded_blobs VALUES (?, ?, ?)').run(
+        remote,
+        generation,
+        hash,
+      );
+    });
   }
 
   blobPath(blobId: string) {
     if (!/^[a-f0-9]{64}$/.test(blobId)) throw new Error('Invalid blob hash');
     return this.path(`blobs/${blobId}`);
-  }
-
-  private path(path: string) {
-    return projectPath(this.root, `${directory}/${path}`);
-  }
-
-  private async readBinary(path: string): Promise<Buffer | undefined> {
-    const absolute = await this.path(path);
-    try {
-      return await readFile(absolute);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
-  }
-
-  private async writeBinary(path: string, content: Uint8Array) {
-    await this.ensureInitialized();
-    const validate = () => this.path(path);
-    await atomicWrite(await validate(), content, undefined, {
-      validate,
-      durable: true,
-    });
-  }
-
-  private async read<T>(path: string): Promise<T | undefined> {
-    const absolute = await this.path(path);
-    try {
-      return JSON.parse(await readFile(absolute, 'utf8')) as T;
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
-  }
-
-  private async write(path: string, value: unknown) {
-    await this.ensureInitialized();
-    const validate = () => this.path(path);
-    await atomicWrite(await validate(), canonicalJson(value), undefined, {
-      validate,
-      durable: true,
-    });
-  }
-
-  private ensureInitialized() {
-    this.initializing ??= (async () => {
-      const validate = () => this.path('.gitignore');
-      const path = await validate();
-      const contents = await readFile(path, 'utf8').catch((error: unknown) => {
-        if (!isMissing(error)) throw error;
-      });
-      if (contents !== '*\n')
-        await atomicWrite(path, '*\n', undefined, { validate, durable: true });
-    })().finally(() => {
-      this.initializing = undefined;
-    });
-    return this.initializing;
-  }
-
-  private async readOutboxFiles(): Promise<
-    Array<{ file: string; entry: OutboxEntry }>
-  > {
-    const dir = await projectPath(this.root, `${directory}/outbox`, undefined, {
-      directory: true,
-    });
-    let names: string[];
-    try {
-      names = (await readdir(dir)).filter((name) => name.endsWith('.bin'));
-    } catch (error) {
-      if (isMissing(error)) {
-        this.outboxCache.clear();
-        return [];
-      }
-      throw error;
-    }
-    names.sort();
-    const present = new Set(names);
-    for (const cached of this.outboxCache.keys()) {
-      if (!present.has(cached)) this.outboxCache.delete(cached);
-    }
-    const items: Array<{ file: string; entry: OutboxEntry }> = [];
-    for (const file of names) {
-      const prefix = Number.parseInt(file.slice(0, 16), 16);
-      if (Number.isSafeInteger(prefix) && prefix > this.outboxSeq)
-        this.outboxSeq = prefix;
-      let entry = this.outboxCache.get(file);
-      if (!entry) {
-        const buf = await this.readBinary(`outbox/${file}`);
-        entry = buf ? decodeOutboxEntry(buf) : undefined;
-        if (!entry) continue;
-        this.outboxCache.set(file, entry);
-      }
-      items.push({ file, entry });
-    }
-    return items;
-  }
-
-  private queueOutbox(action: () => Promise<void>) {
-    const result = this.outboxQueue.then(action);
-    this.outboxQueue = result.catch(() => undefined);
-    return result;
   }
 }

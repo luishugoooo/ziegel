@@ -776,6 +776,7 @@ export function selectPdfText(scroll: HTMLElement, options: Options) {
       const pageElement = event.target.closest('[data-pdf-page]');
       const onPaper =
         event.target === pageElement ||
+        event.target.classList.contains('pdf-page') ||
         event.target instanceof HTMLCanvasElement;
       const layer =
         event.target.closest<HTMLElement>(layerSelector) ??

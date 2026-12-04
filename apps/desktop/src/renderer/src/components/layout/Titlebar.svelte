@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Check, ChevronDown, Cloud, PanelLeft, Search } from 'lucide-svelte';
   import { formatShortcut, isMac } from '../../lib/platform';
+  import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
@@ -28,7 +29,7 @@
     setupActive?: boolean;
   } = $props();
   let project = $derived(setupActive ? undefined : workbench.snapshot?.project.meta);
-  let syncStatus = $derived(workbench.syncStatus);
+  let syncStatus = $derived(syncStore.status);
   let syncLinked = $derived(Boolean(project && syncStatus.remoteProjectId));
   let syncDotClass = $derived(
     syncStatus.state === 'ready'
@@ -46,20 +47,7 @@
           : 'bg-muted-foreground animate-pulse motion-reduce:animate-none',
   );
   let syncTooltip = $derived.by(() => {
-    const label = {
-      unlinked: 'Sync unlinked',
-      offline: 'Sync offline',
-      'signed-out': 'Sign in to sync',
-      paused: 'Sync paused',
-      'billing-paused': 'Sync paused (billing)',
-      connecting: 'Sync connecting…',
-      backoff: 'Sync reconnecting…',
-      'catching-up': 'Syncing…',
-      ready: 'Sync connected',
-      revoked: 'Sync access removed',
-      'fenced-update-required': 'Sync update required',
-      failed: 'Sync failed',
-    }[syncStatus.state];
+    const label = statusLabel[syncStatus.state];
     const role = syncStatus.role
       ? syncStatus.role[0].toUpperCase() + syncStatus.role.slice(1)
       : undefined;
