@@ -1,5 +1,4 @@
 <script module lang="ts">
-  import type { TypstFileSummary } from '@ziegel/shared';
   import {
     analyzeTypstFile,
     type TypstFileAnalysis,
@@ -10,62 +9,6 @@
   const liveTypstAnalysis = new Map<string, TypstFileAnalysis>();
   let liveTypstVersion = $state(0);
 
-  let cachedProjectKey = '';
-  const diskTypstCache = new Map<
-    string,
-    { updatedAt: string; analysis: TypstFileAnalysis }
-  >();
-  const inFlightTypstReads = new Map<string, string>();
-  let diskTypstVersion = $state(0);
-
-  function syncProjectTypstCache(
-    projectKey: string,
-    files: readonly TypstFileSummary[],
-  ) {
-    if (cachedProjectKey !== projectKey) {
-      cachedProjectKey = projectKey;
-      diskTypstCache.clear();
-      inFlightTypstReads.clear();
-      diskTypstVersion += 1;
-    }
-    const currentPaths = new Set(files.map((f) => f.path));
-    let removed = false;
-    for (const path of diskTypstCache.keys()) {
-      if (!currentPaths.has(path)) {
-        diskTypstCache.delete(path);
-        removed = true;
-      }
-    }
-    if (removed) diskTypstVersion += 1;
-
-    for (const file of files) {
-      const liveKey = `${projectKey}:${file.path}`;
-      if (liveTypstAnalysis.has(liveKey)) continue;
-      if (diskTypstCache.get(file.path)?.updatedAt === file.updatedAt) continue;
-      if (inFlightTypstReads.get(file.path) === file.updatedAt) continue;
-
-      const requestedUpdatedAt = file.updatedAt;
-      inFlightTypstReads.set(file.path, requestedUpdatedAt);
-      void window.ziegel.typst
-        .read(file.path)
-        .then((text) => {
-          if (cachedProjectKey !== projectKey) return;
-          if (inFlightTypstReads.get(file.path) === requestedUpdatedAt) {
-            inFlightTypstReads.delete(file.path);
-          }
-          diskTypstCache.set(file.path, {
-            updatedAt: requestedUpdatedAt,
-            analysis: analyzeTypstFile(file.path, text),
-          });
-          diskTypstVersion += 1;
-        })
-        .catch(() => {
-          if (inFlightTypstReads.get(file.path) === requestedUpdatedAt) {
-            inFlightTypstReads.delete(file.path);
-          }
-        });
-    }
-  }
 </script>
 
 <script lang="ts">
@@ -85,11 +28,9 @@
   import { AtSign, Check, CircleX, Columns2, History, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import {
-    collabRemoteAnnotation,
-    type CollabMirrorHandle,
-    createCollabMirror,
-  } from '../../lib/collab-codemirror';
+  import { collabRemoteAnnotation } from '../../lib/collab-codemirror';
+  import { mountCollabMirror } from '../../lib/codemirror/collab-session';
+  import { editorTheme } from '../../lib/codemirror/editor-theme';
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import {
     computeTypstWordStats,
@@ -108,7 +49,7 @@
   } from '../../lib/writing-extension';
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
-  import { documentSave } from '../notes/document-save';
+  import { documentSave } from '../../lib/document-save';
   import CiteFromNote from './CiteFromNote.svelte';
   import { escapeTypstString } from './typst-template';
   import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
@@ -118,15 +59,14 @@
     sources: SourceItem[];
     notes: NoteSummary[];
     diagnostics?: TypstDiagnostic[];
-    openDiagnosticsNonce?: number;
-    jumpToLine?: { line: number; column?: number; nonce: number } | null;
+    instanceId: string;
     onOpenPreview: (path: string) => void;
     onAddSource?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     onOpenHistory?: (path: string) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
-  let { filePath, sources, notes, diagnostics = [], openDiagnosticsNonce, jumpToLine, onOpenPreview, onAddSource, onDirtyChange, onOpenHistory, onNotify }: Props = $props();
+  let { filePath, sources, notes, diagnostics = [], instanceId, onOpenPreview, onAddSource, onDirtyChange, onOpenHistory, onNotify }: Props = $props();
   const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const theme = EditorView.theme({
     '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
@@ -137,25 +77,6 @@
     '.cm-gutters': { background: 'var(--background)', border: 0, color: 'var(--muted-foreground)' },
     '.cm-lineNumbers .cm-gutterElement': { minWidth: '32px', paddingRight: '12px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
     '.cm-activeLineGutter': { background: 'var(--ziegel-active-line)', color: 'var(--foreground)' },
-    '.cm-panels': { background: 'var(--popover)', color: 'var(--popover-foreground)', borderColor: 'var(--border)' },
-    '.cm-panel.cm-search': { padding: '6px 26px 6px 8px', font: '12px/1.4 var(--font-sans, sans-serif)' },
-    '.cm-panel.cm-search .cm-textfield': { width: '152px', maxWidth: '100%' },
-    '.cm-search .cm-textfield, .cm-search .cm-button': {
-      height: '24px', border: '1px solid var(--border)', borderRadius: '4px',
-      background: 'var(--background)', color: 'var(--foreground)', padding: '0 6px', font: 'inherit',
-    },
-    '.cm-search .cm-button:hover, .cm-search button[name=close]:hover': { background: 'var(--accent)' },
-    '.cm-search :is(input, button):focus-visible': { outline: '1px solid var(--primary)', outlineOffset: '1px' },
-    '.cm-panel.cm-search label': {
-      display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--muted-foreground)',
-      whiteSpace: 'nowrap', verticalAlign: 'middle', fontSize: '12px', cursor: 'pointer',
-    },
-    '.cm-panel.cm-search input[type=checkbox]': {
-      appearance: 'auto', accentColor: 'var(--primary)', margin: '0', width: '13px', height: '13px', cursor: 'pointer',
-    },
-    '.cm-panel.cm-search button[name=close]': {
-      top: '6px', right: '4px', width: '20px', height: '24px', borderRadius: '4px', color: 'var(--muted-foreground)',
-    },
     '.cm-foldGutter .cm-gutterElement': { paddingInline: '2px', color: 'var(--muted-foreground)', cursor: 'pointer' },
     '.cm-foldGutter .cm-gutterElement:hover': { color: 'var(--foreground)' },
     '.cm-foldPlaceholder': {
@@ -163,25 +84,6 @@
       color: 'var(--muted-foreground)', paddingInline: '4px',
     },
     '.cm-activeLine': { background: 'var(--ziegel-active-line)' },
-    '.cm-cursor': { borderLeft: '2px solid var(--primary)' },
-    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { background: 'var(--ziegel-selection)' },
-    '.cm-selectionMatch': { background: 'color-mix(in oklab, var(--primary) 12%, transparent)', borderRadius: '2px' },
-    '.cm-searchMatch': { backgroundColor: 'color-mix(in oklab, var(--hl-amber) 42%, transparent)', borderRadius: '2px' },
-    '.cm-searchMatch.cm-searchMatch-selected': {
-      backgroundColor: 'color-mix(in oklab, var(--primary) 30%, transparent)',
-      outline: '1px solid color-mix(in oklab, var(--primary) 50%, transparent)',
-    },
-    '.cm-snippetField': { backgroundColor: 'var(--ziegel-selection)', borderRadius: '2px' },
-    '&.cm-focused .cm-matchingBracket': { background: 'var(--accent)', borderRadius: '2px', outline: '1px solid var(--border)' },
-    '.cm-tooltip': { border: '1px solid var(--border)', backgroundColor: 'var(--popover)', borderRadius: '6px', color: 'var(--popover-foreground)', boxShadow: 'var(--ziegel-shadow-popover)', font: '12px var(--font-sans)' },
-    '.cm-tooltip.cm-tooltip-autocomplete': { padding: '4px', minWidth: '220px', maxWidth: '400px' },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul': { maxHeight: '240px', fontFamily: 'var(--font-sans)' },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', borderRadius: '4px', fontSize: '12.5px', lineHeight: '1.35' },
-    '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--accent-foreground)' },
-    '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete-disabled ul li[aria-selected]': { background: 'var(--accent)', color: 'var(--muted-foreground)' },
-    '.cm-completionMatchedText': { color: 'var(--ziegel-link)', fontWeight: '600', textDecoration: 'none' },
-    '.cm-completionDetail': { marginLeft: 'auto', fontSize: '11px', fontStyle: 'normal', color: 'var(--muted-foreground)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' },
-    '.cm-tooltip.cm-completionInfo': { padding: '0', border: '1px solid var(--border)', backgroundColor: 'var(--popover)', color: 'var(--popover-foreground)', borderRadius: '6px', boxShadow: 'var(--ziegel-shadow-popover)', whiteSpace: 'normal' },
   });
 
   let root: HTMLDivElement;
@@ -192,7 +94,8 @@
   export function openFind() {
     return ready && editor ? openSearchPanel(editor) : false;
   }
-  let collabMirror = $state.raw<CollabMirrorHandle>();
+  let collabSession = $state.raw<ReturnType<typeof mountCollabMirror>>();
+  let rebindPath: ((next: string) => void) | undefined;
   let format: ((save: boolean) => Promise<void>) | undefined;
   let ready = $state(false);
   let error = $state(false);
@@ -203,7 +106,7 @@
   let selectionRange = $state<{ from: number; to: number } | null>(null);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
-  let status = $derived(workbench.typstPreviewStatus[filePath]);
+  let status = $derived(workbench.typst.previewStatus[filePath]);
   let checking = $derived((!ready && !error) || status?.status === 'compiling');
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
@@ -215,9 +118,8 @@
   let anchor = $state({ x: 8, y: 28, above: false });
 
   $effect(() => {
-    const path = filePath;
+    let path = untrack(() => filePath);
     const node = host;
-    const linkedRemoteId = workbench.syncRemoteProjectId;
     void revision;
     if (!node) return;
     ready = false;
@@ -229,19 +131,14 @@
     column = 1;
     liveDoc = '';
     selectionRange = null;
-    const [projectKey, projectId] = untrack(() => [workbench.projectKey, workbench.snapshot!.project.meta.id]);
+    const [projectKey, projectId] = untrack(() => [workbench.project.projectKey, workbench.project.snapshot?.project.meta.id]);
+    if (!projectId) return;
     const positionKey = projectViewKey(projectId, 'typst', path);
     let position: ReturnType<typeof trackEditorPosition> | undefined;
-    const isCurrentProject = () => workbench.projectKey === projectKey;
+    const isCurrentProject = () => workbench.project.projectKey === projectKey;
     const api = window.ziegel.typst;
     let active = true;
     let opened = false;
-    let dirty = false;
-    let saveSuppressed = false;
-    let mirror: CollabMirrorHandle | undefined;
-    let offTextDelta: (() => void) | undefined;
-    let offEphemeral: (() => void) | undefined;
-    let offSyncStatus: (() => void) | undefined;
     const collabCompartment = new Compartment();
     let pending: Promise<boolean> = Promise.resolve(false);
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -260,23 +157,24 @@
     };
     const controller = documentSave(
       async (content) => {
-        if (!isCurrentProject() || saveSuppressed)
+        await workbench.layout.fileMutation(instanceId);
+        const target = workbench.layout.currentFilePath(instanceId);
+        if (!target || !isCurrentProject())
           throw new Error('The project has closed.');
-        await api.write(path, content);
-        if (await pending && isCurrentProject()) await api.lspSave(path, content).catch(console.error);
+        await api.write(target, content);
+        if (await pending && isCurrentProject()) await api.lspSave(target, content).catch(console.error);
       },
       (status) => {
-        dirty = status !== 'saved';
-        if (active) onDirtyChange?.(dirty);
+        if (active) onDirtyChange?.(status !== 'saved');
       },
       () => {
-        if (active && !saveSuppressed)
+        if (active)
           onNotify?.('Could not save the Typst file.', 'error');
       },
     );
     async function flushCurrent() {
-      if (mirror) {
-        const saved = await mirror.flush();
+      if (collaboration.mirror) {
+        const saved = await collaboration.mirror.flush();
         if (!saved) return false;
         if (await pending && isCurrentProject()) {
           await api.lspSave(path, view.state.doc.toString()).catch(console.error);
@@ -300,6 +198,11 @@
       }).catch((error) => { console.error(error); return false; });
     }
 
+    function queueDocumentChange(content: string) {
+      const target = path;
+      queue(() => api.lspChange(target, content, ++documentVersion));
+    }
+
     function formatBuffer(save: boolean) {
       if (!active || !ready) return Promise.resolve();
       formatting ??= (async () => {
@@ -320,41 +223,11 @@
       });
     }
 
-    const unregister = untrack(() =>
-      workbench.registerTypstEditor(path, {
-        flush: async () => {
-          await formatting;
-          if (stagedDraft) {
-            await initializing;
-            if (!ready) return false;
-          }
-          return flushCurrent();
-        },
-        format: formatBuffer,
-        snapshotDraft: () =>
-          ready
-            ? {
-                content: view.state.doc.toString(),
-                dirty,
-                selection: {
-                  anchor: view.state.selection.main.anchor,
-                  head: view.state.selection.main.head,
-                },
-              }
-            : null,
-        setSaveSuppressed: (suppressed: boolean) => {
-          saveSuppressed = suppressed;
-          if (suppressed) controller.cancel();
-          else if (dirty && active) controller.edit(view.state.doc.toString());
-        },
-      }),
-    );
-
     function onDefinition(result: TypstDefinitionTarget, citationClick?: { page?: number }) {
       if (!active || !isCurrentProject()) return;
       if (result.kind === 'typst' && result.path) {
         if (result.path === path) jump(result.line, result.column);
-        else workbench.jumpToTypst(result.path, result.line, result.column);
+        else workbench.typst.jumpToTypst(result.path, result.line, result.column);
       } else if (result.kind === 'bib') {
         const source = sources.find((entry) => entry.citekey === result.citekey);
         if (!source) return;
@@ -362,10 +235,10 @@
           if (citationClick.page !== undefined) {
             workbench.jumpToLocation(source.id, { page: citationClick.page }, { target: 'focused' });
           } else {
-            workbench.openSource(source);
+            workbench.sources.openSource(source);
           }
         } else {
-          workbench.openTab({ kind: 'source', sourceId: source.id });
+          workbench.layout.openTab({ kind: 'source', sourceId: source.id });
         }
       }
     }
@@ -400,13 +273,13 @@
             acceptsFile: isTypstImageAsset,
             acceptsMime: (mime) => /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/.test(mime),
             isActive: () => active && ready && filePath === path && isCurrentProject(),
-            canInsert: () => !workbench.loading,
+            canInsert: () => !workbench.project.loading,
             async importImage(image) {
-              if (workbench.loading) return;
+              if (workbench.project.loading) return;
               let assetPath: string;
               if (image.kind === 'clipboard') {
                 const png = await imageAsPng(image.file);
-                if (!active || filePath !== path || !isCurrentProject() || workbench.loading) return;
+                if (!active || filePath !== path || !isCurrentProject() || workbench.project.loading) return;
                 assetPath = await api.importImage(path, png);
               } else if (image.kind === 'file') {
                 const [asset] = await api.importPaths(
@@ -417,7 +290,7 @@
                 assetPath = asset.path;
               } else {
                 assetPath = image.path;
-                if (!workbench.snapshot?.typstAssets.some(
+                if (!workbench.project.snapshot?.typstAssets.some(
                   (asset) => asset.path === assetPath,
                 )) throw new Error('The image is no longer in the project.');
               }
@@ -440,6 +313,7 @@
           ]),
           EditorView.lineWrapping,
           theme,
+          editorTheme,
           typstExtensions,
           writingExtensions('typst'),
           collabCompartment.of([]),
@@ -469,15 +343,15 @@
             const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
             if (update.docChanged && !isCollabRemote) {
               const content = state.doc.toString();
-              if (!mirror) controller.edit(content);
-              queue(() => api.lspChange(path, content, ++documentVersion));
+              if (!collaboration.mirror) controller.edit(content);
+              queueDocumentChange(content);
             }
             clearTimeout(scrollTimer);
-            if (workbench.typstSyncScroll && workbench.hasTypstPreview &&
+            if (workbench.typst.typstSyncScroll && workbench.typst.hasTypstPreview &&
               !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
               scrollTimer = setTimeout(async () => {
                 if (!(await pending) || !active || !isCurrentProject() ||
-                  !workbench.typstSyncScroll || view.state.doc !== state.doc ||
+                  !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
                   view.state.selection.main.head !== head) return;
                 void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
               }, 60);
@@ -500,185 +374,111 @@
     editor = view;
     format = formatBuffer;
     untrack(() => onDirtyChange?.(false));
+    const collaboration = mountCollabMirror({
+      view,
+      compartment: collabCompartment,
+      flushLocal: controller.flushLatest,
+      onText: (content) => { if (active && isCurrentProject()) queueDocumentChange(content); },
+      onDetach: (content, saved) => {
+        if (saved) controller.accept(content, (_base, _draft, incoming) => incoming);
+        else controller.edit(content);
+      },
+      onError: () => { if (active) onNotify?.('Could not save synced Typst changes.', 'error'); },
+    });
+    collabSession = collaboration;
     const session = `${projectKey}\0${path}`;
     const previousClose = closingEditors.get(session);
-    const stagedDraft = untrack(() => workbench.takePendingTypstDraft(path));
-    const initializing = (async () => {
-      await previousClose;
-      if (!active || !isCurrentProject()) return;
-      const bufferedDeltas: Array<{ docId: string; delta: Uint8Array }> = [];
-      const bufferedEphemeral: Array<{ docId: string; payload: Uint8Array }> =
-        [];
-      if (linkedRemoteId) {
-        offTextDelta = window.ziegel.events.onSyncTextDelta?.((event) => {
-          if (!active) return;
-          if (mirror) {
-            if (event.docId === mirror.docId)
-              mirror.applyRemoteDelta(event.delta);
-          } else {
-            bufferedDeltas.push(event);
-          }
-        });
-        offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
-          if (!active) return;
-          if (mirror) {
-            if (event.docId === mirror.docId)
-              mirror.applyRemoteEphemeral(event.payload);
-          } else {
-            bufferedEphemeral.push(event);
-          }
-        });
-      }
-      const openedMirror = linkedRemoteId
-        ? await window.ziegel.sync?.openMirror?.(path).catch(() => null)
-        : null;
-      if (!active || !isCurrentProject()) {
-        if (openedMirror) {
-          void window.ziegel.sync
-            ?.closeMirror?.(openedMirror.docId)
-            .catch(() => {});
-        }
-        return;
-      }
-      const saved = readViewState(positionKey);
-      let initialContent: string;
-      let selection: { anchor: number; head: number } | undefined;
-      if (openedMirror) {
-        const instance = createCollabMirror({
-          docId: openedMirror.docId,
-          initialSnapshot: openedMirror.snapshot,
-          readOnly: openedMirror.readOnly,
-          user: openedMirror.user,
-          onLocalDelta: (delta) =>
-            window.ziegel.sync.applyMirrorDelta(openedMirror.docId, delta),
-          onLocalEphemeral: (payload) => {
-            void window.ziegel.sync
-              .sendEphemeral(openedMirror.docId, payload)
-              .catch(() => {});
-          },
-          onError: () => {
-            if (
-              !active ||
-              !isCurrentProject() ||
-              !workbench.syncRemoteProjectId
-            )
-              return;
-            onNotify?.('Could not save synced Typst changes.', 'error');
-          },
-          onRemoteTextApplied: (nextText) => {
-            if (!active || !isCurrentProject()) return;
-            queue(() => api.lspChange(path, nextText, ++documentVersion));
-          },
-        });
-        mirror = instance;
-        collabMirror = instance;
-        instance.attach(view);
-        view.dispatch({
-          effects: collabCompartment.reconfigure(instance.extension),
-        });
-        initialContent = instance.getText().replace(/\r\n?/g, '\n');
-        selection = savedEditorSelection(stagedDraft?.selection ?? saved, initialContent.length);
-        view.dispatch({
-          changes: { from: 0, insert: initialContent },
-          ...(selection ? { selection } : {}),
-          annotations: [
-            collabRemoteAnnotation.of(true),
-            Transaction.addToHistory.of(false),
-            Transaction.userEvent.of('ziegel.load'),
-          ],
-        });
-        for (const event of bufferedDeltas) {
-          if (event.docId === openedMirror.docId)
-            instance.applyRemoteDelta(event.delta);
-        }
-        for (const event of bufferedEphemeral) {
-          if (event.docId === openedMirror.docId)
-            instance.applyRemoteEphemeral(event.payload);
-        }
-        initialContent = view.state.doc.toString();
-        offSyncStatus = window.ziegel.events.onSyncStatusUpdated?.((next) => {
-          if (!active) return;
-          instance.setReadOnly(
-            next.role === 'viewer' ||
-              next.state === 'fenced-update-required' ||
-              next.state === 'paused' ||
-              next.state === 'revoked',
-          );
-        });
-      } else {
-        offTextDelta?.();
-        offTextDelta = undefined;
-        offEphemeral?.();
-        offEphemeral = undefined;
-        const contents = await api.read(path);
-        if (!active || !isCurrentProject()) return;
-        const diskContent = contents.replace(/\r\n?/g, '\n');
-        controller.accept(diskContent, (_base, _draft, incoming) => incoming);
-        initialContent = stagedDraft ? stagedDraft.content : diskContent;
-        selection = savedEditorSelection(stagedDraft?.selection ?? saved, initialContent.length);
-        view.dispatch({
-          changes: { from: 0, insert: initialContent },
-          ...(selection ? { selection } : {}),
-          annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('ziegel.load')],
-        });
-        if (stagedDraft && initialContent !== diskContent) {
-          controller.edit(initialContent);
-        }
-      }
+    let unregister: (() => void) | undefined;
+    let jumped = false;
+    let jumpObserver: ResizeObserver | undefined;
+    rebindPath = (next) => {
+      if (next === path) return;
+      const previous = path;
+      path = next;
+      position?.save();
+      position?.destroy();
+      position = trackEditorPosition(view, projectViewKey(projectId, 'typst', next), {}, () => false);
+      liveTypstAnalysis.delete(`${projectKey}:${previous}`);
+      updateDocSnapshot(view.state);
       queue(async () => {
-        if (!active || !isCurrentProject()) return;
-        await api.lspOpen(path, initialContent, ++documentVersion);
+        if (opened) await api.lspClose(previous).catch(console.error);
+        await api.lspOpen(next, view.state.doc.toString(), ++documentVersion);
         opened = true;
       });
-      position = trackEditorPosition(view, positionKey, saved, () => !jumpToLine);
+    };
+    void (async () => {
+      await previousClose;
+      if (!active || !isCurrentProject()) return;
+      const saved = readViewState(positionKey);
+      const contents = await api.read(path);
+      if (!active || !isCurrentProject()) return;
+      const diskContent = contents.replace(/\r\n?/g, '\n');
+      controller.accept(diskContent, (_base, _draft, incoming) => incoming);
+      const initialContent = diskContent;
+      const selection = savedEditorSelection(saved, initialContent.length);
+      view.dispatch({
+        changes: { from: 0, insert: initialContent },
+        ...(selection ? { selection } : {}),
+        annotations: [Transaction.addToHistory.of(false), Transaction.userEvent.of('ziegel.load')],
+      });
+      const initialPath = path;
+      queue(async () => {
+        if (!active || !isCurrentProject()) return;
+        await api.lspOpen(initialPath, initialContent, ++documentVersion);
+        opened = true;
+      });
+      position = trackEditorPosition(view, positionKey, saved, () => !jumped);
       ready = true;
+      unregister = workbench.layout.registerTabHandle(instanceId, {
+        flush: async () => {
+          await formatting;
+          return flushCurrent();
+        },
+        openFind,
+        format: formatBuffer,
+        discard: controller.discard,
+        diagnostics: () => { panel = true; },
+        jump: (target) => {
+          if (target.kind !== 'typst') return;
+          jumped = true;
+          jumpObserver?.disconnect();
+          if (node.clientHeight && node.clientWidth) {
+            jump(target.line, target.column, false);
+            return;
+          }
+          jumpObserver = new ResizeObserver(() => {
+            if (!node.clientHeight || !node.clientWidth) return;
+            jumpObserver?.disconnect();
+            jump(target.line, target.column, false);
+          });
+          jumpObserver.observe(node);
+        },
+      });
     })().catch(() => { if (active) error = true; });
     return () => {
       active = false;
-      offTextDelta?.();
-      offEphemeral?.();
-      offSyncStatus?.();
-      if (mirror) {
-        void window.ziegel.sync?.closeMirror?.(mirror.docId).catch(() => {});
-      }
-      const mirrorFlushed = mirror?.destroy() ?? Promise.resolve();
-      if (collabMirror === mirror) collabMirror = undefined;
+      const mirrorFlushed = collaboration.close();
+      if (collabSession === collaboration) collabSession = undefined;
       clearTimeout(scrollTimer);
       clearTimeout(wordCountTimer);
       const liveKey = `${projectKey}:${path}`;
-      const lastAnalysis = liveTypstAnalysis.get(liveKey);
       liveTypstAnalysis.delete(liveKey);
-      if (lastAnalysis && cachedProjectKey === projectKey) {
-        diskTypstCache.set(path, { updatedAt: '', analysis: lastAnalysis });
-      }
       liveTypstVersion += 1;
-      unregister();
+      unregister?.();
+      jumpObserver?.disconnect();
+      rebindPath = undefined;
       if (isCurrentProject()) {
-        if (saveSuppressed) {
-          controller.discard();
-          const closing = mirrorFlushed
-            .then(() => pending)
-            .then(async () => {
-              if (opened && isCurrentProject()) await api.lspClose(path);
-            })
-            .catch(console.error);
-          closingEditors.set(session, closing);
-          void closing.then(() => {
-            if (closingEditors.get(session) === closing)
-              closingEditors.delete(session);
-          });
-        } else {
-          const flushed = controller.flush();
-          controller.close();
-          const closing = Promise.all([mirrorFlushed, flushed]).then(async () => {
-            await pending;
-            if (opened && isCurrentProject()) await api.lspClose(path);
-          }).catch(console.error);
-          closingEditors.set(session, closing);
-          void closing.then(() => {
-            if (closingEditors.get(session) === closing) closingEditors.delete(session);
-          });
-        }
+        const flushed = controller.flush();
+        controller.close();
+        const closingKey = `${projectKey}\0${path}`;
+        const closing = Promise.all([mirrorFlushed, flushed]).then(async () => {
+          await pending;
+          if (opened && isCurrentProject()) await api.lspClose(path);
+        }).catch(console.error);
+        closingEditors.set(closingKey, closing);
+        void closing.then(() => {
+          if (closingEditors.get(closingKey) === closing) closingEditors.delete(closingKey);
+        });
       } else controller.discard();
       position?.destroy();
       view.destroy();
@@ -686,15 +486,23 @@
   });
 
   $effect(() => {
-    const name =
-      workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
-    if (name && collabMirror) collabMirror.setUserName(name);
+    const path = filePath;
+    if (ready) untrack(() => rebindPath?.(path));
+  });
+
+  $effect(() => {
+    const name = workbench.syncAccount?.user?.name || workbench.syncAccount?.user?.email;
+    const status = workbench.syncStatus;
+    const path = filePath;
+    const session = collabSession;
+    if (ready && session) untrack(() => session.update(path, status, name));
+
   });
 
   let academicWords = $derived(buildAcademicAllowlist(sources));
   let isActiveTab = $derived(
-    workbench.activeTab?.kind === 'typst' &&
-      workbench.activeTab.filePath === filePath,
+    workbench.layout.activeTab?.kind === 'typst' &&
+      workbench.layout.activeTab.filePath === filePath,
   );
 
   $effect(() => {
@@ -709,18 +517,10 @@
     });
   });
 
-  $effect(() => {
-    const files = workbench.snapshot?.typstFiles ?? [];
-    const projectKey = workbench.projectKey;
-    if (!projectKey || !files.length) return;
-    syncProjectTypstCache(projectKey, files);
-  });
-
   let documentGraph = $derived.by(() => {
     void liveTypstVersion;
-    void diskTypstVersion;
-    const projectKey = workbench.projectKey;
-    const snapshotFiles = workbench.snapshot?.typstFiles ?? [];
+    const projectKey = workbench.project.projectKey;
+    const snapshotFiles = workbench.project.snapshot?.typstFiles ?? [];
     const analyses = new Map<string, TypstFileAnalysis>();
 
     for (const summary of snapshotFiles) {
@@ -729,11 +529,7 @@
         analyses.set(summary.path, live);
         continue;
       }
-      const cached =
-        cachedProjectKey === projectKey
-          ? diskTypstCache.get(summary.path)
-          : undefined;
-      if (cached) analyses.set(summary.path, cached.analysis);
+      analyses.set(summary.path, summary);
     }
 
     const currentAnalysis =
@@ -771,7 +567,7 @@
   });
 
   $effect(() => {
-    const projectKey = workbench.projectKey;
+    const projectKey = workbench.project.projectKey;
     if (!ready || !isActiveTab) return;
     spellcheck.setDocumentLanguage(
       documentGraph.language ?? null,
@@ -788,29 +584,7 @@
   });
 
   $effect(() => {
-    if (openDiagnosticsNonce !== undefined && editor) panel = true;
-  });
-
-  $effect(() => {
     if (!diagnostics.length) panel = false;
-  });
-
-  $effect(() => {
-    const destination = jumpToLine;
-    const view = editor;
-    const node = host;
-    if (!ready || !view || !node || !destination) return;
-    if (node.clientHeight && node.clientWidth) {
-      jump(destination.line, destination.column, false);
-      return;
-    }
-    const observer = new ResizeObserver(() => {
-      if (editor !== view || !node.clientHeight || !node.clientWidth) return;
-      observer.disconnect();
-      jump(destination.line, destination.column, false);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
   });
 
   $effect(() => {
@@ -942,8 +716,8 @@
     diagnosticIndex = index;
     if (inCurrentFile(diagnostic, filePath)) jump(diagnostic.line, diagnostic.column);
     else if (diagnostic.file?.endsWith('.typ')) {
-      const file = workbench.snapshot?.typstFiles.find(({ path }) => inCurrentFile(diagnostic, path));
-      if (file) workbench.jumpToTypst(file.path, diagnostic.line, diagnostic.column);
+      const file = workbench.project.snapshot?.typstFiles.find(({ path }) => inCurrentFile(diagnostic, path));
+      if (file) workbench.typst.jumpToTypst(file.path, diagnostic.line, diagnostic.column);
     }
   }
 

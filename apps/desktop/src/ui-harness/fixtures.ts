@@ -1,28 +1,19 @@
 import {
   type Collection,
   createSourceNoteTemplate,
-  type NoteSummary,
   type ProjectData,
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceHighlight,
   type SourceItem,
-  type TypstFileSummary,
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
-import { analyzeTypstFile } from '../renderer/src/lib/prose';
-import type { ProjectSnapshot, SetupState } from '../shared/ipc';
-import { noteLinkSummary } from '../shared/note-links';
+import type { SetupState } from '../shared/ipc';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
 
-export type HarnessScenarioName =
-  | 'default'
-  | 'empty'
-  | 'typst'
-  | 'notes'
-  | 'pdf'
-  | 'welcome'
-  | 'setup';
+import type { HarnessScenarioName } from './transport';
+
+export type { HarnessScenarioName } from './transport';
 
 export interface ScenarioTabSeed {
   kind: 'library' | 'reader' | 'source' | 'note' | 'typst' | 'typst-preview';
@@ -52,7 +43,6 @@ export interface ScenarioProjectState {
   typstContents: Record<string, string>;
   typstAssets: Record<string, Uint8Array>;
   typstFolders: string[];
-  updatedAtByAsset: Record<string, string>;
   pdfs: Record<string, Uint8Array>;
   semanticIndices: Record<string, SemanticPdfIndex>;
   updatedAtByNote: Record<string, string>;
@@ -773,7 +763,6 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
         '<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0"><info><title>Ziegel Author</title><id>https://example.org/ziegel-author</id></info><citation><layout><text variable="title"/></layout></citation></style>',
       ),
     },
-    updatedAtByAsset: {},
     typstFolders: [
       'typst/appendix',
       'typst/chapters',
@@ -823,102 +812,11 @@ function buildEmptyProject(): ScenarioProjectState {
     typstContents: {},
     typstAssets: {},
     typstFolders: [],
-    updatedAtByAsset: {},
     pdfs: {},
     semanticIndices: {},
     updatedAtByNote: {},
     updatedAtByTypst: {},
   };
-}
-
-export function buildNoteSummaries(state: ScenarioProjectState): NoteSummary[] {
-  const sourceByNotePath = new Map(
-    state.project.sources
-      .filter((source) => Boolean(source.notePath))
-      .map((source) => [source.notePath as string, source]),
-  );
-  const validNoteCollectionIds = new Set(
-    state.project.noteCollections.map(({ id }) => id),
-  );
-
-  return Object.entries(state.noteContents)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([path, content]) => {
-      const name = path.split('/').at(-1) ?? path;
-      const heading = /^#\s+(.+)$/m.exec(content)?.[1]?.trim();
-      const linkedSource = sourceByNotePath.get(path);
-      return {
-        path,
-        name,
-        title: heading || linkedSource?.title || name.replace(/\.md$/i, ''),
-        sourceId: linkedSource?.id,
-        collectionIds: linkedSource
-          ? []
-          : (state.project.noteCollectionIds[path] ?? []).filter((id) =>
-              validNoteCollectionIds.has(id),
-            ),
-        updatedAt: state.updatedAtByNote[path] ?? NOW,
-        ...noteLinkSummary(content),
-      };
-    });
-}
-
-export function buildTypstSummaries(
-  state: ScenarioProjectState,
-): TypstFileSummary[] {
-  return Object.keys(state.typstContents)
-    .sort((a, b) => a.localeCompare(b))
-    .map((path) => ({
-      path,
-      name: path.split('/').at(-1) ?? path,
-      updatedAt: state.updatedAtByTypst[path] ?? NOW,
-      ...analyzeTypstFile(path, state.typstContents[path]),
-    }));
-}
-
-export function typstExtension(name: string) {
-  const dot = name.lastIndexOf('.');
-  return dot > 0 ? name.slice(dot) : '';
-}
-
-export function buildProjectSnapshot(
-  state: ScenarioProjectState,
-): ProjectSnapshot {
-  return {
-    project: structuredClone(state.project),
-    path: state.path,
-    notes: buildNoteSummaries(state),
-    typstFiles: buildTypstSummaries(state),
-    typstAssets: Object.keys(state.typstAssets)
-      .sort((a, b) => a.localeCompare(b))
-      .map((path) => {
-        const name = path.split('/').at(-1) ?? path;
-        return {
-          path,
-          name,
-          extension: typstExtension(name).toLowerCase(),
-          sizeBytes: state.typstAssets[path].byteLength,
-          updatedAt: state.updatedAtByAsset[path] ?? NOW,
-        };
-      }),
-    typstFolders: [...state.typstFolders]
-      .sort((a, b) => a.localeCompare(b))
-      .map((path) => ({ path, name: path.split('/').at(-1) ?? path })),
-  };
-}
-
-export function isHarnessScenarioName(
-  value: string | null | undefined,
-): value is HarnessScenarioName {
-  return (
-    value === 'default' ||
-    value === 'empty' ||
-    value === 'typst' ||
-    value === 'notes' ||
-    value === 'pdf' ||
-    value === 'welcome' ||
-    value === 'setup'
-  );
 }
 
 export function createScenarioSeed(

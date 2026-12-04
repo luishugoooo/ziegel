@@ -27,9 +27,9 @@
     renderLibrary,
     renderGraph,
   }: {
-    renderReader: Snippet<[string]>;
-    renderNote: Snippet<[string]>;
-    renderTypst: Snippet<[string]>;
+    renderReader: Snippet<[string, string]>;
+    renderNote: Snippet<[string, string]>;
+    renderTypst: Snippet<[string, string]>;
     renderTypstPreview: Snippet<[string]>;
     renderTypstAsset: Snippet<[string]>;
     renderSource: Snippet<[string]>;
@@ -47,34 +47,14 @@
   } | null>(null);
 
   $effect(() => {
-    workbench.setWorkbenchWidth(width);
+    workbench.layout.setWorkbenchWidth(width);
   });
 
   $effect(() => {
-    if (!workbench.draggedTab) dropPreview = null;
+    if (!workbench.layout.draggedTab) dropPreview = null;
   });
 
-  $effect(() => {
-    const request = workbench.paneFocusRequest;
-    if (!request) return;
-    void tick().then(() => {
-      const pane = workbench.getPane(request.paneId);
-      if (!pane) return;
-      const target = pane.activeId
-        ? document.getElementById(`panel-${pane.activeId}`)
-        : document.getElementById(`empty-pane-${pane.id}`);
-      if (!target) return;
-      if (
-        document.activeElement &&
-        target.contains(document.activeElement)
-      ) {
-        return;
-      }
-      target.focus({ preventScroll: true });
-    });
-  });
-
-  let panes = $derived(workbench.panes);
+  let panes = $derived(workbench.layout.panes);
   let paneWidths = $derived(
     computeRoundedPaneWidths(
       panes.map((pane) => pane.weight),
@@ -95,7 +75,7 @@
     return cols.join(' ');
   });
 
-  let mountedTabs = $derived(workbench.mountedTabs);
+  let mountedTabs = $derived(workbench.layout.mountedTabs);
   let tabPaneMap = $derived.by(() => {
     const map = new Map<string, { pane: Pane; index: number }>();
     for (let index = 0; index < panes.length; index++) {
@@ -126,12 +106,12 @@
       width,
       event.clientX - resizeStartX,
     );
-    workbench.setPaneWeights(nextWeights);
+    workbench.layout.setPaneWeights(nextWeights);
   }
 
   function isTabDrag(event: DragEvent) {
     return (
-      Boolean(workbench.draggedTab) &&
+      Boolean(workbench.layout.draggedTab) &&
       (event.dataTransfer?.types.includes(TAB_DRAG_MIME) ?? true)
     );
   }
@@ -140,14 +120,14 @@
     event: DragEvent,
     pane: Pane,
   ): 'left' | 'center' | 'right' | null {
-    const draggedId = workbench.draggedTab;
+    const draggedId = workbench.layout.draggedTab;
     if (!draggedId) return null;
-    const origin = workbench.findTabLocation(draggedId);
+    const origin = workbench.layout.findTabLocation(draggedId);
     if (!origin) return null;
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
     const ratio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
     const canEdgeSplit =
-      pane.tabs.length > 0 && workbench.canEdgeSplitTab(draggedId, pane.id);
+      pane.tabs.length > 0 && workbench.layout.canEdgeSplitTab(draggedId, pane.id);
     if (canEdgeSplit && ratio < 0.25) return 'left';
     if (canEdgeSplit && ratio > 0.75) return 'right';
     if (origin.pane.id !== pane.id) return 'center';
@@ -176,19 +156,19 @@
     if (!isTabDrag(event)) return;
     const payload = event.dataTransfer?.getData(TAB_DRAG_MIME);
     const draggedId =
-      payload && payload === workbench.draggedTab ? payload : null;
+      payload && payload === workbench.layout.draggedTab ? payload : null;
     const zone =
       dropPreview?.paneId === pane.id
         ? dropPreview.zone
         : computeDropZone(event, pane);
     dropPreview = null;
-    workbench.draggedTab = null;
+    workbench.layout.draggedTab = null;
     if (!draggedId || !zone) return;
     event.preventDefault();
     if (zone === 'left' || zone === 'right') {
-      workbench.moveTabToNewPane(draggedId, pane.id, zone);
+      workbench.layout.moveTabToNewPane(draggedId, pane.id, zone);
     } else {
-      workbench.moveTab(draggedId, pane.id);
+      workbench.layout.moveTab(draggedId, pane.id);
     }
   }
 
@@ -248,32 +228,32 @@
         onlostpointercapture={() => {
           resizingSplitter = null;
         }}
-        ondblclick={() => workbench.equalizeSplitter(index)}
+        ondblclick={() => workbench.layout.equalizeSplitter(index)}
         onkeydown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
             return;
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
-            workbench.resizeSplitter(
+            workbench.layout.resizeSplitter(
               index,
               event.key === 'ArrowLeft' ? -16 : 16,
             );
           } else if (event.key === 'Home' || event.key === 'End') {
             event.preventDefault();
-            workbench.resizeSplitter(
+            workbench.layout.resizeSplitter(
               index,
               event.key === 'Home' ? -width : width,
             );
           } else if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            workbench.equalizeSplitter(index);
+            workbench.layout.equalizeSplitter(index);
           }
         }}
       ></div>
     {/if}
   {/each}
 
-  {#each mountedTabs as tab (tab.id)}
+  {#each mountedTabs as tab (tab.instanceId)}
     {@const location = tabPaneMap.get(tab.id)}
     {#if location}
       <div
@@ -283,8 +263,8 @@
         aria-labelledby={`tab-${tab.id}`}
         hidden={location.pane.activeId !== tab.id}
         style:grid-column={paneColumn(location.index)}
-        onfocusin={() => workbench.focusPane(location.pane.id)}
-        onpointerdown={() => workbench.focusPane(location.pane.id)}
+        onfocusin={() => workbench.layout.focusPane(location.pane.id)}
+        onpointerdown={() => workbench.layout.focusPane(location.pane.id)}
         class={cn(
           'row-start-2 min-h-0 min-w-0 overflow-hidden outline-none',
           resizingSplitter !== null &&
@@ -293,13 +273,13 @@
       >
         {#if tab.kind === 'reader'}
           {@const sourceId = tab.sourceId}
-          {@render renderReader(sourceId)}
+          {@render renderReader(sourceId, tab.instanceId)}
         {:else if tab.kind === 'note'}
           {@const notePath = tab.notePath}
-          {@render renderNote(notePath)}
+          {@render renderNote(notePath, tab.instanceId)}
         {:else if tab.kind === 'typst'}
           {@const filePath = tab.filePath}
-          {@render renderTypst(filePath)}
+          {@render renderTypst(filePath, tab.instanceId)}
         {:else if tab.kind === 'typst-preview'}
           {@const filePath = tab.filePath}
           {@render renderTypstPreview(filePath)}
@@ -325,15 +305,15 @@
         role="presentation"
         tabindex="-1"
         style:grid-column={paneColumn(index)}
-        onfocusin={() => workbench.focusPane(pane.id)}
-        onpointerdown={() => workbench.focusPane(pane.id)}
+        onfocusin={() => workbench.layout.focusPane(pane.id)}
+        onpointerdown={() => workbench.layout.focusPane(pane.id)}
         class="row-start-2 outline-none"
       >
         {@render emptyPane()}
       </div>
     {/if}
 
-    {#if workbench.draggedTab}
+    {#if workbench.layout.draggedTab}
       {@const previewZone =
         dropPreview?.paneId === pane.id ? dropPreview.zone : null}
       <div

@@ -87,13 +87,13 @@
     syncStore.account = await api.verifyEmailChange(pendingEmail, emailChangeCode);
     syncNicknameDraft(syncStore.account ?? undefined);
     resetEmailChange();
-    workbench.notify('Email address updated', 'success');
+    workbench.project.notify('Email address updated', 'success');
   }
 
   async function saveNickname(value: string | null) {
     syncStore.account = await api.updateNickname(value);
     syncNicknameDraft(syncStore.account ?? undefined);
-    workbench.notify(
+    workbench.project.notify(
       value?.trim() ? 'Nickname saved' : 'Using default name from email',
       'success',
     );
@@ -264,7 +264,7 @@
     <div class="border-t pt-4"><BillingActionBar {busy} {run} /></div>
   {/if}
 
-  {#if workbench.snapshot}
+  {#if workbench.project.snapshot}
     <section aria-label="Current project sync" class="flex items-center justify-between gap-2 border-t pt-4">
       <span class="text-xs text-muted-foreground" role="status">{statusLabel[status.state]}</span>
       <Button size="sm" variant="outline" onclick={() => {

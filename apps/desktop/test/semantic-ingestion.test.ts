@@ -822,8 +822,8 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   );
   expect(markdown).toContain(`Citing @${source.citekey}.`);
   expect(markdown).not.toContain(`@${original.citekey}`);
-  expect(markdown).toContain(`<!-- ziegel:hl:${copiedHighlight.id} -->`);
-  expect(markdown).toContain(`<!-- /ziegel:hl:${copiedHighlight.id} -->`);
+  expect(markdown).toContain(`![[hl:${copiedHighlight.id}]]`);
+  expect(markdown).not.toContain(`<!-- ziegel:hl:`);
   expect(markdown).toContain(
     `ziegel://source/${source.id}?page=3&hl=${copiedHighlight.id}`,
   );

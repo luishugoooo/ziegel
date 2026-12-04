@@ -1,9 +1,9 @@
 import {
   authorSortKey,
   formatAuthorName,
-  type HighlightColor,
   type NoteLinkReference,
   parseZiegelUrl,
+  type SourceHighlight,
   type SourceItem,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
@@ -11,85 +11,13 @@ import {
   type createNoteLinkIndex,
   noteLinkAtStart,
 } from '../../../../shared/note-links';
-import { pdfPageLabel, colors as swatches } from '../pdf/pdf-model';
-import { editorChange } from './document-save';
-import { resolveNoteImagePath } from './note-images';
+import { pdfPageLabel } from '../pdf/pdf-model';
 import { noteMathExtensions, renderNoteMath } from './note-math';
 
 export const pageLinks =
   /\[[^\]\n]*\]\((ziegel:\/\/source\/[^)\s]+)\)|(?<![\w(])<?(ziegel:\/\/source\/[^\s<>)]+)>?/gi;
 export const citations =
   /(?<![\p{L}\p{N}_.@])@([\p{L}\p{N}_][\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_]|[\p{L}\p{N}_])/gu;
-
-export interface HighlightBlock {
-  id: string;
-  start: number;
-  end: number;
-  bodyStart: number;
-  bodyEnd: number;
-  quoteEnd: number;
-  metaEnd: number;
-  annotation: string;
-}
-
-export function highlightBlocks(markdown: string): HighlightBlock[] {
-  const result: HighlightBlock[] = [];
-  const lines = markdown.matchAll(/[^\n]*(?:\n|$)/g);
-  let block: Pick<HighlightBlock, 'id' | 'start' | 'bodyStart'> | undefined;
-  let fence = '';
-  for (const { 0: raw, index } of lines) {
-    const line = raw.replace(/\r?\n$/, '');
-    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
-      continue;
-    }
-    if (delimiter) {
-      fence = delimiter[1];
-      continue;
-    }
-    const marker = /^ {0,3}<!-- (\/?)ziegel:hl:(.*?) -->[ \t]*$/.exec(line);
-    if (!marker) continue;
-    if (!marker[1]) {
-      block = { id: marker[2], start: index, bodyStart: index + raw.length };
-    } else if (block?.id === marker[2]) {
-      const body = markdown.slice(block.bodyStart, index);
-      const quote = /^(?:>[^\n]*(?:\n|$))+/.exec(body)?.[0] ?? '';
-      const quoteEnd = block.bodyStart + quote.replace(/\r?\n$/, '').length;
-      const afterQuote = body.slice(quote.length);
-      const pageLinkMatch =
-        /^[ \t]*(?:\r?\n[ \t]*)*\[[^\]\n]*\]\(ziegel:\/\/source\/[^)\s]+\)(?:[ \t]*·[^\r\n]*)?[ \t]*/i.exec(
-          afterQuote,
-        );
-      const metaEnd = pageLinkMatch
-        ? block.bodyStart +
-          quote.length +
-          pageLinkMatch[0].replace(/[ \t]+$/, '').length
-        : quoteEnd;
-      const annotation = (
-        pageLinkMatch ? afterQuote.slice(pageLinkMatch[0].length) : afterQuote
-      ).trim();
-      result.push({
-        ...block,
-        bodyEnd: index,
-        end: index + line.length,
-        quoteEnd,
-        metaEnd,
-        annotation,
-      });
-      block = undefined;
-    }
-  }
-  return result;
-}
-
-export function highlightColors(sources: SourceItem[]) {
-  return new Map<string, HighlightColor>(
-    sources.flatMap((source) =>
-      source.highlights.map(({ id, color }) => [id, color] as const),
-    ),
-  );
-}
 
 export function byline(source: SourceItem) {
   return [source.authors.map(formatAuthorName).join(', '), source.year]
@@ -109,8 +37,24 @@ export function pageLabel(
   const highlight = source?.highlights.find(
     ({ id }) => id === link.highlightId,
   );
+  return sourcePageLabel(
+    link.page,
+    linkedSourceId,
+    pageLabels,
+    source,
+    highlight,
+  );
+}
+
+export function sourcePageLabel(
+  requestedPage: number | undefined,
+  linkedSourceId: string | undefined,
+  pageLabels: NotePageLabels | undefined,
+  source: SourceItem | undefined,
+  highlight: SourceHighlight | undefined,
+) {
   const page =
-    link.page ??
+    requestedPage ??
     (highlight?.anchor.kind === 'pdf' ? highlight.anchor.page : undefined);
   const attachment = source?.attachment;
   const labels =
@@ -120,7 +64,10 @@ export function pageLabel(
       : undefined;
   const location =
     page === undefined
-      ? highlight?.section || 'Highlight'
+      ? highlight?.section ||
+        (highlight?.anchor.kind === 'epub'
+          ? `Chapter ${highlight.anchor.sectionIndex + 1}`
+          : 'Highlight')
       : labels?.[page - 1]?.trim()
         ? `p. ${pdfPageLabel(page, labels)}`
         : `PDF page ${page}`;
@@ -130,103 +77,6 @@ export function pageLabel(
     .filter(Boolean)
     .join(' ');
   return reference ? `${reference}, ${location}` : location;
-}
-
-export function mergeNote(base: string, draft: string, incoming: string) {
-  if (draft === base || draft === incoming) return incoming;
-  if (incoming === base) return draft;
-  const before = highlightBlocks(base);
-  const after = highlightBlocks(incoming);
-  const blocks = new Map(after.map((block) => [block.id, block]));
-  const originals = new Map(before.map((block) => [block.id, block]));
-  const dropBlocks = (text: string, entries: HighlightBlock[]) => {
-    let start = 0;
-    return (
-      entries
-        .map((block) => {
-          const segment = text.slice(start, block.start);
-          start = block.end;
-          return segment;
-        })
-        .join('') + text.slice(start)
-    );
-  };
-
-  // A non-overlapping external prose edit can be applied directly to the draft.
-  const proseChanged =
-    dropBlocks(base, before).replace(/\n{2,}/g, '\n') !==
-    dropBlocks(incoming, after).replace(/\n{2,}/g, '\n');
-  if (proseChanged) {
-    const local = editorChange(base, draft);
-    const remote = editorChange(base, incoming);
-    if (local.to <= remote.from) {
-      const shift = local.insert.length - (local.to - local.from);
-      return (
-        draft.slice(0, remote.from + shift) +
-        remote.insert +
-        draft.slice(remote.to + shift)
-      );
-    }
-    if (remote.to <= local.from)
-      return (
-        draft.slice(0, remote.from) + remote.insert + draft.slice(remote.to)
-      );
-    if (!before.length && !after.length) return draft;
-  }
-
-  let result = draft;
-  const localBlocks = highlightBlocks(draft);
-  const known = new Set(localBlocks.map((block) => block.id));
-  for (const local of [...localBlocks].reverse()) {
-    const original = originals.get(local.id);
-    const remote = blocks.get(local.id);
-    if (!original) continue;
-    if (!remote) {
-      // Keep a comment written locally while the PDF copy was being removed.
-      const retained =
-        local.annotation === original.annotation ? '' : local.annotation;
-      result =
-        result.slice(0, local.start) + retained + result.slice(local.end);
-      continue;
-    }
-    const oldText = base.slice(original.start, original.end);
-    const remoteText = incoming.slice(remote.start, remote.end);
-    if (oldText === remoteText) continue;
-    const replacement =
-      local.annotation !== original.annotation &&
-      local.annotation !== remote.annotation
-        ? draft.slice(local.start, local.end)
-        : remoteText;
-    result =
-      result.slice(0, local.start) + replacement + result.slice(local.end);
-  }
-
-  for (const remote of after) {
-    if (known.has(remote.id) || originals.has(remote.id)) continue;
-    const adjacent = highlightBlocks(result);
-    const following = adjacent.find(
-      (block) => (blocks.get(block.id)?.start ?? 0) > remote.start,
-    );
-    const section = /^ {0,3}##[ \t]+Highlights[ \t]*#*[ \t]*$/im.exec(result);
-    const sectionEnd =
-      section &&
-      /^ {0,3}#{1,2}(?:\s|$)/m.exec(
-        result.slice(section.index + section[0].length + 1),
-      );
-    const position =
-      following?.start ??
-      (section && sectionEnd
-        ? section.index + section[0].length + 1 + sectionEnd.index
-        : result.length);
-    const separator = result.slice(0, position).endsWith('\n\n') ? '' : '\n\n';
-    result =
-      result.slice(0, position) +
-      separator +
-      incoming.slice(remote.start, remote.end) +
-      '\n\n' +
-      result.slice(position);
-  }
-  return result;
 }
 
 const escapeHtml = (value: string) =>
@@ -241,69 +91,6 @@ const escapeHtml = (value: string) =>
         "'": '&#39;',
       })[char] ?? char,
   );
-
-export function canonicalizeHighlightComments(
-  markdown: string,
-  blockIds?: ReadonlySet<string>,
-): string {
-  const blocks = highlightBlocks(markdown);
-  if (!blocks.length) return markdown;
-  let result = markdown;
-  for (const block of [...blocks].reverse()) {
-    const hasEmptyPadding =
-      block.annotation.length === 0 && block.bodyEnd > block.metaEnd + 1;
-    const shouldNormalize =
-      hasEmptyPadding || (blockIds ? blockIds.has(block.id) : true);
-    if (!shouldNormalize) continue;
-    const canonical = block.annotation ? `\n\n${block.annotation}\n` : '\n';
-    if (result.slice(block.metaEnd, block.bodyEnd) === canonical) continue;
-    result =
-      result.slice(0, block.metaEnd) + canonical + result.slice(block.bodyEnd);
-  }
-  return result;
-}
-
-export function preserveActiveHighlight(
-  draft: string,
-  activeBlockId: string | null,
-  incoming: string,
-): string {
-  if (!activeBlockId || draft === incoming) return incoming;
-  const local = highlightBlocks(draft).find((b) => b.id === activeBlockId);
-  if (!local) return incoming;
-  const remote = highlightBlocks(incoming).find((b) => b.id === activeBlockId);
-  if (!remote) return incoming;
-  if (
-    draft.slice(local.start, local.metaEnd) !==
-      incoming.slice(remote.start, remote.metaEnd) ||
-    local.annotation !== remote.annotation
-  ) {
-    return incoming;
-  }
-  const localText = draft.slice(local.start, local.end);
-  if (incoming.slice(remote.start, remote.end) === localText) return incoming;
-  return (
-    incoming.slice(0, remote.start) + localText + incoming.slice(remote.end)
-  );
-}
-
-export function highlightActions(id: string, color?: HighlightColor) {
-  const block = escapeHtml(id);
-  if (!color) {
-    return `<details class="note-block-actions"><summary aria-label="Highlight options">⋯</summary><div><button type="button" data-action="unlink" data-block="${block}">Unlink</button><button type="button" class="note-block-action-destructive" data-action="remove" data-block="${block}">Remove block</button></div></details>`;
-  }
-  const swatchButtons = swatches
-    .map(
-      (name) =>
-        `<button type="button" data-action="${name}" data-block="${block}" aria-label="Change to ${name}" aria-pressed="${color === name}"${color === name ? ' data-active' : ''} style="--dot:var(--hl-${name});background:var(--hl-${name})"></button>`,
-    )
-    .join('');
-  return `<details class="note-block-actions"><summary aria-label="Highlight options">⋯</summary><div>Change color<span>${swatchButtons}</span><button type="button" data-action="unlink" data-block="${block}">Unlink</button><button type="button" class="note-block-action-destructive" data-action="delete" data-block="${block}">Delete highlight</button></div></details>`;
-}
-
-function sourceChip(source: SourceItem) {
-  return `<span class="note-citation-wrap"><button type="button" class="note-citation" data-source="${escapeHtml(source.id)}" aria-label="Citation: ${escapeHtml(source.citekey)}">@${escapeHtml(source.citekey)}</button><span class="note-citation-card"><strong>${escapeHtml(source.title)}</strong><span>${escapeHtml(byline(source))}</span><button type="button" data-source="${escapeHtml(source.id)}">Open PDF</button></span></span>`;
-}
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
 
@@ -408,56 +195,16 @@ export function parseMarkdownTable(
   return { headers, alignments, rows };
 }
 
-export function toggleTaskInMarkdown(
-  markdown: string,
-  taskIndex: number,
-): string | null {
-  let current = 0;
-  let fence = '';
-  for (const match of markdown.matchAll(/[^\n]*(?:\n|$)/g)) {
-    const raw = match[0];
-    const index = match.index ?? 0;
-    const line = raw.replace(/\r?\n$/, '');
-    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
-      continue;
-    }
-    if (delimiter) {
-      fence = delimiter[1];
-      continue;
-    }
-    const task =
-      /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\](?:[ \t]|$))/.exec(
-        line,
-      );
-    if (!task) continue;
-    if (current === taskIndex) {
-      const boxPos = index + task[1].length;
-      const nextChar = task[2] === ' ' ? 'x' : ' ';
-      return markdown.slice(0, boxPos) + nextChar + markdown.slice(boxPos + 1);
-    }
-    current++;
-  }
-  return null;
-}
-
 function createNoteParser(
   sources: SourceItem[],
   linkedSourceId?: string,
-  nextTaskIndex?: () => number,
-  onOrphanLink?: () => boolean,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
   pageLabels?: NotePageLabels,
-  notePath?: string,
 ) {
   const index = new Map(sources.map((source) => [source.citekey, source]));
   function pageButton(url: string) {
     const link = parseZiegelUrl(url);
     if (!link) return '';
-    if (onOrphanLink?.()) {
-      return '<span class="note-orphan-label">Highlight removed</span>';
-    }
     return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId, pageLabels))}</button>`;
   }
   return new Marked({
@@ -472,38 +219,8 @@ function createNoteParser(
           ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
           : label;
       },
-      image({ text, href }) {
-        const path = resolveNoteImagePath(notePath, href);
-        if (path)
-          return `<img class="note-image" data-note-image="${escapeHtml(path)}" alt="${escapeHtml(text)}" draggable="false">`;
+      image({ text }) {
         return escapeHtml(text);
-      },
-      checkbox({ checked }) {
-        const idx = nextTaskIndex ? nextTaskIndex() : -1;
-        return idx >= 0
-          ? `<input type="checkbox" class="note-preview-checkbox" data-task-index="${idx}"${checked ? ' checked' : ''} />`
-          : `<input type="checkbox" disabled${checked ? ' checked' : ''} />`;
-      },
-      table(token) {
-        let header = '';
-        for (let i = 0; i < token.header.length; i++) {
-          const cell = token.header[i];
-          const align = token.align[i];
-          const style = align ? ` style="text-align:${align}"` : '';
-          header += `<th${style}>${this.parser.parseInline(cell.tokens)}</th>`;
-        }
-        let body = '';
-        for (const row of token.rows) {
-          let cells = '';
-          for (let i = 0; i < row.length; i++) {
-            const cell = row[i];
-            const align = token.align[i];
-            const style = align ? ` style="text-align:${align}"` : '';
-            cells += `<td${style}>${this.parser.parseInline(cell.tokens)}</td>`;
-          }
-          body += `<tr>${cells}</tr>`;
-        }
-        return `<div class="note-table-wrap"><table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div>`;
       },
     },
     extensions: [
@@ -565,7 +282,9 @@ function createNoteParser(
         },
         renderer(token) {
           const source = index.get(String(token.citekey));
-          return source ? sourceChip(source) : escapeHtml(token.raw);
+          return source
+            ? `<button type="button" class="note-citation" data-source="${escapeHtml(source.id)}">@${escapeHtml(source.citekey)}</button>`
+            : escapeHtml(token.raw);
         },
       },
     ],
@@ -582,56 +301,8 @@ export function renderInlineNote(
   const parser = createNoteParser(
     sources,
     linkedSourceId,
-    undefined,
-    undefined,
     noteLinks,
     pageLabels,
   );
   return parser.parseInline(text, { async: false });
-}
-
-export function renderNote(
-  markdown: string,
-  sources: SourceItem[],
-  linkedSourceId?: string,
-  noteLinks?: ReturnType<typeof createNoteLinkIndex>,
-  pageLabels?: NotePageLabels,
-  notePath?: string,
-) {
-  let taskCounter = 0;
-  let inOrphan = false;
-  let orphanLinkRendered = false;
-  const parser = createNoteParser(
-    sources,
-    linkedSourceId,
-    () => taskCounter++,
-    () => {
-      if (!inOrphan) return false;
-      orphanLinkRendered = true;
-      return true;
-    },
-    noteLinks,
-    pageLabels,
-    notePath,
-  );
-  const colors = highlightColors(sources);
-  const parse = (text: string) => parser.parse(text, { async: false });
-  let html = '';
-  let offset = 0;
-  for (const block of highlightBlocks(markdown)) {
-    const color = colors.get(block.id);
-    const body = markdown.slice(block.bodyStart, block.bodyEnd);
-    html += parse(markdown.slice(offset, block.start));
-    inOrphan = !color;
-    orphanLinkRendered = false;
-    const renderedBody = parse(body);
-    inOrphan = false;
-    const fallbackLabel =
-      !color && !orphanLinkRendered
-        ? '<span class="note-orphan-label">Highlight removed</span>'
-        : '';
-    html += `<section class="hl-block" ${color ? `data-color="${escapeHtml(color)}"` : 'data-orphan'}>${highlightActions(block.id, color)}${renderedBody}${fallbackLabel}</section>`;
-    offset = block.end;
-  }
-  return html + parse(markdown.slice(offset));
 }

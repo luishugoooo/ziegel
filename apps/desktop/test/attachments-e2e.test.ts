@@ -199,10 +199,9 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
     color: 'sage',
   });
   const note = await manager.readNote(`notes/${source.citekey}.md`);
-  expect(note).toContain(
-    `[Chapter Two](ziegel://source/${source.id}?hl=${hl.id})`,
-  );
-  expect(note).toContain('Check chapter two wording');
+  expect(note).toContain(`![[hl:${hl.id}]]`);
+  expect(hl.section).toBe('Chapter Two');
+  expect(hl.annotation).toBe('Check chapter two wording');
 
   // Round-trip through sync-core MetaCrdtDoc projection preserves EPUB attachment + highlight.
   const active = await manager.getActiveProject();
@@ -337,10 +336,9 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
       color: 'ziegel',
     });
     const note = await manager.readNote(`notes/${second.source.citekey}.md`);
-    expect(note).toContain(
-      `[Details](ziegel://source/${first.source.id}?hl=${hl.id})`,
-    );
-    expect(note).toContain('Second occurrence annotation');
+    expect(note).toContain(`![[hl:${hl.id}]]`);
+    expect(hl.section).toBe('Details');
+    expect(hl.annotation).toBe('Second occurrence annotation');
     const diskHtml = await readFile(
       join(root, second.source.attachment.path),
       'utf8',

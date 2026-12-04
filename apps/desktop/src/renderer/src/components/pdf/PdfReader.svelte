@@ -31,8 +31,6 @@
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
     citationGraph?: ProjectCitationGraph | null;
-    jumpTarget?: (ReaderJumpLocation & { nonce: number }) | null;
-    onConsumeJumpTarget?: (nonce: number) => void;
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
@@ -42,7 +40,7 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, sources = [], semanticIndex, citationGraph, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
+  let { source, sources = [], semanticIndex, citationGraph, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type Zoom = 'width' | 'page' | number;
@@ -63,7 +61,7 @@
   let sourceId = $derived(source.id);
   let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
   let pdfSha = $derived(source.attachment?.sha256);
-  const positionKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'pdf', source.id, pdfSha ?? ''));
+  const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'pdf', source.id, pdfSha ?? ''));
   let savedPosition: Record<string, unknown> = {};
   let positionReady = false;
   let pageNumber = $state(1);
@@ -115,7 +113,7 @@
     clearSelection: () => getSelection()?.removeAllRanges(),
     focusContent: () => scroll?.focus({ preventScroll: true }),
     onCreated: (highlight) => onHighlightCreated?.(highlight),
-    notify: (message) => onNotify ? onNotify(message, 'error') : workbench.notify(message, 'error'),
+    notify: (message) => onNotify ? onNotify(message, 'error') : workbench.project.notify(message, 'error'),
   });
   const highlights = $derived(controller.highlights);
   const { dismiss } = controller;
@@ -161,12 +159,12 @@
   let readerWidth = $state(0);
   let readerHeight = $state(0);
   let targetPulse = $state.raw<{ rectsByPage: Map<number, HighlightRect[]>; primaryPage: number; nonce: number }>();
-  let pendingSnippet = $state.raw<{ page: number; snippet: string; nonce: number; searchedCover?: boolean }>();
+  let pendingSnippet = $state.raw<{ page: number; snippet: string; nonce: number; request: ReaderJumpLocation; searchedCover?: boolean }>();
   let targetPulseSeq = 0;
-  let jumpedNonce: number | undefined;
+  let jumpedTarget: ReaderJumpLocation | undefined;
   let goToSequence = 0;
-  let highlightedJumpNonce: number | undefined;
-  let resolvingJumpNonce: number | undefined;
+  let highlightedTarget: ReaderJumpLocation | undefined;
+  let resolvingTarget: ReaderJumpLocation | undefined;
   const presenceUserId = $derived(syncStore.account?.user?.id);
   let remoteViewers = $state<PdfViewerPresence[]>([]);
   let activePdfPresence = $state.raw<ReturnType<typeof createPdfPresenceClient>>();
@@ -271,9 +269,9 @@
     targetPulse = undefined;
     goToSequence++;
     pendingSnippet = undefined;
-    jumpedNonce = undefined;
-    highlightedJumpNonce = undefined;
-    resolvingJumpNonce = undefined;
+    jumpedTarget = undefined;
+    highlightedTarget = undefined;
+    resolvingTarget = undefined;
     lastScrollTop = 0;
     untrack(() => { if (scroll) scroll.scrollTop = 0; });
     if (!path) return;
@@ -357,27 +355,38 @@
     ).catch(() => '');
   }
 
+  let pendingJump = $state.raw<ReaderJumpLocation>();
+  let snippetSequence = 0;
+  export function jump(location: ReaderJumpLocation) {
+    pendingJump = { ...location };
+    pendingSnippet = undefined;
+  }
+
+  function finishJump(request: ReaderJumpLocation) {
+    if (pendingJump === request) pendingJump = undefined;
+  }
+
   $effect(() => {
-    const target = jumpTarget;
+    const target = pendingJump;
     const loaded = pdf;
     const index = activeIndex;
     if (!target || !loaded) return;
-    if (highlightedJumpNonce === target.nonce || resolvingJumpNonce === target.nonce) return;
+    if (highlightedTarget === target || resolvingTarget === target) return;
 
     const requested = highlights.find(({ id }) => id === target.highlightId);
     if (requested && !isCurrentHighlight(requested)) {
-      onConsumeJumpTarget?.(target.nonce);
+      finishJump(target);
       onNotify?.('Original attachment changed; highlight location unavailable', 'info');
       return;
     }
     const targetPage = requested?.anchor.kind === 'pdf' ? requested.anchor.page : target.page ?? 1;
     if (target.highlightId) {
-      jumpedNonce = target.nonce;
-      highlightedJumpNonce = target.nonce;
+      jumpedTarget = target;
+      highlightedTarget = target;
       pendingSnippet = undefined;
-      onConsumeJumpTarget?.(target.nonce);
+      finishJump(target);
       void tick().then(() => {
-        if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, target.highlightId, true, target.y);
+        if (pdf === loaded && highlightedTarget === target) goTo(targetPage, target.highlightId, true, target.y);
       });
       return;
     }
@@ -412,31 +421,31 @@
           : rectsByPage.keys().next().value!;
         const jumpToResolved = (chosenPage: number) => {
           const rects = rectsByPage.get(chosenPage) ?? rectsByPage.get(defaultPage)!;
-          jumpedNonce = target.nonce;
-          highlightedJumpNonce = target.nonce;
+          jumpedTarget = target;
+          highlightedTarget = target;
           pendingSnippet = undefined;
-          onConsumeJumpTarget?.(target.nonce);
+          finishJump(target);
           const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
           void tick().then(() => {
-            if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
+            if (pdf === loaded && highlightedTarget === target) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
           });
         };
         if (rectsByPage.size > 1 && target.snippet) {
           const snippet = target.snippet;
           const candidatePages = [...rectsByPage.keys()];
-          resolvingJumpNonce = target.nonce;
+          resolvingTarget = target;
           void (async () => {
             let chosen = defaultPage;
             for (const candidate of candidatePages) {
               const text = await extractPageText(candidate);
-              if (jumpTarget !== target || pdf !== loaded) return;
+              if (pendingJump !== target || pdf !== loaded) return;
               if (matchesSnippetText(snippet, text)) {
                 chosen = candidate;
                 break;
               }
             }
-            if (jumpTarget !== target || pdf !== loaded) return;
-            resolvingJumpNonce = undefined;
+            if (pendingJump !== target || pdf !== loaded) return;
+            resolvingTarget = undefined;
             jumpToResolved(chosen);
           })();
           return;
@@ -447,31 +456,33 @@
     }
 
     if (target.y !== undefined) {
-      jumpedNonce = target.nonce;
-      highlightedJumpNonce = target.nonce;
+      jumpedTarget = target;
+      highlightedTarget = target;
       pendingSnippet = undefined;
-      onConsumeJumpTarget?.(target.nonce);
+      finishJump(target);
       void tick().then(() => {
-        if (pdf === loaded && highlightedJumpNonce === target.nonce) goTo(targetPage, undefined, true, target.y);
+        if (pdf === loaded && highlightedTarget === target) goTo(targetPage, undefined, true, target.y);
       });
       return;
     }
 
-    if (jumpedNonce !== target.nonce) {
-      jumpedNonce = target.nonce;
+    if (jumpedTarget !== target) {
+      jumpedTarget = target;
       void tick().then(() => {
-        if (pdf === loaded && jumpedNonce === target.nonce &&
-            (!jumpTarget || jumpTarget.nonce === target.nonce)) goTo(targetPage);
+        if (pdf === loaded && jumpedTarget === target &&
+            (!pendingJump || pendingJump === target)) goTo(targetPage);
       });
     }
 
     if (target.chunkIds?.length && index === undefined) return;
 
     if (target.snippet) {
-      pendingSnippet = { page: targetPage, snippet: target.snippet, nonce: target.nonce };
+      if (untrack(() => pendingSnippet?.request) !== target) {
+        pendingSnippet = { page: targetPage, snippet: target.snippet, nonce: ++snippetSequence, request: target };
+      }
     } else {
-      highlightedJumpNonce = target.nonce;
-      onConsumeJumpTarget?.(target.nonce);
+      highlightedTarget = target;
+      finishJump(target);
     }
   });
 
@@ -612,11 +623,12 @@
 
   function handleSnippetLocated(page: number, nonce: number, rects: HighlightRect[]) {
     const current = pendingSnippet;
-    if (current?.nonce !== nonce || jumpTarget?.nonce !== nonce) return;
+    if (current?.nonce !== nonce || pendingJump !== current.request) return;
+    const request = current.request;
     if (rects.length) {
       pendingSnippet = undefined;
-      highlightedJumpNonce = nonce;
-      onConsumeJumpTarget?.(nonce);
+      highlightedTarget = request;
+      finishJump(request);
       const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
       goTo(page, undefined, true, top, rects);
       return;
@@ -625,27 +637,30 @@
       const loaded = pdf;
       const snippet = current.snippet;
       const limit = Math.min(pageCount, 3);
+      resolvingTarget = request;
       pendingSnippet = undefined;
       void (async () => {
         for (let candidate = 2; candidate <= limit; candidate++) {
           const text = await extractPageText(candidate);
-          if (jumpTarget?.nonce !== nonce || pdf !== loaded) return;
+          if (pendingJump !== request || pdf !== loaded) return;
           if (matchesSnippetText(snippet, text)) {
+            resolvingTarget = undefined;
             goTo(candidate);
-            pendingSnippet = { page: candidate, snippet, nonce, searchedCover: true };
+            pendingSnippet = { page: candidate, snippet, nonce, request, searchedCover: true };
             return;
           }
         }
-        if (jumpTarget?.nonce === nonce) {
-          highlightedJumpNonce = nonce;
-          onConsumeJumpTarget?.(nonce);
+        if (pendingJump === request) {
+          resolvingTarget = undefined;
+          highlightedTarget = request;
+          finishJump(request);
         }
       })();
       return;
     }
     pendingSnippet = undefined;
-    highlightedJumpNonce = nonce;
-    onConsumeJumpTarget?.(nonce);
+    highlightedTarget = request;
+    finishJump(request);
   }
 
   function pageAt(reference: number) {
@@ -673,7 +688,7 @@
     const container = scroll;
     if (!container || !pageCount || !width || !height || !container.clientHeight || positionReady) return;
     const { page, offset, left } = savedPosition;
-    const restore = !jumpTarget && jumpedNonce === undefined && typeof page === 'number' && Number.isSafeInteger(page)
+    const restore = !pendingJump && jumpedTarget === undefined && typeof page === 'number' && Number.isSafeInteger(page)
       ? Math.max(1, Math.min(pageCount, page)) : undefined;
     if (restore !== undefined && pages.get(restore) === undefined) {
       untrack(() => void loadPage(restore));

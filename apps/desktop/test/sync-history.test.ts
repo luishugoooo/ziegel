@@ -335,13 +335,16 @@ describe('per-file edit history & restore (desktop main)', () => {
       const history = await sync.listFileHistory(notePath);
       expect(history.revisions.length).toBeGreaterThanOrEqual(2);
 
-      // Restore the previous revision (which still had the highlight block in markdown).
+      // Restore the previous revision (which still had the highlight embed in markdown).
       const restoreTarget = history.revisions[1];
       const result = await sync.restoreFileRevision(
         notePath,
         restoreTarget.frontiers,
       );
       expect(result.restored).toBe(true);
+      expect(await manager.readNote(notePath)).toContain(
+        `![[hl:${highlight.id}]]`,
+      );
 
       // Source highlight metadata on disk is completely untouched.
       const sourceJsonAfter = await readFile(sourceJsonPath, 'utf8');

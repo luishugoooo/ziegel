@@ -1,17 +1,66 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { ZIEGEL_PREVIEW_SOURCE } from '../src/shared/typst-preview-bridge';
 import {
   createScenarioSeed,
   type HarnessScenarioName,
 } from '../src/ui-harness/fixtures';
-import { createZiegelHarness } from '../src/ui-harness/mock-api';
+import { createHarnessMiddleware } from '../src/ui-harness/harness-server.mts';
+import {
+  createZiegelHarness,
+  type InstallHarnessOptions,
+} from '../src/ui-harness/mock-api';
 import { renderMockPreviewHtml } from '../src/ui-harness/preview-page';
 import {
   SAMPLE_PDF_PRIMARY,
   SAMPLE_PDF_SECONDARY,
 } from '../src/ui-harness/sample-pdf';
 
-describe('ui-harness fixtures and mock API', () => {
+import {
+  decodeMessage,
+  encodeMessage,
+  HARNESS_HEADER,
+} from '../src/ui-harness/transport';
+
+const harness = createHarnessMiddleware();
+const server = createServer(harness.middleware);
+let origin = '';
+
+beforeAll(async () => {
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await harness.dispose();
+  server.closeAllConnections();
+  await new Promise<void>((done) => server.close(() => done()));
+});
+
+// SSE delivery is covered at the middleware boundary in the backend test.
+function connectHarness(options: InstallHarnessOptions) {
+  return createZiegelHarness(options, {
+    origin,
+    async post<T>(route: string, body?: unknown) {
+      const response = await fetch(`${origin}/${route}`, {
+        method: 'POST',
+        headers: { [HARNESS_HEADER]: '1', 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : encodeMessage(body),
+        signal: AbortSignal.timeout(3000),
+      });
+      const reply = decodeMessage<T & { error?: string }>(
+        await response.text(),
+      );
+      if (!response.ok)
+        throw new Error(reply.error ?? 'Harness request failed.');
+      return reply;
+    },
+    async connect() {},
+  });
+}
+
+describe('ui-harness fixtures and browser API', () => {
   const scenarios: HarnessScenarioName[] = [
     'default',
     'empty',
@@ -26,7 +75,7 @@ describe('ui-harness fixtures and mock API', () => {
     for (const scenario of scenarios) {
       const seed = createScenarioSeed(scenario);
       expect(seed.name).toBe(scenario);
-      const { api } = createZiegelHarness({ scenario, latencyMs: 0 });
+      const { api } = await connectHarness({ scenario, latencyMs: 0 });
       const active = await api.projects.getActive();
       if (scenario === 'welcome') {
         expect(active).toBeNull();
@@ -51,7 +100,7 @@ describe('ui-harness fixtures and mock API', () => {
   });
 
   test('readPdf returns fresh Uint8Array copies per call', async () => {
-    const { api } = createZiegelHarness({ scenario: 'pdf', latencyMs: 0 });
+    const { api } = await connectHarness({ scenario: 'pdf', latencyMs: 0 });
     const first = await api.sources.readPdf('src-vance-2025');
     const second = await api.sources.readPdf('src-vance-2025');
     expect(first).toBeInstanceOf(Uint8Array);
@@ -60,8 +109,8 @@ describe('ui-harness fixtures and mock API', () => {
     expect(first?.buffer).not.toBe(second?.buffer);
   });
 
-  test('loads and searches mock EPUB chapters and a snapshot', async () => {
-    const { api } = createZiegelHarness({ scenario: 'default', latencyMs: 0 });
+  test('loads and searches seeded EPUB chapters and a snapshot', async () => {
+    const { api } = await connectHarness({ scenario: 'default', latencyMs: 0 });
     const manifest = await api.sources.getReaderManifest('src-field-notes');
     expect(manifest?.kind).toBe('epub');
     expect(manifest?.sectionCount).toBe(2);
@@ -92,7 +141,7 @@ describe('ui-harness fixtures and mock API', () => {
   });
 
   test('supports mutations, logs, failure injection, and push events', async () => {
-    const { api, controller } = createZiegelHarness({
+    const { api, controller } = await connectHarness({
       scenario: 'default',
       latencyMs: 0,
     });
@@ -122,7 +171,6 @@ describe('ui-harness fixtures and mock API', () => {
       api.notes.write('notes/scratchpad.md', '# Succeeds again'),
     ).resolves.toMatchObject({ path: 'notes/scratchpad.md' });
 
-    // Deleting a source deletes its linked note in the mock API too.
     await expect(
       api.notes.updateCollections('notes/vance2025.md', ['ncol-drafts']),
     ).rejects.toThrow('Linked notes cannot be assigned to note collections.');
@@ -142,7 +190,7 @@ describe('ui-harness fixtures and mock API', () => {
 });
 
 test('Typst harness supports nested folders, asset reads, imports, moves, and external actions', async () => {
-  const { api, controller } = createZiegelHarness({
+  const { api, controller } = await connectHarness({
     scenario: 'typst',
     latencyMs: 0,
   });
@@ -163,6 +211,26 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     diagram,
   );
 
+  const preview = await api.typst.previewStart('typst/main.typ');
+  expect(new URL(preview.url).origin).toBe(origin);
+  expect(new URL(preview.url).pathname).toBe('/__harness/preview.html');
+  await api.typst.lspOpen('typst/main.typ', '= Initial', 1);
+  await api.typst.lspChange('typst/main.typ', '= Changed', 2);
+  expect(controller.logs.lspCalls).toEqual([
+    expect.objectContaining({
+      method: 'previewStart',
+      args: { taskId: preview.taskId },
+    }),
+    expect.objectContaining({
+      method: 'lspOpen',
+      args: { version: 1, length: 9 },
+    }),
+    expect.objectContaining({
+      method: 'lspChange',
+      args: { version: 2, length: 9 },
+    }),
+  ]);
+
   await api.sources.openAttachmentExternal('src-vance-2025');
   await api.typst.openExternal('typst/figures/diagram.svg');
   expect(controller.logs.externalLinks.map(({ url }) => url)).toEqual([
@@ -170,14 +238,20 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
     `${active?.path}/typst/figures/diagram.svg`,
   ]);
   await expect(api.typst.reveal('typst')).resolves.toBeUndefined();
-  await expect(api.typst.importFiles('typst/appendix')).resolves.toEqual([]);
+  await expect(api.typst.importFiles('typst/appendix')).resolves.toEqual([
+    { path: 'typst/appendix/intro.typ', kind: 'typst' },
+  ]);
   expect(await api.typst.createFolder('typst/appendix/imported')).toEqual({
     path: 'typst/appendix/imported',
     name: 'imported',
   });
   expect(
     await api.typst.importPaths(
-      ['/tmp/report.pdf', '/tmp/report.pdf', '/tmp/intro.typ'],
+      [
+        new File([SAMPLE_PDF_PRIMARY], 'report.pdf'),
+        new File([SAMPLE_PDF_PRIMARY], 'report.pdf'),
+        new File(['= Imported introduction'], 'intro.typ'),
+      ].map((file) => api.files.getPath(file)),
       'typst/appendix/imported',
     ),
   ).toEqual([
@@ -207,15 +281,12 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
   await expect(api.typst.reveal('typst/backmatter')).rejects.toThrow(
     'File not found',
   );
+  await controller.loadScenario('empty');
+  expect(controller.getState().snapshot?.project.sources).toEqual([]);
 });
 
-test('mock API supports optional embeddings install, toggle, vector search, and uninstall', async () => {
-  const { api } = createZiegelHarness({ scenario: 'default', latencyMs: 0 });
-  const updates: boolean[] = [];
-  const off = api.events.onEmbeddingsStatusUpdated((status) => {
-    updates.push(status.enabled);
-  });
-
+test('harness supports optional embeddings install, toggle, vector search, and uninstall', async () => {
+  const { api } = await connectHarness({ scenario: 'default', latencyMs: 0 });
   const before = await api.semantic.checkEmbeddings();
   expect(before.installed).toBe(false);
   expect(
@@ -243,6 +314,4 @@ test('mock API supports optional embeddings install, toggle, vector search, and 
   const after = await api.semantic.checkEmbeddings();
   expect(after.installed).toBe(false);
   expect(after.enabled).toBe(false);
-  off();
-  expect(updates.length).toBeGreaterThanOrEqual(3);
 });

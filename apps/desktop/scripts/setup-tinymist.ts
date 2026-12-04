@@ -91,6 +91,9 @@ export async function isTinymistInstalled(
   }
 }
 
+// Preview HTML and its renderer are embedded in the published release
+// executable. Preserve the verified binary. The preview proxy checks and
+// customizes the served HTML when Tinymist starts a preview session.
 async function extractBinary(
   archive: string,
   destination: string,

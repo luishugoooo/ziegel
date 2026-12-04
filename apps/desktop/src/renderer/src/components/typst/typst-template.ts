@@ -1,3 +1,8 @@
+import {
+  preferencesKey,
+  readStorageRecord,
+  savePreferences,
+} from '../../lib/storage';
 export type TemplatePresetId =
   | 'essay'
   | 'term-paper'
@@ -1117,39 +1122,43 @@ const SAVED_ENUM_VALIDATORS = {
 } as const;
 
 export function loadSavedTemplateDefaults(): Partial<TypstTemplateOptions> {
-  try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const result: Partial<TypstTemplateOptions> = {};
-    for (const key of SAVED_TEXT_KEYS) {
-      if (typeof parsed[key] === 'string') result[key] = parsed[key];
-    }
-    for (const [key, valid] of Object.entries(SAVED_ENUM_VALIDATORS)) {
-      const value = parsed[key];
-      if (typeof value === 'string' && valid.has(value)) {
-        (result as Record<string, string>)[key] = value;
-      }
-    }
-    return result;
-  } catch {
-    return {};
+  const preferred = readStorageRecord(preferencesKey).typstTemplate;
+  const parsed =
+    preferred && typeof preferred === 'object'
+      ? (preferred as Record<string, unknown>)
+      : readStorageRecord(STORAGE_KEY);
+  const result: Partial<TypstTemplateOptions> = {};
+  for (const key of SAVED_TEXT_KEYS) {
+    if (typeof parsed[key] === 'string') result[key] = parsed[key];
   }
+  for (const [key, valid] of Object.entries(SAVED_ENUM_VALIDATORS)) {
+    const value = parsed[key];
+    if (typeof value === 'string' && valid.has(value)) {
+      (result as Record<string, string>)[key] = value;
+    }
+  }
+  return result;
 }
 
 export function saveTemplateDefaults(options: TypstTemplateOptions): void {
-  try {
-    const payload = {
-      author: options.author,
-      studentId: options.studentId,
-      email: options.email,
-      institution: options.institution,
-      language: options.language,
-      citationStyle: options.citationStyle,
-      paperSize: options.paperSize,
-    };
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore storage errors in restricted contexts.
-  }
+  const {
+    author,
+    studentId,
+    email,
+    institution,
+    language,
+    citationStyle,
+    paperSize,
+  } = options;
+  savePreferences({
+    typstTemplate: {
+      author,
+      studentId,
+      email,
+      institution,
+      language,
+      citationStyle,
+      paperSize,
+    },
+  });
 }

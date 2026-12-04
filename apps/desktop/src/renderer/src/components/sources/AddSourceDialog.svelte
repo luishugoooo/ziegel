@@ -52,7 +52,7 @@
   let busy = $state(false);
   let error = $state('');
   let session = 0;
-  let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'Unfiled'));
+  let options = $derived(collectionOptions(workbench.project.snapshot?.project.collections ?? [], 'Unfiled'));
   const modes = [
     { value: 'identifier', label: 'Look up' },
     { value: 'bibtex', label: 'BibTeX / RIS' },
@@ -107,9 +107,9 @@
     referenceFiles = referenceFiles.filter((p) => p !== targetPath);
   }
 
-  let destinationId = $derived(workbench.snapshot?.project.meta.id);
-  let destinationSources = $derived(workbench.snapshot?.project.sources ?? []);
-  let otherProjects = $derived(workbench.recentProjects.filter(({ id }) => id !== destinationId));
+  let destinationId = $derived(workbench.project.snapshot?.project.meta.id);
+  let destinationSources = $derived(workbench.project.snapshot?.project.sources ?? []);
+  let otherProjects = $derived(workbench.project.recentProjects.filter(({ id }) => id !== destinationId));
   let preferredProjectId = $state('');
   let selectedProjectId = $derived(otherProjects.find(({ id }) => id === preferredProjectId)?.id ?? otherProjects[0]?.id ?? '');
   let loadedProject = $state.raw<{ id: string; sources: SourceItem[] } | null>(null);
@@ -217,7 +217,7 @@
     const summary = skipped.length
       ? copied.length ? `${copiedLabel}, skipped ${skippedLabel}` : `Skipped ${skippedLabel}`
       : copiedLabel;
-    workbench.notify(summary, copied.length ? 'success' : 'info');
+    workbench.project.notify(summary, copied.length ? 'success' : 'info');
     if (current === session) open = false;
   }
 
@@ -259,7 +259,7 @@
   }
 
   async function add() {
-    const projectId = workbench.snapshot?.project.meta.id;
+    const projectId = workbench.project.snapshot?.project.meta.id;
     const collectionIds = collection ? [collection] : [];
     const current = session;
     if (mode === 'bibtex') {
@@ -296,7 +296,7 @@
         );
       }
       const message = parts.length ? parts.join(', ') : 'No new sources imported';
-      workbench.notify(
+      workbench.project.notify(
         message,
         result.failedAttachments > 0
           ? 'info'
@@ -311,8 +311,8 @@
         collectionIds,
         pdfUrl: mode === 'identifier' && attach ? pdfUrl : undefined,
       });
-      if (workbench.snapshot?.project.meta.id === projectId && current === session && open)
-        workbench.openSource(source);
+      if (workbench.project.snapshot?.project.meta.id === projectId && current === session && open)
+        workbench.sources.openSource(source);
     }
     if (current === session) open = false;
   }
@@ -327,8 +327,8 @@
   function importFiles(paths?: string[]) {
     const collectionId = collection || undefined;
     open = false;
-    if (paths) void workbench.importFilePaths(paths, { collectionId });
-    else void workbench.importFilesDialog(collectionId);
+    if (paths) void workbench.sources.importFilePaths(paths, { collectionId });
+    else void workbench.sources.importFilesDialog(collectionId);
   }
 
   function handleFileDrag(event: DragEvent) {

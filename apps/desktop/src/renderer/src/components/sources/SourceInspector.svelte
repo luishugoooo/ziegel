@@ -5,7 +5,7 @@
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import { documentSave } from '../notes/document-save';
+  import { documentSave } from '../../lib/document-save';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from './SourceFields.svelte';
@@ -19,13 +19,13 @@
   let draft = $state(sourceDraft(initial));
   let selected = $state([...initial.collectionIds]);
   let busy = $state(false);
-  let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
   let projectSources = $derived(new Map(
-    workbench.snapshot?.project.sources.map((item) => [item.id, item]) ?? [],
+    workbench.project.snapshot?.project.sources.map((item) => [item.id, item]) ?? [],
   ));
   let citedBy = $derived.by(() => {
     const papers = new Map<SourceItem, Set<number>>();
-    for (const entry of workbench.citationGraph?.citedBySource[source.id] ?? []) {
+    for (const entry of workbench.semantic.citationGraph?.citedBySource[source.id] ?? []) {
       const paper = projectSources.get(entry.citingSourceId);
       if (!paper) continue;
       const pages = papers.get(paper) ?? new Set<number>();
@@ -37,7 +37,7 @@
     return [...papers].map(([paper, pages]) => ({ paper, pages: [...pages].sort((a, b) => a - b) }));
   });
   let cites = $derived([...new Set(
-    (workbench.citationGraph?.referencesBySource[source.id] ?? []).flatMap(({ matchedSourceId }) => {
+    (workbench.semantic.citationGraph?.referencesBySource[source.id] ?? []).flatMap(({ matchedSourceId }) => {
       const paper = matchedSourceId && projectSources.get(matchedSourceId);
       return paper && paper.id !== source.id ? [paper] : [];
     }),
@@ -83,7 +83,7 @@
     (value) => {
       status = value;
       if (value !== 'error') saveError = '';
-      workbench.setTabDirty(tab, value !== 'saved');
+      workbench.layout.setTabDirty(tab, value !== 'saved');
     },
     (error) => { saveError = errorMessage(error); },
   );
@@ -106,7 +106,7 @@
     return !destroyed;
   }
 
-  const unregister = workbench.registerTabSave(tab, flush);
+  const unregister = workbench.layout.registerTabSave(tab, flush);
   onDestroy(() => {
     destroyed = true;
     unregister();
@@ -140,7 +140,7 @@
 
   async function perform(action: () => Promise<void>) {
     busy = true;
-    await workbench.run(action);
+    await workbench.project.run(action);
     busy = false;
   }
 
@@ -149,22 +149,22 @@
   }
 
   async function copy(value: string, message: string) {
-    await workbench.run(async () => {
+    await workbench.project.run(async () => {
       await navigator.clipboard.writeText(value);
-      workbench.notify(message, 'success');
+      workbench.project.notify(message, 'success');
     });
   }
 
   async function consolidate() {
     const result = await window.ziegel.sources.consolidate(source.id);
-    if (!result?.upgraded) workbench.notify('Metadata already up to date');
-    else workbench.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
+    if (!result?.upgraded) workbench.project.notify('Metadata already up to date');
+    else workbench.project.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
   }
 </script>
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
   <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
-    <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
+    <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.sources.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
     {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
     {#if paper.attachment?.kind === 'pdf' && pages.length}
       <span class="text-muted-foreground tabular-nums">
@@ -197,14 +197,14 @@
     {/if}
     <div class="flex flex-wrap gap-1 border-t pt-2">
       {#if source.attachment}
-        <Button onclick={() => workbench.openTab({ kind: 'reader', sourceId: source.id })}>{#if source.attachment.kind === 'snapshot'}<Globe size={14} strokeWidth={1.75} />{:else}<BookOpen size={14} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}</Button>
+        <Button onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id })}>{#if source.attachment.kind === 'snapshot'}<Globe size={14} strokeWidth={1.75} />{:else}<BookOpen size={14} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.openAttachmentExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.revealAttachment(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
         <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.detachAttachment(source.id); })}>Detach</Button>
       {:else}
-        {@const fetchState = workbench.pdfFetchStatus[source.id]}
+        {@const fetchState = workbench.sources.pdfFetchStatus[source.id]}
         {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
-        <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.findPdf(source.id)}>
+        <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.sources.findPdf(source.id)}>
           {#if fetchState?.status === 'fetching'}
             <LoaderCircle size={14} strokeWidth={1.75} class="animate-spin" /> Finding PDF…
           {:else}
@@ -212,7 +212,7 @@
           {/if}
         </Button>
         {#if openUrl}
-          <Button disabled={busy} onclick={() => void workbench.openSourceInBrowser(source.id)}>
+          <Button disabled={busy} onclick={() => void workbench.sources.openSourceInBrowser(source.id)}>
             <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
           </Button>
         {/if}

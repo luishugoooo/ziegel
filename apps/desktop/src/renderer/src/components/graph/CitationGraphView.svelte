@@ -86,14 +86,14 @@
   let contextsByFromSource = $state<Record<string, VisualCitationContext[]>>({});
   let contextSeq = 0;
 
-  let graph = $derived(promotion?.graph ?? workbench.visualCitationGraph);
-  let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let graph = $derived(promotion?.graph ?? workbench.semantic.visualCitationGraph);
+  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
   let projectSources = $derived(
     new Map(
-      (workbench.snapshot?.project.sources ?? []).map((item) => [item.id, item]),
+      (workbench.project.snapshot?.project.sources ?? []).map((item) => [item.id, item]),
     ),
   );
-  let enrichmentStatus = $derived(workbench.citationEnrichmentStatus);
+  let enrichmentStatus = $derived(workbench.semantic.citationEnrichmentStatus);
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
   let enrichedAt = $derived(graph?.enrichedAt);
   let enrichmentError = $derived(enrichmentStatus?.state === 'error');
@@ -219,11 +219,11 @@
   });
 
   $effect(() => {
-    if (!workbench.noscoFullAvailable || !workbench.snapshot) return;
+    if (!workbench.semantic.noscoFullAvailable || !workbench.project.snapshot) return;
     if (!graph) {
-      untrack(() => void workbench.refreshVisualCitationGraph());
+      untrack(() => void workbench.semantic.refreshVisualCitationGraph());
     } else if (!enrichmentStatus && graph.nodes.some((node) => node.kind === 'project')) {
-      untrack(() => void workbench.enrichCitationGraph({ quiet: true }));
+      untrack(() => void workbench.semantic.enrichCitationGraph({ quiet: true }));
     }
   });
 
@@ -412,7 +412,7 @@
     const hit = nodeAtPointer(event);
     if (hit?.node.kind === 'project') {
       const source = projectSources.get(hit.node.sourceId);
-      if (source) workbench.openSource(source, { target: 'sibling' });
+      if (source) workbench.sources.openSource(source, { target: 'sibling' });
     }
   }
 
@@ -421,7 +421,7 @@
     // Project updates can refresh the graph before the import returns its source ID.
     promotion = { id: node.id, graph };
     try {
-      const result = await workbench.promoteGraphNode(node.importPayload);
+      const result = await workbench.semantic.promoteGraphNode(node.importPayload);
       if (result) {
         const id = result.source.id;
         const position = positionsById.get(node.id);
@@ -446,7 +446,7 @@
 
   function jumpToCitation(context: VisualCitationContext) {
     if (!context.page) {
-      workbench.openTab(
+      workbench.layout.openTab(
         { kind: 'reader', sourceId: context.fromSourceId },
         { target: 'sibling' },
       );
@@ -550,7 +550,7 @@
           class="text-muted-foreground"
           title={enrichmentTitle}
           aria-label={enrichmentAction}
-          onclick={() => void workbench.enrichCitationGraph({ force: Boolean(enrichedAt && !enrichmentError), quiet: true })}
+          onclick={() => void workbench.semantic.enrichCitationGraph({ force: Boolean(enrichedAt && !enrichmentError), quiet: true })}
         >
           {#if enrichmentError}
             <CircleAlert size={14} strokeWidth={1.75} />
@@ -682,12 +682,12 @@
             {#if selectedNode.kind === 'project'}
               {@const source = projectSources.get(selectedNode.sourceId)}
               {#if source?.attachment}
-                <Button size="sm" variant="default" onclick={() => workbench.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
+                <Button size="sm" variant="default" onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
                   {#if source.attachment.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}
                 </Button>
               {/if}
               {#if source}
-                <Button size="sm" variant="outline" onclick={() => workbench.openTab({ kind: 'source', sourceId: source.id }, { target: 'sibling' })}>
+                <Button size="sm" variant="outline" onclick={() => workbench.layout.openTab({ kind: 'source', sourceId: source.id }, { target: 'sibling' })}>
                   <Pencil size={12} strokeWidth={1.75} /> Metadata
                 </Button>
               {/if}
@@ -695,7 +695,7 @@
                 size="sm"
                 variant="outline"
                 disabled={enriching}
-                onclick={() => void workbench.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'project' ? selectedNode.sourceId : undefined })}
+                onclick={() => void workbench.semantic.enrichCitationGraph({ focusSourceId: selectedNode.kind === 'project' ? selectedNode.sourceId : undefined })}
               >
                 <Globe size={12} strokeWidth={1.75} /> Expand online
               </Button>

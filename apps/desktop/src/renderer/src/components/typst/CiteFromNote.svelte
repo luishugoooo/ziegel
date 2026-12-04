@@ -115,7 +115,7 @@
     if (!row.source) return;
     const { attachment } = row.source;
     if (attachment?.kind !== 'pdf' || row.highlight?.attachmentSha256 !== attachment.sha256) return;
-    const index = workbench.semanticIndices[row.source.id];
+    const index = workbench.semantic.semanticIndices[row.source.id];
     return attachment.pageLabels ?? (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined);
   }
 

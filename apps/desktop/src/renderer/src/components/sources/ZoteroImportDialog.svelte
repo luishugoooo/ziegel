@@ -78,7 +78,7 @@
   let summary = $state.raw<ZoteroImportSummary | null>(null);
   let stopProgress: (() => void) | undefined;
 
-  const hasActiveProject = $derived(Boolean(workbench.snapshot));
+  const hasActiveProject = $derived(Boolean(workbench.project.snapshot));
   const availableModes = $derived<Array<{ value: ZoteroImportMode; label: string }>>([
     { value: 'per-library', label: 'Per library' },
     { value: 'per-collection', label: 'Per collection' },
@@ -190,7 +190,7 @@
       includeStandaloneAttachments = useBetterBibtexCitekeys = openResultProject = true;
       includeAutomaticTags = false;
       const initial = untrack(() => defaultMode);
-      const hasProj = untrack(() => Boolean(workbench.snapshot));
+      const hasProj = untrack(() => Boolean(workbench.project.snapshot));
       mode = initial && (initial !== 'current-project' || hasProj) ? initial : 'per-library';
       void runInspect(async () => {
         const res = await window.ziegel.import.detectZotero();
@@ -441,7 +441,7 @@
         : `Imports everything selected into a single “${name}” project.`;
     }
 
-    const activeName = workbench.snapshot?.project.meta.name;
+    const activeName = workbench.project.snapshot?.project.meta.name;
     const target = activeName ? `“${activeName}”` : 'the open project';
     const dupClause =
       duplicatePolicy === 'skip'
@@ -456,7 +456,7 @@
     if (!inspection || !canImport) return;
     const current = session;
     const jobId = crypto.randomUUID?.() ?? `zotero-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const targetProjectId = mode === 'current-project' ? workbench.snapshot?.project.meta.id : undefined;
+    const targetProjectId = mode === 'current-project' ? workbench.project.snapshot?.project.meta.id : undefined;
     const shouldAutoOpen = mode !== 'current-project' && openResultProject;
 
     importing = true;
@@ -496,10 +496,10 @@
 
     try {
       const result = await window.ziegel.import.runZotero(request);
-      if (result.totals.projectsCreated > 0) await workbench.refreshRecents();
+      if (result.totals.projectsCreated > 0) await workbench.project.refreshRecents();
       if (current !== session || !open) return;
       if (shouldAutoOpen && !cancelling && result.projects[0]) {
-        await workbench.changeProject(() => window.ziegel.projects.openRecent(result.projects[0].id));
+        await workbench.project.changeProject(() => window.ziegel.projects.openRecent(result.projects[0].id));
       }
       if (current === session && open) summary = result;
     } catch (failure) {
@@ -507,7 +507,7 @@
         applyInspection(null);
         error = errorMessage(failure);
       }
-      void workbench.refreshRecents();
+      void workbench.project.refreshRecents();
     } finally {
       clearProgress();
       if (current === session) {
@@ -528,7 +528,7 @@
   }
 
   async function openImportedProject(projectId: string) {
-    if (await workbench.changeProject(() => window.ziegel.projects.openRecent(projectId))) open = false;
+    if (await workbench.project.changeProject(() => window.ziegel.projects.openRecent(projectId))) open = false;
   }
 </script>
 
@@ -567,7 +567,7 @@
               <Library size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
               <span class="min-w-0 flex-1 truncate">{proj.name}</span>
               <span class="shrink-0 text-2xs text-muted-foreground tabular-nums">{proj.importedSources}</span>
-              {#if proj.id !== workbench.snapshot?.project.meta.id}
+              {#if proj.id !== workbench.project.snapshot?.project.meta.id}
                 <Button size="sm" onclick={() => void openImportedProject(proj.id)}>Open</Button>
               {/if}
             </li>

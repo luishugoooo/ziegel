@@ -1,3 +1,6 @@
+import { ChangeSet, Text } from '@codemirror/state';
+import { LoroDoc } from 'loro-crdt/base64';
+
 type SaveStatus = 'saved' | 'pending' | 'saving' | 'error';
 
 export function documentSave(
@@ -143,4 +146,58 @@ export function editorChange(previous: string, next: string) {
     end--;
   }
   return { from, to, insert: next.slice(from, end) };
+}
+
+export function mergeDocumentText(
+  base: string,
+  draft: string,
+  incoming: string,
+) {
+  if (draft === base || draft === incoming) return incoming;
+  if (incoming === base) return draft;
+  const doc = new LoroDoc();
+  try {
+    const text = doc.getText('text');
+    text.insert(0, base);
+    doc.commit();
+    const original = doc.frontiers();
+    const changes = (content: string) => {
+      // Compute UTF-16 edits with the same Myers diff used by the sync text store.
+      const copy = doc.forkAt(original);
+      try {
+        copy.getText('text').update(content);
+        copy.commit();
+        const diff = copy.diff(original, copy.frontiers(), true)[0]?.[1];
+        const edits: { from: number; to: number; insert: string }[] = [];
+        let position = 0;
+        let pending: (typeof edits)[number] | undefined;
+        if (diff?.type !== 'text') return ChangeSet.empty(base.length);
+        for (const change of diff.diff) {
+          if (change.retain !== undefined) {
+            position += change.retain;
+            pending = undefined;
+          } else {
+            if (!pending) {
+              pending = { from: position, to: position, insert: '' };
+              edits.push(pending);
+            }
+            if (change.delete !== undefined) {
+              position += change.delete;
+              pending.to = position;
+            } else if (change.insert !== undefined)
+              pending.insert += change.insert;
+          }
+        }
+        return ChangeSet.of(edits, base.length);
+      } finally {
+        copy.free();
+      }
+    };
+    return changes(draft)
+      .map(changes(incoming))
+      .apply(Text.of(incoming.split('\n')))
+      .toString();
+  } finally {
+    doc.free();
+  }
 }

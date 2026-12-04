@@ -1,16 +1,12 @@
 import { mkdir, realpath } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
-import {
-  app,
-  type BrowserWindow,
-  dialog,
-  ipcMain,
-  nativeImage,
-  shell,
-} from 'electron';
+import type { BrowserWindow, Dialog, Shell } from 'electron';
 import type {
+  AppInfo,
   BulkImportDuplicatePolicy,
   ImportAttachmentOptions,
+  NativeDragTarget,
   NoscoAvailability,
   ReferenceFileFormat,
   ReferenceFileImportRequest,
@@ -23,6 +19,7 @@ import type {
   ZoteroImportMode,
   ZoteroImportRequest,
 } from '../shared/ipc';
+import { requestHandlers } from '../shared/ipc-descriptor';
 import type { CitationEnrichmentService } from './citation-enrichment-service';
 import type { ConnectorServer } from './connector-server';
 import type { EmbeddingIndexService } from './embedding-index-service';
@@ -290,36 +287,170 @@ export function titleBarColors(dark: boolean) {
   };
 }
 
-export function registerIpcHandlers(
-  getWindow: () => BrowserWindow | undefined,
-  projects: ProjectManager,
-  typst: TypstService,
-  lsp: TinymistLspService,
-  connector: ConnectorServer,
-  settings: SettingsStore,
-  nosco: NoscoService,
-  semanticIndex: SemanticIndexService,
-  toolchains: ToolchainManager,
-  defaultProjectsDir: string,
-  embeddingIndex: EmbeddingIndexService,
-  userDataDir: string,
-  citationEnrichment: CitationEnrichmentService,
-  sync: SyncService,
-  spellcheck: SpellcheckService,
-  libraryImport: LibraryImportService,
-  onToolchainProgress?: (event: ToolchainProgressEvent) => void,
-  onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
-  consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
-) {
-  const window = () => {
-    const owner = getWindow();
-    if (!owner || owner.isDestroyed())
-      throw new Error('Ziegel window is unavailable.');
-    return owner;
+interface AppPlatform {
+  dialog: {
+    showOpenDialog(
+      options: Electron.OpenDialogOptions,
+    ): ReturnType<Dialog['showOpenDialog']>;
+    showSaveDialog(
+      options: Electron.SaveDialogOptions,
+    ): ReturnType<Dialog['showSaveDialog']>;
+    showMessageBox(
+      options: Electron.MessageBoxOptions,
+    ): ReturnType<Dialog['showMessageBox']>;
   };
+  shell: Pick<
+    Shell,
+    'openExternal' | 'openPath' | 'showItemInFolder' | 'trashItem'
+  >;
+  startDrag(target: NativeDragTarget): Promise<void>;
+  setWindowTheme(dark: boolean): void;
+  getAppInfo(): AppInfo;
+  checkEmbeddingsHardware: typeof checkEmbeddingsHardware;
+}
+
+export interface AppHandlerDependencies {
+  platform: AppPlatform;
+  projects: ProjectManager;
+  settings: SettingsStore;
+  defaultProjectsDir: string;
+  userDataDir: string;
+  typst: Pick<TypstService, 'exportPdf'>;
+  lsp: Pick<
+    TinymistLspService,
+    | 'changeDocument'
+    | 'closeDocument'
+    | 'complete'
+    | 'definition'
+    | 'format'
+    | 'hover'
+    | 'killPreview'
+    | 'openDocument'
+    | 'saveDocument'
+    | 'scrollPreview'
+    | 'signatureHelp'
+    | 'startPreview'
+  >;
+  connector: Pick<ConnectorServer, 'status'>;
+  nosco: Pick<NoscoService, 'checkAvailability' | 'invalidateCapabilities'>;
+  semanticIndex: Pick<
+    SemanticIndexService,
+    | 'clipFigure'
+    | 'getCitationContexts'
+    | 'getCitationGraph'
+    | 'getIndex'
+    | 'getVisualCitationGraph'
+    | 'indexProjectInBackground'
+    | 'isFullNoscoAvailable'
+    | 'reindex'
+    | 'search'
+  >;
+  toolchains: Pick<ToolchainManager, 'install' | 'uninstall'>;
+  embeddingIndex: Pick<
+    EmbeddingIndexService,
+    | 'cancelVectorSearch'
+    | 'checkAvailability'
+    | 'onUninstalled'
+    | 'reindexProject'
+    | 'searchVectors'
+    | 'setEnabled'
+  >;
+  citationEnrichment: Pick<
+    CitationEnrichmentService,
+    'cancel' | 'enrich' | 'readActiveCache'
+  >;
+  sync: Pick<
+    SyncService,
+    | 'applyMirrorDelta'
+    | 'billingCheckout'
+    | 'billingPortal'
+    | 'closeMirror'
+    | 'completePasskeySignIn'
+    | 'createInvite'
+    | 'deleteActiveProject'
+    | 'deleteRemoteProject'
+    | 'getAccount'
+    | 'getHighlightAuthor'
+    | 'getReadActor'
+    | 'getStatus'
+    | 'joinProject'
+    | 'leaveActiveProject'
+    | 'listFileHistory'
+    | 'listInvites'
+    | 'listMembers'
+    | 'listRemoteProjects'
+    | 'notify'
+    | 'openMirror'
+    | 'openRemoteProject'
+    | 'previewFileRevision'
+    | 'previewInvite'
+    | 'refreshAccount'
+    | 'removeMember'
+    | 'requestEmailChange'
+    | 'requestOtp'
+    | 'restoreFileRevision'
+    | 'resumePaused'
+    | 'revokeInvite'
+    | 'sendEphemeral'
+    | 'setBlobPolicy'
+    | 'setEndpointUrl'
+    | 'shareActiveProject'
+    | 'signOut'
+    | 'startPasskeySignIn'
+    | 'unlinkActiveProject'
+    | 'updateMemberRole'
+    | 'updateNickname'
+    | 'verifyEmailChange'
+    | 'verifyOtp'
+  >;
+  spellcheck: Pick<
+    SpellcheckService,
+    | 'addWord'
+    | 'getState'
+    | 'removeWord'
+    | 'setDocumentLanguage'
+    | 'setEnabled'
+    | 'setLanguages'
+  >;
+  libraryImport: Pick<
+    LibraryImportService,
+    | 'cancel'
+    | 'cancelInspection'
+    | 'detectZotero'
+    | 'importReferenceFiles'
+    | 'inspectZoteroPath'
+    | 'runZoteroImport'
+  >;
+  onToolchainProgress?: (event: ToolchainProgressEvent) => void;
+  onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void;
+  consumePendingDeepLinks?: () => SyncDeepLinkEvent[];
+}
+
+export function createAppHandlers({
+  platform,
+  projects,
+  settings,
+  defaultProjectsDir,
+  userDataDir,
+  typst,
+  lsp,
+  connector,
+  nosco,
+  semanticIndex,
+  toolchains,
+  embeddingIndex,
+  citationEnrichment,
+  sync,
+  spellcheck,
+  libraryImport,
+  onToolchainProgress,
+  onNoscoAvailabilityUpdated,
+  consumePendingDeepLinks,
+}: AppHandlerDependencies): ZiegelRequests {
+  const { dialog, shell } = platform;
   const selectAttachment = async () =>
     (
-      await dialog.showOpenDialog(window(), {
+      await dialog.showOpenDialog({
         title: 'Choose a file',
         properties: ['openFile'],
         filters: attachmentFilters,
@@ -377,14 +508,6 @@ export function registerIpcHandlers(
   };
   const startIndexing = () =>
     void semanticIndex.indexProjectInBackground().catch(console.warn);
-  const resolveDragIcon = createDragIconResolver(
-    (filePath) => app.getFileIcon(filePath, { size: 'normal' }),
-    () => {
-      const { buffer, width, height } = buildFallbackDragBitmap();
-      return nativeImage.createFromBitmap(buffer, { width, height });
-    },
-  );
-
   const projectsDirInfo = (custom?: string) => ({
     current: custom ?? defaultProjectsDir,
     custom,
@@ -400,7 +523,7 @@ export function registerIpcHandlers(
     let availability: ToolchainInstallResultMap['embeddings'];
     try {
       const activeLocation = await projects.getActiveProjectLocation();
-      const hardware = await checkEmbeddingsHardware({
+      const hardware = await platform.checkEmbeddingsHardware({
         userDataDir,
         projectDir: activeLocation?.path,
       });
@@ -474,7 +597,7 @@ export function registerIpcHandlers(
       leaveActiveProject: async (...args) => sync.leaveActiveProject(...args),
       unlinkActiveProject: async (...args) => sync.unlinkActiveProject(...args),
       async deleteActiveProject() {
-        const confirmation = await dialog.showMessageBox(window(), {
+        const confirmation = await dialog.showMessageBox({
           type: 'warning',
           message: 'Delete this synced project from the server?',
           detail:
@@ -488,7 +611,7 @@ export function registerIpcHandlers(
         return true;
       },
       async deleteRemoteProject(remoteProjectId, name) {
-        const confirmation = await dialog.showMessageBox(window(), {
+        const confirmation = await dialog.showMessageBox({
           type: 'warning',
           message: name
             ? `Delete "${name}" from the sync server?`
@@ -532,7 +655,7 @@ export function registerIpcHandlers(
       restoreFileRevision: async (path, frontiers) =>
         sync.restoreFileRevision(path, frontiers),
       async pickJoinFolder() {
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose a folder for the synced project',
           properties: ['openDirectory', 'createDirectory'],
         });
@@ -544,7 +667,7 @@ export function registerIpcHandlers(
       async create(name, options) {
         const folder = options?.customFolder
           ? (
-              await dialog.showOpenDialog(window(), {
+              await dialog.showOpenDialog({
                 title: 'Choose a folder for your project',
                 properties: ['openDirectory', 'createDirectory'],
               })
@@ -584,7 +707,7 @@ export function registerIpcHandlers(
         return projectsDirInfo((await settings.get()).projectsDir);
       },
       async pickProjectsDir() {
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose the managed projects folder',
           properties: ['openDirectory', 'createDirectory'],
         });
@@ -602,7 +725,7 @@ export function registerIpcHandlers(
       },
       listSources: (id) => projects.listProjectSources(id),
       async open() {
-        const result = await dialog.showOpenDialog(window(), {
+        const result = await dialog.showOpenDialog({
           title: 'Open a Ziegel project folder',
           properties: ['openDirectory'],
         });
@@ -624,7 +747,7 @@ export function registerIpcHandlers(
       async delete(id) {
         let deleted = false;
         await projects.deleteProject(id, async (path) => {
-          const confirmation = await dialog.showMessageBox(window(), {
+          const confirmation = await dialog.showMessageBox({
             type: 'warning',
             message: 'Move this project folder to the trash?',
             detail: path,
@@ -677,7 +800,7 @@ export function registerIpcHandlers(
       lookup: (input) => projects.lookupMetadata(input),
       async importFiles(collectionId) {
         const projectId = await requireProjectId();
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose PDFs, EPUBs, or HTML snapshots',
           properties: ['openFile', 'multiSelections'],
           filters: attachmentFilters,
@@ -710,11 +833,7 @@ export function registerIpcHandlers(
       },
     },
     files: {
-      async startDrag(target) {
-        const filePath = await resolveDragFilePath(projects, target);
-        const icon = await resolveDragIcon(filePath);
-        window().webContents.startDrag({ file: filePath, icon });
-      },
+      startDrag: platform.startDrag,
     },
     semantic: {
       checkAvailability: () => {
@@ -761,7 +880,7 @@ export function registerIpcHandlers(
         return availability;
       },
       async pickBinary() {
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose the Nosco executable',
           properties: ['openFile'],
         });
@@ -769,7 +888,7 @@ export function registerIpcHandlers(
         return pickedBinary ?? null;
       },
       async pickModelsDir() {
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Choose the Nosco models folder',
           properties: ['openDirectory'],
         });
@@ -857,7 +976,7 @@ export function registerIpcHandlers(
       move: (path, newPath) => projects.moveTypstEntry(path, newPath),
       delete: (path) => projects.deleteTypstFile(path),
       async importFiles(targetFolder) {
-        const { filePaths } = await dialog.showOpenDialog(window(), {
+        const { filePaths } = await dialog.showOpenDialog({
           title: 'Import files into Typst',
           properties: ['openFile', 'multiSelections'],
         });
@@ -908,7 +1027,7 @@ export function registerIpcHandlers(
       async exportPdf(path) {
         const id = await requireProjectId();
         const projectPath = await projects.getActivePath();
-        const target = await dialog.showSaveDialog(window(), {
+        const target = await dialog.showSaveDialog({
           title: 'Export Typst as PDF',
           defaultPath: `${basename(path, extname(path))}.pdf`,
           filters: pdfFilters,
@@ -983,20 +1102,11 @@ export function registerIpcHandlers(
           throw new Error('Unsupported external URL.');
         await shell.openExternal(url.href);
       },
-      async setWindowTheme(dark) {
-        if (process.platform !== 'darwin')
-          window().setTitleBarOverlay(titleBarColors(dark === true));
-      },
+      setWindowTheme: async (dark) => platform.setWindowTheme(dark === true),
       async revealProject() {
         shell.showItemInFolder(await projects.getActivePath());
       },
-      async getAppInfo() {
-        return {
-          version: app.getVersion(),
-          electron: process.versions.electron,
-          platform: process.platform,
-        };
-      },
+      getAppInfo: async () => platform.getAppInfo(),
     },
     spellcheck: {
       getState: () => spellcheck.getState(),
@@ -1056,7 +1166,7 @@ export function registerIpcHandlers(
         return result;
       },
       async pickZoteroDir() {
-        const result = await dialog.showOpenDialog(window(), {
+        const result = await dialog.showOpenDialog({
           title: 'Choose Zotero data folder',
           properties: ['openDirectory'],
         });
@@ -1084,7 +1194,7 @@ export function registerIpcHandlers(
       },
       async pickZoteroAttachmentDir(dataDir) {
         const authorized = await requireAuthorizedZoteroDir(dataDir);
-        const result = await dialog.showOpenDialog(window(), {
+        const result = await dialog.showOpenDialog({
           title: 'Choose linked attachments folder',
           properties: ['openDirectory'],
         });
@@ -1150,7 +1260,7 @@ export function registerIpcHandlers(
         return false;
       },
       async pickReferenceFiles() {
-        const result = await dialog.showOpenDialog(window(), {
+        const result = await dialog.showOpenDialog({
           title: 'Choose reference files',
           properties: ['openFile', 'multiSelections'],
           filters: referenceFilters,
@@ -1190,21 +1300,100 @@ export function registerIpcHandlers(
     },
   };
 
-  for (const [namespace, methods] of Object.entries(handlers)) {
-    for (const [name, handler] of Object.entries(methods)) {
-      ipcMain.handle(
-        `ziegel:${namespace}:${name}`,
-        (event, ...args: unknown[]) => {
-          const owner = window();
-          if (
-            event.sender !== owner.webContents ||
-            event.senderFrame !== owner.webContents.mainFrame
-          ) {
-            throw new Error('Untrusted Ziegel IPC sender.');
-          }
-          return handler(...args);
-        },
-      );
-    }
+  return handlers;
+}
+
+export function registerIpcHandlers(
+  getWindow: () => BrowserWindow | undefined,
+  projects: ProjectManager,
+  typst: TypstService,
+  lsp: TinymistLspService,
+  connector: ConnectorServer,
+  settings: SettingsStore,
+  nosco: NoscoService,
+  semanticIndex: SemanticIndexService,
+  toolchains: ToolchainManager,
+  defaultProjectsDir: string,
+  embeddingIndex: EmbeddingIndexService,
+  userDataDir: string,
+  citationEnrichment: CitationEnrichmentService,
+  sync: SyncService,
+  spellcheck: SpellcheckService,
+  libraryImport: LibraryImportService,
+  onToolchainProgress?: (event: ToolchainProgressEvent) => void,
+  onNoscoAvailabilityUpdated?: (availability: NoscoAvailability) => void,
+  consumePendingDeepLinks?: () => SyncDeepLinkEvent[],
+) {
+  const window = () => {
+    const owner = getWindow();
+    if (!owner || owner.isDestroyed())
+      throw new Error('Ziegel window is unavailable.');
+    return owner;
+  };
+  const { app, dialog, ipcMain, nativeImage, shell } = createRequire(
+    import.meta.url,
+  )('electron') as typeof import('electron');
+  const resolveDragIcon = createDragIconResolver(
+    (filePath) => app.getFileIcon(filePath, { size: 'normal' }),
+    () => {
+      const { buffer, width, height } = buildFallbackDragBitmap();
+      return nativeImage.createFromBitmap(buffer, { width, height });
+    },
+  );
+  const handlers = createAppHandlers({
+    projects,
+    typst,
+    lsp,
+    connector,
+    settings,
+    nosco,
+    semanticIndex,
+    toolchains,
+    defaultProjectsDir,
+    embeddingIndex,
+    userDataDir,
+    citationEnrichment,
+    sync,
+    spellcheck,
+    libraryImport,
+    onToolchainProgress,
+    onNoscoAvailabilityUpdated,
+    consumePendingDeepLinks,
+    platform: {
+      dialog: {
+        showOpenDialog: (options) => dialog.showOpenDialog(window(), options),
+        showSaveDialog: (options) => dialog.showSaveDialog(window(), options),
+        showMessageBox: (options) => dialog.showMessageBox(window(), options),
+      },
+      shell,
+      async startDrag(target) {
+        const filePath = await resolveDragFilePath(projects, target);
+        const icon = await resolveDragIcon(filePath);
+        window().webContents.startDrag({ file: filePath, icon });
+      },
+      setWindowTheme(dark) {
+        if (process.platform !== 'darwin')
+          window().setTitleBarOverlay(titleBarColors(dark));
+      },
+      getAppInfo: () => ({
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        platform: process.platform,
+      }),
+      checkEmbeddingsHardware,
+    },
+  });
+
+  for (const [channel, handler] of requestHandlers(handlers)) {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      const owner = window();
+      if (
+        event.sender !== owner.webContents ||
+        event.senderFrame !== owner.webContents.mainFrame
+      ) {
+        throw new Error('Untrusted Ziegel IPC sender.');
+      }
+      return handler(...args);
+    });
   }
 }

@@ -32,7 +32,7 @@
     paneIndex,
     paneCount,
   }: { pane: Pane; paneIndex: number; paneCount: number } = $props();
-  let focused = $derived(workbench.focusedPaneId === pane.id);
+  let focused = $derived(workbench.layout.focusedPaneId === pane.id);
   let strip: HTMLDivElement;
   let stripWidth = $state(0);
   let tabsWidth = $state(0);
@@ -53,7 +53,7 @@
   };
 
   let openFilePaths = $derived(
-    workbench.allTabs
+    workbench.layout.allTabs
       .filter(
         (tab): tab is Extract<OpenTab, { filePath: string }> =>
           'filePath' in tab,
@@ -63,11 +63,11 @@
   let disambiguated = $derived(disambiguateTabPaths(openFilePaths));
 
   $effect(() => {
-    if (!workbench.draggedTab) dropIndex = null;
+    if (!workbench.layout.draggedTab) dropIndex = null;
   });
 
   function labelParts(tab: OpenTab): { dir: string; text: string } {
-    const snapshot = workbench.snapshot;
+    const snapshot = workbench.project.snapshot;
     if ('sourceId' in tab) {
       return {
         dir: '',
@@ -138,19 +138,19 @@
               : index + 1;
     const id = pane.tabs[next]?.id;
     if (!id) return;
-    workbench.activate(pane.id, id);
+    workbench.layout.activate(pane.id, id);
     document.getElementById(`tab-${id}`)?.focus();
   }
 
   function isTabDrag(event: DragEvent) {
     return (
-      Boolean(workbench.draggedTab) &&
+      Boolean(workbench.layout.draggedTab) &&
       (event.dataTransfer?.types.includes(TAB_DRAG_MIME) ?? true)
     );
   }
 
   function isNoopDropIndex(candidate: number) {
-    const draggedId = workbench.draggedTab;
+    const draggedId = workbench.layout.draggedTab;
     if (!draggedId) return true;
     const sameIndex = pane.tabs.findIndex((tab) => tab.id === draggedId);
     return (
@@ -189,31 +189,31 @@
     event.preventDefault();
     const payload = event.dataTransfer?.getData(TAB_DRAG_MIME);
     const draggedId =
-      payload && payload === workbench.draggedTab ? payload : null;
+      payload && payload === workbench.layout.draggedTab ? payload : null;
     const targetIndex = dropIndex;
     const noop = targetIndex === null || isNoopDropIndex(targetIndex);
     dropIndex = null;
-    workbench.draggedTab = null;
+    workbench.layout.draggedTab = null;
     if (draggedId && targetIndex !== null && !noop) {
-      workbench.moveTab(draggedId, pane.id, targetIndex);
+      workbench.layout.moveTab(draggedId, pane.id, targetIndex);
     }
   }
 
   function revealActionFor(tab: OpenTab): (() => void) | null {
     if (tab.kind === 'note') {
-      return () => void workbench.run(() => window.ziegel.notes.reveal(tab.notePath));
+      return () => void workbench.project.run(() => window.ziegel.notes.reveal(tab.notePath));
     }
     if (tab.kind === 'reader' || tab.kind === 'source') {
-      const source = workbench.snapshot?.project.sources.find(
+      const source = workbench.project.snapshot?.project.sources.find(
         ({ id }) => id === tab.sourceId,
       );
       if (!source?.attachment?.path) return null;
       return () =>
-        void workbench.run(() => window.ziegel.sources.revealAttachment(tab.sourceId));
+        void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId));
     }
     if ('filePath' in tab) {
       return () =>
-        void workbench.run(() => window.ziegel.typst.reveal(tab.filePath));
+        void workbench.project.run(() => window.ziegel.typst.reveal(tab.filePath));
     }
     return null;
   }
@@ -229,8 +229,8 @@
 
 <div
   role="presentation"
-  onfocusin={() => workbench.focusPane(pane.id)}
-  onpointerdown={() => workbench.focusPane(pane.id)}
+  onfocusin={() => workbench.layout.focusPane(pane.id)}
+  onpointerdown={() => workbench.layout.focusPane(pane.id)}
   class="chrome relative flex h-8.5 min-w-0 items-stretch bg-sidebar before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-sidebar-border"
 >
   <div
@@ -262,7 +262,7 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
-        {@const Icon = tab.kind === 'reader' && workbench.snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
+        {@const Icon = tab.kind === 'reader' && workbench.project.snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
         {@const parts = labelParts(tab)}
         {@const revealAction = revealActionFor(tab)}
         <ContextMenu.Root>
@@ -278,18 +278,18 @@
                 onauxclick={(event) => {
                   if (event.button === 1) {
                     event.preventDefault();
-                    workbench.closeTab(pane.id, tab.id);
+                    workbench.layout.closeTab(pane.id, tab.id);
                   }
                 }}
                 ondragstart={(event) => {
                   if (!event.dataTransfer) return;
                   event.dataTransfer.effectAllowed = 'move';
                   event.dataTransfer.setData(TAB_DRAG_MIME, tab.id);
-                  workbench.draggedTab = tab.id;
+                  workbench.layout.draggedTab = tab.id;
                 }}
                 ondragover={(event) => handleTabDragOver(event, index)}
                 ondragend={() => {
-                  workbench.draggedTab = null;
+                  workbench.layout.draggedTab = null;
                   dropIndex = null;
                 }}
                 class={[
@@ -297,7 +297,7 @@
                   active
                     ? 'bg-background text-foreground'
                     : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground',
-                  workbench.draggedTab === tab.id && 'opacity-50',
+                  workbench.layout.draggedTab === tab.id && 'opacity-50',
                 ]}
               >
                 {#if active}
@@ -327,8 +327,8 @@
                   tabindex={active ? 0 : -1}
                   title={titleFor(tab)}
                   class="flex h-full min-w-0 items-center gap-1.5 rounded-sm pr-1.5 pl-2.5 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
-                  onclick={() => workbench.activate(pane.id, tab.id)}
-                  ondblclick={() => workbench.activate(pane.id, tab.id, true)}
+                  onclick={() => workbench.layout.activate(pane.id, tab.id)}
+                  ondblclick={() => workbench.layout.activate(pane.id, tab.id, true)}
                   onkeydown={(event) => navigate(event, index)}
                 >
                   <Icon size={14} strokeWidth={1.75} class="shrink-0" />
@@ -346,7 +346,7 @@
                       !tab.dirty &&
                       'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
                   ]}
-                  onclick={() => workbench.closeTab(pane.id, tab.id)}
+                  onclick={() => workbench.layout.closeTab(pane.id, tab.id)}
                 >
                   {#if tab.dirty}
                     <span
@@ -368,7 +368,7 @@
             <ContextMenu.Content class={menuSurface}>
               <ContextMenu.Item
                 class={menuItem}
-                onSelect={() => workbench.closeTab(pane.id, tab.id)}
+                onSelect={() => workbench.layout.closeTab(pane.id, tab.id)}
               >
                 <span>Close</span>
                 {#if active && focused}
@@ -380,20 +380,20 @@
               <ContextMenu.Item
                 class={menuItem}
                 disabled={pane.tabs.length < 2}
-                onSelect={() => workbench.closeOthers(pane.id, tab.id)}
+                onSelect={() => workbench.layout.closeOthers(pane.id, tab.id)}
               >
                 Close other tabs
               </ContextMenu.Item>
               <ContextMenu.Item
                 class={menuItem}
                 disabled={index >= pane.tabs.length - 1}
-                onSelect={() => workbench.closeTabsToRight(pane.id, tab.id)}
+                onSelect={() => workbench.layout.closeTabsToRight(pane.id, tab.id)}
               >
                 Close tabs to the right
               </ContextMenu.Item>
               <ContextMenu.Item
                 class={menuItem}
-                onSelect={() => workbench.closeAllTabs(pane.id)}
+                onSelect={() => workbench.layout.closeAllTabs(pane.id)}
               >
                 Close all tabs
               </ContextMenu.Item>
@@ -401,7 +401,7 @@
               {#if tab.preview}
                 <ContextMenu.Item
                   class={menuItem}
-                  onSelect={() => workbench.pinTab(pane.id, tab.id)}
+                  onSelect={() => workbench.layout.pinTab(pane.id, tab.id)}
                 >
                   Keep open
                 </ContextMenu.Item>
@@ -410,9 +410,9 @@
                 <ContextMenu.Item
                   class={menuItem}
                   onSelect={() =>
-                    workbench.moveTab(
+                    workbench.layout.moveTab(
                       tab.id,
-                      workbench.panes[paneIndex - 1].id,
+                      workbench.layout.panes[paneIndex - 1].id,
                     )}
                 >
                   Move to pane left
@@ -422,9 +422,9 @@
                 <ContextMenu.Item
                   class={menuItem}
                   onSelect={() =>
-                    workbench.moveTab(
+                    workbench.layout.moveTab(
                       tab.id,
-                      workbench.panes[paneIndex + 1].id,
+                      workbench.layout.panes[paneIndex + 1].id,
                     )}
                 >
                   Move to pane right
@@ -432,9 +432,9 @@
               {/if}
               <ContextMenu.Item
                 class={menuItem}
-                disabled={!workbench.canSplit || pane.tabs.length <= 1}
+                disabled={!workbench.layout.canSplit || pane.tabs.length <= 1}
                 onSelect={() =>
-                  workbench.moveTabToNewPane(tab.id, pane.id, 'right')}
+                  workbench.layout.moveTabToNewPane(tab.id, pane.id, 'right')}
               >
                 Move to new pane right
               </ContextMenu.Item>
@@ -452,18 +452,18 @@
   </div>
   <div class="flex shrink-0 items-center gap-0.5 px-1 text-muted-foreground">
     <Tooltip
-      label={workbench.canSplit
+      label={workbench.layout.canSplit
         ? 'Split right'
         : 'Window too narrow for another pane'}
-      shortcut={workbench.canSplit ? formatShortcut('\\') : undefined}
+      shortcut={workbench.layout.canSplit ? formatShortcut('\\') : undefined}
     >
       {#snippet trigger(props)}
         <Button
           {...props}
           size="icon"
           aria-label="Split right"
-          disabled={!workbench.canSplit}
-          onclick={() => workbench.splitRight(pane.id)}
+          disabled={!workbench.layout.canSplit}
+          onclick={() => workbench.layout.splitRight(pane.id)}
         >
           <Columns2 size={14} strokeWidth={1.75} />
         </Button>
@@ -477,8 +477,8 @@
         {
           label: 'Split right',
           shortcut: formatShortcut('\\'),
-          disabled: !workbench.canSplit,
-          action: () => workbench.splitRight(pane.id),
+          disabled: !workbench.layout.canSplit,
+          action: () => workbench.layout.splitRight(pane.id),
         },
         ...(paneIndex > 0
           ? [
@@ -487,9 +487,9 @@
                 disabled: !pane.activeId,
                 action: () => {
                   if (pane.activeId)
-                    workbench.moveTab(
+                    workbench.layout.moveTab(
                       pane.activeId,
-                      workbench.panes[paneIndex - 1].id,
+                      workbench.layout.panes[paneIndex - 1].id,
                     );
                 },
               },
@@ -502,9 +502,9 @@
                 disabled: !pane.activeId,
                 action: () => {
                   if (pane.activeId)
-                    workbench.moveTab(
+                    workbench.layout.moveTab(
                       pane.activeId,
-                      workbench.panes[paneIndex + 1].id,
+                      workbench.layout.panes[paneIndex + 1].id,
                     );
                 },
               },
@@ -513,36 +513,36 @@
         {
           label: 'Move active tab to new pane',
           disabled:
-            !pane.activeId || !workbench.canSplit || pane.tabs.length <= 1,
+            !pane.activeId || !workbench.layout.canSplit || pane.tabs.length <= 1,
           action: () => {
             if (pane.activeId)
-              workbench.moveTabToNewPane(pane.activeId, pane.id, 'right');
+              workbench.layout.moveTabToNewPane(pane.activeId, pane.id, 'right');
           },
         },
         { separator: true },
         {
           label: 'Close other tabs',
           disabled: pane.tabs.length < 2,
-          action: () => workbench.closeOthers(pane.id),
+          action: () => workbench.layout.closeOthers(pane.id),
         },
         {
           label: 'Close all tabs',
           disabled: pane.tabs.length === 0,
-          action: () => workbench.closeAllTabs(pane.id),
+          action: () => workbench.layout.closeAllTabs(pane.id),
         },
         { separator: true },
         ...(paneCount > 1
           ? [
               {
                 label: 'Equalize pane widths',
-                action: () => workbench.equalizePanes(),
+                action: () => workbench.layout.equalizePanes(),
               },
             ]
           : []),
         {
           label: 'Close pane',
           disabled: paneCount <= 1,
-          action: () => workbench.closePane(pane.id),
+          action: () => workbench.layout.closePane(pane.id),
         },
       ]}
     >

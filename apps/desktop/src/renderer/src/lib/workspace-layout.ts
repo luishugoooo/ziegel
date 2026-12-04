@@ -14,7 +14,12 @@ export type Tab =
   | { kind: 'library' }
   | { kind: 'graph' };
 
-export type OpenTab = Tab & { id: string; preview: boolean; dirty: boolean };
+export type OpenTab = Tab & {
+  id: string;
+  instanceId: string;
+  preview: boolean;
+  dirty: boolean;
+};
 
 export interface Pane {
   id: PaneId;
@@ -364,7 +369,9 @@ function storageKey(projectId: string) {
 function persistPane(pane: Pane): PersistedPane {
   return {
     id: pane.id,
-    tabs: pane.tabs.map(({ id: _id, dirty: _dirty, ...tab }) => tab),
+    tabs: pane.tabs.map(
+      ({ id: _id, instanceId: _instanceId, dirty: _dirty, ...tab }) => tab,
+    ),
     activeId: pane.activeId,
     weight: pane.weight,
   };
@@ -444,6 +451,7 @@ export function loadWorkspaceLayout(
           tabs.push({
             ...tab,
             id,
+            instanceId: crypto.randomUUID(),
             preview: entry.preview === true,
             dirty: false,
           });

@@ -4,6 +4,7 @@ import { basename, dirname, extname, join, posix } from 'node:path';
 import {
   buildSourceLink,
   createSourceNoteTemplate,
+  formatHighlightEmbed,
   type HighlightInsertionOrder,
   type NoteSummary,
   type ProjectData,
@@ -11,6 +12,7 @@ import {
   removeHighlightFromMarkdown,
   type SourceHighlight,
   type SourceItem,
+  scanHighlightEmbeds,
   shouldSyncHighlightToNote,
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
@@ -40,6 +42,16 @@ import {
   safeFilenameStem,
 } from './project-store';
 import { validateHighlight } from './source-service';
+
+function withoutHighlightEmbeds(markdown: string) {
+  const segments: string[] = [];
+  let from = 0;
+  for (const { start, end } of scanHighlightEmbeds(markdown)) {
+    segments.push(markdown.slice(from, start), ' '.repeat(end - start));
+    from = end;
+  }
+  return segments.join('') + markdown.slice(from);
+}
 
 export async function listFiles(
   root: string,
@@ -145,7 +157,7 @@ export class NoteService {
       const text = content ?? (await readFile(absolute, 'utf8'));
       cached = {
         mtimeMs: info?.mtimeMs ?? Date.now(),
-        ...noteLinkSummary(text),
+        ...noteLinkSummary(withoutHighlightEmbeds(text)),
         title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
         updatedAt: (info?.mtime ?? new Date()).toISOString(),
       };
@@ -366,7 +378,7 @@ export class NoteService {
       } = edit(source);
       const syncToNote = shouldSyncHighlightToNote(highlight);
       const targetNote =
-        source.notePath || (!removed && syncToNote)
+        (removed && source.notePath) || (insertInNote && syncToNote)
           ? await this.resolveLinkedNotePath(project, data, source)
           : undefined;
       const previous = targetNote
@@ -381,17 +393,15 @@ export class NoteService {
           content = removeHighlightFromMarkdown(previous, highlight.id);
           noteTouched = content !== previous;
         }
-      } else if (syncToNote && targetNote) {
+      } else if (insertInNote && syncToNote && targetNote) {
         noteCreated = previous === undefined;
-        if (insertInNote || noteCreated)
-          insertionOrder = await this.commands.highlightInsertionOrder();
+        insertionOrder = await this.commands.highlightInsertionOrder();
         let nextContent = previous ?? createSourceNoteTemplate(source);
         nextContent = upsertHighlightInMarkdown(
           nextContent,
           source,
           highlight,
           {
-            onlyIfPresent: !insertInNote && !noteCreated,
             insertionOrder,
           },
         );
@@ -416,11 +426,6 @@ export class NoteService {
         noteTouched = content !== previous || noteCreated;
         source.notePath = targetNote.relative;
         delete data.noteCollectionIds[targetNote.relative];
-      } else if (previous !== undefined) {
-        content = upsertHighlightInMarkdown(previous, source, highlight, {
-          onlyIfPresent: true,
-        });
-        noteTouched = content !== previous;
       }
       source.updatedAt = now();
       const files =
@@ -838,23 +843,25 @@ export async function planMergedNotes(
     duplicate,
     target,
   );
-  body = body
-    .replace(/<!-- (\/?ziegel:hl:)([^\s]+) -->/g, (match, marker, id) =>
-      highlightIds.has(id)
-        ? `<!-- ${marker}${highlightIds.get(id)} -->`
-        : match,
-    )
-    .replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
-      const parsed = parseZiegelUrl(link);
-      if (parsed?.sourceId !== duplicate.id) return link;
-      return buildSourceLink(target.id, {
-        projectId: parsed.projectId,
-        page: parsed.page,
-        highlightId: parsed.highlightId
-          ? highlightIds.get(parsed.highlightId)
-          : undefined,
-      });
+  for (const embed of scanHighlightEmbeds(body).reverse()) {
+    const replacement = highlightIds.get(embed.id);
+    if (replacement && replacement !== embed.id)
+      body =
+        body.slice(0, embed.start) +
+        formatHighlightEmbed(replacement) +
+        body.slice(embed.end);
+  }
+  body = body.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
+    const parsed = parseZiegelUrl(link);
+    if (parsed?.sourceId !== duplicate.id) return link;
+    return buildSourceLink(target.id, {
+      projectId: parsed.projectId,
+      page: parsed.page,
+      highlightId: parsed.highlightId
+        ? highlightIds.get(parsed.highlightId)
+        : undefined,
     });
+  });
   const retained = { path: secondary, content: header + body, created: false };
   if (!primary || primary === secondary) return [retained];
 

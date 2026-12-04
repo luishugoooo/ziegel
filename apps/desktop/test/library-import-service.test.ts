@@ -175,11 +175,15 @@ describe('LibraryImportService', () => {
         join(active?.path as string, engine?.notePath as string),
         'utf8',
       );
-      expect(linkedNote).toContain('Engine weaves algebraic patterns.');
-      expect(linkedNote).toContain('Iconic quote');
+      const textHighlight = engine?.highlights.find((h) => h.text.trim());
+      expect(textHighlight?.text).toContain(
+        'Engine weaves algebraic patterns.',
+      );
+      expect(textHighlight?.annotation).toContain('Iconic quote');
+      expect(linkedNote).toContain(`![[hl:${textHighlight?.id}]]`);
       expect(linkedNote).toContain('Bernoulli numbers');
       // Freehand ink without text/comment stays out of linked note
-      expect(linkedNote.match(/<!-- ziegel:hl:/g)?.length).toBe(1);
+      expect(linkedNote.match(/!\[\[hl:[^\]]+\]\]/g)?.length).toBe(1);
 
       // Standalone Zotero notes import unfiled (never assigned citation collections).
       const standaloneNotes = active?.notes.filter((n) => !n.sourceId) ?? [];

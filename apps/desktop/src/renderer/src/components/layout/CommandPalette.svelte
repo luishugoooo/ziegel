@@ -42,7 +42,7 @@
     quickOpen?: boolean;
     commands: PaletteCommand[];
   } = $props();
-  let snapshot = $derived(workbench.snapshot);
+  let snapshot = $derived(workbench.project.snapshot);
   let projectId = $derived(snapshot?.project.meta.id);
   let search = $state("");
   let selectedValue = $state("");
@@ -132,7 +132,7 @@
   let projects = $derived(
     quickOpen || actionsOnly || prefix
       ? []
-      : workbench.recentProjects.filter(
+      : workbench.project.recentProjects.filter(
           (entry) =>
             entry.id !== projectId &&
             matches(words, `${entry.name} ${entry.path}`),
@@ -367,7 +367,7 @@
 
   function openHit(hit: SemanticSearchHit & { y?: number; lexicalIds?: string[] }) {
     if (hit.notePath) {
-      workbench.openTab(
+      workbench.layout.openTab(
         { kind: "note", notePath: hit.notePath },
         { preview: true },
       );
@@ -388,7 +388,7 @@
           },
           { preview: true },
         );
-      else if (source) workbench.openSource(source, { preview: true });
+      else if (source) workbench.sources.openSource(source, { preview: true });
     }
   }
 
@@ -578,7 +578,7 @@
               onSelect={() =>
                 void choose(
                   () =>
-                    void workbench.changeProject(() =>
+                    void workbench.project.changeProject(() =>
                       window.ziegel.projects.openRecent(entry.id),
                     ),
                 )}
@@ -627,7 +627,7 @@
             <Command.Item
               value={`source:${source.id}`}
               class={row}
-              onSelect={() => void choose(() => workbench.openSource(source))}
+              onSelect={() => void choose(() => workbench.sources.openSource(source))}
             >
               <SourceIcon {source} size={14} strokeWidth={1.75} />
               <span class="min-w-0 flex-1 truncate">{source.title}</span>
@@ -658,7 +658,7 @@
               class={row}
               onSelect={() =>
                 void choose(() =>
-                  workbench.openTab({ kind: "note", notePath: note.path }),
+                  workbench.layout.openTab({ kind: "note", notePath: note.path }),
                 )}
             >
               <NotebookText size={14} strokeWidth={1.75} class={iconClass} />
@@ -678,7 +678,7 @@
               class={row}
               onSelect={() =>
                 void choose(() =>
-                  workbench.openTab({ kind: "typst", filePath: file.path }),
+                  workbench.layout.openTab({ kind: "typst", filePath: file.path }),
                 )}
             >
               <FileCode2 size={14} strokeWidth={1.75} class={iconClass} />

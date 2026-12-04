@@ -1070,14 +1070,12 @@ test('section text extends the highlight link without changing Markdown updates'
   };
   const withSection = { ...highlight, section: ' Methods\n [Analysis] ' };
   const link = '[p. 2](ziegel://source/paper?hl=h)';
-  expect(formatHighlightBlock(highlight)).toBe(
-    `<!-- ziegel:hl:h -->\n> A quotation\n\n${link}\n<!-- /ziegel:hl:h -->`,
-  );
+  expect(formatHighlightBlock(highlight)).toBe(`> A quotation\n\n${link}`);
   expect(formatHighlightBlock({ ...highlight, section: ' ' })).toBe(
     formatHighlightBlock(highlight),
   );
   expect(formatHighlightBlock(withSection)).toContain(
-    `${link} · Methods \\[Analysis\\]\n`,
+    `${link} · Methods \\[Analysis\\]`,
   );
   const note = '# Note\n\n## Highlights\n\n## Discussion\n';
   const original = upsertHighlightInMarkdown(note, source('paper'), highlight);
@@ -1086,12 +1084,7 @@ test('section text extends the highlight link without changing Markdown updates'
     source('paper'),
     withSection,
   );
-  expect(updated).toBe(
-    original.replace(
-      formatHighlightBlock(highlight),
-      formatHighlightBlock(withSection),
-    ),
-  );
+  expect(updated).toBe(original);
   expect(removeHighlightFromMarkdown(updated, 'h')).toBe(note);
 });
 

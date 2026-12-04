@@ -53,3 +53,11 @@ export function savePreferences(patch: Record<string, unknown>) {
     ...patch,
   });
 }
+
+export function readStorageString(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}

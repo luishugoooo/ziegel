@@ -139,8 +139,8 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     color: 'amber',
   });
   const original = await manager.readNote(relative);
-  expect(original).toContain('> A result worth keeping');
-  expect(original).toContain(`ziegel://source/${source.id}?hl=${highlight.id}`);
+  expect(original).toContain(`![[hl:${highlight.id}]]`);
+  expect(original).not.toContain('A result worth keeping');
   expect((await manager.listNotes())[0]).toMatchObject({
     path: relative,
     sourceId: source.id,
@@ -150,19 +150,23 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     relative,
     `${original}\n## Analysis\n\nMy own interpretation.\n`,
   );
+  const beforeEdit = await manager.readNote(relative);
+  const beforeEvents = noteEvents.length;
   const annotated = await manager.updateHighlight(source.id, highlight.id, {
     text: 'A revised result',
     annotation: 'Compare with Figure 1.',
   });
   const updated = await manager.readNote(relative);
-  expect(updated).toContain('> A revised result');
-  expect(updated).toContain('Compare with Figure 1.');
-  expect(updated).not.toContain('A result worth keeping');
-  expect(updated).toContain('## Analysis\n\nMy own interpretation.');
+  expect(updated).toBe(beforeEdit);
+  expect(noteEvents).toHaveLength(beforeEvents);
+  expect(annotated).toMatchObject({
+    text: 'A revised result',
+    annotation: 'Compare with Figure 1.',
+  });
 
   await manager.deleteHighlight(source.id, highlight.id);
   const final = await manager.readNote(relative);
-  expect(final).not.toContain('ziegel:hl:');
+  expect(final).not.toContain('![[hl:');
   expect(final).toContain('## Analysis\n\nMy own interpretation.');
   expect(noteEvents.at(-1)).toMatchObject({ path: relative, content: final });
 
@@ -175,10 +179,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     updatedAt: restored.updatedAt,
   });
   const restoredNote = await manager.readNote(relative);
-  expect(restoredNote).toContain(
-    `ziegel://source/${source.id}?hl=${highlight.id}`,
-  );
-  expect(restoredNote).toContain('Compare with Figure 1.');
+  expect(restoredNote).toContain(`![[hl:${highlight.id}]]`);
   expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
   await expect(
     manager.addHighlight(source.id, annotated, restored),
@@ -188,9 +189,52 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   await manager.updateHighlight(source.id, restored.id, {
     annotation: undefined,
   });
-  expect(await manager.readNote(relative)).not.toContain(
-    'Compare with Figure 1.',
-  );
+  expect(await manager.readNote(relative)).toBe(restoredNote);
+});
+
+test('copies highlight embeds to the new source identity and keeps fenced examples literal', async () => {
+  const project = await manager.createProject(root, 'Research');
+  const localFilePath = join(scratch, 'copy.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({
+    title: 'Source annotation',
+    localFilePath,
+  });
+  const highlight = await manager.addHighlight(source.id, {
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+    },
+    text: 'Quoted result',
+    annotation: 'Note about the result',
+    color: 'amber',
+  });
+  const linked = await manager.ensureLinkedNote(source.id);
+  const example = `~~~markdown\n![[hl:${highlight.id}]]\n~~~\n`;
+  const body = await manager.readNote(linked.path);
+  await manager.writeNote(linked.path, `${body}\n${example}`);
+  await manager.createProject(join(scratch, 'copy-project'), 'Copy');
+  const {
+    copied: [copy],
+  } = await manager.copySourcesFromProject({
+    fromProjectId: project.project.meta.id,
+    sourceIds: [source.id],
+    includeNote: true,
+    includeHighlights: true,
+  });
+  expect(copy.highlights[0]).toMatchObject({
+    sourceId: copy.id,
+    text: highlight.text,
+    annotation: highlight.annotation,
+  });
+  expect(copy.highlights[0].id).not.toBe(highlight.id);
+  const note = await manager.readNote(copy.notePath ?? '');
+  expect(note).toContain(`![[hl:${copy.highlights[0].id}]]`);
+  expect(note).toEndWith(example);
+  expect(note).not.toContain('Quoted result');
+  expect((await manager.listNotes())[0].links ?? []).toEqual([]);
 });
 
 test('persists freehand highlights quietly and syncs them to notes only when annotated', async () => {
@@ -236,11 +280,8 @@ test('persists freehand highlights quietly and syncs them to notes only when ann
     strokes,
   );
   const note = await manager.readNote(relative);
-  expect(note).toContain(
-    `[p. 4](ziegel://source/${source.id}?hl=${freehand.id})`,
-  );
-  expect(note).toContain('Key derivation step');
-  expect(note).not.toContain('\n>\n');
+  expect(note).toContain(`![[hl:${freehand.id}]]`);
+  expect(note).not.toContain('Key derivation step');
 
   await manager.deleteHighlight(source.id, freehand.id);
   expect(await manager.readNote(relative)).not.toContain(freehand.id);

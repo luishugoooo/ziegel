@@ -17,6 +17,10 @@ export function shouldSyncHighlightToNote(
   return Boolean(highlight.text.trim() || highlight.annotation?.trim());
 }
 
+export function formatHighlightEmbed(id: string): string {
+  return `![[hl:${id}]]`;
+}
+
 export function formatHighlightBlock(highlight: SourceHighlight): string {
   const { id, sourceId, anchor, text, annotation, section } = highlight;
   const trimmedText = text.trim();
@@ -35,7 +39,7 @@ export function formatHighlightBlock(highlight: SourceHighlight): string {
     const label = trimmedSection ? inlineText(trimmedSection) : 'Webpage';
     meta = `[${label}](${href})`;
   }
-  const lines = [`<!-- ziegel:hl:${id} -->`];
+  const lines: string[] = [];
   if (trimmedText) {
     const quote = trimmedText
       .split(/\r\n?|\n/)
@@ -46,13 +50,8 @@ export function formatHighlightBlock(highlight: SourceHighlight): string {
     lines.push(meta);
   }
   if (annotation?.trim()) {
-    const safeAnnotation = annotation
-      .trim()
-      .replace(/\r\n?/g, '\n')
-      .replace(/^( {0,3})<(?=!-- \/?ziegel:hl:)/gm, '$1&lt;');
-    lines.push('', safeAnnotation);
+    lines.push('', annotation.trim().replace(/\r\n?/g, '\n'));
   }
-  lines.push(`<!-- /ziegel:hl:${id} -->`);
   return lines.join('\n');
 }
 
@@ -168,86 +167,70 @@ function anchorPosition(anchor: HighlightAnchor): [number, number, number] {
   return [anchor.page, y, x];
 }
 
-function inspectMarkdown(
-  markdown: string,
-  highlightId: string,
-  shouldInsertBefore?: (id: string) => boolean,
-): { block?: Span; insertion: number } {
-  const lines = [...markdown.matchAll(/[^\r\n]+(?:\r\n|\n|\r)?|\r\n|\n|\r/g)];
-  const closers = new Map<string, number>();
-  const blockEnds = new Map<number, number>();
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const marker = /^ {0,3}<!-- (\/?)ziegel:hl:(.*?) -->[ \t]*$/.exec(
-      lines[index][0].replace(/\r?\n$|\r$/, ''),
-    );
-    if (!marker) continue;
-    const [, isClose, id] = marker;
-    if (isClose) closers.set(id, index);
-    else {
-      const close = closers.get(id);
-      if (close !== undefined) {
-        blockEnds.set(index, close);
-        closers.delete(id);
-      }
-    }
-  }
+export interface HighlightEmbed extends Span {
+  id: string;
+}
 
+function* unfencedLines(markdown: string) {
   let fence: string | undefined;
-  let inHighlights = false;
-  let insertion: number | undefined;
-  let orderedInsertion: number | undefined;
-  for (let index = 0; index < lines.length; index++) {
-    const { 0: raw, index: start } = lines[index];
+  for (const { 0: raw, index: start } of markdown.matchAll(
+    /[^\r\n]+(?:\r\n|\n|\r)?|\r\n|\n|\r/g,
+  )) {
     const line = raw.replace(/\r?\n$|\r$/, '');
     const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim())
         fence = undefined;
-      continue;
-    }
-    if (delimiter) {
+    } else if (
+      delimiter &&
+      (!delimiter[1].startsWith('`') || !delimiter[2].includes('`'))
+    ) {
       fence = delimiter[1];
-      continue;
-    }
-
-    const open = /^ {0,3}<!-- ziegel:hl:(.*?) -->[ \t]*$/.exec(line);
-    const closeIndex = blockEnds.get(index);
-    if (open && typeof closeIndex === 'number' && closeIndex > index) {
-      if (open[1] === highlightId) {
-        const close = lines[closeIndex];
-        const end = close.index + close[0].replace(/\r?\n$|\r$/, '').length;
-        return { block: { start, end }, insertion: start };
-      }
-      if (
-        insertion === undefined &&
-        orderedInsertion === undefined &&
-        shouldInsertBefore?.(open[1])
-      ) {
-        orderedInsertion = start;
-      }
-      index = closeIndex;
-      continue;
-    }
-
-    const heading = /^ {0,3}(#{1,2})(?:[ \t]+(.*?)|[ \t]*)$/.exec(line);
-    if (heading) {
-      if (inHighlights) {
-        insertion = start;
-        inHighlights = false;
-      }
-      const label = heading[2]?.replace(/[ \t]+#+[ \t]*$/, '').trim();
-      if (
-        insertion === undefined &&
-        heading[1] === '##' &&
-        label?.toLowerCase() === 'highlights'
-      ) {
-        inHighlights = true;
-        // Prefer the dedicated section over any matching block before it.
-        orderedInsertion = undefined;
-      }
+    } else {
+      yield { line, start };
     }
   }
-  return { insertion: orderedInsertion ?? insertion ?? markdown.length };
+}
+
+export function scanHighlightEmbeds(markdown: string): HighlightEmbed[] {
+  const embeds: HighlightEmbed[] = [];
+  for (const { line, start } of unfencedLines(markdown)) {
+    const match = /^ {0,3}!\[\[hl:([^\s[\]]+)\]\][ \t]*$/.exec(line);
+    if (match) embeds.push({ id: match[1], start, end: start + line.length });
+  }
+  return embeds;
+}
+
+export function expandHighlightEmbedsForExport(
+  markdown: string,
+  highlightsById: ReadonlyMap<string, SourceHighlight>,
+): string {
+  const eol = markdown.match(/\r\n|\n|\r/)?.[0] ?? '\n';
+  const parts: string[] = [];
+  let start = 0;
+  for (const embed of scanHighlightEmbeds(markdown)) {
+    const highlight = highlightsById.get(embed.id);
+    if (!highlight) continue;
+    parts.push(
+      markdown.slice(start, embed.start),
+      formatHighlightBlock(highlight).replace(/\n/g, eol),
+    );
+    start = embed.end;
+  }
+  return parts.join('') + markdown.slice(start);
+}
+
+function highlightInsertionRange(markdown: string): Span {
+  let sectionStart: number | undefined;
+  for (const { line, start } of unfencedLines(markdown)) {
+    const heading = /^ {0,3}(#{1,2})(?:[ \t]+(.*?)|[ \t]*)$/.exec(line);
+    if (!heading) continue;
+    if (sectionStart !== undefined) return { start: sectionStart, end: start };
+    const label = heading[2]?.replace(/[ \t]+#+[ \t]*$/, '').trim();
+    if (heading[1] === '##' && label?.toLowerCase() === 'highlights')
+      sectionStart = start;
+  }
+  return { start: sectionStart ?? 0, end: markdown.length };
 }
 
 export function upsertHighlightInMarkdown(
@@ -265,22 +248,12 @@ export function highlightUpsertEdit(
   markdown: string,
   source: SourceItem,
   highlight: SourceHighlight,
-): HighlightMarkdownEdit;
-export function highlightUpsertEdit(
-  markdown: string,
-  source: SourceItem,
-  highlight: SourceHighlight,
-  options?: HighlightUpsertOptions,
-): HighlightMarkdownEdit | undefined;
-export function highlightUpsertEdit(
-  markdown: string,
-  source: SourceItem,
-  highlight: SourceHighlight,
   options?: HighlightUpsertOptions,
 ): HighlightMarkdownEdit | undefined {
+  if (options?.onlyIfPresent) return undefined;
   const note = markdown || createSourceNoteTemplate(source);
   let shouldInsertBefore: ((id: string) => boolean) | undefined;
-  if (options?.insertionOrder === 'source' && !options.onlyIfPresent) {
+  if (options?.insertionOrder === 'source') {
     const highlights = new Map(
       source.highlights.map((entry) => [entry.id, entry]),
     );
@@ -298,15 +271,18 @@ export function highlightUpsertEdit(
       return (otherPage - page || otherTop - top || otherLeft - left) > 0;
     };
   }
-  const { block, insertion } = inspectMarkdown(
-    note,
-    highlight.id,
-    shouldInsertBefore,
-  );
+  const embeds = scanHighlightEmbeds(note);
+  if (embeds.some(({ id }) => id === highlight.id)) return undefined;
+  const section = highlightInsertionRange(note);
+  const insertion =
+    embeds.find(
+      ({ id, start }) =>
+        start >= section.start &&
+        start < section.end &&
+        shouldInsertBefore?.(id),
+    )?.start ?? section.end;
   const eol = note.match(/\r\n|\n|\r/)?.[0] ?? '\n';
-  const formatted = formatHighlightBlock(highlight).replace(/\n/g, eol);
-  if (block) return { ...block, text: formatted };
-  if (options?.onlyIfPresent) return undefined;
+  const formatted = formatHighlightEmbed(highlight.id);
   const before = note.slice(0, insertion);
   const after = note.slice(insertion);
   const trailingBreaks =
@@ -340,12 +316,22 @@ export function highlightRemovalEdit(
   markdown: string,
   highlightId: string,
 ): HighlightMarkdownEdit | undefined {
-  const { block } = inspectMarkdown(markdown, highlightId);
+  const block = scanHighlightEmbeds(markdown).find(
+    ({ id }) => id === highlightId,
+  );
   if (!block) return undefined;
   const before = markdown.slice(0, block.start);
+  let start = block.start;
   let after = markdown.slice(block.end).replace(/^(?:\r\n|\n|\r)/, '');
   if (/(?:\r\n|\n|\r(?!\n))[ \t]*(?:\r\n|\n|\r)$/.test(before)) {
     after = after.replace(/^[ \t]*(?:\r\n|\n|\r)/, '');
   }
-  return { start: block.start, end: markdown.length - after.length, text: '' };
+  if (!after.trim()) {
+    const blankTail = /((?:\r\n|\r|\n))(?:[ \t]*(?:\r\n|\r|\n))+[ \t]*$/.exec(
+      before,
+    );
+    if (blankTail) start = blankTail.index + blankTail[1].length;
+    after = '';
+  }
+  return { start, end: markdown.length - after.length, text: '' };
 }

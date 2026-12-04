@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatHighlightBlock } from '@ziegel/shared';
+import { formatHighlightEmbed } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
   attachmentKindForPath,
@@ -193,14 +193,15 @@ test('highlight splicing preserves concurrent typing and uses the actual Markdow
   right.import(delta);
   expect(left.text.toString()).toBe(right.text.toString());
   expect(left.text.toString()).toContain(
-    `${formatHighlightBlock(highlight)}\n\n## Other`,
+    `${formatHighlightEmbed(highlight.id)}\n\n## Other`,
   );
   expect(left.text.toString()).toEndWith('Keep me and my edit');
+  const beforeEdit = left.versionVector();
   spliceHighlightInTextDoc(left, paper, {
     ...highlight,
     annotation: 'Updated',
   });
-  expect(left.text.toString().match(/<!-- ziegel:hl:/g)).toHaveLength(1);
+  expect(left.versionVector().compare(beforeEdit)).toBe(0);
   removeHighlightInTextDoc(left, highlight.id);
   expect(left.text.toString()).toBe(
     '# 📓\n\n## Highlights\n\n## Other\n\nKeep me and my edit',

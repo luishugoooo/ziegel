@@ -60,25 +60,3 @@ export function createNoteImageLoader(
     };
   };
 }
-
-export function mountNoteImages(
-  node: HTMLElement,
-  options: { html: string; load: NoteImageLoader },
-) {
-  let cleanups: (() => void)[] = [];
-  function update({ load }: typeof options) {
-    for (const cleanup of cleanups) cleanup();
-    cleanups = Array.from(
-      node.querySelectorAll<HTMLImageElement>('img[data-note-image]'),
-      (element) => load(element, element.dataset.noteImage ?? ''),
-    );
-  }
-  // Svelte applies the HTML before updating the action.
-  update(options);
-  return {
-    update,
-    destroy() {
-      for (const cleanup of cleanups) cleanup();
-    },
-  };
-}

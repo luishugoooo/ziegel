@@ -1,0 +1,282 @@
+import {
+  type AttachmentImportResult,
+  type DuplicateMatch,
+  LOCAL_READ_KEY,
+  type NoscoBibItem,
+  noscoBibItemToSourceFields,
+  type SourceItem,
+  WorkMatcherIndex,
+} from '@ziegel/shared';
+import type {
+  PdfFetchStatusEvent,
+  SyncAccount,
+  SyncStatus,
+} from '../../../../shared/ipc';
+import { setAutoReadSuppressed } from '../auto-read';
+import { chromeViewKey, readViewState } from '../view-state';
+import type { OpenTabOptions } from '../workspace-layout';
+import type { LayoutStore } from './layout.svelte';
+import type { ProjectStore } from './project.svelte';
+export interface AttachmentConflict {
+  path: string;
+  match: DuplicateMatch;
+  existingSource: SourceItem;
+  collectionId?: string;
+}
+
+export type ConflictAction = 'open' | 'upgrade' | 'separate' | 'skip';
+
+const chromeState = readViewState(chromeViewKey);
+
+export class SourcesStore {
+  constructor(
+    private readonly project: ProjectStore,
+    private readonly layout: LayoutStore,
+    private readonly sync: () => SyncStatus,
+    private readonly account: () => SyncAccount | null,
+  ) {}
+  pendingConflicts = $state<AttachmentConflict[]>([]);
+  resolvingConflict = $state(false);
+  pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
+  readOverrides = $state<
+    Record<string, { reader: string; sha?: string; suppressed: boolean }>
+  >({});
+  autoMarkAsRead = $state(chromeState.autoMarkAsRead === true);
+  openSource(source: SourceItem, options: OpenTabOptions = {}) {
+    return this.layout.openTab(
+      { kind: source.attachment ? 'reader' : 'source', sourceId: source.id },
+      options,
+    );
+  }
+
+  private acceptAttachmentImports(
+    results: AttachmentImportResult[],
+    collectionId?: string,
+    openSingle = true,
+  ) {
+    let imported = 0;
+    for (const result of results) {
+      if (result.status === 'conflict') {
+        this.pendingConflicts.push({
+          path: result.localFilePath,
+          match: result.match,
+          existingSource: result.existingSource,
+          collectionId,
+        });
+      } else {
+        if (result.status === 'imported') imported++;
+        else
+          this.project.notify(
+            `Attached file to ${result.source.title}`,
+            'success',
+          );
+        if (openSingle && results.length === 1) this.openSource(result.source);
+      }
+    }
+    if (imported > 1)
+      this.project.notify(`Imported ${imported} files`, 'success');
+  }
+
+  async importFilePaths(
+    paths: string[],
+    options?: { collectionId?: string; openSingle?: boolean },
+  ) {
+    if (!paths.length || !this.project.snapshot || this.project.loading) return;
+    const generation = this.project.generation;
+    await this.project.run(async () => {
+      const results = await window.ziegel.sources.importFilePaths(paths, {
+        collectionId: options?.collectionId,
+      });
+      if (generation === this.project.generation)
+        this.acceptAttachmentImports(
+          results,
+          options?.collectionId,
+          paths.length === 1 && options?.openSingle !== false,
+        );
+    });
+  }
+
+  async importFilesDialog(collectionId?: string) {
+    if (!this.project.snapshot || this.project.loading) return;
+    const generation = this.project.generation;
+    await this.project.run(async () => {
+      const results = await window.ziegel.sources.importFiles(collectionId);
+      if (generation === this.project.generation)
+        this.acceptAttachmentImports(results, collectionId);
+    });
+  }
+
+  async resolveConflict(action: ConflictAction) {
+    const conflict = this.pendingConflicts[0];
+    if (!conflict || this.resolvingConflict) return;
+    if (action === 'skip' || action === 'open') {
+      if (action === 'open')
+        this.openSource(
+          this.project.snapshot?.project.sources.find(
+            ({ id }) => id === conflict.existingSource.id,
+          ) ?? conflict.existingSource,
+        );
+      this.pendingConflicts.shift();
+      return;
+    }
+    const generation = this.project.generation;
+    this.resolvingConflict = true;
+    try {
+      const results = await this.project.run(() =>
+        window.ziegel.sources.importFilePaths(
+          [conflict.path],
+          action === 'upgrade'
+            ? { replaceSourceId: conflict.existingSource.id }
+            : { collectionId: conflict.collectionId, forceDuplicate: true },
+        ),
+      );
+      if (results && generation === this.project.generation) {
+        this.pendingConflicts.shift();
+        this.acceptAttachmentImports(results, conflict.collectionId);
+      }
+    } finally {
+      if (generation === this.project.generation)
+        this.resolvingConflict = false;
+    }
+  }
+
+  async addReferenceSource(bib: NoscoBibItem): Promise<SourceItem | null> {
+    const generation = this.project.generation;
+    const fields = noscoBibItemToSourceFields(
+      bib,
+      bib.raw_citation?.trim() || 'Untitled reference',
+    );
+    const added = await this.project.run(() =>
+      window.ziegel.sources.addReference(fields),
+    );
+    if (!added || generation !== this.project.generation) return null;
+    this.project.notify('Added reference to project', 'success');
+    return added;
+  }
+
+  async findPdf(sourceId: string) {
+    const projectId = this.project.snapshot?.project.meta.id;
+    if (!projectId) return;
+    const result = await this.project.run(() =>
+      window.ziegel.sources.findPdf(sourceId, projectId),
+    );
+    if (!result || result.projectId !== this.project.snapshot?.project.meta.id)
+      return;
+    this.pdfFetchStatus[sourceId] = result;
+    if (result.status === 'not_found') {
+      this.project.notify(
+        result.openUrl
+          ? 'No open-access PDF found — try Open in browser'
+          : 'No open-access PDF found',
+        'info',
+      );
+    } else if (result.status === 'error') {
+      this.project.notify(result.message ?? 'Could not find PDF', 'error');
+    }
+  }
+
+  async openSourceInBrowser(sourceId: string) {
+    const projectId = this.project.snapshot?.project.meta.id;
+    if (!projectId) return;
+    const opened = await this.project.run(() =>
+      window.ziegel.sources.openInBrowser(sourceId, projectId),
+    );
+    if (
+      opened === null &&
+      projectId === this.project.snapshot?.project.meta.id
+    ) {
+      this.project.notify('No DOI or URL available for this source.', 'info');
+    }
+  }
+
+  get readUserKey(): string | null {
+    if (this.sync().remoteProjectId) {
+      return this.account()?.user?.id ?? null;
+    }
+    return LOCAL_READ_KEY;
+  }
+
+  get canMarkSourceRead(): boolean {
+    if (this.sync().remoteProjectId && this.sync().role === 'viewer') {
+      return false;
+    }
+    return this.readUserKey !== null;
+  }
+
+  isSourceRead(source: Pick<SourceItem, 'readBy'>): boolean {
+    const readBy = source.readBy;
+    const key = this.readUserKey;
+    return Boolean(key && readBy?.includes(key));
+  }
+
+  async setSourceRead(
+    sourceId: string,
+    read: boolean,
+    options: { manual?: boolean } = {},
+  ): Promise<boolean> {
+    const snapshot = this.project.snapshot;
+    const source = snapshot?.project.sources.find(
+      (item) => item.id === sourceId,
+    );
+    const key = this.readUserKey;
+    if (!snapshot || !source || !key || !this.canMarkSourceRead) return false;
+    const manual = options.manual !== false;
+    if (manual) {
+      setAutoReadSuppressed(
+        snapshot.project.meta.id,
+        key,
+        sourceId,
+        source.attachment?.sha256,
+        !read,
+      );
+      this.readOverrides[sourceId] = {
+        reader: key,
+        sha: source.attachment?.sha256,
+        suppressed: !read,
+      };
+    }
+    if (this.isSourceRead(source) === read) return true;
+    if (manual) {
+      const updated = await this.project.run(() =>
+        window.ziegel.sources.setRead(sourceId, read),
+      );
+      return updated !== undefined;
+    }
+    try {
+      await window.ziegel.sources.setRead(sourceId, read);
+      return true;
+    } catch {
+      // Automatic background read tracking should stay quiet if read-only or unavailable.
+      return false;
+    }
+  }
+
+  reset() {
+    this.pendingConflicts = [];
+    this.resolvingConflict = false;
+    this.pdfFetchStatus = {};
+    this.readOverrides = {};
+  }
+
+  duplicateGroups = $derived.by(() => {
+    const index = new WorkMatcherIndex<string>();
+    const groups = new Map<string, Set<SourceItem>>();
+    for (const source of this.project.snapshot?.project.sources ?? []) {
+      const exact = index.exact(source).flatMap(({ matches }) => matches);
+      const matches = new Set(exact.length ? exact : index.fuzzy(source));
+      const group = new Set([source]);
+      for (const id of matches) {
+        for (const related of groups.get(id) ?? []) group.add(related);
+      }
+      for (const entry of group) groups.set(entry.id, group);
+      index.add(source.id, source);
+    }
+    return [...new Set(groups.values())]
+      .filter((group) => group.size > 1)
+      .map((group) => [...group]);
+  });
+
+  mergeSources(targetId: string, duplicateId: string) {
+    return window.ziegel.sources.merge(targetId, duplicateId);
+  }
+}

@@ -28,7 +28,7 @@
     openSyncJoin: () => void;
     setupActive?: boolean;
   } = $props();
-  let project = $derived(setupActive ? undefined : workbench.snapshot?.project.meta);
+  let project = $derived(setupActive ? undefined : workbench.project.snapshot?.project.meta);
   let syncStatus = $derived(syncStore.status);
   let syncLinked = $derived(Boolean(project && syncStatus.remoteProjectId));
   let syncDotClass = $derived(
@@ -60,22 +60,22 @@
           { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
         ]
       : [
-          ...workbench.recentProjects.map((entry): MenuEntry => ({
+          ...workbench.project.recentProjects.map((entry): MenuEntry => ({
             label: entry.name,
             icon: entry.id === project?.id ? Check : undefined,
-            disabled: workbench.loading,
-            action: () => { if (entry.id !== project?.id) void workbench.changeProject(() => window.ziegel.projects.openRecent(entry.id)); },
+            disabled: workbench.project.loading,
+            action: () => { if (entry.id !== project?.id) void workbench.project.changeProject(() => window.ziegel.projects.openRecent(entry.id)); },
           })),
           ...(workbench.remoteProjects.length
             ? [
-                ...(workbench.recentProjects.length ? [{ separator: true } as const] : []),
+                ...(workbench.project.recentProjects.length ? [{ separator: true } as const] : []),
                 ...workbench.remoteProjects.map((entry): MenuEntry => {
                   const billingPaused =
                     entry.syncAvailability === 'billing_paused';
                   return {
                     label: billingPaused ? `${entry.name} (paused)` : entry.name,
                     icon: Cloud,
-                    disabled: workbench.loading || billingPaused,
+                    disabled: workbench.project.loading || billingPaused,
                     action: () => {
                       void workbench.openRemoteProject(entry.id);
                     },
@@ -83,14 +83,14 @@
                 }),
               ]
             : []),
-          ...(workbench.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),
-          { label: 'New project…', action: newProject, disabled: workbench.loading },
-          { label: 'Open project…', action: openProject, disabled: workbench.loading },
-          { label: 'Import from Zotero…', action: importFromZotero, disabled: workbench.loading },
-          { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.loading },
-          ...(project ? [{ label: 'Share / Sync project…', action: openSyncShare, disabled: workbench.loading }] : []),
-          { label: 'Reveal folder', action: () => void workbench.run(() => window.ziegel.shell.revealProject()), disabled: !project },
-          ...(project ? [{ label: 'Close project', action: () => void workbench.closeProject(), disabled: workbench.loading }] : []),
+          ...(workbench.project.recentProjects.length || workbench.remoteProjects.length ? [{ separator: true } as const] : []),
+          { label: 'New project…', action: newProject, disabled: workbench.project.loading },
+          { label: 'Open project…', action: openProject, disabled: workbench.project.loading },
+          { label: 'Import from Zotero…', action: importFromZotero, disabled: workbench.project.loading },
+          { label: 'Join synced project…', action: openSyncJoin, disabled: workbench.project.loading },
+          ...(project ? [{ label: 'Share / Sync project…', action: openSyncShare, disabled: workbench.project.loading }] : []),
+          { label: 'Reveal folder', action: () => void workbench.project.run(() => window.ziegel.shell.revealProject()), disabled: !project },
+          ...(project ? [{ label: 'Close project', action: () => void workbench.project.closeProject(), disabled: workbench.project.loading }] : []),
           { separator: true },
           { label: 'Settings', action: openSettings, shortcut: formatShortcut(',') },
           { label: theme.dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => theme.toggle() },
@@ -102,7 +102,7 @@
   <div
     class="flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1 pl-1"
     class:pl-[76px]={isMac}
-    style:width={project && workbench.sidebarOpen ? `${workbench.sidebarWidth}px` : undefined}
+    style:width={project && workbench.layout.sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
   >
     <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">
       {#snippet trigger()}
@@ -112,9 +112,9 @@
       {/snippet}
     </DropdownMenu>
     {#if project}
-      <Tooltip label={workbench.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('B')}>
+      <Tooltip label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('B')}>
         {#snippet trigger(props)}
-          <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.sidebarOpen} onclick={() => { workbench.sidebarOpen = !workbench.sidebarOpen; }}>
+          <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.layout.sidebarOpen} onclick={() => { workbench.layout.sidebarOpen = !workbench.layout.sidebarOpen; }}>
             <PanelLeft size={16} strokeWidth={1.75} />
           </Button>
         {/snippet}

@@ -157,7 +157,7 @@ export function createHighlightController(options: {
   }
 
   function pin(id: string) {
-    workbench.pinOpenTab({ kind: 'reader', sourceId: id });
+    workbench.layout.pinOpenTab({ kind: 'reader', sourceId: id });
   }
 
   async function save(selected: HighlightColor, comment?: string) {

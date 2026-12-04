@@ -5,17 +5,16 @@
   import { untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
   import { ArrowDown, ArrowUp, BookOpen, Globe, NotebookText, Pencil } from 'lucide-svelte';
-  import { startNativeFileDrag } from '../../lib/native-drag';
+  import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
   import { formatAuthorName } from '@ziegel/shared';
   import { collectionOptions, matchesSource } from '../../lib/sources';
-  import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
+  import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
   import SourceIcon from './SourceIcon.svelte';
 
-  let { deleteSource }: { deleteSource: (source: SourceItem) => void } = $props();
 
   const columns = [{ key: 'title', label: 'Title' }, { key: 'author', label: 'Author' }, { key: 'year', label: 'Year' }] as const;
   type SortKey = typeof columns[number]['key'];
@@ -28,12 +27,12 @@
 
   let query = $state('');
   let collection = $state('');
-  const sortKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'library-sort'));
+  const sortKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'library-sort'));
   const savedSort = readViewState(sortKey);
   let sort = $state<SortKey>(columns.find(({ key }) => key === savedSort.sort)?.key ?? 'title');
   let descending = $state(savedSort.descending === true);
-  let options = $derived(collectionOptions(workbench.snapshot?.project.collections ?? [], 'All collections'));
-  let rows = $derived((workbench.snapshot?.project.sources ?? [])
+  let options = $derived(collectionOptions(workbench.project.snapshot?.project.collections ?? [], 'All collections'));
+  let rows = $derived((workbench.project.snapshot?.project.sources ?? [])
     .filter((source) => (!collection || source.collectionIds.includes(collection)) && matchesSource(source, query))
     .map((source) => ({
       source,
@@ -104,37 +103,27 @@
                   {...props}
                   draggable="true"
                   class="h-6.5 border-b hover:bg-accent/60"
-                  ondragstart={(event) => {
-                    if (event.dataTransfer) {
-                      event.dataTransfer.effectAllowed = 'copy';
-                      event.dataTransfer.setData('application/x-ziegel-source', row.source.id);
-                    }
-                    if (row.source.attachment?.path) {
-                      startNativeFileDrag(event, { kind: 'source', sourceId: row.source.id }, {
-                        onError: (error) => workbench.notify(errorMessage(error), 'error'),
-                      });
-                    }
-                  }}
+                  ondragstart={(event) => startSourceDrag(event, row.source)}
                   ondblclick={(event) => {
                     if (event.altKey) return;
                     if ((event.target as HTMLElement | null)?.closest('[data-row-actions], [data-row-title]')) return;
-                    workbench.openTab({ kind: 'source', sourceId: row.source.id });
+                    workbench.layout.openTab({ kind: 'source', sourceId: row.source.id });
                   }}
                 >
                   <td class="px-2">
                     <button
                       data-row-title
                       class="flex w-full min-w-0 items-center gap-1.5 rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60"
-                      title={workbench.isSourceRead(row.source) ? `${row.title} (Read)` : row.title}
+                      title={workbench.sources.isSourceRead(row.source) ? `${row.title} (Read)` : row.title}
                       onclick={(event) => {
                         if (event.altKey) {
-                          workbench.openSource(row.source, { target: 'sibling' });
+                          workbench.sources.openSource(row.source, { target: 'sibling' });
                         } else if (event.detail <= 1) {
-                          workbench.openSource(row.source, { preview: true });
+                          workbench.sources.openSource(row.source, { preview: true });
                         }
                       }}
                       ondblclick={(event) => {
-                        if (!event.altKey) workbench.openSource(row.source);
+                        if (!event.altKey) workbench.sources.openSource(row.source);
                       }}
                     >
                       <SourceIcon source={row.source} size={14} strokeWidth={1.75} />
@@ -145,9 +134,9 @@
                   <td class="truncate px-2 text-xs text-muted-foreground tabular-nums">{row.year}</td>
                   <td>
                     <div class="flex items-center gap-0.5" data-row-actions>
-                      <Button size="compact" title={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} aria-label={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} disabled={!row.source.attachment?.path} onclick={() => workbench.openTab({ kind: 'reader', sourceId: row.source.id })}>{#if row.source.attachment?.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if}</Button>
+                      <Button size="compact" title={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} aria-label={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} disabled={!row.source.attachment?.path} onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: row.source.id })}>{#if row.source.attachment?.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if}</Button>
                       <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
-                      <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
+                      <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.layout.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
                     </div>
                   </td>
                 </tr>
@@ -155,16 +144,9 @@
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Content class={menuSurface}>
-                <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => workbench.openTab({ kind: 'reader', sourceId: row.source.id })}>{row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'}</ContextMenu.Item>
-                <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab({ kind: 'source', sourceId: row.source.id })}>Edit metadata</ContextMenu.Item>
-                <ContextMenu.Item class={menuItem} onSelect={() => void workbench.openLinkedNote(row.source.id)}>Open linked note</ContextMenu.Item>
-                {#if workbench.canMarkSourceRead}
-                  {@const rowRead = workbench.isSourceRead(row.source)}
-                  <ContextMenu.Item class={menuItem} onSelect={() => void workbench.setSourceRead(row.source.id, !rowRead)}>{rowRead ? 'Mark as unread' : 'Mark as read'}</ContextMenu.Item>
-                {/if}
-                <ContextMenu.Item class={menuItem} disabled={!row.source.attachment?.path} onSelect={() => void workbench.run(() => window.ziegel.sources.revealAttachment(row.source.id))}>Reveal in folder</ContextMenu.Item>
-                <ContextMenu.Separator class="my-1 h-px bg-border" />
-                <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteSource(row.source)}>Delete source…</ContextMenu.Item>
+                {#each sourceContextActions(row.source) as item}
+                  <ContextMenu.Item class={cn(menuItem, item.destructive && 'text-destructive')} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
+                {/each}
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>

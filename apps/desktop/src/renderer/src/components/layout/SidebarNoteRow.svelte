@@ -3,6 +3,7 @@
   import { ContextMenu } from 'bits-ui';
   import { ChevronRight, NotebookText } from 'lucide-svelte';
   import { startNativeFileDrag } from '../../lib/native-drag';
+  import { renameNote, deleteNote } from '../../lib/stores/modals.svelte';
   import { collectionPath } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
@@ -11,23 +12,19 @@
     note,
     level,
     collectionId,
-    renameNote,
-    deleteNote,
   }: {
     note: NoteSummary;
     level: number;
     collectionId?: string;
-    renameNote: (note: NoteSummary) => void;
-    deleteNote: (note: NoteSummary) => void;
   } = $props();
 
   let tab = $derived({ kind: 'note' as const, notePath: note.path });
   let selected = $derived(
-    workbench.activeTab?.kind === 'note' &&
-      workbench.activeTab.notePath === note.path,
+    workbench.layout.activeTab?.kind === 'note' &&
+      workbench.layout.activeTab.notePath === note.path,
   );
   let noteCollections = $derived(
-    workbench.snapshot?.project.noteCollections ?? [],
+    workbench.project.snapshot?.project.noteCollections ?? [],
   );
   let memberships = $derived(new Set(note.collectionIds));
   let availableNoteCollections = $derived(
@@ -39,7 +36,7 @@
 
   function addToCollection(targetId: string) {
     if (note.collectionIds.includes(targetId)) return;
-    void workbench.run(() =>
+    void workbench.project.run(() =>
       window.ziegel.notes.updateCollections(note.path, [
         ...note.collectionIds,
         targetId,
@@ -50,7 +47,7 @@
   function removeFromCollection() {
     if (!collectionId) return;
     const target = collectionId;
-    void workbench.run(() =>
+    void workbench.project.run(() =>
       window.ziegel.notes.updateCollections(
         note.path,
         note.collectionIds.filter((id) => id !== target),
@@ -74,13 +71,13 @@
         draggable="true"
         onclick={(event) => {
           if (event.altKey) {
-            workbench.openTab(tab, { target: 'sibling' });
+            workbench.layout.openTab(tab, { target: 'sibling' });
           } else if (event.detail <= 1) {
-            workbench.openTab(tab, { preview: true });
+            workbench.layout.openTab(tab, { preview: true });
           }
         }}
         ondblclick={(event) => {
-          if (!event.altKey) workbench.openTab(tab);
+          if (!event.altKey) workbench.layout.openTab(tab);
         }}
         ondragstart={(event) => {
           if (event.dataTransfer) {
@@ -88,7 +85,7 @@
             event.dataTransfer.setData('application/x-ziegel-note', note.path);
           }
           startNativeFileDrag(event, { kind: 'note', path: note.path }, {
-            onError: (error) => workbench.notify(errorMessage(error), 'error'),
+            onError: (error) => workbench.project.notify(errorMessage(error), 'error'),
           });
         }}
       >
@@ -105,7 +102,7 @@
     <ContextMenu.Content class={menuSurface}>
       <ContextMenu.Item
         class={menuItem}
-        onSelect={() => workbench.openTab(tab)}
+        onSelect={() => workbench.layout.openTab(tab)}
       >
         Open
       </ContextMenu.Item>
@@ -144,7 +141,7 @@
       <ContextMenu.Item
         class={menuItem}
         onSelect={() =>
-          void workbench.run(() => window.ziegel.notes.reveal(note.path))}
+          void workbench.project.run(() => window.ziegel.notes.reveal(note.path))}
       >
         Reveal in folder
       </ContextMenu.Item>

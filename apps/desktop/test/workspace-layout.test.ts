@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { TabHandles } from '../src/renderer/src/lib/stores/layout.svelte';
 import {
   computePaneWidths,
   computeRoundedPaneWidths,
@@ -333,6 +334,7 @@ describe('workspace-layout persistence', () => {
             kind: 'reader',
             sourceId: 'src-1',
             id: 'reader:src-1',
+            instanceId: 'original-reader:src-1',
             preview: false,
             dirty: false,
           },
@@ -347,6 +349,7 @@ describe('workspace-layout persistence', () => {
             kind: 'note',
             notePath: 'notes/a.md',
             id: 'note:notes/a.md',
+            instanceId: 'original-note:notes/a.md',
             preview: true,
             dirty: true,
           },
@@ -361,6 +364,7 @@ describe('workspace-layout persistence', () => {
             kind: 'typst',
             filePath: 'typst/main.typ',
             id: 'typst:typst/main.typ',
+            instanceId: 'original-typst:typst/main.typ',
             preview: false,
             dirty: false,
           },
@@ -380,6 +384,11 @@ describe('workspace-layout persistence', () => {
     expect(loaded?.panes[1].tabs[0].dirty).toBe(false);
     expect(loaded?.panes[2].activeId).toBe('typst:typst/main.typ');
     expect(loaded?.nextPaneSeq).toBe(4);
+    const ids = loaded?.panes.flatMap(({ tabs }) =>
+      tabs.map(({ instanceId }) => instanceId),
+    );
+    expect(new Set(ids).size).toBe(3);
+    expect(ids?.every((id) => !id.startsWith('original-'))).toBe(true);
   });
 
   test('preserves intentionally saved empty splits and their focus on reload', () => {
@@ -392,6 +401,7 @@ describe('workspace-layout persistence', () => {
             kind: 'note',
             notePath: 'notes/a.md',
             id: 'note:notes/a.md',
+            instanceId: 'original-note:notes/a.md',
             preview: false,
             dirty: false,
           },
@@ -425,6 +435,7 @@ describe('workspace-layout persistence', () => {
             kind: 'note',
             notePath: 'notes/a.md',
             id: 'note:notes/a.md',
+            instanceId: 'original-note:notes/a.md',
             preview: false,
             dirty: false,
           },
@@ -439,6 +450,7 @@ describe('workspace-layout persistence', () => {
             kind: 'note',
             notePath: 'notes/deleted.md',
             id: 'note:notes/deleted.md',
+            instanceId: 'original-note:notes/deleted.md',
             preview: false,
             dirty: false,
           },
@@ -453,6 +465,7 @@ describe('workspace-layout persistence', () => {
             kind: 'note',
             notePath: 'notes/a.md',
             id: 'note:notes/a.md',
+            instanceId: 'original-note:notes/a.md',
             preview: false,
             dirty: false,
           },
@@ -460,6 +473,7 @@ describe('workspace-layout persistence', () => {
             kind: 'typst',
             filePath: 'typst/chapter.typ',
             id: 'typst:typst/chapter.typ',
+            instanceId: 'original-typst:typst/chapter.typ',
             preview: false,
             dirty: false,
           },
@@ -483,4 +497,40 @@ describe('workspace-layout persistence', () => {
       5,
     );
   });
+});
+
+test('queued tab actions survive path changes and are dropped when a tab closes', () => {
+  const handles = new TabHandles();
+  const jumps: string[] = [];
+  handles.dispatch('note-instance', 'jump', {
+    kind: 'note',
+    highlightId: 'first',
+  });
+  handles.dispatch('note-instance', 'jump', {
+    kind: 'note',
+    highlightId: 'latest',
+  });
+  handles.dispatch('closed-instance', 'jump', {
+    kind: 'note',
+    highlightId: 'closed',
+  });
+  handles.retain(new Set(['note-instance']));
+  const handle = {
+    jump: (
+      target: Parameters<
+        NonNullable<
+          import('../src/renderer/src/lib/stores/layout.svelte').TabHandle['jump']
+        >
+      >[0],
+    ) => {
+      if (target.kind === 'note') jumps.push(target.highlightId);
+    },
+  };
+  const dispose = handles.register('note-instance', handle);
+  handles.register('closed-instance', handle);
+  expect(jumps).toEqual(['latest']);
+  const replacement = { ...handle };
+  handles.register('note-instance', replacement);
+  dispose();
+  expect(handles.get('note-instance')).toBe(replacement);
 });

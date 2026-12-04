@@ -24,7 +24,7 @@
     class?: string;
   } = $props();
 
-  let read = $derived(workbench.isSourceRead(source));
+  let read = $derived(workbench.sources.isSourceRead(source));
   let isGlobe = $derived(
     source.attachment?.kind === 'snapshot' ||
       (!source.attachment && source.type === 'webpage'),

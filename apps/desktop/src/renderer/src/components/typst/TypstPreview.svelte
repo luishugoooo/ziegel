@@ -42,9 +42,9 @@
   let percent = $state(100);
   let revision = $state(0);
   let startFailed = $state(false);
-  let failed = $derived(Boolean(workbench.typstErrorFor(filePath)));
+  let failed = $derived(Boolean(workbench.typst.typstErrorFor(filePath)));
   let iframeRevision = $state(0);
-  let status = $derived(workbench.typstPreviewStatus[filePath]);
+  let status = $derived(workbench.typst.previewStatus[filePath]);
   let needsReload = false;
 
   function resetView(url = '') {
@@ -59,9 +59,9 @@
   $effect(() => {
     const path = filePath;
     void revision;
-    const projectKey = untrack(() => workbench.projectKey);
+    const projectKey = untrack(() => workbench.project.projectKey);
     const session = `${projectKey}\0${path}`;
-    const isCurrentProject = () => workbench.projectKey === projectKey;
+    const isCurrentProject = () => workbench.project.projectKey === projectKey;
     let active = true;
     let started = false;
     const api = window.ziegel.typst;
@@ -75,7 +75,7 @@
       const result = await api.previewStart(path);
       if (active && isCurrentProject()) previewUrl = result.url;
     })().catch(() => {
-      if (active && isCurrentProject() && workbench.typstPreviewStatus[path]?.status !== 'ready') startFailed = true;
+      if (active && isCurrentProject() && workbench.typst.previewStatus[path]?.status !== 'ready') startFailed = true;
     });
     return () => {
       active = false;
@@ -137,7 +137,7 @@
 
   $effect(() => {
     if (!ready) return;
-    post({ type: 'scroll-sync', enabled: workbench.typstSyncScroll });
+    post({ type: 'scroll-sync', enabled: workbench.typst.typstSyncScroll });
   });
 
   function sendZoom(value: 'width' | number) {
@@ -213,8 +213,8 @@
       <button type="button" class={icon} title="Fit width" aria-label="Fit width" onclick={() => changeZoom('width')} disabled={!ready}><Scan size={14} /></button>
     </div>
     <div class="flex items-center justify-self-end gap-0.5">
-      <button type="button" class={icon} class:bg-accent={workbench.typstSyncScroll} class:text-primary={workbench.typstSyncScroll} aria-pressed={workbench.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typstSyncScroll = !workbench.typstSyncScroll; }}><Link2 size={14} /></button>
-      <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={workbench.typstExporting[filePath]} onclick={() => void workbench.exportTypst(filePath)}><Download size={14} /></button>
+      <button type="button" class={icon} class:bg-accent={workbench.typst.typstSyncScroll} class:text-primary={workbench.typst.typstSyncScroll} aria-pressed={workbench.typst.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typst.typstSyncScroll = !workbench.typst.typstSyncScroll; }}><Link2 size={14} /></button>
+      <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={workbench.typst.exporting[filePath]} onclick={() => void workbench.typst.exportTypst(filePath)}><Download size={14} /></button>
       <DropdownMenu label="Preview actions" title="Preview actions" align="end" items={[{ label: 'Restart preview', action: () => { revision++; } }]}>
         {#snippet trigger()}<Ellipsis size={14} />{/snippet}
       </DropdownMenu>

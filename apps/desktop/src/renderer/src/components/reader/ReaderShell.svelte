@@ -71,10 +71,10 @@
   let panel = $state(false);
   let tab = $state<Tab>('annotations');
   let findInput = $state<HTMLInputElement>();
-  const isRead = $derived(workbench.isSourceRead(source));
+  const isRead = $derived(workbench.sources.isSourceRead(source));
   const sourceId = $derived(source.id);
   const attachmentSha = $derived(source.attachment?.sha256 ?? '');
-  const activeProjectId = $derived(workbench.snapshot?.project.meta.id);
+  const activeProjectId = $derived(workbench.project.snapshot?.project.meta.id);
   const entries = $derived(annotations ?? controller.highlights);
   const tabs = $derived([
     { id: 'annotations' as const, label: 'Annotations', icon: Highlighter },
@@ -87,11 +87,12 @@
   $effect(() => {
     const id = sourceId;
     const projectId = activeProjectId;
-    const readerKey = workbench.readUserKey;
-    const enabled = workbench.autoMarkAsRead && workbench.canMarkSourceRead;
+    const readerKey = workbench.sources.readUserKey;
+    const enabled = workbench.sources.autoMarkAsRead && workbench.sources.canMarkSourceRead;
     const element = root;
-    void workbench.readOverrideSeq;
-    if (!enabled || isRead || !element || !projectId || !readerKey) return;
+    const override = workbench.sources.readOverrides[id];
+    const suppressed = override?.reader === readerKey && override?.sha === attachmentSha && override?.suppressed;
+    if (!enabled || isRead || suppressed || !element || !projectId || !readerKey) return;
     const config = tracking();
     if (!config) return;
     const { frame, ...options } = config;
@@ -104,10 +105,10 @@
       isActive: () =>
         document.visibilityState === 'visible' &&
         (document.hasFocus() || Boolean(frame?.hasFocus())) &&
-        workbench.focusedPane.activeId === `reader:${id}` &&
+        workbench.layout.focusedPane.activeId === `reader:${id}` &&
         !element.closest('[hidden]') && element.offsetParent !== null,
       sample: () => untrack(options.sample),
-      onMarkRead: () => workbench.setSourceRead(id, true, { manual: false }),
+      onMarkRead: () => workbench.sources.setSourceRead(id, true, { manual: false }),
     });
   });
 
@@ -118,8 +119,8 @@
 
   function toggleLinkedNote() {
     const noteId = source.notePath && `note:${source.notePath}`;
-    const sibling = noteId && workbench.panes.find(({ activeId }) => activeId === noteId);
-    if (sibling && linkedNoteOpen) void workbench.closeTab(sibling.id, noteId);
+    const sibling = noteId && workbench.layout.panes.find(({ activeId }) => activeId === noteId);
+    if (sibling && linkedNoteOpen) void workbench.layout.closeTab(sibling.id, noteId);
     else onOpenLinkedNote(source.id);
   }
 
@@ -145,7 +146,7 @@
 
   export function handleKey(event: KeyboardEvent, inFrame = false) {
     if (event.defaultPrevented || event.isComposing || root?.closest('[hidden]')) return;
-    if (!inFrame && workbench.focusedPane.activeId !== `reader:${source.id}`) return;
+    if (!inFrame && workbench.layout.focusedPane.activeId !== `reader:${source.id}`) return;
     const target = event.target as HTMLElement | null;
     if (!inFrame && target && target !== document.body && !root?.contains(target)) return;
     const key = event.key.toLowerCase();
@@ -205,11 +206,11 @@
       {/if}
       <button type="button" class={readerIcon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
       <button type="button" class={readerIcon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={toggleLinkedNote}><NotebookText size={14} /></button>
-      {#if workbench.canMarkSourceRead}
+      {#if workbench.sources.canMarkSourceRead}
         <button type="button" class={readerIcon} title={isRead ? 'Mark as unread' : 'Mark as read'}
           aria-label={isRead ? 'Mark as unread' : 'Mark as read'} aria-pressed={isRead}
           class:bg-accent={isRead} class:text-ziegel-success={isRead}
-          onclick={() => void workbench.setSourceRead(source.id, !isRead)}><CircleCheck size={14} /></button>
+          onclick={() => void workbench.sources.setSourceRead(source.id, !isRead)}><CircleCheck size={14} /></button>
       {/if}
       <DropdownMenu label="Reader options" title="Reader options" align="end" items={[
         { label: 'Highlight on select', icon: controller.autoHighlight ? Check : undefined, action: () => {
@@ -224,8 +225,8 @@
         })),
         { separator: true },
         ...options,
-        { label: 'Open externally', action: () => void workbench.run(() => window.ziegel.sources.openAttachmentExternal(source.id)) },
-        { label: 'Reveal in folder', action: () => void workbench.run(() => window.ziegel.sources.revealAttachment(source.id)) },
+        { label: 'Open externally', action: () => void workbench.project.run(() => window.ziegel.sources.openAttachmentExternal(source.id)) },
+        { label: 'Reveal in folder', action: () => void workbench.project.run(() => window.ziegel.sources.revealAttachment(source.id)) },
         { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
       ]}>
         {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}

@@ -394,33 +394,74 @@
   --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.note-prose .hl-block {
-  --hl: var(--hl-amber); /* set per data-color */
-  display: flow-root;
-  margin: 12px 0;
-  padding: 8px 32px 8px 14px;
-  border-left: 3px solid var(--hl);
-  border-radius: 0 6px 6px 0;
+.note-highlight-card {
+  position: relative;
+  --hl: var(--hl-amber);
+  border-block: 4px solid var(--background);
+  padding: 6px 30px 6px 10px;
+  border-inline-start: 3px solid var(--hl);
   background: color-mix(
     in oklab,
     var(--hl) var(--hl-tint-mix),
     var(--background)
   );
 }
-.note-prose .hl-block[data-color="ziegel"] {
-  --hl: var(--hl-ziegel);
+.note-highlight-options {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 6px;
+  font: 12px / 1.4 var(--font-sans);
 }
-.note-prose .hl-block[data-color="sage"] {
-  --hl: var(--hl-sage);
+.note-highlight-options summary {
+  list-style: none;
+  cursor: pointer;
+  padding-inline: 5px;
+  color: var(--muted-foreground);
 }
-.note-prose .hl-block[data-color="slate"] {
-  --hl: var(--hl-slate);
+.note-highlight-options > div {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 3;
+  display: grid;
+  min-width: max-content;
+  padding: 4px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--ziegel-shadow-popover);
 }
-.note-prose .hl-block[data-orphan] {
-  border-left-style: dashed;
-  border-left-color: var(--muted-foreground);
-  background: var(--muted);
-} /* highlight deleted in PDF */
+.note-highlight-options > :where(div) > button {
+  text-align: start;
+  padding: 3px 6px;
+}
+.note-highlight-options button:not(.hl-dot):hover {
+  background: var(--accent);
+}
+.note-highlight-swatches {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+}
+.note-highlight-card blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-highlight-card textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  resize: none;
+  padding-block: 3px;
+  outline-offset: 2px;
+}
+.note-highlight-card [hidden] {
+  display: none;
+}
+.note-highlight-missing {
+  --hl: var(--border);
+  color: var(--muted-foreground);
+}
 
 .page-link {
   font: 500 0.8125em / 1 var(--font-sans);
@@ -449,11 +490,6 @@
 .page-link:hover::after {
   opacity: 0.85;
 }
-.note-prose .hl-block .page-link {
-  font-size: 12px;
-  margin-left: -3px;
-}
-
 @layer base {
   :root {
     --ziegel-note-font: var(--font-serif);

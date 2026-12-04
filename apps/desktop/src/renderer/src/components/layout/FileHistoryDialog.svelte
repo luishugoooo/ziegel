@@ -173,7 +173,7 @@
         filePath,
         cloneFrontiers(selectedRevision.frontiers),
       );
-      workbench.notify(
+      workbench.project.notify(
         result.restored ? 'Revision restored' : 'File already matches this revision',
         result.restored ? 'success' : 'info',
       );

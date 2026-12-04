@@ -14,15 +14,13 @@
 
   interface Props {
     source: SourceItem;
-    jumpTarget?: (ReaderJumpLocation & { nonce: number }) | null;
-    onConsumeJumpTarget?: (nonce: number) => void;
     linkedNoteOpen?: boolean;
     onOpenLinkedNote: (id: string, highlightId?: string) => void;
     onOpenSourceInspector: (id: string) => void;
     onShortcut?: (event: KeyboardEvent) => void;
   }
 
-  let { source, jumpTarget, onConsumeJumpTarget, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onShortcut }: Props = $props();
+  let { source, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onShortcut }: Props = $props();
   type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; position?: { x: number; y: number }; nonce: number };
 
   let shell: ReturnType<typeof ReaderShell> | undefined;
@@ -42,7 +40,7 @@
 
   let manifest = $state.raw<ReaderManifest>();
   let content = $state.raw<ReaderSectionContent>();
-  const positionKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'reader', source.id, sha));
+  const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'reader', source.id, sha));
   const savedPosition = readViewState(positionKey);
   const savedSection = typeof savedPosition.sectionIndex === 'number' && Number.isSafeInteger(savedPosition.sectionIndex)
     ? Math.max(0, savedPosition.sectionIndex) : 0;
@@ -78,7 +76,7 @@
     isCurrent,
     clearSelection: () => frameDoc?.getSelection()?.removeAllRanges(),
     focusContent: () => frame?.focus({ preventScroll: true }),
-    notify: (message) => workbench.notify(message, 'error'),
+    notify: (message) => workbench.project.notify(message, 'error'),
   });
   const highlights = $derived(controller.highlights);
   const { dismiss } = controller;
@@ -388,12 +386,10 @@
     }
   });
 
-  $effect(() => {
-    const target = jumpTarget;
-    if (!target) return;
+  export function jump(target: ReaderJumpLocation) {
     const highlight = highlights.find(({ id }) => id === target.highlightId);
     if (highlight && !isCurrent(highlight)) {
-      workbench.notify('Original attachment changed; highlight location unavailable', 'info');
+      workbench.project.notify('Original attachment changed; highlight location unavailable', 'info');
     } else {
       const anchor = highlight?.anchor;
       navigate({
@@ -402,8 +398,7 @@
         highlightId: target.highlightId,
       });
     }
-    onConsumeJumpTarget?.(target.nonce);
-  });
+  }
 
   $effect(() => {
     const doc = frameDoc;
@@ -438,7 +433,7 @@
             ], { duration: 700, iterations: 2 });
           }
         }
-        if (!visibleMark && next.highlightId) workbench.notify('Highlight location unavailable', 'info');
+        if (!visibleMark && next.highlightId) workbench.project.notify('Highlight location unavailable', 'info');
       } else if (next.fragment) {
         (doc.getElementById(next.fragment) ?? doc.getElementsByName(next.fragment)[0])?.scrollIntoView({ block: 'start' });
       } else {
@@ -480,7 +475,7 @@
         hits = results;
         if (results.length) navigate({ sectionIndex: results[0].sectionIndex, hit: results[0] });
       }).catch(() => {
-        if (current) workbench.notify('Could not search this attachment.', 'error');
+        if (current) workbench.project.notify('Could not search this attachment.', 'error');
       }).finally(() => { if (current) searching = false; });
     }, 140);
     return () => { current = false; clearTimeout(timer); };
@@ -650,8 +645,8 @@
   }
 
   function focusPane() {
-    const pane = workbench.panes.find((item) => item.activeId === `reader:${sourceId}`);
-    if (pane) workbench.focusPane(pane.id);
+    const pane = workbench.layout.panes.find((item) => item.activeId === `reader:${sourceId}`);
+    if (pane) workbench.layout.focusPane(pane.id);
   }
 
   function frameAnchor(rect: DOMRectReadOnly): ReaderAnchor {
@@ -671,7 +666,7 @@
     try {
       const url = new URL(value);
       if (url.protocol === 'http:' || url.protocol === 'https:') {
-        void workbench.run(() => window.ziegel.shell.openExternal(url.href));
+        void workbench.project.run(() => window.ziegel.shell.openExternal(url.href));
       }
     } catch {
       // A malformed link has no destination.

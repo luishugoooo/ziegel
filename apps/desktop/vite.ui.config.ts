@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -6,10 +7,20 @@ import { defineConfig, type Plugin } from 'vite';
 const desktopDir = import.meta.dirname;
 const bootstrapPath = resolve(desktopDir, 'src/ui-harness/bootstrap.ts');
 const previewPagePath = resolve(desktopDir, 'src/ui-harness/preview-page.ts');
+const harnessServerPath = resolve(
+  desktopDir,
+  'src/ui-harness/harness-server.mts',
+);
 const VIRTUAL_BOOTSTRAP_URL = '/@ziegel-harness/bootstrap';
 const DEFAULT_PORT = 4179;
 
+interface HarnessMiddleware {
+  middleware(req: IncomingMessage, res: ServerResponse): void;
+  dispose(): Promise<void>;
+}
+
 function ziegelUiHarnessPlugin(): Plugin {
+  let harness: HarnessMiddleware | undefined;
   return {
     name: 'ziegel-ui-harness',
     apply: 'serve',
@@ -31,7 +42,13 @@ function ziegelUiHarnessPlugin(): Plugin {
           );
       },
     },
-    configureServer(server) {
+    async configureServer(server) {
+      const backend = (await server.ssrLoadModule(harnessServerPath)) as {
+        createHarnessMiddleware(): HarnessMiddleware;
+      };
+      harness = backend.createHarnessMiddleware();
+      server.middlewares.use('/__harness/api', harness.middleware);
+
       server.middlewares.use('/__harness/preview.html', (_req, res, next) => {
         void server
           .ssrLoadModule(previewPagePath)
@@ -45,6 +62,9 @@ function ziegelUiHarnessPlugin(): Plugin {
           })
           .catch(next);
       });
+    },
+    async closeServer() {
+      await harness?.dispose();
     },
   };
 }

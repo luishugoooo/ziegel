@@ -51,6 +51,7 @@ export function spliceHighlightInTextDoc(
   highlight: SourceHighlight,
   options?: HighlightUpsertOptions,
 ): void {
+  if (options?.onlyIfPresent) return;
   const edit = highlightUpsertEdit(
     doc.text.toString(),
     source,

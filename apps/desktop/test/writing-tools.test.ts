@@ -132,12 +132,9 @@ describe('prose extraction and Typst multi-file word count', () => {
       '',
       'Inline `teh_code` and $x + y$ are ignored.',
       '',
-      '<!-- ziegel:hl:hl-1 -->',
-      '> Verbatim PDF qoute with OCR typo.',
-      '[p. 12](ziegel://source/src-1?page=12&hl=hl-1)',
+      '![[hl:hl-1]]',
       '',
       'My own editable coment here.',
-      '<!-- /ziegel:hl:hl-1 -->',
     ].join('\n');
 
     const joined = extractMarkdownProseSpans(doc)
@@ -153,9 +150,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       'habermas1981',
       'writting',
       'teh_code',
-      'Verbatim PDF qoute',
-      'ziegel:hl',
-      'ziegel://source',
+      'hl-1',
     ]) {
       expect(joined).not.toContain(excluded);
     }

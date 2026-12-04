@@ -1,3 +1,4 @@
+import { scanHighlightEmbeds } from '@ziegel/shared';
 import {
   displayMathNode,
   inlineMathNode,
@@ -10,7 +11,6 @@ import {
   type TextSpan,
 } from '../../../shared/typst-analysis';
 import {
-  highlightBlocks,
   citations as markdownCitations,
   pageLinks as markdownPageLinks,
 } from '../components/notes/note-markdown';
@@ -72,10 +72,8 @@ export function extractMarkdownProseSpans(doc: string): TextSpan[] {
     },
   });
 
-  for (const block of highlightBlocks(doc)) {
-    excluded.push([block.start, block.metaEnd]);
-    excluded.push([block.bodyEnd, block.end]);
-  }
+  for (const { start, end } of scanHighlightEmbeds(doc))
+    excluded.push([start, end]);
 
   for (const span of spansOutside(doc, excluded)) {
     for (const m of span.text.matchAll(markdownPageLinks)) {

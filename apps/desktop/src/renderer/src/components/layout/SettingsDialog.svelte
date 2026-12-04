@@ -128,7 +128,7 @@
         const picked = action === 'browse' ? await api.pickProjectsDir() : null;
         if (action === 'browse' && !picked) return;
         projectsDir = await api.setProjectsDir(picked);
-        await workbench.refreshRecents();
+        await workbench.project.refreshRecents();
       }
     } catch (error) {
       projectsDirError = errorMessage(error);
@@ -270,7 +270,7 @@
     try {
       await action();
     } catch (error) {
-      workbench.notify(errorMessage(error), 'error');
+      workbench.project.notify(errorMessage(error), 'error');
     } finally {
       spellcheckBusy = false;
     }
@@ -298,9 +298,9 @@
     try {
       const token = await window.ziegel.connector.getToken();
       await navigator.clipboard.writeText(token);
-      workbench.notify('Connector pairing token copied', 'success');
+      workbench.project.notify('Connector pairing token copied', 'success');
     } catch {
-      workbench.notify('Could not copy pairing token.', 'error');
+      workbench.project.notify('Could not copy pairing token.', 'error');
     } finally {
       copyingToken = false;
     }
@@ -489,7 +489,7 @@
               />
               <Checkbox
                 label="Auto-mark sources as read"
-                bind:checked={workbench.autoMarkAsRead}
+                bind:checked={workbench.sources.autoMarkAsRead}
               />
               <div class="flex items-center justify-between gap-4">
                 <span>Note font</span>

@@ -7,6 +7,11 @@ import {
   rewritePreviewHtml,
   TinymistPreviewProxy,
 } from '../src/main/tinymist-preview-proxy';
+import { typstPreviewBridgeHtml } from '../src/shared/typst-preview-bridge';
+import { renderMockPreviewHtml } from '../src/ui-harness/preview-page';
+
+const pinnedPageGap =
+  'const heightMargin = this.isContentPreview ? 6 * scale : 5 * scale;';
 
 let proxy: TinymistPreviewProxy;
 const servers: ReturnType<typeof createServer>[] = [];
@@ -40,7 +45,7 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       .writeHead(200, { 'Content-Type': 'text/html' })
       .end(
         '<!doctype html><html><head><script type="module" src="/asset.js"></script></head>' +
-          '<body><script>let urlObject = new URL("/", window.location.href);</script></body></html>',
+          `<body><script>let urlObject = new URL("/", window.location.href); ${pinnedPageGap}</script></body></html>`,
       );
   });
   const port = await listen(server);
@@ -226,7 +231,7 @@ test('proxies bidirectional WebSocket frames with loopback Host and Origin', asy
 });
 
 test('drives the pinned preview document, theme and scroll sync through the bridge', () => {
-  const html = rewritePreviewHtml('<head></head>', '/token/session/');
+  const html = rewritePreviewHtml('<head></head>', '/token/session/', () => {});
   const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
@@ -350,7 +355,7 @@ test('drives the pinned preview document, theme and scroll sync through the brid
 });
 
 test('handles continuous pinch zoom smoothly and protects preview text selection', () => {
-  const html = rewritePreviewHtml('<head></head>', '/token/session/');
+  const html = rewritePreviewHtml('<head></head>', '/token/session/', () => {});
   expect(html).toContain('scrollbar-gutter: stable;');
   expect(html).toContain('#typst-container { cursor: auto !important; }');
   expect(html).toContain('#typst-app .tsel span::selection');
@@ -569,7 +574,7 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
 });
 
 test('opens external HTML and SVG links without navigating the iframe', () => {
-  const html = rewritePreviewHtml('<head></head>', '/token/session/');
+  const html = rewritePreviewHtml('<head></head>', '/token/session/', () => {});
   const script = /<script id="ziegel-preview-bridge">([\s\S]*?)<\/script>/.exec(
     html,
   )?.[1];
@@ -624,4 +629,27 @@ test('opens external HTML and SVG links without navigating the iframe', () => {
       url,
     })),
   );
+});
+
+test('checks the embedded page-gap signature and reports absent or ambiguous matches', () => {
+  const rule = pinnedPageGap;
+  const warnings: string[] = [];
+  const warn = (message: string) => warnings.push(message);
+  const original = `<head></head><script>${rule}</script>`;
+  expect(rewritePreviewHtml(original, '/token/session/', warn)).toContain(
+    'const heightMargin = this.isContentPreview ? 6 * scale : 8 * scale;',
+  );
+  expect(warnings).toEqual([]);
+  for (const script of ['', rule + rule]) {
+    const html = rewritePreviewHtml(
+      `<head></head><script>${script}</script>`,
+      '/token/session/',
+      warn,
+    );
+    expect(html).toContain(`<script>${script}</script>`);
+    expect(html).toContain(typstPreviewBridgeHtml);
+  }
+  expect(warnings).toHaveLength(2);
+  expect(warnings[0]).toContain('incompatible with the Ziegel page-gap patch');
+  expect(renderMockPreviewHtml()).toContain(typstPreviewBridgeHtml);
 });

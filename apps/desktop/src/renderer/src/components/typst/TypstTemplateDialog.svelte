@@ -77,7 +77,7 @@
       untrack(() => {
         session++;
         const existingPaths =
-          workbench.snapshot?.typstFiles.map(({ path }) => path) ?? [];
+          workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? [];
         const folderPrefix = initialFolder.replace(/^typst\/?/, '').replace(/\/+$/, '');
         if (folderPrefix) {
           const used = new Set(existingPaths.map((path) => path.toLowerCase()));
@@ -115,7 +115,7 @@
       const file = await window.ziegel.typst.create(targetPath, content, components);
       saveTemplateDefaults(options);
       if (current === session && open) {
-        workbench.openTab({ kind: 'typst', filePath: file.path });
+        workbench.layout.openTab({ kind: 'typst', filePath: file.path });
         open = false;
       }
     } catch (failure) {

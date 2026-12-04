@@ -15,7 +15,7 @@ import {
   WidgetType,
 } from '@codemirror/view';
 import { EphemeralStore, LoroDoc, type VersionVector } from 'loro-crdt/base64';
-import { editorChange } from '../components/notes/document-save';
+import { editorChange } from './document-save';
 
 export const COLLAB_COLORS = [
   'var(--chart-1)',
@@ -160,22 +160,6 @@ export interface CollabMirrorHandle {
   getRemoteCursors(): RemoteCursorState[];
   flush(): Promise<boolean>;
   destroy(): Promise<boolean>;
-}
-
-/** Maps a CodeMirror LF-normalized UTF-16 offset back to the raw LoroText offset. */
-function lfToRawIndex(raw: string, lfIndex: number): number {
-  if (!raw.includes('\r')) return lfIndex;
-  let lf = 0;
-  let rawIdx = 0;
-  while (rawIdx < raw.length && lf < lfIndex) {
-    if (raw.charCodeAt(rawIdx) === 13 && raw.charCodeAt(rawIdx + 1) === 10) {
-      rawIdx += 2;
-    } else {
-      rawIdx += 1;
-    }
-    lf += 1;
-  }
-  return rawIdx;
 }
 
 function parseCursorEntry(
@@ -355,14 +339,10 @@ export function createCollabMirror(
       tr.annotation(collabRemoteAnnotation),
     );
     if (update.docChanged && !isRemote && !isReadOnly) {
-      const rawBefore = text.toString();
-      const hasCr = rawBefore.includes('\r');
       let offset = 0;
       update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        const rawFrom = hasCr ? lfToRawIndex(rawBefore, fromA) : fromA;
-        const rawTo = hasCr ? lfToRawIndex(rawBefore, toA) : toA;
-        const pos = rawFrom + offset;
-        const delLen = rawTo - rawFrom;
+        const pos = fromA + offset;
+        const delLen = toA - fromA;
         const ins = inserted.toString();
         if (delLen > 0) text.delete(pos, delLen);
         if (ins.length > 0) text.insert(pos, ins);

@@ -1,22 +1,25 @@
 <script lang="ts">
   import { sourceOpenUrl } from '@ziegel/shared';
-  import type { ComponentProps } from 'svelte';
+  import { untrack, type ComponentProps } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import type { ReaderJumpLocation } from '../../lib/stores/workbench.svelte';
   import PdfReader from '../pdf/PdfReader.svelte';
   import Button from '../ui/Button.svelte';
   import DomReader from './DomReader.svelte';
 
   let {
+    instanceId,
     onShortcut,
     ...props
   }: ComponentProps<typeof PdfReader> & {
+    instanceId: string;
     onShortcut?: (event: KeyboardEvent) => void;
   } = $props();
   let source = $derived(props.source);
   let attachment = $derived(source.attachment);
   let attaching = $state(false);
-  let fetching = $derived(workbench.pdfFetchStatus[source.id]?.status === 'fetching');
-  let reader = $state<{ openFind: () => boolean }>();
+  let fetching = $derived(workbench.sources.pdfFetchStatus[source.id]?.status === 'fetching');
+  let reader = $state<{ openFind: () => boolean; jump: (target: ReaderJumpLocation) => void }>();
 
   export function openFind() {
     return reader?.openFind() ?? false;
@@ -25,16 +28,24 @@
   async function attach() {
     attaching = true;
     try {
-      await workbench.run(() => window.ziegel.sources.attachFile(source.id));
+      await workbench.project.run(() => window.ziegel.sources.attachFile(source.id));
     } finally {
       attaching = false;
     }
   }
 
   $effect(() => {
-    if (attachment || !props.jumpTarget) return;
-    if (props.jumpTarget.highlightId) workbench.notify('Original attachment changed; highlight location unavailable', 'info');
-    props.onConsumeJumpTarget?.(props.jumpTarget.nonce);
+    const mounted = reader;
+    if (attachment && !mounted) return;
+    return untrack(() => workbench.layout.registerTabHandle(instanceId, {
+      openFind,
+      jump(target) {
+        if (target.kind !== 'reader') return;
+        if (mounted) mounted.jump(target.location);
+        else if (target.location.highlightId)
+          workbench.project.notify('Original attachment changed; highlight location unavailable', 'info');
+      },
+    }));
   });
 </script>
 
@@ -47,8 +58,6 @@
     <DomReader
       bind:this={reader}
       {source}
-      jumpTarget={props.jumpTarget}
-      onConsumeJumpTarget={props.onConsumeJumpTarget}
       linkedNoteOpen={props.linkedNoteOpen}
       onOpenLinkedNote={props.onOpenLinkedNote}
       onOpenSourceInspector={props.onOpenSourceInspector}
@@ -60,9 +69,9 @@
     <p>{fetching ? 'Looking for an open-access PDF…' : 'No attachment'}</p>
     <div class="flex flex-wrap justify-center gap-1.5">
       <Button size="sm" title="PDF, EPUB, or HTML" disabled={attaching} onclick={attach}>Attach file…</Button>
-      <Button size="sm" variant="outline" disabled={fetching || attaching} onclick={() => void workbench.findPdf(source.id)}>Find PDF</Button>
+      <Button size="sm" variant="outline" disabled={fetching || attaching} onclick={() => void workbench.sources.findPdf(source.id)}>Find PDF</Button>
       {#if sourceOpenUrl(source)}
-        <Button size="sm" variant="outline" onclick={() => void workbench.openSourceInBrowser(source.id)}>Open in browser</Button>
+        <Button size="sm" variant="outline" onclick={() => void workbench.sources.openSourceInBrowser(source.id)}>Open in browser</Button>
       {/if}
       <Button size="sm" variant="outline" onclick={() => props.onOpenSourceInspector(source.id)}>Edit metadata</Button>
     </div>

@@ -1,12 +1,3 @@
-<script lang="ts" module>
-  export interface CollectionDialogRequest {
-    kind: 'sources' | 'notes';
-    id?: string;
-    parentId?: string;
-    name?: string;
-  }
-</script>
-
 <script lang="ts">
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
@@ -40,7 +31,6 @@
     type TypstTreeNode,
     typstMoveDestination,
   } from '../../lib/typst-tree';
-  import type { AddMode } from '../sources/AddSourceDialog.svelte';
   import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Input from '../ui/Input.svelte';
@@ -48,38 +38,12 @@
   import SidebarNoteRow from './SidebarNoteRow.svelte';
   import SidebarSourceRow from './SidebarSourceRow.svelte';
 
-  let {
-    addSource,
-    importFiles,
-    importFromZotero,
-    newCollection,
-    deleteCollection,
-    deleteSource,
-    newDocument,
-    newTypstFile,
-    newTypstFolder,
-    newTypstTemplate,
-    renameNote,
-    deleteNote,
-    renameTypstEntry,
-    deleteTypstEntry,
-  }: {
-    addSource: (mode: AddMode, collectionId?: string) => void;
-    importFiles: () => void;
-    importFromZotero: () => void;
-    newCollection: (request: CollectionDialogRequest) => void;
-    deleteCollection: (collection: Collection, kind: 'sources' | 'notes') => void;
-    deleteSource: (source: SourceItem) => void;
-    newDocument: (kind: 'notes' | 'typst', collectionId?: string) => void;
-    newTypstFile: (parentFolder?: string) => void;
-    newTypstFolder: (parentFolder?: string) => void;
-    newTypstTemplate: (parentFolder?: string) => void;
-    renameNote: (note: NoteSummary) => void;
-    deleteNote: (note: NoteSummary) => void;
-    renameTypstEntry: (node: TypstTreeNode) => void;
-    deleteTypstEntry: (node: TypstTreeNode) => void;
-  } = $props();
-
+  import {
+    deleteCollection, deleteTypstEntry, newCollection, newDocument, newTypstFile,
+    newTypstFolder, openAddSource as addSource, openTypstTemplate as newTypstTemplate,
+    openZoteroImport, renameTypstEntry,
+  } from '../../lib/stores/modals.svelte';
+  import { preferencesKey, readStorageRecord, readStorageString, savePreferences } from '../../lib/storage';
   const sections = [{ id: 'sources', label: 'Sources' }, { id: 'notes', label: 'Notes' }, { id: 'typst', label: 'Typst' }] as const;
   type Section = (typeof sections)[number]['id'];
   const sort = $state({
@@ -90,17 +54,17 @@
   const sortOptions = Object.keys(sidebarSortOptions) as SidebarSort[];
 
   function readSort(section: Section): SidebarSort {
-    const value = localStorage.getItem(`ziegel.sidebarSort.${section}`);
-    return isSidebarSort(value) ? value : 'ascending';
+    const value = readStorageRecord(preferencesKey)[`sidebarSort.${section}`] ?? readStorageString(`ziegel.sidebarSort.${section}`);
+    return typeof value === 'string' && isSidebarSort(value) ? value : 'ascending';
   }
 
   function setSort(section: Section, value: string) {
     if (!isSidebarSort(value)) return;
     sort[section] = value;
-    localStorage.setItem(`ziegel.sidebarSort.${section}`, value);
+    savePreferences({ [`sidebarSort.${section}`]: value });
   }
 
-  const treeKey = untrack(() => projectViewKey(workbench.snapshot!.project.meta.id, 'sidebar-tree'));
+  const treeKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'sidebar-tree'));
   const tree = readViewState(treeKey);
   const expanded = $state({ sources: tree.sources !== false, notes: tree.notes !== false, typst: tree.typst !== false });
   const collapsed = $state<Record<string, boolean>>(Object.fromEntries(
@@ -128,18 +92,18 @@
   let resizing = $state(false);
   let startWidth = 0;
   let startX = 0;
-  let collections = $derived(workbench.snapshot?.project.collections ?? []);
+  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
   let sourceCollections = $derived([...collections].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.name, b.name),
   ));
-  let noteCollections = $derived([...(workbench.snapshot?.project.noteCollections ?? [])].sort((a, b) =>
+  let noteCollections = $derived([...(workbench.project.snapshot?.project.noteCollections ?? [])].sort((a, b) =>
     compareSidebarEntries(sort.notes, a.name, b.name),
   ));
-  let sources = $derived([...(workbench.snapshot?.project.sources ?? [])].sort((a, b) =>
+  let sources = $derived([...(workbench.project.snapshot?.project.sources ?? [])].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
   ));
   let notes = $derived(
-    (workbench.snapshot?.notes ?? [])
+    (workbench.project.snapshot?.notes ?? [])
       .filter((note) => !note.sourceId)
       .sort((a, b) =>
         compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
@@ -151,9 +115,9 @@
   let looseNotes = $derived(unfiledNotes(notes, noteCollections));
   let typstTree = $derived(
     buildTypstTree(
-      workbench.snapshot?.typstFiles ?? [],
-      workbench.snapshot?.typstAssets ?? [],
-      workbench.snapshot?.typstFolders ?? [],
+      workbench.project.snapshot?.typstFiles ?? [],
+      workbench.project.snapshot?.typstAssets ?? [],
+      workbench.project.snapshot?.typstFolders ?? [],
       sort.typst,
     ),
   );
@@ -162,7 +126,7 @@
   const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100';
 
   function resize(width: number) {
-    workbench.sidebarWidth = Math.round(Math.max(200, Math.min(400, width)));
+    workbench.layout.sidebarWidth = Math.round(Math.max(200, Math.min(400, width)));
   }
 
   async function showFilter() {
@@ -201,7 +165,7 @@
     if (!hasAttachmentFiles(event.dataTransfer)) return false;
     event.preventDefault();
     event.stopPropagation();
-    void workbench.importFilePaths(extractAttachmentPaths(event.dataTransfer), { collectionId });
+    void workbench.sources.importFilePaths(extractAttachmentPaths(event.dataTransfer), { collectionId });
     return true;
   }
 
@@ -220,7 +184,7 @@
     const source = sources.find(({ id }) => id === sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
       event.stopPropagation();
-      void workbench.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
+      void workbench.project.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
     }
   }
 
@@ -262,7 +226,7 @@
     if (!note) return;
     event.stopPropagation();
     if (!note.collectionIds.includes(collectionId)) {
-      void workbench.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
+      void workbench.project.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
     }
   }
 
@@ -282,7 +246,7 @@
           draggedTypstPath = null;
           typstDropTarget = null;
         },
-        onError: (error) => workbench.notify(errorMessage(error), 'error'),
+        onError: (error) => workbench.project.notify(errorMessage(error), 'error'),
       },
     );
   }
@@ -334,7 +298,7 @@
       const paths = extractFilePaths(event.dataTransfer);
       if (paths.length) {
         if (targetFolder !== 'typst') collapsed[`typst:${targetFolder}`] = false;
-        void workbench.importTypstPaths(paths, targetFolder);
+        void workbench.typst.importTypstPaths(paths, targetFolder);
       }
       return;
     }
@@ -354,18 +318,19 @@
     event.stopPropagation();
     if (targetFolder !== 'typst') collapsed[`typst:${targetFolder}`] = false;
     const destination = typstMoveDestination(sourcePath, targetFolder);
-    void workbench.run(() => workbench.moveTypstEntry(sourcePath, destination));
+    void workbench.project.run(() => workbench.typst.moveTypstEntry(sourcePath, destination));
   }
 
-  function openLibrary() { workbench.openTab({ kind: 'library' }); }
-  function openGraph() { workbench.openTab({ kind: 'graph' }); }
+  function openLibrary() { workbench.layout.openTab({ kind: 'library' }); }
+  function openGraph() { workbench.layout.openTab({ kind: 'graph' }); }
   const collapseDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
 </script>
 
 <svelte:window onkeydown={filterShortcut} />
 
-{#snippet collectionRow(collection: Collection, level: number, ancestors: string[])}
-  {@const key = `sources:${collection.id}`}
+{#snippet collectionTree(collection: Collection, level: number, ancestors: string[], kind: 'sources' | 'notes')}
+  {@const isSource = kind === 'sources'}
+  {@const key = `${isSource ? 'sources' : 'note'}:${collection.id}`}
   {@const open = !collapsed[key]}
   {@const Icon = open ? FolderOpen : Folder}
   <ContextMenu.Root>
@@ -376,12 +341,15 @@
           type="button"
           title={collection.name}
           aria-expanded={open}
-          class={cn('ziegel-sidebar-row', draggedOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40', pdfDropTarget === collection.id && pdfDropClass)}
+          class={cn('ziegel-sidebar-row', (isSource ? draggedOver : draggedNoteOver) === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40', isSource && pdfDropTarget === collection.id && pdfDropClass)}
           style:--sidebar-depth={level}
           onclick={() => { collapsed[key] = open; }}
-          ondragover={(event) => dragSource(event, collection.id)}
-          ondragleave={(event) => { draggedOver = null; leavePdf(event, collection.id); }}
-          ondrop={(event) => dropSource(event, collection.id)}
+          ondragover={(event) => isSource ? dragSource(event, collection.id) : dragNote(event, collection.id)}
+          ondragleave={(event) => {
+            if (isSource) { draggedOver = null; leavePdf(event, collection.id); }
+            else draggedNoteOver = null;
+          }}
+          ondrop={(event) => isSource ? dropSource(event, collection.id) : dropNote(event, collection.id)}
         >
           <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
           <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
@@ -391,69 +359,32 @@
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content class={menuSurface}>
-        <ContextMenu.Item class={menuItem} onSelect={() => addSource('identifier', collection.id)}>Add source…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'sources', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
+        {#if isSource}
+          <ContextMenu.Item class={menuItem} onSelect={() => addSource('identifier', collection.id)}>Add source…</ContextMenu.Item>
+        {:else}
+          <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
+        {/if}
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind, parentId: collection.id })}>New subcollection…</ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind, id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
         <ContextMenu.Separator class="my-1 h-px bg-border" />
-        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'sources')}>Delete collection…</ContextMenu.Item>
+        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, kind)}>Delete collection…</ContextMenu.Item>
       </ContextMenu.Content>
     </ContextMenu.Portal>
   </ContextMenu.Root>
   {#if open}
     <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
-      {#each sourceCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-        {@render collectionRow(child, level + 1, [...ancestors, collection.id])}
+      {#each (isSource ? sourceCollections : noteCollections).filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+        {@render collectionTree(child, level + 1, [...ancestors, collection.id], kind)}
       {/each}
-      {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
-        <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={level + 1} collectionId={collection.id} />
-      {/each}
-    </div>
-  {/if}
-{/snippet}
-
-{#snippet noteCollectionRow(collection: Collection, level: number, ancestors: string[])}
-  {@const key = `note:${collection.id}`}
-  {@const open = !collapsed[key]}
-  {@const Icon = open ? FolderOpen : Folder}
-  <ContextMenu.Root>
-    <ContextMenu.Trigger>
-      {#snippet child({ props })}
-        <button
-          {...props}
-          type="button"
-          title={collection.name}
-          aria-expanded={open}
-          class={cn('ziegel-sidebar-row', draggedNoteOver === collection.id && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
-          style:--sidebar-depth={level}
-          onclick={() => { collapsed[key] = open; }}
-          ondragover={(event) => dragNote(event, collection.id)}
-          ondragleave={() => { draggedNoteOver = null; }}
-          ondrop={(event) => dropNote(event, collection.id)}
-        >
-          <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
-          <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
-          <span class="truncate">{collection.name}</span>
-        </button>
-      {/snippet}
-    </ContextMenu.Trigger>
-    <ContextMenu.Portal>
-      <ContextMenu.Content class={menuSurface}>
-        <ContextMenu.Item class={menuItem} onSelect={() => newDocument('notes', collection.id)}>New note…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', parentId: collection.id })}>New subcollection…</ContextMenu.Item>
-        <ContextMenu.Item class={menuItem} onSelect={() => newCollection({ kind: 'notes', id: collection.id, name: collection.name })}>Rename…</ContextMenu.Item>
-        <ContextMenu.Separator class="my-1 h-px bg-border" />
-        <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteCollection(collection, 'notes')}>Delete collection…</ContextMenu.Item>
-      </ContextMenu.Content>
-    </ContextMenu.Portal>
-  </ContextMenu.Root>
-  {#if open}
-    <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
-      {#each noteCollections.filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
-        {@render noteCollectionRow(child, level + 1, [...ancestors, collection.id])}
-      {/each}
-      {#each notesInCollection(notes, collection.id) as note (note.path)}
-        <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} {renameNote} {deleteNote} />
-      {/each}
+      {#if isSource}
+        {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
+          <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
+        {/each}
+      {:else}
+        {#each notesInCollection(notes, collection.id) as note (note.path)}
+          <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} />
+        {/each}
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -492,10 +423,10 @@
           <ContextMenu.Item class={menuItem} onSelect={() => newTypstFile(node.path)}>New file here…</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => newTypstTemplate(node.path)}>From template here…</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => newTypstFolder(node.path)}>New subfolder…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.typst.importTypstDialog(node.path)}>Import files…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete folder…</ContextMenu.Item>
         </ContextMenu.Content>
@@ -510,7 +441,7 @@
     {/if}
   {:else if node.kind === 'typst'}
     {@const tab = { kind: 'typst' as const, filePath: node.path }}
-    {@const selected = workbench.activeTab?.kind === 'typst' && workbench.activeTab.filePath === node.path}
+    {@const selected = workbench.layout.activeTab?.kind === 'typst' && workbench.layout.activeTab.filePath === node.path}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -522,13 +453,13 @@
             style:--sidebar-depth={level}
             onclick={(event) => {
               if (event.altKey) {
-                workbench.openTab(tab, { target: 'sibling' });
+                workbench.layout.openTab(tab, { target: 'sibling' });
               } else if (event.detail <= 1) {
-                workbench.openTab(tab, { preview: true });
+                workbench.layout.openTab(tab, { preview: true });
               }
             }}
             ondblclick={(event) => {
-              if (!event.altKey) workbench.openTab(tab);
+              if (!event.altKey) workbench.layout.openTab(tab);
             }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
@@ -541,17 +472,17 @@
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content class={menuSurface}>
-          <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTab(tab)}>Open</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => workbench.layout.openTab(tab)}>Open</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={cn(menuItem, 'text-destructive')} onSelect={() => deleteTypstEntry(node)}>Delete…</ContextMenu.Item>
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
   {:else}
-    {@const selected = node.isImage && workbench.activeTab?.kind === 'typst-asset' && workbench.activeTab.filePath === node.path}
+    {@const selected = node.isImage && workbench.layout.activeTab?.kind === 'typst-asset' && workbench.layout.activeTab.filePath === node.path}
     {@const Icon = node.isImage ? Image : FileText}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
@@ -564,13 +495,13 @@
             style:--sidebar-depth={level}
             onclick={(event) => {
               if (event.altKey) {
-                workbench.openTypstAsset(node.path, { target: 'sibling' });
+                workbench.typst.openTypstAsset(node.path, { target: 'sibling' });
               } else if (event.detail <= 1) {
-                workbench.openTypstAsset(node.path, { preview: true });
+                workbench.typst.openTypstAsset(node.path, { preview: true });
               }
             }}
             ondblclick={(event) => {
-              if (!event.altKey) workbench.openTypstAsset(node.path);
+              if (!event.altKey) workbench.typst.openTypstAsset(node.path);
             }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
@@ -584,10 +515,10 @@
       <ContextMenu.Portal>
         <ContextMenu.Content class={menuSurface}>
           {#if node.isImage}
-            <ContextMenu.Item class={menuItem} onSelect={() => workbench.openTypstAsset(node.path)}>Open preview</ContextMenu.Item>
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstAsset(node.path)}>Open preview</ContextMenu.Item>
           {/if}
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.openExternal(node.path))}>Open externally</ContextMenu.Item>
+          <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />
@@ -604,7 +535,7 @@
   </p>
 {/snippet}
 
-<div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.sidebarWidth}px`}>
+<div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.layout.sidebarWidth}px`}>
   <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full overflow-auto pb-2 text-sidebar-foreground">
     {#each sections as section (section.id)}
       <section
@@ -639,13 +570,13 @@
               <Button size="compact" title="Filter sources (/)" aria-label="Filter sources" onclick={() => void showFilter()}><Search size={12} strokeWidth={1.75} /></Button>
               <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
-                { label: 'Import files…', action: importFiles },
+                { label: 'Import files…', action: () => void workbench.sources.importFilesDialog() },
                 { label: 'Import BibTeX / RIS / JSON…', action: () => addSource('bibtex') },
-                { label: 'Import from Zotero…', action: importFromZotero },
+                { label: 'Import from Zotero…', action: () => openZoteroImport('current-project') },
                 { separator: true },
                 { label: 'New collection…', action: () => newCollection({ kind: 'sources' }) },
                 { label: 'Open library table', action: openLibrary },
-                ...(workbench.noscoFullAvailable ? [{ label: 'Open citation graph', action: openGraph }] : []),
+                ...(workbench.semantic.noscoFullAvailable ? [{ label: 'Open citation graph', action: openGraph }] : []),
               ]}>
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
@@ -662,7 +593,7 @@
                 { label: 'From template…', action: () => newTypstTemplate('typst') },
                 { label: 'New folder…', action: () => newTypstFolder('typst') },
                 { separator: true },
-                { label: 'Import files…', action: () => void workbench.importTypstDialog('typst') },
+                { label: 'Import files…', action: () => void workbench.typst.importTypstDialog('typst') },
               ]}>
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
@@ -709,25 +640,25 @@
               {/if}
               {#if query.trim()}
                 {#each queryResults as source (source.id)}
-                  <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
+                  <SidebarSourceRow {source}  level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
                 {:else}
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
               {:else}
                 {#each sourceCollections.filter((collection) => !collections.some(({ id }) => id === collection.parentId)) as collection (collection.id)}
-                  {@render collectionRow(collection, 0, [])}
+                  {@render collectionTree(collection, 0, [], 'sources')}
                 {/each}
                 {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
-                  <SidebarSourceRow {source} {deleteSource} {renameNote} {deleteNote} level={0} />
+                  <SidebarSourceRow {source}  level={0} />
                 {/each}
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}
             {:else if section.id === 'notes'}
               {#each rootNoteCollections as collection (collection.id)}
-                {@render noteCollectionRow(collection, 0, [])}
+                {@render collectionTree(collection, 0, [], 'notes')}
               {/each}
               {#each looseNotes as note (note.path)}
-                <SidebarNoteRow {note} level={0} {renameNote} {deleteNote} />
+                <SidebarNoteRow {note} level={0}  />
               {/each}
               {#if !notes.length && !noteCollections.length}
                 {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
@@ -749,12 +680,12 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A focusable ARIA separator is the sidebar splitter control.) -->
   <div
     role="separator" aria-label="Resize sidebar" aria-orientation="vertical" tabindex="0"
-    aria-valuemin={200} aria-valuemax={400} aria-valuenow={workbench.sidebarWidth}
+    aria-valuemin={200} aria-valuemax={400} aria-valuenow={workbench.layout.sidebarWidth}
     class="absolute inset-y-0 -right-1 z-20 w-[7px] cursor-col-resize outline-none focus-visible:bg-primary/60"
     onpointerdown={(event) => {
       if (event.button !== 0) return;
       event.currentTarget.setPointerCapture(event.pointerId);
-      startWidth = workbench.sidebarWidth;
+      startWidth = workbench.layout.sidebarWidth;
       startX = event.clientX;
       resizing = true;
     }}
@@ -763,7 +694,7 @@
     onkeydown={(event) => {
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
-        resize(workbench.sidebarWidth + (event.key === 'ArrowLeft' ? -12 : 12));
+        resize(workbench.layout.sidebarWidth + (event.key === 'ArrowLeft' ? -12 : 12));
       }
     }}
   ></div>

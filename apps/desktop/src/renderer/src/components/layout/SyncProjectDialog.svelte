@@ -222,7 +222,7 @@
   async function submitJoin() {
     const tokenOrUrl = previewedInput || inviteInput.trim();
     if (!tokenOrUrl) return;
-    const joined = await workbench.changeProject(() =>
+    const joined = await workbench.project.changeProject(() =>
       api.joinProject({
         tokenOrUrl,
         ...(useCustomFolder && customFolderPath
@@ -266,13 +266,13 @@
     {#if account && !account.user}
       <SyncAuthForm {busy} {run} />
     {:else if account?.user && mode === 'share'}
-      {#if !workbench.snapshot}
+      {#if !workbench.project.snapshot}
         <p class="text-xs text-muted-foreground">Open a project to share it.</p>
       {:else if !linked}
         <div class="grid gap-2.5 border-t pt-3">
           <div class="flex items-center justify-between gap-2">
             <span class="truncate text-xs text-muted-foreground">
-              {workbench.snapshot.project.meta.name}
+              {workbench.project.snapshot.project.meta.name}
             </span>
             <Button
               variant="default"

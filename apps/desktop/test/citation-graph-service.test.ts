@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NoscoDocument } from '@ziegel/shared';
@@ -16,7 +16,12 @@ import {
   loadWorkspaceLayout,
   saveWorkspaceLayout,
 } from '../src/renderer/src/lib/workspace-layout';
-import type { NoscoAvailability } from '../src/shared/ipc';
+import {
+  CITATION_ENRICHMENT_UPDATED,
+  NOSCO_AVAILABILITY_UPDATED,
+  type NoscoAvailability,
+} from '../src/shared/ipc';
+import { ipcDescriptor } from '../src/shared/ipc-descriptor';
 
 import { noscoInspection } from './fixtures/nosco-v2';
 
@@ -421,22 +426,17 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
     });
   }
 
-  // Preload bridge exposes all new visual graph request & event channels.
-  const preloadSrc = await readFile(
-    join(import.meta.dir, '../src/preload/index.ts'),
-    'utf8',
-  );
-  for (const method of [
-    'getVisualCitationGraph',
-    'getCitationContexts',
-    'enrichCitationGraph',
-    'cancelCitationEnrichment',
-    'promoteGraphNode',
-    'onNoscoAvailabilityUpdated',
-    'onCitationEnrichmentUpdated',
-  ]) {
-    expect(preloadSrc).toContain(method);
-  }
+  expect(ipcDescriptor.requests.semantic).toMatchObject({
+    getVisualCitationGraph: 'ziegel:semantic:getVisualCitationGraph',
+    getCitationContexts: 'ziegel:semantic:getCitationContexts',
+    enrichCitationGraph: 'ziegel:semantic:enrichCitationGraph',
+    cancelCitationEnrichment: 'ziegel:semantic:cancelCitationEnrichment',
+    promoteGraphNode: 'ziegel:semantic:promoteGraphNode',
+  });
+  expect(ipcDescriptor.events).toMatchObject({
+    onNoscoAvailabilityUpdated: NOSCO_AVAILABILITY_UPDATED,
+    onCitationEnrichmentUpdated: CITATION_ENRICHMENT_UPDATED,
+  });
 
   enrichment.dispose();
   await projects.closeProject();

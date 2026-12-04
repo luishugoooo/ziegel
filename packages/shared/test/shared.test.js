@@ -4,11 +4,13 @@ import {
   buildHighlightLink,
   buildSourceLink,
   createSourceNoteTemplate,
+  expandHighlightEmbedsForExport,
   extractArxivId,
   extractDoi,
   extractIsbn,
   extractMetadataFromHtml,
   formatHighlightBlock,
+  formatHighlightEmbed,
   generateBibtex,
   generateCitekey,
   isFreehandHighlight,
@@ -24,6 +26,7 @@ import {
   resolveIsbn,
   resolveUrl,
   sanitizeCitekey,
+  scanHighlightEmbeds,
   shouldSyncHighlightToNote,
   storedAttachmentKindForPath,
   syncSourceNoteMetadata,
@@ -328,7 +331,7 @@ test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors'
   ).toContain('[Overview](ziegel://source/web?hl=hl-snap)');
 });
 
-test('highlight insertion, replacement and deletion preserve notes and adjacent blocks', () => {
+test('highlight insertion and deletion preserve notes while edits leave embeds intact', () => {
   const note =
     '# My note\n\nOpening prose.\n\n## Highlights\n\nMy observations.\n\n## Discussion\n\nClosing prose.\n';
   expect(createSourceNoteTemplate(source)).toContain(
@@ -344,7 +347,7 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
   expect(inserted).toBe(
     note.replace(
       '## Discussion',
-      `${formatHighlightBlock(highlight)}\n\n## Discussion`,
+      `${formatHighlightEmbed(highlight.id)}\n\n## Discussion`,
     ),
   );
   const next = { ...highlight, id: 'other', text: 'Other quote.' };
@@ -355,11 +358,14 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
     annotation: '**An edited annotation.**',
   };
   const refreshed = upsertHighlightInMarkdown(withTwo, source, revision);
-  expect(refreshed).toBe(
-    withTwo.replace(
-      formatHighlightBlock(highlight),
-      formatHighlightBlock(revision),
+  expect(refreshed).toBe(withTwo);
+  expect(
+    expandHighlightEmbedsForExport(
+      refreshed,
+      new Map([[revision.id, revision]]),
     ),
+  ).toContain(
+    '> Revised quote.\n\n[p. 3](ziegel://source/paper?hl=selection)\n\n**An edited annotation.**',
   );
   expect(removeHighlightFromMarkdown(refreshed, highlight.id)).toBe(
     upsertHighlightInMarkdown(note, source, next),
@@ -396,11 +402,9 @@ test('highlight insertion, replacement and deletion preserve notes and adjacent 
   expect(shouldSyncHighlightToNote(annotatedFreehand)).toBe(true);
   expect(formatHighlightBlock(annotatedFreehand)).toBe(
     [
-      '<!-- ziegel:hl:freehand-1 -->',
       '[p. 3](ziegel://source/paper?hl=freehand-1)',
       '',
       'Check denominator',
-      '<!-- /ziegel:hl:freehand-1 -->',
     ].join('\n'),
   );
 });
@@ -423,11 +427,11 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
   const paper = { ...source, highlights: [later, highlight, earlier, outside] };
   const note = [
     '## Background',
-    formatHighlightBlock(outside),
+    formatHighlightEmbed(outside.id),
     '## Highlights',
-    formatHighlightBlock(highlight),
+    formatHighlightEmbed(highlight.id),
     'Prose between blocks.',
-    formatHighlightBlock(later),
+    formatHighlightEmbed(later.id),
     '## Discussion',
   ].join('\n\n');
 
@@ -436,8 +440,8 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
   });
   expect(ordered).toBe(
     note.replace(
-      formatHighlightBlock(highlight),
-      (block) => `${formatHighlightBlock(earlier)}\n\n${block}`,
+      formatHighlightEmbed(highlight.id),
+      (block) => `${formatHighlightEmbed(earlier.id)}\n\n${block}`,
     ),
   );
   const appended = upsertHighlightInMarkdown(note, paper, earlier, {
@@ -446,7 +450,7 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
   expect(appended).toBe(
     note.replace(
       '## Discussion',
-      `${formatHighlightBlock(earlier)}\n\n## Discussion`,
+      `${formatHighlightEmbed(earlier.id)}\n\n## Discussion`,
     ),
   );
   const revision = { ...later, anchor: { ...later.anchor, page: 1 } };
@@ -454,12 +458,7 @@ test('source-order insertion uses PDF position and leaves existing blocks and pr
     upsertHighlightInMarkdown(ordered, paper, revision, {
       insertionOrder: 'source',
     }),
-  ).toBe(
-    ordered.replace(
-      formatHighlightBlock(later),
-      formatHighlightBlock(revision),
-    ),
-  );
+  ).toBe(ordered);
 });
 
 test.each(['## Reading notes', '# My note'])(
@@ -472,8 +471,8 @@ test.each(['## Reading notes', '# My note'])(
     };
     const paper = { ...source, highlights: [highlight, earlier] };
     const intro = `${heading}\n\nMy observations.\n\n`;
-    const laterBlock = formatHighlightBlock(highlight);
-    const earlierBlock = formatHighlightBlock(earlier);
+    const laterBlock = formatHighlightEmbed(highlight.id);
+    const earlierBlock = formatHighlightEmbed(earlier.id);
     const note = `${intro}${laterBlock}\n`;
     expect(
       upsertHighlightInMarkdown(note, paper, earlier, {
@@ -509,8 +508,8 @@ test.each(['epub', 'snapshot'])(
     const paper = { ...source, highlights: [earlier, later, middle] };
     const note = [
       '## Highlights',
-      formatHighlightBlock(earlier),
-      formatHighlightBlock(later),
+      formatHighlightEmbed(earlier.id),
+      formatHighlightEmbed(later.id),
     ]
       .join('\r\n\r\n')
       .replace(/(?<!\r)\n/g, '\r\n');
@@ -520,8 +519,8 @@ test.each(['epub', 'snapshot'])(
       }),
     ).toBe(
       note.replace(
-        '<!-- ziegel:hl:later -->',
-        `${formatHighlightBlock(middle).replaceAll('\n', '\r\n')}\r\n\r\n<!-- ziegel:hl:later -->`,
+        '![[hl:later]]',
+        `${formatHighlightEmbed(middle.id).replaceAll('\n', '\r\n')}\r\n\r\n![[hl:later]]`,
       ),
     );
   },
@@ -532,7 +531,7 @@ test('Markdown updates ignore fenced examples and preserve CRLF', () => {
   const demo = [
     '~~~markdown',
     '## Highlights',
-    formatHighlightBlock(highlight),
+    formatHighlightEmbed(highlight.id),
     '~~~',
   ]
     .join('\n')
@@ -554,11 +553,14 @@ test('Markdown updates ignore fenced examples and preserve CRLF', () => {
     ...highlight,
     text: 'Updated',
   });
-  expect(updated).toContain('> Updated\r\n');
+  expect(updated).toBe(inserted);
+  expect(scanHighlightEmbeds(updated).map(({ id }) => id)).toEqual([
+    highlight.id,
+  ]);
   expect(removeHighlightFromMarkdown(updated, highlight.id)).toBe(note);
   expect(
     upsertHighlightInMarkdown('User prose only.', source, highlight),
-  ).toStartWith('User prose only.\n\n<!--');
+  ).toStartWith('User prose only.\n\n![[');
   expect(upsertHighlightInMarkdown('', source, highlight)).toStartWith(
     createSourceNoteTemplate(source),
   );

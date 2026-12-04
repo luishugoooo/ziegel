@@ -448,9 +448,9 @@ test('originating highlight edits are targeted and remote highlight and text upd
   const firstDoc = await textReplica(path);
   const orderedNote = firstDoc.text.toString();
   expect(orderedNote).toBe(await readFile(join(root, path), 'utf8'));
-  expect(orderedNote.match(/<!-- ziegel:hl:[^ ]+ -->/g)).toEqual([
-    `<!-- ziegel:hl:${highlight.id} -->`,
-    `<!-- ziegel:hl:${later.id} -->`,
+  expect(orderedNote.match(/!\[\[hl:[^\]]+\]\]/g)).toEqual([
+    `![[hl:${highlight.id}]]`,
+    `![[hl:${later.id}]]`,
   ]);
   await secondSession.applyRemoteMetaUpdate(
     second.manager,
@@ -693,8 +693,12 @@ test('offline duplicates retain the original source highlight links', async () =
   });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   const content = await readFile(join(root, path), 'utf8');
-  expect(content).toContain(`ziegel://source/${losing.id}?hl=${hl.id}`);
-  expect(content).not.toContain('ziegel://source/000-winner?');
+  expect(content).toContain(`![[hl:${hl.id}]]`);
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      ({ id }) => id === losing.id,
+    )?.highlights,
+  ).toContainEqual(hl);
 });
 
 test('registers a snapshot blob before publishing its source and removes the last detached reference', async () => {
@@ -1164,9 +1168,7 @@ for (const linked of [false, true]) {
     expect(await manager.readNote(primary.path)).toContain(
       'Secondary note body.',
     );
-    expect(await manager.readNote(primary.path)).toContain(
-      'Preserved quotation',
-    );
+    expect(await manager.readNote(primary.path)).toContain('![[hl:');
     expect(await manager.readNote(secondary.path)).toContain(
       'Secondary note body.',
     );

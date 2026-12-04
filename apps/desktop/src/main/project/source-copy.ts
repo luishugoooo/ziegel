@@ -5,9 +5,11 @@ import {
   attachmentExtensionForKind,
   buildSourceLink,
   detectDuplicateOrPreprint,
+  formatHighlightEmbed,
   parseZiegelUrl,
   removeHighlightFromMarkdown,
   type SourceItem,
+  scanHighlightEmbeds,
   syncSourceNoteMetadata,
 } from '@ziegel/shared';
 import type {
@@ -361,19 +363,17 @@ export function copySourcesFromProject(
               original,
               source,
             );
-            for (const { id } of original.highlights) {
-              const replacement = highlightIds.get(id);
+            const originalIds = new Set(
+              original.highlights.map(({ id }) => id),
+            );
+            for (const embed of scanHighlightEmbeds(content).reverse()) {
+              if (!originalIds.has(embed.id)) continue;
+              const replacement = highlightIds.get(embed.id);
               content = replacement
-                ? content
-                    .replaceAll(
-                      `<!-- ziegel:hl:${id} -->`,
-                      `<!-- ziegel:hl:${replacement} -->`,
-                    )
-                    .replaceAll(
-                      `<!-- /ziegel:hl:${id} -->`,
-                      `<!-- /ziegel:hl:${replacement} -->`,
-                    )
-                : removeHighlightFromMarkdown(content, id);
+                ? content.slice(0, embed.start) +
+                  formatHighlightEmbed(replacement) +
+                  content.slice(embed.end)
+                : removeHighlightFromMarkdown(content, embed.id);
             }
             content = content.replace(
               /ziegel:\/\/source\/[^\s<>"')]+/gi,
