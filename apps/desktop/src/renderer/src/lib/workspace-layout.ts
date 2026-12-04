@@ -525,3 +525,30 @@ export function loadWorkspaceLayout(
     // A missing, malformed or inaccessible layout falls back to an empty workspace.
   }
 }
+
+export async function collectFailedTabFlushes(
+  tabs: ReadonlyArray<Pick<OpenTab, 'instanceId'>>,
+  getFlush: (instanceId: string) => (() => Promise<boolean>) | undefined,
+): Promise<Set<string>> {
+  const failed = new Set<string>();
+  await Promise.all(
+    tabs.map(async (tab) => {
+      const flush = getFlush(tab.instanceId);
+      if (!flush) return;
+      try {
+        const ok = await flush();
+        if (!ok) failed.add(tab.instanceId);
+      } catch {
+        failed.add(tab.instanceId);
+      }
+    }),
+  );
+  return failed;
+}
+
+export function hasUnsavedTabChanges(
+  tabs: ReadonlyArray<Pick<OpenTab, 'instanceId' | 'dirty'>>,
+  failedSaves?: ReadonlySet<string>,
+): boolean {
+  return tabs.some((tab) => tab.dirty || failedSaves?.has(tab.instanceId));
+}

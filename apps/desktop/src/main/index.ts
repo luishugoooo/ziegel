@@ -508,8 +508,11 @@ if (!app.requestSingleInstanceLock()) {
         },
       });
       syncService = sync;
-      sync.onTextDelta((docId, delta) => {
-        mainWindow?.webContents.send(SYNC_TEXT_DELTA, { docId, delta });
+      sync.onTextDelta((docId, delta, reset) => {
+        mainWindow?.webContents.send(
+          SYNC_TEXT_DELTA,
+          reset ? { docId, delta, reset } : { docId, delta },
+        );
       });
       sync.onEphemeral((docId, payload) => {
         mainWindow?.webContents.send(SYNC_EPHEMERAL, { docId, payload });

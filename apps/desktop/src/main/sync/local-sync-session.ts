@@ -72,7 +72,13 @@ import { gitCheckoutPending, ProjectSyncWatcher, readGitHead } from './watcher';
 
 export type LocalSyncEvent =
   | { type: 'outbox-changed'; projectId: string }
-  | { type: 'text-delta'; projectId: string; docId: string; delta: Uint8Array }
+  | {
+      type: 'text-delta';
+      projectId: string;
+      docId: string;
+      delta: Uint8Array;
+      reset?: boolean;
+    }
   | { type: 'warning'; projectId: string; warning: ProjectionWarning }
   | {
       type: 'citekey-collision';
@@ -364,11 +370,27 @@ export class LocalSyncSession {
         ? projectPath(this.storage.root, path)
         : syncPath(this.storage.root, path)
       ).catch(() => undefined);
-      if (!absolute || !(await fileInfo(absolute))) continue;
+      if (!absolute) continue;
+      const journaled =
+        journal?.files && Object.hasOwn(journal.files, path)
+          ? journal.files[path]
+          : undefined;
+      if (!(await fileInfo(absolute))) {
+        const expectedHash = expected?.hash ?? file.sha256;
+        if (
+          expectedHash &&
+          !(
+            journaled &&
+            (journaled.previous === undefined || journaled.next === undefined)
+          )
+        )
+          paths.add(path);
+        continue;
+      }
       const actual = await computeFileSha256(absolute);
       if (
         actual !== (expected?.hash ?? file.sha256) &&
-        actual !== journal?.files?.[path]?.next
+        actual !== journaled?.next
       )
         paths.add(path);
     }
@@ -929,7 +951,16 @@ export class LocalSyncSession {
           break;
         case 'highlight:upserted':
         case 'highlight:deleted': {
-          if (!event.notePath || event.noteContent === undefined) break;
+          if (!event.notePath) break;
+          const existing = manifest.get(event.notePath)?.kind === 'text';
+          if (event.type === 'highlight:deleted') {
+            if (!existing) break;
+            await text(event.notePath, event.noteContent ?? '', (doc) => {
+              removeHighlightInTextDoc(doc, event.highlightId);
+            });
+            break;
+          }
+          if (event.noteContent === undefined) break;
           const noteContent = event.noteContent;
           const source = data.sources.find(
             (item) => item.id === event.sourceId,
@@ -937,16 +968,16 @@ export class LocalSyncSession {
           await text(
             event.notePath,
             noteContent,
-            !event.noteCreated && source
+            (!event.noteCreated || existing) && source
               ? (doc) => {
-                  if (event.type === 'highlight:upserted')
+                  if (event.noteCreated && doc.text.toString().length === 0) {
+                    applyTextDiffToLoroText(doc.text, noteContent);
+                  } else {
                     spliceHighlightInTextDoc(doc, source, event.highlight, {
                       onlyIfPresent: !event.created,
                       insertionOrder: event.insertionOrder,
                     });
-                  else removeHighlightInTextDoc(doc, event.highlightId);
-                  // Link updates and templates can be combined into the same disk write.
-                  applyTextDiffToLoroText(doc.text, noteContent);
+                  }
                 }
               : undefined,
           );
@@ -1167,16 +1198,26 @@ export class LocalSyncSession {
     frame?: ReplicaCommit,
     onDelta?: (_delta: Uint8Array) => void,
   ): Promise<ReplicaCursor> {
-    const doc =
+    const originalDoc =
       docId === META_DOC_ID ? this.meta : await this.text(docId, true);
-    if (!doc) throw new Error('Missing sync document');
-    const before = doc.versionVector();
-    const versions: Versions = new Map([[doc, before]]);
+    if (!originalDoc) throw new Error('Missing sync document');
+    let doc = originalDoc;
+    const before = originalDoc.versionVector();
+    const versions: Versions = new Map([[originalDoc, before]]);
     const previous =
-      doc instanceof MetaCrdtDoc ? projectMetadata(doc) : undefined;
+      originalDoc instanceof MetaCrdtDoc
+        ? projectMetadata(originalDoc)
+        : undefined;
     const oldCursor = this.cursors.get(docId) ?? { seq: 0 };
     const cursor = { ...oldCursor };
+    const resetReplica = Boolean(
+      frame?.resetHistory &&
+        (oldCursor.seq > 0 ||
+          (oldCursor.historyGeneration !== undefined &&
+            oldCursor.historyGeneration !== frame.historyGeneration)),
+    );
     let delta: Uint8Array | undefined;
+    let deltaReset = false;
     let renames: ReturnType<typeof resolveCitekeyCollisions> = [];
     const entries: OutboxEntry[] = [];
     try {
@@ -1184,7 +1225,26 @@ export class LocalSyncSession {
         cursor.seq = frame.seq;
         cursor.historyGeneration = frame.historyGeneration;
         if (frame.resetHistory) {
-          if (oldCursor.seq > 0) cursor.recoverySnapshot = doc.exportSnapshot();
+          if (resetReplica) {
+            if (frame.role === 'viewer') {
+              cursor.recoverySnapshot = undefined;
+            } else {
+              const recovery =
+                docId === META_DOC_ID
+                  ? new MetaCrdtDoc()
+                  : new TextCrdtDoc(docId);
+              recovery.import(originalDoc.exportSnapshot());
+              if (oldCursor.recoverySnapshot)
+                recovery.import(oldCursor.recoverySnapshot);
+              cursor.recoverySnapshot = recovery.exportSnapshot();
+            }
+            doc =
+              docId === META_DOC_ID
+                ? new MetaCrdtDoc()
+                : new TextCrdtDoc(docId);
+            if (doc instanceof MetaCrdtDoc) this.metadata = doc;
+            else this.texts.set(docId, doc);
+          }
           cursor.serverVersion = [];
         }
         if (frame.clearRecovery) cursor.recoverySnapshot = undefined;
@@ -1229,11 +1289,16 @@ export class LocalSyncSession {
           }
         }
       }
-      const changed = doc.versionVector().compare(before) !== 0;
-      if (changed && doc instanceof TextCrdtDoc)
+      const changed = resetReplica || doc.versionVector().compare(before) !== 0;
+      if (resetReplica && doc instanceof TextCrdtDoc) {
+        delta = doc.exportSnapshot();
+        deltaReset = true;
+      } else if (changed && doc instanceof TextCrdtDoc) {
         delta = doc.exportUpdates(before);
+      }
       const intents =
-        changed && isSupportedAppSchema(this.meta.appSchemaVersion)
+        changed &&
+        (isSupportedAppSchema(this.meta.appSchemaVersion) || resetReplica)
           ? this.projectionIntents(previous, new Set([docId])).values()
           : [];
       if (
@@ -1250,7 +1315,12 @@ export class LocalSyncSession {
         this.cursors.set(docId, cursor);
       }
     } catch (error) {
-      this.rollback(versions, true);
+      if (resetReplica) {
+        if (originalDoc instanceof MetaCrdtDoc) this.metadata = originalDoc;
+        else this.texts.set(docId, originalDoc);
+      } else {
+        this.rollback(versions, true);
+      }
       throw error;
     } finally {
       before.free();
@@ -1270,6 +1340,7 @@ export class LocalSyncSession {
           projectId: this.projectId,
           docId,
           delta,
+          ...(deltaReset ? { reset: true } : {}),
         });
     }
     for (const rename of renames)
@@ -1667,6 +1738,7 @@ export class LocalSyncSession {
         )
           throw new Error('Git is updating this project.');
       },
+      !this.canPush,
     );
   }
 }

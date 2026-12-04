@@ -262,6 +262,10 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
             if (!contents) throw new Error(`Missing fixture for ${source.id}`);
             const sha256 = createHash('sha256').update(contents).digest('hex');
             Object.assign(source.attachment, { sha256 });
+            for (const highlight of source.highlights) {
+              if (highlight.attachmentSha256)
+                highlight.attachmentSha256 = sha256;
+            }
             await write(join(fixture.path, path), contents);
             const index = fixture.semanticIndices[source.id];
             if (index) {

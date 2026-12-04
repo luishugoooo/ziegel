@@ -4,9 +4,11 @@ import { isMac } from '../platform';
 import { isTypstImageAsset, remapTypstPath } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
 import {
+  collectFailedTabFlushes,
   createEmptyPane,
   equalizeAdjacentPanes,
   equalizeAllPanes,
+  hasUnsavedTabChanges,
   insertPaneWeight,
   loadWorkspaceLayout,
   maxPanesForWidth,
@@ -637,9 +639,9 @@ export class LayoutStore {
     if (saves.length) return Promise.all(saves);
   }
 
-  confirmClose(tabs: OpenTab[]) {
+  confirmClose(tabs: OpenTab[], failedSaves?: ReadonlySet<string>) {
     return (
-      !tabs.some(({ dirty }) => dirty) ||
+      !hasUnsavedTabChanges(tabs, failedSaves) ||
       window.confirm('Close tabs with unsaved changes?')
     );
   }
@@ -649,7 +651,10 @@ export class LayoutStore {
     tabs: OpenTab[],
     options: { keep?: OpenTab; nearest?: boolean; entirePane?: boolean } = {},
   ) {
-    await this.flushTabSaves(tabs);
+    const failedSaves = await collectFailedTabFlushes(
+      tabs,
+      (instanceId) => this.handles.get(instanceId)?.flush,
+    );
     if (this.getPane(pane.id) !== pane) return;
     if (options.keep && !pane.tabs.includes(options.keep)) return;
     if (
@@ -660,7 +665,7 @@ export class LayoutStore {
     const closing = options.entirePane
       ? pane.tabs
       : tabs.filter((tab) => pane.tabs.includes(tab));
-    if (!this.confirmClose(closing)) return;
+    if (!this.confirmClose(closing, failedSaves)) return;
     if (options.entirePane) this.removePaneAt(this.getPaneIndex(pane.id));
     else {
       const activeIndex = pane.tabs.findIndex(({ id }) => id === pane.activeId);

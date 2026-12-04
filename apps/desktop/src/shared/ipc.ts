@@ -499,6 +499,7 @@ export interface SyncMirrorOpenResult {
 export interface SyncTextDeltaEvent {
   docId: string;
   delta: Uint8Array;
+  reset?: boolean;
 }
 
 export interface SyncEphemeralEvent {

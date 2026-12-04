@@ -10,8 +10,8 @@
   import type { Snippet } from 'svelte';
   import { cn, menuItem, menuSurface } from './utils';
 
-  let { label, trigger, items, align = 'start', class: classes, title, onOpenChange }:
-    { label: string; trigger: Snippet; items: MenuEntry[]; align?: 'start' | 'end'; class?: string; title?: string; onOpenChange?: (open: boolean) => void } = $props();
+  let { label, trigger, items, align = 'start', class: classes, title, onOpenChange, onCloseAutoFocus }:
+    { label: string; trigger: Snippet; items: MenuEntry[]; align?: 'start' | 'end'; class?: string; title?: string; onOpenChange?: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void } = $props();
 </script>
 
 <DropdownMenu.Root {onOpenChange}>
@@ -19,7 +19,7 @@
     {@render trigger()}
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>
-    <DropdownMenu.Content {align} sideOffset={4} loop class={menuSurface}>
+    <DropdownMenu.Content {align} sideOffset={4} loop {onCloseAutoFocus} class={menuSurface}>
       {#each items as item}
         {#if 'separator' in item}
           <DropdownMenu.Separator class="my-1 h-px bg-border" />

@@ -435,7 +435,9 @@ export class NoteService {
       const noteEvent =
         targetNote && noteTouched && content !== undefined
           ? { notePath: targetNote.relative, noteContent: content, noteCreated }
-          : {};
+          : removed && targetNote
+            ? { notePath: targetNote.relative }
+            : {};
       await this.commands.commit(project, draft, files, {
         mutations: [
           removed
@@ -455,8 +457,10 @@ export class NoteService {
               },
         ],
       });
-      if (targetNote && files.length && content !== undefined)
-        this.commands.notifyNote(project, targetNote.relative, content);
+      if (targetNote && files.length && content !== undefined) {
+        const emitted = (await readIfPresent(targetNote.absolute)) ?? content;
+        this.commands.notifyNote(project, targetNote.relative, emitted);
+      }
       return structuredClone(result);
     });
   }
@@ -800,6 +804,39 @@ export class NoteService {
   }
 }
 
+function rewriteMergedSourceLinks(
+  text: string,
+  projectId: string,
+  duplicateId: string,
+  targetId: string,
+  highlightIds: ReadonlyMap<string, string>,
+): string {
+  let body = text;
+  for (const embed of scanHighlightEmbeds(body).reverse()) {
+    const replacement = highlightIds.get(embed.id);
+    if (replacement && replacement !== embed.id)
+      body =
+        body.slice(0, embed.start) +
+        formatHighlightEmbed(replacement) +
+        body.slice(embed.end);
+  }
+  return body.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
+    const parsed = parseZiegelUrl(link);
+    if (
+      parsed?.sourceId !== duplicateId ||
+      (parsed.projectId && parsed.projectId !== projectId)
+    )
+      return link;
+    return buildSourceLink(targetId, {
+      projectId: parsed.projectId,
+      page: parsed.page,
+      highlightId: parsed.highlightId
+        ? (highlightIds.get(parsed.highlightId) ?? parsed.highlightId)
+        : undefined,
+    });
+  });
+}
+
 export async function planMergedNotes(
   project: OpenProject,
   target: SourceItem,
@@ -807,6 +844,7 @@ export async function planMergedNotes(
   duplicate: SourceItem,
   highlightIds: Map<string, string>,
 ) {
+  const projectId = project.data.meta.id;
   const primary = target.notePath;
   const primaryText = primary
     ? await readIfPresent(await projectPath(project.path, primary, 'notes'))
@@ -817,76 +855,104 @@ export async function planMergedNotes(
     primaryText === undefined
       ? undefined
       : identity +
-        syncSourceNoteMetadata(
-          primaryText.slice(identity.length),
-          previous,
-          target,
+        rewriteMergedSourceLinks(
+          syncSourceNoteMetadata(
+            primaryText.slice(identity.length),
+            previous,
+            target,
+          ),
+          projectId,
+          duplicate.id,
+          target.id,
+          highlightIds,
         );
-  const primaryWrite =
-    primary && primaryUpdated !== undefined && primaryUpdated !== primaryText
-      ? [{ path: primary, content: primaryUpdated, created: false }]
-      : [];
-
   const secondary = duplicate.notePath;
-  if (!secondary) return primaryWrite;
-  target.notePath ??= secondary;
-  const secondaryText =
-    primary === secondary
-      ? primaryUpdated
-      : await readIfPresent(
-          await projectPath(project.path, secondary, 'notes'),
+  const handled = new Set<string>();
+  const planned: Array<{ path: string; content: string; created: boolean }> =
+    [];
+
+  if (secondary) {
+    target.notePath ??= secondary;
+    const secondaryText =
+      primary === secondary
+        ? primaryUpdated
+        : await readIfPresent(
+            await projectPath(project.path, secondary, 'notes'),
+          );
+    if (secondaryText !== undefined) {
+      const header = noteIdentityHeader(secondaryText);
+      const body = rewriteMergedSourceLinks(
+        syncSourceNoteMetadata(
+          secondaryText.slice(header.length),
+          duplicate,
+          target,
+        ),
+        projectId,
+        duplicate.id,
+        target.id,
+        highlightIds,
+      );
+      const retained = {
+        path: secondary,
+        content: header + body,
+        created: false,
+      };
+      handled.add(secondary);
+      if (!primary || primary === secondary) {
+        planned.push(retained);
+      } else if (primaryUpdated === undefined) {
+        target.notePath = secondary;
+        planned.push(retained);
+      } else {
+        const rebased = body.replace(
+          /\]\((<?)([^\s)>]+)(>?)/g,
+          (match, left, href, right) => {
+            if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(href)) return match;
+            const destination = posix.join(posix.dirname(secondary), href);
+            return `](${left}${posix.relative(posix.dirname(primary), destination)}${right}`;
+          },
         );
-  if (secondaryText === undefined) return primaryWrite;
-  const header = noteIdentityHeader(secondaryText);
-  let body = syncSourceNoteMetadata(
-    secondaryText.slice(header.length),
-    duplicate,
-    target,
-  );
-  for (const embed of scanHighlightEmbeds(body).reverse()) {
-    const replacement = highlightIds.get(embed.id);
-    if (replacement && replacement !== embed.id)
-      body =
-        body.slice(0, embed.start) +
-        formatHighlightEmbed(replacement) +
-        body.slice(embed.end);
+        // Keep the secondary note addressable by its original note identity.
+        planned.push(retained, {
+          path: primary,
+          content: `${primaryUpdated.trimEnd()}\n\n${rebased.trim()}\n`,
+          created: false,
+        });
+        handled.add(primary);
+      }
+    }
   }
-  body = body.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
-    const parsed = parseZiegelUrl(link);
-    if (parsed?.sourceId !== duplicate.id) return link;
-    return buildSourceLink(target.id, {
-      projectId: parsed.projectId,
-      page: parsed.page,
-      highlightId: parsed.highlightId
-        ? highlightIds.get(parsed.highlightId)
-        : undefined,
-    });
-  });
-  const retained = { path: secondary, content: header + body, created: false };
-  if (!primary || primary === secondary) return [retained];
 
-  if (primaryUpdated === undefined) {
-    target.notePath = secondary;
-    return [retained];
+  if (
+    primary &&
+    !handled.has(primary) &&
+    primaryUpdated !== undefined &&
+    primaryUpdated !== primaryText
+  ) {
+    planned.push({ path: primary, content: primaryUpdated, created: false });
+    handled.add(primary);
   }
-  const rebased = body.replace(
-    /\]\((<?)([^\s)>]+)(>?)/g,
-    (match, left, href, right) => {
-      if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(href)) return match;
-      const destination = posix.join(posix.dirname(secondary), href);
-      return `](${left}${posix.relative(posix.dirname(primary), destination)}${right}`;
-    },
-  );
-  // Keep the secondary note addressable by its original note identity.
-  return [
-    retained,
-    {
-      path: primary,
-      content: `${primaryUpdated.trimEnd()}
+  if (primary) handled.add(primary);
 
-${rebased.trim()}
-`,
-      created: false,
-    },
-  ];
+  for (const notePath of await listFiles(project.path)) {
+    if (handled.has(notePath)) continue;
+    const absolute = await projectPath(project.path, notePath, 'notes');
+    const existing = await readIfPresent(absolute);
+    if (existing === undefined) continue;
+    const header = noteIdentityHeader(existing);
+    const body = existing.slice(header.length);
+    const rewritten =
+      header +
+      rewriteMergedSourceLinks(
+        body,
+        projectId,
+        duplicate.id,
+        target.id,
+        highlightIds,
+      );
+    if (rewritten !== existing) {
+      planned.push({ path: notePath, content: rewritten, created: false });
+    }
+  }
+  return planned;
 }

@@ -1442,3 +1442,56 @@ test('listener failures cannot reject or hide a committed plain note edit', asyn
     observe();
   }
 });
+
+test('sources.merge rejects stranding highlights on a different attachment, rewrites links in standalone notes, and finds SHA-identical duplicates', async () => {
+  await manager.createProject(root, 'Merge integrity');
+  const pdfA = join(scratch, 'edition-a.pdf');
+  const pdfB = join(scratch, 'edition-b.pdf');
+  await writeFile(pdfA, '%PDF-1.7\nEdition A bytes\n');
+  await writeFile(pdfB, '%PDF-1.7\nEdition B bytes\n');
+
+  const sourceA = await manager.addSource({
+    title: 'Edition A',
+    localFilePath: pdfA,
+  });
+  const sourceB = await manager.addSource({
+    title: 'Edition B',
+    localFilePath: pdfB,
+  });
+  await manager.addHighlight(sourceB.id, {
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    attachmentSha256: sourceB.attachment?.sha256 ?? '',
+    text: 'Edition B quote',
+    color: 'amber',
+  });
+
+  // Merging different attachments when duplicate has highlights must be rejected.
+  await expect(manager.mergeSources(sourceA.id, sourceB.id)).rejects.toThrow(
+    'different attached files',
+  );
+  expect((await manager.getActiveProject())?.project.sources).toHaveLength(2);
+
+  // SHA-identical duplicate with unrelated metadata is detected by findDuplicates.
+  const sourceA2 = await manager.addSource({
+    title: 'Completely Different Title',
+    localFilePath: pdfA,
+  });
+  expect(await manager.findDuplicates()).toContainEqual([
+    sourceA.id,
+    sourceA2.id,
+  ]);
+
+  // Standalone note linking to sourceA2 (which has no linked note) is rewritten on merge.
+  const standalone = await manager.createNote(
+    'notes/standalone.md',
+    `See [copy](ziegel://source/${sourceA2.id}?page=2).`,
+  );
+  await manager.mergeSources(sourceA.id, sourceA2.id);
+  expect(await manager.readNote(standalone.path)).toBe(
+    `See [copy](ziegel://source/${sourceA.id}?page=2).`,
+  );
+});

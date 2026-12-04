@@ -136,6 +136,7 @@ export class ProjectProjector {
     readText: (docId: string) => Promise<TextProjection | undefined>,
     repair: boolean | ProjectionJournal = false,
     checkCheckout: () => Promise<void> = async () => {},
+    allowMissing = false,
   ): Promise<SyncProjectionUpdate> {
     this.needsRetry = false;
     const { root } = this.storage;
@@ -202,8 +203,17 @@ export class ProjectProjector {
       const journaled = Object.hasOwn(repairMap ?? {}, path)
         ? repairMap?.[path]
         : undefined;
+      if (actual === undefined) {
+        const missingAllowed =
+          repairAll ||
+          allowMissing ||
+          expected === undefined ||
+          (journaled !== undefined &&
+            (journaled.previous === undefined || journaled.next === undefined));
+        if (!missingAllowed) throw new ProjectionConflict(path);
+        return { changed: true, actual };
+      }
       if (
-        actual !== undefined &&
         expected !== actual &&
         journaled?.previous !== actual &&
         journaled?.next !== actual

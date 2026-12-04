@@ -186,6 +186,13 @@
   }
 </script>
 
+<svelte:window
+  ondragend={() => {
+    workbench.layout.draggedTab = null;
+    dropPreview = null;
+  }}
+/>
+
 {#snippet emptyPane()}
   <div class="grid h-full place-items-center">
     <div class="grid justify-items-center gap-4 text-xs text-muted-foreground">
@@ -307,7 +314,8 @@
         style:grid-column={paneColumn(index)}
         onfocusin={() => workbench.layout.focusPane(pane.id)}
         onpointerdown={() => workbench.layout.focusPane(pane.id)}
-        class="row-start-2 outline-none"
+        onclick={() => workbench.layout.focusPane(pane.id)}
+        class="row-start-2 h-full w-full outline-none"
       >
         {@render emptyPane()}
       </div>
@@ -320,6 +328,11 @@
         role="presentation"
         style:grid-column={paneColumn(index)}
         class="relative z-20 row-start-2"
+        onpointerdown={() => {
+          workbench.layout.draggedTab = null;
+          dropPreview = null;
+          workbench.layout.focusPane(pane.id);
+        }}
         ondragover={(event) => handlePaneDragOver(event, pane)}
         ondragleave={(event) => handlePaneDragLeave(event, pane)}
         ondrop={(event) => handlePaneDrop(event, pane)}

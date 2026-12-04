@@ -23,6 +23,7 @@ import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import {
+  type DiskSyncConfig,
   DiskSyncStorage,
   installLocalSync,
   type LocalSyncEvent,
@@ -75,9 +76,9 @@ function createManager(registry: string) {
   return { manager, sync };
 }
 
-async function enable() {
+async function enable(syncConfig: DiskSyncConfig = config) {
   await manager.closeProject();
-  await storage.saveConfig(config);
+  await storage.saveConfig(syncConfig);
   return manager.openProject(root);
 }
 
@@ -1076,7 +1077,12 @@ test('commits Wire v2 cursor and dirty intent together, and preserves the cursor
     seq: 0,
     historyGeneration: 'restored-generation',
   });
-  expect(recovered?.recoverySnapshot).toEqual(recovered?.snapshot);
+  const preserved = new TextCrdtDoc(remote.docId);
+  preserved.import(recovered?.recoverySnapshot ?? new Uint8Array());
+  expect(preserved.text.toString()).toBe('Local\nRemote\nInitial\n');
+  const activeAfterReset = new TextCrdtDoc(remote.docId);
+  activeAfterReset.import(recovered?.snapshot ?? new Uint8Array());
+  expect(activeAfterReset.text.toString()).toBe('');
   from.free();
 });
 
@@ -1186,3 +1192,173 @@ for (const linked of [false, true]) {
       expect(projectMetadata(active().meta).project.sources).toEqual([merged]);
   });
 }
+
+test('highlight edit during delayed projection preserves concurrent peer note text', async () => {
+  await enable();
+  const pdf = join(scratch, 'delayed.pdf');
+  await writeFile(pdf, '%PDF-1.7\nDelayed projection fixture\n');
+  const source = await manager.addSource({
+    title: 'Delayed Projection Paper',
+    localFilePath: pdf,
+  });
+  const linked = await manager.ensureLinkedNote(source.id);
+  await manager.writeNote(
+    linked.path,
+    '# Delayed Projection Paper\n\nIntro.\n',
+  );
+
+  const docId = active().findTextDocId(linked.path);
+  if (!docId) throw new Error('Expected linked note docId');
+  const current = await active().exportTextSnapshot(docId);
+  if (!current) throw new Error('Expected note snapshot');
+
+  // Commit a peer text edit into the local replica WITHOUT projecting to disk yet.
+  const peer = new TextCrdtDoc(docId);
+  peer.import(current);
+  const beforePeer = peer.versionVector();
+  peer.text.insert(peer.text.toString().length, 'Peer sentence.\n');
+  const peerDelta = peer.exportUpdates(beforePeer);
+  await active().commitRemote(docId, peerDelta, {
+    seq: 1,
+    historyGeneration: 'gen-1',
+    role: 'editor',
+    payload: peerDelta,
+  });
+
+  // Disk still holds the previously materialized text (delayed projection).
+  expect(await readFile(join(root, linked.path), 'utf8')).not.toContain(
+    'Peer sentence.',
+  );
+
+  // Adding a highlight must splice directly into the live replica, keeping peer text.
+  const highlight = await manager.addHighlight(source.id, {
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }],
+    },
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    text: 'Key finding',
+    color: 'amber',
+  });
+
+  const projected = await readFile(join(root, linked.path), 'utf8');
+  expect(projected).toContain('Peer sentence.');
+  expect(projected).toContain(`![[hl:${highlight.id}]]`);
+});
+
+test('viewer reconnect after server restore generation resets active replica and notifies open mirrors', async () => {
+  const note = await manager.createNote('notes/restored.md', 'Restored v1');
+  const viewerConfig: DiskSyncConfig = {
+    ...config,
+    role: 'viewer',
+  };
+  await enable(viewerConfig);
+  const docId = active().findTextDocId(note.path);
+  if (!docId) throw new Error('Expected restored note docId');
+  const initialSnap = await active().exportTextSnapshot(docId);
+  if (!initialSnap) throw new Error('Expected initial snapshot');
+
+  // Build server history: seq 1 is "Restored v1", seq 2 appends " + post-restore v2".
+  const serverText = new TextCrdtDoc(docId);
+  serverText.import(initialSnap);
+  const seq1 = serverText.exportSnapshot();
+  const beforeSeq2 = serverText.versionVector();
+  serverText.text.insert(
+    serverText.text.toString().length,
+    ' + post-restore v2',
+  );
+  const seq2 = serverText.exportUpdates(beforeSeq2);
+
+  // Viewer catches up to seq 2 on generation gen-1.
+  await active().commitRemote(docId, seq1, {
+    seq: 1,
+    historyGeneration: 'gen-1',
+    role: 'viewer',
+    payload: seq1,
+  });
+  await active().commitRemote(docId, seq2, {
+    seq: 2,
+    historyGeneration: 'gen-1',
+    role: 'viewer',
+    payload: seq2,
+  });
+  await active().projectCachedBlobs();
+  expect(await readFile(join(root, note.path), 'utf8')).toBe(
+    'Restored v1 + post-restore v2',
+  );
+
+  // Server restores to seq 1 under generation gen-2; viewer resets and replays.
+  const resets: Array<{ docId: string; delta: Uint8Array; reset?: boolean }> =
+    [];
+  const prevLen = events.length;
+  await active().commitRemote(docId, undefined, {
+    seq: 0,
+    historyGeneration: 'gen-2',
+    role: 'viewer',
+    resetHistory: true,
+  });
+  await active().commitRemote(docId, seq1, {
+    seq: 1,
+    historyGeneration: 'gen-2',
+    role: 'viewer',
+    payload: seq1,
+  });
+  for (const event of events.slice(prevLen)) {
+    if (event.type === 'text-delta' && event.docId === docId) {
+      resets.push({
+        docId: event.docId,
+        delta: event.delta,
+        reset: event.reset,
+      });
+    }
+  }
+  await active().projectCachedBlobs();
+
+  expect(resets.some((entry) => entry.reset === true)).toBe(true);
+  expect(await readFile(join(root, note.path), 'utf8')).toBe('Restored v1');
+  // Mirror replaying the reset + subsequent delta converges to Restored v1.
+  let mirror = new TextCrdtDoc(docId);
+  mirror.import(serverText.exportSnapshot());
+  for (const entry of resets) {
+    if (entry.reset) {
+      mirror = new TextCrdtDoc(docId);
+      mirror.import(entry.delta);
+    } else {
+      mirror.import(entry.delta);
+    }
+  }
+  expect(mirror.text.toString()).toBe('Restored v1');
+});
+
+test('external deletion of a materialized note is ingested instead of resurrected by pending remote projection', async () => {
+  await enable();
+  const note = await manager.createNote('notes/ext-delete.md', '# Tracked\n');
+  const docId = active().findTextDocId(note.path);
+  if (!docId) throw new Error('Expected tracked note docId');
+  const current = await active().exportTextSnapshot(docId);
+  if (!current) throw new Error('Expected tracked note snapshot');
+
+  // Pending remote update arrives before projection runs.
+  const peer = new TextCrdtDoc(docId);
+  peer.import(current);
+  const before = peer.versionVector();
+  peer.text.insert(peer.text.toString().length, 'Remote append\n');
+  const delta = peer.exportUpdates(before);
+  await active().commitRemote(docId, delta, {
+    seq: 1,
+    historyGeneration: 'gen-1',
+    role: 'editor',
+    payload: delta,
+  });
+
+  // User deletes the note externally right before projection executes.
+  await rm(join(root, note.path));
+  await active().projectCachedBlobs();
+
+  // Deletion must be respected and removed from manifest, not overwritten back onto disk.
+  await expect(readFile(join(root, note.path), 'utf8')).rejects.toThrow(
+    'ENOENT',
+  );
+  expect(active().findTextDocId(note.path)).toBeUndefined();
+});

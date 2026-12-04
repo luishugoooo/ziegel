@@ -38,6 +38,7 @@
   let tabsWidth = $state(0);
   let scrollLeft = $state(0);
   let dropIndex = $state<number | null>(null);
+  let suppressTriggerFocus = false;
   let mask = $derived(
     `linear-gradient(to right, ${scrollLeft > 0 ? 'transparent, black 16px' : 'black'}, black calc(100% - 16px), ${Math.ceil(scrollLeft + stripWidth) < tabsWidth ? 'transparent' : 'black'})`,
   );
@@ -258,7 +259,7 @@
       role="tablist"
       aria-label={`Pane ${paneIndex + 1} tabs`}
       bind:clientWidth={tabsWidth}
-      class="flex h-full w-max items-stretch"
+      class="flex h-full min-w-full w-max items-stretch"
     >
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
@@ -292,6 +293,9 @@
                   workbench.layout.draggedTab = null;
                   dropIndex = null;
                 }}
+                style:max-width={stripWidth > 0
+                  ? `${Math.min(200, stripWidth)}px`
+                  : undefined}
                 class={[
                   'group relative flex max-w-50 min-w-0 items-center border-r border-sidebar-border text-xs transition-colors duration-100 motion-reduce:transition-none',
                   active
@@ -473,12 +477,20 @@
       label="Pane actions"
       title="Pane actions"
       align="end"
+      onCloseAutoFocus={(event) => {
+        if (!suppressTriggerFocus) return;
+        suppressTriggerFocus = false;
+        event.preventDefault();
+      }}
       items={[
         {
           label: 'Split right',
           shortcut: formatShortcut('\\'),
           disabled: !workbench.layout.canSplit,
-          action: () => workbench.layout.splitRight(pane.id),
+          action: () => {
+            suppressTriggerFocus = true;
+            workbench.layout.splitRight(pane.id);
+          },
         },
         ...(paneIndex > 0
           ? [
@@ -486,11 +498,13 @@
                 label: 'Move active tab left',
                 disabled: !pane.activeId,
                 action: () => {
-                  if (pane.activeId)
+                  if (pane.activeId) {
+                    suppressTriggerFocus = true;
                     workbench.layout.moveTab(
                       pane.activeId,
                       workbench.layout.panes[paneIndex - 1].id,
                     );
+                  }
                 },
               },
             ]
@@ -501,11 +515,13 @@
                 label: 'Move active tab right',
                 disabled: !pane.activeId,
                 action: () => {
-                  if (pane.activeId)
+                  if (pane.activeId) {
+                    suppressTriggerFocus = true;
                     workbench.layout.moveTab(
                       pane.activeId,
                       workbench.layout.panes[paneIndex + 1].id,
                     );
+                  }
                 },
               },
             ]
@@ -515,8 +531,10 @@
           disabled:
             !pane.activeId || !workbench.layout.canSplit || pane.tabs.length <= 1,
           action: () => {
-            if (pane.activeId)
+            if (pane.activeId) {
+              suppressTriggerFocus = true;
               workbench.layout.moveTabToNewPane(pane.activeId, pane.id, 'right');
+            }
           },
         },
         { separator: true },

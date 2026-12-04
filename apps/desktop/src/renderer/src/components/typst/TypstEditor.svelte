@@ -379,11 +379,16 @@
       compartment: collabCompartment,
       flushLocal: controller.flushLatest,
       onText: (content) => { if (active && isCurrentProject()) queueDocumentChange(content); },
+      onDirtyChange: (dirty) => { if (active) onDirtyChange?.(dirty); },
       onDetach: (content, saved) => {
         if (saved) controller.accept(content, (_base, _draft, incoming) => incoming);
         else controller.edit(content);
       },
-      onError: () => { if (active) onNotify?.('Could not save synced Typst changes.', 'error'); },
+      onError: () => {
+        if (!active) return;
+        onDirtyChange?.(true);
+        onNotify?.('Could not save synced Typst changes.', 'error');
+      },
     });
     collabSession = collaboration;
     const session = `${projectKey}\0${path}`;

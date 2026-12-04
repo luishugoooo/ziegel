@@ -340,6 +340,11 @@
       view,
       compartment: collabCompartment,
       flushLocal: controller.flushLatest,
+      onDirtyChange: (dirty) => {
+        if (!active) return;
+        onDirtyChange?.(dirty);
+        if (!dirty && status === 'error') status = 'saved';
+      },
       onDetach: (next, saved) => {
         if (!active) return;
         if (saved) accept(next);
@@ -348,6 +353,7 @@
       onError: () => {
         if (!active) return;
         status = 'error';
+        onDirtyChange?.(true);
         onNotify?.('Could not save synced note changes.', 'error');
       },
       annotations: [remoteNote.of(true)],

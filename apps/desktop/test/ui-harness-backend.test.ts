@@ -190,6 +190,14 @@ test('runs real project commands across HTTP and delivers revisioned events over
     expect(await api.sources.readPdf('src-vance-2025')).toBeInstanceOf(
       Uint8Array,
     );
+    const vance = opened.project.sources.find(
+      ({ id }) => id === 'src-vance-2025',
+    );
+    expect(vance?.attachment?.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(vance?.highlights.length).toBeGreaterThan(0);
+    for (const highlight of vance?.highlights ?? []) {
+      expect(highlight.attachmentSha256).toBe(vance?.attachment?.sha256);
+    }
     expect(await api.semantic.getIndex('src-vance-2025')).toMatchObject({
       engine: 'nosco',
     });

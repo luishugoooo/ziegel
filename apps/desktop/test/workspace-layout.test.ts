@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { TabHandles } from '../src/renderer/src/lib/stores/layout.svelte';
 import {
+  collectFailedTabFlushes,
   computePaneWidths,
   computeRoundedPaneWidths,
   equalizeAdjacentPanes,
   equalizeAllPanes,
+  hasUnsavedTabChanges,
   insertPaneWeight,
   loadWorkspaceLayout,
   MIN_PANE_WIDTH,
@@ -530,4 +532,32 @@ test('queued tab actions survive path changes and are dropped when a tab closes'
   handles.register('note-instance', replacement);
   dispose();
   expect(handles.get('note-instance')).toBe(replacement);
+});
+
+test('collectFailedTabFlushes marks tabs whose flush returns false or rejects as unsaved', async () => {
+  const handles = new TabHandles();
+  handles.register('ok-tab', { flush: async () => true });
+  handles.register('false-tab', { flush: async () => false });
+  handles.register('reject-tab', {
+    flush: async () => {
+      throw new Error('disk offline');
+    },
+  });
+
+  const tabs = [
+    { instanceId: 'ok-tab', dirty: false },
+    { instanceId: 'false-tab', dirty: false },
+    { instanceId: 'reject-tab', dirty: false },
+  ];
+  const failed = await collectFailedTabFlushes(
+    tabs,
+    (id) => handles.get(id)?.flush,
+  );
+  expect([...failed].sort()).toEqual(['false-tab', 'reject-tab']);
+  expect(hasUnsavedTabChanges([tabs[0]], failed)).toBe(false);
+  expect(hasUnsavedTabChanges([tabs[1]], failed)).toBe(true);
+  expect(hasUnsavedTabChanges([tabs[2]], failed)).toBe(true);
+  expect(
+    hasUnsavedTabChanges([{ instanceId: 'ok-tab', dirty: true }], new Set()),
+  ).toBe(true);
 });

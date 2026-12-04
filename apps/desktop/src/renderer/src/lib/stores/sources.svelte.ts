@@ -260,16 +260,28 @@ export class SourcesStore {
 
   duplicateGroups = $derived.by(() => {
     const index = new WorkMatcherIndex<string>();
+    const byAttachmentSha = new Map<string, string[]>();
     const groups = new Map<string, Set<SourceItem>>();
     for (const source of this.project.snapshot?.project.sources ?? []) {
       const exact = index.exact(source).flatMap(({ matches }) => matches);
-      const matches = new Set(exact.length ? exact : index.fuzzy(source));
+      const shaMatches = source.attachment?.sha256
+        ? (byAttachmentSha.get(source.attachment.sha256) ?? [])
+        : [];
+      const matches = new Set([
+        ...(exact.length ? exact : index.fuzzy(source)),
+        ...shaMatches,
+      ]);
       const group = new Set([source]);
       for (const id of matches) {
         for (const related of groups.get(id) ?? []) group.add(related);
       }
       for (const entry of group) groups.set(entry.id, group);
       index.add(source.id, source);
+      if (source.attachment?.sha256) {
+        const list = byAttachmentSha.get(source.attachment.sha256) ?? [];
+        list.push(source.id);
+        byAttachmentSha.set(source.attachment.sha256, list);
+      }
     }
     return [...new Set(groups.values())]
       .filter((group) => group.size > 1)

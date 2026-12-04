@@ -18,6 +18,7 @@ interface SessionOptions {
   compartment: Compartment;
   flushLocal: () => Promise<boolean>;
   onText?: (content: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onDetach: (content: string, saved: boolean) => void;
   onError: () => void;
   annotations?: Annotation<boolean>[];
@@ -80,7 +81,10 @@ export function mountCollabMirror(options: SessionOptions) {
           if (mirror) {
             mirror.setReadOnly(true);
             const saved = await closeMirror();
-            if (!stopped) options.onDetach(view.state.doc.toString(), saved);
+            if (!stopped) {
+              if (saved) options.onDirtyChange?.(false);
+              options.onDetach(view.state.doc.toString(), saved);
+            }
           }
           if (!active()) return;
           view.dispatch({
@@ -91,13 +95,19 @@ export function mountCollabMirror(options: SessionOptions) {
             return;
           }
 
-          const deltas: Array<{ docId: string; delta: Uint8Array }> = [];
+          const deltas: Array<{
+            docId: string;
+            delta: Uint8Array;
+            reset?: boolean;
+          }> = [];
           const ephemeral: Array<{ docId: string; payload: Uint8Array }> = [];
           const offDelta = events.onSyncTextDelta?.((event) => {
             if (!active()) return;
             if (!mirror) deltas.push(event);
-            else if (mirror.docId === event.docId)
-              mirror.applyRemoteDelta(event.delta);
+            else if (mirror.docId === event.docId) {
+              if (event.reset) mirror.resetSnapshot(event.delta);
+              else mirror.applyRemoteDelta(event.delta);
+            }
           });
           const offEphemeral = events.onSyncEphemeral?.((event) => {
             if (!active()) return;
@@ -129,6 +139,7 @@ export function mountCollabMirror(options: SessionOptions) {
               void sync.sendEphemeral(docId, payload).catch(() => {});
             },
             onError: options.onError,
+            onDirtyChange: options.onDirtyChange,
             onRemoteTextApplied: options.onText,
             remoteAnnotation: options.annotations?.[0],
           });
@@ -147,10 +158,14 @@ export function mountCollabMirror(options: SessionOptions) {
               ...(options.annotations ?? []),
             ],
           });
+          options.onDirtyChange?.(false);
           options.onText?.(text);
           if (name) instance.setUserName(name);
           for (const event of deltas) {
-            if (event.docId === docId) instance.applyRemoteDelta(event.delta);
+            if (event.docId === docId) {
+              if (event.reset) instance.resetSnapshot(event.delta);
+              else instance.applyRemoteDelta(event.delta);
+            }
           }
           for (const event of ephemeral) {
             if (event.docId === docId)

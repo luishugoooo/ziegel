@@ -145,6 +145,7 @@ export interface CollabMirrorOptions {
   onLocalDelta: (delta: Uint8Array) => void | Promise<void>;
   onLocalEphemeral: (payload: Uint8Array) => void;
   onRemoteTextApplied?: (text: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onError?: (error: unknown) => void;
 }
 
@@ -153,7 +154,9 @@ export interface CollabMirrorHandle {
   readonly extension: Extension;
   attach(view: EditorView): void;
   getText(): string;
+  hasPendingChanges(): boolean;
   applyRemoteDelta(delta: Uint8Array): void;
+  resetSnapshot(snapshot: Uint8Array): void;
   applyRemoteEphemeral(payload: Uint8Array): void;
   setReadOnly(readOnly: boolean): void;
   setUserName(name: string): void;
@@ -190,13 +193,18 @@ function parseCursorEntry(
 export function createCollabMirror(
   options: CollabMirrorOptions,
 ): CollabMirrorHandle {
-  const doc = new LoroDoc();
-  doc.setRecordTimestamp(true);
-  doc.setChangeMergeInterval(60);
-  if (options.initialSnapshot.byteLength > 0) {
-    doc.import(options.initialSnapshot);
+  function createDoc(snapshot: Uint8Array) {
+    const nextDoc = new LoroDoc();
+    nextDoc.setRecordTimestamp(true);
+    nextDoc.setChangeMergeInterval(60);
+    if (snapshot.byteLength > 0) {
+      nextDoc.import(snapshot);
+    }
+    return nextDoc;
   }
-  const text = doc.getText('text');
+
+  let doc = createDoc(options.initialSnapshot);
+  let text = doc.getText('text');
   const ephemeral = new EphemeralStore(30_000);
   const clientKey = options.clientKey ?? crypto.randomUUID();
   const debounceMs = options.debounceMs ?? 45;
@@ -209,9 +217,38 @@ export function createCollabMirror(
   let staleTimer: ReturnType<typeof setTimeout> | undefined;
   let flushChain = Promise.resolve();
   let destroyed = false;
+  let dirty = false;
   let isReadOnly = options.readOnly;
   let userName = options.user?.name ?? '';
   let presenceTick = 0;
+
+  function setDirty(next: boolean) {
+    if (dirty === next) return;
+    dirty = next;
+    options.onDirtyChange?.(next);
+  }
+
+  function applyTextToView(rawText: string) {
+    const normalizedAfter = rawText.replace(/\r\n?/g, '\n');
+    if (attachedView) {
+      const currentViewText = attachedView.state.doc.toString();
+      if (currentViewText !== normalizedAfter) {
+        const annotations: Annotation<unknown>[] = [
+          collabRemoteAnnotation.of(true),
+          Transaction.addToHistory.of(false),
+        ];
+        if (options.remoteAnnotation) {
+          annotations.push(options.remoteAnnotation);
+        }
+        attachedView.dispatch({
+          changes: editorChange(currentViewText, normalizedAfter),
+          annotations,
+          effects: attachedView.scrollSnapshot(),
+        });
+      }
+    }
+    options.onRemoteTextApplied?.(normalizedAfter);
+  }
 
   function getRemoteCursors(): RemoteCursorState[] {
     const states = ephemeral.getAllStates();
@@ -287,13 +324,21 @@ export function createCollabMirror(
     flushTimer = undefined;
     const run = flushChain.then(async (): Promise<boolean> => {
       while (true) {
-        const current = doc.oplogVersion();
-        if (current.compare(lastSentVersion) === 0) return true;
-        const delta = doc.export({ mode: 'update', from: lastSentVersion });
+        const activeDoc = doc;
+        const current = activeDoc.oplogVersion();
+        if (current.compare(lastSentVersion) === 0) {
+          setDirty(false);
+          return true;
+        }
+        const delta = activeDoc.export({
+          mode: 'update',
+          from: lastSentVersion,
+        });
         try {
           await options.onLocalDelta(delta);
-          lastSentVersion = current;
+          if (doc === activeDoc) lastSentVersion = current;
         } catch (error) {
+          setDirty(true);
           options.onError?.(error);
           return false;
         }
@@ -349,6 +394,7 @@ export function createCollabMirror(
         offset += ins.length - delLen;
       });
       doc.commit();
+      setDirty(true);
       scheduleDeltaFlush();
     }
     if (
@@ -375,6 +421,9 @@ export function createCollabMirror(
     getText() {
       return text.toString();
     },
+    hasPendingChanges() {
+      return doc.oplogVersion().compare(lastSentVersion) !== 0;
+    },
     applyRemoteDelta(delta: Uint8Array) {
       if (destroyed || delta.byteLength === 0) return;
       const beforeVersion = doc.oplogVersion();
@@ -383,28 +432,24 @@ export function createCollabMirror(
       doc.import(delta);
       if (!hasUnsentLocal) {
         lastSentVersion = doc.oplogVersion();
+        setDirty(false);
       }
       const afterText = text.toString();
       if (afterText === beforeText) return;
-      const normalizedAfter = afterText.replace(/\r\n?/g, '\n');
-      if (attachedView) {
-        const currentViewText = attachedView.state.doc.toString();
-        if (currentViewText !== normalizedAfter) {
-          const annotations: Annotation<unknown>[] = [
-            collabRemoteAnnotation.of(true),
-            Transaction.addToHistory.of(false),
-          ];
-          if (options.remoteAnnotation) {
-            annotations.push(options.remoteAnnotation);
-          }
-          attachedView.dispatch({
-            changes: editorChange(currentViewText, normalizedAfter),
-            annotations,
-            effects: attachedView.scrollSnapshot(),
-          });
-        }
-      }
-      options.onRemoteTextApplied?.(normalizedAfter);
+      applyTextToView(afterText);
+    },
+    resetSnapshot(snapshot: Uint8Array) {
+      if (destroyed) return;
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+      const beforeText = text.toString();
+      doc = createDoc(snapshot);
+      text = doc.getText('text');
+      lastSentVersion = doc.oplogVersion();
+      setDirty(false);
+      const afterText = text.toString();
+      if (afterText === beforeText) return;
+      applyTextToView(afterText);
     },
     applyRemoteEphemeral(payload: Uint8Array) {
       if (destroyed || payload.byteLength === 0) return;

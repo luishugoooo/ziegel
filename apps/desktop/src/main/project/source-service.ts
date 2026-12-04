@@ -197,17 +197,45 @@ export function findDuplicateSources(
   sources: SourceItem[],
 ): Array<[string, string]> {
   const index = new WorkMatcherIndex<string>();
+  const byAttachmentSha = new Map<string, string[]>();
   const pairs: Array<[string, string]> = [];
   for (const source of sources) {
     const exact = index.exact(source).flatMap(({ matches }) => matches);
-    for (const id of new Set(exact.length ? exact : index.fuzzy(source)))
-      pairs.push([id, source.id]);
+    const shaMatches = source.attachment?.sha256
+      ? (byAttachmentSha.get(source.attachment.sha256) ?? [])
+      : [];
+    const matches = new Set([
+      ...(exact.length ? exact : index.fuzzy(source)),
+      ...shaMatches,
+    ]);
+    for (const id of matches) pairs.push([id, source.id]);
     index.add(source.id, source);
+    if (source.attachment?.sha256) {
+      const list = byAttachmentSha.get(source.attachment.sha256) ?? [];
+      list.push(source.id);
+      byAttachmentSha.set(source.attachment.sha256, list);
+    }
   }
   return pairs;
 }
 
 export function mergeSourceRecords(target: SourceItem, duplicate: SourceItem) {
+  if (
+    target.attachment &&
+    duplicate.attachment &&
+    target.attachment.sha256 !== duplicate.attachment.sha256
+  ) {
+    const targetSha = target.attachment.sha256;
+    const stranded = duplicate.highlights.some(
+      (highlight) =>
+        !highlight.attachmentSha256 || highlight.attachmentSha256 !== targetSha,
+    );
+    if (stranded) {
+      throw new Error(
+        'Cannot merge sources with different attached files while the duplicate source has highlights. Remove those highlights first or merge in the opposite direction.',
+      );
+    }
+  }
   mergeMissingMetadata(target, duplicate);
   for (const key of [
     'year',

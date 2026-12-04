@@ -452,4 +452,36 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
     expect(await localMirror.destroy()).toBe(true);
     await mirror.destroy();
   });
+
+  test('resetSnapshot replaces mirror document state cleanly and clears post-restore ops', async () => {
+    const postRestore = new LoroDoc();
+    postRestore.getText('text').insert(0, 'v1 + post-restore');
+    postRestore.commit();
+
+    const restored = new LoroDoc();
+    restored.getText('text').insert(0, 'v1');
+    restored.commit();
+
+    const remoteTexts: string[] = [];
+    const dirtyEvents: boolean[] = [];
+    const mirror = createCollabMirror({
+      docId: 'doc-reset',
+      initialSnapshot: postRestore.export({ mode: 'snapshot' }),
+      readOnly: true,
+      debounceMs: 0,
+      onLocalDelta: () => {},
+      onLocalEphemeral: () => {},
+      onRemoteTextApplied: (text) => remoteTexts.push(text),
+      onDirtyChange: (dirty) => dirtyEvents.push(dirty),
+    });
+
+    expect(mirror.getText()).toBe('v1 + post-restore');
+    expect(mirror.hasPendingChanges()).toBe(false);
+    mirror.resetSnapshot(restored.export({ mode: 'snapshot' }));
+    expect(mirror.getText()).toBe('v1');
+    expect(mirror.hasPendingChanges()).toBe(false);
+    expect(remoteTexts).toEqual(['v1']);
+    expect(dirtyEvents).toEqual([]);
+    expect(await mirror.destroy()).toBe(true);
+  });
 });

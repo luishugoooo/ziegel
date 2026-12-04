@@ -102,7 +102,11 @@ const BILLING_REFRESH_INTERVAL_MS = 15 * 60_000;
 const BILLING_RETURN_MAX_ATTEMPTS = 6;
 const BILLING_RETURN_RETRY_MS = 800;
 
-type DocumentListener = (docId: string, bytes: Uint8Array) => void;
+type DocumentListener = (
+  docId: string,
+  bytes: Uint8Array,
+  reset?: boolean,
+) => void;
 
 export class SyncService {
   private readonly local: ReturnType<typeof installLocalSync>;
@@ -137,7 +141,7 @@ export class SyncService {
         } else if (event.type === 'text-delta') {
           if (link?.session.projectId === event.projectId) {
             for (const listener of this.mirrors)
-              listener(event.docId, event.delta);
+              listener(event.docId, event.delta, event.reset);
           }
         } else {
           if (
