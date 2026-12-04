@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -24,13 +24,17 @@ import {
   type EmbeddingIndexServiceOptions,
 } from '../src/main/embedding-index-service';
 import { LlamaEmbeddingsRuntime } from '../src/main/llama-embeddings-runtime';
+import { NoscoService } from '../src/main/nosco-service';
+import * as projectFiles from '../src/main/project-files';
+import { ProjectManager } from '../src/main/project-manager';
+import { SemanticIndexService } from '../src/main/semantic-index-service';
 import { SettingsStore } from '../src/main/settings-store';
 import { VectorSearchClient } from '../src/main/vector-search-client';
 import type {
   EmbeddingsAvailability,
   EmbeddingsHardwareCheck,
+  ProjectChangeEvent,
   ProjectSnapshot,
-  ProjectUpdatedEvent,
 } from '../src/shared/ipc';
 
 const passingHardware: EmbeddingsHardwareCheck = {
@@ -133,8 +137,8 @@ function makeSnapshot(
 
 class FakeProjectManager {
   private listeners = new Set<{
-    onProjectUpdated?: (
-      event: ProjectUpdatedEvent,
+    onProjectChange?: (
+      event: ProjectChangeEvent,
       updatedPdfHashes?: ReadonlySet<string>,
     ) => void;
   }>();
@@ -142,8 +146,8 @@ class FakeProjectManager {
     null;
 
   addListener(listener: {
-    onProjectUpdated?: (
-      event: ProjectUpdatedEvent,
+    onProjectChange?: (
+      event: ProjectChangeEvent,
       updatedPdfHashes?: ReadonlySet<string>,
     ) => void;
   }): () => void {
@@ -169,32 +173,52 @@ class FakeProjectManager {
       : null;
   }
 
+  private revision = 0;
+
   emitOpen(
     projectId: string,
     path: string,
     sources: SourceItem[],
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
+    const previous = this.active;
+    const sameProject =
+      previous?.projectId === projectId && previous.path === path;
     this.active = { projectId, path, sources: structuredClone(sources) };
-    const event: ProjectUpdatedEvent = {
+    const event: ProjectChangeEvent = {
       projectId,
       activeProjectId: projectId,
-      snapshot: makeSnapshot(projectId, path, structuredClone(sources)),
+      revision: ++this.revision,
+      kind: sameProject ? 'delta' : 'activated',
+      ...(sameProject
+        ? {
+            upsertedSources: structuredClone(sources),
+            deletedSourceIds: previous.sources
+              .filter((old) => !sources.some(({ id }) => old.id === id))
+              .map(({ id }) => id),
+          }
+        : {
+            snapshot: makeSnapshot(projectId, path, structuredClone(sources)),
+          }),
     };
     for (const listener of this.listeners) {
-      listener.onProjectUpdated?.(event, updatedPdfHashes);
+      listener.onProjectChange?.(event, updatedPdfHashes);
     }
   }
 
   emitClose() {
+    const projectId = this.active?.projectId;
     this.active = null;
-    const event: ProjectUpdatedEvent = {
-      projectId: null,
+    if (!projectId) return;
+    const event: ProjectChangeEvent = {
+      projectId,
+      kind: 'closed',
+      revision: ++this.revision,
       activeProjectId: null,
       snapshot: null,
     };
     for (const listener of this.listeners) {
-      listener.onProjectUpdated?.(event);
+      listener.onProjectChange?.(event);
     }
   }
 }
@@ -1164,4 +1188,90 @@ describe('EmbeddingIndexService', () => {
     },
     60000,
   );
+});
+
+test('standalone note edits perform no source comparisons, unrelated note stats, or reindex jobs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ziegel-note-command-scope-'));
+  const manager = new ProjectManager({ registryDir: join(root, 'registry') });
+  const semantic = new SemanticIndexService(manager, new NoscoService());
+  const { runtime } = makeMockRuntime();
+  const settings = new SettingsStore(join(root, 'settings'));
+  const service = new EmbeddingIndexService({
+    projects: manager,
+    settings,
+    toolchains: {
+      getInstalledEmbeddingsServerBinary: async () => '/bin/llama-server',
+      getInstalledEmbeddingsModel: async () => '/models/gemma.gguf',
+    },
+    runtime,
+    worker: new VectorSearchClient(),
+    readCachedPdfIndex: async () => null,
+    userDataDir: root,
+    checkHardware: async () => passingHardware,
+  });
+  try {
+    await manager.createProject(join(root, 'project'), 'Note scope');
+    await manager.createNote('notes/edited.md', '# Original');
+    await manager.createNote('notes/unrelated.md', '# Unrelated');
+    await manager.addSource({
+      title: 'Unrelated source',
+      abstract: 'Searchable abstract',
+    });
+    await semantic.search('searchable');
+    await service.setEnabled(true);
+    await service.whenIdle();
+
+    // Observe reads of the existing source record, including implicit cloning
+    // and field comparisons used by snapshot-based listeners.
+    const project = (
+      manager as unknown as { active: { data: { sources: SourceItem[] } } }
+    ).active;
+    const source = project.data.sources[0];
+    const title = source.title;
+    let sourceReads = 0;
+    Object.defineProperty(source, 'title', {
+      enumerable: true,
+      get() {
+        sourceReads++;
+        return title;
+      },
+    });
+    const notes = spyOn(projectFiles, 'fileInfo');
+    const embeds = spyOn(runtime, 'embed');
+    const semanticUpdates = spyOn(
+      semantic as unknown as { updateSearchSource: () => void },
+      'updateSearchSource',
+    );
+    const changes: ProjectChangeEvent[] = [];
+    const stop = manager.addListener({
+      onProjectChange: (event) => changes.push(event),
+    });
+    try {
+      await manager.writeNote('notes/edited.md', '# Changed');
+      await service.whenIdle();
+      expect(sourceReads).toBe(0);
+      expect(
+        notes.mock.calls.filter(([path]) => path.endsWith('unrelated.md')),
+      ).toHaveLength(0);
+      expect(semanticUpdates).not.toHaveBeenCalled();
+      expect(embeds).not.toHaveBeenCalled();
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({
+        kind: 'delta',
+        upsertedSources: [],
+        deletedSourceIds: [],
+        upsertedNotes: [{ path: 'notes/edited.md', title: 'Changed' }],
+      });
+      expect(changes[0].snapshot).toBeUndefined();
+    } finally {
+      stop();
+      notes.mockRestore();
+      embeds.mockRestore();
+      semanticUpdates.mockRestore();
+    }
+  } finally {
+    await service.dispose();
+    await manager.closeProject();
+    await rm(root, { recursive: true, force: true });
+  }
 });

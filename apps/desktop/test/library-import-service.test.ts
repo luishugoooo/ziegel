@@ -421,3 +421,123 @@ test('keeps managed import projects undiscoverable until their batch commits', a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('imports the inspected Zotero snapshot even after the live database changes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ziegel-zotero-session-'));
+  const projects = new ProjectManager({
+    registryDir: join(root, 'registry'),
+    getProjectsDir: () => join(root, 'projects'),
+  });
+  const service = new LibraryImportService(projects);
+  try {
+    const { zoteroDir, linkedDir } = await createZoteroFixture(root);
+    const inspection = await service.inspectZoteroPath(zoteroDir, linkedDir);
+    expect(inspection.sessionId).toBeString();
+
+    const liveDb = new DatabaseSync(join(zoteroDir, 'zotero.sqlite'));
+    try {
+      liveDb.exec(
+        "UPDATE itemDataValues SET value = 'Edited after inspection' WHERE valueID = 1",
+      );
+    } finally {
+      liveDb.close();
+    }
+
+    const request = {
+      dataDir: zoteroDir,
+      sessionId: inspection.sessionId,
+      mode: 'monoproject' as const,
+    };
+    const result = await service.runZoteroImport(request);
+    const sources = await projects.listProjectSources(result.projects[0].id);
+    expect(
+      sources.some(({ title }) => title === 'Analytical Engine Notes'),
+    ).toBe(true);
+    expect(
+      sources.some(({ title }) => title === 'Edited after inspection'),
+    ).toBe(false);
+    await expect(service.runZoteroImport(request)).rejects.toThrow(
+      'inspection expired',
+    );
+    const cancelled = await service.inspectZoteroPath(zoteroDir);
+    if (!cancelled.sessionId) throw new Error('Missing inspection ID');
+    await service.cancelInspection(cancelled.sessionId);
+    await expect(
+      service.runZoteroImport({ ...request, sessionId: cancelled.sessionId }),
+    ).rejects.toThrow('inspection expired');
+  } finally {
+    await service.dispose();
+    await projects.closeProject();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('overlapping skip imports claim standalone-note and source origins inside the commit queue', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ziegel-overlapping-imports-'));
+  const projects = new ProjectManager({ registryDir: join(root, 'registry') });
+  try {
+    const snapshot = await projects.createProject(
+      join(root, 'project'),
+      'Concurrent imports',
+    );
+    const pdf = join(root, 'source.pdf');
+    await writeFile(pdf, minimalPdf);
+    const bothStaged = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let staged = 0;
+    const run = (title: string) =>
+      projects.bulkImportIntoProject(snapshot.project.meta.id, {
+        duplicatePolicy: 'skip',
+        sources: [
+          {
+            originKey: 'fixture-item-1',
+            fields: { title },
+            attachment: { kind: 'pdf', localFilePath: pdf },
+            async resolveHighlights() {
+              if (++staged === 2) bothStaged.resolve();
+              await release.promise;
+              return { highlights: [], fallbackNoteQuotes: [] };
+            },
+          },
+        ],
+        standaloneNotes: [
+          {
+            stableKey: 'fixture-note-1',
+            title: 'Imported note',
+            markdown: 'A single copy.',
+          },
+        ],
+      });
+    const first = run('First title');
+    const second = run('Different title for same origin');
+    await bothStaged.promise;
+    release.resolve();
+    const results = await Promise.all([first, second]);
+    expect(results.map(({ notesImported }) => notesImported).sort()).toEqual([
+      0, 1,
+    ]);
+    expect(
+      results.map(({ importedSources }) => importedSources).sort(),
+    ).toEqual([0, 1]);
+    expect(await projects.listNotes()).toHaveLength(1);
+    expect((await projects.getActiveProject())?.project.sources).toHaveLength(
+      1,
+    );
+    const result = await projects.bulkImportIntoProject(
+      snapshot.project.meta.id,
+      {
+        duplicatePolicy: 'skip',
+        sources: [
+          {
+            originKey: 'fixture-item-1',
+            fields: { title: 'Third title without attachment' },
+          },
+        ],
+      },
+    );
+    expect(result.skippedDuplicates).toBe(1);
+  } finally {
+    await projects.closeProject();
+    await rm(root, { force: true, recursive: true });
+  }
+});

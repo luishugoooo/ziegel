@@ -18,7 +18,7 @@ import {
   slugifyProjectName,
 } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
-import type { NoteUpdatedEvent, ProjectUpdatedEvent } from '../src/shared/ipc';
+import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
 import {
   createNoteLinkIndex,
   formatNoteLink,
@@ -71,15 +71,17 @@ test('creates and reopens a portable project with collections, unique citekeys, 
     new TextDecoder().decode((await manager.readPdf(source.id)) ?? undefined),
   ).toBe('%PDF-1.7\n');
 
+  const previousBib = await manager.deriveBibliography();
   await manager.updateSource(source.id, { title: 'Updated title' });
-  const bib = await readFile(join(root, 'references.bib'), 'utf8');
+  expect(await readFile(join(root, 'references.bib'), 'utf8')).toBe(
+    previousBib,
+  );
+  const bib = await manager.deriveBibliography();
   expect(bib).toContain('@misc{smith2024ziegel,');
   expect(bib).toContain('title = {{Updated title}}');
   expect(bib).toContain('@misc{smith2024ziegela,');
   await manager.deleteSource(second.id);
-  expect(await readFile(join(root, 'references.bib'), 'utf8')).not.toContain(
-    'smith2024ziegela',
-  );
+  expect(await manager.deriveBibliography()).not.toContain('smith2024ziegela');
 
   const revived = new ProjectManager({ registryDir });
   expect(await revived.listRecentProjects()).toMatchObject([
@@ -322,9 +324,7 @@ test('keeps the current source and bibliography when a PDF download fails', asyn
     manager.addSource({ title: 'Bad URL', pdfUrl: 'file:///research.pdf' }),
   ).rejects.toThrow('HTTP or HTTPS');
   expect((await manager.getActiveProject())?.project.sources).toEqual([]);
-  expect(await readFile(join(root, 'references.bib'), 'utf8')).not.toContain(
-    'Bad URL',
-  );
+  expect(await manager.deriveBibliography()).not.toContain('Bad URL');
 });
 
 test('renaming notes updates only a matching leading H1', async () => {
@@ -403,9 +403,9 @@ test('autosaves documents without touching metadata and caches note summaries by
     path,
   );
 
-  const updates: ProjectUpdatedEvent[] = [];
+  const updates: ProjectChangeEvent[] = [];
   const unsubscribe = manager.addListener({
-    onProjectUpdated: (event) => updates.push(event),
+    onProjectChange: (event) => updates.push(event),
   });
   const sentinel = new Date('2020-01-01');
   await utimes(metadata, sentinel, sentinel);
@@ -417,7 +417,7 @@ test('autosaves documents without touching metadata and caches note summaries by
   expect(await readFile(sourceMetadata, 'utf8')).toBe(linkedSourceMetadata);
   expect((await stat(sourceMetadata)).mtimeMs).toBe(sentinel.getTime());
   expect(updates).toHaveLength(2);
-  expect(updates[1].snapshot?.notes[0].title).toBe('Autosaved');
+  expect(updates[1].upsertedNotes?.[0].title).toBe('Autosaved');
 
   // Hold the mtime fixed while replacing bytes to distinguish a cache hit from a read.
   const note = join(root, path);
@@ -441,6 +441,7 @@ test('creates, discovers and resolves managed projects independently of recents'
   });
   const first = await projects.createManagedProject('  Étude n° 2  ');
   const source = await projects.addSource({ title: 'Managed paper' });
+  await projects.deriveBibliography();
   const second = await projects.createManagedProject('Étude n° 2');
   const third = await projects.createManagedProject('Étude n° 2');
   expect([first.path, second.path, third.path]).toEqual(
@@ -572,7 +573,7 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
     `# My notes\n\n2025 · @${source.citekey}\n\nProse citing @${source.citekey}.\n`,
   );
   const oldMarkdown = await manager.readNote(path);
-  const oldBibliography = await readFile(join(root, 'references.bib'), 'utf8');
+  const oldBibliography = await manager.deriveBibliography();
   for (const citekey of ['', '-paper', 'a b']) {
     await expect(manager.updateSource(source.id, { citekey })).rejects.toThrow(
       'Citation key must start',
@@ -606,7 +607,7 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
     path,
     content,
   });
-  const bib = await readFile(join(root, 'references.bib'), 'utf8');
+  const bib = await manager.deriveBibliography();
   expect(bib).toContain('{ada:paper.v2,');
   expect(bib).toContain('keywords = {methods, reading}');
   expect(bib).not.toContain(`{${source.citekey},`);
@@ -1089,13 +1090,13 @@ test('publishes external changes to the Typst workspace tree', async () => {
   async function expectUpdate(
     change: () => Promise<unknown>,
     matches: (
-      snapshot: NonNullable<ProjectUpdatedEvent['snapshot']>,
+      snapshot: NonNullable<ProjectChangeEvent['typstEntries']>,
     ) => boolean,
   ) {
     const { promise, resolve } = Promise.withResolvers<void>();
     const unsubscribe = manager.addListener({
-      onProjectUpdated: ({ snapshot }) => {
-        if (snapshot && matches(snapshot)) resolve();
+      onProjectChange: ({ typstEntries }) => {
+        if (typstEntries && matches(typstEntries)) resolve();
       },
     });
     try {
@@ -1310,7 +1311,7 @@ test('tracks per-user readBy via setSourceRead without rewriting references.bib,
   expect(added.readBy).toBeUndefined();
   const initialUpdatedAt = added.updatedAt;
   const bibPath = join(root, 'references.bib');
-  const bibBefore = await readFile(bibPath, 'utf8');
+  const bibBefore = await manager.deriveBibliography();
 
   // Serialized per-user updates never clobber another user's entry.
   await manager.setSourceRead(added.id, true, 'user-b');
@@ -1350,4 +1351,53 @@ test('tracks per-user readBy via setSourceRead without rewriting references.bib,
     await readFile(join(root, `.ziegel/sources/${added.id}.json`), 'utf8'),
   );
   expect('readBy' in persistedJson).toBe(false);
+});
+
+test('reports Typst word counts, local includes, and language in workspace summaries', async () => {
+  await manager.createProject(root, 'Typst analysis');
+  const main = await manager.createTypstFile(
+    'typst/main.typ',
+    '#set text(lang: "en", region: "GB")\n#include "chapter.typ"\nWelcome here.',
+    [{ path: 'typst/chapter.typ', content: 'Chapter prose.' }],
+  );
+  expect(main).toMatchObject({
+    words: 2,
+    includes: ['typst/chapter.typ'],
+    language: 'en-GB',
+  });
+  const edited = await manager.writeTypstFile(
+    'typst/main.typ',
+    'Three words here.',
+  );
+  expect(edited).toMatchObject({ words: 3, includes: [] });
+  expect(edited.language).toBeUndefined();
+});
+
+test('listener failures cannot reject or hide a committed plain note edit', async () => {
+  await manager.createProject(root, 'Listener isolation');
+  const note = await manager.createNote('notes/listener.md', '# Before');
+  const observed: ProjectChangeEvent[] = [];
+  const fail = manager.addListener({
+    onProjectChange() {
+      throw new Error('test listener failure');
+    },
+  });
+  const observe = manager.addListener({
+    onProjectChange(event) {
+      observed.push(event);
+    },
+  });
+  try {
+    expect(await manager.writeNote(note.path, '# After')).toMatchObject({
+      title: 'After',
+    });
+    expect(await manager.readNote(note.path)).toBe('# After');
+    expect(observed).toHaveLength(1);
+    expect(observed[0].revision).toBe(
+      (await manager.getActiveProject())?.revision ?? -1,
+    );
+  } finally {
+    fail();
+    observe();
+  }
 });

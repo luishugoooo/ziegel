@@ -330,10 +330,16 @@ async function snapshotSqliteDatabase(
   return undefined;
 }
 
-async function withZoteroDatabases<T>(
+export interface ZoteroSnapshot {
+  installation: ZoteroInstallation;
+  zotero: DatabaseSync;
+  bbt?: DatabaseSync;
+  close(): Promise<void>;
+}
+
+export async function createZoteroSnapshot(
   installation: ZoteroInstallation,
-  work: (dbs: { zotero: DatabaseSync; bbt?: DatabaseSync }) => Promise<T> | T,
-): Promise<T> {
+): Promise<ZoteroSnapshot> {
   const tempDir = await mkdtemp(join(tmpdir(), 'ziegel-zotero-'));
   let zoteroDb: DatabaseSync | undefined;
   let bbtDb: DatabaseSync | undefined;
@@ -357,11 +363,37 @@ async function withZoteroDatabases<T>(
         false,
       ).catch(() => undefined);
     }
-    return await work({ zotero: zoteroDb, bbt: bbtDb });
-  } finally {
+    zoteroDb.exec('PRAGMA query_only = ON');
+    bbtDb?.exec('PRAGMA query_only = ON');
+    return {
+      installation: { ...installation },
+      zotero: zoteroDb,
+      bbt: bbtDb,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+
+  async function close() {
     closeQuietly(bbtDb);
     closeQuietly(zoteroDb);
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function withZoteroDatabases<T>(
+  installation: ZoteroInstallation,
+  work: (dbs: ZoteroSnapshot) => Promise<T>,
+  snapshot?: ZoteroSnapshot,
+): Promise<T> {
+  if (snapshot) return work(snapshot);
+  const local = await createZoteroSnapshot(installation);
+  try {
+    return await work(local);
+  } finally {
+    await local.close();
   }
 }
 
@@ -937,117 +969,122 @@ async function loadSnapshotData(
  */
 export async function inspectZoteroLibrary(
   installation: ZoteroInstallation,
+  snapshot?: ZoteroSnapshot,
 ): Promise<ZoteroLibraryInspection> {
-  return withZoteroDatabases(installation, async ({ zotero, bbt }) => {
-    const data = await loadSnapshotData(zotero, installation);
-    const bbtKeys = loadBetterBibtexKeys(bbt);
-    const hasBetterBibtex =
-      bbtKeys.byLibraryAndKey.size > 0 || bbtKeys.unambiguousByKey.size > 0;
+  return withZoteroDatabases(
+    installation,
+    async ({ zotero, bbt }) => {
+      const data = await loadSnapshotData(zotero, installation);
+      const bbtKeys = loadBetterBibtexKeys(bbt);
+      const hasBetterBibtex =
+        bbtKeys.byLibraryAndKey.size > 0 || bbtKeys.unambiguousByKey.size > 0;
 
-    const inspectedLibraries: ZoteroInspectedLibrary[] = [];
-    const totals = {
-      items: 0,
-      collections: 0,
-      attachments: 0,
-      pdfCount: 0,
-      epubCount: 0,
-      snapshotCount: 0,
-      missingAttachments: 0,
-      highlights: 0,
-      notes: 0,
-      standaloneAttachments: 0,
-      standaloneNotes: 0,
-    };
+      const inspectedLibraries: ZoteroInspectedLibrary[] = [];
+      const totals = {
+        items: 0,
+        collections: 0,
+        attachments: 0,
+        pdfCount: 0,
+        epubCount: 0,
+        snapshotCount: 0,
+        missingAttachments: 0,
+        highlights: 0,
+        notes: 0,
+        standaloneAttachments: 0,
+        standaloneNotes: 0,
+      };
 
-    for (const lib of data.libraries) {
-      const libCollections = data.collections.filter(
-        (c) => c.libraryId === lib.libraryId,
-      );
-      const counts = { pdf: 0, epub: 0, snapshot: 0 };
-      let totalItems = 0;
-      let unfiledCount = 0;
-      let missingAttachmentCount = 0;
-      let highlightCount = 0;
-      let noteCount = 0;
-      let standaloneAttachmentCount = 0;
+      for (const lib of data.libraries) {
+        const libCollections = data.collections.filter(
+          (c) => c.libraryId === lib.libraryId,
+        );
+        const counts = { pdf: 0, epub: 0, snapshot: 0 };
+        let totalItems = 0;
+        let unfiledCount = 0;
+        let missingAttachmentCount = 0;
+        let highlightCount = 0;
+        let noteCount = 0;
+        let standaloneAttachmentCount = 0;
 
-      for (const item of data.bibItems.values()) {
-        if (item.libraryId !== lib.libraryId) continue;
-        totalItems++;
-        if (item.collectionIds.length === 0) unfiledCount++;
-        const allAtts = data.attachmentsByParent.get(item.itemId) ?? [];
-        const primary = choosePrimaryAttachment(allAtts);
-        if (primary) {
-          if (primary.missing) missingAttachmentCount++;
-          else counts[primary.kind]++;
-          for (const att of allAtts) {
-            highlightCount +=
-              data.annotationsByAttachment.get(att.itemId)?.length ?? 0;
+        for (const item of data.bibItems.values()) {
+          if (item.libraryId !== lib.libraryId) continue;
+          totalItems++;
+          if (item.collectionIds.length === 0) unfiledCount++;
+          const allAtts = data.attachmentsByParent.get(item.itemId) ?? [];
+          const primary = choosePrimaryAttachment(allAtts);
+          if (primary) {
+            if (primary.missing) missingAttachmentCount++;
+            else counts[primary.kind]++;
+            for (const att of allAtts) {
+              highlightCount +=
+                data.annotationsByAttachment.get(att.itemId)?.length ?? 0;
+            }
           }
+          noteCount += data.childNotesByParent.get(item.itemId)?.length ?? 0;
         }
-        noteCount += data.childNotesByParent.get(item.itemId)?.length ?? 0;
-      }
 
-      for (const sa of data.standaloneAttachments) {
-        if (sa.libraryId !== lib.libraryId) continue;
-        if (sa.attachment.missing) {
-          missingAttachmentCount++;
-          continue;
+        for (const sa of data.standaloneAttachments) {
+          if (sa.libraryId !== lib.libraryId) continue;
+          if (sa.attachment.missing) {
+            missingAttachmentCount++;
+            continue;
+          }
+          standaloneAttachmentCount++;
+          if (sa.collectionIds.length === 0) unfiledCount++;
+          counts[sa.attachment.kind]++;
+          highlightCount +=
+            data.annotationsByAttachment.get(sa.attachment.itemId)?.length ?? 0;
+          if (data.embeddedNotesByAttachment.has(sa.attachment.itemId))
+            noteCount++;
         }
-        standaloneAttachmentCount++;
-        if (sa.collectionIds.length === 0) unfiledCount++;
-        counts[sa.attachment.kind]++;
-        highlightCount +=
-          data.annotationsByAttachment.get(sa.attachment.itemId)?.length ?? 0;
-        if (data.embeddedNotesByAttachment.has(sa.attachment.itemId))
-          noteCount++;
+
+        const libStandaloneNotes = data.standaloneNotes.filter(
+          (note) => note.libraryId === lib.libraryId,
+        );
+        const standaloneNoteCount = libStandaloneNotes.length;
+        for (const note of libStandaloneNotes) {
+          if (note.collectionIds.length === 0) unfiledCount++;
+        }
+
+        inspectedLibraries.push({
+          libraryId: lib.libraryId,
+          type: lib.type,
+          name: lib.name,
+          collections: libCollections,
+          totalItems,
+          unfiledCount,
+          pdfCount: counts.pdf,
+          epubCount: counts.epub,
+          snapshotCount: counts.snapshot,
+          missingAttachmentCount,
+          highlightCount,
+          noteCount,
+          standaloneAttachmentCount,
+          standaloneNoteCount,
+        });
+
+        totals.items += totalItems;
+        totals.collections += libCollections.length;
+        totals.pdfCount += counts.pdf;
+        totals.epubCount += counts.epub;
+        totals.snapshotCount += counts.snapshot;
+        totals.attachments += counts.pdf + counts.epub + counts.snapshot;
+        totals.missingAttachments += missingAttachmentCount;
+        totals.highlights += highlightCount;
+        totals.notes += noteCount + standaloneNoteCount;
+        totals.standaloneAttachments += standaloneAttachmentCount;
+        totals.standaloneNotes += standaloneNoteCount;
       }
 
-      const libStandaloneNotes = data.standaloneNotes.filter(
-        (note) => note.libraryId === lib.libraryId,
-      );
-      const standaloneNoteCount = libStandaloneNotes.length;
-      for (const note of libStandaloneNotes) {
-        if (note.collectionIds.length === 0) unfiledCount++;
-      }
-
-      inspectedLibraries.push({
-        libraryId: lib.libraryId,
-        type: lib.type,
-        name: lib.name,
-        collections: libCollections,
-        totalItems,
-        unfiledCount,
-        pdfCount: counts.pdf,
-        epubCount: counts.epub,
-        snapshotCount: counts.snapshot,
-        missingAttachmentCount,
-        highlightCount,
-        noteCount,
-        standaloneAttachmentCount,
-        standaloneNoteCount,
-      });
-
-      totals.items += totalItems;
-      totals.collections += libCollections.length;
-      totals.pdfCount += counts.pdf;
-      totals.epubCount += counts.epub;
-      totals.snapshotCount += counts.snapshot;
-      totals.attachments += counts.pdf + counts.epub + counts.snapshot;
-      totals.missingAttachments += missingAttachmentCount;
-      totals.highlights += highlightCount;
-      totals.notes += noteCount + standaloneNoteCount;
-      totals.standaloneAttachments += standaloneAttachmentCount;
-      totals.standaloneNotes += standaloneNoteCount;
-    }
-
-    return {
-      installation,
-      hasBetterBibtex,
-      libraries: inspectedLibraries,
-      totals,
-    };
-  });
+      return {
+        installation,
+        hasBetterBibtex,
+        libraries: inspectedLibraries,
+        totals,
+      };
+    },
+    snapshot,
+  );
 }
 
 function queryInChunks<Row>(
@@ -1300,6 +1337,7 @@ function buildSourceFromZotero(
 export async function readZoteroSelection(
   installation: ZoteroInstallation,
   options: ZoteroSelectionOptions = {},
+  snapshot?: ZoteroSnapshot,
 ): Promise<ZoteroReadResult> {
   const {
     includeUnfiled = true,
@@ -1317,228 +1355,232 @@ export async function readZoteroSelection(
     return { installation, libraries: [] };
   }
 
-  return withZoteroDatabases(installation, async ({ zotero, bbt }) => {
-    const data = await loadSnapshotData(
-      zotero,
-      installation,
-      options.libraryIds !== undefined
-        ? new Set(options.libraryIds)
-        : undefined,
-    );
-    const bbtKeys = useBetterBibtexCitekeys
-      ? loadBetterBibtexKeys(bbt)
-      : emptyBbtLookup();
-
-    const selectedBibIds = new Set<number>();
-    const selectedBibTypes = new Map<number, string>();
-    const selectedTagItemIds = new Set<number>();
-
-    const libraryPlans = data.libraries.map((lib) => {
-      const libCollections = data.collections.filter(
-        (c) => c.libraryId === lib.libraryId,
+  return withZoteroDatabases(
+    installation,
+    async ({ zotero, bbt }) => {
+      const data = await loadSnapshotData(
+        zotero,
+        installation,
+        options.libraryIds !== undefined
+          ? new Set(options.libraryIds)
+          : undefined,
       );
-      const colById = new Map(libCollections.map((c) => [c.collectionId, c]));
-      const childrenByParent = new Map<number, number[]>();
-      for (const col of libCollections) {
-        if (col.parentCollectionId !== null)
-          pushMap(childrenByParent, col.parentCollectionId, col.collectionId);
-      }
+      const bbtKeys = useBetterBibtexCitekeys
+        ? loadBetterBibtexKeys(bbt)
+        : emptyBbtLookup();
 
-      const explicitIds = options.allCollections
-        ? undefined
-        : options.collectionIdsByLibrary?.[lib.libraryId];
-      const selectedCollectionIds = new Set(
-        explicitIds !== undefined
-          ? explicitIds.filter((id) => colById.has(id))
-          : libCollections.map((c) => c.collectionId),
-      );
+      const selectedBibIds = new Set<number>();
+      const selectedBibTypes = new Map<number, string>();
+      const selectedTagItemIds = new Set<number>();
 
-      if (includeSubcollections && explicitIds !== undefined) {
-        const stack = [...selectedCollectionIds];
-        while (stack.length > 0) {
-          const id = stack.pop();
-          if (id === undefined) continue;
-          for (const childId of childrenByParent.get(id) ?? []) {
-            if (!selectedCollectionIds.has(childId)) {
-              selectedCollectionIds.add(childId);
-              stack.push(childId);
+      const libraryPlans = data.libraries.map((lib) => {
+        const libCollections = data.collections.filter(
+          (c) => c.libraryId === lib.libraryId,
+        );
+        const colById = new Map(libCollections.map((c) => [c.collectionId, c]));
+        const childrenByParent = new Map<number, number[]>();
+        for (const col of libCollections) {
+          if (col.parentCollectionId !== null)
+            pushMap(childrenByParent, col.parentCollectionId, col.collectionId);
+        }
+
+        const explicitIds = options.allCollections
+          ? undefined
+          : options.collectionIdsByLibrary?.[lib.libraryId];
+        const selectedCollectionIds = new Set(
+          explicitIds !== undefined
+            ? explicitIds.filter((id) => colById.has(id))
+            : libCollections.map((c) => c.collectionId),
+        );
+
+        if (includeSubcollections && explicitIds !== undefined) {
+          const stack = [...selectedCollectionIds];
+          while (stack.length > 0) {
+            const id = stack.pop();
+            if (id === undefined) continue;
+            for (const childId of childrenByParent.get(id) ?? []) {
+              if (!selectedCollectionIds.has(childId)) {
+                selectedCollectionIds.add(childId);
+                stack.push(childId);
+              }
             }
           }
         }
-      }
 
-      // Ancestors retained ONLY to keep parent links valid in the collection tree —
-      // kept strictly separate from `selectedCollectionIds` used for item filtering.
-      const hierarchyCollectionIds = new Set(selectedCollectionIds);
-      for (const id of [...selectedCollectionIds]) {
-        let parent = colById.get(id)?.parentCollectionId ?? null;
-        while (parent !== null && !hierarchyCollectionIds.has(parent)) {
-          hierarchyCollectionIds.add(parent);
-          parent = colById.get(parent)?.parentCollectionId ?? null;
+        // Ancestors retained ONLY to keep parent links valid in the collection tree —
+        // kept strictly separate from `selectedCollectionIds` used for item filtering.
+        const hierarchyCollectionIds = new Set(selectedCollectionIds);
+        for (const id of [...selectedCollectionIds]) {
+          let parent = colById.get(id)?.parentCollectionId ?? null;
+          while (parent !== null && !hierarchyCollectionIds.has(parent)) {
+            hierarchyCollectionIds.add(parent);
+            parent = colById.get(parent)?.parentCollectionId ?? null;
+          }
         }
-      }
 
-      const matchesFilter = (collectionIds: number[]) =>
-        collectionIds.length === 0
-          ? includeUnfiled
-          : collectionIds.some((id) => selectedCollectionIds.has(id));
-      const filterColIds = (ids: number[]) =>
-        ids.filter((id) => selectedCollectionIds.has(id));
+        const matchesFilter = (collectionIds: number[]) =>
+          collectionIds.length === 0
+            ? includeUnfiled
+            : collectionIds.some((id) => selectedCollectionIds.has(id));
+        const filterColIds = (ids: number[]) =>
+          ids.filter((id) => selectedCollectionIds.has(id));
 
-      const bibItems: BibItemRow[] = [];
-      for (const item of data.bibItems.values()) {
-        if (
-          item.libraryId !== lib.libraryId ||
-          !matchesFilter(item.collectionIds)
-        )
-          continue;
-        selectedBibIds.add(item.itemId);
-        selectedBibTypes.set(item.itemId, item.typeName);
-        selectedTagItemIds.add(item.itemId);
-        bibItems.push({
-          ...item,
-          collectionIds: filterColIds(item.collectionIds),
-        });
-      }
+        const bibItems: BibItemRow[] = [];
+        for (const item of data.bibItems.values()) {
+          if (
+            item.libraryId !== lib.libraryId ||
+            !matchesFilter(item.collectionIds)
+          )
+            continue;
+          selectedBibIds.add(item.itemId);
+          selectedBibTypes.set(item.itemId, item.typeName);
+          selectedTagItemIds.add(item.itemId);
+          bibItems.push({
+            ...item,
+            collectionIds: filterColIds(item.collectionIds),
+          });
+        }
 
-      const standaloneAtts =
-        includeStandaloneAttachments && includeAttachments
-          ? data.standaloneAttachments.filter(
-              (sa) =>
-                sa.libraryId === lib.libraryId &&
-                !sa.attachment.missing &&
-                matchesFilter(sa.collectionIds),
-            )
-          : [];
-      for (const sa of standaloneAtts) selectedTagItemIds.add(sa.itemId);
-
-      const standaloneNotes = includeNotes
-        ? data.standaloneNotes
-            .filter(
-              (note) =>
-                note.libraryId === lib.libraryId &&
-                matchesFilter(note.collectionIds),
-            )
-            .map((note) => ({
-              ...note,
-              collectionIds: filterColIds(note.collectionIds),
-            }))
-        : [];
-
-      return {
-        lib,
-        selectedCollectionIds,
-        collections: libCollections.filter((c) =>
-          hierarchyCollectionIds.has(c.collectionId),
-        ),
-        bibItems,
-        standaloneAtts,
-        standaloneNotes,
-      };
-    });
-
-    const fieldsByItem = loadItemFields(zotero, selectedBibIds);
-    const creatorsByItem = loadItemCreators(zotero, selectedBibTypes);
-    const tagsByItem = loadItemTags(
-      zotero,
-      selectedTagItemIds,
-      includeAutomaticTags,
-    );
-
-    const libraries: ZoteroReadLibrary[] = libraryPlans.map((plan) => {
-      const items: ZoteroReadItem[] = plan.bibItems.map((item) => {
-        const source = buildSourceFromZotero(
-          item,
-          fieldsByItem.get(item.itemId) ?? new Map<string, string>(),
-          creatorsByItem.get(item.itemId) ?? [],
-          tagsByItem.get(item.itemId) ?? [],
-          resolveBbtCitekey(bbtKeys, item.libraryId, item.key),
-        );
-        const allAtts = data.attachmentsByParent.get(item.itemId) ?? [];
-        const primary = choosePrimaryAttachment(allAtts);
-        const attachment =
-          includeAttachments && primary && !primary.missing
-            ? primary
-            : undefined;
-        const annotations =
-          includeHighlights && attachment
-            ? (data.annotationsByAttachment.get(attachment.itemId) ?? [])
+        const standaloneAtts =
+          includeStandaloneAttachments && includeAttachments
+            ? data.standaloneAttachments.filter(
+                (sa) =>
+                  sa.libraryId === lib.libraryId &&
+                  !sa.attachment.missing &&
+                  matchesFilter(sa.collectionIds),
+              )
             : [];
-        const secondaryAnnotations = includeHighlights
-          ? allAtts.flatMap((att) =>
-              attachment && att.itemId === attachment.itemId
-                ? []
-                : (data.annotationsByAttachment.get(att.itemId) ?? []),
-            )
+        for (const sa of standaloneAtts) selectedTagItemIds.add(sa.itemId);
+
+        const standaloneNotes = includeNotes
+          ? data.standaloneNotes
+              .filter(
+                (note) =>
+                  note.libraryId === lib.libraryId &&
+                  matchesFilter(note.collectionIds),
+              )
+              .map((note) => ({
+                ...note,
+                collectionIds: filterColIds(note.collectionIds),
+              }))
           : [];
+
         return {
-          itemId: item.itemId,
-          key: item.key,
-          libraryId: item.libraryId,
-          source,
-          createdAt: item.dateAdded,
-          collectionIds: item.collectionIds,
-          attachment,
-          missingAttachment: Boolean(primary?.missing),
-          annotations,
-          secondaryAnnotations,
-          notes: includeNotes
-            ? (data.childNotesByParent.get(item.itemId) ?? [])
-            : [],
+          lib,
+          selectedCollectionIds,
+          collections: libCollections.filter((c) =>
+            hierarchyCollectionIds.has(c.collectionId),
+          ),
+          bibItems,
+          standaloneAtts,
+          standaloneNotes,
         };
       });
 
-      for (const sa of plan.standaloneAtts) {
-        const stem = (
-          sa.attachment.title ??
-          sa.attachment.localPath?.split(/[\\/]/).at(-1) ??
-          'Untitled'
-        ).replace(/\.(?:pdf|epub|html?)$/i, '');
-        const embeddedNote = includeNotes
-          ? data.embeddedNotesByAttachment.get(sa.attachment.itemId)
-          : undefined;
-        items.push({
-          itemId: sa.itemId,
-          key: sa.key,
-          libraryId: sa.libraryId,
-          source: {
-            type:
-              sa.attachment.kind === 'epub'
-                ? 'book'
-                : sa.attachment.kind === 'snapshot'
-                  ? 'webpage'
-                  : 'misc',
-            title: stem || 'Untitled',
-            authors: [],
-            ...(sa.attachment.sourceUrl
-              ? { url: sa.attachment.sourceUrl }
-              : {}),
-            tags: tagsByItem.get(sa.itemId) ?? [],
-          },
-          createdAt: sa.attachment.dateAdded,
-          collectionIds: sa.collectionIds.filter((id) =>
-            plan.selectedCollectionIds.has(id),
-          ),
-          attachment: sa.attachment,
-          missingAttachment: false,
-          annotations: includeHighlights
-            ? (data.annotationsByAttachment.get(sa.attachment.itemId) ?? [])
-            : [],
-          secondaryAnnotations: [],
-          notes: embeddedNote ? [embeddedNote] : [],
+      const fieldsByItem = loadItemFields(zotero, selectedBibIds);
+      const creatorsByItem = loadItemCreators(zotero, selectedBibTypes);
+      const tagsByItem = loadItemTags(
+        zotero,
+        selectedTagItemIds,
+        includeAutomaticTags,
+      );
+
+      const libraries: ZoteroReadLibrary[] = libraryPlans.map((plan) => {
+        const items: ZoteroReadItem[] = plan.bibItems.map((item) => {
+          const source = buildSourceFromZotero(
+            item,
+            fieldsByItem.get(item.itemId) ?? new Map<string, string>(),
+            creatorsByItem.get(item.itemId) ?? [],
+            tagsByItem.get(item.itemId) ?? [],
+            resolveBbtCitekey(bbtKeys, item.libraryId, item.key),
+          );
+          const allAtts = data.attachmentsByParent.get(item.itemId) ?? [];
+          const primary = choosePrimaryAttachment(allAtts);
+          const attachment =
+            includeAttachments && primary && !primary.missing
+              ? primary
+              : undefined;
+          const annotations =
+            includeHighlights && attachment
+              ? (data.annotationsByAttachment.get(attachment.itemId) ?? [])
+              : [];
+          const secondaryAnnotations = includeHighlights
+            ? allAtts.flatMap((att) =>
+                attachment && att.itemId === attachment.itemId
+                  ? []
+                  : (data.annotationsByAttachment.get(att.itemId) ?? []),
+              )
+            : [];
+          return {
+            itemId: item.itemId,
+            key: item.key,
+            libraryId: item.libraryId,
+            source,
+            createdAt: item.dateAdded,
+            collectionIds: item.collectionIds,
+            attachment,
+            missingAttachment: Boolean(primary?.missing),
+            annotations,
+            secondaryAnnotations,
+            notes: includeNotes
+              ? (data.childNotesByParent.get(item.itemId) ?? [])
+              : [],
+          };
         });
-      }
 
-      return {
-        libraryId: plan.lib.libraryId,
-        type: plan.lib.type,
-        name: plan.lib.name,
-        collections: plan.collections,
-        items,
-        standaloneNotes: plan.standaloneNotes,
-      };
-    });
+        for (const sa of plan.standaloneAtts) {
+          const stem = (
+            sa.attachment.title ??
+            sa.attachment.localPath?.split(/[\\/]/).at(-1) ??
+            'Untitled'
+          ).replace(/\.(?:pdf|epub|html?)$/i, '');
+          const embeddedNote = includeNotes
+            ? data.embeddedNotesByAttachment.get(sa.attachment.itemId)
+            : undefined;
+          items.push({
+            itemId: sa.itemId,
+            key: sa.key,
+            libraryId: sa.libraryId,
+            source: {
+              type:
+                sa.attachment.kind === 'epub'
+                  ? 'book'
+                  : sa.attachment.kind === 'snapshot'
+                    ? 'webpage'
+                    : 'misc',
+              title: stem || 'Untitled',
+              authors: [],
+              ...(sa.attachment.sourceUrl
+                ? { url: sa.attachment.sourceUrl }
+                : {}),
+              tags: tagsByItem.get(sa.itemId) ?? [],
+            },
+            createdAt: sa.attachment.dateAdded,
+            collectionIds: sa.collectionIds.filter((id) =>
+              plan.selectedCollectionIds.has(id),
+            ),
+            attachment: sa.attachment,
+            missingAttachment: false,
+            annotations: includeHighlights
+              ? (data.annotationsByAttachment.get(sa.attachment.itemId) ?? [])
+              : [],
+            secondaryAnnotations: [],
+            notes: embeddedNote ? [embeddedNote] : [],
+          });
+        }
 
-    return { installation, libraries };
-  });
+        return {
+          libraryId: plan.lib.libraryId,
+          type: plan.lib.type,
+          name: plan.lib.name,
+          collections: plan.collections,
+          items,
+          standaloneNotes: plan.standaloneNotes,
+        };
+      });
+
+      return { installation, libraries };
+    },
+    snapshot,
+  );
 }

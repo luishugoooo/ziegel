@@ -175,6 +175,7 @@ function sanitizeZoteroImportRequest(raw: unknown): ZoteroImportRequest {
   }
   return {
     jobId: optNonEmptyStr(input.jobId, 'import job ID', 128),
+    sessionId: optNonEmptyStr(input.sessionId, 'Zotero inspection ID', 128),
     dataDir: requireAbsolutePath(input.dataDir, 'Zotero data folder'),
     mode,
     targetProjectId: optNonEmptyStr(input.targetProjectId, 'targetProjectId'),
@@ -650,6 +651,9 @@ export function registerIpcHandlers(
       delete: (id) => projects.deleteNoteCollection(id),
     },
     sources: {
+      merge: (targetId, duplicateId) =>
+        projects.mergeSources(targetId, duplicateId),
+      findDuplicates: () => projects.findDuplicates(),
       copyFromProject: (input) => projects.copySourcesFromProject(input),
       add: (input) =>
         projects.addSource({ ...input, localFilePath: undefined }),
@@ -840,6 +844,7 @@ export function registerIpcHandlers(
       },
     },
     typst: {
+      bibliography: () => projects.deriveBibliography(),
       list: () => projects.listTypstFiles(),
       read: (path) => projects.readTypstFile(path),
       readAsset: (path) => projects.readTypstAsset(path),
@@ -870,10 +875,20 @@ export function registerIpcHandlers(
       async reveal(path) {
         shell.showItemInFolder(await projects.resolveTypstPath(path));
       },
-      lspOpen: (path, text, version) => lsp.openDocument(path, text, version),
-      lspChange: (path, text, version) =>
-        lsp.changeDocument(path, text, version),
-      lspSave: (path, text) => lsp.saveDocument(path, text),
+      async lspOpen(path, text, version) {
+        const id = await requireProjectId();
+        await projects.deriveBibliography(id);
+        return lsp.openDocument(path, text, version);
+      },
+      async lspChange(path, text, version) {
+        await projects.deriveBibliography(undefined, true);
+        return lsp.changeDocument(path, text, version);
+      },
+      async lspSave(path, text) {
+        const id = await requireProjectId();
+        await projects.deriveBibliography(id);
+        return lsp.saveDocument(path, text);
+      },
       lspClose: (path) => lsp.closeDocument(path),
       lspComplete: (path, position, trigger) =>
         lsp.complete(path, position, trigger),
@@ -882,20 +897,25 @@ export function registerIpcHandlers(
         lsp.signatureHelp(path, position, trigger),
       lspDefinition: (path, position) => lsp.definition(path, position),
       lspFormat: (path) => lsp.format(path),
-      previewStart: (path) => lsp.startPreview(path),
+      async previewStart(path) {
+        const id = await requireProjectId();
+        await projects.deriveBibliography(id);
+        return lsp.startPreview(path);
+      },
       previewKill: (path) => lsp.killPreview(path),
       previewScroll: (source, position, preview) =>
         lsp.scrollPreview(source, position, preview),
       async exportPdf(path) {
+        const id = await requireProjectId();
         const projectPath = await projects.getActivePath();
         const target = await dialog.showSaveDialog(window(), {
           title: 'Export Typst as PDF',
           defaultPath: `${basename(path, extname(path))}.pdf`,
           filters: pdfFilters,
         });
-        return target.canceled || !target.filePath
-          ? null
-          : typst.exportPdf(projectPath, path, target.filePath);
+        if (target.canceled || !target.filePath) return null;
+        await projects.deriveBibliography(id);
+        return typst.exportPdf(projectPath, path, target.filePath);
       },
     },
     toolchains: {
@@ -993,6 +1013,7 @@ export function registerIpcHandlers(
         spellcheck.removeWord(typeof word === 'string' ? word : ''),
     },
     import: {
+      cancelInspection: (id) => libraryImport.cancelInspection(id),
       async detectZotero() {
         const result = await libraryImport.detectZotero();
         let preferredOverrideBase: string | undefined;
@@ -1025,6 +1046,8 @@ export function registerIpcHandlers(
           const refreshed = await libraryImport
             .inspectZoteroPath(preferredRealDir, preferredOverrideBase)
             .catch(() => result.inspection);
+          if (result.inspection?.sessionId && refreshed !== result.inspection)
+            await libraryImport.cancelInspection(result.inspection.sessionId);
           return {
             installations: result.installations,
             inspection: refreshed,
@@ -1085,6 +1108,8 @@ export function registerIpcHandlers(
       },
       async runZotero(request) {
         const sanitized = sanitizeZoteroImportRequest(request);
+        if (!sanitized.sessionId)
+          throw new Error('Inspect the Zotero library before importing.');
         const pendingJobId = sanitized.jobId;
         if (pendingJobId) pendingImportJobIds.add(pendingJobId);
         try {
@@ -1092,6 +1117,7 @@ export function registerIpcHandlers(
             sanitized.dataDir,
           );
           if (pendingJobId && cancelledPendingImportJobIds.has(pendingJobId)) {
+            await libraryImport.cancelInspection(sanitized.sessionId);
             throw new Error('Import cancelled.');
           }
           const runPromise = libraryImport.runZoteroImport({

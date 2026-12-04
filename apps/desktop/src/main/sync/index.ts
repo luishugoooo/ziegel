@@ -22,35 +22,74 @@ export function installLocalSync(
 ) {
   let active: LocalSyncSession | undefined;
   let opening: LocalSyncSession | undefined;
+  async function prepareOpening(projectPath: string) {
+    await opening?.storage.close();
+    opening = undefined;
+    const storage = new DiskSyncStorage(projectPath);
+    try {
+      const config = await storage.loadConfig();
+      if (!config) {
+        await storage.close();
+        return;
+      }
+      const session = await LocalSyncSession.open(
+        storage,
+        config,
+        emit,
+        lifecycle.getAuthor,
+      );
+      const { data } = await session.reconcileOnStartup();
+      opening = session;
+      return { data };
+    } catch (error) {
+      await storage.close();
+      throw error;
+    }
+  }
+
   const remove = manager.addMutationObserver({
     ensureAttachmentAvailable: lifecycle.ensureAttachmentAvailable,
     assertWritable: (id, path) => {
       if (active?.projectId === id && active.storage.root === path)
         active.assertWritable();
     },
-    onProjectOpening: async ({ projectPath }) => {
-      await opening?.storage.close();
-      opening = undefined;
-      const storage = new DiskSyncStorage(projectPath);
+    commit: async (command, data) => {
+      if (
+        active?.projectId === command.projectId &&
+        active.storage.root === command.projectPath
+      ) {
+        await active.commitCommand(command, data);
+        for (const mutation of command.mutations) {
+          if (mutation.type === 'project:renamed') {
+            try {
+              lifecycle.renamed?.(mutation.name);
+            } catch (error) {
+              console.warn('Ziegel sync listener:', error);
+            }
+          }
+        }
+        return true;
+      }
+      const storage = new DiskSyncStorage(command.projectPath);
       try {
         const config = await storage.loadConfig();
-        if (!config) {
-          await storage.close();
-          return;
-        }
+        if (!config) return false;
         const session = await LocalSyncSession.open(
           storage,
           config,
           emit,
           lifecycle.getAuthor,
         );
-        const { repaired, data } = await session.reconcileOnStartup();
-        opening = session;
-        return { reload: repaired, data };
-      } catch (error) {
+        await session.commitCommand(command, data);
+        return true;
+      } finally {
         await storage.close();
-        throw error;
       }
+    },
+    onProjectOpening: async ({ projectPath, currentData }) => {
+      if (active?.storage.root === projectPath && currentData)
+        return { data: currentData };
+      return prepareOpening(projectPath);
     },
     onProjectMutation: async (event, data) => {
       if (event.type === 'project:closed') {
@@ -71,28 +110,15 @@ export function installLocalSync(
           opening?.storage.root !== event.projectPath ||
           opening.projectId !== event.projectId
         ) {
-          // Activation can be restored after a cancelled project deletion.
-          const storage = new DiskSyncStorage(event.projectPath);
-          const config = await storage.loadConfig();
-          if (!config) return;
-          opening = await LocalSyncSession.open(
-            storage,
-            config,
-            emit,
-            lifecycle.getAuthor,
-          );
+          // A cancelled deletion can restore the previous activation.
+          await prepareOpening(event.projectPath);
         }
         active = opening;
         opening = undefined;
+        if (!active) return;
         manager.setExternalWatcherManaged(true);
         await active.start(manager, data);
         await lifecycle.activated?.(active);
-      } else if (
-        active?.projectId === event.projectId &&
-        active.storage.root === event.projectPath
-      ) {
-        await active.onMutation(event, data);
-        if (event.type === 'project:renamed') lifecycle.renamed?.(event.name);
       }
     },
   });

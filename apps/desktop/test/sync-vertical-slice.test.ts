@@ -426,7 +426,6 @@ test.skipIf(!serverRepo)(
       const paths = [
         '.ziegel/project.json',
         `.ziegel/sources/${source.id}.json`,
-        'references.bib',
         notePath,
         'typst/main.typ',
         'typst/figure.png',
@@ -441,6 +440,9 @@ test.skipIf(!serverRepo)(
         expect(await readFile(join(custom, path))).toEqual(
           await readFile(join(root, path)),
         );
+      expect(await editor.manager.deriveBibliography()).toBe(
+        await owner.manager.deriveBibliography(),
+      );
       const pdfPath = source.attachment?.path ?? '';
       expect(existsSync(join(custom, pdfPath))).toBe(false);
       expect(await editor.manager.resolveAttachmentPath(source.id)).toBe(

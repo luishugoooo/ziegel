@@ -41,4 +41,5 @@ export {
 } from './title-matching.js';
 export type * from './types.js';
 export { LOCAL_READ_KEY } from './types.js';
+export { WorkMatcherIndex } from './work-matching.js';
 export * from './zotero.js';

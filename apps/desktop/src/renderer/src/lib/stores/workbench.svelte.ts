@@ -18,6 +18,7 @@ import type {
   NoscoAvailability,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
+  ProjectChangeEvent,
   ProjectSnapshot,
   PromoteGraphNodeResult,
   SyncAccount,
@@ -371,13 +372,40 @@ class Workbench {
     let connected = true;
     let receivedProject = false;
     const offProject = api.events.onProjectUpdated((event) => {
-      if (event.projectId !== event.activeProjectId) return;
+      if (
+        event.projectId !== event.activeProjectId &&
+        !('kind' in event && event.kind === 'closed')
+      )
+        return;
       receivedProject = true;
       const previous = this.snapshot?.project.meta;
-      this.acceptSnapshot(event.snapshot);
+      if ('kind' in event && event.kind === 'delta') {
+        const revision = this.snapshot?.revision;
+        const isCurrent = this.snapshot?.project.meta.id === event.projectId;
+        if (isCurrent && revision !== undefined && event.revision <= revision)
+          return;
+        if (
+          isCurrent &&
+          (revision === undefined || event.revision === revision + 1)
+        ) {
+          this.acceptDelta(event);
+        } else {
+          void api.projects
+            .getActive()
+            .then((snapshot) => {
+              if (!connected || snapshot?.project.meta.id !== event.projectId)
+                return;
+              if ((this.snapshot?.revision ?? 0) <= (snapshot.revision ?? 0))
+                this.acceptSnapshot(snapshot);
+            })
+            .catch(console.warn);
+        }
+      } else {
+        this.acceptSnapshot(event.snapshot ?? null);
+      }
       if (
         previous?.id !== event.activeProjectId ||
-        previous?.name !== event.snapshot?.project.meta.name
+        previous?.name !== this.snapshot?.project.meta.name
       )
         void this.refreshRecents();
     });
@@ -560,7 +588,55 @@ class Workbench {
     this.syncStatus = next;
   }
 
-  private acceptSnapshot(snapshot: ProjectSnapshot | null) {
+  private acceptDelta(event: ProjectChangeEvent) {
+    const current = this.snapshot;
+    if (!current) return;
+    const upsert = <T>(
+      previous: T[],
+      edited: T[] | undefined,
+      removed: string[] | undefined,
+      key: (entry: T) => string,
+    ) => {
+      if (!edited?.length && !removed?.length) return previous;
+      const entries = new Map(previous.map((entry) => [key(entry), entry]));
+      for (const id of removed ?? []) entries.delete(id);
+      for (const entry of edited ?? []) entries.set(key(entry), entry);
+      return [...entries.values()];
+    };
+    const snapshot = {
+      ...current,
+      ...event.typstEntries,
+      revision: event.revision,
+      project: {
+        ...current.project,
+        ...event.metadata,
+        sources: upsert(
+          current.project.sources,
+          event.upsertedSources,
+          event.deletedSourceIds,
+          ({ id }) => id,
+        ),
+      },
+      notes: upsert(
+        current.notes,
+        event.upsertedNotes,
+        event.deletedNotePaths,
+        ({ path }) => path,
+      ),
+    };
+    for (const { kind, from, to } of event.renamedPaths ?? []) {
+      const pending =
+        kind === 'note' ? this.pendingNoteRemaps : this.pendingTypstRemaps;
+      if (!pending.some((entry) => entry.from === from && entry.to === to))
+        pending.push({ from, to });
+    }
+    this.acceptSnapshot(snapshot, event);
+  }
+
+  private acceptSnapshot(
+    snapshot: ProjectSnapshot | null,
+    delta?: ProjectChangeEvent,
+  ) {
     const previous = this.snapshot;
     const switched =
       previous?.project.meta.id !== snapshot?.project.meta.id ||
@@ -607,21 +683,45 @@ class Workbench {
       this.applyMatchingNoteRemaps(previous, snapshot);
       this.applyMatchingTypstRemaps(previous, snapshot);
       this.closeRemovedTabs(previous, snapshot);
-      const sources = new Map(
-        snapshot.project.sources.map((source) => [source.id, source]),
-      );
-      sourcesChanged =
-        previous.project.sources.length !== snapshot.project.sources.length;
-      for (const before of previous.project.sources) {
-        const after = sources.get(before.id);
-        if (!after || !sameCitationFields(before, after)) sourcesChanged = true;
-        if (
-          !after ||
-          before.attachment?.path !== after.attachment?.path ||
-          before.attachment?.sha256 !== after.attachment?.sha256
-        ) {
-          delete this.semanticIndices[before.id];
-          this.indexRequests.delete(before.id);
+      if (delta) {
+        sourcesChanged = Boolean(delta.deletedSourceIds?.length);
+        for (const id of delta.deletedSourceIds ?? []) {
+          delete this.semanticIndices[id];
+          this.indexRequests.delete(id);
+        }
+        for (const after of delta.upsertedSources ?? []) {
+          const before = previous.project.sources.find(
+            ({ id }) => id === after.id,
+          );
+          if (!before || !sameCitationFields(before, after))
+            sourcesChanged = true;
+          if (
+            before &&
+            (before.attachment?.path !== after.attachment?.path ||
+              before.attachment?.sha256 !== after.attachment?.sha256)
+          ) {
+            delete this.semanticIndices[before.id];
+            this.indexRequests.delete(before.id);
+          }
+        }
+      } else {
+        const sources = new Map(
+          snapshot.project.sources.map((source) => [source.id, source]),
+        );
+        sourcesChanged =
+          previous.project.sources.length !== snapshot.project.sources.length;
+        for (const before of previous.project.sources) {
+          const after = sources.get(before.id);
+          if (!after || !sameCitationFields(before, after))
+            sourcesChanged = true;
+          if (
+            !after ||
+            before.attachment?.path !== after.attachment?.path ||
+            before.attachment?.sha256 !== after.attachment?.sha256
+          ) {
+            delete this.semanticIndices[before.id];
+            this.indexRequests.delete(before.id);
+          }
         }
       }
     }

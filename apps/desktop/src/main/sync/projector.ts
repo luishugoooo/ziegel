@@ -9,7 +9,6 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
-import { generateBibtex } from '@ziegel/shared';
 import {
   attachmentKindForPath,
   foldedName,
@@ -154,6 +153,7 @@ export class ProjectProjector {
     const journalFiles: NonNullable<ProjectionJournal['files']> = {};
     const updatedNotes: NonNullable<SyncProjectionUpdate['updatedNotes']> = [];
     const updatedPdfHashes = new Set<string>();
+    const changedSourceIds = new Set<string>();
     const staged: Array<{
       temporary: string;
       validate: () => Promise<string>;
@@ -204,7 +204,6 @@ export class ProjectProjector {
         : undefined;
       if (
         actual !== undefined &&
-        path !== REFERENCES_FILE_PATH &&
         expected !== actual &&
         journaled?.previous !== actual &&
         journaled?.next !== actual
@@ -375,6 +374,8 @@ export class ProjectProjector {
             frontiers: metaFrontiers,
           });
           data.sources.push(source);
+          if (previous.files[path]?.sha256 !== next.files[path]?.sha256)
+            changedSourceIds.add(source.id);
         } catch (error) {
           quarantine('source', source.id, error);
           if (previous.files[path]) data.sources.push(source);
@@ -392,14 +393,14 @@ export class ProjectProjector {
           frontiers: metaFrontiers,
         },
       );
-      await write(
-        REFERENCES_FILE_PATH,
-        () => projectPath(root, REFERENCES_FILE_PATH),
-        generateBibtex(sources),
-        {
-          kind: 'references',
-        },
-      );
+      desiredPaths.add(REFERENCES_FILE_PATH);
+      if (
+        previous.files[REFERENCES_FILE_PATH] ||
+        dirty.has(REFERENCES_FILE_PATH)
+      ) {
+        delete next.files[REFERENCES_FILE_PATH];
+        finished.add(REFERENCES_FILE_PATH);
+      }
 
       const foldedPaths = new Map(
         [...desiredPaths].map((path) => [foldedName(path), path]),
@@ -434,6 +435,8 @@ export class ProjectProjector {
           finished.add(path);
           if (file.kind === 'text' && path.startsWith('notes/'))
             updatedNotes.push({ path, content: null });
+          if (file.kind === 'source' && file.docId)
+            changedSourceIds.add(file.docId);
           if (path.startsWith('typst/')) typstChanged = true;
           if (file.kind === 'blob' && attachmentKindForPath(path) === 'pdf')
             updatedPdfHashes.add(file.sha256);
@@ -496,7 +499,13 @@ export class ProjectProjector {
           this.needsRetry = true;
         }
       }
-      return { data, updatedNotes, typstChanged, updatedPdfHashes };
+      return {
+        data,
+        updatedNotes,
+        typstChanged,
+        updatedPdfHashes,
+        changedSourceIds,
+      };
     } finally {
       await Promise.allSettled(
         staged.map(async ({ temporary, validate }) => {

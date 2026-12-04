@@ -449,6 +449,22 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     return this.configQueue;
   }
 
+  materializedHashes(paths: Iterable<string>): Promise<Map<string, string>> {
+    return this.use((db) => {
+      const read = db.prepare(
+        'SELECT materialized_hash FROM projection_state WHERE path = ?',
+      );
+      const hashes = new Map<string, string>();
+      for (const path of paths) {
+        const row = read.get(path) as
+          | { materialized_hash: string | null }
+          | undefined;
+        if (row?.materialized_hash) hashes.set(path, row.materialized_hash);
+      }
+      return hashes;
+    });
+  }
+
   async loadProjectedHashes(): Promise<ProjectedHashes> {
     return this.use((db) => {
       const files: ProjectedHashes['files'] = Object.create(null);

@@ -14,7 +14,7 @@ import {
 } from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
-  ProjectUpdatedEvent,
+  ProjectChangeEvent,
 } from '../shared/ipc';
 import type { NoscoService } from './nosco-service';
 import { atomicWrite, fileInfo, isMissing, projectPath } from './project-files';
@@ -104,6 +104,7 @@ export class CitationEnrichmentService {
   private activeJob?: {
     projectId: string;
     generation: number;
+    changedSources: Map<string, string | undefined>;
     controller: AbortController;
   };
   private jobSeq = 0;
@@ -114,7 +115,7 @@ export class CitationEnrichmentService {
 
   constructor(private readonly options: CitationEnrichmentServiceOptions) {
     this.unsubscribe = options.projects.addListener({
-      onProjectUpdated: (event) => this.handleProjectUpdated(event),
+      onProjectChange: (event) => this.handleProjectUpdated(event),
     });
   }
 
@@ -124,14 +125,32 @@ export class CitationEnrichmentService {
     this.unsubscribe();
   }
 
-  private handleProjectUpdated(event: ProjectUpdatedEvent): void {
+  private handleProjectUpdated(event: ProjectChangeEvent): void {
     if (!event.activeProjectId) {
       this.cancelJob();
       this.projectEpoch++;
       this.activeProject = undefined;
       return;
     }
-    if (event.projectId !== event.activeProjectId || !event.snapshot) return;
+    if (event.projectId !== event.activeProjectId) return;
+    if (event.kind === 'delta') {
+      const resolutions = this.activeProject?.cache?.sourceResolutions;
+      for (const id of event.deletedSourceIds ?? []) {
+        if (resolutions) delete resolutions[id];
+        this.activeJob?.changedSources.set(id, undefined);
+      }
+      for (const source of event.upsertedSources ?? []) {
+        const fingerprint = sourceEnrichmentFingerprint(source);
+        if (
+          resolutions?.[source.id]?.fingerprint !== fingerprint &&
+          resolutions
+        )
+          delete resolutions[source.id];
+        this.activeJob?.changedSources.set(source.id, fingerprint);
+      }
+      return;
+    }
+    if (!event.snapshot) return;
     if (
       this.activeProject?.projectId !== event.projectId ||
       this.activeProject.path !== event.snapshot.path
@@ -242,6 +261,7 @@ export class CitationEnrichmentService {
       projectId: project.projectId,
       generation,
       controller,
+      changedSources: new Map(),
     };
 
     const isCurrent = () =>
@@ -609,6 +629,13 @@ export class CitationEnrichmentService {
       working.lastEnrichedAt = now;
       await this.serializeCache(project.path, async () => {
         if (!isCurrent()) return;
+        for (const [id, fingerprint] of this.activeJob?.changedSources ?? []) {
+          if (
+            fingerprint === undefined ||
+            working.sourceResolutions[id]?.fingerprint !== fingerprint
+          )
+            delete working.sourceResolutions[id];
+        }
         await saveCacheToDisk(project.path, working);
         if (isCurrent()) {
           this.activeProject = {

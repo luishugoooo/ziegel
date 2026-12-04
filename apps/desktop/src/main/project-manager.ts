@@ -1,37 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, type Stats } from 'node:fs';
-import {
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  posix,
-  relative,
-  resolve,
-  sep,
-} from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type AttachmentImportResult,
-  type AttachmentKind,
   attachmentExtensionForKind,
   attachmentKindForFilePath,
-  authorSortKey,
-  buildSourceLink,
   type Collection,
   type ConnectorImportPayload,
   type ConnectorImportResponse,
@@ -40,125 +14,110 @@ import {
   type ConnectorPendingJob,
   type ConnectorStatusResponse,
   consolidateMetadata,
-  createSourceNoteTemplate,
   detectDuplicateOrPreprint,
   extractArxivId,
   extractDoi,
   extractIsbn,
   extractMetadataFromHtml,
-  extractPmcid,
-  extractPmid,
-  firstAuthorKey,
-  generateBibtex,
-  generateCitekey,
   type HighlightInsertionOrder,
   isBookCompatibleIsbnMatch,
-  isValidCitekey,
-  isValidSourceHighlight,
-  LOCAL_READ_KEY,
   listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
   type MetadataLookupResult,
   type NoscoInspectResult,
-  type NoteSummary,
   normalizeOpenAlexId,
   normalizeTitle,
   noscoBibItemToSourceFields,
   noscoInspectToSourceFields,
   type ProjectData,
-  type ProjectFileData,
   type ProjectRegistryEntry,
-  parseSourceAuthor,
-  parseZiegelUrl,
-  removeHighlightFromMarkdown,
   resolveIdentifierOrUrl,
-  type SourceHighlight,
   type SourceItem,
-  shouldSyncHighlightToNote,
   sourceIdentifiers,
   sourceOpenUrl,
-  syncSourceNoteMetadata,
-  type TypstAssetSummary,
-  type TypstEntryKind,
-  type TypstFileSummary,
-  type TypstFolderSummary,
-  upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 import { watch } from 'chokidar';
 import type {
-  BulkImportDuplicatePolicy,
-  ClipFigureResult,
   CollectionInput,
   CopySourcesFromProjectInput,
   CopySourcesFromProjectResult,
-  HighlightIdentity,
-  HighlightInput,
-  HighlightUpdateFields,
   ImportAttachmentOptions,
   NoteUpdatedEvent,
   PdfFetchStatusEvent,
+  ProjectChangeEvent,
   ProjectMutationOrigin,
   ProjectSnapshot,
-  ProjectUpdatedEvent,
   PromoteGraphNodeInput,
   PromoteGraphNodeResult,
-  ReaderManifest,
-  ReaderSearchHit,
-  ReaderSectionContent,
-  SkippedCopySource,
   SourceFields,
   SourceInput,
-  SourceUpdateFields,
   SourceUpgradedEvent,
-  TypstImportItem,
-  TypstMoveResult,
 } from '../shared/ipc';
-import { renameLeadingNoteHeading } from '../shared/note-heading';
-import {
-  noteIdentityHeader,
-  noteLinkSummary,
-  withNoteIdentity,
-} from '../shared/note-links';
-import { copySourceEmbeddingShard } from './embedding-cache';
 import type { NoscoService } from './nosco-service';
+import { type DnsLookup, discoverPdfUrlFromLandingPage } from './pdf-download';
 import {
-  type DnsLookup,
-  discoverPdfUrlFromLandingPage,
-  fetchSafeRemotePdf,
-} from './pdf-download';
-import { validatePdfStream, verifyPdfHeader } from './pdf-header';
+  AttachmentStore,
+  type StagedAttachment,
+  stageAttachment,
+} from './project/attachment-store';
+import {
+  type BulkImportBatchInput,
+  type BulkImportOptions,
+  type BulkImportResult,
+  bulkImportIntoProject,
+} from './project/import-planner';
+import { NoteService } from './project/note-service';
+import { copySourcesFromProject } from './project/source-copy';
+import {
+  applySourceFields,
+  availableCitekey,
+  editableSourceKeys,
+  mergeMissingMetadata,
+  SourceService,
+  sourceFields,
+  sourceIdentityFingerprint,
+  validateSource,
+} from './project/source-service';
 import type {
   ProjectMutationObserver,
   ProjectMutationPayload,
   SyncProjectionUpdate,
 } from './project-events';
 import {
-  assertNoSymlinksInTree,
   atomicWrite,
-  canonicalJson,
   commitFiles,
-  computeFileSha256,
   type FileChange,
   fileInfo,
   isMissing,
   projectPath,
   recoverProjectFiles,
-  sibling,
 } from './project-files';
+import { readBoundedSnapshotBytes } from './publications';
+
+export type {
+  BulkImportBatchInput,
+  BulkImportCollectionInput,
+  BulkImportResult,
+  BulkImportSourceInput,
+  BulkImportStandaloneNoteInput,
+} from './project/import-planner';
+export { slugifyProjectName } from './project/project-store';
+
 import {
-  extractEpubMetadata,
-  PublicationService,
-  readBoundedSnapshotBytes,
-  validateAndSanitizeSnapshotBytes,
-} from './publications';
-
-const projectFile = '.ziegel/project.json';
-
-interface OpenProject {
-  path: string;
-  data: ProjectData;
-}
+  findById,
+  json,
+  now,
+  type OpenProject,
+  type ProjectCommands,
+  type ProjectCommitOptions,
+  ProjectDraft,
+  ProjectStore,
+  projectFileData,
+  requiredName,
+  sortedUniqueIds,
+} from './project/project-store';
+import { type TypstEntries, TypstWorkspace } from './project/typst-service';
 
 interface ProjectManagerOptions {
   registryDir: string;
@@ -173,7 +132,7 @@ interface ProjectManagerOptions {
   fetchImpl?: typeof globalThis.fetch;
   allowPrivatePdfHosts?: boolean;
   dnsLookup?: DnsLookup;
-  onProjectUpdated?: (event: ProjectUpdatedEvent) => void;
+  onProjectChange?: (event: ProjectChangeEvent) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
   onTypstFilesCreated?: (
     projectId: string,
@@ -182,340 +141,12 @@ interface ProjectManagerOptions {
   ) => void;
 }
 
-const now = () => new Date().toISOString();
-const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-
 interface ProjectListener {
-  onProjectUpdated?: (
-    event: ProjectUpdatedEvent,
+  onProjectChange?: (
+    event: ProjectChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ) => void;
   onNoteUpdated?: (event: NoteUpdatedEvent) => void;
-}
-
-export function slugifyProjectName(name: string): string {
-  return (
-    name
-      .normalize('NFKD')
-      .replace(/\p{M}/gu, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 64)
-      .replace(/-$/, '') || 'project'
-  );
-}
-
-function isInsideDir(targetPath: string, rootDir: string): boolean {
-  const path = relative(rootDir, targetPath);
-  return Boolean(
-    path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path),
-  );
-}
-
-function requiredName(value: string): string {
-  if (!value.trim()) throw new Error('A name is required.');
-  return value.trim();
-}
-
-async function readIfPresent(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, 'utf8');
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
-}
-
-function findById<T extends { id: string }>(
-  items: T[],
-  id: string,
-  label: string,
-): T {
-  const item = items.find((entry) => entry.id === id);
-  if (!item) throw new Error(`${label} not found.`);
-  return item;
-}
-
-const editableSourceKeys = [
-  'type',
-  'title',
-  'authors',
-  'year',
-  'venue',
-  'volume',
-  'issue',
-  'pages',
-  'publisher',
-  'doi',
-  'arxivId',
-  'pmid',
-  'pmcid',
-  'isbn',
-  'openAlexId',
-  'url',
-  'abstract',
-  'tags',
-  'collectionIds',
-] as const satisfies readonly (keyof SourceFields)[];
-
-function sourceFields(input: Partial<SourceFields>): Partial<SourceFields> {
-  return Object.fromEntries(
-    editableSourceKeys
-      .filter((key) => Object.hasOwn(input, key))
-      .map((key) => [key, input[key]]),
-  );
-}
-
-function normalizeReadBy(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const ids = sortedUniqueIds(
-    value
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(Boolean),
-  );
-  return ids.length ? ids : undefined;
-}
-
-function applySourceFields(source: SourceItem, changes: Partial<SourceFields>) {
-  Object.assign(source, sourceFields(changes));
-  source.title = requiredName(source.title);
-  source.updatedAt = now();
-}
-
-async function listFiles(root: string, prefix = 'notes'): Promise<string[]> {
-  const info = await fileInfo(join(root, prefix));
-  if (!info?.isDirectory()) return [];
-  const entries = await readdir(join(root, prefix), { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.ziegel-')) continue;
-    const path = `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) {
-      files.push(...(await listFiles(root, path)));
-    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md') {
-      files.push(path);
-    }
-  }
-  return files.sort((left, right) => left.localeCompare(right));
-}
-
-function sortedUniqueIds(ids: string[]): string[] {
-  return [...new Set(ids)].sort();
-}
-
-function normalizeNoteCollectionIds(
-  data: Pick<ProjectData, 'noteCollections' | 'noteCollectionIds' | 'sources'>,
-): Record<string, string[]> {
-  const validNoteCollectionIds = new Set(
-    data.noteCollections.map(({ id }) => id),
-  );
-  const linkedPaths = new Set(
-    data.sources
-      .map((source) => source.notePath)
-      .filter((path): path is string => Boolean(path)),
-  );
-  const normalized: Record<string, string[]> = {};
-  for (const path of Object.keys(data.noteCollectionIds).sort()) {
-    if (linkedPaths.has(path)) continue;
-    const ids = sortedUniqueIds(
-      (data.noteCollectionIds[path] ?? []).filter((id) =>
-        validNoteCollectionIds.has(id),
-      ),
-    );
-    if (ids.length) normalized[path] = ids;
-  }
-  return normalized;
-}
-
-function projectFileData(data: ProjectData): ProjectFileData {
-  return {
-    meta: data.meta,
-    collections: data.collections,
-    noteCollections: data.noteCollections,
-    noteCollectionIds: normalizeNoteCollectionIds(data),
-  };
-}
-
-function sourceDataPath(id: string): string {
-  return `.ziegel/sources/${id}.json`;
-}
-
-function validateNoteCollectionId(project: ProjectData, id: string) {
-  if (!project.noteCollections.some((entry) => entry.id === id)) {
-    throw new Error('Collection not found.');
-  }
-}
-
-function validateNoteCollectionIds(
-  project: ProjectData,
-  collectionIds: string[],
-): string[] {
-  if (!Array.isArray(collectionIds))
-    throw new Error('Collections must be an array.');
-  for (const id of collectionIds) validateNoteCollectionId(project, id);
-  return sortedUniqueIds(collectionIds);
-}
-
-function validateSource(project: ProjectData, source: SourceItem) {
-  if (
-    !Array.isArray(source.authors) ||
-    !Array.isArray(source.tags) ||
-    !Array.isArray(source.collectionIds)
-  ) {
-    throw new Error('Authors, tags, and collections must be arrays.');
-  }
-  if (source.readBy !== undefined) {
-    if (
-      !Array.isArray(source.readBy) ||
-      !source.readBy.every(
-        (id) => typeof id === 'string' && id.trim().length > 0,
-      )
-    ) {
-      throw new Error('Read-by list must contain non-empty strings.');
-    }
-    const normalized = normalizeReadBy(source.readBy);
-    if (normalized) source.readBy = normalized;
-    else delete source.readBy;
-  }
-  for (const id of source.collectionIds)
-    findById(project.collections, id, 'Collection');
-  source.collectionIds = sortedUniqueIds(source.collectionIds);
-}
-
-function validateHighlight(highlight: SourceHighlight, source: SourceItem) {
-  if (highlight.author !== undefined) {
-    if (
-      typeof highlight.author !== 'object' ||
-      highlight.author === null ||
-      Array.isArray(highlight.author) ||
-      typeof highlight.author.id !== 'string' ||
-      !highlight.author.id.trim() ||
-      typeof highlight.author.name !== 'string' ||
-      !highlight.author.name.trim()
-    ) {
-      throw new Error('Highlight author must include a non-empty id and name.');
-    }
-    highlight.author = {
-      id: highlight.author.id.trim(),
-      name: highlight.author.name.trim(),
-    };
-  }
-  if (
-    highlight.anchor.kind === 'pdf' &&
-    highlight.anchor.strokes?.some((stroke) => stroke.width > 0.2)
-  ) {
-    throw new Error('Highlight strokes must use normalized coordinates.');
-  }
-  if (!isValidSourceHighlight(highlight, source.id)) {
-    throw new Error('Invalid highlight payload.');
-  }
-}
-
-interface StagedAttachment {
-  path: string;
-  kind: AttachmentKind;
-  sha256: string;
-  canonicalText?: string;
-  inspection?: Promise<NoscoInspectResult | undefined>;
-  epubMetadata?: Awaited<ReturnType<typeof extractEpubMetadata>>;
-}
-
-async function stageAttachment(
-  destination: string,
-  kind: AttachmentKind,
-  input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'> & {
-    pageUrl?: string;
-    title?: string;
-    sourceUrl?: string;
-    snapshotBytes?: Uint8Array;
-    preserveSnapshotMetadata?: boolean;
-  },
-  fetchImpl?: typeof globalThis.fetch,
-  options?: {
-    allowPrivateHosts?: boolean;
-    lookupImpl?: DnsLookup;
-    signal?: AbortSignal;
-  },
-): Promise<StagedAttachment> {
-  const ext = attachmentExtensionForKind(kind);
-  const temporary = sibling(destination, ext);
-  try {
-    await mkdir(dirname(destination), { recursive: true });
-    let canonicalText: string | undefined;
-    let epubMetadata: StagedAttachment['epubMetadata'];
-    if (kind === 'pdf') {
-      if (input.localFilePath) {
-        await copyFile(input.localFilePath, temporary);
-        await verifyPdfHeader(temporary);
-      } else if (input.pdfUrl) {
-        const { response } = await fetchSafeRemotePdf(input.pdfUrl, {
-          fetchImpl,
-          pageUrl: input.pageUrl,
-          allowPrivateHosts: options?.allowPrivateHosts,
-          lookupImpl: options?.lookupImpl,
-          signal: options?.signal,
-        });
-        if (!response.body) throw new Error('PDF download returned no body.');
-        await pipeline(
-          response.body,
-          validatePdfStream,
-          createWriteStream(temporary, { flags: 'wx' }),
-        );
-      } else {
-        throw new Error('Missing PDF source.');
-      }
-    } else if (kind === 'epub') {
-      if (!input.localFilePath) throw new Error('Missing EPUB file.');
-      await copyFile(input.localFilePath, temporary);
-      epubMetadata = await extractEpubMetadata(temporary);
-    } else {
-      if (!input.snapshotBytes && !input.localFilePath)
-        throw new Error('Missing HTML snapshot file.');
-      const raw =
-        input.snapshotBytes ??
-        (await readBoundedSnapshotBytes(input.localFilePath as string));
-      const sanitized = validateAndSanitizeSnapshotBytes(
-        raw,
-        input.preserveSnapshotMetadata
-          ? undefined
-          : {
-              title: input.title,
-              sourceUrl: input.sourceUrl ?? input.pageUrl,
-            },
-      );
-      canonicalText = sanitized.canonicalText;
-      await writeFile(temporary, sanitized.bytes, { flag: 'wx' });
-    }
-    const sha256 = await computeFileSha256(temporary);
-    return {
-      path: temporary,
-      kind,
-      sha256,
-      canonicalText,
-      epubMetadata,
-    };
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
-}
-
-function sourceIdentityFingerprint(source: Partial<SourceItem>): string {
-  return JSON.stringify({
-    doi: extractDoi(source.doi ?? '')?.toLowerCase() ?? null,
-    arxivId:
-      extractArxivId(source.arxivId ?? '')
-        ?.toLowerCase()
-        .replace(/v\d+$/, '') ?? null,
-    pmid: extractPmid(source.pmid ?? '') ?? null,
-    pmcid: extractPmcid(source.pmcid ?? '') ?? null,
-    isbn: extractIsbn(source.isbn ?? '') ?? null,
-    title: normalizeTitle(source.title ?? ''),
-    author: firstAuthorKey(source.authors) ?? null,
-    year: source.year ?? null,
-  });
 }
 
 function connectorMatch(candidate: Partial<SourceItem>, sources: SourceItem[]) {
@@ -523,48 +154,6 @@ function connectorMatch(candidate: Partial<SourceItem>, sources: SourceItem[]) {
   return match?.kind === 'duplicate' && match.confidence !== 'fuzzy'
     ? match
     : undefined;
-}
-
-function mergeMissingMetadata(
-  target: SourceItem,
-  incoming: Partial<SourceItem>,
-  collectionId?: string,
-) {
-  const fillKeys = [
-    'year',
-    'venue',
-    'volume',
-    'issue',
-    'pages',
-    'publisher',
-    'doi',
-    'arxivId',
-    'pmid',
-    'pmcid',
-    'isbn',
-    'openAlexId',
-    'url',
-    'abstract',
-  ] as const;
-  const changes: Partial<SourceFields> = {};
-  for (const key of fillKeys) {
-    if (!target[key] && incoming[key]) changes[key] = incoming[key];
-  }
-  if (!target.authors.length && incoming.authors?.length) {
-    changes.authors = incoming.authors;
-  }
-  if (
-    target.type === 'misc' &&
-    incoming.type &&
-    incoming.type !== 'misc' &&
-    incoming.type !== 'webpage'
-  ) {
-    changes.type = incoming.type;
-  }
-  if (collectionId && !target.collectionIds.includes(collectionId)) {
-    changes.collectionIds = [...target.collectionIds, collectionId];
-  }
-  if (Object.keys(changes).length) applySourceFields(target, changes);
 }
 
 const supplementaryPdfTitle =
@@ -606,607 +195,6 @@ function verifyStagedPdfForSource(
   return true;
 }
 
-const windowsReservedDevice = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-
-function safeFilenameStem(raw: string, fallback: string): string {
-  const cleaned = raw
-    .replace(/[^A-Za-z0-9._-]+/g, '_')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .slice(0, 80);
-  if (!cleaned) return fallback;
-  const dot = cleaned.indexOf('.');
-  const baseSegment = dot >= 0 ? cleaned.slice(0, dot) : cleaned;
-  if (!windowsReservedDevice.test(baseSegment)) return cleaned;
-  return (
-    dot >= 0 ? `${baseSegment}_${cleaned.slice(dot)}` : `${cleaned}_`
-  ).slice(0, 80);
-}
-
-async function availableCaseInsensitiveCopyPath(
-  root: string,
-  path: string,
-  kind: 'sources' | 'notes' | 'assets',
-  usedLower: Set<string>,
-  suffix: string,
-) {
-  const extension = posix.extname(path);
-  const stem = path.slice(0, -extension.length);
-  for (let attempt = 0; ; attempt++) {
-    const candidate =
-      attempt === 0
-        ? path
-        : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await projectPath(root, candidate, kind);
-    const key = absolute.toLowerCase();
-    if (usedLower.has(key) || (await fileInfo(absolute))) continue;
-    usedLower.add(key);
-    return { path: candidate, absolute };
-  }
-}
-
-function hasConflictingIdentifiers(
-  left: Partial<SourceItem>,
-  right: Partial<SourceItem>,
-): boolean {
-  const a = sourceIdentifiers(left);
-  const b = sourceIdentifiers(right);
-  if (a.DOI && b.DOI && a.DOI !== b.DOI) return true;
-  if (a.arXiv && b.arXiv && a.arXiv !== b.arXiv) return true;
-  if (a.PMID && b.PMID && a.PMID !== b.PMID) return true;
-  if (a.PMCID && b.PMCID && a.PMCID !== b.PMCID) return true;
-  if (
-    a.ISBN &&
-    b.ISBN &&
-    a.ISBN !== b.ISBN &&
-    isBookCompatibleIsbnMatch(left, right)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-interface DuplicateLookupIndex {
-  byDoi: Map<string, SourceItem[]>;
-  byArxiv: Map<string, SourceItem[]>;
-  byPmid: Map<string, SourceItem[]>;
-  byPmcid: Map<string, SourceItem[]>;
-  byIsbn: Map<string, SourceItem[]>;
-  byTitle: Map<string, SourceItem[]>;
-  byFirstAuthor: Map<string, SourceItem[]>;
-  authorless: SourceItem[];
-  bySha256: Map<string, SourceItem[]>;
-}
-
-function firstAuthorSurnameKeys(
-  authors: SourceItem['authors'] | undefined,
-): string[] {
-  const first = authors?.[0];
-  if (!first) return [];
-  const primary = firstAuthorKey([first]);
-  const tokens = authorSortKey(first)
-    .normalize('NFKD')
-    .replace(/[ßẞ]/g, 'ss')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu);
-  const lastToken = tokens?.at(-1);
-  return [
-    ...new Set([primary, lastToken].filter((k): k is string => Boolean(k))),
-  ];
-}
-
-function pushToIndex(
-  map: Map<string, SourceItem[]>,
-  key: string | undefined,
-  source: SourceItem,
-) {
-  if (!key) return;
-  const list = map.get(key);
-  if (list) {
-    if (!list.includes(source)) list.push(source);
-  } else {
-    map.set(key, [source]);
-  }
-}
-
-function buildDuplicateLookupIndex(
-  sources: SourceItem[],
-): DuplicateLookupIndex {
-  const index: DuplicateLookupIndex = {
-    byDoi: new Map(),
-    byArxiv: new Map(),
-    byPmid: new Map(),
-    byPmcid: new Map(),
-    byIsbn: new Map(),
-    byTitle: new Map(),
-    byFirstAuthor: new Map(),
-    authorless: [],
-    bySha256: new Map(),
-  };
-  for (const source of sources) indexSourceForDuplicates(index, source);
-  return index;
-}
-
-function indexSourceForDuplicates(
-  index: DuplicateLookupIndex,
-  source: SourceItem,
-) {
-  const ids = sourceIdentifiers(source);
-  pushToIndex(index.byDoi, ids.DOI, source);
-  pushToIndex(index.byArxiv, ids.arXiv, source);
-  pushToIndex(index.byPmid, ids.PMID, source);
-  pushToIndex(index.byPmcid, ids.PMCID, source);
-  pushToIndex(index.byIsbn, ids.ISBN, source);
-  const normTitle = normalizeTitle(source.title);
-  if (normTitle) pushToIndex(index.byTitle, normTitle, source);
-  const authorKeys = firstAuthorSurnameKeys(source.authors);
-  if (authorKeys.length) {
-    for (const key of authorKeys) pushToIndex(index.byFirstAuthor, key, source);
-  } else if (!index.authorless.includes(source)) {
-    index.authorless.push(source);
-  }
-  if (source.attachment?.sha256) {
-    pushToIndex(index.bySha256, source.attachment.sha256, source);
-  }
-}
-
-function findUnambiguousDuplicate(
-  candidate: Partial<SourceItem> & { title: string },
-  sha256: string | undefined,
-  index: DuplicateLookupIndex,
-): SourceItem | undefined {
-  const ids = sourceIdentifiers(candidate);
-
-  // 1. Exact strong identifiers (DOI, arXiv, PMID, PMCID)
-  const strongBuckets = [
-    ids.DOI ? index.byDoi.get(ids.DOI) : undefined,
-    ids.arXiv ? index.byArxiv.get(ids.arXiv) : undefined,
-    ids.PMID ? index.byPmid.get(ids.PMID) : undefined,
-    ids.PMCID ? index.byPmcid.get(ids.PMCID) : undefined,
-  ];
-  for (const bucket of strongBuckets) {
-    if (!bucket?.length) continue;
-    const matches = bucket.filter(
-      (source) => !hasConflictingIdentifiers(candidate, source),
-    );
-    if (matches.length === 1) return matches[0];
-    if (matches.length > 1) return undefined;
-  }
-
-  // 2. Book-compatible ISBN match (prevents distinct chapters sharing a volume ISBN from colliding)
-  if (ids.ISBN) {
-    const matches = (index.byIsbn.get(ids.ISBN) ?? []).filter(
-      (source) =>
-        isBookCompatibleIsbnMatch(candidate, source) &&
-        !hasConflictingIdentifiers(candidate, source),
-    );
-    if (matches.length === 1) return matches[0];
-    if (matches.length > 1) return undefined;
-  }
-
-  // 3. High-confidence title + author match across all same-author & authorless candidates
-  const authorKeys = firstAuthorSurnameKeys(candidate.authors);
-  if (authorKeys.length) {
-    const titlePool = new Set<SourceItem>();
-    for (const key of authorKeys) {
-      for (const source of index.byFirstAuthor.get(key) ?? []) {
-        if (!hasConflictingIdentifiers(candidate, source))
-          titlePool.add(source);
-      }
-    }
-    const normTitle = normalizeTitle(candidate.title);
-    for (const source of (normTitle
-      ? index.byTitle.get(normTitle)
-      : undefined) ?? []) {
-      if (!hasConflictingIdentifiers(candidate, source)) titlePool.add(source);
-    }
-    if (titlePool.size > 0) {
-      for (const source of index.authorless) {
-        if (!hasConflictingIdentifiers(candidate, source))
-          titlePool.add(source);
-      }
-      const match = detectDuplicateOrPreprint(
-        { ...candidate, isbn: undefined },
-        [...titlePool],
-      );
-      if (
-        match &&
-        match.confidence === 'high' &&
-        (match.matchCount === undefined || match.matchCount === 1)
-      ) {
-        const target = [...titlePool].find(
-          (source) => source.id === match.existingSourceId,
-        );
-        if (target && !hasConflictingIdentifiers(candidate, target)) {
-          return target;
-        }
-      }
-    }
-  }
-
-  // 4. Exact attachment SHA-256 match (only when non-conflicting and unambiguous)
-  if (sha256) {
-    const matches = (index.bySha256.get(sha256) ?? []).filter(
-      (source) => !hasConflictingIdentifiers(candidate, source),
-    );
-    if (matches.length === 1) return matches[0];
-  }
-
-  return undefined;
-}
-
-function preferredAvailableCitekey(
-  preferred: string | undefined,
-  source: SourceItem,
-  usedKeys: Set<string>,
-): string {
-  const candidate = preferred?.trim();
-  if (candidate && isValidCitekey(candidate)) {
-    if (!usedKeys.has(candidate)) {
-      usedKeys.add(candidate);
-      return candidate;
-    }
-    // Disambiguate colliding explicit citekeys cleanly while keeping the base recognizable.
-    for (let suffix = 1; ; suffix++) {
-      let letters = '';
-      for (let n = suffix; n > 0; n = Math.floor((n - 1) / 26)) {
-        letters = String.fromCharCode(97 + ((n - 1) % 26)) + letters;
-      }
-      const next = `${candidate}${letters}`;
-      if (!usedKeys.has(next)) {
-        usedKeys.add(next);
-        return next;
-      }
-    }
-  }
-  const generated = generateCitekey(
-    {
-      ...source,
-      title: source.title.slice(0, 80),
-      authors: source.authors
-        .slice(0, 1)
-        .map((author) =>
-          author.kind === 'org'
-            ? { ...author, name: author.name.slice(0, 80) }
-            : { ...author, last: author.last.slice(0, 80) },
-        ),
-    },
-    usedKeys,
-  );
-  usedKeys.add(generated);
-  return generated;
-}
-
-export type { BulkImportDuplicatePolicy };
-
-export interface BulkImportCollectionInput {
-  key: string;
-  name: string;
-  parentKey?: string | null;
-}
-
-export interface BulkImportSourceInput {
-  fields: Partial<SourceItem> & { title: string };
-  citekey?: string;
-  createdAt?: string;
-  /** Keys referencing `BulkImportBatchInput.collections`. */
-  collectionKeys?: string[];
-  /** Existing Ziegel collection IDs to assign directly (e.g. from AddSourceDialog). */
-  existingCollectionIds?: string[];
-  attachment?: {
-    kind: AttachmentKind;
-    localFilePath: string;
-    sourceUrl?: string;
-  };
-  /**
-   * Optional async resolver invoked after the attachment is staged (so SHA-256 and
-   * sanitized snapshot `canonicalText` are known) to produce validated `SourceHighlight`s
-   * and any fallback quote blocks.
-   */
-  resolveHighlights?: (context: {
-    sourceId: string;
-    attachmentKind: AttachmentKind;
-    stagedPath: string;
-    attachmentSha256: string;
-    snapshotCanonicalText?: string;
-    fallbackTimestamp: string;
-  }) => Promise<{
-    highlights: SourceHighlight[];
-    fallbackNoteQuotes: Array<{
-      text?: string;
-      comment?: string;
-      page?: number;
-    }>;
-  }>;
-  /** Additional markdown sections (e.g. converted Zotero child notes) to append to the linked note. */
-  childNoteSections?: Array<{
-    stableKey?: string;
-    title?: string;
-    markdown: string;
-  }>;
-  /** Quote/comment fallbacks preserved even if attachment staging fails or existing attachment bytes differ. */
-  fallbackNoteQuotes?: Array<{
-    text?: string;
-    comment?: string;
-    page?: number;
-  }>;
-  /** Primary annotation quotes/comments used as fallback only when attachment staging or highlight resolution does not produce results. */
-  primaryAnnotationFallbacks?: Array<{
-    text?: string;
-    comment?: string;
-    page?: number;
-  }>;
-}
-
-export interface BulkImportStandaloneNoteInput {
-  stableKey?: string;
-  title: string;
-  markdown: string;
-}
-
-export interface BulkImportBatchInput {
-  collections?: BulkImportCollectionInput[];
-  sources: BulkImportSourceInput[];
-  standaloneNotes?: BulkImportStandaloneNoteInput[];
-  duplicatePolicy?: BulkImportDuplicatePolicy;
-}
-
-export interface BulkImportResult {
-  projectId: string;
-  projectName: string;
-  projectPath: string;
-  collectionsCreated: number;
-  importedSources: number;
-  mergedSources: number;
-  skippedDuplicates: number;
-  attachmentsImported: number;
-  failedAttachments: number;
-  highlightsImported: number;
-  notesImported: number;
-}
-
-function highlightOverlapKey(highlight: SourceHighlight): string {
-  const anchor = highlight.anchor;
-  if (anchor.kind === 'pdf') {
-    if (anchor.strokes?.length) {
-      const firstStroke = anchor.strokes[0];
-      const firstPt = firstStroke.points[0];
-      const lastStroke = anchor.strokes[anchor.strokes.length - 1];
-      const lastPt = lastStroke.points[lastStroke.points.length - 1];
-      const strokeSig = `${anchor.strokes.length}:${Math.round(firstPt.x * 1000)},${Math.round(firstPt.y * 1000)}-${Math.round(lastPt.x * 1000)},${Math.round(lastPt.y * 1000)}`;
-      return `pdf-ink:${anchor.page}:${strokeSig}`;
-    }
-    const rectSig = anchor.rects
-      .slice(0, 3)
-      .map(
-        (r) =>
-          `${Math.round(r.x * 1000)},${Math.round(r.y * 1000)},${Math.round(r.width * 1000)},${Math.round(r.height * 1000)}`,
-      )
-      .join('|');
-    return `pdf:${anchor.page}:${rectSig}:${highlight.text.trim()}`;
-  }
-  if (anchor.kind === 'epub') {
-    return `epub:${anchor.sectionIndex}:${anchor.quote.start}:${anchor.quote.end}:${highlight.text.trim()}`;
-  }
-  return `snap:${anchor.quote.start}:${anchor.quote.end}:${highlight.text.trim()}`;
-}
-
-function stableNoteMarker(stableKey: string): string {
-  const clean = stableKey.replace(/[^\w:.-]/g, '_');
-  return `<!-- ziegel:import:${clean} -->`;
-}
-
-function formatFallbackQuotesMarkdown(
-  quotes: Array<{ text?: string; comment?: string; page?: number }>,
-): string {
-  const blocks: string[] = [];
-  for (const item of quotes) {
-    const lines: string[] = [];
-    if (item.text?.trim()) {
-      lines.push(
-        item.text
-          .trim()
-          .split(/\r\n?|\n/)
-          .map((line) => (line ? `> ${line}` : '>'))
-          .join('\n'),
-      );
-    }
-    if (item.page !== undefined) lines.push(`p. ${item.page}`);
-    if (item.comment?.trim()) lines.push(item.comment.trim());
-    if (lines.length) blocks.push(lines.join('\n\n'));
-  }
-  return blocks.join('\n\n');
-}
-
-function appendSectionsToLinkedNote(
-  existingMarkdown: string,
-  source: SourceItem,
-  newHighlights: SourceHighlight[],
-  fallbackQuotes: Array<{ text?: string; comment?: string; page?: number }>,
-  childNotes: Array<{ stableKey?: string; title?: string; markdown: string }>,
-  insertionOrder: HighlightInsertionOrder | undefined,
-): string | undefined {
-  const syncableHighlights = newHighlights.filter((highlight) =>
-    shouldSyncHighlightToNote(highlight),
-  );
-  const nonEmptyChildNotes = childNotes.filter((note) => note.markdown.trim());
-  if (
-    !syncableHighlights.length &&
-    !fallbackQuotes.length &&
-    !nonEmptyChildNotes.length
-  ) {
-    return undefined;
-  }
-  let content = existingMarkdown || createSourceNoteTemplate(source);
-  for (const highlight of syncableHighlights) {
-    content = upsertHighlightInMarkdown(content, source, highlight, {
-      insertionOrder,
-    });
-  }
-  const extraParts: string[] = [];
-  const fallbackMd = formatFallbackQuotesMarkdown(fallbackQuotes);
-  if (fallbackMd && !content.includes(fallbackMd)) {
-    extraParts.push(fallbackMd);
-  }
-  for (const note of nonEmptyChildNotes) {
-    const trimmed = note.markdown.trim();
-    if (!trimmed) continue;
-    const marker = note.stableKey
-      ? stableNoteMarker(note.stableKey)
-      : undefined;
-    if (marker && content.includes(marker)) continue;
-    if (!marker && content.includes(trimmed)) continue;
-    const body =
-      note.title?.trim() && !trimmed.startsWith('#')
-        ? `### ${note.title.trim()}\n\n${trimmed}`
-        : trimmed;
-    extraParts.push(marker ? `${marker}\n${body}` : body);
-  }
-  if (extraParts.length) {
-    const needsNotesHeading = !/^##\s+Notes\b/im.test(content);
-    const separator = content.endsWith('\n\n')
-      ? ''
-      : content.endsWith('\n')
-        ? '\n'
-        : '\n\n';
-    content += `${separator}${needsNotesHeading ? '## Notes\n\n' : ''}${extraParts.join('\n\n')}\n`;
-  }
-  return content;
-}
-
-function availableCitekey(source: SourceItem, sources: SourceItem[]) {
-  // Keep filenames bounded even when imported titles or author names are unusually long.
-  return generateCitekey(
-    {
-      ...source,
-      title: source.title.slice(0, 80),
-      authors: source.authors
-        .slice(0, 1)
-        .map((author) =>
-          author.kind === 'org'
-            ? { ...author, name: author.name.slice(0, 80) }
-            : { ...author, last: author.last.slice(0, 80) },
-        ),
-    },
-    sources.map(({ citekey }) => citekey),
-  );
-}
-
-async function availableCopyPath(
-  root: string,
-  path: string,
-  kind: 'sources' | 'notes' | 'assets',
-  used: Set<string>,
-  suffix: string,
-) {
-  const extension = posix.extname(path);
-  const stem = path.slice(0, -extension.length);
-  for (let attempt = 0; ; attempt++) {
-    const candidate =
-      attempt === 0
-        ? path
-        : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await projectPath(root, candidate, kind);
-    if (used.has(absolute) || (await fileInfo(absolute))) continue;
-    used.add(absolute);
-    return { path: candidate, absolute };
-  }
-}
-
-async function copyNoteAssets(
-  content: string,
-  fromRoot: string,
-  fromNote: string,
-  toRoot: string,
-  toNote: string,
-  files: FileChange[],
-  usedPaths: Set<string>,
-  copiedAssetPaths?: string[],
-) {
-  const images =
-    /(!?\[[^\]\r\n]*\]\(\s*)(?:<([^<>\r\n]+)>|([^\s<>()]+))(?=\s|\))|(<img\b[^>]*?\s+src\s*=\s*)(["'])([^"']+)\5/gi;
-  const replacements = new Map<string, string>();
-  const assets = new Map<string, string>();
-  for (const match of content.matchAll(images)) {
-    const target = match[2] ?? match[3] ?? match[6];
-    if (replacements.has(target) || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target))
-      continue;
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(target);
-    } catch {
-      continue;
-    }
-    const path = decoded.startsWith('notes/assets/')
-      ? posix.normalize(decoded)
-      : posix.join(posix.dirname(fromNote), decoded);
-    if (!/^notes\/assets\/[^/]+\.png$/i.test(path)) continue;
-    let copied = assets.get(path);
-    if (!copied) {
-      const absolute = await projectPath(fromRoot, path, 'assets');
-      const bytes = await readFile(absolute).catch((error) => {
-        if (!isMissing(error)) throw error;
-      });
-      if (!bytes) continue;
-      const destination = await availableCopyPath(
-        toRoot,
-        path,
-        'assets',
-        usedPaths,
-        randomUUID().slice(0, 8),
-      );
-      files.push({ path: destination.absolute, content: bytes });
-      copied = destination.path;
-      assets.set(path, copied);
-      copiedAssetPaths?.push(copied);
-    }
-    replacements.set(
-      target,
-      posix
-        .relative(posix.dirname(toNote), copied)
-        .split('/')
-        .map((part) =>
-          encodeURIComponent(part).replace(
-            /[()']/g,
-            (char) => `%${char.charCodeAt(0).toString(16)}`,
-          ),
-        )
-        .join('/'),
-    );
-  }
-  return content.replace(
-    images,
-    (image, markdown, angleHref, href, html, quote, src) => {
-      const replacement = replacements.get(angleHref ?? href ?? src);
-      if (!replacement) return image;
-      return markdown
-        ? `${markdown}${angleHref ? `<${replacement}>` : replacement}`
-        : `${html}${quote}${replacement}${quote}`;
-    },
-  );
-}
-
-type TypstEntries = Pick<
-  ProjectSnapshot,
-  'typstFiles' | 'typstAssets' | 'typstFolders'
->;
-
-function typstFileEntry(
-  path: string,
-  info: Stats,
-): TypstFileSummary | TypstAssetSummary {
-  const name = posix.basename(path);
-  const extension = posix.extname(name).toLowerCase();
-  const updatedAt = info.mtime.toISOString();
-  return extension === '.typ'
-    ? { path, name: posix.basename(name, posix.extname(name)), updatedAt }
-    : { path, name, extension, sizeBytes: info.size, updatedAt };
-}
-
-function byTypstPath(left: { path: string }, right: { path: string }) {
-  return left.path.localeCompare(right.path);
-}
-
 type PendingBrowserJob = {
   jobId: string;
   projectId: string;
@@ -1222,21 +210,57 @@ type PendingBrowserJob = {
 };
 
 export class ProjectManager {
-  private readonly publications = new PublicationService();
   private active?: OpenProject;
   private stopTypstWatcher?: () => void;
   private externalWatcherManaged = false;
   private activating = false;
   private publishedTypstEntries?: TypstEntries;
+  private readonly store = new ProjectStore({
+    registryDir: () => this.options.registryDir,
+    getProjectsDir: () => this.options.getProjectsDir?.(),
+  });
   private readonly listeners = new Set<ProjectListener>();
   private readonly mutationObservers = new Set<ProjectMutationObserver>();
-  private readonly noteSummaryCache = new Map<
-    string,
-    { mtimeMs: number; title: string; updatedAt: string } & Pick<
-      NoteSummary,
-      'linkId' | 'links'
-    >
-  >();
+  private readonly commands: ProjectCommands = {
+    run: (work) => this.run(work),
+    active: () => this.requireActive(),
+    current: () => this.active,
+    assertWritable: (project) => this.assertWritable(project),
+    isWritable: (project) => this.isWritable(project),
+    commit: (project, draft, files, options) =>
+      this.commit(project, draft, files, options),
+    notifyNote: (project, path, content) =>
+      this.notifyNote(project, path, content),
+    highlightInsertionOrder: () => this.options.getHighlightInsertionOrder?.(),
+    typstFilesCreated: (project, paths) =>
+      this.deliver(() =>
+        this.options.onTypstFilesCreated?.(
+          project.data.meta.id,
+          project.path,
+          paths,
+        ),
+      ),
+    bumpSourceGeneration: (projectId, sourceId) =>
+      this.bumpSourceGeneration(projectId, sourceId),
+  };
+  private readonly typst = new TypstWorkspace(this.commands);
+  private readonly notes = new NoteService(this.commands);
+  private readonly attachments = new AttachmentStore(this.commands, {
+    nosco: () => this.options.nosco,
+    registryDir: () => this.options.registryDir,
+    pdfOptions: () => ({
+      fetchImpl: this.options.fetchImpl,
+      allowPrivateHosts: this.options.allowPrivatePdfHosts,
+      lookupImpl: this.options.dnsLookup,
+    }),
+    ensureAvailable: async (projectPath, attachmentPath) => {
+      for (const observer of this.mutationObservers)
+        await observer.ensureAttachmentAvailable?.(projectPath, attachmentPath);
+    },
+    pdfAttached: (id, sourceId) =>
+      this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
+  });
+  private readonly sources = new SourceService(this.commands);
   private readonly sourceGenerations = new Map<string, number>();
   private readonly activePdfJobs = new Map<
     string,
@@ -1454,10 +478,18 @@ export class ProjectManager {
       if (!fullScan && !filtered.size) return;
       const entries =
         fullScan || !previous
-          ? await this.typstEntries(project)
-          : await this.refreshTypstFiles(project, previous, filtered);
+          ? await this.typst.entries(project)
+          : await this.typst.refreshFiles(project, previous, filtered);
       if (previous === entries || isDeepStrictEqual(previous, entries)) return;
-      this.notifyProject(project, await this.snapshot(project, entries));
+      this.publishedTypstEntries = entries;
+      this.publish({
+        projectId,
+        activeProjectId: projectId,
+        revision: this.store.nextRevision(projectId),
+        kind: 'delta',
+        typstChanged: true,
+        typstEntries: entries,
+      });
     });
   }
 
@@ -1488,42 +520,85 @@ export class ProjectManager {
             })
           : updateOrProjector;
       if (!update) return;
-      let dataChanged = false;
+      const previous = project.data;
       if (update.reloadFromDisk) {
-        const reloaded = await this.load(project.path);
+        const reloaded = await this.store.load(project.path);
         if (reloaded.data.meta.id !== projectId) return;
         project.data = reloaded.data;
-        this.noteSummaryCache.clear();
-        dataChanged = true;
-      } else if (update.data) {
-        dataChanged = !isDeepStrictEqual(project.data, update.data);
-        if (dataChanged) project.data = structuredClone(update.data);
-      }
-      if (update.updatedNotes?.length) {
-        for (const note of update.updatedNotes) {
-          this.noteSummaryCache.delete(note.path);
-        }
-      }
-      if (update.refreshNotePaths?.length) {
-        for (const notePath of update.refreshNotePaths) {
-          this.noteSummaryCache.delete(notePath);
-        }
-      }
-      if (
-        this.wantsProjectUpdates &&
-        (update.reloadFromDisk ||
-          dataChanged ||
-          update.typstChanged ||
-          Boolean(update.updatedNotes?.length) ||
-          Boolean(update.refreshNotePaths?.length) ||
-          Boolean(update.updatedPdfHashes?.size))
-      ) {
-        this.notifyProject(
+        this.notes.reset();
+        this.publishSnapshot(
           project,
           await this.snapshot(project),
-          update.updatedPdfHashes,
           'sync',
+          update.updatedPdfHashes,
         );
+      } else {
+        const next = update.data ?? previous;
+        const metadataChanged =
+          next !== previous &&
+          !isDeepStrictEqual(projectFileData(previous), projectFileData(next));
+        const affected =
+          update.changedSourceIds ??
+          (next !== previous
+            ? new Set(
+                [...previous.sources, ...next.sources].map(({ id }) => id),
+              )
+            : new Set<string>());
+        const upsertedSources: SourceItem[] = [];
+        const deletedSourceIds: string[] = [];
+        if (affected.size || update.updatedPdfHashes?.size) {
+          const before = new Map(
+            previous.sources
+              .filter(({ id }) => affected.has(id))
+              .map((source) => [source.id, source]),
+          );
+          for (const source of next.sources) {
+            if (
+              (affected.has(source.id) &&
+                !isDeepStrictEqual(before.get(source.id), source)) ||
+              (source.attachment?.sha256 &&
+                update.updatedPdfHashes?.has(source.attachment.sha256))
+            ) {
+              upsertedSources.push(source);
+            }
+            before.delete(source.id);
+          }
+          deletedSourceIds.push(...before.keys());
+        }
+        const mutations: ProjectMutationPayload[] = [];
+        for (const { path, content } of update.updatedNotes ?? []) {
+          mutations.push(
+            content === null
+              ? { type: 'note:deleted', path }
+              : { type: 'note:written', path, content, created: false },
+          );
+        }
+        for (const path of update.refreshNotePaths ?? []) {
+          if (!update.updatedNotes?.some((note) => note.path === path)) {
+            mutations.push({
+              type: 'note:collectionsUpdated',
+              path,
+              collectionIds: next.noteCollectionIds[path] ?? [],
+            });
+          }
+        }
+        if (update.typstChanged)
+          mutations.push({ type: 'typst:filesImported', items: [] });
+        if (
+          metadataChanged ||
+          upsertedSources.length ||
+          deletedSourceIds.length ||
+          mutations.length
+        ) {
+          project.data = next;
+          await this.publishCommit(
+            project,
+            mutations,
+            { upsertedSources, deletedSourceIds, metadataChanged },
+            { origin: 'sync', updatedPdfHashes: update.updatedPdfHashes },
+            previous,
+          );
+        }
       }
       if (update.updatedNotes?.length) {
         for (const note of update.updatedNotes) {
@@ -1534,23 +609,13 @@ export class ProjectManager {
   }
 
   private get wantsProjectUpdates() {
-    return this.options.onProjectUpdated || this.listeners.size > 0;
+    return this.options.onProjectChange || this.listeners.size > 0;
   }
-  private queue = Promise.resolve();
-  private readonly registryPath: string;
-  private readonly activeSearches = new Map<string, AbortController>();
 
-  constructor(private readonly options: ProjectManagerOptions) {
-    this.registryPath = join(options.registryDir, 'recent-projects.json');
-  }
+  constructor(private readonly options: ProjectManagerOptions) {}
 
   private run<T>(operation: () => Promise<T> | T): Promise<T> {
-    const result = this.queue.then(operation);
-    this.queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return this.store.run(operation);
   }
 
   private requireActive(expectedProjectId?: string): OpenProject {
@@ -1560,312 +625,19 @@ export class ProjectManager {
     return this.active;
   }
 
-  private async registry(): Promise<ProjectRegistryEntry[]> {
-    const stored = await readIfPresent(this.registryPath);
-    return stored === undefined ? [] : JSON.parse(stored);
-  }
-
-  private async load(
-    path: string,
-    includeSources = true,
-  ): Promise<OpenProject> {
-    const root = await realpath(path);
-    await recoverProjectFiles(root);
-    const file = JSON.parse(
-      await readFile(await projectPath(root, projectFile), 'utf8'),
-    ) as Partial<ProjectFileData>;
-    if (
-      typeof file.meta?.id !== 'string' ||
-      !file.meta.id ||
-      typeof file.meta.name !== 'string' ||
-      typeof file.meta.createdAt !== 'string' ||
-      !Array.isArray(file.collections) ||
-      !Array.isArray(file.noteCollections) ||
-      !file.noteCollectionIds ||
-      typeof file.noteCollectionIds !== 'object' ||
-      Array.isArray(file.noteCollectionIds) ||
-      Object.values(file.noteCollectionIds).some(
-        (ids) =>
-          !Array.isArray(ids) || ids.some((id) => typeof id !== 'string'),
-      )
-    ) {
-      throw new Error('Invalid Ziegel project.');
-    }
-    const sources: SourceItem[] = [];
-    if (includeSources) {
-      const sourcesDir = join(root, '.ziegel/sources');
-      const dirInfo = await fileInfo(sourcesDir);
-      if (dirInfo?.isSymbolicLink())
-        throw new Error('Symbolic links are unsupported: .ziegel/sources');
-      if (dirInfo?.isDirectory()) {
-        const entries = await readdir(sourcesDir, { withFileTypes: true });
-        const loaded = await Promise.all(
-          entries
-            .filter(
-              (entry) =>
-                !entry.name.startsWith('.ziegel-') &&
-                extname(entry.name).toLowerCase() === '.json',
-            )
-            .map(async (entry) => {
-              const absolute = await projectPath(
-                root,
-                `.ziegel/sources/${entry.name}`,
-                'sourceData',
-              );
-              const source = JSON.parse(
-                await readFile(absolute, 'utf8'),
-              ) as Partial<SourceItem>;
-              if (
-                typeof source.id !== 'string' ||
-                source.id !== basename(entry.name, '.json') ||
-                typeof source.title !== 'string' ||
-                !Array.isArray(source.authors) ||
-                !Array.isArray(source.tags) ||
-                !Array.isArray(source.collectionIds) ||
-                !Array.isArray(source.highlights)
-              ) {
-                throw new Error(`Invalid source metadata: ${entry.name}`);
-              }
-              const normalized: SourceItem = {
-                ...(source as SourceItem),
-                authors: source.authors
-                  .map(parseSourceAuthor)
-                  .filter((author) => author !== undefined),
-                collectionIds: sortedUniqueIds(source.collectionIds),
-              };
-              const readBy = normalizeReadBy(normalized.readBy);
-              if (readBy) normalized.readBy = readBy;
-              else delete normalized.readBy;
-              return normalized;
-            }),
-        );
-        loaded.sort((left, right) =>
-          left.createdAt < right.createdAt
-            ? -1
-            : left.createdAt > right.createdAt
-              ? 1
-              : left.id < right.id
-                ? -1
-                : left.id > right.id
-                  ? 1
-                  : 0,
-        );
-        sources.push(...loaded);
-      }
-    }
-    return {
-      path: root,
-      data: {
-        meta: file.meta,
-        collections: file.collections,
-        noteCollections: file.noteCollections,
-        noteCollectionIds: normalizeNoteCollectionIds({
-          noteCollections: file.noteCollections,
-          noteCollectionIds: file.noteCollectionIds,
-          sources,
-        }),
-        sources,
-      },
-    };
-  }
-
-  private async registryWithProject(
-    path: string,
-    { id, name }: ProjectData['meta'],
-  ) {
-    const entries = await this.registry();
-    return json([
-      { id, name, path, lastOpenedAt: now() },
-      ...entries.filter((entry) => entry.id !== id && entry.path !== path),
-    ]);
-  }
-
-  private async noteSummary(
-    project: OpenProject,
-    path: string,
-    content?: string,
-    sourcesByNotePath?: Map<string, SourceItem>,
-    validNoteCollectionIds?: Set<string>,
-  ): Promise<NoteSummary> {
-    const absolute = await projectPath(project.path, path, 'notes');
-    const info = await fileInfo(absolute);
-    if (!info) throw new Error(`Note not found: ${path}`);
-    const name = basename(path, extname(path));
-    let cached =
-      project === this.active ? this.noteSummaryCache.get(path) : undefined;
-    if (content !== undefined || cached?.mtimeMs !== info.mtimeMs) {
-      const text = content ?? (await readFile(absolute, 'utf8'));
-      cached = {
-        mtimeMs: info.mtimeMs,
-        ...noteLinkSummary(text),
-        title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
-        updatedAt: info.mtime.toISOString(),
-      };
-      if (project === this.active) this.noteSummaryCache.set(path, cached);
-    }
-    const linkedSource = sourcesByNotePath
-      ? sourcesByNotePath.get(path)
-      : project.data.sources.find((source) => source.notePath === path);
-    const noteCollectionIds =
-      validNoteCollectionIds ??
-      new Set(project.data.noteCollections.map(({ id }) => id));
-    const collectionIds = linkedSource
-      ? []
-      : sortedUniqueIds(
-          (project.data.noteCollectionIds[path] ?? []).filter((id) =>
-            noteCollectionIds.has(id),
-          ),
-        );
-    return {
-      path,
-      name,
-      title: cached.title,
-      ...(cached.linkId ? { linkId: cached.linkId } : {}),
-      ...(cached.links?.length ? { links: cached.links } : {}),
-      updatedAt: cached.updatedAt,
-      sourceId: linkedSource?.id,
-      collectionIds,
-    };
-  }
-
-  private async noteSummaries(project: OpenProject) {
-    const paths = await listFiles(project.path);
-    if (project === this.active) {
-      const existing = new Set(paths);
-      for (const path of this.noteSummaryCache.keys()) {
-        if (!existing.has(path)) this.noteSummaryCache.delete(path);
-      }
-    }
-    const sourcesByNotePath = new Map<string, SourceItem>();
-    for (const source of project.data.sources) {
-      if (source.notePath && !sourcesByNotePath.has(source.notePath))
-        sourcesByNotePath.set(source.notePath, source);
-    }
-    const validNoteCollectionIds = new Set(
-      project.data.noteCollections.map(({ id }) => id),
-    );
-    return Promise.all(
-      paths.map((path) =>
-        this.noteSummary(
-          project,
-          path,
-          undefined,
-          sourcesByNotePath,
-          validNoteCollectionIds,
-        ),
-      ),
-    );
-  }
-
-  private async typstSummary(
-    project: OpenProject,
-    path: string,
-  ): Promise<TypstFileSummary> {
-    const info = await fileInfo(await projectPath(project.path, path, 'typst'));
-    if (!info) throw new Error(`Typst file not found: ${path}`);
-    return {
-      path,
-      name: basename(path, extname(path)),
-      updatedAt: info.mtime.toISOString(),
-    };
-  }
-
-  private async typstEntries(project: OpenProject): Promise<TypstEntries> {
-    const typstFiles: ProjectSnapshot['typstFiles'] = [];
-    const typstAssets: ProjectSnapshot['typstAssets'] = [];
-    const typstFolders: ProjectSnapshot['typstFolders'] = [];
-
-    async function walk(prefix: string) {
-      const absolute = join(project.path, prefix);
-      const entries = await readdir(absolute, { withFileTypes: true }).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (isMissing(error) || error.code === 'ENOTDIR') return [];
-          throw error;
-        },
-      );
-      for (const entry of entries) {
-        const { name } = entry;
-        if (name.startsWith('.ziegel-')) continue;
-        const path = `${prefix}/${name}`;
-        if (entry.isDirectory()) {
-          typstFolders.push({ path, name });
-          await walk(path);
-        } else if (entry.isFile()) {
-          const info = await fileInfo(join(absolute, name));
-          if (!info?.isFile()) continue;
-          const summary = typstFileEntry(path, info);
-          if ('sizeBytes' in summary) typstAssets.push(summary);
-          else typstFiles.push(summary);
-        }
-      }
-    }
-
-    if ((await fileInfo(join(project.path, 'typst')))?.isDirectory())
-      await walk('typst');
-    for (const entries of [typstFiles, typstAssets, typstFolders])
-      entries.sort(byTypstPath);
-    return { typstFiles, typstAssets, typstFolders };
-  }
-
-  private async refreshTypstFiles(
-    project: OpenProject,
-    previous: TypstEntries,
-    paths: Set<string>,
-  ): Promise<TypstEntries> {
-    const files = new Map<string, TypstFileSummary | TypstAssetSummary>(
-      [...previous.typstFiles, ...previous.typstAssets].map((entry) => [
-        entry.path,
-        entry,
-      ]),
-    );
-    const checkedParents = new Set<string>();
-    let changed = false;
-    for (const path of paths) {
-      const absolute = join(project.path, path);
-      const parent = dirname(absolute);
-      if (!checkedParents.has(parent)) {
-        // A queued event can outlive its parent directory.
-        const actual = await realpath(parent).catch((error) => {
-          if (isMissing(error) || error.code === 'ENOTDIR') return undefined;
-          throw error;
-        });
-        if (!actual || relative(parent, actual))
-          return this.typstEntries(project);
-        checkedParents.add(parent);
-      }
-      const info = await fileInfo(absolute);
-      if (info?.isDirectory()) return this.typstEntries(project);
-      const entry = info?.isFile() ? typstFileEntry(path, info) : undefined;
-      if (isDeepStrictEqual(entry, files.get(path))) continue;
-      if (entry) files.set(path, entry);
-      else files.delete(path);
-      changed = true;
-    }
-    if (!changed) return previous;
-    const typstFiles: TypstEntries['typstFiles'] = [];
-    const typstAssets: TypstEntries['typstAssets'] = [];
-    for (const entry of files.values()) {
-      if ('sizeBytes' in entry) typstAssets.push(entry);
-      else typstFiles.push(entry);
-    }
-    return {
-      typstFiles: typstFiles.sort(byTypstPath),
-      typstAssets: typstAssets.sort(byTypstPath),
-      typstFolders: previous.typstFolders,
-    };
-  }
-
   private async snapshot(
     project: OpenProject,
     entries?: TypstEntries,
   ): Promise<ProjectSnapshot> {
     const [notes, typst] = await Promise.all([
-      this.noteSummaries(project),
-      entries ?? this.typstEntries(project),
+      this.notes.current(project) ??
+        this.notes.list(project, project === this.active),
+      entries ?? this.typst.entries(project),
     ]);
     return {
       project: structuredClone(project.data),
       path: project.path,
+      revision: this.store.revision(project.data.meta.id),
       notes,
       ...typst,
     };
@@ -1924,8 +696,8 @@ export class ProjectManager {
       if (!this.wantsProjectUpdates || (!fullScan && !batch.size)) return;
       const entries =
         fullScan || !previous
-          ? await this.typstEntries(project)
-          : await this.refreshTypstFiles(project, previous, batch);
+          ? await this.typst.entries(project)
+          : await this.typst.refreshFiles(project, previous, batch);
       if (previous === entries || isDeepStrictEqual(previous, entries)) return;
       await this.run(async () => {
         if (this.stopTypstWatcher !== stop || !this.wantsProjectUpdates) return;
@@ -1935,7 +707,16 @@ export class ProjectManager {
           for (const path of batch) paths.add(path);
           return;
         }
-        this.notifyProject(project, await this.snapshot(project, entries));
+        const projectId = project.data.meta.id;
+        this.publishedTypstEntries = entries;
+        this.publish({
+          projectId,
+          activeProjectId: projectId,
+          revision: this.store.nextRevision(projectId),
+          kind: 'delta',
+          typstChanged: true,
+          typstEntries: entries,
+        });
       });
     };
 
@@ -1954,26 +735,17 @@ export class ProjectManager {
     watcher.on('error', console.warn);
   }
 
-  private notifyProject(
-    project: OpenProject | undefined,
-    snapshot: ProjectSnapshot | null,
-    updatedPdfHashes?: ReadonlySet<string>,
-    origin?: ProjectMutationOrigin,
-  ) {
-    if (!snapshot) this.publishedTypstEntries = undefined;
-    else if (project === this.active) {
-      const { typstFiles, typstAssets, typstFolders } = snapshot;
-      this.publishedTypstEntries = { typstFiles, typstAssets, typstFolders };
-    }
-    const event: ProjectUpdatedEvent = {
-      projectId: project?.data.meta.id ?? null,
-      activeProjectId: this.active?.data.meta.id ?? null,
-      snapshot,
-      ...(origin === 'sync' ? { origin } : {}),
-    };
-    this.options.onProjectUpdated?.(event);
-    for (const listener of this.listeners)
-      listener.onProjectUpdated?.(event, updatedPdfHashes);
+  private publishClosed(previous: OpenProject | undefined) {
+    this.publishedTypstEntries = undefined;
+    if (!previous) return;
+    const projectId = previous.data.meta.id;
+    this.publish({
+      projectId,
+      activeProjectId: null,
+      revision: this.store.nextRevision(projectId),
+      kind: 'closed',
+      snapshot: null,
+    });
   }
 
   private notifyNote(
@@ -1988,86 +760,298 @@ export class ProjectManager {
       content,
       ...(origin === 'sync' ? { origin } : {}),
     };
-    this.options.onNoteUpdated?.(event);
-    for (const listener of this.listeners) listener.onNoteUpdated?.(event);
+    this.deliver(() => this.options.onNoteUpdated?.(event));
+    for (const listener of this.listeners)
+      this.deliver(() => listener.onNoteUpdated?.(event));
   }
 
-  private async save(
-    project: OpenProject,
-    data: ProjectData,
-    files: FileChange[] = [],
-    sourcesChanged = false,
-    changes?: {
-      note?: { path: string; content: string };
-      updatedPdfHashes?: ReadonlySet<string>;
-      onCommitted?: () => Promise<void> | void;
-      silent?: boolean;
-    },
-  ) {
-    data.noteCollectionIds = normalizeNoteCollectionIds(data);
-    for (const source of data.sources)
-      source.collectionIds = sortedUniqueIds(source.collectionIds);
-
-    const previousFile = projectFileData(project.data);
-    const nextFile = projectFileData(data);
-    const projectFileChanged = !isDeepStrictEqual(
-      { ...previousFile, meta: { ...previousFile.meta, updatedAt: '' } },
-      { ...nextFile, meta: { ...nextFile.meta, updatedAt: '' } },
-    );
-    const pending: FileChange[] = [...files];
-    if (projectFileChanged) {
-      data.meta.updatedAt = now();
-      pending.push({
-        path: await projectPath(project.path, projectFile),
-        content: canonicalJson(projectFileData(data)),
-      });
-    }
-
-    const previousSources = new Map(
-      project.data.sources.map((source) => [source.id, source]),
-    );
-    const nextSources = new Map(
-      data.sources.map((source) => [source.id, source]),
-    );
-    for (const [id, source] of nextSources) {
-      if (!isDeepStrictEqual(previousSources.get(id), source)) {
-        pending.push({
-          path: await projectPath(
-            project.path,
-            sourceDataPath(id),
-            'sourceData',
-          ),
-          content: canonicalJson(source),
-        });
-      }
-    }
-    for (const id of previousSources.keys()) {
-      if (!nextSources.has(id)) {
-        pending.push({
-          path: await projectPath(
-            project.path,
-            sourceDataPath(id),
-            'sourceData',
-          ),
-        });
-      }
-    }
-    if (sourcesChanged)
-      pending.push({
-        path: await projectPath(project.path, 'references.bib'),
-        content: generateBibtex(data.sources),
-      });
-    await commitFiles(project.path, pending);
-    project.data = data;
-    await changes?.onCommitted?.();
-    if (changes?.note)
-      await this.noteSummary(project, changes.note.path, changes.note.content);
-    if (this.wantsProjectUpdates && !changes?.silent)
-      this.notifyProject(
-        project,
-        await this.snapshot(project),
-        changes?.updatedPdfHashes,
+  private deliver(callback: () => void) {
+    try {
+      void Promise.resolve(callback()).catch((error: unknown) =>
+        console.warn('Ziegel project listener:', error),
       );
+    } catch (error) {
+      console.warn('Ziegel project listener:', error);
+    }
+  }
+
+  private publish(
+    event: ProjectChangeEvent,
+    updatedPdfHashes?: ReadonlySet<string>,
+  ) {
+    this.deliver(() => this.options.onProjectChange?.(event));
+    for (const listener of this.listeners)
+      this.deliver(() => listener.onProjectChange?.(event, updatedPdfHashes));
+  }
+
+  private publishSnapshot(
+    project: OpenProject,
+    snapshot: ProjectSnapshot,
+    origin?: ProjectMutationOrigin,
+    updatedPdfHashes?: ReadonlySet<string>,
+  ) {
+    const projectId = project.data.meta.id;
+    this.publishedTypstEntries = {
+      typstFiles: snapshot.typstFiles,
+      typstAssets: snapshot.typstAssets,
+      typstFolders: snapshot.typstFolders,
+    };
+    snapshot.revision = this.store.nextRevision(projectId);
+    this.publish(
+      {
+        projectId,
+        activeProjectId: this.active?.data.meta.id ?? null,
+        revision: snapshot.revision,
+        kind: 'activated',
+        snapshot,
+        origin,
+      },
+      updatedPdfHashes,
+    );
+  }
+
+  private async publishCommit(
+    project: OpenProject,
+    mutations: ProjectMutationPayload[],
+    scope: {
+      upsertedSources: SourceItem[];
+      deletedSourceIds: string[];
+      metadataChanged: boolean;
+      previousSources?: ReadonlyMap<string, SourceItem>;
+    },
+    changes?: {
+      origin?: ProjectMutationOrigin;
+      updatedPdfHashes?: ReadonlySet<string>;
+    },
+    previous?: ProjectData,
+  ) {
+    const projectId = project.data.meta.id;
+    const revision = this.store.nextRevision(projectId);
+    if (project !== this.active) {
+      this.publish({
+        projectId,
+        activeProjectId: this.active?.data.meta.id ?? null,
+        kind: 'delta',
+        revision,
+        upsertedSources: structuredClone(scope.upsertedSources),
+        deletedSourceIds: scope.deletedSourceIds,
+        collectionsChanged: scope.metadataChanged,
+        metadata: scope.metadataChanged
+          ? structuredClone(projectFileData(project.data))
+          : undefined,
+      });
+
+      return;
+    }
+    const noteWrites = new Map<string, string | undefined>();
+    const deletedNotePaths = new Set<string>();
+    const renamedPaths: NonNullable<ProjectChangeEvent['renamedPaths']> = [];
+    let typstChanged = false;
+    let typstScan = false;
+    const typstPaths = new Set<string>();
+    for (const command of mutations) {
+      if (command.type.startsWith('typst:')) {
+        typstChanged = true;
+        if (command.type === 'typst:fileWritten') typstPaths.add(command.path);
+        else typstScan = true;
+      }
+      switch (command.type) {
+        case 'source:upserted':
+          if (command.noteUpdated)
+            noteWrites.set(
+              command.noteUpdated.path,
+              command.noteUpdated.content,
+            );
+          break;
+        case 'highlight:upserted':
+        case 'highlight:deleted':
+          if (command.notePath)
+            noteWrites.set(command.notePath, command.noteContent);
+          break;
+        case 'note:written':
+          noteWrites.set(command.path, command.content);
+          break;
+        case 'note:collectionsUpdated':
+          noteWrites.set(command.path, undefined);
+          break;
+        case 'source:deleted':
+          if (command.removedNotePath)
+            deletedNotePaths.add(command.removedNotePath);
+          break;
+        case 'note:deleted':
+          deletedNotePaths.add(command.path);
+          break;
+        case 'note:moved':
+          deletedNotePaths.add(command.path);
+          noteWrites.set(command.newPath, command.content);
+          renamedPaths.push({
+            kind: 'note',
+            from: command.path,
+            to: command.newPath,
+          });
+          break;
+        case 'typst:entryMoved':
+          renamedPaths.push({
+            kind: 'typst',
+            from: command.path,
+            to: command.newPath,
+          });
+          break;
+        case 'project:bulkImported':
+        case 'source:merged':
+          for (const note of command.notes)
+            noteWrites.set(note.path, note.content);
+          break;
+      }
+    }
+    const changedSources = new Set([
+      ...scope.deletedSourceIds,
+      ...scope.upsertedSources.map(({ id }) => id),
+    ]);
+    if (changedSources.size) {
+      for (const source of scope.previousSources?.values() ??
+        previous?.sources ??
+        []) {
+        if (!source.notePath || !changedSources.has(source.id)) continue;
+        this.notes.relink(source.notePath);
+        if (
+          !deletedNotePaths.has(source.notePath) &&
+          !noteWrites.has(source.notePath)
+        )
+          noteWrites.set(source.notePath, undefined);
+      }
+      for (const source of scope.upsertedSources) {
+        if (!source.notePath) continue;
+        this.notes.relink(source.notePath, source);
+        if (!noteWrites.has(source.notePath))
+          noteWrites.set(source.notePath, undefined);
+      }
+    }
+    if (scope.metadataChanged && previous) {
+      for (const path of new Set([
+        ...Object.keys(previous.noteCollectionIds),
+        ...Object.keys(project.data.noteCollectionIds),
+      ])) {
+        if (
+          !isDeepStrictEqual(
+            previous.noteCollectionIds[path],
+            project.data.noteCollectionIds[path],
+          ) &&
+          !deletedNotePaths.has(path) &&
+          !noteWrites.has(path)
+        )
+          noteWrites.set(path, undefined);
+      }
+    }
+    for (const path of deletedNotePaths) this.notes.forget(path);
+    const upsertedNotes = [];
+    for (const [path, content] of noteWrites) {
+      try {
+        upsertedNotes.push(await this.notes.summary(project, path, content));
+      } catch (error) {
+        console.warn('Ziegel could not refresh note summary:', error);
+      }
+    }
+    let entries: TypstEntries | undefined;
+    if (typstChanged) {
+      try {
+        const current = this.publishedTypstEntries;
+        entries =
+          current && !typstScan
+            ? await this.typst.refreshFiles(project, current, typstPaths)
+            : await this.typst.entries(project);
+        this.publishedTypstEntries = entries;
+      } catch (error) {
+        console.warn('Ziegel could not refresh Typst summaries:', error);
+      }
+    }
+    const upsertedSources = new Map(
+      scope.upsertedSources.map((source) => [source.id, source]),
+    );
+    if (changes?.updatedPdfHashes?.size) {
+      for (const source of project.data.sources) {
+        if (
+          source.attachment?.sha256 &&
+          changes.updatedPdfHashes.has(source.attachment.sha256)
+        )
+          upsertedSources.set(source.id, source);
+      }
+    }
+    this.publish(
+      {
+        kind: 'delta',
+        projectId,
+        activeProjectId: projectId,
+        revision,
+        upsertedSources: structuredClone([...upsertedSources.values()]),
+        deletedSourceIds: scope.deletedSourceIds,
+        upsertedNotes,
+        deletedNotePaths: [...deletedNotePaths],
+        collectionsChanged: scope.metadataChanged,
+        metadata: scope.metadataChanged
+          ? structuredClone(projectFileData(project.data))
+          : undefined,
+        typstChanged,
+        typstEntries: entries,
+        renamedPaths,
+        origin: changes?.origin,
+      },
+      changes?.updatedPdfHashes,
+    );
+  }
+
+  private async commit(
+    project: OpenProject,
+    draft: ProjectDraft,
+    files: FileChange[] = [],
+    changes?: ProjectCommitOptions,
+  ) {
+    this.assertWritable(project);
+    const { data } = draft;
+    for (const source of draft.upserts.values())
+      source.collectionIds = sortedUniqueIds(source.collectionIds);
+    const { pending, metadataChanged } = await draft.files(files);
+    const mutations = changes?.mutations ?? [];
+    const scope = {
+      upsertedSources: [...draft.upserts.values()],
+      deletedSourceIds: [...draft.deletions],
+      previousSources: draft.previousSources,
+      metadataChanged,
+    };
+    const cacheDir = join(project.path, '.ziegel', 'cache') + sep;
+    const projectFiles = pending.filter(
+      ({ path }) => !path.startsWith(cacheDir),
+    );
+    let synced = false;
+    for (const observer of this.mutationObservers) {
+      if (
+        await observer.commit?.(
+          {
+            projectId: data.meta.id,
+            projectPath: project.path,
+            mutations,
+            files: projectFiles,
+            ...scope,
+          },
+          data,
+        )
+      ) {
+        synced = true;
+        break;
+      }
+    }
+    if (synced) {
+      const auxiliaryFiles = pending.filter(({ path }) =>
+        path.startsWith(cacheDir),
+      );
+      await commitFiles(project.path, auxiliaryFiles).catch(console.warn);
+    } else if (changes?.writePlain) await changes.writePlain();
+    else await commitFiles(project.path, pending);
+    const previous = project.data;
+    project.data = data;
+    for (const mutation of mutations)
+      await this.emitMutation(project, mutation);
+    await this.publishCommit(project, mutations, scope, changes, previous);
   }
 
   createProject(path: string, name: string): Promise<ProjectSnapshot> {
@@ -2077,8 +1061,8 @@ export class ProjectManager {
   createManagedProject(name: string): Promise<ProjectSnapshot> {
     return this.run(async () => {
       const projectName = requiredName(name);
-      const root = await this.ensureManagedRoot();
-      const path = await this.allocateManagedDirectory(
+      const root = await this.store.ensureManagedRoot();
+      const path = await this.store.allocateManagedDirectory(
         root,
         projectName,
         mkdir,
@@ -2092,14 +1076,18 @@ export class ProjectManager {
   ): Promise<{ id: string; path: string }> {
     return this.run(async () => {
       const projectName = requiredName(name);
-      const root = await this.ensureManagedRoot();
+      const root = await this.store.ensureManagedRoot();
       const stagingRoot = join(root, '.ziegel-imports');
       await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
       if ((await realpath(stagingRoot)) !== stagingRoot)
         throw new Error('Invalid managed import directory.');
       const path = await mkdtemp(join(stagingRoot, 'project-'));
       try {
-        const project = await this.createUnactivated(path, projectName, false);
+        const project = await this.store.createUnactivated(
+          path,
+          projectName,
+          false,
+        );
         const id = project.data.meta.id;
         this.stagedImportProjects.set(id, { root, path, name: projectName });
         return { id, path };
@@ -2126,116 +1114,15 @@ export class ProjectManager {
     });
   }
 
-  private async ensureManagedRoot(): Promise<string> {
-    const dir = await this.options.getProjectsDir?.();
-    if (!dir) throw new Error('No managed projects folder is configured.');
-    await mkdir(dir, { recursive: true });
-    return realpath(dir);
-  }
-
-  private async allocateManagedDirectory(
-    root: string,
-    name: string,
-    create: (path: string) => Promise<unknown>,
-  ): Promise<string> {
-    const slug = slugifyProjectName(name);
-    for (let suffix = 1; ; suffix++) {
-      const candidate = join(root, suffix === 1 ? slug : `${slug}-${suffix}`);
-      if (await fileInfo(candidate)) continue;
-      try {
-        await create(candidate);
-        return candidate;
-      } catch (error) {
-        if (
-          !['EEXIST', 'ENOTEMPTY'].includes(
-            (error as NodeJS.ErrnoException).code ?? '',
-          )
-        )
-          throw error;
-      }
-    }
-  }
-
   private async resolveImportProject(projectId: string): Promise<OpenProject> {
     const staged = this.stagedImportProjects.get(projectId);
-    return staged ? this.load(staged.path) : this.resolveProject(projectId);
-  }
-
-  private async createUnactivated(
-    path: string,
-    projectName: string,
-    register = true,
-  ): Promise<OpenProject> {
-    const location = resolve(path);
-    await mkdir(location, { recursive: true });
-    const root = await realpath(location);
-    await recoverProjectFiles(root);
-    if (await fileInfo(await projectPath(root, projectFile)))
-      throw new Error('A Ziegel project already exists in this folder.');
-    const createdAt = now();
-    const project: OpenProject = {
-      path: root,
-      data: {
-        meta: {
-          id: randomUUID(),
-          name: projectName,
-          createdAt,
-          updatedAt: createdAt,
-          version: 1,
-        },
-        collections: [],
-        noteCollections: [],
-        noteCollectionIds: {},
-        sources: [],
-      },
-    };
-    const paths = await Promise.all([
-      projectPath(root, 'references.bib'),
-      projectPath(root, 'typst/.ziegel-init'),
-      projectPath(root, projectFile),
-      projectPath(root, '.ziegel/sources/.ziegel-init'),
-      projectPath(root, 'sources/.ziegel-init'),
-      projectPath(root, 'notes/.ziegel-init'),
-    ]);
-    const [bib, typstDir, metadata, sourceDataDir, sources, notes] = paths;
-    if (await fileInfo(bib)) {
-      throw new Error('The folder already contains references.bib.');
-    }
-    await Promise.all([
-      mkdir(dirname(sourceDataDir), { recursive: true }),
-      mkdir(dirname(sources), { recursive: true }),
-      mkdir(dirname(notes), { recursive: true }),
-      mkdir(dirname(typstDir), { recursive: true }),
-    ]);
-    await commitFiles(root, [
-      { path: bib, content: generateBibtex([]) },
-      {
-        path: metadata,
-        content: canonicalJson(projectFileData(project.data)),
-      },
-    ]);
-    // The registry indexes projects across volumes. Publish it only after
-    // the project is complete so recovery never follows a registry path.
-    if (register) await this.rememberNewProject(root, project.data.meta);
-    return project;
-  }
-
-  private async rememberNewProject(
-    root: string,
-    meta: ProjectData['meta'],
-  ): Promise<void> {
-    try {
-      await atomicWrite(
-        this.registryPath,
-        await this.registryWithProject(root, meta),
-      );
-    } catch (error) {
-      console.warn('Could not update recent projects:', error);
-    }
+    return staged
+      ? this.store.load(staged.path)
+      : this.resolveProject(projectId);
   }
 
   private async create(path: string, projectName: string) {
-    const project = await this.createUnactivated(path, projectName);
+    const project = await this.store.createUnactivated(path, projectName);
     return this.activate(project, false);
   }
 
@@ -2250,22 +1137,26 @@ export class ProjectManager {
       if (previous && !isSameProject) {
         this.stopTypstWatcher?.();
         this.active = undefined;
-        this.noteSummaryCache.clear();
+        this.notes.reset();
         await this.emitMutation(previous, { type: 'project:closed' });
       }
       this.active = project;
+      if (project !== previous) this.notes.reset();
       let snapshot: ProjectSnapshot;
       try {
         snapshot = await this.snapshot(project);
         if (remember) {
           await atomicWrite(
-            this.registryPath,
-            await this.registryWithProject(project.path, project.data.meta),
+            this.store.registryPath,
+            await this.store.registryWithProject(
+              project.path,
+              project.data.meta,
+            ),
           );
         }
       } catch (error) {
         this.active = previous;
-        this.noteSummaryCache.clear();
+        this.notes.reset();
         if (previous && !isSameProject) {
           if (!this.externalWatcherManaged) this.watchTypstWorkspace(previous);
           await this.emitMutation(previous, {
@@ -2278,7 +1169,7 @@ export class ProjectManager {
       if (!isSameProject) {
         await this.emitMutation(project, {
           type: 'project:activated',
-          data: structuredClone(project.data),
+          data: snapshot.project,
         });
       }
       if (
@@ -2287,7 +1178,7 @@ export class ProjectManager {
       ) {
         this.watchTypstWorkspace(project);
       }
-      this.notifyProject(project, snapshot);
+      this.publishSnapshot(project, snapshot);
       return snapshot;
     } finally {
       this.activating = false;
@@ -2310,20 +1201,19 @@ export class ProjectManager {
   ): Promise<OpenProject> {
     const root = await realpath(path);
     await recoverProjectFiles(root);
-    if (this.active?.path === root) return this.load(root);
+    const current = this.active?.path === root ? this.active : undefined;
     for (const observer of this.mutationObservers) {
       const outcome = await observer.onProjectOpening?.({
         projectId,
         projectPath: root,
+        currentData: current?.data,
       });
       if (outcome?.data) {
-        if (!outcome.reload) return { path: root, data: outcome.data };
-        const reloaded = await this.load(root, false);
-        reloaded.data.sources = outcome.data.sources;
-        return reloaded;
+        if (current && current.data === outcome.data) return current;
+        return { path: root, data: outcome.data };
       }
     }
-    return this.load(root);
+    return this.store.load(root);
   }
 
   private async resolveProject(
@@ -2332,91 +1222,31 @@ export class ProjectManager {
   ): Promise<OpenProject> {
     if (!projectId || this.active?.data.meta.id === projectId)
       return this.requireActive();
-    const entry = (await this.registry()).find(({ id }) => id === projectId);
+    const entry = (await this.store.registry()).find(
+      ({ id }) => id === projectId,
+    );
     let project: OpenProject | undefined;
     let loadError: unknown;
     if (entry) {
       try {
         project = await (opening
           ? this.loadForOpening(entry.path, projectId)
-          : this.load(entry.path));
+          : this.store.load(entry.path));
         if (project.data.meta.id === projectId) return project;
       } catch (error) {
         loadError = error;
       }
     }
-    const discovered = (await this.discoverManagedProjects()).find(
+    const discovered = (await this.store.discoverManagedProjects()).find(
       ({ data }) => data.meta.id === projectId,
     );
     if (discovered)
       return opening
         ? this.loadForOpening(discovered.path, projectId)
-        : this.load(discovered.path);
+        : this.store.load(discovered.path);
     if (project) throw new Error('The project in this folder has changed.');
     if (loadError && !isMissing(loadError)) throw loadError;
     throw new Error('Recent project not found.');
-  }
-
-  private async managedRoot() {
-    const dir = await this.options.getProjectsDir?.();
-    return dir ? realpath(dir).catch(() => resolve(dir)) : undefined;
-  }
-
-  private async discoverManagedProjects(root?: string): Promise<OpenProject[]> {
-    root ??= await this.managedRoot();
-    if (!root) return [];
-    const children = await readdir(root, { withFileTypes: true }).catch(
-      () => [],
-    );
-    const projects: OpenProject[] = [];
-    for (const child of children) {
-      if (!child.isDirectory() || child.name === '.ziegel-imports') continue;
-      const project = await this.load(join(root, child.name), false).catch(
-        () => undefined,
-      );
-      if (project && isInsideDir(project.path, root)) projects.push(project);
-    }
-    return projects;
-  }
-
-  private async mergedRegistry(): Promise<ProjectRegistryEntry[]> {
-    const root = await this.managedRoot();
-    const entries = await this.registry();
-    const discovered = await this.discoverManagedProjects(root);
-    const merged = new Map<string, ProjectRegistryEntry>();
-    const paths = new Set<string>();
-    const recentById = new Map(entries.map((entry) => [entry.id, entry]));
-    for (const {
-      path,
-      data: { meta },
-    } of discovered) {
-      if (merged.has(meta.id) || paths.has(path)) continue;
-      merged.set(meta.id, {
-        id: meta.id,
-        name: meta.name,
-        path,
-        managed: true,
-        lastOpenedAt:
-          recentById.get(meta.id)?.lastOpenedAt ??
-          ((typeof meta.updatedAt === 'string' && meta.updatedAt) ||
-            meta.createdAt),
-      });
-      paths.add(path);
-    }
-    for (const entry of entries) {
-      if (merged.has(entry.id)) continue;
-      const canonical = await realpath(entry.path).catch(() => undefined);
-      const path = canonical ?? resolve(entry.path);
-      const managed = Boolean(root && isInsideDir(path, root));
-      if ((!canonical && managed) || paths.has(path)) continue;
-      merged.set(entry.id, { ...entry, path, managed });
-      paths.add(path);
-    }
-    return [...merged.values()].sort(
-      (a, b) =>
-        b.lastOpenedAt.localeCompare(a.lastOpenedAt) ||
-        a.name.localeCompare(b.name),
-    );
   }
 
   getActiveProject(): Promise<ProjectSnapshot | null> {
@@ -2428,33 +1258,29 @@ export class ProjectManager {
   }
 
   getLastOpenedProjectId(): Promise<string | undefined> {
-    return this.run(async () => (await this.registry())[0]?.id);
+    return this.run(async () => (await this.store.registry())[0]?.id);
   }
 
   listRecentProjects(): Promise<ProjectRegistryEntry[]> {
-    return this.run(() => this.mergedRegistry());
+    return this.run(() => this.store.mergedRegistry());
   }
 
   renameProject(name: string): Promise<ProjectSnapshot> {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       data.meta.name = requiredName(name);
-      const registry = await this.registryWithProject(project.path, data.meta);
-      await this.save(project, data, [], false, {
-        onCommitted: async () => {
-          await atomicWrite(this.registryPath, registry).catch(
-            (error: unknown) =>
-              console.warn('Could not update recent projects:', error),
-          );
-          await this.emitMutation(project, {
-            type: 'project:renamed',
-            name: data.meta.name,
-          });
-        },
+      const registry = await this.store.registryWithProject(
+        project.path,
+        data.meta,
+      );
+      await this.commit(project, draft, [], {
+        mutations: [{ type: 'project:renamed', name: data.meta.name }],
       });
-      return this.snapshot(project);
+      await atomicWrite(this.store.registryPath, registry).catch(console.warn);
+      return this.snapshot(project, this.publishedTypstEntries);
     });
   }
 
@@ -2463,19 +1289,19 @@ export class ProjectManager {
       const previous = this.active;
       this.stopTypstWatcher?.();
       this.active = undefined;
-      this.noteSummaryCache.clear();
+      this.notes.reset();
       if (previous) {
         await this.emitMutation(previous, { type: 'project:closed' });
       }
-      this.notifyProject(undefined, null);
+      this.publishClosed(previous);
     });
   }
 
   forgetProject(projectId: string): Promise<void> {
     return this.run(async () => {
-      const entries = await this.registry();
+      const entries = await this.store.registry();
       await atomicWrite(
-        this.registryPath,
+        this.store.registryPath,
         json(entries.filter(({ id }) => id !== projectId)),
       );
     });
@@ -2487,7 +1313,7 @@ export class ProjectManager {
   ): Promise<void> {
     return this.run(async () => {
       const project = await this.resolveProject(projectId);
-      const entries = (await this.registry()).filter(
+      const entries = (await this.store.registry()).filter(
         ({ id }) => id !== projectId,
       );
       const deletingActive = this.active?.data.meta.id === projectId;
@@ -2523,10 +1349,10 @@ export class ProjectManager {
       }
       if (activeBeforeDelete) {
         this.active = undefined;
-        this.noteSummaryCache.clear();
-        this.notifyProject(undefined, null);
+        this.notes.reset();
+        this.publishClosed(activeBeforeDelete);
       }
-      await atomicWrite(this.registryPath, json(entries));
+      await atomicWrite(this.store.registryPath, json(entries));
     });
   }
 
@@ -2535,7 +1361,7 @@ export class ProjectManager {
     ok = true,
   ): Promise<ConnectorStatusResponse> {
     return this.run(async () => {
-      const entries = await this.mergedRegistry();
+      const entries = await this.store.mergedRegistry();
       const projects: ConnectorStatusResponse['projects'] = [];
       if (this.active) {
         const { path, data } = this.active;
@@ -2548,9 +1374,9 @@ export class ProjectManager {
       }
       for (const entry of entries) {
         if (entry.id === this.active?.data.meta.id) continue;
-        const project = await this.load(entry.path, false).catch(
-          () => undefined,
-        );
+        const project = await this.store
+          .load(entry.path, false)
+          .catch(() => undefined);
         if (project?.data.meta.id !== entry.id) continue;
         projects.push({
           id: entry.id,
@@ -2600,7 +1426,8 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       this.validateParent(data.collections, input.parentId);
       const collection = {
         id: randomUUID(),
@@ -2609,13 +1436,14 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.collections.push(collection);
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:upserted',
             kind: 'source',
             collection: structuredClone(collection),
-          }),
+          },
+        ],
       });
       return structuredClone(collection);
     });
@@ -2628,7 +1456,8 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       const collection = findById(data.collections, id, 'Collection');
       if (changes.name !== undefined)
         collection.name = requiredName(changes.name);
@@ -2636,13 +1465,14 @@ export class ProjectManager {
         this.validateParent(data.collections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:upserted',
             kind: 'source',
             collection: structuredClone(collection),
-          }),
+          },
+        ],
       });
       return structuredClone(collection);
     });
@@ -2652,27 +1482,30 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       const collection = findById(data.collections, id, 'Collection');
       data.collections = data.collections.filter((entry) => entry.id !== id);
       for (const child of data.collections)
         if (child.parentId === id) child.parentId = collection.parentId;
-      for (const source of data.sources) {
-        if (source.collectionIds.includes(id)) {
+      for (const original of data.sources) {
+        if (original.collectionIds.includes(id)) {
+          const source = draft.update(original);
           source.collectionIds = source.collectionIds.filter(
             (collectionId) => collectionId !== id,
           );
           source.updatedAt = now();
         }
       }
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:deleted',
             kind: 'source',
             id,
             reparentedTo: collection.parentId,
-          }),
+          },
+        ],
       });
     });
   }
@@ -2681,7 +1514,8 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       this.validateParent(data.noteCollections, input.parentId);
       const collection = {
         id: randomUUID(),
@@ -2690,13 +1524,14 @@ export class ProjectManager {
         createdAt: now(),
       };
       data.noteCollections.push(collection);
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:upserted',
             kind: 'note',
             collection: structuredClone(collection),
-          }),
+          },
+        ],
       });
       return structuredClone(collection);
     });
@@ -2709,7 +1544,8 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       const collection = findById(data.noteCollections, id, 'Note collection');
       if (changes.name !== undefined)
         collection.name = requiredName(changes.name);
@@ -2717,13 +1553,14 @@ export class ProjectManager {
         this.validateParent(data.noteCollections, changes.parentId, id);
         collection.parentId = changes.parentId;
       }
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:upserted',
             kind: 'note',
             collection: structuredClone(collection),
-          }),
+          },
+        ],
       });
       return structuredClone(collection);
     });
@@ -2733,7 +1570,8 @@ export class ProjectManager {
     return this.run(async () => {
       const project = this.requireActive();
       this.assertWritable(project);
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       const collection = findById(data.noteCollections, id, 'Note collection');
       data.noteCollections = data.noteCollections.filter(
         (entry) => entry.id !== id,
@@ -2741,14 +1579,15 @@ export class ProjectManager {
       for (const child of data.noteCollections)
         if (child.parentId === id) child.parentId = collection.parentId;
       this.removeNoteCollectionRefs(data, id);
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
+      await this.commit(project, draft, [], {
+        mutations: [
+          {
             type: 'collection:deleted',
             kind: 'note',
             id,
             reparentedTo: collection.parentId,
-          }),
+          },
+        ],
       });
     });
   }
@@ -2805,7 +1644,7 @@ export class ProjectManager {
       );
       if (kind === 'pdf') {
         staged = await stageAttachment(stagingDest, 'pdf', { localFilePath });
-        const parsed = await this.readPdfMetadata(staged, stem);
+        const parsed = await this.attachments.readPdfMetadata(staged, stem);
         fields = parsed.fields;
         identifiers = parsed.options;
       } else if (kind === 'epub') {
@@ -2869,11 +1708,10 @@ export class ProjectManager {
             throw new Error('The active project has changed.');
           this.assertWritable(project);
           if (options.replaceSourceId) {
-            const data = structuredClone(project.data);
-            const source = findById(
-              data.sources,
-              options.replaceSourceId,
-              'Source',
+            const draft = new ProjectDraft(project);
+            const { data } = draft;
+            const source = draft.update(
+              findById(data.sources, options.replaceSourceId, 'Source'),
             );
             const changes = {
               ...candidate,
@@ -2886,9 +1724,9 @@ export class ProjectManager {
             applySourceFields(source, changes);
             const stagedToCommit = staged;
             staged = undefined;
-            await this.saveSourceWithAttachment(
+            await this.attachments.saveSourceWithAttachment(
               project,
-              data,
+              draft,
               source,
               {},
               stagedToCommit,
@@ -2919,8 +1757,11 @@ export class ProjectManager {
                 match.kind === 'duplicate' &&
                 (match.confidence === 'exact' || match.confidence === 'high')
               ) {
-                const data = structuredClone(project.data);
-                const target = findById(data.sources, existing.id, 'Source');
+                const draft = new ProjectDraft(project);
+                const { data } = draft;
+                const target = draft.update(
+                  findById(data.sources, existing.id, 'Source'),
+                );
                 mergeMissingMetadata(
                   target,
                   {
@@ -2933,9 +1774,9 @@ export class ProjectManager {
                 this.bumpSourceGeneration(data.meta.id, target.id);
                 const stagedToCommit = staged;
                 staged = undefined;
-                await this.saveSourceWithAttachment(
+                await this.attachments.saveSourceWithAttachment(
                   project,
-                  data,
+                  draft,
                   target,
                   {},
                   stagedToCommit,
@@ -2989,37 +1830,6 @@ export class ProjectManager {
     }
   }
 
-  private inspectStagedPdf(staged: StagedAttachment) {
-    staged.inspection ??=
-      this.options.nosco?.inspectPdf(staged.path).catch(() => undefined) ??
-      Promise.resolve(undefined);
-    return staged.inspection;
-  }
-
-  private async readPdfMetadata(staged: StagedAttachment, stem: string) {
-    const inspection = await this.inspectStagedPdf(staged);
-    const fields: ReturnType<typeof noscoInspectToSourceFields> = inspection
-      ? noscoInspectToSourceFields(inspection, stem)
-      : { title: stem, type: 'misc' as const };
-    const ranked = [...(inspection?.identifier_candidates ?? [])].sort(
-      (left, right) => right.rank - left.rank,
-    );
-    return {
-      fields: Object.fromEntries(
-        Object.entries(fields).filter(([, value]) => value !== undefined),
-      ) as typeof fields,
-      options: {
-        candidateDois: ranked
-          .filter(({ kind }) => kind === 'doi')
-          .map(({ value }) => value),
-        candidateIsbns: ranked
-          .filter(({ kind }) => kind === 'isbn')
-          .map(({ value }) => value),
-        titleIsFallback: fields.title === stem,
-      },
-    };
-  }
-
   async addReferenceSource(input: SourceInput): Promise<SourceItem> {
     const created = await this.run(async () => {
       const project = this.requireActive();
@@ -3028,7 +1838,7 @@ export class ProjectManager {
         localFilePath: undefined,
       });
       return {
-        project: { path: project.path, data: structuredClone(project.data) },
+        project,
         source,
       };
     });
@@ -3071,16 +1881,18 @@ export class ProjectManager {
       const reuseSource = async (existing: SourceItem) => {
         let source = existing;
         if (openAlexId && !existing.openAlexId) {
-          const data = structuredClone(project.data);
-          const updated = data.sources.find(({ id }) => id === existing.id);
-          if (!updated) throw new Error('The target source no longer exists.');
+          const draft = new ProjectDraft(project);
+          const { data } = draft;
+          const updated = draft.update(
+            findById(data.sources, existing.id, 'Source'),
+          );
           updated.openAlexId = openAlexId;
           updated.updatedAt = now();
-          await this.saveSourceEdit(project, data, existing, updated);
+          await this.sources.saveSourceEdit(project, draft, existing, updated);
           source = updated;
         }
         return {
-          project: { path: project.path, data: structuredClone(project.data) },
+          project,
           source: structuredClone(source),
           created: false as const,
         };
@@ -3104,7 +1916,7 @@ export class ProjectManager {
         localFilePath: undefined,
       });
       return {
-        project: { path: project.path, data: structuredClone(project.data) },
+        project,
         source,
         created: true as const,
         initialPdfUrl: pdfUrl,
@@ -3128,7 +1940,7 @@ export class ProjectManager {
       this.assertWritable(project);
       const source = findById(project.data.sources, id, 'Source');
       return {
-        project: { path: project.path, data: structuredClone(project.data) },
+        project,
         source: structuredClone(source),
       };
     });
@@ -3172,7 +1984,7 @@ export class ProjectManager {
     const generation = this.getSourceGeneration(projectId, initial.id);
     const initialFingerprint = sourceIdentityFingerprint(initial);
     const emit = (event: PdfFetchStatusEvent) => {
-      this.options.onPdfFetchStatus?.(event);
+      this.deliver(() => this.options.onPdfFetchStatus?.(event));
       return event;
     };
 
@@ -3249,7 +2061,7 @@ export class ProjectManager {
                 },
               );
               const verified = verifyStagedPdfForSource(
-                await this.inspectStagedPdf(staged),
+                await this.attachments.inspectStagedPdf(staged),
                 working,
               );
               if (!verified) return 'failed';
@@ -3259,18 +2071,24 @@ export class ProjectManager {
                   this.active?.path === project.path &&
                   this.active.data.meta.id === projectId
                     ? this.active
-                    : await this.load(project.path).catch(() => undefined);
+                    : await this.store
+                        .load(project.path)
+                        .catch(() => undefined);
                 if (!targetProject || targetProject.data.meta.id !== projectId)
                   return false;
-                const data = structuredClone(targetProject.data);
-                const source = data.sources.find(({ id }) => id === initial.id);
+                const draft = new ProjectDraft(targetProject);
+                const { data } = draft;
+                const original = data.sources.find(
+                  ({ id }) => id === initial.id,
+                );
+                const source = original && draft.update(original);
                 if (!isStillValid(source) || !source) return false;
                 source.updatedAt = now();
                 const stagedToCommit = staged;
                 staged = undefined;
-                await this.saveSourceWithAttachment(
+                await this.attachments.saveSourceWithAttachment(
                   targetProject,
-                  data,
+                  draft,
                   source,
                   {},
                   stagedToCommit,
@@ -3397,11 +2215,13 @@ export class ProjectManager {
         this.active?.path === project.path &&
         this.active.data.meta.id === project.data.meta.id
           ? this.active
-          : await this.load(project.path).catch(() => undefined);
+          : await this.store.load(project.path).catch(() => undefined);
       if (!target || target.data.meta.id !== project.data.meta.id)
         return { ...result, upgraded: false };
-      const data = structuredClone(target.data);
-      const source = data.sources.find(({ id }) => id === initial.id);
+      const draft = new ProjectDraft(target);
+      const { data } = draft;
+      const original = data.sources.find(({ id }) => id === initial.id);
+      const source = original && draft.update(original);
       if (
         !source ||
         (!source.attachment &&
@@ -3439,12 +2259,14 @@ export class ProjectManager {
           data.sources.filter(({ id }) => id !== source.id),
         );
       }
-      await this.saveSourceEdit(target, data, before, source);
-      this.options.onSourceUpgraded?.({
-        projectId: data.meta.id,
-        source: structuredClone(source),
-        provider: result.provider ?? 'metadata',
-      });
+      await this.sources.saveSourceEdit(target, draft, before, source);
+      this.deliver(() =>
+        this.options.onSourceUpgraded?.({
+          projectId: data.meta.id,
+          source: structuredClone(source),
+          provider: result.provider ?? 'metadata',
+        }),
+      );
       return { ...result, source: structuredClone(source) };
     });
   }
@@ -3478,327 +2300,15 @@ export class ProjectManager {
   copySourcesFromProject(
     input: CopySourcesFromProjectInput,
   ): Promise<CopySourcesFromProjectResult> {
-    return this.run(async () => {
-      const destination = this.requireActive();
-      this.assertWritable(destination);
-      if (input.fromProjectId === destination.data.meta.id)
-        throw new Error('Choose a different source project.');
-      const fromProject = await this.resolveProject(input.fromProjectId);
-      const { targetCollectionId } = input;
-      const includeHighlights = input.includeHighlights ?? true;
-      const includeNote = input.includeNote ?? true;
-      const forceDuplicate = input.forceDuplicate ?? false;
-      const data = structuredClone(destination.data);
-      if (targetCollectionId !== undefined)
-        findById(data.collections, targetCollectionId, 'Collection');
-      const files: FileChange[] = [];
-      const stagedPaths: string[] = [];
-      const copiedNotes: Array<{
-        path: string;
-        content: string;
-        assetPaths: string[];
-      }> = [];
-      const copiedPdfSourceIdsWithoutCache: string[] = [];
-      const copied: SourceItem[] = [];
-      const skipped: SkippedCopySource[] = [];
-      const usedPaths = new Set<string>();
-      for (const existing of data.sources) {
-        if (existing.attachment?.path) {
-          usedPaths.add(
-            await projectPath(
-              destination.path,
-              existing.attachment.path,
-              'sources',
-            ),
-          );
-        }
-        if (existing.notePath) {
-          usedPaths.add(
-            await projectPath(destination.path, existing.notePath, 'notes'),
-          );
-        }
-      }
-      const hashes = new Map<string, string | undefined>();
-      const updatedPdfHashes = new Set<string>();
-
-      try {
-        for (const sourceId of new Set(input.sourceIds)) {
-          const original = findById(
-            fromProject.data.sources,
-            sourceId,
-            'Source',
-          );
-          const originalAttachment = original.attachment;
-          const originalFilePath =
-            originalAttachment &&
-            (await projectPath(
-              fromProject.path,
-              originalAttachment.path,
-              'sources',
-            ));
-          const attachmentFile =
-            originalFilePath && (await fileInfo(originalFilePath))
-              ? originalFilePath
-              : undefined;
-          const originalHash = originalAttachment?.sha256;
-          if (!forceDuplicate) {
-            let exact: SourceItem | undefined;
-            if (originalHash) {
-              for (const source of data.sources) {
-                if (!hashes.has(source.id)) {
-                  hashes.set(source.id, source.attachment?.sha256);
-                }
-                if (hashes.get(source.id) === originalHash) {
-                  exact = source;
-                  break;
-                }
-              }
-            }
-            const match = exact
-              ? {
-                  reason: 'Identical attachment content',
-                  existingSourceId: exact.id,
-                }
-              : detectDuplicateOrPreprint(original, data.sources);
-            if (match) {
-              skipped.push({
-                sourceId,
-                title: original.title,
-                reason: match.reason,
-                existingSourceId: match.existingSourceId,
-              });
-              continue;
-            }
-          }
-
-          const timestamp = now();
-          const source: SourceItem = {
-            ...structuredClone(sourceFields(original)),
-            id: randomUUID(),
-            citekey: '',
-            title: original.title,
-            type: original.type,
-            authors: structuredClone(original.authors),
-            tags: [...original.tags],
-            collectionIds:
-              targetCollectionId === undefined ? [] : [targetCollectionId],
-            highlights: [],
-            createdAt: timestamp,
-            updatedAt: timestamp,
-          };
-          source.citekey = availableCitekey(source, data.sources);
-          if (attachmentFile && originalAttachment) {
-            const ext = attachmentExtensionForKind(originalAttachment.kind);
-            const target = await availableCopyPath(
-              destination.path,
-              `sources/${source.citekey}${ext}`,
-              'sources',
-              usedPaths,
-              source.id,
-            );
-            const staged = await stageAttachment(
-              target.absolute,
-              originalAttachment.kind,
-              {
-                localFilePath: attachmentFile,
-                ...(originalAttachment.kind === 'snapshot'
-                  ? { preserveSnapshotMetadata: true }
-                  : { title: source.title, sourceUrl: source.url }),
-              },
-            );
-            stagedPaths.push(staged.path);
-            if (
-              originalAttachment.kind !== 'snapshot' &&
-              originalHash &&
-              staged.sha256 !== originalHash
-            )
-              throw new Error('The source attachment changed during copying.');
-            source.attachment = {
-              ...originalAttachment,
-              path: target.path,
-              sha256: staged.sha256,
-            };
-            files.push({ path: target.absolute, staged: staged.path });
-            if (originalAttachment.kind === 'pdf') {
-              const relative = `.ziegel/cache/${staged.sha256}.json`;
-              const cached = await readIfPresent(
-                await projectPath(fromProject.path, relative, 'cache'),
-              ).catch((error) => {
-                if (
-                  (error as NodeJS.ErrnoException).code !== 'EACCES' &&
-                  (error as NodeJS.ErrnoException).code !== 'EPERM'
-                )
-                  throw error;
-                return undefined;
-              });
-              if (cached === undefined) {
-                copiedPdfSourceIdsWithoutCache.push(source.id);
-              } else {
-                const cache = await projectPath(
-                  destination.path,
-                  relative,
-                  'cache',
-                );
-                const ignore = await projectPath(
-                  destination.path,
-                  '.ziegel/cache/.gitignore',
-                );
-                if (!usedPaths.has(ignore) && !(await fileInfo(ignore))) {
-                  usedPaths.add(ignore);
-                  files.push({ path: ignore, content: '*\n' });
-                }
-                if (!usedPaths.has(cache)) {
-                  usedPaths.add(cache);
-                  files.push({ path: cache, content: cached });
-                  updatedPdfHashes.add(staged.sha256);
-                }
-              }
-            }
-          }
-
-          await copySourceEmbeddingShard(
-            fromProject.path,
-            destination.path,
-            original.id,
-            source.attachment?.kind === 'pdf'
-              ? source.attachment.sha256
-              : undefined,
-            source.id,
-          ).catch(() => false);
-          const highlightIds = new Map<string, string>();
-          if (includeHighlights) {
-            const remappedSnapshotHash =
-              originalAttachment?.kind === 'snapshot' &&
-              originalHash &&
-              source.attachment?.kind === 'snapshot' &&
-              source.attachment.sha256 !== originalHash
-                ? source.attachment.sha256
-                : undefined;
-            source.highlights = original.highlights.map((highlight) => {
-              const id = randomUUID();
-              highlightIds.set(highlight.id, id);
-              return {
-                ...structuredClone(highlight),
-                id,
-                sourceId: source.id,
-                ...(remappedSnapshotHash &&
-                highlight.attachmentSha256 === originalHash
-                  ? { attachmentSha256: remappedSnapshotHash }
-                  : {}),
-              };
-            });
-          }
-
-          if (includeNote && original.notePath) {
-            const originalNote = await readIfPresent(
-              await projectPath(fromProject.path, original.notePath, 'notes'),
-            );
-            if (originalNote !== undefined) {
-              const target = await availableCopyPath(
-                destination.path,
-                `notes/${source.citekey}.md`,
-                'notes',
-                usedPaths,
-                source.id.slice(0, 8),
-              );
-              let content = syncSourceNoteMetadata(
-                originalNote.slice(noteIdentityHeader(originalNote).length),
-                original,
-                source,
-              );
-              for (const { id } of original.highlights) {
-                const replacement = highlightIds.get(id);
-                content = replacement
-                  ? content
-                      .replaceAll(
-                        `<!-- ziegel:hl:${id} -->`,
-                        `<!-- ziegel:hl:${replacement} -->`,
-                      )
-                      .replaceAll(
-                        `<!-- /ziegel:hl:${id} -->`,
-                        `<!-- /ziegel:hl:${replacement} -->`,
-                      )
-                  : removeHighlightFromMarkdown(content, id);
-              }
-              content = content.replace(
-                /ziegel:\/\/source\/[^\s<>"')]+/gi,
-                (link) => {
-                  const parsed = parseZiegelUrl(link);
-                  if (parsed?.sourceId !== original.id) return link;
-                  return buildSourceLink(source.id, {
-                    projectId: parsed.projectId
-                      ? destination.data.meta.id
-                      : undefined,
-                    page: parsed.page,
-                    highlightId: parsed.highlightId
-                      ? highlightIds.get(parsed.highlightId)
-                      : undefined,
-                  });
-                },
-              );
-              const assetPaths: string[] = [];
-              content = await copyNoteAssets(
-                content,
-                fromProject.path,
-                original.notePath,
-                destination.path,
-                target.path,
-                files,
-                usedPaths,
-                assetPaths,
-              );
-              source.notePath = target.path;
-              files.push({ path: target.absolute, content });
-              copiedNotes.push({ path: target.path, content, assetPaths });
-            }
-          }
-
-          data.sources.push(source);
-          copied.push(structuredClone(source));
-        }
-        if (copied.length) {
-          const copiedNoteMap = new Map(
-            copiedNotes.map((note) => [note.path, note]),
-          );
-          await this.save(destination, data, files, true, {
-            updatedPdfHashes,
-            onCommitted: async () => {
-              for (const source of copied) {
-                const note = source.notePath
-                  ? copiedNoteMap.get(source.notePath)
-                  : undefined;
-                await this.emitMutation(destination, {
-                  type: 'source:upserted',
-                  source: structuredClone(source),
-                  attachmentChanged: Boolean(source.attachment),
-                  ...(note
-                    ? {
-                        noteUpdated: {
-                          path: note.path,
-                          content: note.content,
-                          created: true,
-                          ...(note.assetPaths.length
-                            ? { assetPaths: [...note.assetPaths] }
-                            : {}),
-                        },
-                      }
-                    : {}),
-                });
-              }
-            },
-          });
-          for (const note of copiedNotes)
-            this.notifyNote(destination, note.path, note.content);
-          for (const sourceId of copiedPdfSourceIdsWithoutCache)
-            this.options.onPdfAttached?.(destination.data.meta.id, sourceId);
-        }
-        return { copied, skipped };
-      } finally {
-        await Promise.allSettled(
-          stagedPaths.map((path) => rm(path, { force: true })),
-        );
-      }
-    });
+    return copySourcesFromProject(
+      this.commands,
+      {
+        resolve: (id) => this.resolveProject(id),
+        pdfAttached: (id, sourceId) =>
+          this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
+      },
+      input,
+    );
   }
 
   /**
@@ -3810,700 +2320,53 @@ export class ProjectManager {
    * revalidated (including `requireActive` and Sync `assertWritable`) immediately
    * before committing atomically with a single `project:bulkImported` Sync delta.
    */
-  async bulkImportIntoProject(
+  bulkImportIntoProject(
     projectId: string,
     batch: BulkImportBatchInput,
-    options?: {
-      /** When true, requires `projectId` to remain the active project through commit and enforces Sync writability. */
-      requireActive?: boolean;
-      signal?: AbortSignal;
-      onProgress?: (event: {
-        current: number;
-        total: number;
-        label?: string;
-      }) => void;
-    },
+    options?: BulkImportOptions,
   ): Promise<BulkImportResult> {
-    type FallbackQuote = { text?: string; comment?: string; page?: number };
-    const policy: BulkImportDuplicatePolicy = batch.duplicatePolicy ?? 'skip';
-    const requireActive = options?.requireActive ?? false;
-    const checkCancelled = () => {
-      if (options?.signal?.aborted) throw new Error('Import cancelled.');
-    };
+    return bulkImportIntoProject(
+      {
+        run: (work) => this.run(work),
+        resolveTarget: (id, requireActive) =>
+          requireActive
+            ? Promise.resolve(this.requireActive(id))
+            : this.resolveImportProject(id),
+        assertWritable: (project) => this.assertWritable(project),
+        isActive: (project) => this.active === project,
+        getInsertionOrder: this.options.getHighlightInsertionOrder,
+        commit: (project, draft, files, mutations) =>
+          this.commit(project, draft, files, { mutations }),
+        notifyNote: (project, path, content) =>
+          this.notifyNote(project, path, content),
+        notifyPdf: (id, sourceId) =>
+          this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
+        publishStagedProject: (id, target, data) =>
+          this.publishStagedProject(id, target, data),
+      },
+      projectId,
+      batch,
+      options,
+    );
+  }
 
-    // Phase A (brief queue hold): validate target, writability, explicit collections, and capture path + initial snapshot.
-    const initial = await this.run(async () => {
-      checkCancelled();
-      const target = requireActive
-        ? this.requireActive(projectId)
-        : await this.resolveImportProject(projectId);
-      if (requireActive) this.assertWritable(target);
-
-      const validColIds = new Set(target.data.collections.map((c) => c.id));
-      for (const entry of batch.sources) {
-        for (const id of entry.existingCollectionIds ?? []) {
-          if (!validColIds.has(id))
-            throw new Error('Target collection not found.');
-        }
-      }
-
-      const existingStandaloneMarkers = new Set<string>();
-      if (
-        policy !== 'keep-both' &&
-        (batch.standaloneNotes?.some((n) => Boolean(n.stableKey)) ?? false)
-      ) {
-        for (const notePath of await listFiles(target.path)) {
-          const text = await readIfPresent(
-            await projectPath(target.path, notePath, 'notes'),
-          ).catch(() => undefined);
-          if (!text) continue;
-          for (const match of text.matchAll(
-            /<!-- ziegel:import:([^\s>]+) -->/g,
-          )) {
-            existingStandaloneMarkers.add(match[1]);
-          }
-        }
-      }
-
-      return {
-        projectPath: target.path,
-        initialSources: structuredClone(target.data.sources),
-        existingStandaloneMarkers,
-      };
-    });
-
-    // Phase B (OUTSIDE the global queue): stage attachments & convert PDF/EPUB/snapshot annotations.
-    const stagedPaths: string[] = [];
-    const totalSteps =
-      batch.sources.length + (batch.standaloneNotes?.length ?? 0);
-    let completedSteps = 0;
-
-    interface PreparedSource {
-      item: BulkImportSourceInput;
-      title: string;
-      stagedAtt?: StagedAttachment;
-      failedAttachment: boolean;
-      skippedStagingForDuplicate?: boolean;
-      preparedSourceId: string;
-      resolvedHighlights?: {
-        highlights: SourceHighlight[];
-        fallbackNoteQuotes: FallbackQuote[];
-      };
-    }
-
-    const stagingAnchor = join(initial.projectPath, 'sources', '.ziegel-stage');
-    const stageAndResolve = async (
-      item: BulkImportSourceInput,
-      title: string,
-      preparedSourceId: string,
-    ): Promise<{
-      stagedAtt?: StagedAttachment;
-      failedAttachment: boolean;
-      resolvedHighlights?: PreparedSource['resolvedHighlights'];
-    }> => {
-      if (!item.attachment) return { failedAttachment: false };
-      let stagedAtt: StagedAttachment;
-      try {
-        stagedAtt = await stageAttachment(stagingAnchor, item.attachment.kind, {
-          localFilePath: item.attachment.localFilePath,
-          title,
-          sourceUrl: item.attachment.sourceUrl ?? item.fields.url,
-        });
-        stagedPaths.push(stagedAtt.path);
-      } catch {
-        return { failedAttachment: true };
-      }
-      if (!item.resolveHighlights)
-        return { stagedAtt, failedAttachment: false };
-      checkCancelled();
-      const resolvedHighlights = await item
-        .resolveHighlights({
-          sourceId: preparedSourceId,
-          attachmentKind: stagedAtt.kind,
-          stagedPath: stagedAtt.path,
-          attachmentSha256: stagedAtt.sha256,
-          snapshotCanonicalText: stagedAtt.canonicalText,
-          fallbackTimestamp: item.createdAt ?? now(),
-        })
-        .catch(() => undefined);
-      return { stagedAtt, failedAttachment: false, resolvedHighlights };
-    };
-
-    const preparedSources: PreparedSource[] = [];
-    const preIndex = buildDuplicateLookupIndex(initial.initialSources);
-
-    try {
-      for (const item of batch.sources) {
-        checkCancelled();
-        options?.onProgress?.({
-          current: ++completedSteps,
-          total: totalSteps,
-          label: item.fields.title,
-        });
-
-        const title = item.fields.title?.trim() || 'Untitled';
-        const candidateFields: Partial<SourceItem> & { title: string } = {
-          ...sourceFields(item.fields),
-          title,
-          type: item.fields.type ?? 'misc',
-          authors: item.fields.authors ?? [],
-          tags: item.fields.tags ?? [],
-          collectionIds: [],
-        };
-
-        const preparedSourceId = randomUUID();
-        if (
-          policy === 'skip' &&
-          findUnambiguousDuplicate(candidateFields, undefined, preIndex)
-        ) {
-          preparedSources.push({
-            item,
-            title,
-            failedAttachment: false,
-            skippedStagingForDuplicate: true,
-            preparedSourceId,
-          });
-          continue;
-        }
-
-        const staged = await stageAndResolve(item, title, preparedSourceId);
-        preparedSources.push({
-          item,
-          title,
-          preparedSourceId,
-          ...staged,
-        });
-      }
-
-      checkCancelled();
-
-      // Phase C (brief queue hold): revalidate target, apply dedup/merge, allocate case-insensitive paths, commit atomically.
-      return await this.run(async () => {
-        checkCancelled();
-        const target = requireActive
-          ? this.requireActive(projectId)
-          : await this.resolveImportProject(projectId);
-        if (requireActive) this.assertWritable(target);
-        const isActiveTarget = target === this.active;
-        const insertionOrder =
-          await this.options.getHighlightInsertionOrder?.();
-
-        const data = structuredClone(target.data);
-        const files: FileChange[] = [];
-        const usedPathsLower = new Set<string>();
-        for (const existing of data.sources) {
-          if (existing.notePath) {
-            usedPathsLower.add(
-              join(target.path, ...existing.notePath.split('/')).toLowerCase(),
-            );
-          }
-          if (existing.attachment?.path) {
-            usedPathsLower.add(
-              join(
-                target.path,
-                ...existing.attachment.path.split('/'),
-              ).toLowerCase(),
-            );
-          }
-        }
-        const usedCitekeys = new Set(data.sources.map((s) => s.citekey));
-        const dupIndex = buildDuplicateLookupIndex(data.sources);
-
-        const createdCollections: Collection[] = [];
-        const writtenNotes: Array<{
-          path: string;
-          content: string;
-          created: boolean;
-        }> = [];
-        const stagedNoteContents = new Map<string, string>();
-        const writtenNoteIndex = new Map<string, number>();
-        const fileWriteIndex = new Map<string, number>();
-        const recordNoteWrite = (
-          notePath: string,
-          absolutePath: string,
-          content: string,
-          created: boolean,
-        ) => {
-          stagedNoteContents.set(notePath, content);
-          const fileIdx = fileWriteIndex.get(absolutePath);
-          if (fileIdx !== undefined) {
-            files[fileIdx] = { path: absolutePath, content };
-          } else {
-            fileWriteIndex.set(absolutePath, files.length);
-            files.push({ path: absolutePath, content });
-          }
-          const noteIdx = writtenNoteIndex.get(notePath);
-          if (noteIdx !== undefined) {
-            const prev = writtenNotes[noteIdx];
-            writtenNotes[noteIdx] = {
-              path: notePath,
-              content,
-              created: prev.created || created,
-            };
-          } else {
-            writtenNoteIndex.set(notePath, writtenNotes.length);
-            writtenNotes.push({ path: notePath, content, created });
-          }
-        };
-        const pdfSourcesToIndex: string[] = [];
-
-        let importedSources = 0;
-        let mergedSources = 0;
-        let skippedDuplicates = 0;
-        let attachmentsImported = 0;
-        let failedAttachments = 0;
-        let highlightsImported = 0;
-        let notesImported = 0;
-
-        // 1. Upsert nested collections
-        const collectionIdByKey = new Map<string, string>();
-        const remaining = [...(batch.collections ?? [])];
-        const findOrCreateCollection = (
-          name: string,
-          parentId: string | null,
-        ): string => {
-          const cleanName = name.trim() || 'Untitled Collection';
-          const existing = data.collections.find(
-            (col) =>
-              col.name.toLowerCase() === cleanName.toLowerCase() &&
-              (col.parentId ?? null) === parentId,
-          );
-          if (existing) return existing.id;
-          const created: Collection = {
-            id: randomUUID(),
-            name: cleanName,
-            ...(parentId ? { parentId } : {}),
-            createdAt: now(),
-          };
-          data.collections.push(created);
-          createdCollections.push(created);
-          return created.id;
-        };
-
-        let progressed = true;
-        while (remaining.length && progressed) {
-          progressed = false;
-          for (let i = remaining.length - 1; i >= 0; i--) {
-            const entry = remaining[i];
-            if (entry.parentKey && !collectionIdByKey.has(entry.parentKey))
-              continue;
-            collectionIdByKey.set(
-              entry.key,
-              findOrCreateCollection(
-                entry.name,
-                entry.parentKey
-                  ? (collectionIdByKey.get(entry.parentKey) ?? null)
-                  : null,
-              ),
-            );
-            remaining.splice(i, 1);
-            progressed = true;
-          }
-        }
-        for (const entry of remaining) {
-          collectionIdByKey.set(
-            entry.key,
-            findOrCreateCollection(entry.name, null),
-          );
-        }
-
-        const validCollectionIds = new Set(data.collections.map((c) => c.id));
-        const resolveCollectionIds = (
-          keys?: string[],
-          existingIds?: string[],
-        ): string[] => {
-          const ids: string[] = [];
-          for (const key of keys ?? []) {
-            const mapped = collectionIdByKey.get(key);
-            if (mapped) ids.push(mapped);
-          }
-          for (const id of existingIds ?? []) {
-            if (!validCollectionIds.has(id))
-              throw new Error('Target collection not found.');
-            ids.push(id);
-          }
-          return sortedUniqueIds(ids);
-        };
-
-        const attachStagedFile = async (
-          source: SourceItem,
-          stagedAtt: StagedAttachment,
-        ) => {
-          const ext = attachmentExtensionForKind(stagedAtt.kind);
-          const stem = safeFilenameStem(source.citekey, source.id.slice(0, 8));
-          const attDest = await availableCaseInsensitiveCopyPath(
-            target.path,
-            `sources/${stem}${ext}`,
-            'sources',
-            usedPathsLower,
-            source.id.slice(0, 8),
-          );
-          source.attachment = {
-            kind: stagedAtt.kind,
-            path: attDest.path,
-            sha256: stagedAtt.sha256,
-          };
-          files.push({ path: attDest.absolute, staged: stagedAtt.path });
-          attachmentsImported++;
-          if (stagedAtt.kind === 'pdf') pdfSourcesToIndex.push(source.id);
-        };
-
-        const syncLinkedNote = async (
-          source: SourceItem,
-          newHighlights: SourceHighlight[],
-          fallbackQuotes: FallbackQuote[],
-          childNotes: NonNullable<BulkImportSourceInput['childNoteSections']>,
-        ): Promise<boolean> => {
-          const existingNotePath = source.notePath;
-          const currentNote = existingNotePath
-            ? ((stagedNoteContents.has(existingNotePath)
-                ? stagedNoteContents.get(existingNotePath)
-                : await readIfPresent(
-                    await projectPath(target.path, existingNotePath, 'notes'),
-                  )) ?? '')
-            : '';
-          const updatedNote = appendSectionsToLinkedNote(
-            currentNote,
-            source,
-            newHighlights,
-            fallbackQuotes,
-            childNotes,
-            insertionOrder,
-          );
-          if (updatedNote === undefined || updatedNote === currentNote)
-            return false;
-          const created = !existingNotePath;
-          const noteDest = existingNotePath
-            ? {
-                path: existingNotePath,
-                absolute: await projectPath(
-                  target.path,
-                  existingNotePath,
-                  'notes',
-                ),
-              }
-            : await availableCaseInsensitiveCopyPath(
-                target.path,
-                `notes/${safeFilenameStem(source.citekey, source.id.slice(0, 8))}.md`,
-                'notes',
-                usedPathsLower,
-                source.id.slice(0, 8),
-              );
-          source.notePath = noteDest.path;
-          recordNoteWrite(
-            noteDest.path,
-            noteDest.absolute,
-            updatedNote,
-            created,
-          );
-          if (created) notesImported++;
-          return true;
-        };
-
-        // 2. Apply prepared sources
-        let anySourceChanged = false;
-        for (const prepared of preparedSources) {
-          checkCancelled();
-          const { item, title, preparedSourceId, skippedStagingForDuplicate } =
-            prepared;
-          let { stagedAtt, resolvedHighlights } = prepared;
-          if (prepared.failedAttachment) failedAttachments++;
-
-          const mappedCollections = resolveCollectionIds(
-            item.collectionKeys,
-            item.existingCollectionIds,
-          );
-          const candidateFields: Partial<SourceItem> & { title: string } = {
-            ...sourceFields(item.fields),
-            title,
-            type: item.fields.type ?? 'misc',
-            authors: structuredClone(item.fields.authors ?? []),
-            tags: [...new Set(item.fields.tags ?? [])],
-            collectionIds: mappedCollections,
-          };
-
-          let existingMatch =
-            policy !== 'keep-both'
-              ? findUnambiguousDuplicate(
-                  candidateFields,
-                  stagedAtt?.sha256,
-                  dupIndex,
-                )
-              : undefined;
-
-          if (existingMatch && policy === 'skip') {
-            skippedDuplicates++;
-            continue;
-          }
-
-          // If staging was skipped for an earlier duplicate that vanished before commit, stage now
-          // and re-check SHA-256 deduplication against the commit-time index.
-          if (
-            skippedStagingForDuplicate &&
-            !existingMatch &&
-            item.attachment &&
-            !stagedAtt
-          ) {
-            const late = await stageAndResolve(item, title, preparedSourceId);
-            stagedAtt = late.stagedAtt;
-            resolvedHighlights = late.resolvedHighlights;
-            if (late.failedAttachment) failedAttachments++;
-            if (stagedAtt && policy !== 'keep-both') {
-              existingMatch = findUnambiguousDuplicate(
-                candidateFields,
-                stagedAtt.sha256,
-                dupIndex,
-              );
-              if (existingMatch && policy === 'skip') {
-                skippedDuplicates++;
-                continue;
-              }
-            }
-          }
-
-          const fallbackQuotes: FallbackQuote[] = [
-            ...(item.fallbackNoteQuotes ?? []),
-            ...(!resolvedHighlights && item.primaryAnnotationFallbacks
-              ? item.primaryAnnotationFallbacks
-              : []),
-          ];
-
-          if (existingMatch && policy === 'merge') {
-            let changed = false;
-            const beforeJson = canonicalJson(existingMatch);
-            mergeMissingMetadata(existingMatch, candidateFields);
-            for (const tag of candidateFields.tags ?? []) {
-              if (!existingMatch.tags.includes(tag)) {
-                existingMatch.tags.push(tag);
-                changed = true;
-              }
-            }
-            for (const colId of mappedCollections) {
-              if (!existingMatch.collectionIds.includes(colId)) {
-                existingMatch.collectionIds.push(colId);
-                changed = true;
-              }
-            }
-            existingMatch.collectionIds = sortedUniqueIds(
-              existingMatch.collectionIds,
-            );
-
-            if (!existingMatch.attachment && stagedAtt) {
-              await attachStagedFile(existingMatch, stagedAtt);
-              pushToIndex(dupIndex.bySha256, stagedAtt.sha256, existingMatch);
-              changed = true;
-            }
-
-            const newHighlights: SourceHighlight[] = [];
-            const attachmentMatches = Boolean(
-              stagedAtt &&
-                existingMatch.attachment?.sha256 === stagedAtt.sha256,
-            );
-            if (resolvedHighlights) {
-              fallbackQuotes.push(...resolvedHighlights.fallbackNoteQuotes);
-              if (attachmentMatches) {
-                const existingKeys = new Set(
-                  existingMatch.highlights.map(highlightOverlapKey),
-                );
-                for (const hl of resolvedHighlights.highlights) {
-                  const remapped: SourceHighlight = {
-                    ...hl,
-                    sourceId: existingMatch.id,
-                  };
-                  const key = highlightOverlapKey(remapped);
-                  if (existingKeys.has(key)) continue;
-                  validateHighlight(remapped, existingMatch);
-                  existingMatch.highlights.push(remapped);
-                  existingKeys.add(key);
-                  newHighlights.push(remapped);
-                  highlightsImported++;
-                  changed = true;
-                }
-              } else {
-                for (const hl of resolvedHighlights.highlights) {
-                  if (hl.text.trim() || hl.annotation?.trim()) {
-                    fallbackQuotes.push({
-                      text: hl.text.trim() || undefined,
-                      comment: hl.annotation?.trim() || undefined,
-                      page:
-                        hl.anchor.kind === 'pdf' ? hl.anchor.page : undefined,
-                    });
-                  }
-                }
-              }
-            }
-
-            if (
-              await syncLinkedNote(
-                existingMatch,
-                newHighlights,
-                fallbackQuotes,
-                item.childNoteSections ?? [],
-              )
-            ) {
-              changed = true;
-            }
-
-            if (changed || canonicalJson(existingMatch) !== beforeJson) {
-              existingMatch.updatedAt = now();
-              validateSource(data, existingMatch);
-              indexSourceForDuplicates(dupIndex, existingMatch);
-              anySourceChanged = true;
-              mergedSources++;
-            } else {
-              skippedDuplicates++;
-            }
-            continue;
-          }
-
-          // Insert new source
-          const timestamp = item.createdAt ?? now();
-          const source: SourceItem = {
-            ...sourceFields(candidateFields),
-            id: preparedSourceId,
-            citekey: '',
-            type: candidateFields.type ?? 'misc',
-            title,
-            authors: candidateFields.authors ?? [],
-            tags: candidateFields.tags ?? [],
-            collectionIds: mappedCollections,
-            highlights: [],
-            createdAt: timestamp,
-            updatedAt: timestamp,
-          };
-          source.citekey = preferredAvailableCitekey(
-            item.citekey ?? item.fields.citekey,
-            source,
-            usedCitekeys,
-          );
-
-          if (stagedAtt) await attachStagedFile(source, stagedAtt);
-
-          if (resolvedHighlights && source.attachment) {
-            fallbackQuotes.push(...resolvedHighlights.fallbackNoteQuotes);
-            for (const hl of resolvedHighlights.highlights) {
-              validateHighlight(hl, source);
-              source.highlights.push(hl);
-              highlightsImported++;
-            }
-          }
-
-          await syncLinkedNote(
-            source,
-            source.highlights,
-            fallbackQuotes,
-            item.childNoteSections ?? [],
-          );
-
-          validateSource(data, source);
-          data.sources.push(source);
-          indexSourceForDuplicates(dupIndex, source);
-          anySourceChanged = true;
-          importedSources++;
-        }
-
-        // 3. Write standalone notes (skipping already-imported stableKey notes unless keep-both)
-        for (const note of batch.standaloneNotes ?? []) {
-          checkCancelled();
-          options?.onProgress?.({
-            current: ++completedSteps,
-            total: totalSteps,
-            label: note.title,
-          });
-          const body = note.markdown.trim();
-          if (!body) continue;
-
-          const cleanKey = note.stableKey?.replace(/[^\w:.-]/g, '_');
-          if (
-            policy !== 'keep-both' &&
-            cleanKey &&
-            initial.existingStandaloneMarkers.has(cleanKey)
-          ) {
-            continue;
-          }
-
-          const cleanTitle = note.title.trim() || 'Note';
-          const marker = note.stableKey
-            ? `${stableNoteMarker(note.stableKey)}\n`
-            : '';
-          const content = /^#\s+/.test(body)
-            ? `${body}\n${marker ? `\n${marker}` : ''}`
-            : `# ${cleanTitle}\n\n${marker}${body}\n`;
-          const slug = safeFilenameStem(
-            slugifyProjectName(cleanTitle),
-            randomUUID().slice(0, 8),
-          );
-          const noteDest = await availableCaseInsensitiveCopyPath(
-            target.path,
-            `notes/${slug}.md`,
-            'notes',
-            usedPathsLower,
-            randomUUID().slice(0, 8),
-          );
-          if (cleanKey) initial.existingStandaloneMarkers.add(cleanKey);
-          recordNoteWrite(noteDest.path, noteDest.absolute, content, true);
-          notesImported++;
-        }
-
-        // 4. Final cancellation check right at the commit boundary
-        checkCancelled();
-
-        if (
-          createdCollections.length > 0 ||
-          anySourceChanged ||
-          writtenNotes.length > 0
-        ) {
-          await this.save(target, data, files, anySourceChanged, {
-            silent: !isActiveTarget,
-            onCommitted: isActiveTarget
-              ? async () => {
-                  await this.emitMutation(target, {
-                    type: 'project:bulkImported',
-                    notes: writtenNotes,
-                  });
-                }
-              : undefined,
-          });
-          if (isActiveTarget) {
-            for (const note of writtenNotes) {
-              this.notifyNote(target, note.path, note.content);
-            }
-            for (const sourceId of pdfSourcesToIndex) {
-              this.options.onPdfAttached?.(target.data.meta.id, sourceId);
-            }
-          }
-        }
-
-        const stagedProject = this.stagedImportProjects.get(projectId);
-        let publishedPath = target.path;
-        if (stagedProject) {
-          publishedPath = await this.allocateManagedDirectory(
-            stagedProject.root,
-            stagedProject.name,
-            (path) => rename(stagedProject.path, path),
-          );
-          this.stagedImportProjects.delete(projectId);
-          await this.rememberNewProject(publishedPath, data.meta);
-        }
-        return {
-          projectId: data.meta.id,
-          projectName: data.meta.name,
-          projectPath: publishedPath,
-          collectionsCreated: createdCollections.length,
-          importedSources,
-          mergedSources,
-          skippedDuplicates,
-          attachmentsImported,
-          failedAttachments,
-          highlightsImported,
-          notesImported,
-        };
-      });
-    } finally {
-      await Promise.allSettled(
-        stagedPaths.map((path) => rm(path, { force: true })),
-      );
-    }
+  private async publishStagedProject(
+    projectId: string,
+    target: OpenProject,
+    data: ProjectData,
+  ) {
+    const staged = this.stagedImportProjects.get(projectId);
+    if (!staged) return target.path;
+    const publishedPath = await this.store.allocateManagedDirectory(
+      staged.root,
+      staged.name,
+      (path) => rename(staged.path, path),
+    );
+    this.stagedImportProjects.delete(projectId);
+    await this.store
+      .rememberNewProject(publishedPath, data.meta)
+      .catch(console.warn);
+    return publishedPath;
   }
 
   addSource(input: SourceInput, projectId?: string): Promise<SourceItem> {
@@ -4687,7 +2550,7 @@ export class ProjectManager {
         (payload.isDirectPdf || (!metadata.authors?.length && thinTitle))
       ) {
         const stem = metadata.title.replace(/\.pdf$/i, '');
-        const parsed = await this.readPdfMetadata(staged, stem);
+        const parsed = await this.attachments.readPdfMetadata(staged, stem);
         identifiers = {
           ...parsed.options,
           titleIsFallback: thinTitle && parsed.options.titleIsFallback,
@@ -4712,7 +2575,8 @@ export class ProjectManager {
         }> => {
           const target = await this.resolveProject(project.data.meta.id);
           this.assertWritable(target);
-          const data = structuredClone(target.data);
+          const draft = new ProjectDraft(target);
+          const { data } = draft;
 
           let existing: SourceItem | undefined;
           let pendingJob: PendingBrowserJob | undefined;
@@ -4795,6 +2659,7 @@ export class ProjectManager {
           }
 
           if (existing) {
+            existing = draft.update(existing);
             if (existing.attachment) {
               if (
                 payload.collectionId &&
@@ -4807,7 +2672,12 @@ export class ProjectManager {
                 ];
                 existing.updatedAt = now();
                 validateSource(data, existing);
-                await this.saveSourceEdit(target, data, before, existing);
+                await this.sources.saveSourceEdit(
+                  target,
+                  draft,
+                  before,
+                  existing,
+                );
               }
               return {
                 source: structuredClone(existing),
@@ -4821,9 +2691,9 @@ export class ProjectManager {
             this.bumpSourceGeneration(target.data.meta.id, existing.id);
             const stagedToCommit = staged;
             staged = undefined;
-            await this.saveSourceWithAttachment(
+            await this.attachments.saveSourceWithAttachment(
               target,
-              data,
+              draft,
               existing,
               {},
               stagedToCommit,
@@ -4892,7 +2762,8 @@ export class ProjectManager {
   ): Promise<SourceItem> {
     let ownedStaged = stagedAttachment;
     try {
-      const data = structuredClone(project.data);
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
       const source: SourceItem = {
         id: randomUUID(),
         citekey: '',
@@ -4908,12 +2779,12 @@ export class ProjectManager {
       applySourceFields(source, input);
       validateSource(data, source);
       source.citekey = availableCitekey(source, data.sources);
-      data.sources.push(source);
+      draft.insert(source);
       const stagedToCommit = ownedStaged;
       ownedStaged = undefined;
-      await this.saveSourceWithAttachment(
+      await this.attachments.saveSourceWithAttachment(
         project,
-        data,
+        draft,
         source,
         input,
         stagedToCommit,
@@ -4925,1568 +2796,103 @@ export class ProjectManager {
     }
   }
 
-  private async saveSourceEdit(
-    project: OpenProject,
-    data: ProjectData,
-    before: SourceItem,
-    source: SourceItem,
-    syncBib = true,
-  ) {
-    this.assertWritable(project);
-    const relative = source.notePath;
-    if (
-      relative &&
-      (before.title !== source.title ||
-        before.year !== source.year ||
-        before.citekey !== source.citekey ||
-        !isDeepStrictEqual(before.authors, source.authors))
-    ) {
-      const path = await projectPath(project.path, relative, 'notes');
-      const existing = await readIfPresent(path);
-      if (existing !== undefined) {
-        const header = noteIdentityHeader(existing);
-        const content =
-          header +
-          syncSourceNoteMetadata(existing.slice(header.length), before, source);
-        if (content !== existing) {
-          await this.save(project, data, [{ path, content }], syncBib, {
-            note: { path: relative, content },
-            onCommitted: () =>
-              this.emitMutation(project, {
-                type: 'source:upserted',
-                source: structuredClone(source),
-                noteUpdated: { path: relative, content },
-              }),
-          });
-          this.notifyNote(project, relative, content);
-          return;
-        }
-      }
-    }
-    await this.save(project, data, [], syncBib, {
-      onCommitted: () =>
-        this.emitMutation(project, {
-          type: 'source:upserted',
-          source: structuredClone(source),
-        }),
-    });
-  }
+  updateSource = this.sources.updateSource.bind(this.sources);
 
-  updateSource(id: string, changes: SourceUpdateFields): Promise<SourceItem> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, id, 'Source');
-      const before = structuredClone(source);
-      applySourceFields(source, changes);
-      if (changes.citekey !== undefined) {
-        const citekey =
-          typeof changes.citekey === 'string' ? changes.citekey.trim() : '';
-        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(citekey))
-          throw new Error(
-            'Citation key must start with a letter or number and contain only letters, numbers, periods, underscores, colons, or hyphens.',
-          );
-        if (
-          data.sources.some(
-            (item) => item.id !== id && item.citekey === citekey,
-          )
-        )
-          throw new Error(`Citation key “${citekey}” is already in use.`);
-        source.citekey = citekey;
-      }
-      validateSource(data, source);
-      if (
-        sourceIdentityFingerprint(before) !== sourceIdentityFingerprint(source)
-      ) {
-        this.bumpSourceGeneration(data.meta.id, source.id);
-      }
-      await this.saveSourceEdit(project, data, before, source);
-      return structuredClone(source);
-    });
-  }
+  setSourceRead = this.sources.setSourceRead.bind(this.sources);
 
-  setSourceRead(
-    id: string,
-    read: boolean,
-    readerKey: string,
-  ): Promise<SourceItem> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const key = readerKey.trim();
-      if (!key) throw new Error('Reader identity is required.');
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, id, 'Source');
-      const before = structuredClone(source);
-      const current = source.readBy ?? [];
-      const next = read
-        ? sortedUniqueIds([...current, key])
-        : current.filter((entry) => entry !== key);
-      if (next.length) source.readBy = next;
-      else delete source.readBy;
-      if (isDeepStrictEqual(before.readBy, source.readBy)) {
-        return structuredClone(source);
-      }
-      validateSource(data, source);
-      await this.saveSourceEdit(project, data, before, source, false);
-      return structuredClone(source);
-    });
-  }
+  localizeSourceReadBy = this.sources.localizeSourceReadBy.bind(this.sources);
 
-  localizeSourceReadBy(
-    projectId: string,
-    root: string,
-    userId?: string,
-  ): Promise<void> {
-    return this.run(async () => {
-      const project = this.active;
-      if (
-        !project ||
-        project.data.meta.id !== projectId ||
-        project.path !== root
-      ) {
-        return;
-      }
-      const data = structuredClone(project.data);
-      let changed = false;
-      for (const source of data.sources) {
-        if (!source.readBy?.length) continue;
-        const keepLocal =
-          source.readBy.includes(LOCAL_READ_KEY) ||
-          Boolean(userId && source.readBy.includes(userId));
-        const next = keepLocal ? [LOCAL_READ_KEY] : undefined;
-        if (!isDeepStrictEqual(source.readBy, next)) {
-          if (next) source.readBy = next;
-          else delete source.readBy;
-          changed = true;
-        }
-      }
-      if (!changed) return;
-      await this.save(project, data, [], false);
-    });
-  }
+  findDuplicates = this.sources.findDuplicates.bind(this.sources);
 
-  private async removeAttachment(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-  ): Promise<FileChange[]> {
-    const currentPath = source.attachment?.path;
-    if (
-      !currentPath ||
-      data.sources.some(
-        (entry) =>
-          entry.id !== source.id && entry.attachment?.path === currentPath,
-      )
-    )
-      return [];
-    return [{ path: await projectPath(project.path, currentPath, 'sources') }];
-  }
+  mergeSources = this.sources.mergeSources.bind(this.sources);
 
-  private async removeLinkedNote(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-  ): Promise<{ files: FileChange[]; removedPath?: string }> {
-    const notePath = source.notePath;
-    if (
-      !notePath ||
-      data.sources.some(
-        (entry) => entry.id !== source.id && entry.notePath === notePath,
-      )
-    )
-      return { files: [] };
-    delete data.noteCollectionIds[notePath];
-    return {
-      files: [{ path: await projectPath(project.path, notePath, 'notes') }],
-      removedPath: notePath,
-    };
-  }
+  deleteSource = this.sources.deleteSource.bind(this.sources);
 
-  deleteSource(id: string): Promise<void> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, id, 'Source');
-      this.bumpSourceGeneration(data.meta.id, source.id);
-      data.sources = data.sources.filter((entry) => entry.id !== id);
-      const removedAttachments = await this.removeAttachment(
-        project,
-        data,
-        source,
-      );
-      const removedAttachmentPath = removedAttachments.length
-        ? source.attachment?.path
-        : undefined;
-      const { files: removedNotes, removedPath: removedNotePath } =
-        await this.removeLinkedNote(project, data, source);
-      await this.save(
-        project,
-        data,
-        [...removedAttachments, ...removedNotes],
-        true,
-        {
-          onCommitted: () => {
-            if (removedNotePath && project === this.active)
-              this.noteSummaryCache.delete(removedNotePath);
-            return this.emitMutation(project, {
-              type: 'source:deleted',
-              sourceId: id,
-              ...(removedAttachmentPath ? { removedAttachmentPath } : {}),
-              ...(removedNotePath ? { removedNotePath } : {}),
-            });
-          },
-        },
-      );
-      if (removedNotePath) this.notifyNote(project, removedNotePath, null);
-    });
-  }
+  attachFile = this.attachments.attachFile.bind(this.attachments);
 
-  private async saveSourceWithAttachment(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-    input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'>,
-    stagedAttachment?: StagedAttachment,
-  ) {
-    let staged = stagedAttachment;
-    const previousAttachment = source.attachment;
-    try {
-      this.assertWritable(project);
-      if (!staged && !input.localFilePath && !input.pdfUrl) {
-        await this.save(project, data, [], true, {
-          onCommitted: () =>
-            this.emitMutation(project, {
-              type: 'source:upserted',
-              source: structuredClone(source),
-            }),
-        });
-        return;
-      }
-      const kind =
-        staged?.kind ??
-        (input.localFilePath
-          ? attachmentKindForFilePath(input.localFilePath)
-          : 'pdf');
-      if (!kind) throw new Error('Choose a local PDF, EPUB, or HTML file.');
-      const previous = await this.removeAttachment(project, data, source);
-      const ext = attachmentExtensionForKind(kind);
-      const referencedByOther = new Set(
-        data.sources
-          .filter((entry) => entry.id !== source.id && entry.attachment?.path)
-          .map((entry) => entry.attachment?.path as string),
-      );
-      let relative = `sources/${source.citekey}${ext}`;
-      let path = await projectPath(project.path, relative, 'sources');
-      for (let attempt = 0; ; attempt++) {
-        const occupiedOnDisk =
-          Boolean(await fileInfo(path)) && previous[0]?.path !== path;
-        if (!referencedByOther.has(relative) && !occupiedOnDisk) break;
-        relative =
-          attempt === 0
-            ? `sources/${source.citekey}-${source.id}${ext}`
-            : `sources/${source.citekey}-${source.id}-${attempt + 1}${ext}`;
-        path = await projectPath(project.path, relative, 'sources');
-      }
-      staged ??= await stageAttachment(
-        path,
-        kind,
-        {
-          ...input,
-          title: source.title,
-          sourceUrl: source.url,
-        },
-        this.options.fetchImpl,
-        {
-          allowPrivateHosts: this.options.allowPrivatePdfHosts,
-          lookupImpl: this.options.dnsLookup,
-        },
-      );
-      const pageLabels =
-        staged.kind === 'pdf'
-          ? (await this.inspectStagedPdf(staged))?.page_labels
-          : undefined;
-      source.attachment = {
-        kind: staged.kind,
-        path: relative,
-        sha256: staged.sha256,
-        ...(pageLabels && { pageLabels }),
-      };
-      await this.save(
-        project,
-        data,
-        [
-          ...previous.filter((change) => change.path !== path),
-          { path, staged: staged.path },
-        ],
-        true,
-        {
-          onCommitted: () =>
-            this.emitMutation(project, {
-              type: 'source:upserted',
-              source: structuredClone(source),
-              attachmentChanged: true,
-            }),
-        },
-      );
-    } finally {
-      if (staged) await rm(staged.path, { force: true });
-    }
-    if (
-      previousAttachment &&
-      previousAttachment.sha256 !== source.attachment?.sha256
-    ) {
-      this.publications.clearCache(previousAttachment.sha256);
-    }
-    if (source.attachment?.kind === 'pdf') {
-      this.options.onPdfAttached?.(data.meta.id, source.id);
-    }
-  }
+  detachAttachment = this.attachments.detachAttachment.bind(this.attachments);
 
-  async attachFile(id: string, localFilePath: string): Promise<SourceItem> {
-    const kind = isAbsolute(localFilePath)
-      ? attachmentKindForFilePath(localFilePath)
-      : undefined;
-    if (!kind || !(await fileInfo(localFilePath))?.isFile()) {
-      throw new Error('Choose a local PDF, EPUB, or HTML file.');
-    }
-    const project = await this.run(() => {
-      const active = this.requireActive();
-      this.assertWritable(active);
-      findById(active.data.sources, id, 'Source');
-      return active;
-    });
-    const ext = attachmentExtensionForKind(kind);
-    const stagingDest = await projectPath(
-      project.path,
-      `sources/${randomUUID()}${ext}`,
-      'sources',
-    );
-    const staged = await stageAttachment(stagingDest, kind, {
-      localFilePath,
-      title: project.data.sources.find((s) => s.id === id)?.title,
-      sourceUrl: project.data.sources.find((s) => s.id === id)?.url,
-    });
-    let stagedToCommit: StagedAttachment | undefined = staged;
-    try {
-      return await this.run(async () => {
-        if (this.active !== project)
-          throw new Error('The active project has changed.');
-        this.assertWritable(project);
-        const data = structuredClone(project.data);
-        const source = findById(data.sources, id, 'Source');
-        source.updatedAt = now();
-        this.bumpSourceGeneration(data.meta.id, source.id);
-        const commit = stagedToCommit;
-        stagedToCommit = undefined;
-        await this.saveSourceWithAttachment(project, data, source, {}, commit);
-        return structuredClone(source);
-      });
-    } finally {
-      if (stagedToCommit)
-        await rm(stagedToCommit.path, { force: true }).catch(() => undefined);
-    }
-  }
+  storePdfPageLabels = this.attachments.storePdfPageLabels.bind(
+    this.attachments,
+  );
 
-  detachAttachment(id: string): Promise<SourceItem> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, id, 'Source');
-      const previous = source.attachment;
-      const files = await this.removeAttachment(project, data, source);
-      delete source.attachment;
-      source.updatedAt = now();
-      this.bumpSourceGeneration(data.meta.id, source.id);
-      await this.save(project, data, files, true, {
-        onCommitted: () =>
-          this.emitMutation(project, {
-            type: 'source:upserted',
-            source: structuredClone(source),
-            attachmentChanged: true,
-          }),
-      });
-      if (previous) this.publications.clearCache(previous.sha256);
-      return structuredClone(source);
-    });
-  }
+  readPdf = this.attachments.readPdf.bind(this.attachments);
 
-  private async ensureAttachmentReady(id: string) {
-    const target = await this.run(() => {
-      const project = this.requireActive();
-      const source = findById(project.data.sources, id, 'Source');
-      return source.attachment
-        ? { path: project.path, attachmentPath: source.attachment.path }
-        : null;
-    });
-    if (!target) return;
-    for (const observer of this.mutationObservers) {
-      await observer.ensureAttachmentAvailable?.(
-        target.path,
-        target.attachmentPath,
-      );
-    }
-  }
+  getReaderManifest = this.attachments.getReaderManifest.bind(this.attachments);
 
-  async storePdfPageLabels(root: string, sha256: string, pageLabels: string[]) {
-    await this.run(async () => {
-      const project = this.active;
-      if (!project || project.path !== root || !this.isWritable(project))
-        return;
-      const needsLabels = ({ attachment }: SourceItem) =>
-        attachment?.kind === 'pdf' &&
-        attachment.sha256 === sha256 &&
-        !isDeepStrictEqual(attachment.pageLabels, pageLabels);
-      if (!project.data.sources.some(needsLabels)) return;
-      const data = structuredClone(project.data);
-      const updated = data.sources.filter(needsLabels);
-      for (const source of updated) {
-        if (source.attachment) source.attachment.pageLabels = pageLabels;
-      }
-      await this.save(project, data, [], false, {
-        onCommitted: () => {
-          for (const source of updated)
-            this.emitMutation(project, {
-              type: 'source:upserted',
-              source: structuredClone(source),
-            });
-        },
-      });
-    });
-  }
+  readReaderSection = this.attachments.readReaderSection.bind(this.attachments);
 
-  async readPdf(id: string): Promise<Uint8Array | null> {
-    await this.ensureAttachmentReady(id);
-    return this.run(async () => {
-      const project = this.requireActive();
-      const source = findById(project.data.sources, id, 'Source');
-      if (source.attachment?.kind !== 'pdf') return null;
-      return new Uint8Array(
-        await readFile(
-          await projectPath(project.path, source.attachment.path, 'pdfSources'),
-        ),
-      );
-    });
-  }
+  searchReaderDocument = this.attachments.searchReaderDocument.bind(
+    this.attachments,
+  );
 
-  private isCurrentDomAttachment(
-    projectId: string,
-    sourceId: string,
-    sha256: string,
-  ): boolean {
-    if (!this.active || this.active.data.meta.id !== projectId) return false;
-    const source = this.active.data.sources.find(
-      (entry) => entry.id === sourceId,
-    );
-    return source?.attachment?.sha256 === sha256;
-  }
+  resolveAttachmentPath = this.attachments.resolveAttachmentPath.bind(
+    this.attachments,
+  );
 
-  private async resolveDomAttachment(
-    id: string,
-    expectedSha256?: string,
-  ): Promise<{
-    projectId: string;
-    filePath: string;
-    kind: 'epub' | 'snapshot';
-    sha256: string;
-  } | null> {
-    await this.ensureAttachmentReady(id);
-    return this.run(async () => {
-      const project = this.requireActive();
-      const source = findById(project.data.sources, id, 'Source');
-      const attachment = source.attachment;
-      if (
-        !attachment ||
-        (attachment.kind !== 'epub' && attachment.kind !== 'snapshot')
-      ) {
-        return null;
-      }
-      if (expectedSha256 && attachment.sha256 !== expectedSha256) {
-        return null;
-      }
-      const filePath = await projectPath(
-        project.path,
-        attachment.path,
-        'sources',
-      );
-      if (!(await fileInfo(filePath))?.isFile()) return null;
-      return {
-        projectId: project.data.meta.id,
-        filePath,
-        kind: attachment.kind,
-        sha256: attachment.sha256,
-      };
-    });
-  }
+  prepareExternalAttachmentPath =
+    this.attachments.prepareExternalAttachmentPath.bind(this.attachments);
 
-  async getReaderManifest(id: string): Promise<ReaderManifest | null> {
-    const resolved = await this.resolveDomAttachment(id);
-    if (!resolved) return null;
-    try {
-      const manifest = await this.publications.getManifest(
-        resolved.filePath,
-        resolved.kind,
-        resolved.sha256,
-      );
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
-        return null;
-      return manifest;
-    } catch {
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
-        return null;
-      throw new Error('Could not read attachment manifest.');
-    }
-  }
+  ensureLinkedNote = this.notes.ensureLinkedNote.bind(this.notes);
 
-  async readReaderSection(
-    id: string,
-    sectionIndex: number,
-    expectedSha256?: string,
-  ): Promise<ReaderSectionContent | null> {
-    const resolved = await this.resolveDomAttachment(id, expectedSha256);
-    if (!resolved) return null;
-    try {
-      const section = await this.publications.readSection(
-        resolved.filePath,
-        resolved.kind,
-        resolved.sha256,
-        sectionIndex,
-      );
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
-        return null;
-      return section;
-    } catch {
-      if (!this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256))
-        return null;
-      throw new Error('Could not read attachment section.');
-    }
-  }
+  appendSourceFigure = this.notes.appendSourceFigure.bind(this.notes);
 
-  async searchReaderDocument(
-    id: string,
-    query: string,
-    expectedSha256?: string,
-  ): Promise<ReaderSearchHit[]> {
-    this.activeSearches.get(id)?.abort();
-    const controller = new AbortController();
-    this.activeSearches.set(id, controller);
-    try {
-      const resolved = await this.resolveDomAttachment(id, expectedSha256);
-      if (!resolved || controller.signal.aborted) return [];
-      const hits = await this.publications.searchDocument(
-        resolved.filePath,
-        resolved.kind,
-        resolved.sha256,
-        query,
-        { signal: controller.signal },
-      );
-      if (
-        controller.signal.aborted ||
-        !this.isCurrentDomAttachment(resolved.projectId, id, resolved.sha256)
-      ) {
-        return [];
-      }
-      return hits;
-    } finally {
-      if (this.activeSearches.get(id) === controller) {
-        this.activeSearches.delete(id);
-      }
-    }
-  }
+  addHighlight = this.notes.addHighlight.bind(this.notes);
 
-  async resolveAttachmentPath(sourceId: string): Promise<string> {
-    await this.ensureAttachmentReady(sourceId);
-    return this.run(async () => {
-      const project = this.requireActive();
-      const source = findById(project.data.sources, sourceId, 'Source');
-      if (!source.attachment)
-        throw new Error('No file attached to this source.');
-      const absolute = await projectPath(
-        project.path,
-        source.attachment.path,
-        'sources',
-      );
-      if (!(await fileInfo(absolute))?.isFile())
-        throw new Error('The attached file could not be found.');
-      return absolute;
-    });
-  }
+  updateHighlight = this.notes.updateHighlight.bind(this.notes);
 
-  async prepareExternalAttachmentPath(sourceId: string): Promise<string> {
-    await this.ensureAttachmentReady(sourceId);
-    const target = await this.run(async () => {
-      const project = this.requireActive();
-      const source = findById(project.data.sources, sourceId, 'Source');
-      if (!source.attachment)
-        throw new Error('No file attached to this source.');
-      const absolute = await projectPath(
-        project.path,
-        source.attachment.path,
-        'sources',
-      );
-      if (!(await fileInfo(absolute))?.isFile())
-        throw new Error('The attached file could not be found.');
-      return { absolute, kind: source.attachment.kind };
-    });
-    if (target.kind !== 'snapshot') return target.absolute;
-    // Always open a freshly sanitized copy externally so synced/modified HTML cannot run scripts.
-    const raw = await readBoundedSnapshotBytes(target.absolute);
-    const sanitized = validateAndSanitizeSnapshotBytes(raw);
-    const hash = createHash('sha256').update(sanitized.bytes).digest('hex');
-    const dir = join(this.options.registryDir, 'external-snapshots');
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const safePath = join(dir, `${hash}.html`);
-    const temporary = sibling(safePath, '.html');
-    try {
-      await writeFile(temporary, sanitized.bytes, { flag: 'wx', mode: 0o600 });
-      await rename(temporary, safePath);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
-    return safePath;
-  }
+  deleteHighlight = this.notes.deleteHighlight.bind(this.notes);
 
-  ensureLinkedNote(
-    sourceId: string,
-  ): Promise<{ path: string; source: SourceItem }> {
-    return this.run(() => this.saveLinkedNote(this.requireActive(), sourceId));
-  }
+  listNotes = this.notes.listNotes.bind(this.notes);
 
-  appendSourceFigure(
-    sourceId: string,
-    png: Uint8Array,
-    slug: string,
-    figureBlock: (source: SourceItem, link: string) => string,
-  ): Promise<ClipFigureResult> {
-    return this.run(async () => {
-      const { path, imagePath } = await this.saveLinkedNote(
-        this.requireActive(),
-        sourceId,
-        { png, slug, figureBlock },
-      );
-      if (!imagePath) throw new Error('Figure image path is missing.');
-      return { notePath: path, imagePath };
-    });
-  }
-
-  private async resolveLinkedNotePath(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-  ): Promise<{ relative: string; absolute: string }> {
-    if (source.notePath) {
-      return {
-        relative: source.notePath,
-        absolute: await projectPath(project.path, source.notePath, 'notes'),
-      };
-    }
-    const stem = safeFilenameStem(source.citekey, source.id.slice(0, 8));
-    const occupied = new Set(
-      (await listFiles(project.path)).map((entry) => entry.toLowerCase()),
-    );
-    for (const entry of data.sources) {
-      if (entry.notePath) occupied.add(entry.notePath.toLowerCase());
-    }
-    for (let attempt = 0; ; attempt++) {
-      const relative =
-        attempt === 0 ? `notes/${stem}.md` : `notes/${stem}-${attempt + 1}.md`;
-      if (
-        occupied.has(relative.toLowerCase()) ||
-        (await fileInfo(join(project.path, relative)))
-      ) {
-        continue;
-      }
-      const absolute = await projectPath(project.path, relative, 'notes');
-      return { relative, absolute };
-    }
-  }
-
-  private async saveLinkedNote(
-    project: OpenProject,
-    sourceId: string,
-    figure?: {
-      png: Uint8Array;
-      slug: string;
-      figureBlock: (source: SourceItem, link: string) => string;
-    },
-  ) {
-    const data = structuredClone(project.data);
-    const source = findById(data.sources, sourceId, 'Source');
-    const { relative, absolute: path } = await this.resolveLinkedNotePath(
-      project,
-      data,
-      source,
-    );
-    const existing = await readIfPresent(path);
-    if (!figure && existing !== undefined && source.notePath === relative)
-      return { path: relative, source };
-    this.assertWritable(project);
-
-    const files: FileChange[] = [];
-    const insertionOrder =
-      existing === undefined
-        ? await this.options.getHighlightInsertionOrder?.()
-        : undefined;
-    let content =
-      existing ??
-      source.highlights.reduce(
-        (markdown, highlight) =>
-          shouldSyncHighlightToNote(highlight)
-            ? upsertHighlightInMarkdown(markdown, source, highlight, {
-                insertionOrder,
-              })
-            : markdown,
-        createSourceNoteTemplate(source),
-      );
-    let imagePath: string | undefined;
-    if (figure) {
-      const citekey = source.citekey
-        .replace(/[^a-z0-9_-]+/gi, '-')
-        .slice(0, 80);
-      imagePath = `notes/assets/${citekey}-${figure.slug}-${randomUUID().slice(0, 8)}.png`;
-      const asset = await projectPath(project.path, imagePath, 'assets');
-      await mkdir(dirname(asset), { recursive: true });
-      files.push({ path: asset, content: figure.png });
-      const link = posix.relative(posix.dirname(relative), imagePath);
-      content = `${content.trimEnd()}\n\n${figure.figureBlock(source, link)}\n`;
-    }
-    if (existing === undefined)
-      content = await this.initializeNoteIdentity(project, relative, content);
-    if (content !== existing) files.push({ path, content });
-    const noteLinkChanged = source.notePath !== relative;
-    source.notePath = relative;
-    delete data.noteCollectionIds[relative];
-    source.updatedAt = now();
-    await this.save(project, data, files, false, {
-      onCommitted: async () => {
-        if (noteLinkChanged) {
-          await this.emitMutation(project, {
-            type: 'source:upserted',
-            source: structuredClone(source),
-          });
-        }
-        if (content !== existing) {
-          await this.emitMutation(project, {
-            type: 'note:written',
-            path: relative,
-            content,
-            created: existing === undefined,
-            ...(imagePath ? { assetPath: imagePath } : {}),
-            linkedSourceId: source.id,
-          });
-        }
-      },
-    });
-    if (content !== existing) this.notifyNote(project, relative, content);
-    return { path: relative, source, imagePath };
-  }
-
-  private editHighlight<T>(
-    sourceId: string,
-    edit: (source: SourceItem) => {
-      highlight: SourceHighlight;
-      result: T;
-      created?: boolean;
-      removed?: boolean;
-      insertInNote?: boolean;
-    },
-  ): Promise<T> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const data = structuredClone(project.data);
-      const source = findById(data.sources, sourceId, 'Source');
-      const {
-        highlight,
-        result,
-        created = false,
-        removed,
-        insertInNote = created,
-      } = edit(source);
-      const syncToNote = shouldSyncHighlightToNote(highlight);
-      const targetNote =
-        source.notePath || (!removed && syncToNote)
-          ? await this.resolveLinkedNotePath(project, data, source)
-          : undefined;
-      const previous = targetNote
-        ? await readIfPresent(targetNote.absolute)
-        : undefined;
-      let noteCreated = false;
-      let noteTouched = false;
-      let content = previous;
-      let insertionOrder: HighlightInsertionOrder | undefined;
-      if (removed) {
-        if (previous !== undefined) {
-          content = removeHighlightFromMarkdown(previous, highlight.id);
-          noteTouched = content !== previous;
-        }
-      } else if (syncToNote && targetNote) {
-        noteCreated = previous === undefined;
-        if (insertInNote || noteCreated)
-          insertionOrder = await this.options.getHighlightInsertionOrder?.();
-        let nextContent = previous ?? createSourceNoteTemplate(source);
-        nextContent = upsertHighlightInMarkdown(
-          nextContent,
-          source,
-          highlight,
-          {
-            onlyIfPresent: !insertInNote && !noteCreated,
-            insertionOrder,
-          },
-        );
-        if (noteCreated) {
-          for (const entry of source.highlights) {
-            if (entry.id !== highlight.id && shouldSyncHighlightToNote(entry))
-              nextContent = upsertHighlightInMarkdown(
-                nextContent,
-                source,
-                entry,
-                { insertionOrder },
-              );
-          }
-        }
-        content = noteCreated
-          ? await this.initializeNoteIdentity(
-              project,
-              targetNote.relative,
-              nextContent,
-            )
-          : nextContent;
-        noteTouched = content !== previous || noteCreated;
-        source.notePath = targetNote.relative;
-        delete data.noteCollectionIds[targetNote.relative];
-      } else if (previous !== undefined) {
-        content = upsertHighlightInMarkdown(previous, source, highlight, {
-          onlyIfPresent: true,
-        });
-        noteTouched = content !== previous;
-      }
-      source.updatedAt = now();
-      const files =
-        targetNote && noteTouched && content !== undefined
-          ? [{ path: targetNote.absolute, content }]
-          : [];
-      const noteEvent =
-        targetNote && noteTouched && content !== undefined
-          ? { notePath: targetNote.relative, noteContent: content, noteCreated }
-          : {};
-      await this.save(project, data, files, false, {
-        onCommitted: () =>
-          removed
-            ? this.emitMutation(project, {
-                type: 'highlight:deleted',
-                sourceId,
-                highlightId: highlight.id,
-                ...noteEvent,
-              })
-            : this.emitMutation(project, {
-                type: 'highlight:upserted',
-                sourceId,
-                highlight: structuredClone(highlight),
-                created: insertInNote,
-                insertionOrder,
-                ...noteEvent,
-              }),
-      });
-      if (targetNote && files.length && content !== undefined)
-        this.notifyNote(project, targetNote.relative, content);
-      return structuredClone(result);
-    });
-  }
-
-  addHighlight(
-    sourceId: string,
-    input: HighlightInput,
-    restore?: HighlightIdentity,
-  ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
-      if (
-        restore &&
-        (typeof restore.id !== 'string' ||
-          !/^[\w-]+$/.test(restore.id) ||
-          !Number.isFinite(Date.parse(restore.createdAt)) ||
-          source.highlights.some(({ id }) => id === restore.id))
-      ) {
-        throw new Error('Could not restore the highlight identity.');
-      }
-      if (!restore) {
-        if (!source.attachment) {
-          throw new Error('Cannot create a highlight without an attachment.');
-        }
-        if (
-          source.attachment.sha256 !== input.attachmentSha256 ||
-          source.attachment.kind !== input.anchor.kind
-        ) {
-          throw new Error(
-            'The attachment changed before the highlight was saved.',
-          );
-        }
-      }
-      const timestamp = now();
-      const highlight: SourceHighlight = {
-        ...input,
-        id: restore?.id ?? randomUUID(),
-        sourceId,
-        createdAt: restore?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-      };
-      validateHighlight(highlight, source);
-      source.highlights.push(highlight);
-      return { highlight, result: highlight, created: true };
-    });
-  }
-
-  updateHighlight(
-    sourceId: string,
-    id: string,
-    changes: HighlightUpdateFields,
-  ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
-      const highlight = findById(source.highlights, id, 'Highlight');
-      const wasSynced = shouldSyncHighlightToNote(highlight);
-      const { text, annotation, section, color } = {
-        ...highlight,
-        ...changes,
-      };
-      Object.assign(highlight, {
-        text,
-        annotation,
-        section,
-        color,
-        updatedAt: now(),
-      });
-      if (
-        Object.hasOwn(changes, 'annotation') &&
-        changes.annotation === undefined
-      ) {
-        delete highlight.annotation;
-      }
-      if (Object.hasOwn(changes, 'section') && changes.section === undefined) {
-        delete highlight.section;
-      }
-      validateHighlight(highlight, source);
-      return {
-        highlight,
-        result: highlight,
-        insertInNote: !wasSynced && shouldSyncHighlightToNote(highlight),
-      };
-    });
-  }
-
-  deleteHighlight(sourceId: string, id: string): Promise<void> {
-    return this.editHighlight(sourceId, (source) => {
-      const highlight = findById(source.highlights, id, 'Highlight');
-      source.highlights = source.highlights.filter((entry) => entry.id !== id);
-      return { highlight, result: undefined, removed: true };
-    });
-  }
-
-  listNotes(): Promise<NoteSummary[]> {
-    return this.run(() => this.noteSummaries(this.requireActive()));
-  }
-
-  listTypstFiles(): Promise<TypstFileSummary[]> {
-    return this.run(
-      async () => (await this.typstEntries(this.requireActive())).typstFiles,
-    );
-  }
-
-  private readDocument(path: string, kind: 'notes' | 'typst'): Promise<string> {
-    return this.run(async () =>
-      readFile(
-        await projectPath(this.requireActive().path, path, kind),
-        'utf8',
-      ),
-    );
-  }
-
-  readNote(path: string) {
-    return this.readDocument(path, 'notes');
-  }
-
-  readNoteImage(path: string): Promise<Uint8Array> {
-    return this.run(async () => {
-      const absolute = await projectPath(
-        this.requireActive().path,
-        path,
-        'assets',
-      );
-      return new Uint8Array(await readFile(absolute));
-    });
-  }
-
-  importNoteImage(
-    notePath: string,
-    name: string,
-    png: Uint8Array,
+  deriveBibliography(
+    expectedProjectId?: string,
+    ifStale = false,
   ): Promise<string> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const note = await projectPath(project.path, notePath, 'notes');
-      if (!(await fileInfo(note))?.isFile())
-        throw new Error(`Note not found: ${notePath}`);
-      const stem =
-        basename(name, extname(name))
-          .replace(/[^a-z0-9_-]+/gi, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 80) || 'image';
-      const path = `notes/assets/${stem}-${randomUUID()}.png`;
-      await this.writeImportedImage(project, path, 'assets', png);
-      await this.emitMutation(project, { type: 'note:imageImported', path });
-      return path;
-    });
-  }
-
-  private async writeImportedImage(
-    project: OpenProject,
-    path: string,
-    kind: 'assets' | 'typstFile',
-    png: Uint8Array,
-  ) {
-    const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-    if (
-      !(png instanceof Uint8Array) ||
-      !signature.every((byte, index) => byte === png[index])
-    ) {
-      throw new Error('Provide a PNG image.');
-    }
-    const validate = () => projectPath(project.path, path, kind);
-    await atomicWrite(await validate(), png, undefined, { validate });
-  }
-
-  readTypstFile(path: string) {
-    return this.readDocument(path, 'typst');
-  }
-
-  private async writeDocument(
-    project: OpenProject,
-    kind: 'notes' | 'typst',
-    path: string,
-    content: string,
-    create: boolean,
-    collectionId?: string,
-  ) {
-    this.assertWritable(project);
-    const absolute = await projectPath(project.path, path, kind);
-    const exists = Boolean(await fileInfo(absolute));
-    if (create === exists)
-      throw new Error(
-        create ? `File already exists: ${path}` : `File not found: ${path}`,
-      );
-    if (
-      create &&
-      kind === 'notes' &&
-      project.data.sources.some(
-        (source) => source.notePath?.toLowerCase() === path.toLowerCase(),
-      )
-    ) {
-      throw new Error(`Note path is already linked to a source: ${path}`);
-    }
-    if (create && kind === 'notes' && collectionId)
-      validateNoteCollectionId(project.data, collectionId);
-    const files = [{ path: absolute, content }];
-    let assignedNoteCollections: string[] | undefined;
-    const emitDocMutation = async () => {
-      if (kind === 'notes') {
-        await this.emitMutation(project, {
-          type: 'note:written',
-          path,
-          content,
-          created: create,
-          ...(assignedNoteCollections
-            ? { collectionIds: [...assignedNoteCollections] }
-            : {}),
-        });
-      } else {
-        await this.emitMutation(project, {
-          type: 'typst:fileWritten',
-          path,
-          content,
-          created: create,
-        });
-      }
-    };
-    if (create && kind === 'notes' && collectionId) {
-      const data = structuredClone(project.data);
-      assignedNoteCollections = sortedUniqueIds([
-        ...(data.noteCollectionIds[path] ?? []),
-        collectionId,
-      ]);
-      data.noteCollectionIds[path] = assignedNoteCollections;
-      await this.save(project, data, files, false, {
-        note: { path, content },
-        onCommitted: emitDocMutation,
-      });
-    } else {
-      await commitFiles(project.path, files);
-      await emitDocMutation();
-      if (kind === 'notes') await this.noteSummary(project, path, content);
-      if (this.wantsProjectUpdates)
-        this.notifyProject(project, await this.snapshot(project));
-    }
-    if (kind === 'notes') this.notifyNote(project, path, content);
-  }
-
-  private async initializeNoteIdentity(
-    project: OpenProject,
-    path: string,
-    content: string,
-  ) {
-    const notes = await this.noteSummaries(project);
-    const reserved = notes.some(
-      (note) =>
-        note.linkId === path || note.links?.some((link) => link.id === path),
-    );
-    // Avoid reusing an identity that belongs to a moved or deleted note.
-    return reserved ? withNoteIdentity(content, randomUUID()) : content;
-  }
-
-  private writeNoteFile(
-    path: string,
-    content: string,
-    create: boolean,
-    collectionId?: string,
-  ): Promise<NoteSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      const text = create
-        ? await this.initializeNoteIdentity(project, path, content)
-        : content;
-      await this.writeDocument(
-        project,
-        'notes',
-        path,
-        text,
-        create,
-        collectionId,
-      );
-      return this.noteSummary(project, path);
-    });
-  }
-
-  createNote(path: string, content = '', collectionId?: string) {
-    return this.writeNoteFile(path, content, true, collectionId);
-  }
-
-  writeNote(path: string, content: string) {
-    return this.writeNoteFile(path, content, false);
-  }
-
-  updateNoteCollections(
-    path: string,
-    collectionIds: string[],
-  ): Promise<NoteSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'notes');
-      if (!(await fileInfo(absolute)))
-        throw new Error(`Note not found: ${path}`);
-      const data = structuredClone(project.data);
-      if (data.sources.some((source) => source.notePath === path)) {
-        throw new Error('Linked notes cannot be assigned to note collections.');
-      }
-      const validIds = validateNoteCollectionIds(data, collectionIds);
-      if (validIds.length) data.noteCollectionIds[path] = validIds;
-      else delete data.noteCollectionIds[path];
-      await this.save(project, data, [], false, {
-        onCommitted: () =>
-          this.emitMutation(project, {
-            type: 'note:collectionsUpdated',
-            path,
-            collectionIds: [...validIds],
-          }),
-      });
-      return this.noteSummary(project, path);
-    });
-  }
-
-  createTypstFile(
-    path: string,
-    content = '',
-    components: { path: string; content: string }[] = [],
-  ): Promise<TypstFileSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const files: FileChange[] = [];
-      const createdFiles = [...components, { path, content }];
-      const seen = new Set<string>();
-      for (const file of createdFiles) {
-        const absolute = await projectPath(project.path, file.path, 'typst');
-        const key = absolute.toLowerCase();
-        if (seen.has(key) || (await fileInfo(absolute)))
-          throw new Error(`File already exists: ${file.path}`);
-        seen.add(key);
-        files.push({ path: absolute, content: file.content });
-      }
-      await commitFiles(project.path, files);
-      for (const file of createdFiles) {
-        await this.emitMutation(project, {
-          type: 'typst:fileWritten',
-          path: file.path,
-          content: file.content,
-          created: true,
-        });
-      }
-      this.options.onTypstFilesCreated?.(
-        project.data.meta.id,
-        project.path,
-        files.map(({ path }) => path),
-      );
-      await this.notifyTypstUpdated(project);
-      return this.typstSummary(project, path);
-    });
-  }
-
-  writeTypstFile(path: string, content: string): Promise<TypstFileSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      await this.writeDocument(project, 'typst', path, content, false);
-      return this.typstSummary(project, path);
-    });
-  }
-
-  private async moveNote(project: OpenProject, path: string, newPath?: string) {
-    this.assertWritable(project);
-    const absolute = await projectPath(project.path, path, 'notes');
-    const exists = Boolean(await fileInfo(absolute));
-    const hasLinkedSource = project.data.sources.some(
-      (source) => source.notePath === path,
-    );
-    if (!exists && (newPath !== undefined || !hasLinkedSource)) {
-      throw new Error(`File not found: ${path}`);
-    }
-    const files: FileChange[] = exists ? [{ path: absolute }] : [];
-    let content: string | undefined;
-    if (newPath !== undefined) {
-      if (
-        project.data.sources.some(
-          (source) =>
-            source.notePath !== path &&
-            source.notePath?.toLowerCase() === newPath.toLowerCase(),
-        )
-      ) {
-        throw new Error(`Note path is already linked to a source: ${newPath}`);
-      }
-      const destination = await projectPath(project.path, newPath, 'notes');
-      if (await fileInfo(destination))
-        throw new Error(`File already exists: ${newPath}`);
-      content = withNoteIdentity(
-        renameLeadingNoteHeading(
-          await readFile(absolute, 'utf8'),
-          basename(path, extname(path)),
-          basename(newPath, extname(newPath)),
-        ),
-        path,
-      );
-      files.push({ path: destination, content });
-    }
-    const data = structuredClone(project.data);
-    const updatedSources: SourceItem[] = [];
-    for (const source of data.sources) {
-      if (source.notePath === path) {
-        if (newPath === undefined) delete source.notePath;
-        else source.notePath = newPath;
-        updatedSources.push(source);
-      }
-    }
-    if (Object.hasOwn(data.noteCollectionIds, path)) {
-      const existingIds = data.noteCollectionIds[path];
-      delete data.noteCollectionIds[path];
-      if (newPath !== undefined && existingIds.length)
-        data.noteCollectionIds[newPath] = existingIds;
-    }
-    await this.save(project, data, files, false, {
-      onCommitted: async () => {
-        if (newPath !== undefined && content !== undefined) {
-          await this.emitMutation(project, {
-            type: 'note:moved',
-            path,
-            newPath,
-            content,
-          });
-        } else {
-          await this.emitMutation(project, {
-            type: 'note:deleted',
-            path,
-          });
-        }
-        for (const source of updatedSources) {
-          await this.emitMutation(project, {
-            type: 'source:upserted',
-            source: structuredClone(source),
-          });
-        }
-      },
-    });
-    this.notifyNote(project, path, null);
-    if (newPath !== undefined && content !== undefined)
-      this.notifyNote(project, newPath, content);
-  }
-
-  renameNote(path: string, newPath: string): Promise<NoteSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      await this.moveNote(project, path, newPath);
-      return this.noteSummary(project, newPath);
-    });
-  }
-
-  deleteNote(path: string): Promise<void> {
-    return this.run(() => this.moveNote(this.requireActive(), path));
-  }
-
-  resolveNotePath(path: string): Promise<string> {
-    return this.run(async () => {
-      const absolute = await projectPath(
-        this.requireActive().path,
-        path,
-        'notes',
-      );
-      if (!(await fileInfo(absolute))?.isFile())
-        throw new Error(`Note not found: ${path}`);
-      return absolute;
-    });
-  }
-
-  private async notifyTypstUpdated(project: OpenProject) {
-    if (this.wantsProjectUpdates)
-      this.notifyProject(project, await this.snapshot(project));
-  }
-
-  createTypstFolder(path: string): Promise<TypstFolderSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'typstFolder');
-      if (await fileInfo(absolute))
-        throw new Error(`Folder already exists: ${path}`);
-      await mkdir(absolute, { recursive: true });
-      await this.emitMutation(project, {
-        type: 'typst:folderCreated',
-        path,
-      });
-      await this.notifyTypstUpdated(project);
-      return { path, name: basename(path) };
-    });
-  }
-
-  readTypstAsset(path: string): Promise<Uint8Array> {
-    return this.run(async () => {
-      const absolute = await projectPath(
-        this.requireActive().path,
-        path,
-        'typstFile',
-      );
-      if (!(await fileInfo(absolute)))
-        throw new Error(`File not found: ${path}`);
-      return new Uint8Array(await readFile(absolute));
-    });
-  }
-
-  resolveTypstPath(path: string): Promise<string> {
-    return this.run(async () => {
-      const absolute = await projectPath(
-        this.requireActive().path,
-        path,
-        path === 'typst' ? 'typstRootOrFolder' : 'typstPath',
-      );
-      if (!(await fileInfo(absolute)))
-        throw new Error(`File not found: ${path}`);
-      return absolute;
-    });
-  }
-
-  private async moveTypst(
-    project: OpenProject,
-    path: string,
-    newPath: string,
-    kind: 'typst' | 'typstPath',
-  ): Promise<TypstMoveResult> {
-    this.assertWritable(project);
-    const source = await projectPath(project.path, path, kind);
-    const info = await fileInfo(source);
-    if (!info) throw new Error(`File not found: ${path}`);
-    const isDir = info.isDirectory();
-    const destination = await projectPath(project.path, newPath, kind);
-    if (isDir && newPath.toLowerCase().startsWith(`${path.toLowerCase()}/`)) {
-      const ancestor = await fileInfo(
-        join(project.path, newPath.slice(0, path.length)),
-      );
-      if (ancestor?.dev === info.dev && ancestor.ino === info.ino)
-        throw new Error('Cannot move a folder into itself or a subfolder.');
-    }
-    const entryKind: TypstEntryKind = isDir
-      ? 'folder'
-      : extname(newPath).toLowerCase() === '.typ'
-        ? 'typst'
-        : 'asset';
-    if (path === newPath) return { path, kind: entryKind };
-    if (isDir) await assertNoSymlinksInTree(source, path);
-
-    const caseOnly = path.toLowerCase() === newPath.toLowerCase();
-    const existing = await fileInfo(destination);
-    if (existing) {
-      const aliasesSource =
-        caseOnly &&
-        existing.dev === info.dev &&
-        existing.ino === info.ino &&
-        (basename(source) === basename(destination) ||
-          !(await readdir(dirname(destination))).includes(
-            basename(destination),
-          ));
-      if (!aliasesSource)
-        throw new Error(
-          `${isDir ? 'Folder' : 'File'} already exists: ${newPath}`,
-        );
-    }
-    await mkdir(dirname(destination), { recursive: true });
-    if (caseOnly) {
-      const temporary = sibling(source);
-      await rename(source, temporary);
-      try {
-        await rename(temporary, destination);
-      } catch (error) {
-        await rename(temporary, source);
-        throw error;
-      }
-    } else {
-      await rename(source, destination);
-    }
-    await this.emitMutation(project, {
-      type: 'typst:entryMoved',
-      path,
-      newPath,
-      kind: entryKind,
-    });
-    await this.notifyTypstUpdated(project);
-    return { path: newPath, kind: entryKind };
-  }
-
-  moveTypstEntry(path: string, newPath: string): Promise<TypstMoveResult> {
     return this.run(() =>
-      this.moveTypst(this.requireActive(), path, newPath, 'typstPath'),
+      this.typst.bibliography(this.requireActive(expectedProjectId), ifStale),
     );
   }
 
-  renameTypstFile(path: string, newPath: string): Promise<TypstFileSummary> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      await this.moveTypst(project, path, newPath, 'typst');
-      return this.typstSummary(project, newPath);
-    });
-  }
+  listTypstFiles = this.typst.listTypstFiles.bind(this.typst);
 
-  deleteTypstFile(path: string): Promise<void> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const absolute = await projectPath(project.path, path, 'typstPath');
-      const info = await fileInfo(absolute);
-      if (!info) throw new Error(`File not found: ${path}`);
-      if (info.isDirectory()) await assertNoSymlinksInTree(absolute, path);
-      const isDirectory = info.isDirectory();
-      await rm(absolute, { recursive: isDirectory });
-      await this.emitMutation(project, {
-        type: 'typst:entryDeleted',
-        path,
-        isDirectory,
-      });
-      await this.notifyTypstUpdated(project);
-    });
-  }
+  readNote = this.notes.readNote.bind(this.notes);
 
-  importTypstImage(filePath: string, png: Uint8Array): Promise<string> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const document = await projectPath(project.path, filePath, 'typst');
-      if (!(await fileInfo(document))?.isFile())
-        throw new Error(`Typst file not found: ${filePath}`);
-      const path = `${posix.dirname(filePath)}/clipboard-image-${randomUUID()}.png`;
-      await this.writeImportedImage(project, path, 'typstFile', png);
-      await this.emitMutation(project, {
-        type: 'typst:filesImported',
-        items: [{ path, kind: 'asset' }],
-      });
-      await this.notifyTypstUpdated(project);
-      return path;
-    });
-  }
+  readNoteImage = this.notes.readNoteImage.bind(this.notes);
 
-  importTypstFiles(
-    sourcePaths: string[],
-    targetFolder = 'typst',
-  ): Promise<TypstImportItem[]> {
-    return this.run(async () => {
-      const project = this.requireActive();
-      this.assertWritable(project);
-      const folder = await projectPath(
-        project.path,
-        targetFolder,
-        'typstRootOrFolder',
-      );
-      for (const source of sourcePaths) {
-        if (!(await stat(source)).isFile())
-          throw new Error('Only files can be imported into Typst folders.');
-      }
-      const imported: TypstImportItem[] = [];
-      if (sourcePaths.length === 0) return imported;
-      await mkdir(folder, { recursive: true });
-      try {
-        for (const source of sourcePaths) {
-          let name = basename(source).replace(/[\\:<>"|?*]/g, '_');
-          name =
-            Array.from(name, (char) => (char.charCodeAt(0) < 32 ? '_' : char))
-              .join('')
-              .replace(/[. ]+$/, '') || '_';
-          if (
-            name.startsWith('.ziegel-') ||
-            /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
-          )
-            name = `_${name}`;
-          const extension = extname(name);
-          const stem = basename(name, extension);
-          let path = `${targetFolder}/${name}`;
-          let suffix = 2;
-          while (
-            await fileInfo(await projectPath(project.path, path, 'typstPath'))
-          ) {
-            path = `${targetFolder}/${stem}-${suffix++}${extension}`;
-          }
-          const destination = await projectPath(
-            project.path,
-            path,
-            'typstFile',
-          );
-          const temporary = sibling(destination);
-          try {
-            await copyFile(source, temporary);
-            await rename(temporary, destination);
-          } finally {
-            await rm(temporary, { force: true });
-          }
-          imported.push({
-            path,
-            kind: extension.toLowerCase() === '.typ' ? 'typst' : 'asset',
-          });
-        }
-      } finally {
-        if (imported.length) {
-          await this.emitMutation(project, {
-            type: 'typst:filesImported',
-            items: structuredClone(imported),
-          });
-          await this.notifyTypstUpdated(project);
-        }
-      }
-      return imported;
-    });
-  }
+  importNoteImage = this.notes.importNoteImage.bind(this.notes);
+
+  readTypstFile = this.typst.readTypstFile.bind(this.typst);
+
+  createNote = this.notes.createNote.bind(this.notes);
+
+  writeNote = this.notes.writeNote.bind(this.notes);
+
+  updateNoteCollections = this.notes.updateNoteCollections.bind(this.notes);
+
+  createTypstFile = this.typst.createTypstFile.bind(this.typst);
+
+  writeTypstFile = this.typst.writeTypstFile.bind(this.typst);
+
+  renameNote = this.notes.renameNote.bind(this.notes);
+
+  deleteNote = this.notes.deleteNote.bind(this.notes);
+
+  resolveNotePath = this.notes.resolveNotePath.bind(this.notes);
+
+  createTypstFolder = this.typst.createTypstFolder.bind(this.typst);
+
+  readTypstAsset = this.typst.readTypstAsset.bind(this.typst);
+
+  resolveTypstPath = this.typst.resolveTypstPath.bind(this.typst);
+
+  moveTypstEntry = this.typst.moveTypstEntry.bind(this.typst);
+
+  renameTypstFile = this.typst.renameTypstFile.bind(this.typst);
+
+  deleteTypstFile = this.typst.deleteTypstFile.bind(this.typst);
+
+  importTypstImage = this.typst.importTypstImage.bind(this.typst);
+
+  importTypstFiles = this.typst.importTypstFiles.bind(this.typst);
 }

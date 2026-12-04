@@ -165,6 +165,8 @@ export interface SourceItem extends BibliographicFields {
   tags: string[];
   collectionIds: string[];
   readBy?: string[];
+  /** Stable source identities assigned by library importers. */
+  importOrigins?: string[];
   attachment?: SourceAttachment;
   /** Relative to the project root, e.g. notes/smith2024.md. */
   notePath?: string;
@@ -206,6 +208,9 @@ export interface NoteSummary {
 }
 
 export interface TypstFileSummary {
+  words: number;
+  includes: string[];
+  language?: string;
   /** Relative to the project root. */
   path: string;
   name: string;

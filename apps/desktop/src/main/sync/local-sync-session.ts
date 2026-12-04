@@ -1,11 +1,10 @@
 import { COPYFILE_EXCL } from 'node:constants';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
-import { dirname, posix } from 'node:path';
+import { dirname, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
-  generateBibtex,
   LOCAL_READ_KEY,
   type ProjectData,
   type SourceItem,
@@ -22,7 +21,6 @@ import {
   PROJECT_FILE_PATH,
   type ProjectionWarning,
   projectMetadata,
-  REFERENCES_FILE_PATH,
   type ReplicaCommit,
   type ReplicaCursor,
   readTextRevision,
@@ -41,12 +39,9 @@ import type {
   FileHistoryPreview,
   FileHistoryRestoreResult,
 } from '../../shared/ipc';
-import type {
-  ProjectMutationEvent,
-  SyncProjectionUpdate,
-} from '../project-events';
+import type { ProjectCommand, SyncProjectionUpdate } from '../project-events';
 import {
-  canonicalJson,
+  atomicWrite,
   computeFileSha256,
   fileInfo,
   projectPath,
@@ -712,11 +707,6 @@ export class LocalSyncSession {
       .catch(() => undefined);
     if (!journal && diskMeta && diskMeta.id !== this.projectId)
       throw new Error('Sync state belongs to a different project.');
-    const missingBibliography =
-      hashes.files[REFERENCES_FILE_PATH] !== undefined &&
-      !(await fileInfo(
-        await projectPath(this.storage.root, REFERENCES_FILE_PATH),
-      ));
     if (journal || !diskMeta) {
       if (journal?.all) {
         const update = await this.project(true);
@@ -750,16 +740,8 @@ export class LocalSyncSession {
       return { repaired: true, data: update.data };
     }
     if (!this.canPush || (await gitCheckoutPending(this.storage.root))) {
-      if (missingBibliography && !this.paused) {
-        const update = await this.project({
-          files: { [REFERENCES_FILE_PATH]: {} },
-        });
-        return { repaired: false, data: update.data };
-      }
-      return { repaired: false };
+      return { repaired: false, data: projectMetadata(this.meta).project };
     }
-    if (missingBibliography)
-      await this.storage.markDirty([{ path: REFERENCES_FILE_PATH }]);
     const changed = await this.ingestExternal(
       new Set([
         ...paths.keys(),
@@ -846,14 +828,33 @@ export class LocalSyncSession {
     });
   }
 
-  async onMutation(event: ProjectMutationEvent, data: ProjectData) {
-    if ((await this.checkGitHead()) || !this.canPush) return;
-    if (await gitCheckoutPending(this.storage.root)) return;
+  async commitCommand(command: ProjectCommand, data: ProjectData) {
+    this.assertWritable();
+    if (
+      (await this.checkGitHead()) ||
+      (await gitCheckoutPending(this.storage.root))
+    )
+      throw new Error('Git is updating this project.');
+    const paths = command.files.map(({ path }) =>
+      relative(this.storage.root, path).split(sep).join('/'),
+    );
+    const projected = await this.storage.materializedHashes(paths);
+    for (const [index, path] of paths.entries()) {
+      const expected = projected.get(path);
+      const file = command.files[index];
+      const info = await fileInfo(file.path);
+      if (
+        info &&
+        (!info.isFile() || (await computeFileSha256(file.path)) !== expected)
+      ) {
+        throw new Error(`Project file changed outside Ziegel: ${path}`);
+      }
+    }
     const versions: Versions = new Map([
       [this.meta, this.meta.versionVector()],
     ]);
     try {
-      await this.ingestMutation(event, data, versions);
+      await this.ingestCommand(command, data, versions);
     } catch (error) {
       this.rollback(versions);
       throw error;
@@ -862,15 +863,23 @@ export class LocalSyncSession {
     }
   }
 
-  private async ingestMutation(
-    event: ProjectMutationEvent,
+  private async ingestCommand(
+    command: ProjectCommand,
     data: ProjectData,
     versions: Versions,
   ) {
+    const { mutations } = command;
     const previous = this.managerData ?? projectMetadata(this.meta).project;
     const manifest = new ManifestEditor(this.meta);
     const paths = new Set<string>();
-    const writtenText = new Map<string, string>();
+    const files = new Map(command.files.map((file) => [file.path, file]));
+    const fileContent = async (path: string) => {
+      const absolute = await syncPath(this.storage.root, path);
+      const file = files.get(absolute);
+      if (typeof file?.content === 'string') return file.content;
+      if (file?.content) return new TextDecoder().decode(file.content);
+      return readFile(file?.staged ?? absolute, 'utf8');
+    };
 
     const text = async (
       path: string,
@@ -885,117 +894,125 @@ export class LocalSyncSession {
       if (edit) edit(doc);
       else applyTextDiffToLoroText(doc.text, content);
       paths.add(path);
-      writtenText.set(path, content);
     };
     const asset = async (path: string) => {
       const absolute = await syncPath(this.storage.root, path);
-      const blob = await this.cacheBlob(path, absolute);
+      const file = files.get(absolute);
+      let blob: Awaited<ReturnType<LocalSyncSession['cacheBlob']>>;
+      if (file?.content instanceof Uint8Array) {
+        const sha256 = hashContent(file.content);
+        const destination = await this.storage.blobPath(sha256);
+        await atomicWrite(destination, file.content);
+        blob = { sha256, size: file.content.byteLength };
+      } else {
+        blob = await this.cacheBlob(path, file?.staged ?? absolute);
+      }
       manifest.ensure(path, 'blob', blob.sha256, blob.size);
       paths.add(path);
     };
-    switch (event.type) {
-      case 'note:imageImported':
-        await asset(event.path);
-        break;
-      case 'note:written':
-      case 'typst:fileWritten':
-        await text(event.path, event.content);
-        if (event.type === 'note:written' && event.assetPath)
-          await asset(event.assetPath);
-        if (event.type === 'note:written' && event.collectionIds)
-          manifest.noteMemberships(
-            event.path,
-            previous.noteCollectionIds[event.path] ?? [],
-            event.collectionIds,
-          );
-        break;
-      case 'highlight:upserted':
-      case 'highlight:deleted': {
-        if (!event.notePath || event.noteContent === undefined) break;
-        const noteContent = event.noteContent;
-        const source = data.sources.find((item) => item.id === event.sourceId);
-        await text(
-          event.notePath,
-          noteContent,
-          !event.noteCreated && source
-            ? (doc) => {
-                if (event.type === 'highlight:upserted')
-                  spliceHighlightInTextDoc(doc, source, event.highlight, {
-                    onlyIfPresent: !event.created,
-                    insertionOrder: event.insertionOrder,
-                  });
-                else removeHighlightInTextDoc(doc, event.highlightId);
-                // Link updates and templates can be combined into the same disk write.
-                applyTextDiffToLoroText(doc.text, noteContent);
-              }
-            : undefined,
-        );
-        break;
-      }
-      case 'source:upserted':
-        if (event.noteUpdated) {
-          await text(event.noteUpdated.path, event.noteUpdated.content);
-          for (const path of event.noteUpdated.assetPaths ?? [])
-            await asset(path);
-        }
-        break;
-      case 'note:moved':
-      case 'typst:entryMoved':
-        manifest.move(event.path, event.newPath);
-        for (const entry of projectMetadata(this.meta).entries)
-          if (
-            entry.path === event.newPath ||
-            entry.path.startsWith(`${event.newPath}/`)
-          )
-            paths.add(entry.path);
-        if (event.type === 'note:moved') {
-          await text(event.newPath, event.content);
-        } else if (
-          event.kind === 'typst' &&
-          manifest.get(event.newPath)?.kind !== 'text'
-        ) {
-          await text(
-            event.newPath,
-            await readFile(
-              await syncPath(this.storage.root, event.newPath),
-              'utf8',
-            ),
-          );
-        } else if (
-          event.kind === 'asset' &&
-          manifest.get(event.newPath)?.kind !== 'blob'
-        ) {
-          await asset(event.newPath);
-        }
-        break;
-      case 'note:deleted':
-      case 'typst:entryDeleted':
-        manifest.remove(event.path);
-        break;
-      case 'typst:folderCreated':
-        manifest.ensure(event.path, 'folder');
-        break;
-      case 'typst:filesImported':
-        for (const { path, kind } of event.items) {
-          if (kind === 'asset') await asset(path);
-          else
-            await text(
-              path,
-              await readFile(await syncPath(this.storage.root, path), 'utf8'),
+    for (const event of mutations)
+      switch (event.type) {
+        case 'note:imageImported':
+          await asset(event.path);
+          break;
+        case 'note:written':
+        case 'typst:fileWritten':
+          await text(event.path, event.content);
+          if (event.type === 'note:written' && event.assetPath)
+            await asset(event.assetPath);
+          if (event.type === 'note:written' && event.collectionIds)
+            manifest.noteMemberships(
+              event.path,
+              previous.noteCollectionIds[event.path] ?? [],
+              event.collectionIds,
             );
+          break;
+        case 'highlight:upserted':
+        case 'highlight:deleted': {
+          if (!event.notePath || event.noteContent === undefined) break;
+          const noteContent = event.noteContent;
+          const source = data.sources.find(
+            (item) => item.id === event.sourceId,
+          );
+          await text(
+            event.notePath,
+            noteContent,
+            !event.noteCreated && source
+              ? (doc) => {
+                  if (event.type === 'highlight:upserted')
+                    spliceHighlightInTextDoc(doc, source, event.highlight, {
+                      onlyIfPresent: !event.created,
+                      insertionOrder: event.insertionOrder,
+                    });
+                  else removeHighlightInTextDoc(doc, event.highlightId);
+                  // Link updates and templates can be combined into the same disk write.
+                  applyTextDiffToLoroText(doc.text, noteContent);
+                }
+              : undefined,
+          );
+          break;
         }
-        break;
-      case 'project:bulkImported':
-        for (const note of event.notes) {
-          await text(note.path, note.content);
-        }
-        break;
-    }
-    const { sources: oldSourceData, ...oldProject } = previous;
-    const { sources: newSourceData, ...newProject } = data;
-    if (!isDeepStrictEqual(oldProject, newProject)) {
+        case 'source:upserted':
+          if (event.noteUpdated) {
+            await text(event.noteUpdated.path, event.noteUpdated.content);
+            for (const path of event.noteUpdated.assetPaths ?? [])
+              await asset(path);
+          }
+          break;
+        case 'note:moved':
+        case 'typst:entryMoved':
+          manifest.move(event.path, event.newPath);
+          for (const entry of projectMetadata(this.meta).entries)
+            if (
+              entry.path === event.newPath ||
+              entry.path.startsWith(`${event.newPath}/`)
+            )
+              paths.add(entry.path);
+          if (event.type === 'note:moved') {
+            await text(event.newPath, event.content);
+          } else if (
+            event.kind === 'typst' &&
+            manifest.get(event.newPath)?.kind !== 'text'
+          ) {
+            await text(event.newPath, await fileContent(event.path));
+          } else if (
+            event.kind === 'asset' &&
+            manifest.get(event.newPath)?.kind !== 'blob'
+          ) {
+            const blob = await this.cacheBlob(
+              event.path,
+              await syncPath(this.storage.root, event.path),
+            );
+            manifest.ensure(event.newPath, 'blob', blob.sha256, blob.size);
+            paths.add(event.newPath);
+          }
+          break;
+        case 'note:deleted':
+        case 'typst:entryDeleted':
+          manifest.remove(event.path);
+          break;
+        case 'typst:folderCreated':
+          manifest.ensure(event.path, 'folder');
+          break;
+        case 'typst:filesImported':
+          for (const { path, kind } of event.items) {
+            if (kind === 'asset') await asset(path);
+            else await text(path, await fileContent(path));
+          }
+          break;
+        case 'project:bulkImported':
+        case 'source:merged':
+          for (const note of event.notes) {
+            await text(note.path, note.content);
+          }
+          break;
+      }
+    const { sources: _oldSources, ...oldProject } = previous;
+    const { sources: _sources, ...newProject } = data;
+    if (command.metadataChanged) {
+      const event = mutations.find((event) => event?.type === 'note:moved');
       if (
-        event.type === 'note:moved' &&
+        event?.type === 'note:moved' &&
         oldProject.noteCollectionIds[event.path]
       ) {
         const { [event.path]: moved, ...memberships } =
@@ -1010,75 +1027,76 @@ export class LocalSyncSession {
     }
     // Moving a note carries its memberships with the document. A newly
     // created linked note may arrive after its source's commit event.
-    const oldSources = new Map(
-      oldSourceData.map((source) => [source.id, source]),
-    );
-    const liveAttachments = new Set(
-      newSourceData.map((source) => source.attachment?.path),
-    );
-    const previousAttachments = new Set(
-      oldSourceData.map((source) => source.attachment?.path),
-    );
-    if (event.type === 'source:deleted')
-      previousAttachments.add(event.removedAttachmentPath);
-    for (const path of previousAttachments) {
-      if (path && !liveAttachments.has(path)) manifest.remove(path);
-    }
-    if (
-      event.type === 'source:deleted' &&
-      event.removedNotePath &&
-      !newSourceData.some((source) => source.notePath === event.removedNotePath)
-    ) {
-      manifest.remove(event.removedNotePath);
-    }
-    for (const source of newSourceData) {
-      const old = oldSources.get(source.id);
-      const attachment = source.attachment;
-      if (
-        attachment &&
-        (!isDeepStrictEqual(old?.attachment, attachment) ||
-          (event.type === 'source:upserted' && event.source.id === source.id))
-      ) {
-        const entry = manifest.get(attachment.path);
+    const sourceIds = new Set([
+      ...command.deletedSourceIds,
+      ...command.upsertedSources.map(({ id }) => id),
+    ]);
+    if (sourceIds.size) {
+      const old = command.previousSources;
+      for (const sourceId of command.deletedSourceIds)
+        diffSource(this.meta, manifest, old.get(sourceId), undefined);
+      for (const source of command.upsertedSources) {
+        const previous = old.get(source.id);
+        const attachment = source.attachment;
         if (
-          (entry?.kind !== 'blob' || entry.blobId !== attachment.sha256) &&
-          (
-            await fileInfo(await syncPath(this.storage.root, attachment.path))
-          )?.isFile()
+          attachment &&
+          !isDeepStrictEqual(previous?.attachment, attachment)
         ) {
-          await asset(attachment.path);
+          const absolute = await syncPath(this.storage.root, attachment.path);
+          if (
+            files.get(absolute)?.staged ||
+            (await fileInfo(absolute))?.isFile()
+          )
+            await asset(attachment.path);
         }
-      }
-    }
-    for (const source of newSourceData) {
-      const old = oldSources.get(source.id);
-      const attachment = source.attachment;
-      oldSources.delete(source.id);
-      if (!isDeepStrictEqual(old, source)) {
-        diffSource(this.meta, manifest, old, source);
-        const path = sourceFilePath(source.id);
-        if (path) paths.add(path);
-        paths.add(REFERENCES_FILE_PATH);
-      } else if (
-        (source.notePath && paths.has(source.notePath)) ||
-        (attachment && paths.has(attachment.path))
-      ) {
+        diffSource(this.meta, manifest, previous, source);
         manifest.sourceLinks(source);
       }
+      for (const file of command.files) {
+        if (file.content !== undefined || file.staged) continue;
+        const path = relative(this.storage.root, file.path)
+          .split(sep)
+          .join('/');
+        if (path.startsWith('sources/')) manifest.remove(path);
+        if (
+          path.startsWith('notes/') &&
+          mutations.some(
+            (event) =>
+              event.type === 'source:deleted' && event.removedNotePath === path,
+          )
+        )
+          manifest.remove(path);
+      }
     }
-    for (const old of oldSources.values())
-      diffSource(this.meta, manifest, old, undefined);
-    if (oldSources.size) paths.add(REFERENCES_FILE_PATH);
     await this.recordTextPeerAuthors(versions);
-    if (!(await this.confirmGitState(versions, paths))) return;
+    if (
+      (await this.checkGitHead()) ||
+      (await gitCheckoutPending(this.storage.root))
+    )
+      throw new Error('Git is updating this project.');
     const textDeltas = this.collectTextDeltas(versions);
-    const expected = this.localWriteHashes(paths, data, writtenText);
-    const changed = await this.persist(versions, expected);
+    const changed = await this.persist(versions);
     for (const version of versions.values()) version.free();
     versions.clear();
-    if (changed) this.emitTextDeltas(textDeltas);
-    this.managerData = structuredClone(data);
-    if (changed || expected.size) await this.project();
+    this.managerData = data;
+    if (changed) {
+      // The durable projection intents survive a failed filesystem installation.
+      try {
+        await this.project();
+        if (this.projector.needsRetry)
+          this.watcher?.retry(
+            await this.storage.dirtyPaths().then((dirty) => dirty.keys()),
+          );
+      } catch (error) {
+        this.watcher?.retry(paths);
+        console.warn('Ziegel could not finish sync projection:', error);
+      }
+      try {
+        this.emitTextDeltas(textDeltas);
+      } catch (error) {
+        console.warn('Ziegel sync listener:', error);
+      }
+    }
   }
 
   private collectTextDeltas(versions: Versions) {
@@ -1110,48 +1128,6 @@ export class LocalSyncSession {
     }
   }
 
-  private localWriteHashes(
-    paths: ReadonlySet<string>,
-    data: ProjectData,
-    texts: ReadonlyMap<string, string>,
-  ) {
-    const hashes = new Map<string, ProjectionBaseline>();
-    const { sources, ...metadata } = data;
-    const sourceByPath = new Map(
-      sources.map((source) => [sourceFilePath(source.id), source]),
-    );
-    const blobs = new Map(
-      projectMetadata(this.meta).entries.flatMap((entry) =>
-        'blobId' in entry ? [[entry.path, entry.blobId] as const] : [],
-      ),
-    );
-    for (const path of paths) {
-      const source = sourceByPath.get(path);
-      const content =
-        texts.get(path) ??
-        (source
-          ? canonicalJson(source)
-          : path === PROJECT_FILE_PATH
-            ? canonicalJson(metadata)
-            : path === REFERENCES_FILE_PATH
-              ? generateBibtex(sources)
-              : undefined);
-      const hash =
-        content === undefined ? blobs.get(path) : hashContent(content);
-      if (hash) {
-        const docId = texts.has(path) ? this.findTextDocId(path) : undefined;
-        const doc = docId ? this.texts.get(docId) : undefined;
-        hashes.set(path, {
-          hash,
-          text: doc
-            ? { docId: doc.docId, frontiers: doc.loro.frontiers() }
-            : undefined,
-        });
-      }
-    }
-    return hashes;
-  }
-
   async applyRemoteMetaUpdate(
     manager: ProjectManager,
     payload: Uint8Array,
@@ -1165,7 +1141,7 @@ export class LocalSyncSession {
     docId: string,
     payload: Uint8Array,
     current?: () => boolean,
-    onDelta?: (delta: Uint8Array) => void,
+    onDelta?: (_delta: Uint8Array) => void,
   ) {
     if (docId === META_DOC_ID) throw new Error('Expected a text document ID');
     return this.applyRemote(manager, docId, payload, current, onDelta);
@@ -1176,7 +1152,7 @@ export class LocalSyncSession {
     docId: string,
     payload: Uint8Array,
     current?: () => boolean,
-    onDelta?: (delta: Uint8Array) => void,
+    onDelta?: (_delta: Uint8Array) => void,
   ) {
     await manager.applySyncProjection(this.projectId, async ({ path }) => {
       if (current?.() === false || path !== this.storage.root) return;
@@ -1189,7 +1165,7 @@ export class LocalSyncSession {
     docId: string,
     payload?: Uint8Array,
     frame?: ReplicaCommit,
-    onDelta?: (delta: Uint8Array) => void,
+    onDelta?: (_delta: Uint8Array) => void,
   ): Promise<ReplicaCursor> {
     const doc =
       docId === META_DOC_ID ? this.meta : await this.text(docId, true);
@@ -1279,8 +1255,13 @@ export class LocalSyncSession {
     } finally {
       before.free();
     }
-    if (entries.length)
-      this.emit({ type: 'outbox-changed', projectId: this.projectId });
+    if (entries.length) {
+      try {
+        this.emit({ type: 'outbox-changed', projectId: this.projectId });
+      } catch (error) {
+        console.warn('Ziegel sync listener:', error);
+      }
+    }
     if (delta) {
       if (onDelta) onDelta(delta);
       else
@@ -1479,11 +1460,7 @@ export class LocalSyncSession {
       await mkdir(dirname(destination), { recursive: true });
       try {
         await this.storage.blobPath(sha256);
-        await copyFile(
-          await syncPath(this.storage.root, path),
-          temporary,
-          COPYFILE_EXCL,
-        );
+        await copyFile(absolute, temporary, COPYFILE_EXCL);
         if ((await computeFileSha256(temporary)) !== sha256)
           throw new Error(`Blob changed during ingestion: ${path}`);
         await rename(temporary, await this.storage.blobPath(sha256));
@@ -1584,11 +1561,6 @@ export class LocalSyncSession {
         !isDeepStrictEqual(before.project, next.project)
       )
         mark(PROJECT_FILE_PATH, META_DOC_ID);
-      if (
-        !before ||
-        !isDeepStrictEqual(before.project.sources, next.project.sources)
-      )
-        mark(REFERENCES_FILE_PATH, META_DOC_ID);
     }
     for (const entry of next.entries) {
       if (entry.kind === 'text' && changedDocs.has(entry.docId)) {
@@ -1665,8 +1637,13 @@ export class LocalSyncSession {
       this.rollback(versions);
       throw error;
     }
-    if (entries.length)
-      this.emit({ type: 'outbox-changed', projectId: this.projectId });
+    if (entries.length) {
+      try {
+        this.emit({ type: 'outbox-changed', projectId: this.projectId });
+      } catch (error) {
+        console.warn('Ziegel sync listener:', error);
+      }
+    }
     return documents.size > 0;
   }
 

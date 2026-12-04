@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
   cp,
@@ -625,7 +625,7 @@ test('missing references.bib does not erase offline note edits, empty text files
   expect(await active().exportTextSnapshot(emptyDocId as string)).toBeDefined();
 
   await manager.closeProject();
-  await rm(join(root, 'references.bib'));
+  await rm(join(root, 'references.bib'), { force: true });
   await writeFile(
     join(root, notePath),
     '# Custom Note\n\nOffline edit preserved.\n',
@@ -634,9 +634,7 @@ test('missing references.bib does not erase offline note edits, empty text files
   expect(await readFile(join(root, notePath), 'utf8')).toContain(
     'Offline edit preserved.',
   );
-  expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
-    source.citekey,
-  );
+  expect(await manager.deriveBibliography()).toContain(source.citekey);
   expect(await readFile(join(root, 'typst/empty.typ'), 'utf8')).toBe('');
 });
 
@@ -1077,3 +1075,112 @@ test('commits Wire v2 cursor and dirty intent together, and preserves the cursor
   expect(recovered?.recoverySnapshot).toEqual(recovered?.snapshot);
   from.free();
 });
+
+test('a rejected linked SQLite commit leaves disk, the project revision, and in-memory state unchanged', async () => {
+  await enable();
+  const note = await manager.createNote('notes/authority.md', '# Before');
+  const before = await manager.getActiveProject();
+  const changed: string[] = [];
+  const stop = manager.addListener({
+    onProjectChange: (event) => changed.push(event.kind),
+  });
+  const failure = spyOn(active().storage, 'commit').mockImplementationOnce(
+    async () => {
+      throw new Error('SQLite write failed');
+    },
+  );
+  try {
+    await expect(manager.writeNote(note.path, '# Rejected')).rejects.toThrow(
+      'SQLite write failed',
+    );
+    expect(await readFile(join(root, note.path), 'utf8')).toBe('# Before');
+    expect(await manager.getActiveProject()).toEqual(before);
+    expect(changed).toEqual([]);
+    await manager.writeNote(note.path, '# Retried');
+    expect(await readFile(join(root, note.path), 'utf8')).toBe('# Retried');
+    expect(changed).toEqual(['delta']);
+  } finally {
+    failure.mockRestore();
+    stop();
+  }
+});
+
+for (const linked of [false, true]) {
+  test(`merges source metadata, highlights, collections, and note content (${linked ? 'synced' : 'plain'})`, async () => {
+    if (linked) await enable();
+    const collection = await manager.addCollection({
+      name: 'Merged collection',
+    });
+    const pdf = join(scratch, 'merge.pdf');
+    await writeFile(pdf, '%PDF-1.7\n');
+    const target = await manager.addSource({
+      title: 'Preferred title',
+      doi: '10.1234/merge',
+    });
+    const duplicate = await manager.addSource({
+      title: 'Duplicate title',
+      doi: '10.1234/merge',
+      authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
+      abstract: 'Merged abstract',
+      collectionIds: [collection.id],
+      localFilePath: pdf,
+    });
+    const primary = await manager.ensureLinkedNote(target.id);
+    await manager.writeNote(primary.path, '# Primary\n\nPrimary note body.');
+    const secondary = await manager.ensureLinkedNote(duplicate.id);
+    await manager.writeNote(
+      secondary.path,
+      '# Secondary\n\nSecondary note body.',
+    );
+    const highlight = await manager.addHighlight(duplicate.id, {
+      anchor: {
+        kind: 'pdf',
+        page: 1,
+        rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
+      },
+      attachmentSha256: duplicate.attachment?.sha256 ?? '',
+      text: 'Preserved quotation',
+      color: 'amber',
+    });
+    expect(await manager.findDuplicates()).toContainEqual([
+      target.id,
+      duplicate.id,
+    ]);
+
+    const merged = await manager.mergeSources(target.id, duplicate.id);
+    expect(merged).toMatchObject({
+      id: target.id,
+      title: target.title,
+      abstract: duplicate.abstract,
+      authors: duplicate.authors,
+      collectionIds: [collection.id],
+      attachment: duplicate.attachment,
+      highlights: [{ ...highlight, sourceId: target.id }],
+      notePath: primary.path,
+    });
+    expect(await manager.readNote(primary.path)).toContain(
+      'Primary note body.',
+    );
+    expect(await manager.readNote(primary.path)).toContain(
+      'Secondary note body.',
+    );
+    expect(await manager.readNote(primary.path)).toContain(
+      'Preserved quotation',
+    );
+    expect(await manager.readNote(secondary.path)).toContain(
+      'Secondary note body.',
+    );
+
+    await manager.closeProject();
+    const reopened = await manager.openProject(root);
+    expect(reopened.project.sources).toEqual([merged]);
+    expect(
+      reopened.notes.find(({ path }) => path === secondary.path)?.sourceId,
+    ).toBeUndefined();
+    await expect(
+      readFile(join(root, `.ziegel/sources/${duplicate.id}.json`)),
+    ).rejects.toThrow('ENOENT');
+    if (linked)
+      expect(projectMetadata(active().meta).project.sources).toEqual([merged]);
+  });
+}

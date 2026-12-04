@@ -15,7 +15,7 @@ import type {
   EmbeddingsAvailability,
   EmbeddingsHardwareCheck,
   EmbeddingsIndexStatus,
-  ProjectUpdatedEvent,
+  ProjectChangeEvent,
   SemanticVectorSearchHit,
   SemanticVectorSearchRequest,
 } from '../shared/ipc';
@@ -238,7 +238,7 @@ export class EmbeddingIndexService {
     );
     this.checkHardware = options.checkHardware ?? checkEmbeddingsHardware;
     this.unsubscribeProjects = options.projects.addListener({
-      onProjectUpdated: (event, updatedPdfHashes) => {
+      onProjectChange: (event, updatedPdfHashes) => {
         this.handleProjectUpdated(event, updatedPdfHashes);
       },
     });
@@ -622,7 +622,7 @@ export class EmbeddingIndexService {
   }
 
   private handleProjectUpdated(
-    event: ProjectUpdatedEvent,
+    event: ProjectChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ): void {
     if (this.disposed) return;
@@ -631,35 +631,39 @@ export class EmbeddingIndexService {
       this.emitStatus();
       return;
     }
-    if (event.projectId !== event.activeProjectId || !event.snapshot) return;
-
-    const { path, project: snapshot } = event.snapshot;
+    if (event.projectId !== event.activeProjectId) return;
     const session = this.session;
     const project = session.project;
-    if (project?.projectId !== event.projectId || project.path !== path) {
+    const snapshot = event.snapshot;
+    if (
+      snapshot &&
+      (project?.projectId !== event.projectId || project.path !== snapshot.path)
+    ) {
       this.startProject(
         this.replaceSession(
-          this.createProject(event.projectId, path, snapshot.sources),
+          this.createProject(
+            event.projectId,
+            snapshot.path,
+            snapshot.project.sources,
+          ),
         ),
       );
       return;
     }
-
-    const previous = project.sources;
-    project.sources = new Map(
-      snapshot.sources.map((source) => [source.id, source]),
-    );
-    for (const id of previous.keys()) {
-      if (project.sources.has(id)) continue;
+    if (!project || project.projectId !== event.projectId) return;
+    for (const id of event.deletedSourceIds ?? []) {
+      project.sources.delete(id);
       this.invalidateSource(session, project, id);
       session.queue.delete(id);
       this.trackTask(
-        commitSourceEmbedding(path, id, null, null).catch(() => {}),
+        commitSourceEmbedding(project.path, id, null, null).catch(() => {}),
       );
       session.pruneAfterDrain = true;
     }
-    for (const source of project.sources.values()) {
-      const before = previous.get(source.id);
+    if (!event.upsertedSources?.length) return;
+    for (const source of event.upsertedSources) {
+      const before = project.sources.get(source.id);
+      project.sources.set(source.id, source);
       const beforePdf =
         before?.attachment?.kind === 'pdf' ? before.attachment : undefined;
       const nextPdf =

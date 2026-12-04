@@ -10,6 +10,7 @@ import {
   type TypstFileSummary,
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
+import { analyzeTypstFile } from '../renderer/src/lib/prose';
 import type { ProjectSnapshot, SetupState } from '../shared/ipc';
 import { noteLinkSummary } from '../shared/note-links';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
@@ -871,6 +872,7 @@ export function buildTypstSummaries(
       path,
       name: path.split('/').at(-1) ?? path,
       updatedAt: state.updatedAtByTypst[path] ?? NOW,
+      ...analyzeTypstFile(path, state.typstContents[path]),
     }));
 }
 

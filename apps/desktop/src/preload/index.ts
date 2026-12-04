@@ -145,6 +145,8 @@ const ziegel: ZiegelApi = {
     delete: request('noteCollections', 'delete'),
   },
   sources: {
+    merge: request('sources', 'merge'),
+    findDuplicates: request('sources', 'findDuplicates'),
     copyFromProject: request('sources', 'copyFromProject'),
     add: request('sources', 'add'),
     addReference: request('sources', 'addReference'),
@@ -212,6 +214,7 @@ const ziegel: ZiegelApi = {
     reveal: request('notes', 'reveal'),
   },
   typst: {
+    bibliography: request('typst', 'bibliography'),
     list: request('typst', 'list'),
     read: request('typst', 'read'),
     readAsset: request('typst', 'readAsset'),
@@ -293,6 +296,7 @@ const ziegel: ZiegelApi = {
     removeWord: request('spellcheck', 'removeWord'),
   },
   import: {
+    cancelInspection: request('import', 'cancelInspection'),
     detectZotero: request('import', 'detectZotero'),
     pickZoteroDir: request('import', 'pickZoteroDir'),
     pickZoteroAttachmentDir: request('import', 'pickZoteroAttachmentDir'),

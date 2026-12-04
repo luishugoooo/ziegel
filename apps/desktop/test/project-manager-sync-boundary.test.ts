@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProjectMutationEvent } from '../src/main/project-events';
 import { ProjectManager } from '../src/main/project-manager';
-import type { NoteUpdatedEvent, ProjectUpdatedEvent } from '../src/shared/ipc';
+import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
 
 let scratch: string;
 let root: string;
 let registryDir: string;
 let manager: ProjectManager;
 let mutations: ProjectMutationEvent[];
-let projectEvents: ProjectUpdatedEvent[];
+let projectEvents: ProjectChangeEvent[];
 let noteEvents: NoteUpdatedEvent[];
 
 beforeEach(async () => {
@@ -23,7 +23,7 @@ beforeEach(async () => {
   noteEvents = [];
   manager = new ProjectManager({
     registryDir,
-    onProjectUpdated: (event) => projectEvents.push(event),
+    onProjectChange: (event) => projectEvents.push(event),
     onNoteUpdated: (event) => noteEvents.push(event),
   });
   manager.addMutationObserver({
@@ -114,9 +114,7 @@ test('separates local mutation events from sync-originated projections and enfor
 
   expect(mutations).toHaveLength(mutationCountBefore);
   expect(projectEvents.at(-1)?.origin).toBe('sync');
-  expect(projectEvents.at(-1)?.snapshot?.project.meta.name).toBe(
-    'Renamed Remotely',
-  );
+  expect(projectEvents.at(-1)?.metadata?.meta.name).toBe('Renamed Remotely');
   expect(noteEvents.at(-1)).toEqual({
     projectId,
     path: 'notes/ideas.md',
@@ -158,10 +156,10 @@ test('supports external watcher handoff via setExternalWatcherManaged and notify
     ]),
   });
 
-  expect(projectEvents.at(-1)?.snapshot?.typstFiles).toMatchObject([
+  expect(projectEvents.at(-1)?.typstEntries?.typstFiles).toMatchObject([
     { path: 'typst/external.typ', name: 'external' },
   ]);
-  expect(projectEvents.at(-1)?.snapshot?.typstAssets).toEqual([]);
+  expect(projectEvents.at(-1)?.typstEntries?.typstAssets).toEqual([]);
   manager.setExternalWatcherManaged(false);
 });
 
@@ -238,7 +236,5 @@ test('applySyncProjection skips redundant PROJECT_UPDATED events when projection
   changed.meta.name = 'Actually Changed';
   await manager.applySyncProjection(projectId, { data: changed });
   expect(projectEvents).toHaveLength(1);
-  expect(projectEvents[0]?.snapshot?.project.meta.name).toBe(
-    'Actually Changed',
-  );
+  expect(projectEvents[0]?.metadata?.meta.name).toBe('Actually Changed');
 });

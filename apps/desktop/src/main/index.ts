@@ -433,9 +433,12 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow?.webContents.send(PDF_FETCH_STATUS, event),
         onSourceUpgraded: (event) =>
           mainWindow?.webContents.send(SOURCE_UPGRADED, event),
-        onProjectUpdated: (event) => {
+        onProjectChange: (event) => {
           if (quitting) return;
-          if (event.projectId === event.activeProjectId) {
+          if (
+            event.kind === 'closed' ||
+            event.projectId === event.activeProjectId
+          ) {
             windowSession.setProject(event.activeProjectId);
           }
           if (!event.activeProjectId) lsp.stop();

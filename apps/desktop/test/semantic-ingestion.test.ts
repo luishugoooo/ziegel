@@ -197,9 +197,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
       publisher: 'Ziegel Press',
     },
   });
-  expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
-    'Ziegel Press',
-  );
+  expect(await projects.deriveBibliography()).toContain('Ziegel Press');
   const markdown = await projects.readNote(note);
   expect(markdown).toContain('# My edited title');
   expect(markdown).toContain(`2026 · @${source.citekey}`);
@@ -515,7 +513,7 @@ test.each([
         attachment,
       },
     });
-    const bibliography = await readFile(join(root, 'references.bib'), 'utf8');
+    const bibliography = await projects.deriveBibliography();
     expect(bibliography).toContain(`{${expectedKey},`);
     expect(bibliography).not.toContain(`{${citekey},`);
   },

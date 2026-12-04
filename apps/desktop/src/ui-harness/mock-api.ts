@@ -10,6 +10,7 @@ import {
   createEmptyEnrichmentCache,
   createSourceNoteTemplate,
   detectDuplicateOrPreprint,
+  generateBibtex,
   generateCitekey,
   type HighlightInsertionOrder,
   type ImportedReferenceEntry,
@@ -1105,6 +1106,10 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
 
     sources: {
+      merge: async () => {
+        throw new Error('Source merge requires a project backend.');
+      },
+      findDuplicates: async () => [],
       copyFromProject: (input) =>
         withLatency('sources.copyFromProject', () => {
           const current = requireProject();
@@ -2327,6 +2332,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
 
     typst: {
+      bibliography: async () =>
+        generateBibtex(requireProject().project.sources),
       list: () =>
         withLatency('typst.list', () => buildTypstSummaries(requireProject())),
 
@@ -2860,6 +2867,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     },
 
     import: {
+      cancelInspection: async () => {},
       detectZotero: () =>
         withLatency('import.detectZotero', (): ZoteroDetectionResult => {
           const inspection = mockZoteroInspection();

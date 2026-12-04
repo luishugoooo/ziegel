@@ -107,7 +107,14 @@
     stopProgress?.();
     stopProgress = undefined;
   }
-  onDestroy(clearProgress);
+  function cancelInspection(id?: string) {
+    if (id) void window.ziegel.import.cancelInspection(id).catch(() => {});
+  }
+
+  onDestroy(() => {
+    clearProgress();
+    if (!importing) cancelInspection(inspection?.sessionId);
+  });
 
   function libHasStandalone(lib: ZoteroInspectedLibrary, allowUnfiledOrCols: boolean): boolean {
     return (
@@ -118,6 +125,7 @@
   }
 
   function applyInspection(next: ZoteroLibraryInspection | null) {
+    if (inspection?.sessionId !== next?.sessionId) cancelInspection(inspection?.sessionId);
     inspection = next;
     selectedProfileDir = next?.installation.dataDir ?? '';
     collectionQuery = '';
@@ -141,7 +149,10 @@
     error = '';
     try {
       const { list, result, emptyError } = await action();
-      if (current !== session || !open) return;
+      if (current !== session || !open) {
+        cancelInspection(result?.sessionId);
+        return;
+      }
       if (list) installations = list;
       if (result) {
         if (!installations.some((i) => i.dataDir === result.installation.dataDir)) {
@@ -194,6 +205,7 @@
       });
     } else if (!isOpen && wasOpen) {
       wasOpen = false;
+      untrack(() => { if (!importing) applyInspection(null); });
       session++;
       clearProgress();
     }
@@ -219,7 +231,7 @@
       try {
         return { result: await window.ziegel.import.inspectZoteroDir(dataDir) };
       } catch (failure) {
-        inspection = null;
+        applyInspection(null);
         throw failure;
       }
     });
@@ -461,6 +473,7 @@
 
     const request: ZoteroImportRequest = {
       jobId,
+      sessionId: inspection.sessionId,
       dataDir: inspection.installation.dataDir,
       mode,
       ...(targetProjectId ? { targetProjectId } : {}),
@@ -490,7 +503,10 @@
       }
       if (current === session && open) summary = result;
     } catch (failure) {
-      if (current === session && open) error = errorMessage(failure);
+      if (current === session && open) {
+        applyInspection(null);
+        error = errorMessage(failure);
+      }
       void workbench.refreshRecents();
     } finally {
       clearProgress();

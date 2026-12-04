@@ -47,11 +47,13 @@ import {
   resolveZoteroDir,
 } from './zotero/zotero-discovery';
 import {
+  createZoteroSnapshot,
   inspectZoteroLibrary,
   readZoteroSelection,
   type ZoteroRawNote,
   type ZoteroReadItem,
   type ZoteroReadLibrary,
+  type ZoteroSnapshot,
 } from './zotero/zotero-reader';
 
 export type {
@@ -153,6 +155,7 @@ function toBulkSourceInput(
 
   return {
     fields: item.source,
+    originKey: `zotero-item:${item.libraryId}:${item.key}`,
     citekey: item.source.citekey,
     createdAt: item.createdAt,
     collectionKeys: mapKeys(item.collectionIds, collectionKeyById),
@@ -544,6 +547,13 @@ async function readBoundedUtf8File(
 export class LibraryImportService {
   private readonly activeJobs = new Map<string, AbortController>();
   private readonly activePromises = new Set<Promise<unknown>>();
+  private readonly zoteroSessions = new Map<
+    string,
+    {
+      snapshot: ZoteroSnapshot;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private inspectionChain: Promise<void> = Promise.resolve();
   private disposed = false;
 
@@ -603,6 +613,9 @@ export class LibraryImportService {
   async dispose(timeoutMs = 5000): Promise<void> {
     this.disposed = true;
     this.cancelAll();
+    await Promise.allSettled(
+      [...this.zoteroSessions.keys()].map((id) => this.cancelInspection(id)),
+    );
     if (!this.activePromises.size) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -617,15 +630,49 @@ export class LibraryImportService {
     }
   }
 
+  async cancelInspection(sessionId: string): Promise<void> {
+    await this.takeSnapshot(sessionId)?.close();
+  }
+
+  private takeSnapshot(sessionId: string) {
+    const session = this.zoteroSessions.get(sessionId);
+    if (!session) return;
+    this.zoteroSessions.delete(sessionId);
+    clearTimeout(session.timer);
+    return session.snapshot;
+  }
+
+  private async inspect(
+    installation: ZoteroInstallation,
+  ): Promise<ZoteroLibraryInspection> {
+    if (this.disposed) throw new Error('Import service is shutting down.');
+    const snapshot = await createZoteroSnapshot(installation);
+    try {
+      const result = await inspectZoteroLibrary(installation, snapshot);
+      if (this.disposed) throw new Error('Import service is shutting down.');
+      const sessionId = randomUUID();
+      const timer = setTimeout(
+        () => {
+          void this.cancelInspection(sessionId).catch(console.warn);
+        },
+        30 * 60 * 1000,
+      );
+      timer.unref();
+      this.zoteroSessions.set(sessionId, { snapshot, timer });
+      return { ...result, sessionId };
+    } catch (error) {
+      await snapshot.close();
+      throw error;
+    }
+  }
+
   detectZotero(): Promise<ZoteroDetectionResult> {
     return this.serializeInspection(async () => {
       const installations = await discoverZoteroInstallations();
       if (!installations.length) return { installations: [], inspection: null };
       const preferred =
         installations.find((item) => item.isDefault) ?? installations[0];
-      const inspection = await inspectZoteroLibrary(preferred).catch(
-        () => null,
-      );
+      const inspection = await this.inspect(preferred).catch(() => null);
       return { installations, inspection };
     });
   }
@@ -635,7 +682,7 @@ export class LibraryImportService {
     baseAttachmentPath?: string,
   ): Promise<ZoteroLibraryInspection> {
     return this.serializeInspection(async () =>
-      inspectZoteroLibrary(
+      this.inspect(
         await resolveZoteroDir(selectedPath, { baseAttachmentPath }),
       ),
     );
@@ -658,9 +705,17 @@ export class LibraryImportService {
       lastEmitAt = nowMs;
       this.onProgress?.({ jobId, ...event });
     };
+    let snapshot: ZoteroSnapshot | undefined;
     const committedProjects: ZoteroImportSummary['projects'] = [];
 
     try {
+      if (request.sessionId) {
+        snapshot = this.takeSnapshot(request.sessionId);
+        if (!snapshot)
+          throw new Error(
+            'This Zotero inspection expired. Inspect the library again.',
+          );
+      }
       const initialActiveContext =
         request.mode === 'current-project'
           ? await this.projects.getActiveProjectContext()
@@ -687,25 +742,31 @@ export class LibraryImportService {
         },
         true,
       );
-      const installation = await resolveZoteroDir(request.dataDir, {
-        baseAttachmentPath: request.baseAttachmentPath,
-      });
+      const installation =
+        snapshot?.installation ??
+        (await resolveZoteroDir(request.dataDir, {
+          baseAttachmentPath: request.baseAttachmentPath,
+        }));
       if (controller.signal.aborted) throw new Error('Import cancelled.');
 
-      const read = await readZoteroSelection(installation, {
-        libraryIds: request.libraryIds,
-        collectionIdsByLibrary: request.collectionIdsByLibrary,
-        allCollections: request.allCollections,
-        includeSubcollections: request.includeSubcollections ?? true,
-        includeUnfiled: request.includeUnfiled ?? true,
-        includeAttachments: request.includeAttachments ?? true,
-        includeHighlights: request.includeHighlights ?? true,
-        includeNotes: request.includeNotes ?? true,
-        includeAutomaticTags: request.includeAutomaticTags ?? false,
-        includeStandaloneAttachments:
-          request.includeStandaloneAttachments ?? true,
-        useBetterBibtexCitekeys: request.useBetterBibtexCitekeys ?? true,
-      });
+      const read = await readZoteroSelection(
+        installation,
+        {
+          libraryIds: request.libraryIds,
+          collectionIdsByLibrary: request.collectionIdsByLibrary,
+          allCollections: request.allCollections,
+          includeSubcollections: request.includeSubcollections ?? true,
+          includeUnfiled: request.includeUnfiled ?? true,
+          includeAttachments: request.includeAttachments ?? true,
+          includeHighlights: request.includeHighlights ?? true,
+          includeNotes: request.includeNotes ?? true,
+          includeAutomaticTags: request.includeAutomaticTags ?? false,
+          includeStandaloneAttachments:
+            request.includeStandaloneAttachments ?? true,
+          useBetterBibtexCitekeys: request.useBetterBibtexCitekeys ?? true,
+        },
+        snapshot,
+      );
       if (controller.signal.aborted) throw new Error('Import cancelled.');
 
       const batches = planZoteroBatches(
@@ -889,6 +950,7 @@ export class LibraryImportService {
       );
       throw new Error(message);
     } finally {
+      await snapshot?.close();
       this.unregisterJob(jobId, controller);
     }
   }

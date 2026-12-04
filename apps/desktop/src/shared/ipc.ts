@@ -9,6 +9,7 @@ import type {
   NoteSummary,
   ProjectCitationGraph,
   ProjectData,
+  ProjectFileData,
   ProjectRegistryEntry,
   SemanticPdfIndex,
   SemanticSearchHit,
@@ -45,6 +46,7 @@ import type {
 } from '@ziegel-app/sync-protocol';
 
 export interface ProjectSnapshot {
+  revision?: number;
   project: ProjectData;
   path: string;
   notes: NoteSummary[];
@@ -70,6 +72,26 @@ export interface ProjectUpdatedEvent {
   activeProjectId: string | null;
   snapshot: ProjectSnapshot | null;
   origin?: ProjectMutationOrigin;
+}
+
+export interface ProjectChangeEvent
+  extends Omit<ProjectUpdatedEvent, 'snapshot' | 'projectId'> {
+  projectId: string;
+  revision: number;
+  kind: 'activated' | 'closed' | 'delta';
+  snapshot?: ProjectSnapshot | null;
+  upsertedSources?: SourceItem[];
+  deletedSourceIds?: string[];
+  collectionsChanged?: boolean;
+  metadata?: ProjectFileData;
+  upsertedNotes?: NoteSummary[];
+  deletedNotePaths?: string[];
+  typstChanged?: boolean;
+  typstEntries?: Pick<
+    ProjectSnapshot,
+    'typstFiles' | 'typstAssets' | 'typstFolders'
+  >;
+  renamedPaths?: Array<{ kind: 'note' | 'typst'; from: string; to: string }>;
 }
 
 export interface NoteUpdatedEvent {
@@ -609,6 +631,8 @@ export interface ZiegelApi {
     delete(id: string): Promise<void>;
   };
   sources: {
+    merge(targetId: string, duplicateId: string): Promise<SourceItem>;
+    findDuplicates(): Promise<Array<[string, string]>>;
     copyFromProject(
       input: CopySourcesFromProjectInput,
     ): Promise<CopySourcesFromProjectResult>;
@@ -728,6 +752,7 @@ export interface ZiegelApi {
     reveal(path: string): Promise<void>;
   };
   typst: {
+    bibliography(): Promise<string>;
     list(): Promise<TypstFileSummary[]>;
     read(path: string): Promise<string>;
     readAsset(path: string): Promise<Uint8Array>;
@@ -817,6 +842,7 @@ export interface ZiegelApi {
     removeWord(word: string): Promise<SpellcheckState>;
   };
   import: {
+    cancelInspection(sessionId: string): Promise<void>;
     detectZotero(): Promise<ZoteroDetectionResult>;
     pickZoteroDir(): Promise<ZoteroLibraryInspection | null>;
     pickZoteroAttachmentDir(
@@ -866,7 +892,7 @@ export interface ZiegelApi {
       listener: (event: PdfFetchStatusEvent) => void,
     ): () => void;
     onProjectUpdated(
-      listener: (event: ProjectUpdatedEvent) => void,
+      listener: (event: ProjectUpdatedEvent | ProjectChangeEvent) => void,
     ): () => void;
     onNoteUpdated(listener: (event: NoteUpdatedEvent) => void): () => void;
     onTypstDiagnostics(
@@ -1007,6 +1033,7 @@ export interface ZoteroInspectedLibrary {
 }
 
 export interface ZoteroLibraryInspection {
+  sessionId?: string;
   installation: ZoteroInstallation;
   hasBetterBibtex: boolean;
   libraries: ZoteroInspectedLibrary[];
@@ -1039,6 +1066,7 @@ export type ZoteroImportMode =
 export type ZoteroCollectionGranularity = 'top-level' | 'every';
 
 export interface ZoteroImportRequest {
+  sessionId?: string;
   jobId?: string;
   dataDir: string;
   mode: ZoteroImportMode;

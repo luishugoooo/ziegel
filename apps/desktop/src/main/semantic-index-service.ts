@@ -23,7 +23,7 @@ import type {
   ClipFigureInput,
   ClipFigureResult,
   NoscoAvailability,
-  ProjectUpdatedEvent,
+  ProjectChangeEvent,
   SemanticIndexUpdatedEvent,
 } from '../shared/ipc';
 import { NoscoError, type NoscoService } from './nosco-service';
@@ -150,7 +150,7 @@ export class SemanticIndexService {
     ) => void,
   ) {
     projects.addListener({
-      onProjectUpdated: (event, updatedPdfHashes) =>
+      onProjectChange: (event, updatedPdfHashes) =>
         this.projectUpdated(event, updatedPdfHashes),
       onNoteUpdated: ({ projectId, path, content }) => {
         const active = this.active;
@@ -191,38 +191,52 @@ export class SemanticIndexService {
   }
 
   private projectUpdated(
-    { projectId, activeProjectId, snapshot }: ProjectUpdatedEvent,
+    {
+      projectId,
+      activeProjectId,
+      snapshot,
+      upsertedSources,
+      deletedSourceIds,
+      kind,
+    }: ProjectChangeEvent,
     updatedPdfHashes?: ReadonlySet<string>,
   ) {
     if (!activeProjectId) {
       this.active = undefined;
       return;
     }
-    if (projectId !== activeProjectId || !snapshot) return;
-    const active = this.useProject({
-      projectId,
-      path: snapshot.path,
-      sources: snapshot.project.sources,
-    });
-    const previous = active.sources;
-    const next = new Map(
-      snapshot.project.sources.map((source) => [source.id, source]),
-    );
-    active.sources = next;
-
+    if (projectId !== activeProjectId) return;
+    if (snapshot && kind === 'activated') {
+      if (
+        !this.active ||
+        this.active.projectId !== projectId ||
+        this.active.path !== snapshot.path
+      ) {
+        this.useProject({
+          projectId,
+          path: snapshot.path,
+          sources: snapshot.project.sources,
+        });
+        return;
+      }
+    }
+    const active = this.active;
+    if (!active || active.projectId !== projectId) return;
     for (const sha256 of updatedPdfHashes ?? []) {
       active.pdfs.delete(sha256);
       active.readingPdfs.delete(sha256);
     }
-    let graphChanged =
-      Boolean(updatedPdfHashes?.size) || previous.size !== next.size;
-    for (const id of previous.keys()) {
-      if (next.has(id)) continue;
+    let graphChanged = Boolean(
+      updatedPdfHashes?.size || deletedSourceIds?.length,
+    );
+    for (const id of deletedSourceIds ?? []) {
+      active.sources.delete(id);
       active.searchRevision++;
       active.search?.removeSource(id);
     }
-    for (const source of next.values()) {
-      const before = previous.get(source.id);
+    for (const source of upsertedSources ?? []) {
+      const before = active.sources.get(source.id);
+      active.sources.set(source.id, source);
       if (
         !before ||
         citationFields.some(

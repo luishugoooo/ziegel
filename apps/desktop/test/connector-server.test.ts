@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConnectorServer } from '../src/main/connector-server';
 import { ProjectManager } from '../src/main/project-manager';
-import type { ProjectUpdatedEvent } from '../src/shared/ipc';
+import type { ProjectChangeEvent } from '../src/shared/ipc';
 
 let scratch: string;
 let root: string;
 let manager: ProjectManager;
 let connector: ConnectorServer;
-let projectEvents: ProjectUpdatedEvent[];
+let projectEvents: ProjectChangeEvent[];
 
 beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-connector-test-'));
@@ -20,7 +20,7 @@ beforeEach(async () => {
   manager = new ProjectManager({
     registryDir: join(scratch, 'registry'),
     allowPrivatePdfHosts: true,
-    onProjectUpdated: (event) => projectEvents.push(event),
+    onProjectChange: (event) => projectEvents.push(event),
   });
   connector = new ConnectorServer(manager, {
     port: 0,
@@ -100,12 +100,8 @@ test('reports the active project and collections and imports a source with its P
     expect(
       await readFile(join(root, body.source.attachment.path), 'utf8'),
     ).toBe(pdfBytes);
-    expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
-      'Field Notes',
-    );
-    expect(projectEvents.at(-1)?.snapshot?.project.sources[0].id).toBe(
-      body.source.id,
-    );
+    expect(await manager.deriveBibliography()).toContain('Field Notes');
+    expect(projectEvents.at(-1)?.upsertedSources?.[0].id).toBe(body.source.id);
   } finally {
     await new Promise<void>((done) => pdf.close(() => done()));
   }
@@ -127,9 +123,9 @@ test('imports into a recent project without changing the active project', async 
   });
   expect(response.status).toBe(201);
   await response.json();
-  expect(await readFile(join(root, 'references.bib'), 'utf8')).toContain(
-    'Background import',
-  );
+  expect(
+    await manager.listProjectSources(background.project.meta.id),
+  ).toMatchObject([{ title: 'Background import' }]);
   expect((await manager.getActiveProject())?.project.sources).toEqual([]);
   expect(projectEvents.at(-1)).toMatchObject({
     projectId: background.project.meta.id,

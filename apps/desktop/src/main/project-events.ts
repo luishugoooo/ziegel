@@ -1,3 +1,7 @@
+import type { FileChange } from './project-files';
+
+export type { ProjectChangeEvent } from '../shared/ipc';
+
 import type {
   Collection,
   HighlightInsertionOrder,
@@ -54,6 +58,12 @@ export type ProjectMutationPayload =
       sourceId: string;
       removedAttachmentPath?: string;
       removedNotePath?: string;
+    }
+  | {
+      type: 'source:merged';
+      targetId: string;
+      duplicateId: string;
+      notes: Array<{ path: string; content: string; created: boolean }>;
     }
   | {
       type: 'highlight:upserted';
@@ -137,12 +147,18 @@ export type ProjectMutationPayload =
 
 export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;
 
-/**
- * Observer callbacks run inside ProjectManager's serialized queue immediately
- * after disk commits (before renderer notifications). Callbacks must NOT invoke
- * queued ProjectManager methods reentrantly.
- */
+export interface ProjectCommand extends ProjectMutationBase {
+  mutations: ProjectMutationPayload[];
+  files: FileChange[];
+  upsertedSources: SourceItem[];
+  previousSources: ReadonlyMap<string, SourceItem>;
+  deletedSourceIds: string[];
+  metadataChanged: boolean;
+}
+
+/** Commit authorities run inside the project queue and cannot enter it again. */
 export interface ProjectMutationObserver {
+  commit?: (command: ProjectCommand, data: ProjectData) => Promise<boolean>;
   ensureAttachmentAvailable?: (
     projectPath: string,
     attachmentPath: string,
@@ -152,10 +168,11 @@ export interface ProjectMutationObserver {
   onProjectOpening?: (context: {
     projectId?: string;
     projectPath: string;
+    currentData?: ProjectData;
   }) =>
     | undefined
-    | { reload?: boolean; data?: ProjectData }
-    | Promise<undefined | { reload?: boolean; data?: ProjectData }>;
+    | { data?: ProjectData }
+    | Promise<undefined | { data?: ProjectData }>;
   onProjectMutation?: (
     event: ProjectMutationEvent,
     data: ProjectData,
@@ -163,6 +180,7 @@ export interface ProjectMutationObserver {
 }
 
 export interface SyncProjectionUpdate {
+  changedSourceIds?: ReadonlySet<string>;
   data?: ProjectData;
   reloadFromDisk?: boolean;
   updatedNotes?: Array<{ path: string; content: string | null }>;

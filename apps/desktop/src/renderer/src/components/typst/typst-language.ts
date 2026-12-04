@@ -1,9 +1,10 @@
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
-  ensureSyntaxTree,
-  StreamLanguage,
-  syntaxTree,
-} from '@codemirror/language';
-import { type EditorState, StateEffect, StateField } from '@codemirror/state';
+  type EditorState,
+  type Extension,
+  StateEffect,
+  StateField,
+} from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
@@ -14,8 +15,14 @@ import {
 import type { SourceItem, TypstDiagnostic } from '@ziegel/shared';
 import { authorSortKey } from '@ziegel/shared';
 
-const referenceKey = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u;
-const wordCharacter = /[\p{L}\p{N}_]/u;
+import {
+  referenceKey,
+  typstLanguage,
+  wordCharacter,
+} from '../../../../shared/typst-syntax';
+
+export { typstLanguage };
+
 const blockedTokens = new Set([
   'lineComment',
   'blockComment',
@@ -25,246 +32,6 @@ const blockedTokens = new Set([
   'url',
   'escape',
 ]);
-const keywords = new Set(
-  'let set show import include if else for in while return break continue as context and or not none auto true false'.split(
-    ' ',
-  ),
-);
-const statements = new Set(
-  'let set show import include if else for while return break continue context'.split(
-    ' ',
-  ),
-);
-
-interface Mode {
-  kind: 'markup' | 'code';
-  close?: string;
-  statement?: boolean;
-}
-
-export const typstLanguage = StreamLanguage.define({
-  startState: () => ({
-    modes: [{ kind: 'markup' }] as Mode[],
-    commentDepth: 0,
-    math: false,
-    string: false,
-    raw: 0,
-    emphasis: [] as string[],
-  }),
-  copyState: (state) => ({
-    ...state,
-    modes: state.modes.slice(),
-    emphasis: state.emphasis.slice(),
-  }),
-  mergeTokens: false,
-  token(stream, state) {
-    const plainState =
-      !state.string && !state.raw && !state.math && !state.commentDepth;
-    if (stream.sol()) {
-      state.emphasis = [];
-      if (
-        plainState &&
-        state.modes.at(-1)?.kind === 'code' &&
-        !state.modes.at(-1)?.close
-      )
-        state.modes.pop();
-    }
-    const next = stream.peek() ?? '';
-    const current = state.modes.at(-1);
-    if (
-      plainState &&
-      current?.kind === 'code' &&
-      !current.close &&
-      state.modes.at(-2)?.close === next
-    )
-      state.modes.pop();
-    const mode = state.modes.at(-1);
-    const markup = mode?.kind === 'markup';
-    const preceding = () =>
-      Array.from(
-        stream.string.slice(Math.max(0, stream.pos - 2), stream.pos),
-      ).at(-1) ?? '';
-    function backticks() {
-      const run = stream.match(/^`+/);
-      return Array.isArray(run) ? run[0].length : 0;
-    }
-    if (state.raw || (!state.string && !state.commentDepth && next === '`')) {
-      if (!state.raw) state.raw = backticks();
-      while (!stream.eol()) {
-        if (stream.peek() === '`') {
-          if (backticks() === state.raw) {
-            state.raw = 0;
-            break;
-          }
-        } else stream.next();
-      }
-      return 'monospace';
-    }
-    if (
-      state.string ||
-      ((!markup || state.math) && !state.commentDepth && stream.eat('"'))
-    ) {
-      state.string = true;
-      while (!stream.eol()) {
-        if (stream.eat('\\')) stream.next();
-        else if (stream.eat('"')) {
-          state.string = false;
-          break;
-        } else stream.next();
-      }
-      return 'string';
-    }
-    if (state.commentDepth || stream.match('/*')) {
-      if (!state.commentDepth) state.commentDepth = 1;
-      while (!stream.eol() && state.commentDepth) {
-        if (stream.match('/*')) state.commentDepth++;
-        else if (stream.match('*/')) state.commentDepth--;
-        else stream.next();
-      }
-      return 'blockComment';
-    }
-    if (stream.match(/^\\./u)) return 'escape';
-    if (stream.match(/^(?:https?|ftp):\/\/[^\s[\]<>"]*/i)) return 'url';
-    if (stream.match('//')) {
-      stream.skipToEnd();
-      return 'lineComment';
-    }
-    if (stream.eat('$')) {
-      state.math = !state.math;
-      return 'string.special';
-    }
-    if (state.math) {
-      if (!stream.match(/^[^\\$`"/]+/)) stream.next();
-      return 'string.special';
-    }
-
-    if (stream.eatSpace()) {
-      if (
-        !markup &&
-        !mode?.close &&
-        !mode?.statement &&
-        !/^\s*[.([]/.test(stream.string.slice(stream.pos))
-      )
-        state.modes.pop();
-      return null;
-    }
-    if (mode?.close === next) {
-      stream.next();
-      state.modes.pop();
-      const parent = state.modes.at(-1);
-      if (
-        parent?.kind === 'code' &&
-        !parent.close &&
-        !parent.statement &&
-        !stream.match(/^[.([]/, false)
-      )
-        state.modes.pop();
-      return 'punctuation bracket';
-    }
-    if (next === '#' && stream.eat('#')) {
-      const identifier = stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u);
-      const name = Array.isArray(identifier) ? identifier[0] : '';
-      if (
-        markup &&
-        (name || /^(?:[([{<"\d]|\.\d)/.test(stream.string.slice(stream.pos)))
-      ) {
-        state.modes.push({ kind: 'code', statement: statements.has(name) });
-      }
-      if (keywords.has(name)) return 'keyword';
-      if (name && stream.match(/^\s*[([]/, false))
-        return 'variableName.function';
-      return name ? 'variableName' : 'punctuation';
-    }
-    if (stream.match(/^<[\p{L}\p{N}_:.+/-]+>/u))
-      return markup ? 'tagName' : 'tagName atom';
-    if (
-      markup &&
-      next === '@' &&
-      !wordCharacter.test(preceding()) &&
-      preceding() !== '@'
-    ) {
-      stream.next();
-      return stream.match(referenceKey) ? 'labelName' : null;
-    }
-
-    if (!markup) {
-      if (next === '(' || next === '{' || next === '[') {
-        stream.next();
-        state.modes.push({
-          kind: next === '[' ? 'markup' : 'code',
-          close: next === '(' ? ')' : next === '{' ? '}' : ']',
-        });
-        return next === '(' &&
-          /[\p{L}\p{N}_-]\s*$/u.test(stream.string.slice(0, stream.start))
-          ? 'punctuation operator'
-          : 'punctuation bracket';
-      }
-      if (
-        stream.match(
-          /^(?:0x[\da-fA-F]+|0o[0-7]+|0b[01]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:pt|mm|cm|in|em|deg|rad|fr|%)?)/,
-        )
-      )
-        return 'number';
-      const identifier = stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u);
-      if (Array.isArray(identifier)) {
-        if (keywords.has(identifier[0])) return 'keyword';
-        if (stream.match(/^\s*[([]/, false)) return 'variableName.function';
-        return 'variableName';
-      }
-      if (next === ';' && !mode?.close) state.modes.pop();
-    } else {
-      if (next === '[' && mode?.close === ']') {
-        stream.next();
-        state.modes.push({ kind: 'markup', close: ']' });
-        return 'punctuation bracket';
-      }
-      if (
-        next === '=' &&
-        /^\s*$/.test(stream.string.slice(0, stream.pos)) &&
-        stream.match(/^=+(?=\s)/)
-      )
-        return 'heading';
-      if (next === '*' || next === '_') {
-        const before = preceding();
-        const after = stream.string.charAt(stream.pos + 1);
-        const closing =
-          state.emphasis.at(-1) === next &&
-          /\S/.test(before) &&
-          (next === '*' || !wordCharacter.test(after));
-        if (closing) {
-          stream.next();
-          return state.emphasis.pop() === '*' ? 'strong' : 'emphasis';
-        }
-        const end = next === '*' ? /\S\*/u : /\S_(?![\p{L}\p{N}_])/u;
-        if (
-          /\S/.test(after) &&
-          after !== next &&
-          (next === '*' || !wordCharacter.test(before)) &&
-          end.test(stream.string.slice(stream.pos + 1))
-        ) {
-          state.emphasis.push(next);
-          stream.next();
-          return next === '*' ? 'strong' : 'emphasis';
-        }
-      }
-    }
-    if (
-      !stream.match(/^[{}()[\],:;=<>+*/-]/) &&
-      !stream.match(/^[\p{L}\p{N}]+/u)
-    )
-      stream.next();
-    return (
-      state.emphasis
-        .map((marker) => (marker === '*' ? 'strong' : 'emphasis'))
-        .join(' ') ||
-      (/^[{}()[\],:;=<>+*/-]$/.test(stream.current()) ? 'punctuation' : null)
-    );
-  },
-  languageData: {
-    commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
-  },
-});
-
 interface TypstContext {
   file: string;
   diagnostics: TypstDiagnostic[];
@@ -431,7 +198,11 @@ const decorations = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-export const typstExtensions = [typstLanguage, typstContext, decorations];
+export const typstExtensions: Extension = [
+  typstLanguage,
+  typstContext,
+  decorations,
+];
 
 export function unresolvedReference(
   state: EditorState,
