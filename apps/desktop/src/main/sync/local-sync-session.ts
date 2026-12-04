@@ -1594,7 +1594,6 @@ export class LocalSyncSession {
 
   private async save(doc: SyncDoc) {
     await this.storage.saveDocument(this.projectId, doc.docId, {
-      epoch: 0,
       seq: 0,
       snapshot: doc.exportSnapshot(),
     });

@@ -138,7 +138,7 @@
   }
 
   let availability = $state<NoscoAvailability | null>(null);
-  let noscoSettings = $state.raw<NoscoSettings>({});
+  let noscoSettings = $state.raw<NoscoSettings>({ noscoSource: 'managed' });
   let locationsOpen = $state(false);
   let checkingPdf = $state(false);
   let installingNosco = $state(false);
@@ -307,7 +307,7 @@
   }
 
   async function updatePdfEngine(
-    action: 'check' | 'binary' | 'models' | 'reset',
+    action: 'check' | 'binary' | 'models' | 'managed' | 'external' | 'reset',
   ) {
     if (checkingPdf || installingNosco) return;
     checkingPdf = true;
@@ -328,10 +328,9 @@
       } else {
         let settings: NoscoSettings;
         if (action === 'reset') {
-          settings = {
-            noscoBinaryPath: undefined,
-            noscoModelsPath: undefined,
-          };
+          settings = { noscoSource: 'external' };
+        } else if (action === 'managed' || action === 'external') {
+          settings = { noscoSource: action };
         } else {
           const path = await (action === 'binary'
             ? api.pickBinary()
@@ -339,6 +338,7 @@
           if (!path) return;
           settings = {
             ...noscoSettings,
+            noscoSource: 'external',
             [action === 'binary' ? 'noscoBinaryPath' : 'noscoModelsPath']: path,
           };
         }
@@ -667,7 +667,7 @@
                         : availability?.available
                           ? ['Nosco', availability.version].filter(Boolean).join(' ') +
                             (availability.modelMode === 'header' ? ' · Header only' : '')
-                          : 'Not found · Fallback active'}
+                          : availability?.canInspect ? 'Inspection only' : 'Unavailable'}
                   </span>
                   {#if !installingNosco && needsNoscoInstall}
                     <Button
@@ -691,54 +691,59 @@
               <details bind:open={locationsOpen} class="text-xs text-muted-foreground">
                 <summary class="w-fit cursor-pointer rounded-sm">Locations</summary>
                 <div class="mt-2 grid gap-2 pl-3">
-                  {#each [
-                    {
-                      key: 'binary' as const,
-                      label: 'Binary',
-                      path: noscoSettings.noscoBinaryPath ?? availability?.binaryPath,
-                    },
-                    {
-                      key: 'models' as const,
-                      label: 'Models folder',
-                      path: noscoSettings.noscoModelsPath ?? availability?.modelsPath,
-                    },
-                  ] as location (location.key)}
-                    <div class="flex items-center justify-between gap-2">
-                      <div class="min-w-0">
-                        <div>{location.label}</div>
-                        <div class="wrap-break-word font-mono text-2xs">
-                          {location.path ?? 'Automatic'}
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        disabled={checkingPdf || installingNosco}
-                        aria-label={`Browse for ${location.label.toLowerCase()}`}
-                        onclick={() => void updatePdfEngine(location.key)}
-                      >
-                        Browse…
-                      </Button>
-                    </div>
-                  {/each}
-                  <div class="flex items-center justify-end gap-1.5">
-                    {#if availability?.managed}
-                      <Button
-                        size="sm"
-                        disabled={checkingPdf || installingNosco}
-                        aria-label="Remove managed Nosco"
-                        onclick={() => void uninstallNosco()}
-                      >
-                        Remove
-                      </Button>
-                    {/if}
-                    <Button
-                      size="sm"
+                  <label class="flex items-center justify-between gap-2">
+                    <span>Source</span>
+                    <select class="rounded-md border bg-background px-2 py-1 text-foreground"
+                      value={noscoSettings.noscoSource}
                       disabled={checkingPdf || installingNosco}
-                      onclick={() => void updatePdfEngine('reset')}
-                    >
-                      Reset
+                      onchange={(event) => void updatePdfEngine(event.currentTarget.value === 'managed' ? 'managed' : 'external')}>
+                      <option value="managed">Managed</option>
+                      <option value="external">External</option>
+                    </select>
+                  </label>
+                  {#if noscoSettings.noscoSource === 'external'}
+                    {#each [
+                      {
+                        key: 'binary' as const,
+                        label: 'Binary',
+                        path: noscoSettings.noscoBinaryPath ?? availability?.binaryPath,
+                      },
+                      {
+                        key: 'models' as const,
+                        label: 'Models folder',
+                        path: noscoSettings.noscoModelsPath ?? availability?.modelsPath,
+                      },
+                    ] as location (location.key)}
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div>{location.label}</div>
+                          <div class="wrap-break-word font-mono text-2xs">
+                            {location.path ?? 'Automatic'}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={checkingPdf || installingNosco}
+                          aria-label={`Browse for ${location.label.toLowerCase()}`}
+                          onclick={() => void updatePdfEngine(location.key)}
+                        >
+                          Browse…
+                        </Button>
+                      </div>
+                    {/each}
+                    <Button size="sm" class="justify-self-end"
+                      disabled={checkingPdf || installingNosco}
+                      onclick={() => void updatePdfEngine('reset')}>
+                      Reset locations
                     </Button>
-                  </div>
+                  {:else if availability?.source === 'managed' && availability.binaryFound}
+                    <Button size="sm" class="justify-self-end"
+                      disabled={checkingPdf || installingNosco}
+                      aria-label="Remove managed Nosco"
+                      onclick={() => void uninstallNosco()}>
+                      Remove
+                    </Button>
+                  {/if}
                 </div>
               </details>
               {#if pdfError}

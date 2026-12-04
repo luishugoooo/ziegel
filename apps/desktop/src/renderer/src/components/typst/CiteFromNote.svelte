@@ -1,10 +1,10 @@
 <script lang="ts">
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
-  import { onDestroy, tick } from 'svelte';
+  import { tick } from 'svelte';
   import { isMac } from '../../lib/platform';
   import { byline } from '../notes/note-markdown';
-  import { cachedPdfPageLabels, cachePdfPageLabels, readPdfPageLabels } from '../pdf/pdf-document';
+  import { workbench } from '../../lib/stores/workbench.svelte';
   import { pdfPageLabel } from '../pdf/pdf-model';
   import Input from '../ui/Input.svelte';
   import { formatHighlightCitation, formatQuote, noteExcerpts } from './quote-note';
@@ -36,7 +36,6 @@
     { action: 'inline', label: 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt ↵' },
     { action: 'block', label: 'Block quote', keys: 'Shift+Enter', shortcut: '⇧↵' },
   ] as const;
-  const readingLabels = new Map<string, ReturnType<typeof readPdfPageLabels>>();
 
   let scoped = $state<string | undefined>();
   let selectedSource = $derived(sources.find((candidate) => candidate.id === scoped));
@@ -52,7 +51,6 @@
   let excerpts = $state<ReturnType<typeof noteExcerpts>>([]);
   let loading = $state(false);
   let failed = $state(false);
-  let pendingInsertion = $state.raw<Row>();
   let input = $state<HTMLInputElement | null>(null);
   let list = $state<HTMLDivElement>();
   let options = $derived.by((): Row[] => {
@@ -75,23 +73,13 @@
   let selectedPage = $derived(selected?.highlight && highlightPage(selected.highlight));
   let preview = $derived.by(() => {
     if (!selected?.highlight || !selected.source) return;
-    const sha = attachmentSha(selected);
-    const labels = cachedPdfPageLabels(sha);
-    if (sha && labels === undefined) return;
+    const labels = pageLabels(selected);
     const label = selectedPage === undefined ? undefined : pdfPageLabel(selectedPage, labels);
     return formatHighlightCitation(selected.source, selected.highlight, label);
   });
 
-  onDestroy(() => { pendingInsertion = undefined; });
   $effect(() => { scoped = source?.id; });
   $effect(() => { input?.focus(); });
-  $effect(() => {
-    if (selectedPage === undefined || !selected?.source) return;
-    const sha = attachmentSha(selected);
-    if (sha && cachedPdfPageLabels(sha) === undefined) {
-      void loadPageLabels(selected.source.id, sha);
-    }
-  });
   $effect(() => {
     active = Math.min(active, Math.max(0, options.length - 1));
   });
@@ -110,7 +98,6 @@
   });
 
   function reset() {
-    pendingInsertion = undefined;
     filter = '';
     active = 0;
     list?.scrollTo({ top: 0 });
@@ -124,42 +111,21 @@
     reset();
   }
 
-  function attachmentSha(row: Row) {
-    const attachment = row.source?.attachment;
-    if (attachment?.kind === 'pdf' && row.highlight?.attachmentSha256 === attachment.sha256) {
-      return attachment.sha256;
-    }
+  function pageLabels(row: Row) {
+    if (!row.source) return;
+    const { attachment } = row.source;
+    if (attachment?.kind !== 'pdf' || row.highlight?.attachmentSha256 !== attachment.sha256) return;
+    const index = workbench.semanticIndices[row.source.id];
+    return attachment.pageLabels ?? (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined);
   }
 
-  function loadPageLabels(sourceId: string, sha: string) {
-    const pending = readingLabels.get(sha);
-    if (pending) return pending;
-    const request = readPdfPageLabels(sourceId).then((labels) => {
-      const current = sources.find((candidate) => candidate.id === sourceId);
-      if (current?.attachment?.sha256 !== sha) return;
-      if (labels !== undefined) cachePdfPageLabels(sha, labels);
-      return labels;
-    }).catch(() => undefined).finally(() => readingLabels.delete(sha));
-    readingLabels.set(sha, request);
-    return request;
-  }
-
-  async function choose(row = selected, action: HighlightAction = 'cite') {
-    if (!row || pendingInsertion) return;
+  function choose(row = selected, action: HighlightAction = 'cite') {
+    if (!row) return;
     if (row.insertion) onInsert(row.insertion);
     else if (row.highlight && row.source) {
       const { highlight, source } = row;
       const page = highlightPage(highlight);
-      const sha = attachmentSha(row);
-      let labels = cachedPdfPageLabels(sha);
-      if (page !== undefined && sha && labels === undefined) {
-        pendingInsertion = row;
-        labels = await loadPageLabels(source.id, sha);
-        if (pendingInsertion !== row) return;
-        pendingInsertion = undefined;
-        const current = sources.find((candidate) => candidate.id === source.id);
-        if (current?.attachment?.sha256 !== sha) return;
-      }
+      const labels = pageLabels(row);
       const label = page === undefined ? undefined : pdfPageLabel(page, labels);
       onInsert(action === 'cite'
         ? formatHighlightCitation(source, highlight, label)
@@ -227,8 +193,7 @@
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
       {@const page = row.highlight && highlightPage(row.highlight)}
-      {@const sha = attachmentSha(row)}
-      {@const labels = cachedPdfPageLabels(sha)}
+      {@const labels = pageLabels(row)}
       {@const detail = [row.detail, row.highlight?.section].filter(Boolean).join(' · ')}
       <button type="button" class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent" aria-pressed={row.note ? undefined : active === index} class:bg-accent={row.note && active === index} data-selected={active === index ? '' : undefined} data-note-row onfocus={() => { active = index; }} onclick={() => { active = index; if (row.note) choose(row); }}>
         {#if row.highlight}
@@ -242,7 +207,7 @@
           {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
         </span>
         {#if page !== undefined}
-          <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">{sha && labels === undefined ? `PDF page ${page}` : `p. ${pdfPageLabel(page, labels)}`}</span>
+          <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">p. {pdfPageLabel(page, labels)}</span>
         {/if}
       </button>
     {:else}
@@ -256,7 +221,7 @@
     <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Insert actions">
       {#if tab === 'Highlights'}
         {#each highlightActions as { action, label, keys, shortcut } (action)}
-          <button type="button" class="insert-action" class:primary={action === 'cite'} aria-keyshortcuts={keys} disabled={!selected || !!pendingInsertion} onclick={() => choose(selected, action)}>
+          <button type="button" class="insert-action" class:primary={action === 'cite'} aria-keyshortcuts={keys} disabled={!selected} onclick={() => choose(selected, action)}>
             {action === 'cite' && selected && selectedPage === undefined ? 'Cite source' : label}
             <kbd aria-hidden="true">{shortcut}</kbd>
           </button>
@@ -267,9 +232,7 @@
         </button>
       {/if}
     </div>
-    {#if pendingInsertion}
-      <div class="px-1 pt-1 text-2xs text-muted-foreground" role="status">Reading page labels…</div>
-    {:else if preview}
+    {#if preview}
       <div class="flex items-baseline gap-2 px-1 pt-1 text-2xs text-muted-foreground">
         <span>Preview</span>
         <code class="truncate text-foreground" title={preview}>{preview}</code>

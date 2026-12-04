@@ -138,9 +138,10 @@ test('stores documents under injective paths and preserves ordered outbox across
   await Promise.all(
     ids.map((id, seq) =>
       storage.saveDocument('p', id, {
-        epoch: 3,
+        historyGeneration: 'gen-3',
         seq,
         snapshot: Uint8Array.of(seq),
+        recoverySnapshot: Uint8Array.of(seq, 255),
       }),
     ),
   );
@@ -159,11 +160,12 @@ test('stores documents under injective paths and preserves ordered outbox across
   );
   for (const [seq, id] of ids.entries()) {
     const record = await reopened.loadDocument('p', id);
-    expect([record?.epoch, record?.seq, ...(record?.snapshot ?? [])]).toEqual([
-      3,
-      seq,
-      seq,
-    ]);
+    expect([
+      record?.historyGeneration,
+      record?.seq,
+      ...(record?.snapshot ?? []),
+    ]).toEqual(['gen-3', seq, seq]);
+    expect(record?.recoverySnapshot).toEqual(Uint8Array.of(seq, 255));
   }
   await reopened.removeOutbox('p', '2');
   expect((await reopened.listOutbox('p')).map(({ docId }) => docId)).toEqual(

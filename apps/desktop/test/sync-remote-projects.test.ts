@@ -121,7 +121,15 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
         );
       }
       if (url.pathname === '/v1/auth/me' && request.method === 'GET') {
-        return Response.json(currentUser);
+        return Response.json({
+          ...currentUser,
+          billing: {
+            enabled: false,
+            entitled: true,
+            status: 'none',
+            hasCustomer: false,
+          },
+        });
       }
       if (
         supportPatchMe &&
@@ -212,6 +220,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
           createdAt: now,
           updatedAt: now,
           encryption: 'none',
+          syncAvailability: 'active',
         };
         projects.set(project.id, project);
         return Response.json(project);
@@ -266,8 +275,7 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             projectId: client.projectId,
             wireVersion: WIRE_PROTOCOL_VERSION,
             loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
-            encryption: 'none',
-            epoch: 0,
+            historyGeneration: 'test-generation',
             role: project?.role ?? 'owner',
             serverTime: Date.now(),
             limits: {
@@ -282,8 +290,6 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             if (update.seq > frame.afterSeq) {
               send({
                 type: 'update',
-                encryption: 'none',
-                epoch: 0,
                 docId: frame.docId,
                 seq: update.seq,
                 clientOpId: update.clientOpId,
@@ -311,8 +317,6 @@ function startMockSyncServer(options?: { supportPatchMe?: boolean }) {
             updates.push(record);
             const broadcast = encodeFrame({
               type: 'update',
-              encryption: 'none',
-              epoch: 0,
               docId: frame.docId,
               seq: record.seq,
               clientOpId: record.clientOpId,
@@ -555,6 +559,19 @@ describe('remote synced project discovery & opening across devices', () => {
             user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
           });
         }
+        if (req.method === 'GET' && url.pathname === '/v1/auth/me') {
+          return Response.json({
+            id: 'u-slow',
+            email: 'slow@example.com',
+            name: 'slow',
+            billing: {
+              enabled: false,
+              entitled: true,
+              status: 'none',
+              hasCustomer: false,
+            },
+          });
+        }
         if (req.method === 'PATCH' && url.pathname === '/v1/auth/me') {
           await slow.promise;
           return Response.json({
@@ -637,6 +654,19 @@ describe('remote synced project discovery & opening across devices', () => {
             token: 'slow-token',
             expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
             user: { id: 'u-slow', email: 'slow@example.com', name: 'slow' },
+          });
+        }
+        if (req.method === 'GET' && url.pathname === '/v1/auth/me') {
+          return Response.json({
+            id: 'u-slow',
+            email: 'slow@example.com',
+            name: 'slow',
+            billing: {
+              enabled: false,
+              entitled: true,
+              status: 'none',
+              hasCustomer: false,
+            },
           });
         }
         if (req.method === 'POST' && url.pathname === '/v1/auth/email/verify') {

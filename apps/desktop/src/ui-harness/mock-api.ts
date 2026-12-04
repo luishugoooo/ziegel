@@ -329,8 +329,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
   let startupBehavior: 'reopen' | 'welcome' = 'reopen';
   const projectsDirDefault = '/harness/projects';
   let noscoSettings: NoscoSettings = {
-    noscoBinaryPath: '/harness/bin/nosco',
-    noscoModelsPath: '/harness/models/nosco',
+    noscoSource: seed.setupState.nosco?.source ?? 'managed',
   };
   let noscoAvailability: NoscoAvailability = seed.setupState.nosco ?? {
     available: true,
@@ -340,9 +339,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
     binaryPath: '/harness/bin/nosco',
     modelsPath: '/harness/models/nosco',
     modelMode: 'full',
-    managed: true,
-    managedBinary: true,
-    managedModels: true,
+    source: 'managed',
+    canInspect: true,
   };
   let setupCompleted = seed.setupState.completed;
   let embeddingsAvailability: EmbeddingsAvailability = {
@@ -1566,7 +1564,16 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
         ),
       configure: (settings) =>
         withLatency('semantic.configure', () => {
-          noscoSettings = { ...noscoSettings, ...settings };
+          noscoSettings =
+            settings.noscoSource === 'external'
+              ? settings
+              : { noscoSource: 'managed' };
+          noscoAvailability = {
+            ...noscoAvailability,
+            source: noscoSettings.noscoSource,
+          };
+          for (const listener of listeners.noscoAvailabilityUpdated)
+            listener(structuredClone(noscoAvailability));
           return structuredClone(noscoAvailability);
         }),
       pickBinary: () =>
@@ -2676,6 +2683,7 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
               embeddingsAvailability,
             ) as ToolchainInstallResultMap[T];
           }
+          noscoSettings = { noscoSource: 'managed' };
           noscoAvailability = {
             available: true,
             binaryFound: true,
@@ -2684,9 +2692,8 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             binaryPath: '/harness/bin/nosco',
             modelsPath: '/harness/models/nosco',
             modelMode: 'full',
-            managed: true,
-            managedBinary: true,
-            managedModels: true,
+            source: 'managed',
+            canInspect: true,
           };
           for (const listener of listeners.toolchainProgress) {
             listener({ tool, stage: 'done', message: 'Installed' });
@@ -2723,12 +2730,13 @@ export function createZiegelHarness(options: InstallHarnessOptions = {}): {
             }
             return;
           }
+          if (noscoSettings.noscoSource === 'external') return;
           noscoAvailability = {
             available: false,
             binaryFound: false,
             modelsFound: false,
             modelMode: 'none',
-            managed: true,
+            source: 'managed',
           };
           for (const listener of listeners.noscoAvailabilityUpdated) {
             listener(structuredClone(noscoAvailability));

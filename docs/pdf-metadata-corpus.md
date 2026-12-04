@@ -10,6 +10,6 @@ NOSCO_BIN=/path/to/nosco NOSCO_MODELS=/path/to/models \
   bun apps/desktop/scripts/evaluate-pdf-metadata.mjs /tmp/ziegel-pdf-corpus
 ```
 
-The evaluator downloads missing PDFs and prints JSON with the extracted fields and per-field matches. It uses the same local extraction path as desktop PDF import. Set `ZIEGEL_CORPUS_PDFJS_ONLY=1` to exercise the PDF.js path on its own or `ZIEGEL_CORPUS_ONLINE=1` to score provider consolidation too. Provider responses can change between runs.
+The evaluator downloads missing PDFs and prints JSON with the extracted fields and per-field matches. It uses the same local extraction path as desktop PDF import. Use a Nosco v2 executable on PATH or set `NOSCO_BIN` to its path. Set `ZIEGEL_CORPUS_ONLINE=1` to score provider consolidation too. Provider responses can change between runs.
 
 Pass a second argument to use an existing corpus manifest with the same entry format. The scores flag imperfect cases for comparison, including the historical papers where a title, venue, or date can be absent or damaged in the PDF text layer.

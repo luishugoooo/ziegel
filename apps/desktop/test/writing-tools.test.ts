@@ -359,7 +359,9 @@ describe('SpellcheckService', () => {
     const words = new Set<string>();
     const listeners: Array<(_event: unknown, lang: string) => void> = [];
     let failAdd = false;
-    let delayFirstList = false;
+    let pauseDictionaryRead = false;
+    const dictionaryReadStarted = Promise.withResolvers<void>();
+    const releaseDictionaryRead = Promise.withResolvers<void>();
 
     const mockSession: SpellcheckSession = {
       availableSpellCheckerLanguages: ['de-DE', 'en-GB', 'en-US', 'fr-FR'],
@@ -371,9 +373,10 @@ describe('SpellcheckService', () => {
         activeLanguages = [...langs];
       },
       listWordsInSpellCheckerDictionary: async () => {
-        if (delayFirstList) {
-          delayFirstList = false;
-          await new Promise((r) => setTimeout(r, 30));
+        if (pauseDictionaryRead) {
+          pauseDictionaryRead = false;
+          dictionaryReadStarted.resolve();
+          await releaseDictionaryRead.promise;
         }
         return Array.from(words);
       },
@@ -414,10 +417,13 @@ describe('SpellcheckService', () => {
     expect(afterLangs.activeLanguages).toEqual(['en-GB', 'fr-FR']);
 
     // Out-of-order dictionary read on earlier call cannot emit stale snapshot after newer one.
-    delayFirstList = true;
-    const p1 = service.setDocumentLanguage('de');
-    const p2 = service.setDocumentLanguage('fr');
-    const [s1, s2] = await Promise.all([p1, p2]);
+    pauseDictionaryRead = true;
+    const earlier = service.setDocumentLanguage('de');
+    await dictionaryReadStarted.promise;
+    const s2 = await service
+      .setDocumentLanguage('fr')
+      .finally(releaseDictionaryRead.resolve);
+    const s1 = await earlier;
     expect(s2.version).toBeGreaterThan(s1.version);
     expect(emitted.at(-1)?.activeLanguages).toEqual(['fr-FR']);
 

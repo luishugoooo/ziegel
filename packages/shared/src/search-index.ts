@@ -1,13 +1,13 @@
+import type { SemanticPdfIndex } from './nosco-contract.js';
 import {
   abstractSearchChunk,
   noteSearchChunk,
-  type SemanticPdfIndex,
   type SemanticSearchChunk,
   type SemanticSearchHit,
   type SemanticSearchNote,
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
-} from './nosco.js';
+} from './reader-semantics.js';
 import type { SourceItem } from './types.js';
 
 export const zoneWeights: Record<SemanticSearchHit['zone'], number> = {
@@ -298,7 +298,7 @@ export class SemanticSearchIndex {
     chunks.pdfAbstract = abstract
       ? abstract.replace(/\s+/g, ' ').trim()
       : undefined;
-    chunks.abstractPage = doc?.page_count ? 1 : undefined;
+    chunks.abstractPage = doc?.physical_page_count ? 1 : undefined;
     this.replaceAbstract(source, chunks);
     for (const id of chunks.pdf) this.removeChunk(id);
     chunks.pdf = [];

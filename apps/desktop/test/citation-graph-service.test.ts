@@ -18,13 +18,22 @@ import {
 } from '../src/renderer/src/lib/workspace-layout';
 import type { NoscoAvailability } from '../src/shared/ipc';
 
+import { noscoInspection } from './fixtures/nosco-v2';
+
 const seedDoc: NoscoDocument = {
+  schema_version: 2,
+  sampled_pages: 2,
+  failed_pages: [],
+  extraction_status: 'complete',
+  page_labels: null,
+  xmp_diagnostics: [],
   header: {
+    schema_version: 2,
     title: 'Seed Paper',
     authors: [{ first_name: 'Ada', last_name: 'Smith' }],
     doi: '10.1000/seed',
   },
-  page_count: 2,
+  physical_page_count: 2,
   body: [
     {
       title: 'Background',
@@ -37,9 +46,11 @@ const seedDoc: NoscoDocument = {
               {
                 kind: 'Bibr',
                 text: '[1]',
-                char_start: 44,
-                char_end: 47,
-                target_id: 'b0',
+                start: 44,
+                end: 47,
+                target_ids: ['b0'],
+                target_groups: [['b0']],
+                target_match: 'single',
               },
             ],
           },
@@ -49,6 +60,7 @@ const seedDoc: NoscoDocument = {
   ],
   references: [
     {
+      schema_version: 2,
       id: 'b0',
       label: '1',
       title: 'Missing Foundational Paper',
@@ -64,6 +76,7 @@ class MockNosco extends NoscoService {
     available: true,
     binaryFound: true,
     modelsFound: true,
+    source: 'external',
     modelMode: 'full',
     version: '0.4.0',
   };
@@ -72,8 +85,8 @@ class MockNosco extends NoscoService {
   async checkAvailability(): Promise<NoscoAvailability> {
     return { ...this.availability };
   }
-  async processHeader() {
-    return seedDoc.header;
+  async inspectPdf() {
+    return noscoInspection({ header: seedDoc.header });
   }
   async processFulltext() {
     if (!this.doc) throw new Error('Parse failed');
@@ -100,6 +113,7 @@ test('strictly gates visual graph and enrichment when full Nosco models are unav
     available: true,
     binaryFound: true,
     modelsFound: true,
+    source: 'external',
     modelMode: 'header',
     version: '0.4.0',
   };

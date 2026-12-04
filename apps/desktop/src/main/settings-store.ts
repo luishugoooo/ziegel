@@ -24,9 +24,20 @@ function parseSettings(raw: unknown): AppSettings {
   const settings = raw as Record<string, unknown> | null;
   const text = (value: unknown) =>
     typeof value === 'string' ? value.trim() || undefined : undefined;
+  const binary = text(settings?.noscoBinaryPath);
+  const models = text(settings?.noscoModelsPath);
+  // Retain legacy explicitly configured paths as external locations.
+  const noscoSource =
+    settings?.noscoSource === 'managed' ||
+    (settings?.noscoSource !== 'external' && !binary && !models)
+      ? 'managed'
+      : 'external';
   return {
-    noscoBinaryPath: text(settings?.noscoBinaryPath),
-    noscoModelsPath: text(settings?.noscoModelsPath),
+    noscoSource,
+    ...(noscoSource === 'external' && {
+      noscoBinaryPath: binary,
+      noscoModelsPath: models,
+    }),
     projectsDir: text(settings?.projectsDir),
     startupBehavior:
       settings?.startupBehavior === 'welcome' ? 'welcome' : undefined,
@@ -62,7 +73,7 @@ export class SettingsStore {
     try {
       return parseSettings(JSON.parse(await readFile(this.path, 'utf8')));
     } catch (error) {
-      if (isMissing(error)) return {};
+      if (isMissing(error)) return { noscoSource: 'managed' };
       throw error;
     }
   }

@@ -5,9 +5,9 @@ import {
   type Frame,
   FrameCompatibilityError,
   LORO_BINARY_FORMAT_VERSION,
+  MAX_SNAPSHOT_BYTES,
   META_DOC_ID,
   type ProjectRole,
-  SUPPORTED_ENCRYPTION_MODES,
   SUPPORTED_LORO_BINARY_FORMAT_VERSIONS,
   WIRE_PROTOCOL_VERSION,
 } from '@ziegel-app/sync-protocol';
@@ -63,8 +63,6 @@ export function validateOutboxEntry(
   encodeFrame(
     {
       type: 'update',
-      encryption: 'none',
-      epoch: 0,
       seq: 0,
       docId: entry.docId,
       clientOpId: entry.clientOpId,
@@ -74,10 +72,21 @@ export function validateOutboxEntry(
   );
 }
 
+interface SnapshotAssembly {
+  cutoffSeq: number;
+  chunkCount: number;
+  nextIndex: number;
+  writtenBytes: number;
+  bytes: Uint8Array;
+}
+
 interface Subscription {
   document: SyncDocument;
   seq: number;
   caughtUp: boolean;
+  snapshot?: SnapshotAssembly;
+  recoverySnapshot?: Uint8Array;
+  recoveryEntry?: OutboxEntry;
   dirty?: boolean;
   unsavedUpdates?: number;
 }
@@ -220,7 +229,10 @@ export class SyncClient {
         this.options.projectId,
         docId,
       );
-      if (record) document.import(record.snapshot);
+      if (record) {
+        document.import(record.snapshot);
+        if (record.recoverySnapshot) document.import(record.recoverySnapshot);
+      }
       for (const entry of await this.options.storage.listOutbox(
         this.options.projectId,
       )) {
@@ -292,7 +304,6 @@ export class SyncClient {
           type: 'hello',
           wireVersion: WIRE_PROTOCOL_VERSION,
           loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
-          supportedEncryption: [...SUPPORTED_ENCRYPTION_MODES],
           clientId: this.options.clientId,
           appVersion: this.options.appVersion,
         });
@@ -394,18 +405,30 @@ export class SyncClient {
     );
     if (this.connection !== connection) return;
     const document = makeDocument(docId);
-    const durable =
-      record?.epoch === connection.welcome?.epoch ? record : undefined;
-    if (durable) document.import(durable.snapshot);
+    const historyGeneration = connection.welcome?.historyGeneration;
+    const sameHistory = record?.historyGeneration === historyGeneration;
+    let recoverySnapshot = record?.recoverySnapshot;
+    if (record && sameHistory) document.import(record.snapshot);
+    else if (record) {
+      // Preserve the last confirmed history even if another restore interrupts recovery.
+      const recovery = makeDocument(docId);
+      recovery.import(record.snapshot);
+      if (recoverySnapshot) recovery.import(recoverySnapshot);
+      recoverySnapshot = recovery.exportSnapshot();
+    }
+    const afterSeq = sameHistory ? (record?.seq ?? 0) : 0;
     connection.subscriptions.set(docId, {
       document,
-      seq: durable?.seq ?? 0,
+      seq: afterSeq,
       caughtUp: false,
+      dirty: !!record && !sameHistory,
+      recoverySnapshot,
     });
     this.send(connection, {
       type: 'subscribe',
       docId,
-      afterSeq: durable?.seq ?? 0,
+      afterSeq,
+      historyGeneration,
     });
   }
 
@@ -420,11 +443,9 @@ export class SyncClient {
       return;
     }
     if (frame.type === 'error') {
-      if (
-        frame.code === 'incompatible_version' ||
-        frame.code === 'unsupported_encryption'
-      )
-        this.fence(frame.message);
+      if (frame.code === 'incompatible_version') this.fence(frame.message);
+      else if (frame.code === 'history_generation_mismatch')
+        this.reconnect(connection, new Error(frame.message));
       else if (frame.code === 'subscription_required') {
         this.disconnect();
         this.publish({ status: 'billing-paused', reason: frame.message });
@@ -463,6 +484,8 @@ export class SyncClient {
     }
     if (!connection.welcome) {
       if (frame.type !== 'welcome') throw new Error('Expected welcome');
+      if (!frame.historyGeneration)
+        throw new Error('Missing history generation');
       if (frame.projectId !== this.options.projectId)
         throw new Error('Unexpected project');
       if (
@@ -480,26 +503,37 @@ export class SyncClient {
       return;
     }
     switch (frame.type) {
-      case 'snapshot':
-      case 'update':
-        await this.apply(connection, frame);
+      case 'snapshot_chunk':
+        await this.receiveSnapshotChunk(connection, frame);
         break;
+      case 'update': {
+        const subscription = connection.subscriptions.get(frame.docId);
+        if (!subscription) return;
+        if (subscription.snapshot || frame.seq > subscription.seq + 1)
+          throw new Error('Document sequence gap');
+        if (frame.seq > subscription.seq)
+          await this.apply(
+            connection,
+            frame.docId,
+            subscription,
+            frame.seq,
+            frame.payload,
+          );
+        break;
+      }
       case 'catchup_done': {
         const subscription = connection.subscriptions.get(frame.docId);
         if (!subscription) return;
-        if (subscription.seq !== frame.highWaterSeq)
+        if (subscription.snapshot || subscription.seq !== frame.highWaterSeq)
           throw new Error('Catch-up sequence gap');
         let snapshot: Uint8Array | undefined;
         if (subscription.dirty) {
           snapshot = subscription.document.exportSnapshot();
-          await this.options.storage.saveDocument(
-            this.options.projectId,
+          await this.saveDocument(
+            connection,
             frame.docId,
-            {
-              seq: subscription.seq,
-              epoch: connection.welcome.epoch,
-              snapshot,
-            },
+            subscription,
+            snapshot,
           );
           if (this.connection !== connection) return;
           subscription.dirty = false;
@@ -553,44 +587,103 @@ export class SyncClient {
     return false;
   }
 
-  private async apply(
+  private async receiveSnapshotChunk(
     connection: Connection,
-    frame: Frame<'update' | 'snapshot'>,
+    frame: Frame<'snapshot_chunk'>,
   ): Promise<void> {
     const subscription = connection.subscriptions.get(frame.docId);
     if (!subscription) return;
-    if (frame.epoch !== connection.welcome?.epoch)
-      throw new Error('Unexpected document epoch');
-    const seq = frame.type === 'snapshot' ? frame.cutoffSeq : frame.seq;
-    if (seq <= subscription.seq) return;
-    if (frame.type === 'update' && seq !== subscription.seq + 1)
-      throw new Error('Document sequence gap');
-    if (frame.type === 'snapshot' && subscription.caughtUp)
-      throw new Error('Unexpected live snapshot');
-    subscription.document.import(frame.payload);
+    if (subscription.caughtUp || frame.cutoffSeq <= subscription.seq)
+      throw new Error('Unexpected snapshot');
+    let assembly = subscription.snapshot;
+    if (!assembly) {
+      if (
+        frame.chunkIndex !== 0 ||
+        frame.chunkCount < 1 ||
+        frame.chunkCount > frame.totalBytes ||
+        frame.totalBytes > MAX_SNAPSHOT_BYTES
+      )
+        throw new Error('Invalid snapshot metadata');
+      assembly = {
+        cutoffSeq: frame.cutoffSeq,
+        chunkCount: frame.chunkCount,
+        nextIndex: 0,
+        writtenBytes: 0,
+        bytes: new Uint8Array(frame.totalBytes),
+      };
+      subscription.snapshot = assembly;
+    }
+    const end = assembly.writtenBytes + frame.payload.length;
+    const last = frame.chunkIndex + 1 === assembly.chunkCount;
+    if (
+      frame.cutoffSeq !== assembly.cutoffSeq ||
+      frame.chunkCount !== assembly.chunkCount ||
+      frame.totalBytes !== assembly.bytes.length ||
+      frame.chunkIndex !== assembly.nextIndex ||
+      !frame.payload.length ||
+      end > frame.totalBytes ||
+      last !== (end === frame.totalBytes)
+    )
+      throw new Error('Invalid snapshot chunk');
+    assembly.bytes.set(frame.payload, assembly.writtenBytes);
+    assembly.writtenBytes = end;
+    assembly.nextIndex++;
+    if (last) {
+      subscription.snapshot = undefined;
+      await this.apply(
+        connection,
+        frame.docId,
+        subscription,
+        frame.cutoffSeq,
+        assembly.bytes,
+        true,
+      );
+    }
+  }
+
+  private saveDocument(
+    connection: Connection,
+    docId: string,
+    subscription: Subscription,
+    snapshot: Uint8Array,
+    seq = subscription.seq,
+  ): Promise<void> {
+    const record: DurableDocument = {
+      seq,
+      historyGeneration: connection.welcome?.historyGeneration,
+      snapshot,
+      recoverySnapshot: subscription.recoverySnapshot,
+    };
+    return this.options.storage.saveDocument(
+      this.options.projectId,
+      docId,
+      record,
+    );
+  }
+
+  private async apply(
+    connection: Connection,
+    docId: string,
+    subscription: Subscription,
+    seq: number,
+    payload: Uint8Array,
+    isSnapshot = false,
+  ): Promise<void> {
+    subscription.document.import(payload);
     // Fence before awaiting disk I/O so callbacks and sends stop immediately.
-    if (frame.docId === META_DOC_ID && subscription.caughtUp) {
+    if (docId === META_DOC_ID && subscription.caughtUp) {
       const meta = subscription.document as MetaCrdtDoc;
       if (!isSupportedAppSchema(meta.appSchemaVersion))
         this.fence('Unsupported app schema');
     }
     const shouldPersist =
-      frame.type === 'snapshot' ||
+      isSnapshot ||
       subscription.caughtUp ||
       (subscription.unsavedUpdates ?? 0) + 1 >= CATCHUP_CHECKPOINT_UPDATES;
     let snapshot: Uint8Array | undefined;
     if (shouldPersist) {
       snapshot = subscription.document.exportSnapshot();
-      const record: DurableDocument = {
-        seq,
-        epoch: frame.epoch,
-        snapshot,
-      };
-      await this.options.storage.saveDocument(
-        this.options.projectId,
-        frame.docId,
-        record,
-      );
+      await this.saveDocument(connection, docId, subscription, snapshot, seq);
       if (this.connection !== connection) return;
       subscription.dirty = false;
       subscription.unsavedUpdates = 0;
@@ -599,7 +692,7 @@ export class SyncClient {
       subscription.unsavedUpdates = (subscription.unsavedUpdates ?? 0) + 1;
     }
     subscription.seq = seq;
-    this.project(connection, frame.docId, subscription, snapshot);
+    this.project(connection, docId, subscription, snapshot);
     if (subscription.caughtUp) await this.flush(connection);
   }
 
@@ -626,8 +719,11 @@ export class SyncClient {
   private async flush(connection: Connection): Promise<void> {
     if (this.connection !== connection || this.state.status !== 'ready') return;
     for (const [id, { docId, seq }] of connection.receipts) {
-      if ((connection.subscriptions.get(docId)?.seq ?? -1) < seq) continue;
-      await this.options.storage.removeOutbox(this.options.projectId, id);
+      const subscription = connection.subscriptions.get(docId);
+      if (!subscription || subscription.seq < seq) continue;
+      if (subscription.recoveryEntry?.clientOpId === id)
+        subscription.recoveryEntry = undefined;
+      else await this.options.storage.removeOutbox(this.options.projectId, id);
       connection.receipts.delete(id);
       clearTimeout(connection.operationTimers.get(id));
       connection.operationTimers.delete(id);
@@ -708,7 +804,13 @@ export class SyncClient {
     if (!writable) return;
     // The first publication for a new project must establish its metadata.
     const meta = connection.subscriptions.get(META_DOC_ID);
+    for (const [docId, subscription] of connection.subscriptions) {
+      if (!subscription.caughtUp || !subscription.recoverySnapshot) continue;
+      if (docId !== META_DOC_ID && !meta?.seq) continue;
+      await this.sendRecovery(connection, docId, subscription);
+    }
     for (const entry of entries) {
+      if (connection.subscriptions.get(entry.docId)?.recoverySnapshot) continue;
       if ((meta?.seq ?? 0) === 0) {
         if (entry.docId !== META_DOC_ID || connection.inFlight.has(META_DOC_ID))
           continue;
@@ -721,6 +823,58 @@ export class SyncClient {
       }
       await this.sendEntry(connection, entry);
     }
+  }
+
+  private async sendRecovery(
+    connection: Connection,
+    docId: string,
+    subscription: Subscription,
+  ): Promise<void> {
+    if (connection.inFlight.has(docId) || connection.blockedDocs.has(docId))
+      return;
+    if (!subscription.recoveryEntry) {
+      const recovery = makeDocument(docId);
+      const source = subscription.recoverySnapshot;
+      if (!source) return;
+      recovery.import(source);
+      const version = subscription.document.versionVector();
+      const entry = {
+        docId,
+        clientOpId: crypto.randomUUID(),
+        payload: new Uint8Array(),
+      };
+      const frameBytes = encodeFrame({
+        type: 'update',
+        seq: 0,
+        ...entry,
+      }).length;
+      const limit =
+        Math.min(
+          connection.welcome?.limits.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES,
+          DEFAULT_MAX_FRAME_BYTES,
+        ) - frameBytes;
+      try {
+        const payload = recoveryUpdate(recovery, version.toJSON(), limit);
+        if (payload) subscription.recoveryEntry = { ...entry, payload };
+      } catch (error) {
+        connection.blockedDocs.add(docId);
+        this.options.onError?.(error);
+        return;
+      } finally {
+        version.free();
+      }
+      if (!subscription.recoveryEntry) {
+        subscription.recoverySnapshot = undefined;
+        await this.saveDocument(
+          connection,
+          docId,
+          subscription,
+          subscription.document.exportSnapshot(),
+        );
+        return;
+      }
+    }
+    await this.sendEntry(connection, subscription.recoveryEntry);
   }
 
   private async sendEntry(
@@ -738,8 +892,6 @@ export class SyncClient {
       return;
     const frame: Frame<'update'> = {
       type: 'update',
-      encryption: connection.welcome.encryption,
-      epoch: connection.welcome.epoch,
       seq: 0,
       ...entry,
     };
@@ -794,5 +946,50 @@ export class SyncClient {
         30_000,
       ),
     );
+  }
+}
+
+// A Lamport-ordered prefix keeps dependencies ahead of their dependents.
+// Split the first change if it alone exceeds the negotiated update budget.
+function recoveryUpdate(
+  source: SyncDocument,
+  known: ReadonlyMap<string, number>,
+  maxBytes: number,
+): Uint8Array | undefined {
+  const changes = [...source.loro.getAllChanges().values()]
+    .flat()
+    .map(({ peer, counter, length, lamport }) => {
+      const start = Math.max(counter, known.get(peer) ?? 0);
+      return {
+        id: { peer, counter: start },
+        len: counter + length - start,
+        lamport: lamport + start - counter,
+      };
+    })
+    .filter(({ len }) => len > 0)
+    .sort((a, b) => a.lamport - b.lamport);
+  if (!changes.length) return;
+  const exportSpans = (spans: typeof changes) =>
+    source.loro.export({ mode: 'updates-in-range', spans });
+  const first = changes[0];
+  let payload = exportSpans([first]);
+  if (payload.length > maxBytes) {
+    for (
+      let len = Math.floor(first.len / 2);
+      len >= 1;
+      len = Math.floor(len / 2)
+    ) {
+      payload = exportSpans([{ ...first, len }]);
+      if (payload.length <= maxBytes) return payload;
+    }
+    throw new Error(
+      'A recovered Loro operation exceeds the server update limit',
+    );
+  }
+  for (let count = 2; ; count *= 2) {
+    const result = exportSpans(changes.slice(0, count));
+    if (result.length > maxBytes) return payload;
+    if (count >= changes.length) return result;
+    payload = result;
   }
 }

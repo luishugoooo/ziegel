@@ -2,24 +2,16 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decodeNoscoDocument, type NoscoCallout } from '@ziegel/shared';
 import { NoscoService } from '../src/main/nosco-service';
 import { SettingsStore } from '../src/main/settings-store';
+import { buildAugmentedEnv } from '../src/main/shell-env';
+import {
+  fakeNoscoCapabilities,
+  noscoDocument,
+  noscoInspection,
+} from './fixtures/nosco-v2';
 
-const header = [
-  'header',
-  'segmentation',
-  'name-header',
-  'date',
-  'affiliation-address',
-];
-const fulltext = [
-  'name-citation',
-  'citation',
-  'reference-segmenter',
-  'fulltext',
-  'figure',
-  'table',
-];
 let dir: string;
 let binary: string;
 let models: string;
@@ -29,70 +21,85 @@ beforeEach(async () => {
   binary = join(dir, 'nosco');
   models = join(dir, 'models');
   await mkdir(models);
+  await writeFile(join(models, 'header.gcrf'), '');
   await writeFile(
     binary,
-    `#!/usr/bin/env bun
+    `#!${process.execPath}
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { decodeNoscoDocument, type NoscoCallout } from '@ziegel/shared';
 const args = process.argv.slice(2);
-if (args[0] === '--version') console.log('nosco 0.1.0');
-else console.log(JSON.stringify({ title: args.at(-1), args }));
+if (args[0] === 'capabilities') {
+  ${fakeNoscoCapabilities('0.4.0')}
+} else if (args[0] === 'inspect') {
+  console.log(JSON.stringify({ ...${JSON.stringify(noscoInspection())}, args }));
+} else if (args[0] === 'parse-citation' || args.includes('header')) {
+  console.log(JSON.stringify({ schema_version: 2, title: args.at(-1), args }));
+} else {
+  const output = args[args.indexOf('--output') + 1];
+  writeFileSync(output, JSON.stringify({
+    ...${JSON.stringify(noscoDocument(1))}, args, output,
+    header: { schema_version: 2, abstract_text: 'x'.repeat(33 * 1024 * 1024) }
+  }));
+}
 `,
     { mode: 0o755 },
   );
-  for (const name of ['lexicon.glex', ...header.map((slug) => `${slug}.gcrf`)])
-    await writeFile(join(models, name), '');
 });
 
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test('detects header, fulltext, missing models, and a missing executable', async () => {
+test('caches capabilities and supports model-free inspection with literal arguments', async () => {
   const nosco = new NoscoService({ binary, modelsDir: models });
   expect(await nosco.checkAvailability()).toMatchObject({
+    source: 'external',
     available: true,
-    binaryFound: true,
-    modelsFound: true,
+    canInspect: true,
     modelMode: 'header',
-    version: 'nosco 0.1.0',
+    version: '0.4.0',
   });
-  for (const slug of fulltext)
-    await writeFile(join(models, `${slug}.gcrf`), '');
+  await writeFile(join(models, 'fulltext.gcrf'), '');
+  expect((await nosco.checkAvailability()).modelMode).toBe('header');
+  nosco.invalidateCapabilities();
   expect((await nosco.checkAvailability()).modelMode).toBe('full');
-  expect(
-    await new NoscoService({
-      binary,
-      modelsDir: join(dir, 'missing'),
-    }).checkAvailability(),
-  ).toMatchObject({
+
+  const missingModels = new NoscoService({
+    binary,
+    modelsDir: join(dir, 'missing'),
+  });
+  expect(await missingModels.checkAvailability()).toMatchObject({
     available: false,
     binaryFound: true,
-    modelsFound: false,
+    canInspect: true,
     modelMode: 'none',
-    error: expect.stringContaining('nosco setup'),
   });
-  expect(
-    await new NoscoService({
-      binary: join(dir, 'missing'),
-      modelsDir: models,
-    }).checkAvailability(),
-  ).toMatchObject({
-    available: false,
-    binaryFound: false,
-    modelsFound: true,
-    error: expect.stringContaining('Settings'),
+  const pdf = join(dir, 'Paper with spaces.pdf');
+  expect(await missingModels.inspectPdf(pdf, { maxPages: 4 })).toMatchObject({
+    args: ['inspect', pdf, '--format', 'json', '--max-pages', '4'],
   });
+  await expect(missingModels.processFulltext(pdf)).rejects.toMatchObject({
+    category: 'models-missing',
+  });
+  await expect(
+    new NoscoService({ binary: join(dir, 'missing') }).inspectPdf(pdf),
+  ).rejects.toMatchObject({ category: 'binary-missing' });
 });
 
-test('uses settings ahead of environment paths and passes literal CLI arguments', async () => {
+test('honors explicit external settings and reads and cleans up large full-text files', async () => {
   const settings = new SettingsStore(dir);
-  await Promise.all([
-    settings.update({ noscoBinaryPath: ` ${binary} ` }),
-    settings.update({ noscoModelsPath: models }),
-  ]);
-  expect(await new SettingsStore(dir).get()).toEqual({
+  await settings.update({
+    noscoSource: 'external',
+    noscoBinaryPath: ` ${binary} `,
+    noscoModelsPath: models,
+  });
+  expect(await settings.get()).toMatchObject({
+    noscoSource: 'external',
     noscoBinaryPath: binary,
     noscoModelsPath: models,
   });
+  await writeFile(join(models, 'fulltext.gcrf'), '');
   const nosco = new NoscoService({
     getSettings: () => settings.get(),
     env: {
@@ -101,7 +108,6 @@ test('uses settings ahead of environment paths and passes literal CLI arguments'
       NOSCO_MODELS: join(dir, 'missing'),
     },
   });
-  expect((await nosco.checkAvailability()).available).toBe(true);
   const pdf = join(dir, 'Paper with spaces.pdf');
   expect(await nosco.processHeader(pdf)).toMatchObject({
     args: [
@@ -115,18 +121,25 @@ test('uses settings ahead of environment paths and passes literal CLI arguments'
       'json',
     ],
   });
-  expect(await nosco.processFulltext(pdf)).toMatchObject({
-    args: [
-      'process',
-      pdf,
-      '--models',
-      models,
-      '--mode',
-      'fulltext',
-      '--format',
-      'json',
-    ],
-  });
+  const result = await nosco.processFulltext(pdf);
+  expect(result.header.abstract_text?.length).toBe(33 * 1024 * 1024);
+  const { output, args } = result as typeof result & {
+    output: string;
+    args: string[];
+  };
+  expect(args).toEqual([
+    'process',
+    pdf,
+    '--models',
+    models,
+    '--mode',
+    'fulltext',
+    '--format',
+    'json',
+    '--output',
+    output,
+  ]);
+  expect(await Bun.file(output).exists()).toBe(false);
   expect(await nosco.parseCitation('--title with spaces')).toMatchObject({
     args: [
       'parse-citation',
@@ -138,19 +151,78 @@ test('uses settings ahead of environment paths and passes literal CLI arguments'
       '--title with spaces',
     ],
   });
-  await settings.update({ noscoBinaryPath: ' ' });
+  await settings.update({ noscoSource: 'managed' });
+  expect((await settings.get()).noscoBinaryPath).toBeUndefined();
   expect((await nosco.checkAvailability()).binaryFound).toBe(false);
 });
 
-test('recognizes an unpacked grobid-home model directory', async () => {
-  const raw = join(dir, 'grobid-home');
-  await mkdir(join(raw, 'lexicon'), { recursive: true });
-  for (const slug of [...header, ...fulltext]) {
-    const path = join(raw, 'models', slug);
-    await mkdir(path, { recursive: true });
-    await writeFile(join(path, 'model.wapiti'), '');
-  }
+test('reports incompatible versions and malformed schemas', async () => {
+  const nosco = new NoscoService({ binary });
+  await writeFile(
+    binary,
+    `#!${process.execPath}\nconsole.log('{"schema_version":1}');\n`,
+  );
+  await expect(nosco.getCapabilities()).rejects.toMatchObject({
+    category: 'schema-incompatible',
+    cause: { kind: 'version' },
+  });
+  await writeFile(
+    binary,
+    `#!${process.execPath}\nconsole.log('{"schema_version":2}');\n`,
+  );
+  await expect(nosco.getCapabilities()).rejects.toMatchObject({
+    category: 'schema-incompatible',
+    cause: { kind: 'schema' },
+  });
+});
+
+test('adds static PATH entries while preserving system precedence', () => {
   expect(
-    await new NoscoService({ binary, modelsDir: raw }).checkAvailability(),
-  ).toMatchObject({ available: true, modelMode: 'full' });
+    buildAugmentedEnv(
+      { PATH: '/system/bin', SHELL: '/missing' },
+      'linux',
+      '/home/test',
+    )
+      .PATH?.split(':')
+      .slice(0, 3),
+  ).toEqual(['/system/bin', '/home/test/.cargo/bin', '/home/test/.local/bin']);
+});
+
+test('validates nested versions and UTF-8 callout spans at the document boundary', () => {
+  const marker: NoscoCallout = {
+    kind: 'Bibr',
+    start: 2,
+    end: 5,
+    text: '[1]',
+    target_ids: ['b1'],
+    target_groups: [['b1']],
+    target_match: 'single',
+  };
+  const makeDocument = (start: number) =>
+    noscoDocument(1, {
+      body: [
+        {
+          elements: [
+            {
+              Paragraph: {
+                text: 'é[1]',
+                callouts: [{ ...marker, start }],
+              },
+            },
+          ],
+        },
+      ],
+      references: [{ schema_version: 2, id: 'b1' }],
+    });
+  const doc = makeDocument(2);
+  expect(decodeNoscoDocument(doc)).toEqual(doc);
+  expect(() => decodeNoscoDocument(makeDocument(1))).toThrow(
+    'invalid UTF-8 byte span',
+  );
+  expect(() =>
+    decodeNoscoDocument({
+      ...doc,
+      references: [{ id: 'b1', schema_version: 1 }],
+    }),
+  ).toThrow('Document.references[0].schema_version');
 });

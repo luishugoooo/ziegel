@@ -17,7 +17,7 @@ import {
 import { basename, dirname, join, resolve, sep, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import type { ToolchainId, ToolchainProgressEvent } from '../shared/ipc';
-import { detectNoscoModels, NOSCO_ALL_MODELS } from './nosco-service';
+import { NoscoService } from './nosco-service';
 import { isMissing } from './project-files';
 
 const exec = promisify(execFile);
@@ -161,11 +161,6 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
 async function isRegularFile(path: string): Promise<boolean> {
   const info = await stat(path).catch(() => undefined);
   return Boolean(info?.isFile());
-}
-
-async function isDirectory(path: string): Promise<boolean> {
-  const info = await stat(path).catch(() => undefined);
-  return Boolean(info?.isDirectory());
 }
 
 function digestMatches(actualHex: string, expectedHex: string): boolean {
@@ -319,48 +314,14 @@ export class ToolchainManager {
 
   async getInstalledNoscoBinary(): Promise<string | undefined> {
     const path = this.getNoscoBinaryPath();
-    return (await isRegularFile(path)) ? path : this.getOlderNoscoBinary();
+    if (await isRegularFile(path)) return path;
   }
 
-  private async getOlderNoscoBinary(): Promise<string | undefined> {
-    const root = join(this.toolsDir, 'nosco');
-    const entries = await readdir(root, { withFileTypes: true }).catch(
-      (error: unknown) => {
-        if (isMissing(error)) return [];
-        throw error;
-      },
-    );
-    const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
-    const versions = entries
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          /^v\d+\.\d+\.\d+$/.test(entry.name) &&
-          compareVersions(entry.name, this.manifest.noscoVersion) < 0,
-      )
-      .map((entry) => entry.name)
-      .sort((a, b) => compareVersions(b, a));
-    for (const version of versions) {
-      const path = join(root, version, basename(this.getNoscoBinaryPath()));
-      if (await isRegularFile(path)) return path;
-    }
-  }
-
-  async updateInstalledNosco(): Promise<boolean> {
-    if (!(await this.getOlderNoscoBinary())) return false;
-    if (
-      (await isRegularFile(this.getNoscoBinaryPath())) &&
-      (await detectNoscoModels(this.getNoscoModelsDir())) === 'full'
-    )
-      return false;
-    await this.install('nosco');
-    return true;
-  }
-
-  async getInstalledNoscoModelsDir(): Promise<string | undefined> {
-    const dir = this.getNoscoModelsDir();
-    if (!(await isDirectory(dir))) return undefined;
-    return (await detectNoscoModels(dir)) !== 'none' ? dir : undefined;
+  getNoscoSelection() {
+    return {
+      binary: this.getNoscoBinaryPath(),
+      models: this.getNoscoModelsDir(),
+    };
   }
 
   private getPlatformAsset(tool: ToolchainId): ToolchainAsset {
@@ -538,8 +499,19 @@ export class ToolchainManager {
     const modelsDir = this.getNoscoModelsDir();
     const binaryName = this.platform === 'win32' ? 'nosco.exe' : 'nosco';
 
+    const capabilities = (binary: string, models: string) =>
+      new NoscoService({
+        getSettings: () => ({ noscoSource: 'managed' }),
+        managed: { binary, models },
+      }).getCapabilities();
+    const hasFulltext = async (binary: string, models: string) =>
+      (await capabilities(binary, models)).operations.some(
+        ({ operation, available }) => operation === 'fulltext' && available,
+      );
+
+    const binaryPath = this.getNoscoBinaryPath();
     const binaryInstalled =
-      (await isRegularFile(this.getNoscoBinaryPath())) &&
+      (await isRegularFile(binaryPath)) &&
       (await this.hasVerifiedMarker(
         binaryDir,
         this.manifest.noscoVersion,
@@ -554,21 +526,23 @@ export class ToolchainManager {
         targetAsset: binaryAsset,
         finalDir: binaryDir,
         verifyContent: async (contentDir) => {
-          const binaryPath = join(contentDir, binaryName);
-          if (!(await isRegularFile(binaryPath))) {
+          const stagedBinary = join(contentDir, binaryName);
+          if (!(await isRegularFile(stagedBinary))) {
             throw new Error(
               `Expected Nosco binary (${binaryName}) was missing from archive.`,
             );
           }
           if (this.platform !== 'win32') {
-            await chmod(binaryPath, 0o755);
+            await chmod(stagedBinary, 0o755);
           }
+          await capabilities(stagedBinary, modelsDir);
         },
       });
     }
 
+    const fulltextAvailable = await hasFulltext(binaryPath, modelsDir);
     const modelsInstalled =
-      (await detectNoscoModels(modelsDir)) === 'full' &&
+      fulltextAvailable &&
       (await this.hasVerifiedMarker(
         modelsDir,
         this.manifest.noscoModelsVersion,
@@ -583,17 +557,10 @@ export class ToolchainManager {
         targetAsset: modelsAsset,
         finalDir: modelsDir,
         verifyContent: async (contentDir) => {
-          const expectedFiles = [
-            'lexicon.glex',
-            ...NOSCO_ALL_MODELS.map((slug) => `${slug}.gcrf`),
-          ];
-          for (const filename of expectedFiles) {
-            if (!(await isRegularFile(join(contentDir, filename)))) {
-              throw new Error(
-                `Expected Nosco model file (${filename}) was missing from archive.`,
-              );
-            }
-          }
+          if (!(await hasFulltext(binaryPath, contentDir)))
+            throw new Error(
+              'The managed Nosco model pack does not support full-text extraction.',
+            );
         },
       });
     }

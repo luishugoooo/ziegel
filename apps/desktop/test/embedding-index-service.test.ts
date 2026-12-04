@@ -68,19 +68,22 @@ function makeSource(
   };
 }
 
+import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
+
 function makePdfIndex(
   sha256: string,
   paragraphs: Array<{ section: string; text: string; page: number }>,
   abstractText?: string,
 ): SemanticPdfIndex {
-  return {
-    version: 1,
+  const pageCount = Math.max(
+    1,
+    ...paragraphs.map((paragraph) => paragraph.page),
+  );
+  return noscoIndex(
     sha256,
-    engine: 'nosco',
-    extractedAt: '2026-01-01T00:00:00.000Z',
-    document: {
-      page_count: Math.max(1, ...paragraphs.map((p) => p.page)),
+    noscoDocument(pageCount, {
       header: {
+        schema_version: 2,
         title: 'Test Paper',
         ...(abstractText ? { abstract_text: abstractText } : {}),
       },
@@ -96,8 +99,8 @@ function makePdfIndex(
           },
         ],
       })),
-    },
-  };
+    }),
+  );
 }
 
 function makeSnapshot(

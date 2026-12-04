@@ -1,12 +1,10 @@
-export const WIRE_PROTOCOL_VERSION = 1;
-export const MIN_SUPPORTED_WIRE_PROTOCOL_VERSION = 1;
+export const WIRE_PROTOCOL_VERSION = 2;
 export const LORO_BINARY_FORMAT_VERSION = 1;
 export const SUPPORTED_LORO_BINARY_FORMAT_VERSIONS = [1] as const;
 export const META_DOC_ID = 'meta';
-export const SUPPORTED_ENCRYPTION_MODES = ['none'] as const;
 export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
-export type EncryptionMode = (typeof SUPPORTED_ENCRYPTION_MODES)[number];
+export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 export type ProjectRole = 'owner' | 'editor' | 'viewer';
 
 type Fields = {
@@ -15,44 +13,39 @@ type Fields = {
   optional: string | undefined;
   bytes: Uint8Array;
   bool: boolean;
-  encryption: EncryptionMode;
-  modes: EncryptionMode[];
   role: ProjectRole;
   limits: { maxFrameBytes: number; maxBlobBytes: number };
 };
 
-// Order is part of v1. Integers are big-endian safe unsigned 64-bit values.
+// Order is part of v2. Integers are big-endian safe unsigned 64-bit values.
 // Strings and byte arrays have a big-endian uint32 byte length.
 const layouts = {
   hello: {
     wireVersion: 'u',
     loroFormatVersion: 'u',
-    supportedEncryption: 'modes',
     clientId: 's',
     appVersion: 's',
   },
   welcome: {
     wireVersion: 'u',
     loroFormatVersion: 'u',
-    encryption: 'encryption',
-    epoch: 'u',
+    historyGeneration: 's',
     role: 'role',
     projectId: 's',
     serverTime: 'u',
     limits: 'limits',
   },
-  subscribe: { docId: 's', afterSeq: 'u' },
+  subscribe: { docId: 's', afterSeq: 'u', historyGeneration: 'optional' },
   unsubscribe: { docId: 's' },
-  snapshot: {
-    encryption: 'encryption',
-    epoch: 'u',
+  snapshot_chunk: {
     docId: 's',
     cutoffSeq: 'u',
+    chunkIndex: 'u',
+    chunkCount: 'u',
+    totalBytes: 'u',
     payload: 'bytes',
   },
   update: {
-    encryption: 'encryption',
-    epoch: 'u',
     docId: 's',
     seq: 'u',
     clientOpId: 's',
@@ -142,12 +135,6 @@ export function encodeFrame(
     if (loneSurrogate.test(value)) fail('Invalid Unicode string');
     buffer(utf8.encode(value));
   };
-  const encryption = (value: unknown) => {
-    if (value !== 'none')
-      throw new FrameCompatibilityError('Unsupported encryption');
-    byte(0);
-  };
-
   const tag = types.indexOf(frame.type);
   if (tag < 0) fail('Unknown frame type');
   push(Uint8Array.of(...magic, WIRE_PROTOCOL_VERSION, tag));
@@ -173,17 +160,6 @@ export function encodeFrame(
         if (typeof value !== 'boolean') fail('Invalid boolean');
         byte(Number(value));
         break;
-      case 'encryption':
-        encryption(value);
-        break;
-      case 'modes': {
-        const modes = value;
-        if (!Array.isArray(modes) || modes.length > 1)
-          fail('Invalid encryption modes');
-        byte(modes.length);
-        for (const mode of modes) encryption(mode);
-        break;
-      }
       case 'role': {
         const index = (roles as readonly unknown[]).indexOf(value);
         if (index < 0) fail('Invalid project role');
@@ -243,11 +219,6 @@ export function decodeFrame(
     const start = take(size);
     return bytes.subarray(start, offset);
   };
-  const encryption = () => {
-    if (byte() !== 0)
-      throw new FrameCompatibilityError('Unsupported encryption');
-    return 'none';
-  };
   for (const expected of magic)
     if (byte() !== expected) fail('Invalid frame magic');
   if (byte() !== WIRE_PROTOCOL_VERSION)
@@ -271,12 +242,6 @@ export function decodeFrame(
         break;
       case 'bool':
         frame[name] = bool();
-        break;
-      case 'encryption':
-        frame[name] = encryption();
-        break;
-      case 'modes':
-        frame[name] = bool() ? [encryption()] : [];
         break;
       case 'role':
         frame[name] = roles[byte()] ?? fail('Invalid project role');

@@ -1,4 +1,4 @@
-import type { EncryptionMode, ProjectRole } from './frames.js';
+import type { ProjectRole } from './frames.js';
 
 export const EMAIL_OTP_PATTERN = /^[0-9]{6}(?![\s\S])/;
 export interface OtpRequest {
@@ -70,7 +70,7 @@ export interface BearerSession {
 export type OtpVerifyResponse = BearerSession;
 export type PasskeyExchangeResponse = BearerSession;
 export interface MeResponse extends Account {
-  billing?: AccountBilling;
+  billing: AccountBilling;
 }
 export interface PatchMeRequest {
   name: string | null;
@@ -97,8 +97,8 @@ export interface HostedProject {
   role: ProjectRole;
   createdAt: string;
   updatedAt: string;
-  encryption: EncryptionMode;
-  syncAvailability?: ProjectSyncAvailability;
+  encryption: 'none';
+  syncAvailability: ProjectSyncAvailability;
 }
 export interface CreateProjectRequest {
   name: string;
@@ -175,7 +175,7 @@ export const API_ERROR_CODES = [
   'hash_mismatch',
   'rate_limited',
   'incompatible_version',
-  'unsupported_encryption',
+  'history_generation_mismatch',
   'internal_error',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
@@ -189,11 +189,12 @@ function segment(value: string): string {
     throw new RangeError('Invalid route segment');
   return encodeURIComponent(value);
 }
-const project = (id: string) => `/v1/projects/${segment(id)}`;
-const members = (id: string) => `${project(id)}/members`;
-const invites = (id: string) => `${project(id)}/invites`;
-const invite = (token: string) => `/v1/invites/${segment(token)}`;
-export const routes = {
+const projectsPath = '/v1/projects';
+const projectPath = `${projectsPath}/:projectId`;
+const membersPath = `${projectPath}/members`;
+const invitesPath = `${projectPath}/invites`;
+const authApiPath = '/auth/api';
+const staticRoutes = {
   otpRequest: '/v1/auth/otp/request',
   otpVerify: '/v1/auth/otp/verify',
   emailChangeRequest: '/v1/auth/email/request',
@@ -206,16 +207,57 @@ export const routes = {
   wsTicket: '/v1/auth/ws-ticket',
   logout: '/v1/auth/logout',
   websocket: '/v1/ws',
-  projects: '/v1/projects',
-  project,
-  members,
-  member: (id: string, userId: string) => `${members(id)}/${segment(userId)}`,
-  leave: (id: string) => `${project(id)}/leave`,
-  invites,
-  invite: (id: string, inviteId: string) =>
-    `${invites(id)}/${segment(inviteId)}`,
-  invitePreview: (token: string) => `${invite(token)}/preview`,
-  inviteRedeem: (token: string) => `${invite(token)}/redeem`,
-  blob: (id: string, blobId: string) =>
-    `${project(id)}/blobs/${segment(blobId)}`,
+  projects: projectsPath,
+} as const;
+
+export const routeTemplates = {
+  ...staticRoutes,
+  project: projectPath,
+  members: membersPath,
+  member: `${membersPath}/:userId`,
+  leave: `${projectPath}/leave`,
+  invites: invitesPath,
+  invite: `${invitesPath}/:inviteId`,
+  invitePreview: '/v1/invites/:token/preview',
+  inviteRedeem: '/v1/invites/:token/redeem',
+  blob: `${projectPath}/blobs/:blobId`,
+  billingWebhook: '/v1/billing/webhook',
+  billingReturn: '/billing/return',
+  health: '/healthz',
+  ready: '/readyz',
+  metrics: '/metrics',
+  join: '/join/:token',
+  passkey: '/auth/passkey',
+  passkeyStyle: '/auth/passkey/style.css',
+  passkeyClient: '/auth/passkey/client.js',
+  passkeyWebauthn: '/auth/passkey/webauthn.js',
+  passkeyOtpRequest: '/auth/passkey/otp/request',
+  passkeyOtpVerify: '/auth/passkey/otp/verify',
+  passkeyFinish: '/auth/passkey/finish',
+  authApi: authApiPath,
+  passkeyRegisterOptions: `${authApiPath}/passkey/generate-register-options`,
+  passkeyAuthenticateOptions: `${authApiPath}/passkey/generate-authenticate-options`,
+  passkeyVerifyRegistration: `${authApiPath}/passkey/verify-registration`,
+  passkeyVerifyAuthentication: `${authApiPath}/passkey/verify-authentication`,
+} as const;
+
+function fill(template: string, params: Record<string, string>): string {
+  return template.replace(/:(\w+)/g, (_, key: string) => segment(params[key]));
+}
+
+export const routes = {
+  ...staticRoutes,
+  project: (projectId: string) => fill(routeTemplates.project, { projectId }),
+  members: (projectId: string) => fill(routeTemplates.members, { projectId }),
+  member: (projectId: string, userId: string) =>
+    fill(routeTemplates.member, { projectId, userId }),
+  leave: (projectId: string) => fill(routeTemplates.leave, { projectId }),
+  invites: (projectId: string) => fill(routeTemplates.invites, { projectId }),
+  invite: (projectId: string, inviteId: string) =>
+    fill(routeTemplates.invite, { projectId, inviteId }),
+  invitePreview: (token: string) =>
+    fill(routeTemplates.invitePreview, { token }),
+  inviteRedeem: (token: string) => fill(routeTemplates.inviteRedeem, { token }),
+  blob: (projectId: string, blobId: string) =>
+    fill(routeTemplates.blob, { projectId, blobId }),
 } as const;

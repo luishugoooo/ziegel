@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listOpenAccessPdfCandidates } from '@ziegel/shared';
 import { ConnectorServer } from '../src/main/connector-server';
+import { NoscoService } from '../src/main/nosco-service';
 import {
   assertSafeRemoteUrl,
   discoverPdfUrlFromLandingPage,
@@ -13,6 +14,8 @@ import { createPdfStreamValidator } from '../src/main/pdf-header';
 import { ProjectManager } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import type { PdfFetchStatusEvent } from '../src/shared/ipc';
+
+import { noscoInspection } from './fixtures/nosco-v2';
 
 let scratch: string;
 
@@ -305,7 +308,19 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
     return new Response(null, { status: 404 });
   });
 
+  class IdentityNosco extends NoscoService {
+    async inspectPdf(path: string) {
+      const wrong = (await readFile(path)).equals(wrongPdf);
+      return noscoInspection({
+        header: {
+          schema_version: 2,
+          doi: wrong ? '10.9999/completely-different' : '10.1234/good-paper',
+        },
+      });
+    }
+  }
   const manager = new ProjectManager({
+    nosco: new IdentityNosco(),
     registryDir: join(scratch, 'registry'),
     fetchImpl,
     onPdfFetchStatus: (event) => statuses.push(event),
@@ -381,7 +396,19 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
 });
 
 test('dragging a PDF onto a project auto-consolidates with a matching metadata-only source', async () => {
+  class AttentionNosco extends NoscoService {
+    async inspectPdf() {
+      return noscoInspection({
+        header: {
+          schema_version: 2,
+          title: 'Attention Is All You Need',
+          doi: '10.48550/arXiv.1706.03762',
+        },
+      });
+    }
+  }
   const manager = new ProjectManager({
+    nosco: new AttentionNosco(),
     registryDir: join(scratch, 'registry'),
     fetchImpl: mockFetch(async () => new Response(null, { status: 404 })),
   });

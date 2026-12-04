@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
-import fixture from '../fixtures/v1/frames.json';
-import rest from '../fixtures/v1/rest.json';
+import fixture from '../fixtures/v2/frames.json';
+import rest from '../fixtures/v2/rest.json';
 import {
   API_ERROR_CODES,
   decodeFrame,
@@ -8,13 +8,14 @@ import {
   encodeFrame,
   type Frame,
   routes,
+  routeTemplates,
 } from '../src/index.js';
 
 const bytes = (value: string) =>
   Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
 
 for (const { base64, decoded } of fixture.vectors) {
-  test(`v1 conformance: ${decoded.type}`, () => {
+  test(`v2 conformance: ${decoded.type}`, () => {
     const wire = bytes(base64);
     const frame = (
       'payload' in decoded && decoded.payload
@@ -44,7 +45,7 @@ test('rejects invalid UTF-8, unsafe numbers, wrong versions, tags and flags', ()
   expect(() => encodeFrame({ type: 'revoked', reason: '\ud800' })).toThrow();
   const ping = encodeFrame({ type: 'ping', ts: Number.MAX_SAFE_INTEGER });
   for (const [offset, value] of [
-    [3, 2],
+    [3, 1],
     [4, 255],
     [5, 255],
   ]) {
@@ -62,16 +63,6 @@ test('rejects invalid UTF-8, unsafe numbers, wrong versions, tags and flags', ()
   ack[ack.length - 1] = 2;
   expect(() => decodeFrame(ack)).toThrow();
   expect(() => encodeFrame({ type: 'ping', ts: -1 })).toThrow();
-  expect(() =>
-    encodeFrame({
-      type: 'hello',
-      wireVersion: 1,
-      loroFormatVersion: 1,
-      supportedEncryption: ['other'],
-      clientId: 'a',
-      appVersion: '1',
-    } as unknown as Frame),
-  ).toThrow('Unsupported encryption');
 });
 
 test('REST fixtures cover auth, projects, membership, invitations and blob endpoints', () => {
@@ -123,4 +114,7 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
     '/v1/projects/x%2Fy/members/user%3F',
   );
   expect(() => routes.project('..')).toThrow();
+  expect(routeTemplates.inviteRedeem.replace(':token', 'example-invite')).toBe(
+    routes.inviteRedeem('example-invite'),
+  );
 });

@@ -85,6 +85,12 @@ export class SyncHttpError extends Error {
   }
 }
 
+export class SyncNetworkError extends Error {
+  constructor(cause: unknown) {
+    super('Could not reach sync server', { cause });
+  }
+}
+
 export function isBillingRequiredError(error: unknown): error is SyncHttpError {
   return (
     error instanceof SyncHttpError &&
@@ -236,8 +242,21 @@ export class SyncHttpClient {
     });
   }
 
-  getMe() {
-    return this.json<MeResponse>('GET', routes.me);
+  async getMe(): Promise<MeResponse> {
+    const response = await this.request(routes.me, { method: 'GET' }).catch(
+      (error: unknown) => {
+        if (
+          error instanceof TypeError ||
+          (error instanceof DOMException && error.name === 'TimeoutError')
+        )
+          throw new SyncNetworkError(error);
+        throw error;
+      },
+    );
+    const me = (await response.json()) as MeResponse;
+    if (!me?.billing || typeof me.billing.entitled !== 'boolean')
+      throw new Error('Invalid billing data from sync server');
+    return me;
   }
   createBillingCheckout(interval: BillingInterval) {
     return this.json<BillingCheckoutResponse>('POST', routes.billingCheckout, {

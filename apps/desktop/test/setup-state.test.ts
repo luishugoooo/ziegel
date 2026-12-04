@@ -15,6 +15,7 @@ import {
 } from '../src/shared/setup';
 
 const fullNosco: NoscoAvailability = {
+  source: 'managed',
   available: true,
   binaryFound: true,
   modelsFound: true,
@@ -23,6 +24,7 @@ const fullNosco: NoscoAvailability = {
 };
 
 const headerOnlyNosco: NoscoAvailability = {
+  source: 'managed',
   available: true,
   binaryFound: true,
   modelsFound: true,
@@ -31,6 +33,7 @@ const headerOnlyNosco: NoscoAvailability = {
 };
 
 const missingNosco: NoscoAvailability = {
+  source: 'managed',
   available: false,
   binaryFound: false,
   modelsFound: false,
@@ -127,17 +130,19 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
   });
 
   test('persists setupCompleted alongside other app settings', async () => {
-    expect(await store.get()).toEqual({});
+    expect(await store.get()).toEqual({ noscoSource: 'managed' });
 
     await store.update({ setupCompleted: true, projectsDir: '/tmp/ziegel' });
     expect(await store.get()).toEqual({
-      noscoBinaryPath: undefined,
-      noscoModelsPath: undefined,
+      noscoSource: 'managed',
       projectsDir: '/tmp/ziegel',
       setupCompleted: true,
     });
 
-    await store.update({ noscoModelsPath: '/tmp/models' });
+    await store.update({
+      noscoSource: 'external',
+      noscoModelsPath: '/tmp/models',
+    });
     expect((await store.get()).setupCompleted).toBe(true);
 
     await store.update({ setupCompleted: false });

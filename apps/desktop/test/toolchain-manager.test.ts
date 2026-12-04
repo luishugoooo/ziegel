@@ -14,11 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import {
-  NOSCO_ALL_MODELS,
-  NOSCO_HEADER_MODELS,
-  NoscoService,
-} from '../src/main/nosco-service';
+import { NoscoService } from '../src/main/nosco-service';
 import { SettingsStore } from '../src/main/settings-store';
 import {
   DEFAULT_TOOLCHAIN_MANIFEST,
@@ -29,6 +25,8 @@ import {
   validateExtractedTree,
 } from '../src/main/toolchain-manager';
 import type { ToolchainProgressEvent } from '../src/shared/ipc';
+
+import { fakeNoscoCapabilities } from './fixtures/nosco-v2';
 
 const exec = promisify(execFile);
 
@@ -86,9 +84,10 @@ function streamedResponse(
 
 function makeFakeNoscoScript(versionLabel: string): string {
   return `#!${process.execPath}
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 const args = process.argv.slice(2);
-if (args[0] === '--version') console.log('${versionLabel}');
-else console.log(JSON.stringify({ ok: true, args }));
+${fakeNoscoCapabilities(versionLabel)}
 `;
 }
 
@@ -98,7 +97,7 @@ async function createFullNoscoModelsArchive() {
     LICENSE: 'Apache-2.0',
     NOTICE: 'GROBID 0.9.1 notice',
   };
-  for (const slug of NOSCO_ALL_MODELS) {
+  for (const slug of ['header', 'fulltext']) {
     files[`${slug}.gcrf`] = `model:${slug}`;
   }
   return createTarGz('nosco-models-grobid-0.9.1', files);
@@ -174,7 +173,7 @@ describe('ToolchainManager', () => {
     expect(events.at(-1)).toMatchObject({ tool: 'nosco', stage: 'error' });
   });
 
-  test('updates existing managed Nosco and resumes a partial update', async () => {
+  test('selects the current managed Nosco and resumes a partial install', async () => {
     const noscoBinArchive = await createTarGz(
       'nosco-x86_64-unknown-linux-musl',
       {
@@ -222,9 +221,6 @@ describe('ToolchainManager', () => {
       }) as typeof fetch,
     });
 
-    expect(await manager.updateInstalledNosco()).toBe(false);
-    expect(requests).toEqual([]);
-
     const previousDir = join(manager.getToolsDir(), 'nosco', 'v0.2.0');
     const previousBinary = join(
       previousDir,
@@ -232,22 +228,24 @@ describe('ToolchainManager', () => {
     );
     await mkdir(previousDir, { recursive: true });
     await writeFile(previousBinary, makeFakeNoscoScript('nosco 0.2.0'));
-    expect(await manager.getInstalledNoscoBinary()).toBe(previousBinary);
+    expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
 
     // The update installs the binary, then fails on the models download.
-    await expect(manager.updateInstalledNosco()).rejects.toThrow(/HTTP 503/);
+    await expect(manager.install('nosco')).rejects.toThrow(/HTTP 503/);
     expect(await manager.getInstalledNoscoBinary()).toBe(
       manager.getNoscoBinaryPath(),
     );
-    expect(await manager.getInstalledNoscoModelsDir()).toBeUndefined();
+    expect(
+      await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
+    ).toBe(false);
     expect(requests).toEqual([
       'https://example.test/nosco-test.tar.gz',
       'https://example.test/nosco-models.tar.gz',
     ]);
 
     // Second attempt skips already-verified binary and only downloads models
-    expect(await manager.updateInstalledNosco()).toBe(true);
-    expect(await manager.updateInstalledNosco()).toBe(false);
+    await manager.install('nosco');
+    await manager.install('nosco');
     expect(requests).toEqual([
       'https://example.test/nosco-test.tar.gz',
       'https://example.test/nosco-models.tar.gz',
@@ -256,9 +254,9 @@ describe('ToolchainManager', () => {
     expect(await manager.getInstalledNoscoBinary()).toBe(
       manager.getNoscoBinaryPath(),
     );
-    expect(await manager.getInstalledNoscoModelsDir()).toBe(
-      manager.getNoscoModelsDir(),
-    );
+    expect(
+      await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
+    ).toBe(true);
     expect(await readFile(join(manager.getNoscoDir(), 'NOTICE'), 'utf8')).toBe(
       'Nosco notice',
     );
@@ -279,7 +277,9 @@ describe('ToolchainManager', () => {
     await manager.uninstall('nosco');
     expect(await readdir(manager.getToolsDir())).toEqual([]);
     expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
-    expect(await manager.getInstalledNoscoModelsDir()).toBeUndefined();
+    expect(
+      await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
+    ).toBe(false);
   });
 
   test('rejects archives missing expected files or containing symbolic links', async () => {
@@ -380,108 +380,50 @@ describe('ToolchainManager', () => {
   });
 });
 
-describe('Discovery precedence with Ziegel-managed toolchains', () => {
-  test('NoscoService prefers explicit settings and system PATH/models, falls back to Ziegel-managed, and upgrades header-only models to managed full models', async () => {
-    const fakeHome = join(scratch, 'home');
-    await mkdir(fakeHome, { recursive: true });
+test('Nosco keeps managed and external binaries and models independent', async () => {
+  const toolchains = new ToolchainManager(userDataDir);
+  const managed = toolchains.getNoscoSelection();
+  const externalDir = join(scratch, 'external');
+  const externalModels = join(scratch, 'external-models');
+  await mkdir(externalDir);
+  await mkdir(externalModels);
+  await mkdir(toolchains.getNoscoDir(), { recursive: true });
+  await mkdir(managed.models, { recursive: true });
+  await writeFile(managed.binary, makeFakeNoscoScript('managed'), {
+    mode: 0o755,
+  });
+  await writeFile(join(externalDir, 'nosco'), makeFakeNoscoScript('external'), {
+    mode: 0o755,
+  });
+  await writeFile(join(managed.models, 'header.gcrf'), '');
+  await writeFile(join(managed.models, 'fulltext.gcrf'), '');
+  await writeFile(join(externalModels, 'header.gcrf'), '');
 
-    const managedBinDir = join(userDataDir, 'tools', 'nosco', NOSCO_VERSION);
-    const managedBinary = join(managedBinDir, 'nosco');
-    await mkdir(managedBinDir, { recursive: true });
-    await writeFile(
-      managedBinary,
-      makeFakeNoscoScript('nosco 0.1.0 (managed)'),
-      { mode: 0o755 },
-    );
-
-    const managedModelsDir = join(
-      userDataDir,
-      'tools',
-      'nosco',
-      'models',
-      NOSCO_MODELS_VERSION,
-    );
-    await mkdir(managedModelsDir, { recursive: true });
-    await writeFile(join(managedModelsDir, 'lexicon.glex'), '');
-    for (const slug of NOSCO_ALL_MODELS) {
-      await writeFile(join(managedModelsDir, `${slug}.gcrf`), '');
-    }
-
-    const settings = new SettingsStore(userDataDir);
-
-    // 1. No system nosco -> uses Ziegel-managed binary & models
-    const managedNosco = new NoscoService({
-      getSettings: () => settings.get(),
-      getManagedBinary: () => managedBinary,
-      getManagedModelsDir: () => managedModelsDir,
-      homeDir: fakeHome,
-      env: { ...process.env, PATH: '' },
-    });
-    expect(await managedNosco.checkAvailability()).toMatchObject({
-      available: true,
-      binaryFound: true,
-      modelsFound: true,
-      modelMode: 'full',
-      version: 'nosco 0.1.0 (managed)',
-      binaryPath: managedBinary,
-      modelsPath: managedModelsDir,
-      managed: true,
-      managedBinary: true,
-      managedModels: true,
-    });
-
-    // 2. System PATH nosco + header-only local models -> system binary + Ziegel-managed full models
-    const sysBinDir = join(scratch, 'sysnosco');
-    await mkdir(sysBinDir, { recursive: true });
-    await writeFile(
-      join(sysBinDir, 'nosco'),
-      makeFakeNoscoScript('nosco 0.1.0 (system)'),
-      { mode: 0o755 },
-    );
-    const headerOnlyDir = join(fakeHome, '.local', 'share', 'nosco', 'models');
-    await mkdir(headerOnlyDir, { recursive: true });
-    await writeFile(join(headerOnlyDir, 'lexicon.glex'), '');
-    for (const slug of NOSCO_HEADER_MODELS) {
-      await writeFile(join(headerOnlyDir, `${slug}.gcrf`), '');
-    }
-
-    const hybridNosco = new NoscoService({
-      getSettings: () => settings.get(),
-      getManagedBinary: () => managedBinary,
-      getManagedModelsDir: () => managedModelsDir,
-      homeDir: fakeHome,
-      env: { ...process.env, PATH: sysBinDir },
-    });
-    expect(await hybridNosco.checkAvailability()).toMatchObject({
-      available: true,
-      version: 'nosco 0.1.0 (system)',
-      binaryPath: 'nosco',
-      modelsPath: managedModelsDir,
-      modelMode: 'full',
-      managed: true,
-      managedBinary: false,
-      managedModels: true,
-    });
-
-    // 3. Explicit user settings take precedence over managed
-    const customBinary = join(scratch, 'custom-nosco');
-    await writeFile(customBinary, makeFakeNoscoScript('nosco 0.9.9 (custom)'), {
-      mode: 0o755,
-    });
-    await settings.update({
-      noscoBinaryPath: customBinary,
-      noscoModelsPath: headerOnlyDir,
-    });
-    expect(await managedNosco.checkAvailability()).toMatchObject({
-      available: true,
-      version: 'nosco 0.9.9 (custom)',
-      binaryPath: customBinary,
-      modelsPath: headerOnlyDir,
-      modelMode: 'header',
-      managed: false,
-      managedBinary: false,
-      managedModels: false,
-    });
+  const settings = new SettingsStore(userDataDir);
+  const nosco = new NoscoService({
+    getSettings: () => settings.get(),
+    managed,
+    env: { ...process.env, PATH: externalDir, NOSCO_MODELS: externalModels },
+  });
+  expect(await nosco.checkAvailability()).toMatchObject({
+    source: 'managed',
+    binaryPath: managed.binary,
+    modelsPath: managed.models,
+    modelMode: 'full',
+    version: 'managed',
+  });
+  await settings.update({ noscoSource: 'external' });
+  expect(await nosco.checkAvailability()).toMatchObject({
+    source: 'external',
+    binaryPath: 'nosco',
+    modelsPath: externalModels,
+    modelMode: 'header',
+    version: 'external',
+  });
+  await toolchains.uninstall('nosco');
+  expect(await nosco.checkAvailability()).toMatchObject({
+    source: 'external',
+    available: true,
   });
 });
 

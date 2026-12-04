@@ -5,10 +5,12 @@ import {
   type NoscoCallout,
   type NoscoDocument,
   type NoscoParagraph,
-  type NoscoSection,
+  paragraphs,
   reconcileSelectionText,
   resolveBibItems,
+  resolveCalloutTarget,
   resolveFootnote,
+  rootSections,
   type SemanticPdfIndex,
   type SourceHighlight,
 } from '@ziegel/shared';
@@ -53,37 +55,10 @@ export function noscoBBoxToNormalizedRect(
   );
 }
 
-function* sectionParagraphs(
-  sections: NoscoSection[],
-): Generator<NoscoParagraph> {
-  for (const section of sections) {
-    for (const element of section.elements ?? []) {
-      if ('Paragraph' in element) yield element.Paragraph;
-    }
-    yield* sectionParagraphs(section.subsections ?? []);
-  }
-}
-
 export function* calloutParagraphs(
   doc: NoscoDocument,
 ): Generator<NoscoParagraph> {
-  const header = doc.header as NoscoDocument['header'] & {
-    abstract_callouts?: NoscoCallout[];
-  };
-  const extracted = doc as NoscoDocument & {
-    abstract_callouts?: NoscoCallout[];
-    sections?: NoscoSection[];
-    body_paragraphs?: NoscoParagraph[];
-  };
-  const abstractCallouts =
-    header.abstract_callouts ?? extracted.abstract_callouts;
-  if (abstractCallouts?.length)
-    yield { text: header.abstract_text, callouts: abstractCallouts };
-  yield* sectionParagraphs([
-    ...(doc.body ?? extracted.sections ?? []),
-    ...(doc.annexes ?? []),
-  ]);
-  yield* extracted.body_paragraphs ?? [];
+  for (const { paragraph } of paragraphs(rootSections(doc))) yield paragraph;
 }
 
 function intersects(a: HighlightRect, b: HighlightRect, margin = 0) {
@@ -143,28 +118,13 @@ function textStream(spans: TextSpan[], foldCase = false) {
 
 function calloutSlice(text: string, callout: NoscoCallout) {
   const bytes = new TextEncoder().encode(text);
-  const decoder = new TextDecoder();
-  const before = decoder.decode(bytes.subarray(0, callout.char_start));
-  const slice = decoder.decode(
-    bytes.subarray(callout.char_start, callout.char_end),
-  );
-  const marker = callout.text || slice;
-  let start = before.length;
-  if (compact(slice) !== compact(marker)) {
-    const fallback = [...text].slice(0, callout.char_start).join('').length;
-    start = text.startsWith(marker, fallback) ? fallback : text.indexOf(marker);
-    if (
-      start >= 0 &&
-      start !== fallback &&
-      text.indexOf(marker, start + marker.length) >= 0
-    )
-      start = -1;
-  }
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   return {
-    marker: compact(marker),
-    before: start < 0 ? '' : compact(text.slice(0, start)).slice(-32),
-    after:
-      start < 0 ? '' : compact(text.slice(start + marker.length)).slice(0, 32),
+    marker: compact(decoder.decode(bytes.subarray(callout.start, callout.end))),
+    before: compact(decoder.decode(bytes.subarray(0, callout.start))).slice(
+      -32,
+    ),
+    after: compact(decoder.decode(bytes.subarray(callout.end))).slice(0, 32),
   };
 }
 
@@ -369,28 +329,6 @@ export function hitTestCalloutTargets(
   );
 }
 
-function markerKey(value?: string) {
-  return value
-    ?.trim()
-    .replace(/^[#\s[(]+|[\s\]).]+$/g, '')
-    .toLowerCase();
-}
-
-function resolveTarget<T extends { id?: string; label?: string }>(
-  callout: NoscoCallout,
-  items: T[],
-  normalize = markerKey,
-) {
-  const id = markerKey(callout.target_id);
-  const marker = normalize(callout.text);
-  return (
-    (id ? items.find((item) => markerKey(item.id) === id) : undefined) ??
-    (marker
-      ? items.find((item) => normalize(item.label) === marker)
-      : undefined)
-  );
-}
-
 export function resolveBibItem(
   callout: NoscoCallout,
   document: NoscoDocument,
@@ -402,15 +340,13 @@ export function resolveFigureOrTable(
   callout: NoscoCallout,
   document: NoscoDocument,
 ) {
-  const label = (text?: string) =>
-    markerKey(text)?.replace(/^(?:fig(?:ure)?\.?|table)\s*/i, '');
   const kind = callout.kind;
   if (kind === 'Figure') {
-    const item = resolveTarget(callout, document.figures ?? [], label);
+    const item = resolveCalloutTarget(callout, document.figures ?? []);
     if (item) return { kind, item };
   }
   if (kind === 'Table') {
-    const item = resolveTarget(callout, document.tables ?? [], label);
+    const item = resolveCalloutTarget(callout, document.tables ?? []);
     if (item) return { kind, item };
   }
 }

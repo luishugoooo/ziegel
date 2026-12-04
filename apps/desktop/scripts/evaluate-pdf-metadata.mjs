@@ -4,10 +4,10 @@ import { resolve } from 'node:path';
 import {
   consolidateMetadata,
   firstAuthorMatches,
+  noscoInspectToSourceFields,
   titleSimilarity,
 } from '@ziegel/shared';
 import { NoscoService } from '../src/main/nosco-service';
-import { ProjectManager } from '../src/main/project-manager';
 
 const [directory, manifestPath] = process.argv.slice(2);
 if (!directory) {
@@ -22,14 +22,6 @@ const manifest = JSON.parse(
   ),
 );
 const nosco = new NoscoService();
-const manager = new ProjectManager({
-  registryDir: directory,
-  nosco: process.env.ZIEGEL_CORPUS_PDFJS_ONLY ? undefined : nosco,
-});
-if (!process.env.ZIEGEL_CORPUS_PDFJS_ONLY) {
-  const availability = await nosco.checkAvailability();
-  if (!availability.available) throw new Error(availability.error);
-}
 await mkdir(directory, { recursive: true });
 
 function score(actual, expected) {
@@ -77,14 +69,27 @@ for (const entry of manifest) {
   }
   if (downloaded) await writeFile(path, bytes);
 
-  const { fields, options } = await manager.readPdfMetadata(
-    path,
-    entry.filename.slice(0, -4),
+  const inspection = await nosco.inspectPdf(path);
+  const stem = entry.filename.slice(0, -4);
+  const fields = noscoInspectToSourceFields(inspection, stem);
+  const candidates = [...inspection.identifier_candidates].sort(
+    (a, b) => b.rank - a.rank,
   );
+  const options = {
+    candidateDois: candidates
+      .filter(({ kind }) => kind === 'doi')
+      .map(({ value }) => value),
+    candidateIsbns: candidates
+      .filter(({ kind }) => kind === 'isbn')
+      .map(({ value }) => value),
+    titleIsFallback: fields.title === stem,
+  };
   const row = {
     id: entry.id,
     expected: entry.expected,
     local: fields,
+    extractionStatus: inspection.extraction_status,
+    failedPages: inspection.failed_pages,
     localScores: score(fields, entry.expected),
   };
   if (process.env.ZIEGEL_CORPUS_ONLINE) {

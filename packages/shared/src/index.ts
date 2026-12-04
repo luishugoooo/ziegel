@@ -14,9 +14,23 @@ export {
   parseExtraKeyValues,
 } from './import-normalize.js';
 export * from './metadata.js';
-export * from './nosco.js';
+export * from './nosco-contract.js';
+export {
+  detectDuplicateOrPreprint,
+  firstAuthorKey,
+  firstAuthorMatches,
+  isBookCompatibleIsbnMatch,
+  matchBibItemToSources,
+  noscoBibItemToSourceFields,
+  noscoHeaderToSourceFields,
+  noscoInspectToSourceFields,
+  noscoPersonToSourceAuthor,
+  titleSimilarity,
+} from './nosco-import.js';
 export * from './openalex-graph.js';
 export { extractPageMetadata, type PageMetadataBag } from './page-metadata.js';
+export * from './project-citation-graph.js';
+export * from './reader-semantics.js';
 export * from './ris.js';
 export * from './search-index.js';
 export * from './semantic-embeddings.js';

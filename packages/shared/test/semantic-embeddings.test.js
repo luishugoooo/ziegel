@@ -35,7 +35,7 @@ test('tokenizer budgets full prompts and preserves lexical anchors', async () =>
   const source = { id: 's', title: 'long'.repeat(200), abstract: 'fallback' };
   const doc = {
     header: { abstract_text: 'abc '.repeat(100) },
-    page_count: 3,
+    physical_page_count: 3,
     body: [
       {
         title: 'Intro',
@@ -73,7 +73,7 @@ test('collectSourceEmbeddingInputs skips punctuation and numeric PDF fragments',
   const source = { id: 's', title: 'Paper Title', abstract: '...' };
   const doc = {
     header: { abstract_text: '   ' },
-    page_count: 2,
+    physical_page_count: 2,
     body: [
       {
         title: 'Results',

@@ -533,13 +533,18 @@ test('settings preserve independent updates and honor an explicit highlight inse
   expect(await settings.getHighlightInsertionOrder()).toBe('source');
   await Promise.all([
     settings.update({ projectsDir: root }),
-    settings.update({ noscoBinaryPath: '/nosco', noscoModelsPath: '/models' }),
+    settings.update({
+      noscoSource: 'external',
+      noscoBinaryPath: '/nosco',
+      noscoModelsPath: '/models',
+    }),
     settings.update({ highlightInsertionOrder: 'end' }),
   ]);
   const reopened = new SettingsStore(registryDir);
   expect(await reopened.getHighlightInsertionOrder()).toBe('end');
   expect(await reopened.get()).toEqual({
     projectsDir: root,
+    noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
     highlightInsertionOrder: 'end',
@@ -547,6 +552,7 @@ test('settings preserve independent updates and honor an explicit highlight inse
   await reopened.update({ projectsDir: undefined });
   expect(await settings.get()).toEqual({
     projectsDir: undefined,
+    noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
     highlightInsertionOrder: 'end',

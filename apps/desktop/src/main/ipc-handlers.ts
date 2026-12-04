@@ -23,7 +23,6 @@ import type {
   ZoteroImportMode,
   ZoteroImportRequest,
 } from '../shared/ipc';
-import { needsNoscoInstall } from '../shared/setup';
 import type { CitationEnrichmentService } from './citation-enrichment-service';
 import type { ConnectorServer } from './connector-server';
 import type { EmbeddingIndexService } from './embedding-index-service';
@@ -34,11 +33,7 @@ import {
   createDragIconResolver,
   resolveDragFilePath,
 } from './native-drag';
-import {
-  detectNoscoModels,
-  type NoscoService,
-  probeNoscoBinary,
-} from './nosco-service';
+import type { NoscoService } from './nosco-service';
 import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
@@ -718,13 +713,25 @@ export function registerIpcHandlers(
       },
     },
     semantic: {
-      checkAvailability: () => nosco.checkAvailability(),
+      checkAvailability: () => {
+        nosco.invalidateCapabilities();
+        return nosco.checkAvailability();
+      },
       async getSettings() {
-        const { noscoBinaryPath, noscoModelsPath } = await settings.get();
-        return { noscoBinaryPath, noscoModelsPath };
+        const { noscoSource, noscoBinaryPath, noscoModelsPath } =
+          await settings.get();
+        return { noscoSource, noscoBinaryPath, noscoModelsPath };
       },
       async configure(changes) {
-        const binary = changes.noscoBinaryPath?.trim();
+        if (
+          changes.noscoSource !== 'managed' &&
+          changes.noscoSource !== 'external'
+        )
+          throw new Error('Choose a managed or external Nosco source.');
+        const binary =
+          changes.noscoSource === 'external'
+            ? changes.noscoBinaryPath?.trim()
+            : undefined;
         const current = await settings.get();
         // A renderer-supplied path must never grant permission to run an executable.
         if (
@@ -736,17 +743,15 @@ export function registerIpcHandlers(
             'Use the Settings file picker to choose the Nosco executable.',
           );
         await settings.update({
-          ...(Object.hasOwn(changes, 'noscoBinaryPath')
-            ? { noscoBinaryPath: changes.noscoBinaryPath }
-            : {}),
-          ...(Object.hasOwn(changes, 'noscoModelsPath')
-            ? { noscoModelsPath: changes.noscoModelsPath }
-            : {}),
+          noscoSource: changes.noscoSource,
+          noscoBinaryPath: binary,
+          noscoModelsPath: changes.noscoModelsPath,
         });
+        nosco.invalidateCapabilities();
         pickedBinary = undefined;
         const availability = await nosco.checkAvailability();
         onNoscoAvailabilityUpdated?.(availability);
-        if (!needsNoscoInstall(availability)) {
+        if (availability.canInspect) {
           startIndexing();
         }
         return availability;
@@ -905,31 +910,15 @@ export function registerIpcHandlers(
         }
         if (tool !== 'nosco')
           throw new Error(`Unknown toolchain: ${String(tool)}`);
-        await toolchains.install('nosco');
-        const current = await settings.get();
-        const updates: {
-          noscoBinaryPath?: string;
-          noscoModelsPath?: string;
-        } = {};
-        let needsUpdate = false;
-        if (
-          current.noscoBinaryPath &&
-          (await probeNoscoBinary(current.noscoBinaryPath)) === undefined
-        ) {
-          updates.noscoBinaryPath = undefined;
-          needsUpdate = true;
+        try {
+          await toolchains.install('nosco');
+          await settings.update({ noscoSource: 'managed' });
+        } finally {
+          nosco.invalidateCapabilities();
         }
-        if (
-          current.noscoModelsPath &&
-          (await detectNoscoModels(current.noscoModelsPath)) !== 'full'
-        ) {
-          updates.noscoModelsPath = undefined;
-          needsUpdate = true;
-        }
-        if (needsUpdate) await settings.update(updates);
         const availability = await nosco.checkAvailability();
         onNoscoAvailabilityUpdated?.(availability);
-        if (!needsNoscoInstall(availability)) {
+        if (availability.canInspect) {
           startIndexing();
         }
         return availability as ToolchainInstallResultMap[T];
@@ -944,25 +933,7 @@ export function registerIpcHandlers(
           throw new Error(`Unknown toolchain: ${String(tool)}`);
         }
         await toolchains.uninstall(tool);
-        const current = await settings.get();
-        const managedRoot = `${resolve(toolchains.getToolsDir(), 'nosco')}`;
-        const isManagedPath = (candidate?: string) => {
-          if (!candidate) return false;
-          const resolved = resolve(candidate);
-          return (
-            resolved === managedRoot ||
-            resolved.startsWith(`${managedRoot}/`) ||
-            resolved.startsWith(`${managedRoot}\\`)
-          );
-        };
-        const clearBinary = isManagedPath(current.noscoBinaryPath);
-        const clearModels = isManagedPath(current.noscoModelsPath);
-        if (clearBinary || clearModels) {
-          await settings.update({
-            ...(clearBinary ? { noscoBinaryPath: undefined } : {}),
-            ...(clearModels ? { noscoModelsPath: undefined } : {}),
-          });
-        }
+        nosco.invalidateCapabilities();
         onNoscoAvailabilityUpdated?.(await nosco.checkAvailability());
       },
     },

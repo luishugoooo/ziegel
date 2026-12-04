@@ -1,13 +1,12 @@
 import { normalizeOpenAlexId, sourceIdentifiers } from './identifiers.js';
-import {
-  createDocumentBibResolver,
-  type NoscoBBox,
-  type NoscoBibItem,
-  noscoBibItemToSourceFields,
-  paragraphs,
-  rootSections,
-  type SemanticPdfIndex,
-} from './nosco.js';
+import type {
+  NoscoBBox,
+  NoscoBibItem,
+  SemanticPdfIndex,
+} from './nosco-contract.js';
+import { noscoBibItemToSourceFields } from './nosco-import.js';
+import { createDocumentBibResolver } from './project-citation-graph.js';
+import { paragraphs, rootSections } from './reader-semantics.js';
 import {
   firstAuthorKey,
   firstAuthorMatches,
@@ -617,7 +616,7 @@ export function buildVisualCitationGraph(
     if (!refs.length) continue;
 
     // Count callouts per BibItem in a single pass per document.
-    const resolve = createDocumentBibResolver(doc);
+    const resolve = createDocumentBibResolver(doc, { confirmedOnly: true });
     const mentionsByBib = new Map<NoscoBibItem, number>();
     for (const { paragraph } of paragraphs(rootSections(doc))) {
       for (const callout of paragraph.callouts ?? []) {
@@ -1028,7 +1027,7 @@ export function collectVisualCitationContexts(
   }
 
   if (!matchingBibs.size) return [];
-  const resolve = createDocumentBibResolver(doc);
+  const resolve = createDocumentBibResolver(doc, { confirmedOnly: true });
   const contexts: VisualCitationContext[] = [];
   for (const { paragraph, section } of paragraphs(rootSections(doc))) {
     for (const callout of paragraph.callouts ?? []) {

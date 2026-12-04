@@ -259,6 +259,7 @@ export interface TypstPreviewStatusEvent {
 }
 
 export interface NoscoSettings {
+  noscoSource: 'managed' | 'external';
   noscoBinaryPath?: string;
   noscoModelsPath?: string;
 }
@@ -335,9 +336,8 @@ export interface NoscoAvailability {
   binaryPath?: string;
   modelsPath?: string;
   modelMode: 'full' | 'header' | 'none';
-  managed?: boolean;
-  managedBinary?: boolean;
-  managedModels?: boolean;
+  source: NoscoSettings['noscoSource'];
+  canInspect?: boolean;
   error?: string;
 }
 

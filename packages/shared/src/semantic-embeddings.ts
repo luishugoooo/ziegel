@@ -1,10 +1,10 @@
+import type { SemanticPdfIndex } from './nosco-contract.js';
 import {
   abstractSearchChunk,
-  type SemanticPdfIndex,
   type SemanticSearchChunk,
   type SemanticSearchHit,
   visitPdfSearchChunks,
-} from './nosco.js';
+} from './reader-semantics.js';
 import type { SourceItem } from './types.js';
 export const EMBEDDING_RECIPE_VERSION = 1,
   EMBEDDING_CHUNKER_VERSION = 2,
@@ -123,7 +123,7 @@ export function collectSourceEmbeddingInputs(
     });
   }
   collect(
-    abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
+    abstractSearchChunk(source, doc?.physical_page_count ? 1 : undefined),
     doc?.header.abstract_text || source.abstract,
   );
   if (doc) visitPdfSearchChunks(source, doc, collect);

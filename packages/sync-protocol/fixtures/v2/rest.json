@@ -85,7 +85,14 @@
       "response": {
         "id": "user-1",
         "name": "Ada",
-        "email": "ada@example.test"
+        "email": "ada@example.test",
+        "billing": {
+          "enabled": true,
+          "entitled": true,
+          "status": "active",
+          "interval": "monthly",
+          "hasCustomer": true
+        }
       }
     },
     {
@@ -129,7 +136,8 @@
         "role": "owner",
         "createdAt": "2026-11-26T18:00:00.000Z",
         "updatedAt": "2026-11-26T18:00:00.000Z",
-        "encryption": "none"
+        "encryption": "none",
+        "syncAvailability": "active"
       }
     },
     {
@@ -144,7 +152,8 @@
             "role": "owner",
             "createdAt": "2026-11-26T18:00:00.000Z",
             "updatedAt": "2026-11-26T18:00:00.000Z",
-            "encryption": "none"
+            "encryption": "none",
+            "syncAvailability": "active"
           }
         ]
       }
@@ -159,7 +168,8 @@
         "role": "owner",
         "createdAt": "2026-11-26T18:00:00.000Z",
         "updatedAt": "2026-11-26T18:00:00.000Z",
-        "encryption": "none"
+        "encryption": "none",
+        "syncAvailability": "active"
       }
     },
     {
@@ -174,7 +184,8 @@
         "role": "owner",
         "createdAt": "2026-11-26T18:00:00.000Z",
         "updatedAt": "2026-11-26T18:00:00.000Z",
-        "encryption": "none"
+        "encryption": "none",
+        "syncAvailability": "active"
       }
     },
     {
@@ -281,7 +292,8 @@
           "role": "editor",
           "createdAt": "2026-11-26T18:00:00.000Z",
           "updatedAt": "2026-11-26T18:00:00.000Z",
-          "encryption": "none"
+          "encryption": "none",
+          "syncAvailability": "active"
         }
       }
     },

@@ -108,10 +108,9 @@ async function until(predicate: () => boolean) {
 
 const welcome: Frame<'welcome'> = {
   type: 'welcome',
-  wireVersion: 1,
+  wireVersion: 2,
   loroFormatVersion: 1,
-  encryption: 'none',
-  epoch: 1,
+  historyGeneration: 'gen-1',
   role: 'editor',
   projectId: project.meta.id,
   serverTime: 1,
@@ -121,10 +120,11 @@ const snapshot = (
   docId: string,
   cutoffSeq: number,
   payload: Uint8Array,
-): Frame<'snapshot'> => ({
-  type: 'snapshot',
-  encryption: 'none',
-  epoch: 1,
+): Frame<'snapshot_chunk'> => ({
+  type: 'snapshot_chunk',
+  chunkIndex: 0,
+  chunkCount: 1,
+  totalBytes: payload.length,
   docId,
   cutoffSeq,
   payload,
@@ -136,8 +136,6 @@ const update = (
   clientOpId = 'remote',
 ): Frame<'update'> => ({
   type: 'update',
-  encryption: 'none',
-  epoch: 1,
   docId,
   seq,
   payload,
@@ -237,7 +235,7 @@ test('live schema fencing persists the cursor but suppresses projection and furt
 });
 
 test('wire and Loro compatibility are checked before any subscription', async () => {
-  for (const options of [{ wireVersion: 2 }, { loroFormatVersion: 2 }]) {
+  for (const options of [{ wireVersion: 1 }, { loroFormatVersion: 2 }]) {
     const h = harness();
     try {
       const socket = await connect(h, options);
@@ -336,7 +334,7 @@ test('offline edits and idempotent retries converge across history-preserving se
   const initial = server.exportSnapshot();
   for (const h of [a, b]) {
     await h.storage.saveDocument(welcome.projectId, note, {
-      epoch: 1,
+      historyGeneration: welcome.historyGeneration,
       seq: 1,
       snapshot: initial,
     });
@@ -670,5 +668,100 @@ test('subscription_required error transitions to billing-paused without blocking
     expect(outbox[0].clientOpId).toBe('offline-op');
   } finally {
     h.client.stop();
+  }
+});
+
+test('restored generations keep the old replica and recover missing history before unsent edits', async () => {
+  const h = harness();
+  const projectId = welcome.projectId;
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const server = new TextCrdtDoc(note);
+  server.text.insert(0, 'Shared');
+  const previous = new TextCrdtDoc(note);
+  previous.import(server.exportSnapshot());
+  const lost = Buffer.from(
+    crypto.getRandomValues(new Uint8Array(6000)),
+  ).toString('base64');
+  previous.text.insert(previous.text.length, lost);
+  await h.storage.saveDocument(projectId, note, {
+    historyGeneration: welcome.historyGeneration,
+    seq: 2,
+    snapshot: previous.exportSnapshot(),
+  });
+  const base = previous.versionVector();
+  previous.text.insert(previous.text.length, ' unsent');
+  await h.client.enqueue(note, previous.exportUpdates(base), 'offline');
+  server.text.insert(0, 'New branch. ');
+  const serverBase = server.exportSnapshot();
+  const newGeneration = {
+    historyGeneration: 'gen-2',
+    limits: { ...welcome.limits, maxFrameBytes: 2048 },
+  };
+  const restarted = harness(h.storage);
+  try {
+    await h.client.subscribe(note);
+    const socket = await connect(h, newGeneration);
+    await catchUpMeta(socket, meta);
+    await until(() => socket.frames('subscribe').length === 2);
+    expect(socket.frames('subscribe')[1]).toMatchObject({
+      docId: note,
+      afterSeq: 0,
+      historyGeneration: 'gen-2',
+    });
+    const first = snapshot(note, 2, serverBase);
+    first.chunkCount = 2;
+    socket.receive({ ...first, payload: serverBase.subarray(0, 1) });
+    await h.client.drain();
+    expect(
+      (await h.storage.loadDocument(projectId, note))?.historyGeneration,
+    ).toBe('gen-1');
+    socket.receive(
+      { ...first, chunkIndex: 1, payload: serverBase.subarray(1) },
+      done(note, 2),
+    );
+    await until(() => socket.frames('update').length === 1);
+    expect(socket.frames('update')[0].clientOpId).not.toBe('offline');
+    expect(
+      (await h.storage.loadDocument(projectId, note))?.recoverySnapshot,
+    ).toBeDefined();
+    expect(
+      ((await h.client.loadLocalDocument(note)) as TextCrdtDoc).text.toString(),
+    ).toBe(`New branch. Shared${lost} unsent`);
+    // Crash before the first recovery operation is confirmed.
+    h.client.stop();
+    await restarted.client.subscribe(note);
+    const resumed = await connect(restarted, newGeneration);
+    await catchUpMeta(resumed, meta, 1);
+    await until(() => resumed.frames('subscribe').length === 2);
+    expect(resumed.frames('subscribe')[1]).toMatchObject({
+      docId: note,
+      afterSeq: 2,
+    });
+    resumed.receive(done(note, 2));
+    for (let index = 0; index < 20; index++) {
+      await until(() => resumed.frames('update').length > index);
+      const entry = resumed.frames('update')[index];
+      expect(encodeFrame(entry).length).toBeLessThanOrEqual(
+        newGeneration.limits.maxFrameBytes,
+      );
+      server.import(entry.payload);
+      const seq = 3 + index;
+      resumed.receive(update(note, seq, entry.payload, entry.clientOpId), {
+        type: 'ack',
+        docId: note,
+        clientOpId: entry.clientOpId,
+        seq,
+        duplicate: false,
+      });
+      if (entry.clientOpId === 'offline') break;
+    }
+    await until(() => h.storage.outbox.get(projectId)?.length === 0);
+    expect(server.text.toString()).toBe(`New branch. Shared${lost} unsent`);
+    expect(
+      (await h.storage.loadDocument(projectId, note))?.recoverySnapshot,
+    ).toBeUndefined();
+  } finally {
+    h.client.stop();
+    restarted.client.stop();
   }
 });

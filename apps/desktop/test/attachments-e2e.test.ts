@@ -119,6 +119,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
         available: true,
         binaryFound: true,
         modelsFound: true,
+        source: 'external' as const,
         modelMode: 'full' as const,
         version: 'nosco 0.2.0',
       };

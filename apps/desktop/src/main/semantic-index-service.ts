@@ -7,6 +7,11 @@ import {
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
   collectVisualCitationContexts,
+  decodeNoscoDocument,
+  NoscoContractError,
+  type NoscoDocument,
+  paragraphs,
+  rootSections,
   type SemanticPdfIndex,
   type SemanticSearchHit,
   SemanticSearchIndex,
@@ -21,8 +26,7 @@ import type {
   ProjectUpdatedEvent,
   SemanticIndexUpdatedEvent,
 } from '../shared/ipc';
-import type { NoscoService } from './nosco-service';
-import { extractPdfFallback } from './pdf-fallback';
+import { NoscoError, type NoscoService } from './nosco-service';
 import {
   atomicWrite,
   computeFileSha256,
@@ -74,6 +78,7 @@ interface ActiveIndex {
   updating: Set<Promise<void>>;
 }
 
+const minimumSampleTextChars = 32;
 const maxPngBytes = 15 * 1024 * 1024;
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -98,18 +103,31 @@ async function readIndex(
       await readFile(await cachePath(root, sha256), 'utf8'),
     );
     if (
-      index?.version === 1 &&
-      index.sha256 === sha256 &&
-      (index.engine === 'nosco' || index.engine === 'fallback') &&
-      index.document?.header &&
-      Number.isSafeInteger(index.document.page_count)
+      index?.version !== 2 ||
+      index.sha256 !== sha256 ||
+      !['nosco', 'inspect', 'unavailable'].includes(index.engine)
     )
-      return index;
-    return null;
+      return null;
+    const document = decodeNoscoDocument(index.document);
+    return { ...index, ...indexExtraction(document), document };
   } catch (error) {
-    if (isMissing(error) || error instanceof SyntaxError) return null;
+    if (
+      isMissing(error) ||
+      error instanceof SyntaxError ||
+      error instanceof NoscoContractError
+    )
+      return null;
     throw error;
   }
+}
+
+function indexExtraction(document: NoscoDocument) {
+  return {
+    extractionStatus: document.extraction_status,
+    physicalPageCount: document.physical_page_count,
+    failedPages: document.failed_pages,
+    pageLabels: document.page_labels,
+  };
 }
 
 export class SemanticIndexService {
@@ -334,6 +352,10 @@ export class SemanticIndexService {
     const cached = await this.readCachedIndex(active, pdf.sha256);
     if (!cached)
       void this.index(project, source, false, active).catch(console.warn);
+    else if (cached.pageLabels && !source.attachment?.pageLabels)
+      void this.projects
+        .storePdfPageLabels(project.path, pdf.sha256, cached.pageLabels)
+        .catch(console.warn);
     return cached;
   }
 
@@ -376,6 +398,10 @@ export class SemanticIndexService {
       const result = this.parse(project.path, relative, sha256, previousIndex)
         .then(async (index) => {
           if (index === previousIndex) return index;
+          if (index.pageLabels)
+            await this.projects
+              .storePdfPageLabels(project.path, sha256, index.pageLabels)
+              .catch(console.warn);
           const current = await this.projects.getActiveProjectContext();
           if (
             this.active?.path === project.path &&
@@ -428,39 +454,135 @@ export class SemanticIndexService {
     else await new Promise<void>((resolve) => this.waiting.push(resolve));
     try {
       const pdfPath = await projectPath(root, relative, 'pdfSources');
-      const availability = await this.nosco
-        .checkAvailability()
-        .catch(() => null);
-      const document =
-        availability?.available && availability.modelMode === 'full'
-          ? await this.nosco.processFulltext(pdfPath).catch(() => undefined)
-          : undefined;
       const base = {
-        version: 1 as const,
+        version: 2 as const,
         sha256,
         extractedAt: new Date().toISOString(),
       };
       let index: SemanticPdfIndex;
-      if (
-        document?.header &&
-        Number.isSafeInteger(document.page_count) &&
-        document.page_count > 0
-      ) {
+      try {
+        const document = await this.nosco.processFulltext(pdfPath);
+        const availability = await this.nosco.checkAvailability();
+        if (document.extraction_status === 'failed')
+          throw new NoscoError(
+            'parse-failed',
+            'Nosco could not extract any PDF pages.',
+          );
         index = {
           ...base,
+          ...indexExtraction(document),
           engine: 'nosco',
-          noscoVersion: availability?.version,
+          noscoVersion: availability.version,
           document,
         };
-      } else {
+        if (
+          ![...paragraphs(rootSections(document))].some(({ paragraph }) =>
+            paragraph.text?.trim(),
+          )
+        ) {
+          const inspection = await this.nosco
+            .inspectPdf(pdfPath)
+            .catch(() => undefined);
+          if (inspection && inspection.extraction_status !== 'failed') {
+            index.isScanned = inspection.is_scanned;
+            if (inspection.is_scanned) {
+              index.failureCategory = 'scanned';
+              index.failureReason =
+                'The sampled pages contain scanned images without text.';
+            } else if (inspection.sampled_text_chars < minimumSampleTextChars) {
+              index.failureCategory = 'low-text';
+              index.failureReason =
+                'The sampled pages contain little searchable text.';
+            }
+          }
+        }
+      } catch (error) {
+        const fulltextFailure =
+          error instanceof NoscoError
+            ? error
+            : new NoscoError(
+                'parse-failed',
+                error instanceof Error ? error.message : String(error),
+                error,
+              );
         if (previousIndex) return previousIndex;
-        const fallback = await extractPdfFallback(pdfPath);
-        index = {
-          ...base,
-          engine: 'fallback',
-          document: fallback.document,
-          isScanned: fallback.isScanned,
-        };
+        try {
+          const inspection = await this.nosco.inspectPdf(pdfPath);
+          const {
+            header,
+            physical_page_count,
+            sampled_pages,
+            failed_pages,
+            extraction_status,
+            page_labels,
+            xmp_diagnostics,
+          } = inspection;
+          const document: NoscoDocument = {
+            schema_version: 2,
+            header,
+            physical_page_count,
+            sampled_pages,
+            failed_pages,
+            extraction_status,
+            page_labels,
+            xmp_diagnostics,
+            body: [
+              {
+                elements: inspection.sampled_paragraphs.map(
+                  ({ page, text }) => ({
+                    Paragraph: {
+                      text,
+                      bboxes: [{ page, x: 0, y: 0, width: 0, height: 0 }],
+                    },
+                  }),
+                ),
+              },
+            ],
+          };
+          const failed = extraction_status === 'failed';
+          index = {
+            ...base,
+            ...indexExtraction(document),
+            engine: 'inspect',
+            isScanned: !failed && inspection.is_scanned,
+            document,
+            failureCategory: failed
+              ? 'parse-failed'
+              : inspection.is_scanned
+                ? 'scanned'
+                : inspection.sampled_text_chars < minimumSampleTextChars
+                  ? 'low-text'
+                  : fulltextFailure.category,
+            failureReason: failed
+              ? (failed_pages[0]?.message ?? 'Nosco could not read the PDF.')
+              : inspection.is_scanned
+                ? 'The sampled pages contain scanned images without text.'
+                : inspection.sampled_text_chars < minimumSampleTextChars
+                  ? 'The sampled pages contain little searchable text.'
+                  : fulltextFailure.message,
+          };
+        } catch (error) {
+          const document: NoscoDocument = {
+            schema_version: 2,
+            header: { schema_version: 2 },
+            physical_page_count: 0,
+            sampled_pages: 0,
+            failed_pages: [],
+            extraction_status: 'failed',
+            page_labels: null,
+            xmp_diagnostics: [],
+          };
+          index = {
+            ...base,
+            ...indexExtraction(document),
+            engine: 'unavailable',
+            document,
+            failureCategory:
+              error instanceof NoscoError ? error.category : 'parse-failed',
+            failureReason:
+              error instanceof Error ? error.message : String(error),
+          };
+        }
       }
       if (
         (await computeFileSha256(
@@ -504,10 +626,16 @@ export class SemanticIndexService {
             return;
           }
           const nosco = await getAvailability();
-          if (!nosco?.available || nosco.modelMode !== 'full') return;
-          if (cached.engine === 'fallback') {
+          if (
+            (cached.engine === 'unavailable' && nosco?.canInspect) ||
+            (cached.engine === 'inspect' && nosco?.modelMode === 'full')
+          ) {
             await this.index(project, source, false, active);
-          } else if (nosco.version && nosco.version !== cached.noscoVersion) {
+          } else if (
+            cached.engine === 'nosco' &&
+            nosco?.modelMode === 'full' &&
+            nosco.version !== cached.noscoVersion
+          ) {
             await this.index(project, source, true, active, cached);
           }
         })

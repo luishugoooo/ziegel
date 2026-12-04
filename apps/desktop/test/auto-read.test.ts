@@ -32,20 +32,18 @@ function installMemoryStorage() {
   });
 }
 
+import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
+
 function makeIndex(
   overrides: Partial<SemanticPdfIndex['document']>,
 ): SemanticPdfIndex {
-  return {
-    version: 1,
-    sha256: 'a'.repeat(64),
-    extractedAt: '2026-01-01T00:00:00Z',
-    engine: 'nosco',
-    document: {
-      header: { title: 'Paper' },
-      page_count: 14,
+  return noscoIndex(
+    'a'.repeat(64),
+    noscoDocument(14, {
+      header: { schema_version: 2, title: 'Paper' },
       ...overrides,
-    },
-  };
+    }),
+  );
 }
 
 describe('resolveEffectivePdfPageCount', () => {

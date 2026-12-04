@@ -60,12 +60,12 @@ import {
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
   type MetadataLookupResult,
-  type NoscoHeader,
+  type NoscoInspectResult,
   type NoteSummary,
   normalizeOpenAlexId,
   normalizeTitle,
   noscoBibItemToSourceFields,
-  noscoHeaderToSourceFields,
+  noscoInspectToSourceFields,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
@@ -127,7 +127,6 @@ import {
   discoverPdfUrlFromLandingPage,
   fetchSafeRemotePdf,
 } from './pdf-download';
-import { extractPdfFallback, usablePdfTitle } from './pdf-fallback';
 import { validatePdfStream, verifyPdfHeader } from './pdf-header';
 import type {
   ProjectMutationObserver,
@@ -419,6 +418,7 @@ interface StagedAttachment {
   kind: AttachmentKind;
   sha256: string;
   canonicalText?: string;
+  inspection?: Promise<NoscoInspectResult | undefined>;
   epubMetadata?: Awaited<ReturnType<typeof extractEpubMetadata>>;
 }
 
@@ -448,6 +448,7 @@ async function stageAttachment(
     if (kind === 'pdf') {
       if (input.localFilePath) {
         await copyFile(input.localFilePath, temporary);
+        await verifyPdfHeader(temporary);
       } else if (input.pdfUrl) {
         const { response } = await fetchSafeRemotePdf(input.pdfUrl, {
           fetchImpl,
@@ -465,7 +466,6 @@ async function stageAttachment(
       } else {
         throw new Error('Missing PDF source.');
       }
-      await verifyPdfHeader(temporary);
     } else if (kind === 'epub') {
       if (!input.localFilePath) throw new Error('Missing EPUB file.');
       await copyFile(input.localFilePath, temporary);
@@ -570,14 +570,14 @@ function mergeMissingMetadata(
 const supplementaryPdfTitle =
   /\b(?:supplement(?:ary|al)?|appendix|supporting\s+information|erratum|corrigendum)\b/i;
 
-async function verifyStagedPdfForSource(
-  stagedPath: string,
+function verifyStagedPdfForSource(
+  extracted: NoscoInspectResult | undefined,
   source: Partial<SourceItem>,
-): Promise<boolean> {
-  const extracted = await extractPdfFallback(stagedPath).catch(() => undefined);
+): boolean {
   if (!extracted) return true;
+  const fields = noscoInspectToSourceFields(extracted);
   const sourceDoi = extractDoi(source.doi ?? '')?.toLowerCase();
-  const pdfDoi = extractDoi(extracted.header.doi ?? '')?.toLowerCase();
+  const pdfDoi = fields.doi?.toLowerCase();
   const arxivDoiPattern = /^10\.48550\/arxiv\./i;
   if (
     sourceDoi &&
@@ -591,12 +591,10 @@ async function verifyStagedPdfForSource(
   const sourceArxiv = extractArxivId(source.arxivId ?? '')
     ?.toLowerCase()
     .replace(/v\d+$/, '');
-  const pdfArxiv = extractArxivId(extracted.header.arxiv_id ?? '')
-    ?.toLowerCase()
-    .replace(/v\d+$/, '');
+  const pdfArxiv = fields.arxivId?.toLowerCase().replace(/v\d+$/, '');
   if (sourceArxiv && pdfArxiv && sourceArxiv !== pdfArxiv) return false;
   const sourceIsbn = extractIsbn(source.isbn ?? '');
-  const pdfIsbn = extractIsbn(extracted.header.isbn ?? '');
+  const pdfIsbn = fields.isbn;
   if (sourceIsbn && pdfIsbn && sourceIsbn !== pdfIsbn) return false;
   if (
     extracted.header.title &&
@@ -2766,8 +2764,7 @@ export class ProjectManager {
         extractDoi(input) ||
         extractArxivId(input) ||
         extractIsbn(input) ||
-        /^(?:https?:|@[a-z]+\s*[{(])/i.test(input.trim()) ||
-        !(await nosco.checkAvailability().catch(() => null))?.available
+        /^(?:https?:|@[a-z]+\s*[{(])/i.test(input.trim())
       )
         throw error;
       const bib = await nosco.parseCitation(input.trim()).catch(() => null);
@@ -2808,7 +2805,7 @@ export class ProjectManager {
       );
       if (kind === 'pdf') {
         staged = await stageAttachment(stagingDest, 'pdf', { localFilePath });
-        const parsed = await this.readPdfMetadata(staged.path, stem);
+        const parsed = await this.readPdfMetadata(staged, stem);
         fields = parsed.fields;
         identifiers = parsed.options;
       } else if (kind === 'epub') {
@@ -2992,63 +2989,33 @@ export class ProjectManager {
     }
   }
 
-  private async readPdfMetadata(localPdfPath: string, stem: string) {
-    const nosco = this.options.nosco;
-    const header: NoscoHeader | undefined =
-      nosco && (await nosco.checkAvailability().catch(() => null))?.available
-        ? await nosco.processHeader(localPdfPath).catch(() => undefined)
-        : undefined;
-    const coversheet =
-      /\s(?:Author\(s\)|Source|Published by|Stable URL|HAL Id|To cite this version):/i;
-    const noscoTitle =
-      header?.title && !coversheet.test(header.title)
-        ? usablePdfTitle(header.title, stem)
-        : undefined;
-    // Skip pdfjs-dist when Nosco already returned a clean header.
-    const pdf =
-      !header || !noscoTitle
-        ? await extractPdfFallback(localPdfPath)
-        : undefined;
-    const fallback = pdf?.header;
-    const title =
-      pdf?.bookTitle ??
-      noscoTitle ??
-      pdf?.embeddedTitle ??
-      usablePdfTitle(fallback?.title, stem) ??
-      stem;
-    const doi = extractDoi(header?.doi ?? '');
-    const fields = noscoHeaderToSourceFields(
-      {
-        ...fallback,
-        ...Object.fromEntries(
-          Object.entries(header ?? {}).filter(
-            ([, value]) => value !== undefined,
-          ),
-        ),
-        title,
-        doi: pdf?.bookTitle ? pdf.bookDoi : (doi ?? fallback?.doi),
-        arxiv_id: pdf?.bookTitle
-          ? undefined
-          : (extractArxivId(header?.arxiv_id ?? '') ?? fallback?.arxiv_id),
-        isbn: header?.isbn ?? fallback?.isbn,
-        authors: header?.authors?.length ? header.authors : fallback?.authors,
-      },
-      stem,
+  private inspectStagedPdf(staged: StagedAttachment) {
+    staged.inspection ??=
+      this.options.nosco?.inspectPdf(staged.path).catch(() => undefined) ??
+      Promise.resolve(undefined);
+    return staged.inspection;
+  }
+
+  private async readPdfMetadata(staged: StagedAttachment, stem: string) {
+    const inspection = await this.inspectStagedPdf(staged);
+    const fields: ReturnType<typeof noscoInspectToSourceFields> = inspection
+      ? noscoInspectToSourceFields(inspection, stem)
+      : { title: stem, type: 'misc' as const };
+    const ranked = [...(inspection?.identifier_candidates ?? [])].sort(
+      (left, right) => right.rank - left.rank,
     );
-    if (
-      fields.type === 'preprint' &&
-      fields.doi &&
-      !/^10\.48550\/arxiv\./i.test(fields.doi)
-    )
-      fields.type = 'article';
     return {
       fields: Object.fromEntries(
         Object.entries(fields).filter(([, value]) => value !== undefined),
       ) as typeof fields,
       options: {
-        candidateDois: pdf?.candidateDois,
-        candidateIsbns: pdf?.candidateIsbns,
-        titleIsFallback: title === stem,
+        candidateDois: ranked
+          .filter(({ kind }) => kind === 'doi')
+          .map(({ value }) => value),
+        candidateIsbns: ranked
+          .filter(({ kind }) => kind === 'isbn')
+          .map(({ value }) => value),
+        titleIsFallback: fields.title === stem,
       },
     };
   }
@@ -3281,8 +3248,8 @@ export class ProjectManager {
                   signal: deadline,
                 },
               );
-              const verified = await verifyStagedPdfForSource(
-                staged.path,
+              const verified = verifyStagedPdfForSource(
+                await this.inspectStagedPdf(staged),
                 working,
               );
               if (!verified) return 'failed';
@@ -3647,7 +3614,7 @@ export class ProjectManager {
             )
               throw new Error('The source attachment changed during copying.');
             source.attachment = {
-              kind: originalAttachment.kind,
+              ...originalAttachment,
               path: target.path,
               sha256: staged.sha256,
             };
@@ -4720,12 +4687,14 @@ export class ProjectManager {
         (payload.isDirectPdf || (!metadata.authors?.length && thinTitle))
       ) {
         const stem = metadata.title.replace(/\.pdf$/i, '');
-        const parsed = await this.readPdfMetadata(staged.path, stem);
+        const parsed = await this.readPdfMetadata(staged, stem);
         identifiers = {
           ...parsed.options,
           titleIsFallback: thinTitle && parsed.options.titleIsFallback,
         };
-        const extractedTitle = usablePdfTitle(parsed.fields.title, stem);
+        const extractedTitle = parsed.options.titleIsFallback
+          ? undefined
+          : parsed.fields.title;
         const merged = { ...parsed.fields, ...metadata };
         if (extractedTitle && (thinTitle || payload.isDirectPdf))
           merged.title = extractedTitle;
@@ -5235,10 +5204,15 @@ export class ProjectManager {
           lookupImpl: this.options.dnsLookup,
         },
       );
+      const pageLabels =
+        staged.kind === 'pdf'
+          ? (await this.inspectStagedPdf(staged))?.page_labels
+          : undefined;
       source.attachment = {
         kind: staged.kind,
         path: relative,
         sha256: staged.sha256,
+        ...(pageLabels && { pageLabels }),
       };
       await this.save(
         project,
@@ -5355,6 +5329,33 @@ export class ProjectManager {
         target.attachmentPath,
       );
     }
+  }
+
+  async storePdfPageLabels(root: string, sha256: string, pageLabels: string[]) {
+    await this.run(async () => {
+      const project = this.active;
+      if (!project || project.path !== root || !this.isWritable(project))
+        return;
+      const needsLabels = ({ attachment }: SourceItem) =>
+        attachment?.kind === 'pdf' &&
+        attachment.sha256 === sha256 &&
+        !isDeepStrictEqual(attachment.pageLabels, pageLabels);
+      if (!project.data.sources.some(needsLabels)) return;
+      const data = structuredClone(project.data);
+      const updated = data.sources.filter(needsLabels);
+      for (const source of updated) {
+        if (source.attachment) source.attachment.pageLabels = pageLabels;
+      }
+      await this.save(project, data, [], false, {
+        onCommitted: () => {
+          for (const source of updated)
+            this.emitMutation(project, {
+              type: 'source:upserted',
+              source: structuredClone(source),
+            });
+        },
+      });
+    });
   }
 
   async readPdf(id: string): Promise<Uint8Array | null> {

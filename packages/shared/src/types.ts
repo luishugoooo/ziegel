@@ -71,6 +71,8 @@ export interface SourceAttachment {
   path: string;
   /** Lowercase 64-char hex SHA-256 of the stored attachment bytes. */
   sha256: string;
+  /** Embedded PDF page labels in physical page order. */
+  pageLabels?: string[];
 }
 
 export interface TextQuoteAnchor {

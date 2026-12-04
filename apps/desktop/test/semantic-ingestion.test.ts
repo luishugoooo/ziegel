@@ -12,8 +12,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { NoscoDocument } from '@ziegel/shared';
 import { generateCitekey } from '@ziegel/shared';
-import { NoscoService } from '../src/main/nosco-service';
-import { extractPdfFallback } from '../src/main/pdf-fallback';
+import { NoscoError, NoscoService } from '../src/main/nosco-service';
 import { ProjectManager } from '../src/main/project-manager';
 import { SemanticIndexService } from '../src/main/semantic-index-service';
 import type {
@@ -22,23 +21,27 @@ import type {
   SourceUpgradedEvent,
 } from '../src/shared/ipc';
 
-const document: NoscoDocument = {
+import { noscoDocument, noscoInspection } from './fixtures/nosco-v2';
+
+const document = noscoDocument(1, {
   header: {
+    schema_version: 2,
     title: 'A Ziegel Reading Study',
     authors: [{ first_name: 'Ada', last_name: 'Smith' }],
     doi: '10.1234/ziegel',
     arxiv_id: '2401.12345',
     abstract_text: 'Ziegel appears here.',
   },
-  page_count: 1,
   body: [
     {
       title: 'Methods',
       elements: [{ Paragraph: { text: 'Ziegel appears in the methods too.' } }],
     },
   ],
-  references: [{ doi: '10.1234/reference', title: 'Earlier research' }],
-};
+  references: [
+    { schema_version: 2, doi: '10.1234/reference', title: 'Earlier research' },
+  ],
+});
 
 class TestNosco extends NoscoService {
   version = 'nosco 0.2.0';
@@ -50,18 +53,24 @@ class TestNosco extends NoscoService {
       binaryFound: true,
       modelsFound: true,
       modelMode: 'full' as const,
+      source: 'external' as const,
+      canInspect: true,
       version: this.version,
     };
   }
-  async processHeader() {
-    return document.header;
+  async inspectPdf() {
+    return noscoInspection({ header: document.header });
   }
   async processFulltext() {
     if (!this.fulltext) throw new Error('Fulltext extraction failed.');
     return this.fulltext;
   }
   async parseCitation() {
-    return { title: 'A pasted reference', authors: [{ last_name: 'Smith' }] };
+    return {
+      schema_version: 2 as const,
+      title: 'A pasted reference',
+      authors: [{ last_name: 'Smith' }],
+    };
   }
 }
 
@@ -199,6 +208,22 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
 
 test('classifies PDFs with an extracted ISBN as books', async () => {
   const projects = new ProjectManager({
+    nosco: new (class extends TestNosco {
+      async inspectPdf() {
+        return noscoInspection({
+          header: { schema_version: 2, title: 'A Ziegel Book' },
+          identifier_candidates: [
+            {
+              kind: 'isbn',
+              value: '9780140328721',
+              origin: 'frontmatter',
+              rank: 100,
+              page: 1,
+            },
+          ],
+        });
+      }
+    })(),
     registryDir: join(dir, 'registry'),
     fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
       preconnect: fetch.preconnect,
@@ -348,41 +373,33 @@ async function writeMetadataPdf(text: string | string[], metadata: string) {
   await writeFile(pdf, data);
 }
 
-test('extracts real PDF metadata, first-page identifiers and text, and tolerates a malformed file', async () => {
-  const malformed = await extractPdfFallback(pdf);
-  expect(malformed).toMatchObject({
-    header: { title: 'Paper' },
-    document: { page_count: 0 },
-    isScanned: false,
-  });
+const integrationTest = process.env.ZIEGEL_TEST_NOSCO_BIN ? test : test.skip;
 
-  await writeMetadataPdf(
-    'BT /F1 12 Tf 40 100 Td (Reading Ziegel with arXiv: 2401.12345) Tj ET',
-    '/Title (Ziegel Metadata) /Author (Ada Smith; Jane Jones) /Subject (DOI: 10.1234/test)',
-  );
-  expect(await extractPdfFallback(pdf)).toMatchObject({
-    header: {
-      title: 'Ziegel Metadata',
-      authors: [
-        { first_name: 'Ada', last_name: 'Smith' },
-        { first_name: 'Jane', last_name: 'Jones' },
+integrationTest(
+  'runs model-free inspection against a real PDF and reports unreadable files',
+  async () => {
+    const nosco = new NoscoService({
+      binary: process.env.ZIEGEL_TEST_NOSCO_BIN,
+      modelsDir: join(dir, 'missing'),
+    });
+    await expect(nosco.inspectPdf(pdf)).rejects.toMatchObject({
+      category: 'parse-failed',
+    });
+    await writeMetadataPdf(
+      'BT /F1 12 Tf 40 100 Td (Reading Ziegel with arXiv: 2401.12345) Tj ET',
+      '/Title (Ziegel Metadata) /Author (Ada Smith; Jane Jones)',
+    );
+    expect(await nosco.inspectPdf(pdf)).toMatchObject({
+      header: { title: 'Ziegel Metadata', arxiv_id: '2401.12345' },
+      physical_page_count: 1,
+      extraction_status: 'complete',
+      sampled_paragraphs: [
+        { page: 1, text: 'Reading Ziegel with arXiv: 2401.12345' },
       ],
-      doi: '10.1234/test',
-      arxiv_id: '2401.12345',
-    },
-    document: {
-      page_count: 1,
-      body: [
-        {
-          elements: [
-            { Paragraph: { text: 'Reading Ziegel with arXiv: 2401.12345' } },
-          ],
-        },
-      ],
-    },
-    isScanned: false,
-  });
-});
+      is_scanned: false,
+    });
+  },
+);
 
 test('upgrades a fresh PDF import with a creation year later than publication', async () => {
   const title = 'A Ziegel Reading Study';
@@ -390,16 +407,19 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
     'BT /F1 12 Tf 40 100 Td (A Ziegel Reading Study) Tj ET',
     '/Title (A Ziegel Reading Study) /Author (Ada Smith) /CreationDate (D:20160809)',
   );
-  class CoverPageNosco extends TestNosco {
-    async processHeader() {
-      return {
-        title: `${title} Author(s): Ada Smith`,
-        authors: [{ first_name: 'Ada', last_name: 'Smith' }],
-      };
+  class MetadataNosco extends TestNosco {
+    async inspectPdf() {
+      return noscoInspection({
+        header: {
+          schema_version: 2,
+          title,
+          authors: [{ first_name: 'Ada', last_name: 'Smith' }],
+        },
+      });
     }
   }
   const projects = new ProjectManager({
-    nosco: new CoverPageNosco(),
+    nosco: new MetadataNosco(),
     registryDir: join(dir, 'registry'),
     onSourceUpgraded: upgraded.resolve,
     fetchImpl: Object.assign(
@@ -440,12 +460,15 @@ test.each([
   async ({ editedKey, expectedKey }) => {
     const doi = '10.1002/9781119168577.ch1';
     class PartCoverNosco extends TestNosco {
-      async processHeader() {
-        return {
-          title: 'Facilitative and Constraining Contexts and Conditions',
-          publication_date: { year: 2019 },
-          doi,
-        };
+      async inspectPdf() {
+        return noscoInspection({
+          header: {
+            schema_version: 2,
+            title: 'Facilitative and Constraining Contexts and Conditions',
+            publication_date: { year: 2019 },
+            doi,
+          },
+        });
       }
     }
     const pending = Promise.withResolvers<Response>();
@@ -543,7 +566,7 @@ test('returns a cache miss immediately, deduplicates PDFs, and limits fulltext j
   );
 });
 
-test('upgrades a cached fallback when Nosco becomes available', async () => {
+test('upgrades a cached failure when Nosco becomes available', async () => {
   const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
   await projects.createProject(root, 'Research');
   const source = await projects.addSource({
@@ -555,7 +578,9 @@ test('upgrades a cached fallback when Nosco becomes available', async () => {
     new NoscoService({ binary: join(dir, 'missing-nosco'), env: {} }),
   );
   expect(await withoutNosco.indexSource(source.id)).toMatchObject({
-    engine: 'fallback',
+    engine: 'unavailable',
+    extractionStatus: 'failed',
+    failureCategory: 'binary-missing',
   });
 
   const withNosco = new SemanticIndexService(projects, new TestNosco());
@@ -934,19 +959,37 @@ test('requests indexing after committing a copied PDF with no source cache', asy
   });
 });
 
-test('joins adjacent PDF title lines, ranks identifiers across pages, and enriches direct PDF imports', async () => {
-  await writeMetadataPdf(
-    [
-      'BT /F1 24 Tf 30 160 Td (The Ziegel) Tj 0 -27 Td (Research Handbook) Tj ET BT /F1 10 Tf 30 90 Td (See also 10.1234/cited) Tj ET',
-      'BT /F1 12 Tf 30 160 Td (10.1234/) Tj (ziegel) Tj 0 -20 Td (ISBN 978-0-14-032872-1) Tj ET',
-    ],
-    '/Title (Microsoft Word) /Author (Ada Bell)',
-  );
-  const parsed = await extractPdfFallback(pdf);
-  expect(parsed.header.title).toBe('The Ziegel Research Handbook');
-  expect(parsed.candidateDois).toEqual(['10.1234/ziegel', '10.1234/cited']);
-  expect(parsed.candidateIsbns).toEqual(['9780140328721']);
+test('uses Nosco inspection to enrich direct PDF imports and persist labels', async () => {
+  class DirectPdfNosco extends TestNosco {
+    async inspectPdf() {
+      return noscoInspection({
+        header: {
+          schema_version: 2,
+          title: 'The Ziegel Research Handbook',
+          authors: [{ organization: 'Ziegel Research Group' }],
+        },
+        identifier_candidates: [
+          {
+            kind: 'doi',
+            value: '10.1234/cited',
+            origin: 'frontmatter',
+            rank: 10,
+            page: 1,
+          },
+          {
+            kind: 'doi',
+            value: '10.1234/ziegel',
+            origin: 'xmp',
+            rank: 100,
+            page: null,
+          },
+        ],
+        page_labels: ['iv'],
+      });
+    }
+  }
   const manager = new ProjectManager({
+    nosco: new DirectPdfNosco(),
     registryDir: join(dir, 'registry'),
     fetchImpl: Object.assign(async () => new Response(null, { status: 404 }), {
       preconnect: fetch.preconnect,
@@ -965,7 +1008,49 @@ test('joins adjacent PDF title lines, ranks identifiers across pages, and enrich
     source: {
       title: 'The Ziegel Research Handbook',
       doi: '10.1234/ziegel',
-      authors: [{ kind: 'person', first: 'Ada', last: 'Bell' }],
+      authors: [{ kind: 'org', name: 'Ziegel Research Group' }],
+      attachment: { pageLabels: ['iv'] },
     },
   });
 });
+
+test.each([
+  { status: 'failed', scanned: false, category: 'parse-failed' },
+  { status: 'complete', scanned: true, category: 'scanned' },
+  { status: 'complete', scanned: false, category: 'low-text' },
+] as const)(
+  'reports $category from an inspection index',
+  async ({ status, scanned, category }) => {
+    const projects = new ProjectManager({ registryDir: join(dir, 'registry') });
+    await projects.createProject(root, 'Research');
+    const source = await projects.addSource({
+      title: 'Paper',
+      localFilePath: pdf,
+    });
+    class InspectOnly extends TestNosco {
+      async processFulltext(): Promise<never> {
+        throw new NoscoError('models-missing', 'No full-text models.');
+      }
+
+      async inspectPdf() {
+        return noscoInspection({
+          extraction_status: status,
+          is_scanned: scanned,
+          page_labels: ['ii'],
+        });
+      }
+    }
+    const semantic = new SemanticIndexService(projects, new InspectOnly());
+    expect(await semantic.indexSource(source.id)).toMatchObject({
+      version: 2,
+      engine: 'inspect',
+      extractionStatus: status,
+      failureCategory: category,
+      pageLabels: ['ii'],
+    });
+    expect(
+      (await projects.getActiveProject())?.project.sources[0].attachment
+        ?.pageLabels,
+    ).toEqual(['ii']);
+  },
+);

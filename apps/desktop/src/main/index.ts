@@ -399,9 +399,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
-        getManagedBinary: () => toolchains.getInstalledNoscoBinary(),
-        getManagedModelsDir: () => toolchains.getInstalledNoscoModelsDir(),
-        resourcesPath: process.resourcesPath,
+        managed: toolchains.getNoscoSelection(),
       });
       const bundle = {
         isPackaged: app.isPackaged,
@@ -634,17 +632,6 @@ if (!app.requestSingleInstanceLock()) {
       if (!quitting) {
         appInitialized = true;
         if (!mainWindow) createWindow();
-        if (!devSandbox) {
-          void toolchains
-            .updateInstalledNosco()
-            .then((updated) => {
-              if (updated && !quitting)
-                return semanticIndex.indexProjectInBackground();
-            })
-            .catch((error: unknown) =>
-              console.warn('Ziegel Nosco update:', error),
-            );
-        }
       }
     })
     .catch((error: unknown) => {

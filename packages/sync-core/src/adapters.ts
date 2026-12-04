@@ -1,7 +1,9 @@
 import type { BlobMeta } from '@ziegel-app/sync-protocol';
 
 export interface DurableDocument {
-  epoch: number;
+  historyGeneration?: string;
+  /** A full-history source for restoring edits missing from the server generation. */
+  recoverySnapshot?: Uint8Array;
   seq: number;
   snapshot: Uint8Array;
 }

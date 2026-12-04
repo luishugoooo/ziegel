@@ -233,8 +233,7 @@ function startBillingMockServer() {
               type: 'welcome',
               wireVersion: WIRE_PROTOCOL_VERSION,
               loroFormatVersion: LORO_BINARY_FORMAT_VERSION,
-              encryption: 'none',
-              epoch: 0,
+              historyGeneration: 'test-generation',
               role: 'owner',
               projectId: ws.data.projectId,
               serverTime: Date.now(),
@@ -255,8 +254,6 @@ function startBillingMockServer() {
           ws.sendBinary(
             encodeFrame({
               type: 'update',
-              encryption: 'none',
-              epoch: 0,
               docId: frame.docId,
               seq: nextSeq,
               clientOpId: frame.clientOpId,

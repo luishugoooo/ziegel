@@ -59,7 +59,7 @@ const index = (fields) => ({
   sha256: 'hash',
   extractedAt: '',
   engine: 'nosco',
-  document: { header: {}, page_count: 6, ...fields },
+  document: { header: {}, physical_page_count: 6, ...fields },
 });
 
 test('Nosco header and bibliography fields map all publication data', () => {
@@ -208,12 +208,15 @@ test('selection reconciliation restores punctuation and preserves contained UTF-
   );
   const text = 'Éva said “column ordering [1]” and cited [2].';
   const callout = (label) => {
-    const char_start = Buffer.byteLength(text.slice(0, text.indexOf(label)));
+    const start = Buffer.byteLength(text.slice(0, text.indexOf(label)));
     return {
       kind: 'Bibr',
       text: label,
-      char_start,
-      char_end: char_start + label.length,
+      start,
+      end: start + label.length,
+      target_ids: [],
+      target_groups: [[]],
+      target_match: 'unmatched',
     };
   };
   const { document } = index({
@@ -383,16 +386,20 @@ test('citation graph maps references and collects nested and annex contexts', ()
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    target_id: 'b1',
-                    char_start: 11,
-                    char_end: 14,
+                    target_ids: ['b1'],
+                    target_groups: [['b1']],
+                    target_match: 'single',
+                    start: 11,
+                    end: 14,
                   },
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    target_id: 'wrong',
-                    char_start: 11,
-                    char_end: 14,
+                    target_ids: ['wrong'],
+                    target_groups: [['wrong']],
+                    target_match: 'single',
+                    start: 11,
+                    end: 14,
                   },
                 ]),
               ],
@@ -405,7 +412,15 @@ test('citation graph maps references and collects nested and annex contexts', ()
           title: 'Appendix',
           elements: [
             paragraph('More work (1).', 6, 20, [
-              { kind: 'Bibr', text: '(1)', char_start: 10, char_end: 13 },
+              {
+                kind: 'Bibr',
+                text: '(1)',
+                start: 10,
+                end: 13,
+                target_ids: ['b1'],
+                target_groups: [['b1']],
+                target_match: 'single',
+              },
             ]),
           ],
         },
@@ -585,7 +600,7 @@ function searchSemanticProject(query, sources, indicesBySourceId, options) {
   for (const source of sources) {
     const doc = indicesBySourceId[source.id]?.document;
     collect(
-      abstractSearchChunk(source, doc?.page_count ? 1 : undefined),
+      abstractSearchChunk(source, doc?.physical_page_count ? 1 : undefined),
       doc?.header.abstract_text || source.abstract,
     );
     if (doc) visitPdfSearchChunks(source, doc, collect);

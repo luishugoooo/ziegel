@@ -1,9 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type {
-  NoscoCallout,
-  SemanticPdfIndex,
-  SourceHighlight,
-} from '@ziegel/shared';
+import type { NoscoCallout, SourceHighlight } from '@ziegel/shared';
 import {
   buildPageCalloutTargets,
   findCalloutsInHighlight,
@@ -17,28 +13,32 @@ import {
   type TextSpan,
 } from '../src/renderer/src/components/pdf/semantic-overlay';
 
+import { noscoDocument, noscoIndex } from './fixtures/nosco-v2';
+
 const view = [10, 20, 110, 220] as const;
 const bbox = { page: 2, x: 20, y: 60, width: 30, height: 80 };
 const text = 'Café — first [7], then [7] again.';
 const start = new TextEncoder().encode(
   text.slice(0, text.lastIndexOf('[7]')),
 ).length;
-const bib = { id: 'b7', label: '7', title: 'Primary source' };
+const bib = {
+  schema_version: 2 as const,
+  id: 'b7',
+  label: '7',
+  title: 'Primary source',
+};
 const callout: NoscoCallout = {
   kind: 'Bibr',
   text: '[7]',
-  char_start: start,
-  char_end: start + 3,
-  target_id: '#b7',
+  start: start,
+  end: start + 3,
+  target_ids: ['b7'],
+  target_groups: [['b7']],
+  target_match: 'single',
 };
-const index: SemanticPdfIndex = {
-  version: 1,
-  sha256: 'test',
-  extractedAt: '2026-11-21',
-  engine: 'nosco',
-  document: {
-    header: {},
-    page_count: 2,
+const index = noscoIndex(
+  'test',
+  noscoDocument(2, {
     body: [
       {
         subsections: [
@@ -51,8 +51,8 @@ const index: SemanticPdfIndex = {
       },
     ],
     references: [bib],
-  },
-};
+  }),
+);
 
 describe('Nosco coordinates', () => {
   test.each([
@@ -118,9 +118,7 @@ test('requires unambiguous context when a paragraph has no box', () => {
     ...index,
     document: {
       ...index.document,
-      body: [],
-      header: { abstract_text: text },
-      abstract_callouts: [callout],
+      body: [{ elements: [{ Paragraph: { text, callouts: [callout] } }] }],
     },
   };
   expect(matchSpans([mockSpan(text, 0.2, [23, 26])], abstract)).toHaveLength(1);
@@ -138,14 +136,14 @@ test('hit testing checks both axes with small vertical slack', () => {
   expect(hitTestCalloutTargets(0.19, 0.31, [target])).toBeNull();
 });
 
-test('resolves bibliography IDs and falls back to the printed marker', () => {
+test('resolves bibliography IDs supplied by Nosco', () => {
   expect(resolveBibItem(callout, index.document)).toBe(bib);
   expect(
-    resolveBibItem({ ...callout, target_id: 'unknown' }, index.document),
-  ).toBe(bib);
+    resolveBibItem({ ...callout, target_ids: ['unknown'] }, index.document),
+  ).toBeUndefined();
   expect(
     resolveBibItem(
-      { ...callout, text: '[8]', target_id: undefined },
+      { ...callout, text: '[8]', target_ids: [], target_match: 'unmatched' },
       index.document,
     ),
   ).toBeUndefined();
@@ -186,105 +184,37 @@ test('deduplicates citations found through text and geometry and respects page b
   ).toEqual([]);
 });
 
-test('resolves author-year, multi-citation, shared-label footnote, and discursive footnote callouts', () => {
-  const britt = {
-    id: 'ref-1',
-    authors: [
-      { first_name: 'L', last_name: 'Britt' },
-      { first_name: 'DR', last_name: 'Heise' },
-    ],
-    title: 'From shame to pride in identity politics',
-    date: { year: 2000, raw: '2000' },
-  };
-  const kemper = {
-    id: 'ref-2',
-    authors: [{ first_name: 'TD', last_name: 'Kemper' }],
-    title: 'A structural approach to social movement emotions',
-    date: { year: 2001, raw: '2001' },
-  };
-  const elsterA = {
-    id: 'ref-3',
-    authors: [{ first_name: 'J', last_name: 'Elster' }],
-    title: 'Alchemies of the Mind',
-    date: { year: 1999, raw: '1999a' },
-  };
-  const elsterB = {
-    id: 'ref-4',
-    authors: [{ first_name: 'J', last_name: 'Elster' }],
-    title: 'Strong Feelings',
-    date: { year: 1999, raw: '1999b' },
-  };
-  const fn28a = {
-    id: 'fn-28-0',
-    label: '28',
-    authors: [{ first_name: 'Herbert A.', last_name: 'Simon' }],
-    title: 'On a Class of Skew Distribution Functions',
-    date: { year: 1955, raw: '1955' },
-  };
-  const fn28b = {
-    id: 'fn-28-1',
-    label: '28',
-    authors: [{ last_name: 'Barabási' }, { last_name: 'Albert' }],
-    title: 'Emergence of Scaling in Random Networks',
-    date: { year: 1999, raw: '1999' },
-  };
-  const note35 = {
-    id: 'fn-35',
-    label: '35',
-    text: 'For the purposes of this argument, we treat networks as structural.',
-    page: 12,
-  };
-  const doc = {
-    header: {},
-    page_count: 19,
-    references: [britt, kemper, elsterA, elsterB, fn28a, fn28b],
-    footnotes: [note35],
-  };
-
+test('uses Nosco target lists for compound citations and footnotes', () => {
+  const first = { schema_version: 2 as const, id: 'first' };
+  const second = { schema_version: 2 as const, id: 'second' };
+  const note = { id: 'note', text: 'Discursive footnote', page: 12 };
+  const doc = noscoDocument(19, {
+    references: [first, second],
+    footnotes: [note],
+  });
   expect(
     resolveBibItems(
       {
-        kind: 'Bibr',
-        text: 'Britt & Heise (2000)',
-        char_start: 0,
-        char_end: 20,
+        ...callout,
+        text: '(unrelated printed marker)',
+        target_ids: ['second', 'first'],
+        target_groups: [['second'], ['first']],
+        target_match: 'multiple',
       },
       doc,
     ),
-  ).toEqual([britt]);
-
-  expect(
-    resolveBibItems(
-      {
-        kind: 'Bibr',
-        text: '(cf. Britt & Heise 2000, Kemper 2001)',
-        char_start: 0,
-        char_end: 37,
-      },
-      doc,
-    ),
-  ).toEqual([britt, kemper]);
-
-  expect(
-    resolveBibItems(
-      { kind: 'Bibr', text: '(Elster 1999b)', char_start: 0, char_end: 14 },
-      doc,
-    ),
-  ).toEqual([elsterB]);
-
-  expect(
-    resolveBibItems(
-      { kind: 'Bibr', text: '28', char_start: 0, char_end: 2 },
-      doc,
-    ),
-  ).toEqual([fn28a, fn28b]);
-
+  ).toEqual([second, first]);
   expect(
     resolveFootnote(
-      { kind: 'Bibr', text: '35', char_start: 0, char_end: 2 },
+      {
+        ...callout,
+        kind: 'Footnote',
+        target_ids: ['note'],
+        target_groups: [['note']],
+      },
       doc,
     ),
-  ).toEqual(note35);
+  ).toEqual(note);
 });
 
 test('locates search snippets in page text spans for highlight fallback', () => {

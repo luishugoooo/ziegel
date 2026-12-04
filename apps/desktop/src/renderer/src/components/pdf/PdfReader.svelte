@@ -26,7 +26,7 @@
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import PdfPage from './PdfPage.svelte';
-  import { cachedPdfPageLabels, cachePdfPageLabels, openPdfDocument } from './pdf-document';
+  import { openPdfDocument } from './pdf-document';
   import { clampZoom, colors, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { selectPdfText } from './pdf-text-selection';
   import { createPdfWheelScroll } from './pdf-wheel-scroll';
@@ -66,7 +66,6 @@
   let scroll = $state<HTMLDivElement>();
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw<PDFPageProxy[]>([]);
-  let pageLabels = $state.raw<string[] | null>(null);
   let outline = $state.raw<Outline>([]);
   let loadError = $state('');
   let retry = $state(0);
@@ -78,7 +77,6 @@
   let positionReady = false;
   let pageNumber = $state(1);
   let pageInput = $state('1');
-  let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
   let width = $state(0);
   let height = $state(0);
   let paneWidth = 0;
@@ -159,6 +157,9 @@
 
   let fetchedIndex = $state.raw<SemanticPdfIndex | null | undefined>(undefined);
   let activeIndex = $derived(semanticIndex !== undefined ? semanticIndex : fetchedIndex);
+  let pageLabels = $derived(source.attachment?.pageLabels ??
+    (activeIndex?.sha256 === pdfSha ? activeIndex?.pageLabels : null) ?? null);
+  let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
   let semanticOutline = $derived(!outline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
   let visuals = $derived<Visual[]>([
     ...(activeIndex?.document.figures ?? []).map((item) => ({ kind: 'Figure' as const, item })),
@@ -403,11 +404,9 @@
     const id = sourceId;
     const path = pdfPath;
     // Annotation updates replace the source record without changing the PDF.
-    const sha = pdfSha;
     void retry;
     pdf = undefined;
     pages = [];
-    pageLabels = null;
     outline = [];
     textPages = [];
     matchIndex = 0;
@@ -444,7 +443,6 @@
         task = openPdfDocument(bytes);
         const document = await task.promise;
         if (stopped) return;
-        const labelsPromise = document.getPageLabels().catch(() => undefined);
         const result: PDFPageProxy[] = [];
         for (let start = 1; start <= document.numPages; start += 32) {
           const batch = await Promise.all(Array.from(
@@ -454,10 +452,6 @@
           if (stopped) return;
           result.push(...batch);
         }
-        const labels = await labelsPromise;
-        if (stopped) return;
-        if (sha && labels !== undefined) cachePdfPageLabels(sha, labels);
-        pageLabels = labels ?? null;
         const savedFitPage = savedPosition.fitPage;
         if (typeof savedFitPage === 'number' && Number.isSafeInteger(savedFitPage)) {
           fitPage = Math.max(1, Math.min(result.length, savedFitPage));
@@ -1117,7 +1111,7 @@
     try {
       if (clip) {
         await window.ziegel.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
-          page: bbox.page, label: visualLabel(visual), caption: visual.item.caption });
+          page: bbox.page, label: visualLabel(visual), caption: visual.item.caption ?? undefined });
       } else {
         const blob = new Blob([Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
@@ -1765,7 +1759,7 @@
                     <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
                     <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
                     {#each [...citing.pages].sort((a, b) => a - b) as page}
-                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, cachedPdfPageLabels(citing.source.attachment?.sha256))}</button>
+                      <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachment?.pageLabels)}</button>
                     {/each}
                   </div>
                 {:else}

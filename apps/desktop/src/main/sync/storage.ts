@@ -20,7 +20,8 @@ import {
 } from '../project-files';
 
 const directory = '.ziegel/sync';
-const DOC_MAGIC = Buffer.from('ZDOC');
+const LEGACY_DOC_MAGIC = Buffer.from('ZDOC');
+const DOC_MAGIC = Buffer.from('ZDC2');
 const OUTBOX_MAGIC = Buffer.from('ZOUT');
 
 export interface DiskSyncConfig {
@@ -61,27 +62,60 @@ function hashId(id: string) {
 }
 
 function encodeDocument(docId: string, doc: DurableDocument): Buffer {
-  const idBytes = Buffer.from(docId, 'utf16le');
+  const id = Buffer.from(docId, 'utf16le');
+  const generation = Buffer.from(doc.historyGeneration ?? '', 'utf8');
   const header = Buffer.allocUnsafe(24);
   DOC_MAGIC.copy(header, 0);
-  header.writeBigUInt64BE(BigInt(doc.epoch), 4);
-  header.writeBigUInt64BE(BigInt(doc.seq), 12);
-  header.writeUInt32BE(idBytes.length, 20);
-  return Buffer.concat([header, idBytes, doc.snapshot]);
+  header.writeBigUInt64BE(BigInt(doc.seq), 4);
+  header.writeUInt32BE(id.length, 12);
+  header.writeUInt32BE(generation.length, 16);
+  header.writeUInt32BE(doc.snapshot.length, 20);
+  return Buffer.concat([
+    header,
+    id,
+    generation,
+    doc.snapshot,
+    doc.recoverySnapshot ?? new Uint8Array(),
+  ]);
 }
 
 function decodeDocument(
   buf: Buffer,
   expectedDocId: string,
 ): DurableDocument | undefined {
-  if (buf.length < 24 || !buf.subarray(0, 4).equals(DOC_MAGIC)) return;
-  const epoch = Number(buf.readBigUInt64BE(4));
-  const seq = Number(buf.readBigUInt64BE(12));
-  const idLen = buf.readUInt32BE(20);
-  if (24 + idLen > buf.length) return;
-  const docId = buf.subarray(24, 24 + idLen).toString('utf16le');
-  if (docId !== expectedDocId) return;
-  return { epoch, seq, snapshot: new Uint8Array(buf.subarray(24 + idLen)) };
+  if (buf.length < 24) return;
+  const magic = buf.subarray(0, 4);
+  if (magic.equals(LEGACY_DOC_MAGIC)) {
+    const end = 24 + buf.readUInt32BE(20);
+    if (
+      end > buf.length ||
+      buf.subarray(24, end).toString('utf16le') !== expectedDocId
+    )
+      return;
+    // The old record carries a snapshot but cannot establish a v2 cursor.
+    return { seq: 0, snapshot: new Uint8Array(buf.subarray(end)) };
+  }
+  if (!magic.equals(DOC_MAGIC)) return;
+  const seq = Number(buf.readBigUInt64BE(4));
+  const idEnd = 24 + buf.readUInt32BE(12);
+  const generationEnd = idEnd + buf.readUInt32BE(16);
+  const snapshotEnd = generationEnd + buf.readUInt32BE(20);
+  if (
+    !Number.isSafeInteger(seq) ||
+    snapshotEnd > buf.length ||
+    buf.subarray(24, idEnd).toString('utf16le') !== expectedDocId
+  )
+    return;
+  return {
+    seq,
+    historyGeneration:
+      buf.subarray(idEnd, generationEnd).toString('utf8') || undefined,
+    snapshot: new Uint8Array(buf.subarray(generationEnd, snapshotEnd)),
+    recoverySnapshot:
+      snapshotEnd < buf.length
+        ? new Uint8Array(buf.subarray(snapshotEnd))
+        : undefined,
+  };
 }
 
 function encodeOutboxEntry(entry: OutboxEntry): Buffer {

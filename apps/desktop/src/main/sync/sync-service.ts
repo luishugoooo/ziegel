@@ -52,6 +52,7 @@ import {
   normalizeSyncUrl,
   SyncHttpClient,
   SyncHttpError,
+  SyncNetworkError,
 } from './http-client';
 import { installLocalSync, type LocalSyncEvent } from './index';
 import { LocalSyncSession } from './local-sync-session';
@@ -254,16 +255,18 @@ export class SyncService {
         return this.getAccount();
       }
     }
-    this.cachedBilling = me.billing
-      ? { endpointUrl: endpoint, userId: me.id, billing: me.billing }
-      : undefined;
+    this.cachedBilling = {
+      endpointUrl: endpoint,
+      userId: me.id,
+      billing: me.billing,
+    };
     const account = await this.getAccount();
     this.emitAccount(account);
     if (
       reconnectIfEntitled &&
       this.active?.state === 'billing-paused' &&
       this.active.config.role === 'owner' &&
-      me.billing?.entitled
+      me.billing.entitled
     ) {
       void this.connect(this.active).catch((error) => {
         if (this.active) this.problem(this.active, error);
@@ -996,8 +999,8 @@ export class SyncService {
     this.cachedBilling = undefined;
     try {
       await this.refreshAccount();
-    } catch {
-      // Offline or older server without /v1/auth/me billing support.
+    } catch (error) {
+      if (!(error instanceof SyncNetworkError)) throw error;
     }
     const link = this.active;
     if (link) {

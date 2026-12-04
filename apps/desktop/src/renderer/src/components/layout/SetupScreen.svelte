@@ -96,7 +96,7 @@
         {#if isHeaderOnly}
           Header models are installed. Install the full Nosco model pack for local section outlines, citation linking, and full-text PDF search.
         {:else}
-          Install Nosco to extract paper metadata, section outlines, and citation links locally. Without it, Ziegel falls back to basic PDF parsing.
+          Install managed Nosco to extract paper metadata, section outlines, and citation links locally.
         {/if}
       </p>
       {#if installing}
@@ -122,7 +122,7 @@
       <div class="flex items-center gap-2 pt-0.5">
         <Button variant="default" disabled={busy} onclick={() => void installNosco()}>
           <Download size={14} strokeWidth={1.75} />
-          {installing ? 'Installing…' : error ? 'Retry install' : 'Install Nosco'}
+          {installing ? 'Installing…' : error ? 'Retry install' : 'Install managed Nosco'}
         </Button>
         <Button variant="outline" disabled={busy} onclick={() => void skipSetup()}>
           Skip for now
@@ -130,7 +130,7 @@
       </div>
     </section>
     <p class="text-xs text-muted-foreground">
-      You can install or configure a custom Nosco path anytime in
+      You can select an external Nosco installation in
       <button
         type="button"
         disabled={installing}

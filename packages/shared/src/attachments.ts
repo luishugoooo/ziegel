@@ -126,7 +126,13 @@ export function isValidSourceAttachment(
   if (!isRecord(value)) return false;
   const kind = storedAttachmentKindForPath(value.path);
   return (
-    kind !== undefined && value.kind === kind && isValidSha256(value.sha256)
+    kind !== undefined &&
+    value.kind === kind &&
+    isValidSha256(value.sha256) &&
+    (value.pageLabels === undefined ||
+      (kind === 'pdf' &&
+        Array.isArray(value.pageLabels) &&
+        value.pageLabels.every((label) => typeof label === 'string')))
   );
 }
 

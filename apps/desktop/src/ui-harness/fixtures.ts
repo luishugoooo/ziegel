@@ -385,14 +385,25 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
 `;
 
   const semanticVance: SemanticPdfIndex = {
-    version: 1,
+    version: 2,
     sha256: VANCE_SHA,
     extractedAt: NOW,
     engine: 'nosco',
     noscoVersion: '0.4.0-harness',
+    extractionStatus: 'complete',
+    physicalPageCount: 2,
+    failedPages: [],
+    pageLabels: null,
     document: {
-      page_count: 2,
+      schema_version: 2,
+      physical_page_count: 2,
+      sampled_pages: 2,
+      failed_pages: [],
+      extraction_status: 'complete',
+      page_labels: null,
+      xmp_diagnostics: [],
       header: {
+        schema_version: 2,
         title: sources[0].title,
         abstract_text: sources[0].abstract,
         doi: sources[0].doi,
@@ -412,23 +423,20 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    char_start: 185,
-                    char_end: 188,
-                    target_id: 'b0',
+                    start: 187,
+                    end: 190,
+                    target_ids: ['b0'],
+                    target_groups: [['b0']],
+                    target_match: 'single',
                   },
                   {
                     kind: 'Bibr',
-                    text: '[3]',
-                    char_start: 212,
-                    char_end: 215,
-                    target_id: 'b2',
-                  },
-                  {
-                    kind: 'Bibr',
-                    text: '[4]',
-                    char_start: 215,
-                    char_end: 218,
-                    target_id: 'b3',
+                    text: '[3, 4]',
+                    start: 214,
+                    end: 220,
+                    target_ids: ['b2', 'b3'],
+                    target_groups: [['b2'], ['b3']],
+                    target_match: 'multiple',
                   },
                 ],
               },
@@ -447,23 +455,20 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
                   {
                     kind: 'Bibr',
                     text: '[5]',
-                    char_start: 183,
-                    char_end: 186,
-                    target_id: 'b4',
+                    start: 183,
+                    end: 186,
+                    target_ids: ['b4'],
+                    target_groups: [['b4']],
+                    target_match: 'single',
                   },
                   {
                     kind: 'Bibr',
-                    text: '[2]',
-                    char_start: 222,
-                    char_end: 225,
-                    target_id: 'b1',
-                  },
-                  {
-                    kind: 'Bibr',
-                    text: '[6]',
-                    char_start: 225,
-                    char_end: 228,
-                    target_id: 'b5',
+                    text: '[2, 6]',
+                    start: 222,
+                    end: 228,
+                    target_ids: ['b1', 'b5'],
+                    target_groups: [['b1'], ['b5']],
+                    target_match: 'multiple',
                   },
                 ],
               },
@@ -522,6 +527,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
       ],
       references: [
         {
+          schema_version: 2,
           id: 'b0',
           label: '[1]',
           title: 'Literate Programming',
@@ -537,6 +543,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           bboxes: [{ page: 2, x: 64, y: 262, width: 460, height: 16 }],
         },
         {
+          schema_version: 2,
           id: 'b1',
           label: '[2]',
           title:
@@ -549,6 +556,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           bboxes: [{ page: 2, x: 64, y: 280, width: 440, height: 16 }],
         },
         {
+          schema_version: 2,
           id: 'b2',
           label: '[3]',
           title: 'As We May Think',
@@ -564,6 +572,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           bboxes: [{ page: 2, x: 64, y: 298, width: 420, height: 16 }],
         },
         {
+          schema_version: 2,
           id: 'b3',
           label: '[4]',
           title: 'Augmenting Human Intellect: A Conceptual Framework',
@@ -576,6 +585,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           bboxes: [{ page: 2, x: 64, y: 316, width: 450, height: 16 }],
         },
         {
+          schema_version: 2,
           id: 'b4',
           label: '[5]',
           title:
@@ -590,6 +600,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           bboxes: [{ page: 2, x: 64, y: 334, width: 450, height: 16 }],
         },
         {
+          schema_version: 2,
           id: 'b5',
           label: '[6]',
           title: 'Typst: Programmable Markup-Based Typesetting',
@@ -605,14 +616,25 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
   };
 
   const semanticKnuth: SemanticPdfIndex = {
-    version: 1,
+    version: 2,
     sha256: KNUTH_SHA,
     extractedAt: OLDER,
     engine: 'nosco',
     noscoVersion: '0.4.0-harness',
+    extractionStatus: 'complete',
+    physicalPageCount: 1,
+    failedPages: [],
+    pageLabels: null,
     document: {
-      page_count: 1,
+      schema_version: 2,
+      physical_page_count: 1,
+      sampled_pages: 1,
+      failed_pages: [],
+      extraction_status: 'complete',
+      page_labels: null,
+      xmp_diagnostics: [],
       header: {
+        schema_version: 2,
         title: sources[1].title,
         abstract_text: sources[1].abstract,
         doi: sources[1].doi,
@@ -632,23 +654,29 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
                   {
                     kind: 'Bibr',
                     text: '[1]',
-                    char_start: 43,
-                    char_end: 46,
-                    target_id: 'k0',
+                    start: 43,
+                    end: 46,
+                    target_ids: ['k0'],
+                    target_groups: [['k0']],
+                    target_match: 'single',
                   },
                   {
                     kind: 'Bibr',
                     text: '[2]',
-                    char_start: 84,
-                    char_end: 87,
-                    target_id: 'k1',
+                    start: 86,
+                    end: 89,
+                    target_ids: ['k1'],
+                    target_groups: [['k1']],
+                    target_match: 'single',
                   },
                   {
                     kind: 'Bibr',
                     text: '[3]',
-                    char_start: 152,
-                    char_end: 155,
-                    target_id: 'k2',
+                    start: 156,
+                    end: 159,
+                    target_ids: ['k2'],
+                    target_groups: [['k2']],
+                    target_match: 'single',
                   },
                 ],
               },
@@ -658,6 +686,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
       ],
       references: [
         {
+          schema_version: 2,
           id: 'k0',
           label: '[1]',
           title: 'As We May Think',
@@ -668,6 +697,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           raw_citation: 'V. Bush, As We May Think, The Atlantic Monthly, 1945.',
         },
         {
+          schema_version: 2,
           id: 'k1',
           label: '[2]',
           title: 'Augmenting Human Intellect: A Conceptual Framework',
@@ -678,6 +708,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           raw_citation: 'D. C. Engelbart, Augmenting Human Intellect, 1962.',
         },
         {
+          schema_version: 2,
           id: 'k2',
           label: '[3]',
           title:
@@ -689,6 +720,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           raw_citation: 'T. H. Nelson, Complex Information Processing, 1965.',
         },
         {
+          schema_version: 2,
           id: 'k3',
           label: '[4]',
           title: 'The TeXbook',
@@ -923,9 +955,8 @@ export function createScenarioSeed(
       binaryPath: '/harness/bin/nosco',
       modelsPath: '/harness/models/nosco',
       modelMode: 'full',
-      managed: true,
-      managedBinary: true,
-      managedModels: true,
+      source: 'managed',
+      canInspect: true,
     },
   };
 
@@ -1051,7 +1082,7 @@ export function createScenarioSeed(
             binaryFound: false,
             modelsFound: false,
             modelMode: 'none',
-            managed: true,
+            source: 'managed',
           },
         },
       };

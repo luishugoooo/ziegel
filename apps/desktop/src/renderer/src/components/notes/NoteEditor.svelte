@@ -37,7 +37,6 @@
     setWritingContext,
     writingExtensions,
   } from '../../lib/writing-extension';
-  import { cachedPdfPageLabels, cachePdfPageLabels, readPdfPageLabels } from '../pdf/pdf-document';
   import { colors } from '../pdf/pdf-model';
   import { documentSave, editorChange } from './document-save';
   import {
@@ -128,7 +127,6 @@
 
   let backlinks = $derived(workbench.noteLinks.backlinks.get(notePath) ?? []);
 
-  const requestedPageLabels = new Set<string>();
   let linkedSourceIds = $derived.by(() => {
     const ids = new Set<string>();
     for (const match of content.matchAll(pageLinks)) {
@@ -149,24 +147,12 @@
     for (const source of linkedPdfs) {
       const sha = source.attachment?.sha256;
       if (!sha) continue;
-      const cached = cachedPdfPageLabels(sha);
-      if (cached !== undefined) labels.set(sha, cached);
+      const index = workbench.semanticIndices[source.id];
+      const embedded = source.attachment?.pageLabels ??
+        (index?.sha256 === sha ? index.pageLabels : undefined);
+      if (embedded) labels.set(sha, embedded);
     }
     return labels;
-  });
-
-  $effect(() => {
-    if (mode === 'Source') return;
-    for (const source of linkedPdfs) {
-      const sha = source.attachment?.sha256;
-      if (!sha || pageLabels.has(sha) || requestedPageLabels.has(sha)) continue;
-      requestedPageLabels.add(sha);
-      void readPdfPageLabels(source.id).then((labels) => {
-        if (labels === undefined) return;
-        const current = sources.find((candidate) => candidate.id === source.id);
-        if (current?.attachment?.sha256 === sha) cachePdfPageLabels(sha, labels);
-      }).catch(() => {});
-    }
   });
 
   const loadImage = createNoteImageLoader((path) =>
