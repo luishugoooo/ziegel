@@ -22,7 +22,7 @@ import { isMissing } from './project-files';
 
 const exec = promisify(execFile);
 
-export const NOSCO_VERSION = 'v0.2.4';
+export const NOSCO_VERSION = 'v0.3.0';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.ziegel-toolchain.json';
@@ -116,44 +116,44 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
     'darwin/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-apple-darwin.tar.gz',
-      '6f86bfc4d61208a338139cc671ae6a5fa49113f08283df51a96a5e2f16c28609',
+      '06fbe9ab16ed50c051e4eb02eef85a59f5f6bd9ead8276fa140255510178a026',
       'tar.gz',
     ),
     'darwin/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-apple-darwin.tar.gz',
-      '8f5d8e95a45346b8291228ea749c2e7310ddb1896873d8975b9a625aa4ced41e',
+      'da6296b219ed98a9c993042321b3029a8d1b009e3807ed6fb6ca870e6093fd10',
       'tar.gz',
     ),
     'linux/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-unknown-linux-musl.tar.gz',
-      'dc25cf95bbb2a2a04d185b9fd3d5a6c43e0d89f144b7120559862cf3487e3afb',
+      '7ca55fd114941c93e125d4ebd39ec1dc3ebd5e1e506d1e17406be8e62f0177cb',
       'tar.gz',
     ),
     'linux/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-unknown-linux-musl.tar.gz',
-      'b82855afcc8f89f2e8f1fa54250a03d8fb13bee91c29458520828fec5852a6a5',
+      '1f4de0329759761df64b320e2fae3e01df6dcfa556f7562fefe40ee6dbe415aa',
       'tar.gz',
     ),
     'win32/x64': asset(
       NOSCO_BASE_URL,
       'nosco-x86_64-pc-windows-msvc.zip',
-      '5555182e9e5ff455cb45c8787b4869bc845e0ef75226443eb35115626dff56f0',
+      'da38b4407b3815243c360eab1c60e6b2c34c59054a8844e5a45c8cb4780e049f',
       'zip',
     ),
     'win32/arm64': asset(
       NOSCO_BASE_URL,
       'nosco-aarch64-pc-windows-msvc.zip',
-      'b7cda50e4f6d847ad40d878c008082db7bd9b2b47f0e87ca7f97f79b1f41310a',
+      'e74b144f6b286755c1464b12ec3988daa216379a4987f0f2ca2386cad7e423b3',
       'zip',
     ),
   },
   noscoModels: asset(
     NOSCO_BASE_URL,
     'nosco-models-grobid-0.9.1.tar.gz',
-    '0307514f8495eebba73c30a50ee176d45df67fe58a719306adcc425a7452bd80',
+    '7dd8331218d48599094ff953f9038c2054fcd033b9cd83eeeecc78225c2674f7',
     'tar.gz',
   ),
 };
