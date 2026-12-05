@@ -412,10 +412,22 @@ test.skipIf(!serverRepo)(
         projectName: label,
         role: 'editor',
       });
+      const shortInvite = await owner.sync.createInvite({
+        kind: 'code',
+        role: 'editor',
+        maxUses: 1,
+      });
+      expect(shortInvite.kind).toBe('code');
+      expect(shortInvite.token).toMatch(/^[0-9A-HJKMNP-TV-Z]{8}$/);
+      const formattedShort = `${shortInvite.token.slice(0, 4).toLowerCase()}-${shortInvite.token.slice(4).toLowerCase()}`;
+      expect(await editor.sync.previewInvite(formattedShort)).toMatchObject({
+        projectName: label,
+        role: 'editor',
+      });
       const custom = join(scratch, 'chosen-project');
       await mkdir(custom);
       const replica = await editor.sync.joinProject({
-        tokenOrUrl: `ziegel://join/${token}`,
+        tokenOrUrl: formattedShort,
         customFolderPath: custom,
       });
       expect(replica.path).toBe(custom);

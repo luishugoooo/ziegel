@@ -1,11 +1,13 @@
 <script lang="ts">
-  import type {
-    InvitePreviewResponse,
-    MemberRole,
-    ProjectInvite,
-    ProjectMember,
+  import {
+    formatInviteCode,
+    INVITE_CODE_TTL_MS,
+    type InvitePreviewResponse,
+    type MemberRole,
+    type ProjectInvite,
+    type ProjectMember,
   } from '@ziegel-app/sync-protocol';
-  import { Check, Copy, FolderOpen, Trash2 } from 'lucide-svelte';
+  import { Check, Copy, FolderOpen, KeyRound, Trash2 } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
   import BillingActionBar from './BillingActionBar.svelte';
@@ -50,6 +52,14 @@
   // Share mode state
   let inviteRole = $state<MemberRole>('editor');
   let copiedInvite = $state(false);
+  let copiedCode = $state(false);
+  let activeCode = $state<{
+    id: string;
+    code: string;
+    expiresAt: number;
+    role: MemberRole;
+  } | null>(null);
+  let nowTick = $state(Date.now());
   let members = $state<ProjectMember[]>([]);
   let invites = $state<ProjectInvite[]>([]);
 
@@ -140,7 +150,28 @@
   }
 
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let codeCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let handledShare = 0;
+  let codeRemainingSec = $derived(
+    activeCode
+      ? Math.max(0, Math.ceil((activeCode.expiresAt - nowTick) / 1000))
+      : 0,
+  );
+  let codeCountdown = $derived(
+    `${Math.floor(codeRemainingSec / 60)}:${String(codeRemainingSec % 60).padStart(2, '0')}`,
+  );
+  $effect(() => {
+    if (!open || !activeCode) return;
+    nowTick = Date.now();
+    const timer = setInterval(() => {
+      nowTick = Date.now();
+      if (activeCode && activeCode.expiresAt <= nowTick) {
+        activeCode = null;
+        void refreshRemoteLists();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  });
   $effect(() => {
     const request = syncStore.shareRequest;
     if (request === handledShare) return;
@@ -182,10 +213,13 @@
     void initialTokenNonce;
     untrack(() => {
       copiedInvite = false;
+      copiedCode = false;
       scheduleLoad();
     });
     return () => {
       clearTimeout(copyTimer);
+      clearTimeout(codeCopyTimer);
+      activeCode = null;
       if (syncStore.status.remoteProjectId !== project) {
         members = [];
         invites = [];
@@ -196,6 +230,7 @@
   async function copyInviteLink() {
     const seq = previewSeq;
     const result = await api.createInvite({
+      kind: 'link',
       role: inviteRole,
       maxUses: 1,
       expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
@@ -209,6 +244,42 @@
       copiedInvite = false;
     }, 2000);
     await refreshRemoteLists();
+  }
+
+  async function createShortCode() {
+    const seq = previewSeq;
+    const result = await api.createInvite({
+      kind: 'code',
+      role: inviteRole,
+      maxUses: 1,
+      expiresAt: new Date(Date.now() + INVITE_CODE_TTL_MS).toISOString(),
+    });
+    const code = formatInviteCode(result.token);
+    await navigator.clipboard.writeText(code);
+    if (!open || previewSeq !== seq) return;
+    nowTick = Date.now();
+    activeCode = {
+      id: result.id,
+      code,
+      expiresAt: Date.parse(result.expiresAt),
+      role: result.role,
+    };
+    copiedCode = true;
+    clearTimeout(codeCopyTimer);
+    codeCopyTimer = setTimeout(() => {
+      copiedCode = false;
+    }, 2000);
+    await refreshRemoteLists();
+  }
+
+  async function copyActiveCode() {
+    if (!activeCode) return;
+    await navigator.clipboard.writeText(activeCode.code);
+    copiedCode = true;
+    clearTimeout(codeCopyTimer);
+    codeCopyTimer = setTimeout(() => {
+      copiedCode = false;
+    }, 2000);
   }
 
   async function pickFolder() {
@@ -331,21 +402,59 @@
               disabled={busy || status.state === 'billing-paused'}
               class="h-7 w-28 text-xs"
             />
-            <Button
-              variant={status.state === 'paused' || status.state === 'billing-paused' ? 'outline' : 'default'}
-              class="ml-auto gap-1.5"
-              disabled={busy || status.state === 'billing-paused'}
-              onclick={() => void run(copyInviteLink)}
-            >
-              {#if copiedInvite}
-                <Check size={13} strokeWidth={1.75} />
-                Copied
-              {:else}
-                <Copy size={13} strokeWidth={1.75} />
-                Copy invite link
-              {/if}
-            </Button>
+            <div class="ml-auto flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                class="gap-1.5"
+                disabled={busy || status.state === 'billing-paused'}
+                onclick={() => void run(createShortCode)}
+              >
+                <KeyRound size={13} strokeWidth={1.75} />
+                Short code
+              </Button>
+              <Button
+                variant={status.state === 'paused' || status.state === 'billing-paused' ? 'outline' : 'default'}
+                class="gap-1.5"
+                disabled={busy || status.state === 'billing-paused'}
+                onclick={() => void run(copyInviteLink)}
+              >
+                {#if copiedInvite}
+                  <Check size={13} strokeWidth={1.75} />
+                  Copied
+                {:else}
+                  <Copy size={13} strokeWidth={1.75} />
+                  Copy link
+                {/if}
+              </Button>
+            </div>
           </div>
+
+          {#if activeCode}
+            <div class="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2">
+              <div class="grid gap-0.5">
+                <span class="font-mono text-sm font-semibold tracking-widest tabular-nums select-all">
+                  {activeCode.code}
+                </span>
+                <span class="text-xs text-muted-foreground tabular-nums">
+                  {activeCode.role === 'editor' ? 'Editor' : 'Viewer'} · Expires in {codeCountdown}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                class="gap-1.5"
+                onclick={() => void copyActiveCode()}
+              >
+                {#if copiedCode}
+                  <Check size={13} strokeWidth={1.75} />
+                  Copied
+                {:else}
+                  <Copy size={13} strokeWidth={1.75} />
+                  Copy
+                {/if}
+              </Button>
+            </div>
+          {/if}
 
           {#if invites.length}
             <div class="grid gap-1 border-t pt-3">
@@ -354,8 +463,8 @@
               </span>
               {#each invites as inv (inv.id)}
                 <div class="flex h-7 items-center justify-between gap-2 text-xs">
-                  <span class="truncate text-muted-foreground">
-                    {inv.role === 'editor' ? 'Editor' : 'Viewer'} · {inv.uses}/{inv.maxUses} uses
+                  <span class="truncate text-muted-foreground tabular-nums">
+                    {inv.kind === 'code' ? 'Code' : 'Link'} · {inv.role === 'editor' ? 'Editor' : 'Viewer'} · {inv.uses}/{inv.maxUses} uses{#if inv.kind === 'code'} · {Math.max(1, Math.ceil((Date.parse(inv.expiresAt) - nowTick) / 60_000))}m left{/if}
                   </span>
                   <Button
                     size="sm"
@@ -364,6 +473,7 @@
                     onclick={() =>
                       void run(async () => {
                         await api.revokeInvite(inv.id);
+                        if (activeCode?.id === inv.id) activeCode = null;
                         await refreshRemoteLists();
                       })}
                   >
@@ -502,8 +612,8 @@
       >
         <div class="flex items-center gap-2">
           <Input
-            aria-label="Invite link or token"
-            placeholder="Invite link or token"
+            aria-label="Invite link or code"
+            placeholder="Invite link or code"
             bind:value={inviteInput}
             disabled={busy}
           />

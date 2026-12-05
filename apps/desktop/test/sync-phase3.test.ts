@@ -484,4 +484,32 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
     expect(dirtyEvents).toEqual([]);
     expect(await mirror.destroy()).toBe(true);
   });
+
+  test('parseInviteToken accepts links, deep links, and Crockford Base32 short codes', async () => {
+    const { parseInviteToken } = await import('../src/main/sync/http-client');
+    const full = 'A'.repeat(43);
+    expect(
+      parseInviteToken(
+        `https://sync.ziegel.example/join/${full}`,
+        'https://sync.ziegel.example',
+      ),
+    ).toBe(full);
+    expect(parseInviteToken(`ziegel://join/${full}`)).toBe(full);
+    expect(parseInviteToken(full)).toBe(full);
+
+    // 8-char Crockford Base32 short code (hyphenated, lowercase, O->0, I/L->1)
+    expect(parseInviteToken('k7m4-px9r')).toBe('K7M4PX9R');
+    expect(parseInviteToken('  o1iL 2345 ')).toBe('01112345');
+    expect(parseInviteToken('ziegel://join/k7m4-px9r')).toBe('K7M4PX9R');
+
+    // Web landing URLs reject short codes; invalid chars (U) and wrong lengths fail.
+    expect(() =>
+      parseInviteToken(
+        'https://sync.ziegel.example/join/K7M4PX9R',
+        'https://sync.ziegel.example',
+      ),
+    ).toThrow('Invalid sync invite.');
+    expect(() => parseInviteToken('K7M4-UX9R')).toThrow('Invalid sync invite.');
+    expect(() => parseInviteToken('K7M4-PX9')).toThrow('Invalid sync invite.');
+  });
 });

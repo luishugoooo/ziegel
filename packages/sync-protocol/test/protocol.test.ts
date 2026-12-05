@@ -7,6 +7,11 @@ import {
   EMAIL_OTP_PATTERN,
   encodeFrame,
   type Frame,
+  formatInviteCode,
+  INVITE_CODE_ALPHABET,
+  INVITE_CODE_LENGTH,
+  INVITE_CODE_TTL_MS,
+  normalizeInviteCode,
   routes,
   routeTemplates,
 } from '../src/index.js';
@@ -117,4 +122,17 @@ test('REST fixtures cover auth, projects, membership, invitations and blob endpo
   expect(routeTemplates.inviteRedeem.replace(':token', 'example-invite')).toBe(
     routes.inviteRedeem('example-invite'),
   );
+});
+
+test('Crockford Base32 short invite code normalization and formatting', () => {
+  expect(INVITE_CODE_ALPHABET).toHaveLength(32);
+  expect(INVITE_CODE_LENGTH).toBe(8);
+  expect(INVITE_CODE_TTL_MS).toBe(600_000);
+  expect(normalizeInviteCode('k7m4-px9r')).toBe('K7M4PX9R');
+  expect(normalizeInviteCode('  o1iL - 2345 ')).toBe('01112345');
+  expect(formatInviteCode('o1il2345')).toBe('0111-2345');
+  expect(normalizeInviteCode('K7M4UX9R')).toBeNull();
+  expect(normalizeInviteCode('K7M4PX9')).toBeNull();
+  expect(normalizeInviteCode('K7M4PX9R9')).toBeNull();
+  expect(normalizeInviteCode('K7M4_X9R')).toBeNull();
 });

@@ -127,13 +127,41 @@ export interface PatchMemberRequest {
 }
 export type PatchMemberResponse = ProjectMember;
 
+export type InviteKind = 'link' | 'code';
+export const INVITE_LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const INVITE_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+export const INVITE_CODE_LENGTH = 8;
+export const INVITE_CODE_TTL_MS = 10 * 60_000;
+export const INVITE_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+
+export function normalizeInviteCode(value: string): string | null {
+  const cleaned = value
+    .replace(/[\s-]+/g, '')
+    .toUpperCase()
+    .replaceAll('O', '0')
+    .replace(/[IL]/g, '1');
+  return INVITE_CODE_PATTERN.test(cleaned) ? cleaned : null;
+}
+
+export function formatInviteCode(value: string): string {
+  const normalized = normalizeInviteCode(value);
+  return normalized
+    ? `${normalized.slice(0, 4)}-${normalized.slice(4)}`
+    : value;
+}
+
 export interface CreateInviteRequest {
+  role: MemberRole;
+  expiresAt?: string;
+  maxUses: number;
+  kind?: InviteKind;
+}
+export interface ProjectInvite {
+  id: string;
+  kind: InviteKind;
   role: MemberRole;
   expiresAt: string;
   maxUses: number;
-}
-export interface ProjectInvite extends CreateInviteRequest {
-  id: string;
   uses: number;
   revokedAt?: string;
 }

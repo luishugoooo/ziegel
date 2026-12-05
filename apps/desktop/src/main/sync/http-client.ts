@@ -12,12 +12,14 @@ import {
   type EmailChangeRequestResponse,
   type EmailChangeVerifyResponse,
   type GetProjectResponse,
+  INVITE_LINK_TOKEN_PATTERN,
   type InvitePreviewResponse,
   type ListInvitesResponse,
   type ListMembersResponse,
   type ListProjectsResponse,
   type MemberRole,
   type MeResponse,
+  normalizeInviteCode,
   type OtpRequestResponse,
   type OtpVerifyResponse,
   type PasskeyExchangeResponse,
@@ -55,6 +57,7 @@ export function normalizeSyncUrl(value: string) {
 
 export function parseInviteToken(value: string, endpoint?: string) {
   let token = value.trim();
+  let isWebJoinUrl = false;
   if (token.includes('://')) {
     const url = new URL(token);
     if (
@@ -63,17 +66,22 @@ export function parseInviteToken(value: string, endpoint?: string) {
       url.origin !== endpoint
     )
       throw new Error('This invite belongs to a different sync server.');
+    const isHttp = ['https:', 'http:'].includes(url.protocol);
+    isWebJoinUrl = isHttp;
     const match =
       url.protocol === 'ziegel:' && url.host === 'join'
         ? /^\/([^/]+)$/.exec(url.pathname)
-        : ['https:', 'http:'].includes(url.protocol)
+        : isHttp
           ? /^\/join\/([^/]+)$/.exec(url.pathname)
           : null;
     token = match?.[1] ?? '';
   }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(token))
-    throw new Error('Invalid sync invite.');
-  return token;
+  if (INVITE_LINK_TOKEN_PATTERN.test(token)) return token;
+  if (!isWebJoinUrl) {
+    const code = normalizeInviteCode(token);
+    if (code) return code;
+  }
+  throw new Error('Invalid sync invite.');
 }
 
 export class SyncHttpError extends Error {
