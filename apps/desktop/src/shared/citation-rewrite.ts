@@ -136,6 +136,38 @@ interface TypstToken {
   text: string;
 }
 
+function firstTypstPositionalArgument(
+  tokens: readonly TypstToken[],
+  start: number,
+): readonly TypstToken[] {
+  let depth = 0;
+  for (let i = start; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (
+      depth === 0 &&
+      ((token.name === 'punctuation' && token.text === ',') ||
+        (token.name === 'punctuation_bracket' && token.text === ')'))
+    ) {
+      if (
+        tokens[start]?.name !== 'variableName' ||
+        tokens[start + 1]?.text !== ':'
+      )
+        return tokens.slice(start, i);
+      if (token.text === ')') break;
+      start = i + 1;
+    } else if (
+      token.name === 'punctuation_bracket' ||
+      token.name === 'punctuation_operator'
+    ) {
+      // Only structural brackets count. Markup can contain literal braces
+      // and parentheses, including unbalanced ones.
+      if ('([{'.includes(token.text)) depth++;
+      else if (')]}'.includes(token.text)) depth--;
+    }
+  }
+  return [];
+}
+
 /**
  * Rewrite Typst bibliography citations (`@key`, `#cite(<key>)`,
  * `#cite(label("key"))`, and non-shadowed `#ref(<key>)` / `#ref(label("key"))`)
@@ -185,23 +217,28 @@ export function rewriteTypstCitations(
     if (!isCite && (!isRef || shadowedByLocalLabel)) continue;
     if (tokens[i + 1]?.text !== '(') continue;
 
-    const arg = tokens[i + 2];
-    if (!arg) continue;
-    if (arg.name === 'tagName_atom' && arg.text === `<${fromKey}>`) {
+    const args = firstTypstPositionalArgument(tokens, i + 2);
+    const [arg, open, key, close] = args;
+    if (
+      args.length === 1 &&
+      arg.name === 'tagName_atom' &&
+      arg.text === `<${fromKey}>`
+    ) {
       edits.push({ from: arg.from, to: arg.to, insert: `<${toKey}>` });
       continue;
     }
     if (
+      args.length === 4 &&
       arg.name === 'variableName.function' &&
       arg.text === 'label' &&
-      tokens[i + 3]?.text === '(' &&
-      tokens[i + 4]?.name === 'string' &&
-      tokens[i + 5]?.text === ')' &&
-      unquoteTypstString(tokens[i + 4].text) === fromKey
+      open.text === '(' &&
+      key.name === 'string' &&
+      close.text === ')' &&
+      unquoteTypstString(key.text) === fromKey
     ) {
       edits.push({
-        from: tokens[i + 4].from,
-        to: tokens[i + 4].to,
+        from: key.from,
+        to: key.to,
         insert: quoteTypstString(toKey),
       });
     }

@@ -93,16 +93,44 @@ describe('rewriteTypstCitations', () => {
     );
   });
 
+  test('finds the positional key after named arguments and preserves their values', () => {
+    const input = [
+      '#cite(supplement: [p. 7 (see #emph[figures, too]], <dup2024>)',
+      '#ref(form: "normal", supplement: [p. 7], label("dup2024"))',
+      '#cite(supplement: [#repr((<dup2024>, label("dup2024")))], /* key */ label("dup2024"))',
+      '#ref(supplement: it => [#repr(<dup2024>)], <dup2024>)',
+      '#cite(supplement: [#cite(<dup2024>)], <dup2024>)',
+      '#cite(supplement: label("dup2024"), <other>)',
+      '#cite(supplement: <dup2024>)',
+      '#cite(supplement: [p. 7], <other>, <dup2024>)',
+      '#cite(supplement: [p. 7], label("dup2024") + suffix)',
+    ].join('\n');
+
+    expect(rewriteTypstCitations(input, 'dup2024', 'keep2024')).toBe(
+      [
+        '#cite(supplement: [p. 7 (see #emph[figures, too]], <keep2024>)',
+        '#ref(form: "normal", supplement: [p. 7], label("keep2024"))',
+        '#cite(supplement: [#repr((<dup2024>, label("dup2024")))], /* key */ label("keep2024"))',
+        '#ref(supplement: it => [#repr(<dup2024>)], <keep2024>)',
+        '#cite(supplement: [#cite(<keep2024>)], <keep2024>)',
+        '#cite(supplement: label("dup2024"), <other>)',
+        '#cite(supplement: <dup2024>)',
+        '#cite(supplement: [p. 7], <other>, <dup2024>)',
+        '#cite(supplement: [p. 7], label("dup2024") + suffix)',
+      ].join('\n'),
+    );
+  });
+
   test('preserves local label cross-references while still rewriting explicit #cite calls', () => {
     const input = [
       '= Background <dup2024>',
-      'See @dup2024 and #ref(<dup2024>) above, and #cite(<dup2024>) in the bibliography.',
+      'See @dup2024 and #ref(supplement: none, <dup2024>) above, and #cite(supplement: [p. 7], <dup2024>) in the bibliography.',
     ].join('\n');
 
     expect(rewriteTypstCitations(input, 'dup2024', 'keep2024')).toBe(
       [
         '= Background <dup2024>',
-        'See @dup2024 and #ref(<dup2024>) above, and #cite(<keep2024>) in the bibliography.',
+        'See @dup2024 and #ref(supplement: none, <dup2024>) above, and #cite(supplement: [p. 7], <keep2024>) in the bibliography.',
       ].join('\n'),
     );
   });

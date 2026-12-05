@@ -1492,11 +1492,11 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
   );
   await manager.createTypstFile(
     'typst/main.typ',
-    `#bibliography("../references.bib")\nAs shown in @${sourceA2.citekey}[p. 3] and #cite(<${sourceA2.citekey}>).`,
+    `#bibliography("../references.bib")\nAs shown in @${sourceA2.citekey}[p. 3] and #cite(supplement: [p. 7], <${sourceA2.citekey}>).`,
   );
   await manager.createTypstFile(
     'typst/sections/methods.typ',
-    `Further details in #cite(label("${sourceA2.citekey}")).`,
+    `Further details in #ref(supplement: [p. 8], label("${sourceA2.citekey}")).`,
   );
 
   const deltas: Array<{
@@ -1517,10 +1517,10 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
     `See [copy](ziegel://source/${sourceA.id}?page=2) and @${sourceA.citekey}.`,
   );
   expect(await manager.readTypstFile('typst/main.typ')).toBe(
-    `#bibliography("../references.bib")\nAs shown in @${sourceA.citekey}[p. 3] and #cite(<${sourceA.citekey}>).`,
+    `#bibliography("../references.bib")\nAs shown in @${sourceA.citekey}[p. 3] and #cite(supplement: [p. 7], <${sourceA.citekey}>).`,
   );
   expect(await manager.readTypstFile('typst/sections/methods.typ')).toBe(
-    `Further details in #cite(label("${sourceA.citekey}")).`,
+    `Further details in #ref(supplement: [p. 8], label("${sourceA.citekey}")).`,
   );
   const bib = await manager.deriveBibliography();
   expect(bib).toContain(`{${sourceA.citekey},`);
