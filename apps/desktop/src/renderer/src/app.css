@@ -386,12 +386,12 @@
   overflow-wrap: anywhere;
 }
 .note-highlight-card textarea {
+  @apply outline-hidden;
   display: block;
   width: 100%;
   field-sizing: content;
   resize: none;
   padding-block: 3px;
-  outline-offset: 2px;
 }
 .note-highlight-card [hidden] {
   display: none;
