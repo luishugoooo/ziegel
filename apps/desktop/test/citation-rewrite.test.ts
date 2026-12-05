@@ -1,0 +1,116 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  rewriteMarkdownCitations,
+  rewriteTypstCitations,
+} from '../src/shared/citation-rewrite';
+
+describe('rewriteMarkdownCitations', () => {
+  test('rewrites standalone, parenthetical, bracketed, and punctuated citations', () => {
+    const input =
+      'See @dup2024, (@dup2024), [@dup2024; @other2024], and @dup2024.\n\n*Smith · @dup2024*\n';
+    expect(rewriteMarkdownCitations(input, 'dup2024', 'keep2024')).toBe(
+      'See @keep2024, (@keep2024), [@keep2024; @other2024], and @keep2024.\n\n*Smith · @keep2024*\n',
+    );
+  });
+
+  test('does not rewrite emails, escaped citations, prefix matches, code, links, or math', () => {
+    const input = [
+      'Email user@dup2024 and double @@dup2024 and escaped \\@dup2024.',
+      'Longer keys @dup2024a, @dup2024-2, @dup2024.extra, and @dup2024/sub stay.',
+      'Inline code `@dup2024` and math $@dup2024$ stay.',
+      'Link [author](https://example.com/@dup2024) stays.',
+      '```md',
+      '@dup2024',
+      '```',
+      'Real citation: @dup2024!',
+    ].join('\n');
+
+    expect(rewriteMarkdownCitations(input, 'dup2024', 'keep2024')).toBe(
+      [
+        'Email user@dup2024 and double @@dup2024 and escaped \\@dup2024.',
+        'Longer keys @dup2024a, @dup2024-2, @dup2024.extra, and @dup2024/sub stay.',
+        'Inline code `@dup2024` and math $@dup2024$ stay.',
+        'Link [author](https://example.com/@dup2024) stays.',
+        '```md',
+        '@dup2024',
+        '```',
+        'Real citation: @keep2024!',
+      ].join('\n'),
+    );
+  });
+
+  test('supports keys containing punctuation and is a no-op for equal keys', () => {
+    const input = 'Compare @smith:2024-a. and @smith:2024-a-extra.';
+    expect(rewriteMarkdownCitations(input, 'smith:2024-a', 'smith_2024')).toBe(
+      'Compare @smith_2024. and @smith:2024-a-extra.',
+    );
+    expect(rewriteMarkdownCitations(input, 'dup2024', 'dup2024')).toBe(input);
+  });
+});
+
+describe('rewriteTypstCitations', () => {
+  test('rewrites shorthand @key, supplements, #cite(<key>), #cite(label("key")), #ref, and nested content', () => {
+    const input = [
+      'As shown by @dup2024 and @dup2024[p. 12], compare @dup2024a.',
+      'Explicit #cite(<dup2024>) and #cite(<dup2024>, form: "prose", supplement: [see @dup2024]).',
+      'Multiline #cite(\n  /* old key */\n  <dup2024>,\n) and #cite(label("dup2024")).',
+      'Code block #{ cite(<dup2024>); std.cite(label("dup2024")); ref(<dup2024>) }.',
+      '#footnote[Also discussed in @dup2024 and #cite(<dup2024>).]',
+    ].join('\n');
+
+    expect(rewriteTypstCitations(input, 'dup2024', 'keep2024')).toBe(
+      [
+        'As shown by @keep2024 and @keep2024[p. 12], compare @dup2024a.',
+        'Explicit #cite(<keep2024>) and #cite(<keep2024>, form: "prose", supplement: [see @keep2024]).',
+        'Multiline #cite(\n  /* old key */\n  <keep2024>,\n) and #cite(label("keep2024")).',
+        'Code block #{ cite(<keep2024>); std.cite(label("keep2024")); ref(<keep2024>) }.',
+        '#footnote[Also discussed in @keep2024 and #cite(<keep2024>).]',
+      ].join('\n'),
+    );
+  });
+
+  test('skips comments, raw blocks, code strings, math, escapes, and non-citation label queries', () => {
+    const input = [
+      '// @dup2024 #cite(<dup2024>)',
+      '/* @dup2024 #cite(<dup2024>) */',
+      '`@dup2024` and ```typ\n#cite(<dup2024>)\n```',
+      '#let text = "@dup2024"',
+      '$@dup2024$ and \\@dup2024',
+      '#context query(<dup2024>)',
+      'Actual citation: @dup2024.',
+    ].join('\n');
+
+    expect(rewriteTypstCitations(input, 'dup2024', 'keep2024')).toBe(
+      [
+        '// @dup2024 #cite(<dup2024>)',
+        '/* @dup2024 #cite(<dup2024>) */',
+        '`@dup2024` and ```typ\n#cite(<dup2024>)\n```',
+        '#let text = "@dup2024"',
+        '$@dup2024$ and \\@dup2024',
+        '#context query(<dup2024>)',
+        'Actual citation: @keep2024.',
+      ].join('\n'),
+    );
+  });
+
+  test('preserves local label cross-references while still rewriting explicit #cite calls', () => {
+    const input = [
+      '= Background <dup2024>',
+      'See @dup2024 and #ref(<dup2024>) above, and #cite(<dup2024>) in the bibliography.',
+    ].join('\n');
+
+    expect(rewriteTypstCitations(input, 'dup2024', 'keep2024')).toBe(
+      [
+        '= Background <dup2024>',
+        'See @dup2024 and #ref(<dup2024>) above, and #cite(<keep2024>) in the bibliography.',
+      ].join('\n'),
+    );
+  });
+
+  test('falls back to #ref(<toKey>) when target citekey ends with punctuation invalid in shorthand @ref', () => {
+    const input = 'See @dup2024[p. 4] and #cite(<dup2024>).';
+    expect(rewriteTypstCitations(input, 'dup2024', 'smith2024-')).toBe(
+      'See #ref(<smith2024->)[p. 4] and #cite(<smith2024->).',
+    );
+  });
+});

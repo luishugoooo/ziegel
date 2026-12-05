@@ -43,10 +43,14 @@ export interface TabHandle {
   format?: (save: boolean) => Promise<void>;
   diagnostics?: () => void;
   updateNote?: (content: string) => void;
+  updateTypst?: (content: string) => void;
   discard?: () => void;
 }
 
-type QueuedAction = Pick<TabHandle, 'jump' | 'diagnostics' | 'updateNote'>;
+type QueuedAction = Pick<
+  TabHandle,
+  'jump' | 'diagnostics' | 'updateNote' | 'updateTypst'
+>;
 type Action = keyof QueuedAction;
 
 export class TabHandles {

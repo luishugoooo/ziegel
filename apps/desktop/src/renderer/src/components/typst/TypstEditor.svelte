@@ -49,7 +49,7 @@
   } from '../../lib/writing-extension';
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
-  import { documentSave } from '../../lib/document-save';
+  import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
   import CiteFromNote from './CiteFromNote.svelte';
   import { escapeTypstString } from './typst-template';
   import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
@@ -443,6 +443,23 @@
         format: formatBuffer,
         discard: controller.discard,
         diagnostics: () => { panel = true; },
+        updateTypst: (next) => {
+          if (!active || collaboration.mirror) return;
+          const incoming = next.replace(/\r\n?/g, '\n');
+          const applied = controller.accept(incoming, mergeDocumentText);
+          const current = view.state.doc.toString();
+          if (applied !== current) {
+            view.dispatch({
+              changes: editorChange(current, applied),
+              annotations: [
+                collabRemoteAnnotation.of(true),
+                Transaction.addToHistory.of(false),
+              ],
+              effects: view.scrollSnapshot(),
+            });
+            queueDocumentChange(applied);
+          }
+        },
         jump: (target) => {
           if (target.kind !== 'typst') return;
           jumped = true;

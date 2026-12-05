@@ -1032,9 +1032,16 @@ export class LocalSyncSession {
           }
           break;
         case 'project:bulkImported':
+          for (const note of event.notes) {
+            await text(note.path, note.content);
+          }
+          break;
         case 'source:merged':
           for (const note of event.notes) {
             await text(note.path, note.content);
+          }
+          for (const file of event.typstFiles ?? []) {
+            await text(file.path, file.content);
           }
           break;
       }

@@ -1142,6 +1142,14 @@ for (const linked of [false, true]) {
       secondary.path,
       '# Secondary\n\nSecondary note body.',
     );
+    const standalone = await manager.createNote(
+      'notes/overview.md',
+      `Overview cites @${duplicate.citekey} alongside @${target.citekey}.`,
+    );
+    await manager.createTypstFile(
+      'typst/manuscript.typ',
+      `#bibliography("../references.bib")\nSee @${duplicate.citekey} and #cite(<${duplicate.citekey}>).`,
+    );
     const highlight = await manager.addHighlight(duplicate.id, {
       anchor: {
         kind: 'pdf',
@@ -1178,6 +1186,20 @@ for (const linked of [false, true]) {
     expect(await manager.readNote(secondary.path)).toContain(
       'Secondary note body.',
     );
+    expect(await manager.readNote(standalone.path)).toBe(
+      `Overview cites @${target.citekey} alongside @${target.citekey}.`,
+    );
+    expect(await manager.readTypstFile('typst/manuscript.typ')).toBe(
+      `#bibliography("../references.bib")\nSee @${target.citekey} and #cite(<${target.citekey}>).`,
+    );
+    if (linked) {
+      expect((await textReplica('typst/manuscript.typ')).text.toString()).toBe(
+        `#bibliography("../references.bib")\nSee @${target.citekey} and #cite(<${target.citekey}>).`,
+      );
+      expect((await textReplica(standalone.path)).text.toString()).toBe(
+        `Overview cites @${target.citekey} alongside @${target.citekey}.`,
+      );
+    }
 
     await manager.closeProject();
     const reopened = await manager.openProject(root);

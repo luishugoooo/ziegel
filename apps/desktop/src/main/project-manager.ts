@@ -846,6 +846,9 @@ export class ProjectManager {
     const noteWrites = new Map<string, string | undefined>();
     const deletedNotePaths = new Set<string>();
     const renamedPaths: NonNullable<ProjectChangeEvent['renamedPaths']> = [];
+    const updatedTypstFiles: NonNullable<
+      ProjectChangeEvent['updatedTypstFiles']
+    > = [];
     let typstChanged = false;
     let typstScan = false;
     const typstPaths = new Set<string>();
@@ -898,9 +901,17 @@ export class ProjectManager {
           });
           break;
         case 'project:bulkImported':
+          for (const note of command.notes)
+            noteWrites.set(note.path, note.content);
+          break;
         case 'source:merged':
           for (const note of command.notes)
             noteWrites.set(note.path, note.content);
+          for (const file of command.typstFiles ?? []) {
+            typstChanged = true;
+            typstPaths.add(file.path);
+            updatedTypstFiles.push(file);
+          }
           break;
       }
     }
@@ -993,6 +1004,7 @@ export class ProjectManager {
           : undefined,
         typstChanged,
         typstEntries: entries,
+        ...(updatedTypstFiles.length ? { updatedTypstFiles } : {}),
         renamedPaths,
         origin: changes?.origin,
       },

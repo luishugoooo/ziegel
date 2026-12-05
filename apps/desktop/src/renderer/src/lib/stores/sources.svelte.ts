@@ -288,7 +288,19 @@ export class SourcesStore {
       .map((group) => [...group]);
   });
 
-  mergeSources(targetId: string, duplicateId: string) {
+  async mergeSources(targetId: string, duplicateId: string) {
+    const saved = await Promise.all(
+      this.layout.tabSavePromises(
+        this.layout.allTabs.filter(
+          ({ kind }) => kind === 'note' || kind === 'typst',
+        ),
+      ),
+    );
+    if (saved.includes(false)) {
+      throw new Error(
+        'Could not save open notes or manuscripts before merging.',
+      );
+    }
     return window.ziegel.sources.merge(targetId, duplicateId);
   }
 }

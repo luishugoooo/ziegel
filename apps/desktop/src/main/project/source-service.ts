@@ -33,6 +33,7 @@ import {
   requiredName,
   sortedUniqueIds,
 } from './project-store';
+import { planMergedTypstFiles } from './typst-service';
 
 export const editableSourceKeys = [
   'type',
@@ -492,21 +493,51 @@ export class SourceService {
         duplicate,
         highlightIds,
       );
+      const typstFiles = await planMergedTypstFiles(
+        project,
+        duplicate.citekey,
+        target.citekey,
+      );
       if (target.notePath) delete draft.data.noteCollectionIds[target.notePath];
       draft.delete(duplicateId);
-      const files = await Promise.all(
+      const noteFileChanges = await Promise.all(
         notes.map(async (note) => ({
           path: await projectPath(project.path, note.path, 'notes'),
           content: note.content,
         })),
       );
-      await this.commands.commit(project, draft, files, {
-        mutations: [{ type: 'source:merged', targetId, duplicateId, notes }],
-      });
+      const typstFileChanges = await Promise.all(
+        typstFiles.map(async (file) => ({
+          path: await projectPath(project.path, file.path, 'typst'),
+          content: file.content,
+        })),
+      );
+      await this.commands.commit(
+        project,
+        draft,
+        [...noteFileChanges, ...typstFileChanges],
+        {
+          mutations: [
+            {
+              type: 'source:merged',
+              targetId,
+              duplicateId,
+              notes,
+              typstFiles,
+            },
+          ],
+        },
+      );
       this.commands.bumpSourceGeneration(project.data.meta.id, targetId);
       this.commands.bumpSourceGeneration(project.data.meta.id, duplicateId);
       for (const note of notes)
         this.commands.notifyNote(project, note.path, note.content);
+      if (typstFileChanges.length) {
+        this.commands.typstFilesCreated(
+          project,
+          typstFileChanges.map(({ path }) => path),
+        );
+      }
       return structuredClone(target);
     });
   }

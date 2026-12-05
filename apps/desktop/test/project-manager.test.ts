@@ -1488,10 +1488,44 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
   // Standalone note linking to sourceA2 (which has no linked note) is rewritten on merge.
   const standalone = await manager.createNote(
     'notes/standalone.md',
-    `See [copy](ziegel://source/${sourceA2.id}?page=2).`,
+    `See [copy](ziegel://source/${sourceA2.id}?page=2) and @${sourceA2.citekey}.`,
   );
-  await manager.mergeSources(sourceA.id, sourceA2.id);
+  await manager.createTypstFile(
+    'typst/main.typ',
+    `#bibliography("../references.bib")\nAs shown in @${sourceA2.citekey}[p. 3] and #cite(<${sourceA2.citekey}>).`,
+  );
+  await manager.createTypstFile(
+    'typst/sections/methods.typ',
+    `Further details in #cite(label("${sourceA2.citekey}")).`,
+  );
+
+  const deltas: Array<{
+    updatedTypstFiles?: Array<{ path: string; content: string }>;
+  }> = [];
+  const off = manager.addListener({
+    onProjectChange: (event) => {
+      if (event.kind === 'delta') deltas.push(event);
+    },
+  });
+  try {
+    await manager.mergeSources(sourceA.id, sourceA2.id);
+  } finally {
+    off();
+  }
+
   expect(await manager.readNote(standalone.path)).toBe(
-    `See [copy](ziegel://source/${sourceA.id}?page=2).`,
+    `See [copy](ziegel://source/${sourceA.id}?page=2) and @${sourceA.citekey}.`,
   );
+  expect(await manager.readTypstFile('typst/main.typ')).toBe(
+    `#bibliography("../references.bib")\nAs shown in @${sourceA.citekey}[p. 3] and #cite(<${sourceA.citekey}>).`,
+  );
+  expect(await manager.readTypstFile('typst/sections/methods.typ')).toBe(
+    `Further details in #cite(label("${sourceA.citekey}")).`,
+  );
+  const bib = await manager.deriveBibliography();
+  expect(bib).toContain(`{${sourceA.citekey},`);
+  expect(bib).not.toContain(`{${sourceA2.citekey},`);
+  expect(
+    deltas.flatMap((delta) => delta.updatedTypstFiles ?? []).map((f) => f.path),
+  ).toEqual(['typst/main.typ', 'typst/sections/methods.typ']);
 });

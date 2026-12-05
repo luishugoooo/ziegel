@@ -17,6 +17,7 @@ import {
   syncSourceNoteMetadata,
   upsertHighlightInMarkdown,
 } from '@ziegel/shared';
+import { rewriteMarkdownCitations } from '../../shared/citation-rewrite';
 import type {
   ClipFigureResult,
   HighlightIdentity,
@@ -807,8 +808,8 @@ export class NoteService {
 function rewriteMergedSourceLinks(
   text: string,
   projectId: string,
-  duplicateId: string,
-  targetId: string,
+  duplicate: Pick<SourceItem, 'id' | 'citekey'>,
+  target: Pick<SourceItem, 'id' | 'citekey'>,
   highlightIds: ReadonlyMap<string, string>,
 ): string {
   let body = text;
@@ -820,14 +821,14 @@ function rewriteMergedSourceLinks(
         formatHighlightEmbed(replacement) +
         body.slice(embed.end);
   }
-  return body.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
+  body = body.replace(/ziegel:\/\/source\/[^\s<>"')]+/gi, (link) => {
     const parsed = parseZiegelUrl(link);
     if (
-      parsed?.sourceId !== duplicateId ||
+      parsed?.sourceId !== duplicate.id ||
       (parsed.projectId && parsed.projectId !== projectId)
     )
       return link;
-    return buildSourceLink(targetId, {
+    return buildSourceLink(target.id, {
       projectId: parsed.projectId,
       page: parsed.page,
       highlightId: parsed.highlightId
@@ -835,6 +836,7 @@ function rewriteMergedSourceLinks(
         : undefined,
     });
   });
+  return rewriteMarkdownCitations(body, duplicate.citekey, target.citekey);
 }
 
 export async function planMergedNotes(
@@ -862,8 +864,8 @@ export async function planMergedNotes(
             target,
           ),
           projectId,
-          duplicate.id,
-          target.id,
+          duplicate,
+          target,
           highlightIds,
         );
   const secondary = duplicate.notePath;
@@ -888,8 +890,8 @@ export async function planMergedNotes(
           target,
         ),
         projectId,
-        duplicate.id,
-        target.id,
+        duplicate,
+        target,
         highlightIds,
       );
       const retained = {
@@ -946,8 +948,8 @@ export async function planMergedNotes(
       rewriteMergedSourceLinks(
         body,
         projectId,
-        duplicate.id,
-        target.id,
+        duplicate,
+        target,
         highlightIds,
       );
     if (rewritten !== existing) {

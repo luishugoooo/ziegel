@@ -64,6 +64,7 @@ export type ProjectMutationPayload =
       targetId: string;
       duplicateId: string;
       notes: Array<{ path: string; content: string; created: boolean }>;
+      typstFiles?: Array<{ path: string; content: string }>;
     }
   | {
       type: 'highlight:upserted';

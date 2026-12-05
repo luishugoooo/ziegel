@@ -130,7 +130,12 @@ class Workbench {
                   ? (delta.renamedPaths ?? [])
                   : [],
               );
-              this.acceptSnapshot(snapshot, undefined, renames);
+              const typstUpdates = queued.flatMap((delta) =>
+                delta.revision <= snapshotRevision
+                  ? (delta.updatedTypstFiles ?? [])
+                  : [],
+              );
+              this.acceptSnapshot(snapshot, undefined, renames, typstUpdates);
               for (const delta of queued) {
                 if (delta.revision <= (this.project.revision ?? 0)) continue;
                 const next = this.project.applyDelta(delta);
@@ -151,8 +156,21 @@ class Workbench {
                   : [],
               )
             : [];
+        const typstUpdates =
+          event.snapshot?.project.meta.id === hydrationProject
+            ? queuedDeltas.flatMap((delta) =>
+                delta.revision <= (event.snapshot?.revision ?? 0)
+                  ? (delta.updatedTypstFiles ?? [])
+                  : [],
+              )
+            : [];
         clearHydration();
-        this.acceptSnapshot(event.snapshot ?? null, undefined, renames);
+        this.acceptSnapshot(
+          event.snapshot ?? null,
+          undefined,
+          renames,
+          typstUpdates,
+        );
       }
       if (
         previous?.id !== event.activeProjectId ||
@@ -339,6 +357,7 @@ class Workbench {
     snapshot: ProjectSnapshot | null,
     delta?: ProjectChangeEvent,
     renames = delta?.renamedPaths ?? [],
+    typstUpdates = delta?.updatedTypstFiles ?? [],
   ) {
     const previous = this.project.snapshot;
     const switched =
@@ -361,6 +380,11 @@ class Workbench {
       }
       this.layout.closeRemovedTabs(previous, snapshot);
       this.typst.removeMissingFiles(previous, snapshot);
+      for (const file of typstUpdates) {
+        const id = this.layout.findTabLocation(`typst:${file.path}`)?.tab
+          .instanceId;
+        if (id) this.layout.handles.dispatch(id, 'updateTypst', file.content);
+      }
       if (delta) {
         sourcesChanged = Boolean(delta.deletedSourceIds?.length);
         for (const id of delta.deletedSourceIds ?? []) {

@@ -17,6 +17,7 @@ import {
   type TypstAssetSummary,
   type TypstFileSummary,
 } from '@ziegel/shared';
+import { rewriteTypstCitations } from '../../shared/citation-rewrite';
 import type {
   ProjectSnapshot,
   TypstImportItem,
@@ -480,4 +481,51 @@ export class TypstWorkspace {
       return imported;
     });
   }
+}
+
+export async function planMergedTypstFiles(
+  project: OpenProject,
+  fromCitekey: string,
+  toCitekey: string,
+): Promise<Array<{ path: string; content: string }>> {
+  if (!fromCitekey || !toCitekey || fromCitekey === toCitekey) return [];
+  if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
+  const planned: Array<{ path: string; content: string }> = [];
+
+  async function walk(prefix: string) {
+    const absolute = join(project.path, prefix);
+    const entries = await readdir(absolute, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (isMissing(error) || error.code === 'ENOTDIR') return [];
+        throw error;
+      },
+    );
+    for (const entry of entries) {
+      const { name } = entry;
+      if (name.startsWith('.ziegel-')) continue;
+      const relativePath = `${prefix}/${name}`;
+      if (entry.isDirectory()) {
+        await walk(relativePath);
+      } else if (
+        entry.isFile() &&
+        posix.extname(name).toLowerCase() === '.typ'
+      ) {
+        const info = await fileInfo(join(absolute, name));
+        if (!info?.isFile()) continue;
+        const resolved = await projectPath(project.path, relativePath, 'typst');
+        const existing = await readFile(resolved, 'utf8');
+        const rewritten = rewriteTypstCitations(
+          existing,
+          fromCitekey,
+          toCitekey,
+        );
+        if (rewritten !== existing) {
+          planned.push({ path: relativePath, content: rewritten });
+        }
+      }
+    }
+  }
+
+  await walk('typst');
+  return planned.sort(byTypstPath);
 }

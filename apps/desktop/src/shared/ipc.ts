@@ -91,6 +91,7 @@ export interface ProjectChangeEvent
     ProjectSnapshot,
     'typstFiles' | 'typstAssets' | 'typstFolders'
   >;
+  updatedTypstFiles?: Array<{ path: string; content: string }>;
   renamedPaths?: Array<{ kind: 'note' | 'typst'; from: string; to: string }>;
 }
 
