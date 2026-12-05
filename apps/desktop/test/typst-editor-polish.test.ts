@@ -524,3 +524,132 @@ test('note excerpts convert inline and display equations to Typst', () => {
     'Unsupported #raw("$\\\\unknown{x}$").',
   ]);
 });
+
+test('note excerpts expand highlight embeds using project highlights and omit unresolved markers', () => {
+  const highlights = new Map<string, SourceHighlight>([
+    [
+      'abc123',
+      {
+        id: 'abc123',
+        sourceId: 'src-pdf',
+        color: 'amber',
+        text: 'Knowledge is situated in activity.',
+        annotation: 'Connects to **practice** theory.',
+        section: 'Methods',
+        anchor: { kind: 'pdf', page: 12, rects: [] },
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    [
+      'epub-1',
+      {
+        id: 'epub-1',
+        sourceId: 'src-epub',
+        color: 'sage',
+        text: 'Chapter passage.',
+        anchor: {
+          kind: 'epub',
+          sectionIndex: 1,
+          href: 'ch2.xhtml',
+          quote: { exact: 'Chapter passage.', start: 0, end: 16 },
+        },
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    [
+      'web-1',
+      {
+        id: 'web-1',
+        sourceId: 'src-web',
+        color: 'sky',
+        text: 'Snapshot quote.',
+        section: 'Section [1]',
+        anchor: {
+          kind: 'snapshot',
+          sectionIndex: 0,
+          quote: { exact: 'Snapshot quote.', start: 0, end: 15 },
+        },
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    [
+      'freehand-1',
+      {
+        id: 'freehand-1',
+        sourceId: 'src-pdf',
+        color: 'rose',
+        text: '',
+        annotation: 'Check denominator.',
+        anchor: { kind: 'pdf', page: 3, rects: [] },
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+  ]);
+
+  const note = [
+    '# Source Notes',
+    '',
+    '![[hl:abc123]]',
+    '',
+    '![[hl:epub-1]]',
+    '',
+    '![[hl:web-1]]',
+    '',
+    '![[hl:freehand-1]]',
+    '',
+    '![[hl:missing]]',
+    '',
+    'Intro line',
+    '![[hl:epub-1]]',
+    'Outro line',
+    '',
+    '~~~markdown',
+    '![[hl:abc123]]',
+    '~~~',
+  ].join('\n');
+
+  const excerpts = noteExcerpts(note, highlights);
+  expect(excerpts).toEqual([
+    {
+      insertion: '#quote[Knowledge is situated in activity.]',
+      text: 'Knowledge is situated in activity.',
+    },
+    {
+      insertion: 'Connects to *practice* theory.',
+      text: 'Connects to **practice** theory.',
+    },
+    {
+      insertion: '#quote[Chapter passage.]',
+      text: 'Chapter passage.',
+    },
+    {
+      insertion: '#quote[Snapshot quote.]',
+      text: 'Snapshot quote.',
+    },
+    {
+      insertion: 'Check denominator.',
+      text: 'Check denominator.',
+    },
+    {
+      insertion: 'Intro line',
+      text: 'Intro line',
+    },
+    {
+      insertion: '#quote[Chapter passage.]',
+      text: 'Chapter passage.',
+    },
+    {
+      insertion: 'Outro line',
+      text: 'Outro line',
+    },
+    {
+      insertion: '#raw("![[hl:abc123]]", lang: "markdown", block: true)',
+      text: '~~~markdown\n![[hl:abc123]]\n~~~',
+    },
+  ]);
+
+  // Even without a highlight map, raw embed lines outside code fences are not emitted.
+  expect(noteExcerpts('![[hl:abc123]]\n\nOwn paragraph.')).toEqual([
+    { insertion: 'Own paragraph.', text: 'Own paragraph.' },
+  ]);
+});

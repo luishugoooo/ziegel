@@ -1,7 +1,9 @@
 import {
+  formatHighlightBlock,
   highlightPage,
   type SourceHighlight,
   type SourceItem,
+  scanHighlightEmbeds,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
 import { tex2typst } from 'tex2typst';
@@ -137,14 +139,45 @@ const converter = new Marked({
   },
 });
 
-export function noteExcerpts(markdown: string) {
-  return converter.lexer(markdown).flatMap((token) => {
-    if (['space', 'heading', 'html', 'def', 'hr'].includes(token.type))
-      return [];
-    if (/^\[p\. \d+\]\(ziegel:\/\/source\//.test(token.raw)) return [];
-    const insertion = converter.parser([token]).trim();
-    return insertion
-      ? [{ insertion, text: token.raw.trim().replace(/^> ?/gm, '') }]
-      : [];
-  });
+const highlightMetaPattern =
+  /^\[(?:\\.|[^\]\r\n])+\]\(ziegel:\/\/source\/[^\s)]+[?&]hl=[^\s)]+\)(?: · [^\r\n]+)?\s*$/;
+
+function expandNoteEmbeds(
+  markdown: string,
+  highlightsById?: ReadonlyMap<string, SourceHighlight>,
+) {
+  const embeds = scanHighlightEmbeds(markdown);
+  if (!embeds.length) return markdown;
+  const parts: string[] = [];
+  let start = 0;
+  for (const embed of embeds) {
+    const highlight = highlightsById?.get(embed.id);
+    parts.push(
+      markdown.slice(start, embed.start),
+      highlight ? `\n\n${formatHighlightBlock(highlight)}\n\n` : '\n\n',
+    );
+    start = embed.end;
+  }
+  return parts.join('') + markdown.slice(start);
+}
+
+export function noteExcerpts(
+  markdown: string,
+  highlightsById?: ReadonlyMap<string, SourceHighlight>,
+) {
+  return converter
+    .lexer(expandNoteEmbeds(markdown, highlightsById))
+    .flatMap((token) => {
+      if (['space', 'heading', 'html', 'def', 'hr'].includes(token.type))
+        return [];
+      if (
+        /^\[p\. \d+\]\(ziegel:\/\/source\//.test(token.raw) ||
+        highlightMetaPattern.test(token.raw)
+      )
+        return [];
+      const insertion = converter.parser([token]).trim();
+      return insertion
+        ? [{ insertion, text: token.raw.trim().replace(/^> ?/gm, '') }]
+        : [];
+    });
 }

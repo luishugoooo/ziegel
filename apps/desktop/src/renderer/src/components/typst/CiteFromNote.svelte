@@ -3,6 +3,7 @@
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { isMac } from '../../lib/platform';
+  import { highlightIndex } from '../notes/note-highlights';
   import { byline } from '../notes/note-markdown';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { pdfPageLabel } from '../pdf/pdf-model';
@@ -48,7 +49,11 @@
   let heading = $derived(reader
     ? reader.title || reader.name
     : selectedSource ? byline(selectedSource) || selectedSource.title : 'Cite from note');
-  let excerpts = $state<ReturnType<typeof noteExcerpts>>([]);
+  let noteMarkdown = $state<string>();
+  let highlightsById = $derived(highlightIndex(sources));
+  let excerpts = $derived(
+    noteMarkdown === undefined ? [] : noteExcerpts(noteMarkdown, highlightsById),
+  );
   let loading = $state(false);
   let failed = $state(false);
   let input = $state<HTMLInputElement | null>(null);
@@ -85,13 +90,13 @@
   });
   $effect(() => {
     const note = reader;
-    excerpts = [];
+    noteMarkdown = undefined;
     failed = false;
     loading = Boolean(note);
     if (!note) return;
     let live = true;
     void window.ziegel.notes.read(note.path).then((markdown) => {
-      if (live) excerpts = noteExcerpts(markdown);
+      if (live) noteMarkdown = markdown;
     }).catch(() => { if (live) failed = true; })
       .finally(() => { if (live) loading = false; });
     return () => { live = false; };
