@@ -345,7 +345,8 @@ export interface AppHandlerDependencies {
     | 'reindex'
     | 'search'
   >;
-  toolchains: Pick<ToolchainManager, 'install' | 'uninstall'>;
+  toolchains: Pick<ToolchainManager, 'install' | 'uninstall'> &
+    Partial<Pick<ToolchainManager, 'getNoscoDownloadBytes'>>;
   embeddingIndex: Pick<
     EmbeddingIndexService,
     | 'cancelVectorSearch'
@@ -1078,7 +1079,16 @@ export function createAppHandlers({
     },
     setup: {
       getState: () =>
-        resolveFirstRunSetupState(settings, () => nosco.checkAvailability()),
+        resolveFirstRunSetupState(
+          settings,
+          () => nosco.checkAvailability(),
+          () => embeddingIndex.checkAvailability(),
+          (availability) =>
+            toolchains.getNoscoDownloadBytes?.({
+              modelsOnly:
+                availability.source === 'managed' && availability.binaryFound,
+            }),
+        ),
       async complete() {
         await settings.update({ setupCompleted: true });
       },

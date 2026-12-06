@@ -100,6 +100,24 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
       ),
       sizeBytes: 23296898,
     },
+    'win32/x64': {
+      ...asset(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
+        'llama-b12655-bin-win-cpu-x64.zip',
+        '655857e8c4a795a0522743e4599395e0d7f829e812a3ed34216a8f6750f7c07d',
+        'zip',
+      ),
+      sizeBytes: 25097108,
+    },
+    'win32/arm64': {
+      ...asset(
+        'https://github.com/ggml-org/llama.cpp/releases/download/b12655',
+        'llama-b12655-bin-win-cpu-arm64.zip',
+        'ba3fa7097dc1a05ff7771524c3e7352887c3ca7587ef667befdee76da25125ae',
+        'zip',
+      ),
+      sizeBytes: 13192106,
+    },
   },
   embeddingsModel: {
     ...asset(
@@ -113,49 +131,70 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
   noscoVersion: NOSCO_VERSION,
   noscoModelsVersion: NOSCO_MODELS_VERSION,
   nosco: {
-    'darwin/arm64': asset(
-      NOSCO_BASE_URL,
-      'nosco-aarch64-apple-darwin.tar.gz',
-      'b625ad1003c3a010152e9586fa45ea333b82babc7a25d72266ed7329148dd127',
-      'tar.gz',
-    ),
-    'darwin/x64': asset(
-      NOSCO_BASE_URL,
-      'nosco-x86_64-apple-darwin.tar.gz',
-      'd0b25539c88680aaa929c67d8f660a6382e206e1eacbef83373cecfba5da52d2',
-      'tar.gz',
-    ),
-    'linux/x64': asset(
-      NOSCO_BASE_URL,
-      'nosco-x86_64-unknown-linux-musl.tar.gz',
-      'c5921cecdcba495f18d54e3f5b3abfebc13cae2394b4b54f4b9bfc8164e4d348',
-      'tar.gz',
-    ),
-    'linux/arm64': asset(
-      NOSCO_BASE_URL,
-      'nosco-aarch64-unknown-linux-musl.tar.gz',
-      '1485b8bb9d2f93b228fddf3e5baead8f4f655c524832c52f5680182ff155a22f',
-      'tar.gz',
-    ),
-    'win32/x64': asset(
-      NOSCO_BASE_URL,
-      'nosco-x86_64-pc-windows-msvc.zip',
-      'eec3fd50f609c55c1ee111acbe654c97b0959aaacc9d64ed374494d53fb19f17',
-      'zip',
-    ),
-    'win32/arm64': asset(
-      NOSCO_BASE_URL,
-      'nosco-aarch64-pc-windows-msvc.zip',
-      'cb5362cb6caede2d098d44e9e1a92ee182efe24683f21537f387d23e5b5fe792',
-      'zip',
-    ),
+    'darwin/arm64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-aarch64-apple-darwin.tar.gz',
+        'b625ad1003c3a010152e9586fa45ea333b82babc7a25d72266ed7329148dd127',
+        'tar.gz',
+      ),
+      sizeBytes: 2530821,
+    },
+    'darwin/x64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-x86_64-apple-darwin.tar.gz',
+        'd0b25539c88680aaa929c67d8f660a6382e206e1eacbef83373cecfba5da52d2',
+        'tar.gz',
+      ),
+      sizeBytes: 2814001,
+    },
+    'linux/x64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-x86_64-unknown-linux-musl.tar.gz',
+        'c5921cecdcba495f18d54e3f5b3abfebc13cae2394b4b54f4b9bfc8164e4d348',
+        'tar.gz',
+      ),
+      sizeBytes: 2940764,
+    },
+    'linux/arm64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-aarch64-unknown-linux-musl.tar.gz',
+        '1485b8bb9d2f93b228fddf3e5baead8f4f655c524832c52f5680182ff155a22f',
+        'tar.gz',
+      ),
+      sizeBytes: 2732065,
+    },
+    'win32/x64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-x86_64-pc-windows-msvc.zip',
+        'eec3fd50f609c55c1ee111acbe654c97b0959aaacc9d64ed374494d53fb19f17',
+        'zip',
+      ),
+      sizeBytes: 2776979,
+    },
+    'win32/arm64': {
+      ...asset(
+        NOSCO_BASE_URL,
+        'nosco-aarch64-pc-windows-msvc.zip',
+        'cb5362cb6caede2d098d44e9e1a92ee182efe24683f21537f387d23e5b5fe792',
+        'zip',
+      ),
+      sizeBytes: 2575431,
+    },
   },
-  noscoModels: asset(
-    NOSCO_BASE_URL,
-    'nosco-models-grobid-0.9.1.tar.gz',
-    '802e8e79df6fce9f2a271683c7fb167939023aa034836ca2c73edd886c67e6ca',
-    'tar.gz',
-  ),
+  noscoModels: {
+    ...asset(
+      NOSCO_BASE_URL,
+      'nosco-models-grobid-0.9.1.tar.gz',
+      '802e8e79df6fce9f2a271683c7fb167939023aa034836ca2c73edd886c67e6ca',
+      'tar.gz',
+    ),
+    sizeBytes: 9818661,
+  },
 };
 
 async function isRegularFile(path: string): Promise<boolean> {
@@ -324,6 +363,17 @@ export class ToolchainManager {
     };
   }
 
+  getNoscoDownloadBytes(options?: {
+    modelsOnly?: boolean;
+  }): number | undefined {
+    const modelsSize = this.manifest.noscoModels.sizeBytes;
+    if (options?.modelsOnly) return modelsSize;
+    const binarySize =
+      this.manifest.nosco[`${this.platform}/${this.arch}`]?.sizeBytes;
+    if (binarySize === undefined || modelsSize === undefined) return undefined;
+    return binarySize + modelsSize;
+  }
+
   private getPlatformAsset(tool: ToolchainId): ToolchainAsset {
     const key = `${this.platform}/${this.arch}`;
     const entry = (
@@ -415,8 +465,14 @@ export class ToolchainManager {
       this.manifest.embeddingsRuntimeVersion,
     );
   }
+  private getEmbeddingsServerBinaryName() {
+    return this.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  }
   getEmbeddingsServerBinaryPath() {
-    return join(this.getEmbeddingsRuntimeDir(), 'llama-server');
+    return join(
+      this.getEmbeddingsRuntimeDir(),
+      this.getEmbeddingsServerBinaryName(),
+    );
   }
   getEmbeddingsModelDir() {
     return join(
@@ -461,6 +517,7 @@ export class ToolchainManager {
   }
   private async installEmbeddings() {
     const runtime = this.getPlatformAsset('embeddings');
+    const binaryName = this.getEmbeddingsServerBinaryName();
     if (!(await this.getInstalledEmbeddingsServerBinary()))
       await this.downloadAndInstallAsset({
         tool: 'embeddings',
@@ -469,10 +526,10 @@ export class ToolchainManager {
         targetAsset: runtime,
         finalDir: this.getEmbeddingsRuntimeDir(),
         verifyContent: async (dir) => {
-          const path = join(dir, 'llama-server');
+          const path = join(dir, binaryName);
           if (!(await isRegularFile(path)))
-            throw new Error('Missing llama-server executable');
-          await chmod(path, 0o755);
+            throw new Error(`Missing ${binaryName} executable`);
+          if (this.platform !== 'win32') await chmod(path, 0o755);
         },
       });
     if (!(await this.getInstalledEmbeddingsModel()))

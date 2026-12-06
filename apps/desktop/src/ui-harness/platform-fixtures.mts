@@ -198,10 +198,12 @@ export function fixtureTools(nosco: FixtureNosco, publish: Publish) {
     hardware: {
       supported: true,
       meetsFloor: true,
+      recommended: true,
       platform: 'linux/x64',
       totalMemoryBytes: 16 * 1024 ** 3,
       cpuCores: 8,
       hasSimd: true,
+      toolsDiskFreeBytes: 20 * 1024 ** 3,
       downloadBytes: 333_152_354,
       reasons: [],
     },
@@ -229,6 +231,9 @@ export function fixtureTools(nosco: FixtureNosco, publish: Publish) {
     };
   };
   const toolchains: AppHandlerDependencies['toolchains'] = {
+    getNoscoDownloadBytes(options) {
+      return options?.modelsOnly ? 9_818_661 : 12_759_425;
+    },
     async install(tool, options) {
       progress({
         tool,

@@ -27,6 +27,7 @@ import {
 import type { ToolchainProgressEvent } from '../src/shared/ipc';
 
 import { fakeNoscoCapabilities } from './fixtures/nosco-v2';
+import { makeZip } from './helpers/zip';
 
 const exec = promisify(execFile);
 
@@ -132,6 +133,7 @@ describe('ToolchainManager', () => {
         `https://github.com/luishugoooo/nosco/releases/download/${NOSCO_VERSION}/`,
       );
       expect(noscoAsset.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(noscoAsset.sizeBytes).toBeGreaterThan(0);
     }
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModels.url).toBe(
       `https://github.com/luishugoooo/nosco/releases/download/${NOSCO_VERSION}/nosco-models-${NOSCO_MODELS_VERSION}.tar.gz`,
@@ -139,6 +141,13 @@ describe('ToolchainManager', () => {
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModels.sha256).toMatch(
       /^[a-f0-9]{64}$/,
     );
+    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModels.sizeBytes).toBeGreaterThan(0);
+    const manager = new ToolchainManager(userDataDir, {
+      platform: 'linux',
+      arch: 'x64',
+    });
+    expect(manager.getNoscoDownloadBytes()).toBe(2940764 + 9818661);
+    expect(manager.getNoscoDownloadBytes({ modelsOnly: true })).toBe(9818661);
   });
 
   test('rejects SHA-256 mismatch and removes temporary staging files', async () => {
@@ -432,12 +441,20 @@ test('embedding assets are pinned and independently verified on retry', async ()
   expect(Object.keys(defaults.embeddingsRuntime).sort()).toEqual([
     'darwin/arm64',
     'linux/x64',
+    'win32/arm64',
+    'win32/x64',
   ]);
   expect(defaults.embeddingsRuntime['darwin/arm64'].sha256).toBe(
     '03278e8ea62d83d89c9be49f7058d4dbc8a73948a94b77ef6f489e246cba2ae0',
   );
   expect(defaults.embeddingsRuntime['linux/x64'].sha256).toBe(
     '372088458e55305e10989066b6f8f82541e96e4278539091b5a67f2223c4bbaf',
+  );
+  expect(defaults.embeddingsRuntime['win32/x64'].sha256).toBe(
+    '655857e8c4a795a0522743e4599395e0d7f829e812a3ed34216a8f6750f7c07d',
+  );
+  expect(defaults.embeddingsRuntime['win32/arm64'].sha256).toBe(
+    'ba3fa7097dc1a05ff7771524c3e7352887c3ca7587ef667befdee76da25125ae',
   );
   expect(defaults.embeddingsModel.sha256).toBe(
     '2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135',
@@ -482,6 +499,44 @@ test('embedding assets are pinned and independently verified on retry', async ()
   expect(await manager.getInstalledEmbeddingsServerBinary()).toBeUndefined();
   expect(await manager.getInstalledEmbeddingsModel()).toBeUndefined();
 });
+test('Windows embedding install verifies llama-server.exe from zip archive', async () => {
+  const zipBytes = makeZip([
+    ['llama-server.exe', 'MZ-fake-server'],
+    ['ggml-base.dll', 'dll-bytes'],
+  ]);
+  const model = Buffer.from('GGUF fixture');
+  const manager = new ToolchainManager(userDataDir, {
+    platform: 'win32',
+    arch: 'x64',
+    manifest: {
+      ...DEFAULT_TOOLCHAIN_MANIFEST,
+      embeddingsRuntime: {
+        'win32/x64': {
+          ...DEFAULT_TOOLCHAIN_MANIFEST.embeddingsRuntime['win32/x64'],
+          sha256: sha256(zipBytes),
+        },
+      },
+      embeddingsModel: {
+        ...DEFAULT_TOOLCHAIN_MANIFEST.embeddingsModel,
+        sha256: sha256(model),
+      },
+    },
+    fetchImpl: (async (url) =>
+      streamedResponse(
+        String(url).endsWith('.gguf') ? model : zipBytes,
+      )) as typeof fetch,
+  });
+
+  await manager.install('embeddings');
+  expect(manager.getEmbeddingsServerBinaryPath()).toEndWith('llama-server.exe');
+  expect(await manager.getInstalledEmbeddingsServerBinary()).toBe(
+    manager.getEmbeddingsServerBinaryPath(),
+  );
+  expect(await manager.getInstalledEmbeddingsModel()).toBe(
+    manager.getEmbeddingsModelPath(),
+  );
+});
+
 test('internal symlinks must resolve to a file in the install root', async () => {
   const root = join(scratch, 'links');
   await mkdir(root);

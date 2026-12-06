@@ -317,6 +317,8 @@ export interface SpellcheckState {
 export interface SetupState {
   completed: boolean;
   nosco?: NoscoAvailability;
+  noscoDownloadBytes?: number;
+  embeddings?: EmbeddingsAvailability;
 }
 
 export interface ProjectsDirInfo {
@@ -951,6 +953,7 @@ export const EMBEDDINGS_STATUS_UPDATED = 'ziegel:embeddings-status-updated';
 export interface EmbeddingsHardwareCheck {
   supported: boolean;
   meetsFloor: boolean;
+  recommended: boolean;
   platform: string;
   totalMemoryBytes: number;
   cpuCores: number;

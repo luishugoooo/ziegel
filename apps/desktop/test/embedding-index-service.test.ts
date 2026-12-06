@@ -41,6 +41,7 @@ import { makeSnapshot, makeSource } from './helpers/fixtures';
 const passingHardware: EmbeddingsHardwareCheck = {
   supported: true,
   meetsFloor: true,
+  recommended: true,
   platform: 'linux/x64',
   totalMemoryBytes: 16 * 1024 ** 3,
   cpuCores: 8,

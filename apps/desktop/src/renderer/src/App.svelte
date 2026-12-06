@@ -27,7 +27,10 @@
   import TypstEditor from './components/typst/TypstEditor.svelte';
   import TypstPreview from './components/typst/TypstPreview.svelte';
   import TypstTemplateDialog from './components/typst/TypstTemplateDialog.svelte';
-  import type { NoscoAvailability } from '../../shared/ipc';
+  import type {
+    EmbeddingsAvailability,
+    NoscoAvailability,
+  } from '../../shared/ipc';
   import { shouldShowFirstRunSetup } from '../../shared/setup';
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import { extractAttachmentPaths, hasAttachmentFiles } from './lib/pdf-drop';
@@ -47,6 +50,8 @@
   let historyFilePath = $state('');
   let setupPhase = $state<'checking' | 'setup' | 'done'>('checking');
   let setupNosco = $state<NoscoAvailability | null>(null);
+  let setupNoscoDownloadBytes = $state<number | undefined>(undefined);
+  let setupEmbeddings = $state<EmbeddingsAvailability | null>(null);
   let setupRequest = 0;
   let wasSettingsOpen = false;
   function refreshSetupState() {
@@ -56,6 +61,8 @@
       .then((state) => {
         if (id !== setupRequest) return;
         setupNosco = state.nosco ?? null;
+        setupNoscoDownloadBytes = state.noscoDownloadBytes;
+        setupEmbeddings = state.embeddings ?? null;
         setupPhase = shouldShowFirstRunSetup(state) ? 'setup' : 'done';
       })
       .catch(() => {
@@ -64,10 +71,19 @@
       });
   }
 
-  function completeSetup(installed: boolean) {
+  function completeSetup(result: {
+    noscoInstalled: boolean;
+    embeddingsInstalled: boolean;
+  }) {
     setupRequest += 1;
     setupPhase = 'done';
-    if (installed) workbench.project.notify('Nosco installed', 'success');
+    if (result.noscoInstalled && result.embeddingsInstalled) {
+      workbench.project.notify('Setup complete', 'success');
+    } else if (result.noscoInstalled) {
+      workbench.project.notify('Nosco installed', 'success');
+    } else if (result.embeddingsInstalled) {
+      workbench.project.notify('Semantic search enabled', 'success');
+    }
     void workbench.semantic.refreshNoscoAvailability();
   }
 
@@ -488,7 +504,9 @@
       <main class="min-h-0 flex-1" aria-busy="true"></main>
     {:else if setupPhase === 'setup'}
       <SetupScreen
-        availability={setupNosco}
+        nosco={setupNosco}
+        noscoDownloadBytes={setupNoscoDownloadBytes}
+        embeddings={setupEmbeddings}
         openSettings={() => { modals.show('settings'); }}
         onComplete={completeSetup}
       />

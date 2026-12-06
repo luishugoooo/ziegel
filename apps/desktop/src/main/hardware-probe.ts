@@ -12,6 +12,11 @@ export const EMBEDDINGS_MIN_RAM_BYTES = Math.floor(7.25 * 1024 ** 3);
 export const EMBEDDINGS_MIN_CORES = 4;
 export const EMBEDDINGS_MIN_TOOLS_DISK_BYTES = 1024 ** 3;
 export const EMBEDDINGS_MIN_PROJECT_DISK_BYTES = 256 * 1024 ** 2;
+export const EMBEDDINGS_RECOMMENDED_CPU_RAM_BYTES = Math.floor(
+  14.5 * 1024 ** 3,
+);
+export const EMBEDDINGS_RECOMMENDED_CPU_CORES = 8;
+export const EMBEDDINGS_RECOMMENDED_TOOLS_DISK_BYTES = 2 * 1024 ** 3;
 type DiskStat = (path: string) => Promise<{ bavail: number; bsize: number }>;
 async function freeBytes(path: string, getStat: DiskStat) {
   let current = resolve(path);
@@ -88,9 +93,25 @@ export async function checkEmbeddingsHardware(options: {
     (projectDiskFreeBytes ?? 0) < EMBEDDINGS_MIN_PROJECT_DISK_BYTES
   )
     reasons.push('Requires 256 MiB free for project');
+  const meetsFloor = !reasons.length;
+  const gpuAccelerated = platform === 'darwin' && arch === 'arm64';
+  const meetsRecommendedRam = gpuAccelerated
+    ? totalMemoryBytes >= EMBEDDINGS_MIN_RAM_BYTES
+    : totalMemoryBytes >= EMBEDDINGS_RECOMMENDED_CPU_RAM_BYTES;
+  const meetsRecommendedCores = gpuAccelerated
+    ? cpuCores >= EMBEDDINGS_MIN_CORES
+    : cpuCores >= EMBEDDINGS_RECOMMENDED_CPU_CORES;
+  const meetsRecommendedDisk =
+    (toolsDiskFreeBytes ?? 0) >= EMBEDDINGS_RECOMMENDED_TOOLS_DISK_BYTES;
   return {
     supported: Boolean(runtime),
-    meetsFloor: !reasons.length,
+    meetsFloor,
+    recommended:
+      Boolean(runtime) &&
+      meetsFloor &&
+      meetsRecommendedRam &&
+      meetsRecommendedCores &&
+      meetsRecommendedDisk,
     platform: key,
     totalMemoryBytes,
     cpuCores,
