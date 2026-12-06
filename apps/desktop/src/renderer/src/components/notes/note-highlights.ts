@@ -7,6 +7,7 @@ import {
 } from '@ziegel/shared';
 import { findNoteLinks } from '../../../../shared/note-links';
 import { colors } from '../pdf/pdf-model';
+import { commentLinkCompletion } from './note-comment-completion';
 import type { NoteContext } from './note-context';
 import { NoteLinkWidget } from './note-links-citations';
 
@@ -27,6 +28,7 @@ export class HighlightCardWidget extends WidgetType {
     readonly readOnly: boolean,
     readonly flush: NoteContext['flush'],
     readonly noteLinks: NoteContext['noteLinks'],
+    readonly noteOptions: NoteContext['noteOptions'],
   ) {
     super();
   }
@@ -40,7 +42,8 @@ export class HighlightCardWidget extends WidgetType {
       this.notify === other.notify &&
       this.readOnly === other.readOnly &&
       this.flush === other.flush &&
-      this.noteLinks === other.noteLinks
+      this.noteLinks === other.noteLinks &&
+      this.noteOptions === other.noteOptions
     );
   }
 
@@ -88,9 +91,24 @@ export class HighlightCardWidget extends WidgetType {
     summary.setAttribute('aria-label', 'Highlight options');
     const menu = document.createElement('div');
     options.append(summary, menu);
-    dom.append(options, missing, quote, link, annotationPreview, annotation);
 
     let widget: HighlightCardWidget = this;
+    const completion = commentLinkCompletion(
+      annotation,
+      () => widget.noteOptions,
+    );
+    const annotationEdit = document.createElement('div');
+    annotationEdit.className = 'note-highlight-comment-edit';
+    annotationEdit.append(annotation, completion.list);
+    dom.append(
+      options,
+      missing,
+      quote,
+      link,
+      annotationPreview,
+      annotationEdit,
+    );
+
     let persisted = this.highlight?.annotation ?? '';
     let submitted = persisted;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -228,6 +246,7 @@ export class HighlightCardWidget extends WidgetType {
         link.hidden = !highlight;
         annotation.readOnly = next.readOnly;
         renderAnnotation();
+        completion.update();
       },
     };
     annotation.value = persisted;

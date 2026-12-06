@@ -193,6 +193,23 @@ const slashCommands: SlashCommand[] = [
   { label: 'Citation', detail: '@', apply: insertSnippet('@', 1, true) },
 ];
 
+export function matchingNoteOptions(
+  options: NoteContext['noteOptions'],
+  query: string,
+) {
+  const key = noteTitleKey(query);
+  return (options ?? []).filter(
+    ({ note, detail }) =>
+      noteTitleKey(note.title).includes(key) ||
+      noteTitleKey(detail).includes(key),
+  );
+}
+
+export function noteLinkCompletionEnd(text: string, position: number) {
+  const closing = /^[^[\]\r\n]*\]\]/.exec(text.slice(position));
+  return position + (closing?.[0].length ?? 0);
+}
+
 function complete(context: CompletionContext) {
   const line = context.state.doc.lineAt(context.pos);
   const wiki = noteLinkQuery(context.state.sliceDoc(line.from, context.pos));
@@ -204,42 +221,36 @@ function complete(context: CompletionContext) {
       inLiteralMarkdown(syntaxTree(context.state), open)
     )
       return null;
-    const query = noteTitleKey(wiki.query);
-    const options = context.state.field(noteContext).noteOptions ?? [];
+    const options = matchingNoteOptions(
+      context.state.field(noteContext).noteOptions,
+      wiki.query,
+    );
     return {
       from: open + 2,
       filter: false,
-      options: options
-        .filter(
-          ({ note, detail }) =>
-            noteTitleKey(note.title).includes(query) ||
-            noteTitleKey(detail).includes(query),
-        )
-        .map(({ note, detail }) => ({
-          label: note.title,
-          detail,
-          apply(
-            view: EditorView,
-            completion: Completion,
-            from: number,
-            to: number,
-          ) {
-            const line = view.state.doc.lineAt(to);
-            const tail = line.text.slice(to - line.from);
-            const closing = /^[^[\]]*\]\]/.exec(tail);
-            const insert = formatNoteLink(note);
-            view.dispatch({
-              changes: {
-                from: from - 2,
-                to: to + (closing?.[0].length ?? 0),
-                insert,
-              },
-              selection: { anchor: from - 2 + insert.length },
-              annotations: pickedCompletion.of(completion),
-              userEvent: 'input.complete',
-            });
-          },
-        })),
+      options: options.map(({ note, detail }) => ({
+        label: note.title,
+        detail,
+        apply(
+          view: EditorView,
+          completion: Completion,
+          from: number,
+          to: number,
+        ) {
+          const line = view.state.doc.lineAt(to);
+          const insert = formatNoteLink(note);
+          view.dispatch({
+            changes: {
+              from: from - 2,
+              to: line.from + noteLinkCompletionEnd(line.text, to - line.from),
+              insert,
+            },
+            selection: { anchor: from - 2 + insert.length },
+            annotations: pickedCompletion.of(completion),
+            userEvent: 'input.complete',
+          });
+        },
+      })),
     };
   }
   const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9 ]*/);

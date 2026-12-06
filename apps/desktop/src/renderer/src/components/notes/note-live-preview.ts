@@ -477,6 +477,7 @@ function decorateBlocks(
           state.readOnly,
           context.flush,
           context.noteLinks,
+          context.noteOptions,
         ),
       }).range(start, end),
     );

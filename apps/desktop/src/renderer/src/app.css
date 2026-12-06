@@ -398,6 +398,40 @@
 .note-highlight-comment > button:hover {
   text-decoration: underline;
 }
+.note-highlight-comment-edit {
+  position: relative;
+}
+.note-comment-completions {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  z-index: 3;
+  width: max-content;
+  max-width: 100%;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--ziegel-shadow-popover);
+  font: 12px / 1.4 var(--font-sans);
+}
+.note-comment-completions > div {
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.note-comment-completions > div:is(:hover, [aria-selected="true"]) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.note-comment-completions span {
+  display: block;
+  color: var(--muted-foreground);
+}
 .note-highlight-card textarea {
   @apply outline-hidden;
   display: block;
