@@ -68,20 +68,19 @@
   });
 
   function labelParts(tab: OpenTab): { dir: string; text: string } {
-    const snapshot = workbench.project.snapshot;
     if ('sourceId' in tab) {
       return {
         dir: '',
         text:
-          snapshot?.project.sources.find(({ id }) => id === tab.sourceId)
-            ?.title ?? 'Source removed',
+          workbench.project.sourcesById.get(tab.sourceId)?.title ??
+          'Source removed',
       };
     }
     if ('notePath' in tab) {
       return {
         dir: '',
         text:
-          snapshot?.notes.find(({ path }) => path === tab.notePath)?.title ??
+          workbench.project.notesByPath.get(tab.notePath)?.title ??
           tab.notePath.split('/').at(-1) ??
           tab.notePath,
       };
@@ -205,9 +204,7 @@
       return () => void workbench.project.run(() => window.ziegel.notes.reveal(tab.notePath));
     }
     if (tab.kind === 'reader' || tab.kind === 'source') {
-      const source = workbench.project.snapshot?.project.sources.find(
-        ({ id }) => id === tab.sourceId,
-      );
+      const source = workbench.project.sourcesById.get(tab.sourceId);
       if (!source?.attachment?.path) return null;
       return () =>
         void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId));
@@ -263,7 +260,7 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
-        {@const Icon = tab.kind === 'reader' && workbench.project.snapshot?.project.sources.find(({ id }) => id === tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
+        {@const Icon = tab.kind === 'reader' && workbench.project.sourcesById.get(tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
         {@const parts = labelParts(tab)}
         {@const revealAction = revealActionFor(tab)}
         <ContextMenu.Root>

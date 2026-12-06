@@ -1,6 +1,11 @@
 import type { Collection, SourceItem, SourceType } from '@ziegel/shared';
 import { authorSortKey, formatAuthorName } from '@ziegel/shared';
 
+export const naturalCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
 export const sourceTypes: { value: SourceType; label: string }[] = [
   { value: 'article', label: 'Journal article' },
   { value: 'inproceedings', label: 'Conference paper' },
@@ -45,6 +50,9 @@ export function authorYear(source: Pick<SourceItem, 'authors' | 'year'>) {
 }
 
 export function matchesSource(source: SourceItem, query: string) {
+  const trimmed = query.trim();
+  if (!trimmed) return true;
+  const parts = trimmed.toLowerCase().split(/\s+/);
   const searchable = [
     source.title,
     source.citekey,
@@ -53,9 +61,5 @@ export function matchesSource(source: SourceItem, query: string) {
   ]
     .join(' ')
     .toLowerCase();
-  return query
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .every((part) => searchable.includes(part));
+  return parts.every((part) => searchable.includes(part));
 }

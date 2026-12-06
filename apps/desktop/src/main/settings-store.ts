@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   type AppSettings,
@@ -64,6 +64,13 @@ export class SettingsStore {
   private readonly path: string;
   private queue = Promise.resolve();
   private tokenRequest?: Promise<string>;
+  private cached?: {
+    mtimeMs: number;
+    ctimeMs: number;
+    size: number;
+    ino: number;
+    value: AppSettings;
+  };
 
   constructor(userDataDir: string) {
     this.path = join(userDataDir, 'settings.json');
@@ -71,9 +78,32 @@ export class SettingsStore {
 
   async get(): Promise<AppSettings> {
     try {
-      return parseSettings(JSON.parse(await readFile(this.path, 'utf8')));
+      const info = await stat(this.path);
+      if (
+        this.cached &&
+        this.cached.mtimeMs === info.mtimeMs &&
+        this.cached.ctimeMs === info.ctimeMs &&
+        this.cached.size === info.size &&
+        this.cached.ino === info.ino
+      ) {
+        return structuredClone(this.cached.value);
+      }
+      const value = parseSettings(
+        JSON.parse(await readFile(this.path, 'utf8')),
+      );
+      this.cached = {
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        size: info.size,
+        ino: info.ino,
+        value,
+      };
+      return structuredClone(value);
     } catch (error) {
-      if (isMissing(error)) return { noscoSource: 'managed' };
+      if (isMissing(error)) {
+        this.cached = undefined;
+        return { noscoSource: 'managed' };
+      }
       throw error;
     }
   }

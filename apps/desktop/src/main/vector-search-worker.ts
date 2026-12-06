@@ -62,12 +62,13 @@ function handle(request: VectorRequest) {
     case 'search': {
       const hits: VectorHit[] = [];
       if (request.limit <= 0) return { hits };
+      const zoneSet = request.zones ? new Set(request.zones) : undefined;
       for (const { dim, vectors, passages } of sources.values()) {
         if (dim !== request.queryVector.length)
           throw Error('Query dimension mismatch');
         for (let row = 0; row < passages.length; row++) {
           const passage = passages[row];
-          if (request.zones && !request.zones.includes(passage.zone)) continue;
+          if (zoneSet && !zoneSet.has(passage.zone)) continue;
           let score = 0;
           for (let i = 0, start = row * dim; i < dim; i++)
             score += vectors[start + i] * request.queryVector[i];

@@ -37,6 +37,7 @@ import {
 } from './note-links-citations';
 import {
   citations,
+  getSourceLookups,
   type NotePageLabels,
   pageLabel,
   pageLinks,
@@ -413,12 +414,30 @@ function blockCandidates(state: EditorState) {
   return { identity, embeds, candidates };
 }
 
+function activeBlockKey(
+  state: EditorState,
+  candidates: readonly (Interval & { kind: 'table' | 'math' })[],
+) {
+  let key = '';
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const active =
+      candidate.kind === 'table'
+        ? selectionTouchesLines(state, candidate.from, candidate.to)
+        : selectionTouchesRange(state, candidate.from, candidate.to);
+    if (active) key += `${i},`;
+  }
+  return key;
+}
+
 function decorateBlocks(
   state: EditorState,
   blocks: ReturnType<typeof blockCandidates>,
 ) {
   const context = state.field(noteContext);
-  if (!context.livePreview) return { decorations: Decoration.none, ranges: [] };
+  const activeKey = activeBlockKey(state, blocks.candidates);
+  if (!context.livePreview)
+    return { decorations: Decoration.none, ranges: [], activeKey };
   const ranged: Range<Decoration>[] = [];
   const { identity, embeds, candidates } = blocks;
   if (identity)
@@ -428,9 +447,9 @@ function decorateBlocks(
   const index = embeds.length
     ? highlightIndex(context.sources)
     : new Map<string, never>();
-  const sourcesById = new Map(
-    context.sources.map((source) => [source.id, source]),
-  );
+  const sourcesById = embeds.length
+    ? getSourceLookups(context.sources).byId
+    : undefined;
   const embedRanges = embeds.map(({ start, end }) => ({
     from: start,
     to: end,
@@ -442,7 +461,7 @@ function decorateBlocks(
           undefined,
           context.linkedSourceId,
           context.pageLabels,
-          sourcesById.get(highlight.sourceId),
+          sourcesById?.get(highlight.sourceId),
           highlight,
         )
       : '';
@@ -496,7 +515,7 @@ function decorateBlocks(
     }
   }
   ranged.sort((a, b) => a.from - b.from);
-  return { decorations: Decoration.set(ranged), ranges: ranged };
+  return { decorations: Decoration.set(ranged), ranges: ranged, activeKey };
 }
 
 export const noteBlocks = StateField.define<
@@ -511,12 +530,18 @@ export const noteBlocks = StateField.define<
     const parseChanged =
       transaction.docChanged || syntaxTree(state) !== syntaxTree(startState);
     const blocks = parseChanged ? blockCandidates(state) : value;
-    return parseChanged ||
-      (transaction.selection && blocks.candidates.length) ||
+    const contextChanged =
       state.field(noteContext) !== startState.field(noteContext) ||
-      state.readOnly !== startState.readOnly
-      ? { ...blocks, ...decorateBlocks(state, blocks) }
-      : value;
+      state.readOnly !== startState.readOnly;
+    if (parseChanged || contextChanged) {
+      return { ...blocks, ...decorateBlocks(state, blocks) };
+    }
+    if (transaction.selection && blocks.candidates.length) {
+      if (activeBlockKey(state, blocks.candidates) !== value.activeKey) {
+        return { ...blocks, ...decorateBlocks(state, blocks) };
+      }
+    }
+    return value;
   },
   provide: (field) => [
     EditorView.decorations.from(field, (value) => value.decorations),

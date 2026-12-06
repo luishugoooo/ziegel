@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FreehandPoint, FreehandStroke, FreehandTool, HighlightColor, HighlightRect, SemanticPdfIndex } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
   import {
     type FindHit,
@@ -64,11 +64,12 @@
   let canvas = $state<HTMLCanvasElement>();
   let text = $state<HTMLDivElement>();
   let rendered = $state.raw<TextLayer>();
+  let textLayerVersion = $state(0);
   let renderError = $state(false);
   let hitRects = $state<HighlightRect[]>([]);
   let element: HTMLDivElement;
 
-  let draftPoints = $state<FreehandPoint[]>([]);
+  let draftPoints = $state.raw<FreehandPoint[]>([]);
   let activePointerId: number | null = null;
   let lastClient = { x: 0, y: 0 };
 
@@ -93,19 +94,51 @@
     const index = semanticIndex;
     const layer = rendered;
     const container = text;
-    const userRotation = rotation;
     if (!index || !layer || !container) return;
-    const matched = cached?.index === index && cached.page === page ? cached.targets : buildPageCalloutTargets(index, page.pageNumber,
-      [page.view[0], page.view[1], page.view[2], page.view[3]], page.rotate, container, userRotation)
-      .filter(({ callout }) =>
-        resolveBibItems(callout, index.document).length > 0 ||
-        Boolean(resolveFigureOrTable(callout, index.document)) ||
-        Boolean(resolveFootnote(callout, index.document)),
+    if (cached?.index === index && cached.page === page) {
+      targets = cached.targets;
+      onCalloutTargets?.(page.pageNumber, cached.targets);
+      return () => {
+        targets = [];
+        clearTimeout(hoverTimer);
+        hovered = undefined;
+      };
+    }
+    let cancelled = false;
+    const compute = () => {
+      if (cancelled || !container.isConnected) return;
+      const userRotation = untrack(() => rotation);
+      const matched = buildPageCalloutTargets(
+        index,
+        page.pageNumber,
+        [page.view[0], page.view[1], page.view[2], page.view[3]],
+        page.rotate,
+        container,
+        userRotation,
+      ).filter(
+        ({ callout }) =>
+          resolveBibItems(callout, index.document).length > 0 ||
+          Boolean(resolveFigureOrTable(callout, index.document)) ||
+          Boolean(resolveFootnote(callout, index.document)),
       );
-    cached = { index, page, targets: matched };
-    targets = matched;
-    onCalloutTargets?.(page.pageNumber, matched);
+      if (cancelled) return;
+      cached = { index, page, targets: matched };
+      targets = matched;
+      onCalloutTargets?.(page.pageNumber, matched);
+    };
+    let idleId: number | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    if (typeof requestIdleCallback === 'function') {
+      idleId = requestIdleCallback(compute, { timeout: 250 });
+    } else {
+      fallbackTimer = setTimeout(compute, 16);
+    }
     return () => {
+      cancelled = true;
+      if (idleId !== undefined && typeof cancelIdleCallback === 'function') {
+        cancelIdleCallback(idleId);
+      }
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
       targets = [];
       clearTimeout(hoverTimer);
       hovered = undefined;
@@ -313,9 +346,14 @@
   $effect(() => {
     if (!text) return;
     const container = text;
+    const currentPage = page;
     container.replaceChildren();
     rendered = undefined;
-    const layer = new TextLayer({ textContentSource: page.streamTextContent(), container, viewport: renderViewport });
+    const layer = new TextLayer({
+      textContentSource: currentPage.streamTextContent(),
+      container,
+      viewport: untrack(() => renderViewport),
+    });
     let active = true;
     void layer.render().then(() => {
       if (active) rendered = layer;
@@ -329,6 +367,15 @@
   });
 
   $effect(() => {
+    const layer = rendered;
+    const layout = renderViewport;
+    if (!layer) return;
+    layer.update({ viewport: layout });
+    textLayerVersion = untrack(() => textLayerVersion) + 1;
+  });
+
+  $effect(() => {
+    void textLayerVersion;
     const hit = findHit;
     const layer = rendered;
     const bounds = element?.getBoundingClientRect();

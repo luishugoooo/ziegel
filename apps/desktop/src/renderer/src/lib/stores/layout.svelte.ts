@@ -1,5 +1,8 @@
 import { tick } from 'svelte';
-import type { ProjectSnapshot } from '../../../../shared/ipc';
+import type {
+  ProjectChangeEvent,
+  ProjectSnapshot,
+} from '../../../../shared/ipc';
 import { isMac } from '../platform';
 import { isTypstImageAsset, remapTypstPath } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
@@ -258,29 +261,81 @@ export class LayoutStore {
     if (changed) this.persistLayout();
   }
 
-  closeRemovedTabs(previous: ProjectSnapshot, next: ProjectSnapshot) {
-    const knownTabs = (snapshot: ProjectSnapshot) =>
-      new Set([
-        ...snapshot.project.sources.flatMap(({ id }) => [
-          `reader:${id}`,
-          `source:${id}`,
-        ]),
-        ...snapshot.notes.map(({ path }) => `note:${path}`),
-        ...snapshot.typstFiles.flatMap(({ path }) => [
-          `typst:${path}`,
-          `typst-preview:${path}`,
-        ]),
-        ...(snapshot.typstAssets ?? [])
-          .filter(({ path }) => isTypstImageAsset(path))
-          .map(({ path }) => `typst-asset:${path}`),
-      ]);
-    const before = knownTabs(previous);
-    const after = knownTabs(next);
+  closeRemovedTabs(
+    previous: ProjectSnapshot,
+    next: ProjectSnapshot,
+    delta?: ProjectChangeEvent,
+  ) {
+    const hasOpenTabs = this.panes.some((pane) => pane.tabs.length > 0);
+    if (!hasOpenTabs) return;
+    let removedIds: Set<string>;
+    if (delta) {
+      const deletedSources = delta.deletedSourceIds;
+      const deletedNotes = delta.deletedNotePaths;
+      if (
+        !deletedSources?.length &&
+        !deletedNotes?.length &&
+        !delta.typstChanged
+      ) {
+        return;
+      }
+      removedIds = new Set<string>();
+      for (const id of deletedSources ?? []) {
+        removedIds.add(`reader:${id}`);
+        removedIds.add(`source:${id}`);
+      }
+      for (const path of deletedNotes ?? []) {
+        removedIds.add(`note:${path}`);
+      }
+      if (delta.typstChanged) {
+        const nextTypstFiles = new Set(next.typstFiles.map(({ path }) => path));
+        for (const { path } of previous.typstFiles) {
+          if (!nextTypstFiles.has(path)) {
+            removedIds.add(`typst:${path}`);
+            removedIds.add(`typst-preview:${path}`);
+          }
+        }
+        const nextTypstAssets = new Set(
+          (next.typstAssets ?? [])
+            .filter(({ path }) => isTypstImageAsset(path))
+            .map(({ path }) => path),
+        );
+        for (const { path } of previous.typstAssets ?? []) {
+          if (isTypstImageAsset(path) && !nextTypstAssets.has(path)) {
+            removedIds.add(`typst-asset:${path}`);
+          }
+        }
+      }
+      if (removedIds.size === 0) return;
+    } else {
+      const knownTabs = (snapshot: ProjectSnapshot) =>
+        new Set([
+          ...snapshot.project.sources.flatMap(({ id }) => [
+            `reader:${id}`,
+            `source:${id}`,
+          ]),
+          ...snapshot.notes.map(({ path }) => `note:${path}`),
+          ...snapshot.typstFiles.flatMap(({ path }) => [
+            `typst:${path}`,
+            `typst-preview:${path}`,
+          ]),
+          ...(snapshot.typstAssets ?? [])
+            .filter(({ path }) => isTypstImageAsset(path))
+            .map(({ path }) => `typst-asset:${path}`),
+        ]);
+      const before = knownTabs(previous);
+      const after = knownTabs(next);
+      removedIds = new Set<string>();
+      for (const id of before) {
+        if (!after.has(id)) removedIds.add(id);
+      }
+      if (removedIds.size === 0) return;
+    }
     let removed = false;
     for (const pane of [...this.panes]) {
       let emptied = false;
       for (const tab of [...pane.tabs]) {
-        if (before.has(tab.id) && !after.has(tab.id)) {
+        if (removedIds.has(tab.id)) {
           this.handles.get(tab.instanceId)?.discard?.();
           this.detachTab(pane, tab.id);
           removed = true;
@@ -326,10 +381,30 @@ export class LayoutStore {
     });
   }
 
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+
   private persistLayout() {
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
     const projectId = this.project.snapshot?.project.meta.id;
     if (projectId)
       saveWorkspaceLayout(projectId, this.panes, this.focusedPaneId);
+  }
+
+  private persistLayoutDebounced() {
+    if (this.persistTimer !== undefined) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = undefined;
+      this.persistLayout();
+    }, 150);
+  }
+
+  flushPersistLayout() {
+    if (this.persistTimer !== undefined) {
+      this.persistLayout();
+    }
   }
 
   private applyWeights(weights: number[]) {
@@ -419,7 +494,7 @@ export class LayoutStore {
   setPaneWeights(weights: number[]) {
     if (weights.length !== this.panes.length) return;
     this.applyWeights(weights);
-    this.persistLayout();
+    this.persistLayoutDebounced();
   }
 
   resizeSplitter(splitterIndex: number, deltaPx: number) {
@@ -430,7 +505,7 @@ export class LayoutStore {
       deltaPx,
     );
     this.applyWeights(nextWeights);
-    this.persistLayout();
+    this.persistLayoutDebounced();
   }
 
   equalizeSplitter(splitterIndex: number) {

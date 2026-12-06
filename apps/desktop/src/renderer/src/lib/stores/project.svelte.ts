@@ -1,4 +1,12 @@
-import type { ProjectRegistryEntry } from '@ziegel/shared';
+import type {
+  Collection,
+  NoteSummary,
+  ProjectRegistryEntry,
+  SourceItem,
+  TypstAssetSummary,
+  TypstFileSummary,
+  TypstFolderSummary,
+} from '@ziegel/shared';
 import type {
   ProjectChangeEvent,
   ProjectSnapshot,
@@ -7,6 +15,8 @@ import {
   createNoteLinkIndex,
   noteTitleKey,
 } from '../../../../shared/note-links';
+
+const noteLinkCollator = new Intl.Collator();
 
 export type ToastKind = 'info' | 'success' | 'error';
 interface Toast {
@@ -82,24 +92,105 @@ export class ProjectStore {
     return transition;
   }
 
-  snapshot = $state.raw<ProjectSnapshot | null>(null);
+  #snapshot = $state.raw<ProjectSnapshot | null>(null);
+  sources = $state.raw<SourceItem[]>([]);
+  citationSources = $state.raw<SourceItem[]>([]);
+  notes = $state.raw<NoteSummary[]>([]);
+  typstFiles = $state.raw<TypstFileSummary[]>([]);
+  typstAssets = $state.raw<TypstAssetSummary[]>([]);
+  typstFolders = $state.raw<TypstFolderSummary[]>([]);
+  collections = $state.raw<Collection[]>([]);
+  noteCollections = $state.raw<Collection[]>([]);
 
-  noteLinks = $derived(createNoteLinkIndex(this.snapshot?.notes ?? []));
+  get snapshot() {
+    return this.#snapshot;
+  }
+
+  set snapshot(next: ProjectSnapshot | null) {
+    this.commitSnapshot(next);
+  }
+
+  commitSnapshot(
+    next: ProjectSnapshot | null,
+    options?: { citationSourcesChanged?: boolean },
+  ) {
+    const prev = this.#snapshot;
+    this.#snapshot = next;
+    if (!next) {
+      if (this.sources.length) this.sources = [];
+      if (this.citationSources.length) this.citationSources = [];
+      if (this.notes.length) this.notes = [];
+      if (this.typstFiles.length) this.typstFiles = [];
+      if (this.typstAssets.length) this.typstAssets = [];
+      if (this.typstFolders.length) this.typstFolders = [];
+      if (this.collections.length) this.collections = [];
+      if (this.noteCollections.length) this.noteCollections = [];
+      return;
+    }
+    const switched =
+      !prev ||
+      prev.project.meta.id !== next.project.meta.id ||
+      prev.path !== next.path;
+    if (switched || next.project.sources !== prev.project.sources) {
+      this.sources = next.project.sources;
+      if (switched || options?.citationSourcesChanged !== false) {
+        this.citationSources = next.project.sources;
+      }
+    }
+    if (switched || next.notes !== prev.notes) {
+      this.notes = next.notes;
+    }
+    if (switched || next.typstFiles !== prev.typstFiles) {
+      this.typstFiles = next.typstFiles;
+    }
+    if (switched || next.typstAssets !== prev.typstAssets) {
+      this.typstAssets = next.typstAssets;
+    }
+    if (switched || next.typstFolders !== prev.typstFolders) {
+      this.typstFolders = next.typstFolders;
+    }
+    if (switched || next.project.collections !== prev.project.collections) {
+      this.collections = next.project.collections;
+    }
+    if (
+      switched ||
+      next.project.noteCollections !== prev.project.noteCollections
+    ) {
+      this.noteCollections = next.project.noteCollections;
+    }
+  }
+
+  sourcesById = $derived(
+    new Map(this.sources.map((source) => [source.id, source])),
+  );
+  sourcesByCitekey = $derived(
+    new Map(this.sources.map((source) => [source.citekey, source])),
+  );
+  sourcesByNotePath = $derived.by(() => {
+    const map = new Map<string, SourceItem>();
+    for (const source of this.sources) {
+      if (source.notePath) map.set(source.notePath, source);
+    }
+    return map;
+  });
+  notesByPath = $derived(new Map(this.notes.map((note) => [note.path, note])));
+
+  noteLinks = $derived(createNoteLinkIndex(this.notes));
   noteLinkOptions = $derived.by(() => {
-    const snapshot = this.snapshot;
-    if (!snapshot) return [];
+    const notes = this.notes;
+    if (!notes.length) return [];
     const noteCollections = new Map(
-      snapshot.project.noteCollections.map(({ id, name }) => [id, name]),
+      this.noteCollections.map(({ id, name }) => [id, name]),
     );
     const sourceKeys = new Map(
-      snapshot.project.sources.map(({ id, citekey }) => [id, citekey]),
+      this.citationSources.map(({ id, citekey }) => [id, citekey]),
     );
     const titleCounts = new Map<string, number>();
-    for (const { title } of snapshot.notes) {
+    for (const { title } of notes) {
       const key = noteTitleKey(title);
       titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
     }
-    return snapshot.notes
+    return notes
       .map((note) => {
         const grouping = note.sourceId
           ? sourceKeys.get(note.sourceId)
@@ -116,8 +207,8 @@ export class ProjectStore {
       })
       .sort(
         (left, right) =>
-          left.note.title.localeCompare(right.note.title) ||
-          left.note.path.localeCompare(right.note.path),
+          noteLinkCollator.compare(left.note.title, right.note.title) ||
+          noteLinkCollator.compare(left.note.path, right.note.path),
       );
   });
   recentProjects = $state.raw<ProjectRegistryEntry[]>([]);

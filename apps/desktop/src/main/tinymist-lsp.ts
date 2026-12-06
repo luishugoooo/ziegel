@@ -38,20 +38,42 @@ interface RpcMessage {
 }
 
 export class LspFramer {
-  private buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private bufferedLength = 0;
   private length: number | undefined;
 
+  private coalesce(): Buffer {
+    if (this.chunks.length === 0) return Buffer.alloc(0);
+    if (this.chunks.length === 1) return this.chunks[0];
+    const merged = Buffer.concat(this.chunks, this.bufferedLength);
+    this.chunks = [merged];
+    return merged;
+  }
+
+  private setRemainder(buf: Buffer) {
+    if (buf.length === 0) {
+      this.chunks = [];
+      this.bufferedLength = 0;
+    } else {
+      this.chunks = [buf];
+      this.bufferedLength = buf.length;
+    }
+  }
+
   push(chunk: Buffer, receive: (message: RpcMessage) => void) {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (this.buffer.length) {
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.bufferedLength += chunk.length;
+    while (this.bufferedLength > 0) {
       if (this.length === undefined) {
-        const end = this.buffer.indexOf('\r\n\r\n');
-        if (end < 0 && this.buffer.length <= 8192) return;
+        const buffer = this.coalesce();
+        const end = buffer.indexOf('\r\n\r\n');
+        if (end < 0 && buffer.length <= 8192) return;
         const length =
           end >= 0 && end <= 8192
             ? Number(
                 /^Content-Length: *(\d+) *\r?$/im.exec(
-                  this.buffer.toString('ascii', 0, end),
+                  buffer.toString('ascii', 0, end),
                 )?.[1],
               )
             : Number.NaN;
@@ -63,11 +85,12 @@ export class LspFramer {
           throw new Error('Invalid Tinymist LSP frame length.');
         }
         this.length = length;
-        this.buffer = this.buffer.subarray(end + 4);
+        this.setRemainder(buffer.subarray(end + 4));
       }
-      if (this.buffer.length < this.length) return;
-      const body = this.buffer.toString('utf8', 0, this.length);
-      this.buffer = this.buffer.subarray(this.length);
+      if (this.bufferedLength < this.length) return;
+      const buffer = this.coalesce();
+      const body = buffer.toString('utf8', 0, this.length);
+      this.setRemainder(buffer.subarray(this.length));
       this.length = undefined;
       receive(JSON.parse(body));
     }

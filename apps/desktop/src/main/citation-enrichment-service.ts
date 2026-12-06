@@ -567,12 +567,13 @@ export class CitationEnrichmentService {
 
       // Fetch OpenAlex facts for shared referenced_works of project sources (helps PDF-less sources).
       const refFreq = new Map<string, number>();
+      const resolvedProjectIdSet = new Set(resolvedProjectIds);
       const refSeeds = focusOpenAlexId ? [focusOpenAlexId] : resolvedProjectIds;
       for (const oaId of refSeeds) {
         const fact = working.works[oaId];
         if (!fact) continue;
         for (const refId of fact.referencedWorkIds) {
-          if (resolvedProjectIds.includes(refId)) continue;
+          if (resolvedProjectIdSet.has(refId)) continue;
           refFreq.set(refId, (refFreq.get(refId) ?? 0) + 1);
         }
       }

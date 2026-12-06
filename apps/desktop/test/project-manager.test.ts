@@ -1529,3 +1529,35 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
     deltas.flatMap((delta) => delta.updatedTypstFiles ?? []).map((f) => f.path),
   ).toEqual(['typst/main.typ', 'typst/sections/methods.typ']);
 });
+
+test('deriveBibliography does not reuse cache across close and reopen after external source edit', async () => {
+  const projectDir = join(root, 'bib-reopen-cache');
+  await manager.createProject(projectDir, 'Bib Reopen');
+  const source = await manager.addSource({
+    title: 'Original Title',
+    type: 'article',
+    authors: [{ kind: 'person', first: 'Ada', last: 'Lovelace' }],
+    year: '2024',
+  });
+  await manager.closeProject();
+  const opened = await manager.openProject(projectDir);
+  const firstBib = await manager.deriveBibliography(
+    opened.project.meta.id,
+    true,
+  );
+  expect(firstBib).toContain('Original Title');
+
+  await manager.closeProject();
+  const sourceFile = join(projectDir, `.ziegel/sources/${source.id}.json`);
+  const onDisk = JSON.parse(await readFile(sourceFile, 'utf8'));
+  onDisk.title = 'Externally Edited Title';
+  await writeFile(sourceFile, `${JSON.stringify(onDisk, null, 2)}\n`);
+
+  const reopened = await manager.openProject(projectDir);
+  const secondBib = await manager.deriveBibliography(
+    reopened.project.meta.id,
+    true,
+  );
+  expect(secondBib).toContain('Externally Edited Title');
+  expect(secondBib).not.toContain('Original Title');
+});

@@ -179,7 +179,15 @@ export function copySourcesFromProject(
         );
       }
     }
-    const hashes = new Map<string, string | undefined>();
+    const sourceByHash = new Map<string, SourceItem>();
+    for (const existing of data.sources) {
+      if (
+        existing.attachment?.sha256 &&
+        !sourceByHash.has(existing.attachment.sha256)
+      ) {
+        sourceByHash.set(existing.attachment.sha256, existing);
+      }
+    }
     const updatedPdfHashes = new Set<string>();
 
     try {
@@ -199,18 +207,9 @@ export function copySourcesFromProject(
             : undefined;
         const originalHash = originalAttachment?.sha256;
         if (!forceDuplicate) {
-          let exact: SourceItem | undefined;
-          if (originalHash) {
-            for (const source of data.sources) {
-              if (!hashes.has(source.id)) {
-                hashes.set(source.id, source.attachment?.sha256);
-              }
-              if (hashes.get(source.id) === originalHash) {
-                exact = source;
-                break;
-              }
-            }
-          }
+          const exact = originalHash
+            ? sourceByHash.get(originalHash)
+            : undefined;
           const match = exact
             ? {
                 reason: 'Identical attachment content',
@@ -409,6 +408,12 @@ export function copySourcesFromProject(
         }
 
         draft.insert(source);
+        if (
+          source.attachment?.sha256 &&
+          !sourceByHash.has(source.attachment.sha256)
+        ) {
+          sourceByHash.set(source.attachment.sha256, source);
+        }
         copied.push(structuredClone(source));
       }
       if (copied.length) {

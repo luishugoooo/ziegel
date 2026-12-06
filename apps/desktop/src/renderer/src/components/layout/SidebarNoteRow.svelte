@@ -23,16 +23,16 @@
     workbench.layout.activeTab?.kind === 'note' &&
       workbench.layout.activeTab.notePath === note.path,
   );
-  let noteCollections = $derived(
-    workbench.project.snapshot?.project.noteCollections ?? [],
-  );
-  let memberships = $derived(new Set(note.collectionIds));
-  let availableNoteCollections = $derived(
-    noteCollections
+  let menuOpen = $state(false);
+  let noteCollections = $derived(workbench.project.noteCollections);
+  let availableNoteCollections = $derived.by(() => {
+    if (!menuOpen) return [];
+    const memberships = new Set(note.collectionIds);
+    return noteCollections
       .filter(({ id }) => !memberships.has(id))
       .map(({ id }) => ({ id, label: collectionPath(noteCollections, id) }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-  );
+      .sort((a, b) => a.label.localeCompare(b.label));
+  });
 
   function addToCollection(targetId: string) {
     if (note.collectionIds.includes(targetId)) return;
@@ -56,7 +56,7 @@
   }
 </script>
 
-<ContextMenu.Root>
+<ContextMenu.Root bind:open={menuOpen}>
   <ContextMenu.Trigger>
     {#snippet child({ props })}
       <button

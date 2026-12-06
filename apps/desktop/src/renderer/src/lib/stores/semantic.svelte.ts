@@ -51,7 +51,7 @@ export class SemanticStore {
     private readonly project: ProjectStore,
     private readonly layout: LayoutStore,
   ) {}
-  semanticIndices = $state<Record<string, SemanticPdfIndex | null>>({});
+  semanticIndices = $state.raw<Record<string, SemanticPdfIndex | null>>({});
   citationGraph = $state.raw<ProjectCitationGraph | null>(null);
   noscoFullStatus = $state<'unknown' | 'available' | 'unavailable'>('unknown');
   visualCitationGraph = $state.raw<VisualCitationGraph | null>(null);
@@ -74,7 +74,10 @@ export class SemanticStore {
       .getIndex(sourceId)
       .then((index) => {
         if (this.indexRequests.get(sourceId) === request)
-          this.semanticIndices[sourceId] = index;
+          this.semanticIndices = {
+            ...this.semanticIndices,
+            [sourceId]: index,
+          };
       })
       .catch(() => {
         // Reading the PDF remains available while the index is unavailable.
@@ -225,13 +228,20 @@ export class SemanticStore {
 
   indexUpdated(sourceId: string, index: SemanticPdfIndex | null) {
     this.indexRequests.delete(sourceId);
-    this.semanticIndices[sourceId] = index;
+    this.semanticIndices = {
+      ...this.semanticIndices,
+      [sourceId]: index,
+    };
     void this.refreshCitationGraph();
     if (this.shouldRefreshVisualGraph()) void this.refreshVisualCitationGraph();
   }
 
   invalidateIndex(id: string) {
-    delete this.semanticIndices[id];
+    if (Object.hasOwn(this.semanticIndices, id)) {
+      const next = { ...this.semanticIndices };
+      delete next[id];
+      this.semanticIndices = next;
+    }
     this.indexRequests.delete(id);
   }
 

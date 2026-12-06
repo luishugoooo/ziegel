@@ -43,9 +43,7 @@
   let revision = $state(0);
   let startFailed = $state(false);
   let failed = $derived(Boolean(workbench.typst.typstErrorFor(filePath)));
-  let iframeRevision = $state(0);
   let status = $derived(workbench.typst.previewStatus[filePath]);
-  let needsReload = false;
 
   function resetView(url = '') {
     previewUrl = url;
@@ -65,7 +63,6 @@
     let active = true;
     let started = false;
     const api = window.ziegel.typst;
-    needsReload = false;
     resetView();
     const previousClose = closingPreviews.get(session);
     const start = (async () => {
@@ -90,15 +87,9 @@
   });
 
   $effect(() => {
-    if (status?.status === 'error' && untrack(() => previewUrl)) {
-      needsReload = true;
-      return;
-    }
     if (status?.status !== 'ready' || !status.url) return;
     const currentUrl = untrack(() => previewUrl);
-    if (currentUrl === status.url && !needsReload) return;
-    if (currentUrl === status.url) iframeRevision = untrack(() => iframeRevision + 1);
-    needsReload = false;
+    if (currentUrl === status.url) return;
     resetView(status.url);
   });
 
@@ -223,9 +214,7 @@
 
   <div class="relative min-h-0 flex-1 bg-ziegel-canvas">
     {#if previewUrl}
-      {#key iframeRevision}
-        <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>
-      {/key}
+      <iframe bind:this={iframe} src={previewUrl} sandbox="allow-scripts allow-same-origin" title="Typst preview" class="block h-full w-full border-0"></iframe>
     {/if}
     {#if startFailed || status?.status === 'error' && !failed && !renderReady && !totalPages}
       <div class="pointer-events-none absolute inset-0 grid place-items-center p-4 text-center text-xs text-muted-foreground" role="status">

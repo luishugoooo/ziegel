@@ -36,6 +36,54 @@ export interface TextSpan {
 }
 
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+interface IndexedCalloutParagraph {
+  paragraphIndex: number;
+  paragraph: NoscoParagraph;
+}
+
+interface CalloutPageIndex {
+  byPage: Map<number, IndexedCalloutParagraph[]>;
+  unpositioned: IndexedCalloutParagraph[];
+}
+
+const calloutIndexCache = new WeakMap<NoscoDocument, CalloutPageIndex>();
+
+function getCalloutPageIndex(doc: NoscoDocument): CalloutPageIndex {
+  const cached = calloutIndexCache.get(doc);
+  if (cached) return cached;
+  const byPage = new Map<number, IndexedCalloutParagraph[]>();
+  const unpositioned: IndexedCalloutParagraph[] = [];
+  let paragraphIndex = 0;
+  for (const paragraph of calloutParagraphs(doc)) {
+    const index = paragraphIndex++;
+    if (!paragraph.callouts?.length) continue;
+    const entry: IndexedCalloutParagraph = {
+      paragraphIndex: index,
+      paragraph,
+    };
+    if (!paragraph.bboxes?.length) {
+      unpositioned.push(entry);
+      continue;
+    }
+    const pagesSeen = new Set<number>();
+    for (const bbox of paragraph.bboxes) {
+      if (pagesSeen.has(bbox.page)) continue;
+      pagesSeen.add(bbox.page);
+      let list = byPage.get(bbox.page);
+      if (!list) {
+        list = [];
+        byPage.set(bbox.page, list);
+      }
+      list.push(entry);
+    }
+  }
+  const built = { byPage, unpositioned };
+  calloutIndexCache.set(doc, built);
+  return built;
+}
 
 export function noscoBBoxToNormalizedRect(
   bbox: NoscoBBox,
@@ -117,14 +165,18 @@ function textStream(spans: TextSpan[], foldCase = false) {
 }
 
 function calloutSlice(text: string, callout: NoscoCallout) {
-  const bytes = new TextEncoder().encode(text);
-  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const bytes = utf8Encoder.encode(text);
   return {
-    marker: compact(decoder.decode(bytes.subarray(callout.start, callout.end))),
-    before: compact(decoder.decode(bytes.subarray(0, callout.start))).slice(
+    marker: compact(
+      utf8Decoder.decode(bytes.subarray(callout.start, callout.end)),
+    ),
+    before: compact(utf8Decoder.decode(bytes.subarray(0, callout.start))).slice(
       -32,
     ),
-    after: compact(decoder.decode(bytes.subarray(callout.end))).slice(0, 32),
+    after: compact(utf8Decoder.decode(bytes.subarray(callout.end))).slice(
+      0,
+      32,
+    ),
   };
 }
 
@@ -202,12 +254,20 @@ export function buildPageCalloutTargets(
   rotation = 0,
   readSpans = domSpans,
 ): CalloutTarget[] {
+  const pageIndex = getCalloutPageIndex(index.document);
+  const positioned = pageIndex.byPage.get(page);
+  if (!positioned?.length && !pageIndex.unpositioned.length) return [];
+  const candidates =
+    positioned?.length && pageIndex.unpositioned.length
+      ? [...positioned, ...pageIndex.unpositioned].sort(
+          (a, b) => a.paragraphIndex - b.paragraphIndex,
+        )
+      : (positioned ?? pageIndex.unpositioned);
   const spans = readSpans(layer, rotation);
+  if (!spans.length) return [];
   const all = textStream(spans);
   const targets: CalloutTarget[] = [];
-  for (const [paragraphIndex, paragraph] of Array.from(
-    calloutParagraphs(index.document),
-  ).entries()) {
+  for (const { paragraphIndex, paragraph } of candidates) {
     if (!paragraph.callouts?.length) continue;
     const boxes = (paragraph.bboxes ?? [])
       .filter((bbox) => bbox.page === page)

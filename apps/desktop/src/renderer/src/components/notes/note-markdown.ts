@@ -27,13 +27,39 @@ export function byline(source: SourceItem) {
 
 export type NotePageLabels = ReadonlyMap<string, readonly string[] | null>;
 
+interface SourceLookups {
+  byId: Map<string, SourceItem>;
+  byCitekey: Map<string, SourceItem>;
+}
+
+const sourceLookupCache = new WeakMap<readonly SourceItem[], SourceLookups>();
+
+export function getSourceLookups(
+  sources: readonly SourceItem[],
+): SourceLookups {
+  const cached = sourceLookupCache.get(sources);
+  if (cached) return cached;
+  const byId = new Map<string, SourceItem>();
+  const byCitekey = new Map<string, SourceItem>();
+  for (const source of sources) {
+    byId.set(source.id, source);
+    byCitekey.set(source.citekey, source);
+  }
+  const lookups = { byId, byCitekey };
+  sourceLookupCache.set(sources, lookups);
+  return lookups;
+}
+
 export function pageLabel(
   link: NonNullable<ReturnType<typeof parseZiegelUrl>>,
   sources: SourceItem[],
   linkedSourceId?: string,
   pageLabels?: NotePageLabels,
+  sourcesById?: ReadonlyMap<string, SourceItem>,
 ) {
-  const source = sources.find((candidate) => candidate.id === link.sourceId);
+  const source = (sourcesById ?? getSourceLookups(sources).byId).get(
+    link.sourceId,
+  );
   const highlight = source?.highlights.find(
     ({ id }) => id === link.highlightId,
   );
@@ -195,101 +221,112 @@ export function parseMarkdownTable(
   return { headers, alignments, rows };
 }
 
-function createNoteParser(
-  sources: SourceItem[],
-  linkedSourceId?: string,
-  noteLinks?: ReturnType<typeof createNoteLinkIndex>,
-  pageLabels?: NotePageLabels,
-) {
-  const index = new Map(sources.map((source) => [source.citekey, source]));
-  function pageButton(url: string) {
-    const link = parseZiegelUrl(url);
-    if (!link) return '';
-    return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, sources, linkedSourceId, pageLabels))}</button>`;
-  }
-  return new Marked({
-    gfm: true,
-    renderer: {
-      html: () => '',
-      link({ href, tokens }) {
-        const ziegel = pageButton(href);
-        if (ziegel) return ziegel;
-        const label = this.parser.parseInline(tokens);
-        return /^(?:https?:\/\/|mailto:)/i.test(href)
-          ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
-          : label;
+interface InlineNoteContext {
+  sources: SourceItem[];
+  byId: ReadonlyMap<string, SourceItem>;
+  byCitekey: ReadonlyMap<string, SourceItem>;
+  linkedSourceId?: string;
+  noteLinks?: ReturnType<typeof createNoteLinkIndex>;
+  pageLabels?: NotePageLabels;
+}
+
+let currentInlineCtx: InlineNoteContext | undefined;
+
+function renderPageButton(url: string) {
+  const ctx = currentInlineCtx;
+  const link = parseZiegelUrl(url);
+  if (!link || !ctx) return '';
+  return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, ctx.sources, ctx.linkedSourceId, ctx.pageLabels, ctx.byId))}</button>`;
+}
+
+const inlineParser = new Marked({
+  gfm: true,
+  renderer: {
+    html: () => '',
+    link({ href, tokens }) {
+      const ziegel = renderPageButton(href);
+      if (ziegel) return ziegel;
+      const label = this.parser.parseInline(tokens);
+      return /^(?:https?:\/\/|mailto:)/i.test(href)
+        ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
+        : label;
+    },
+    image({ text }) {
+      return escapeHtml(text);
+    },
+  },
+  extensions: [
+    ...noteMathExtensions((tex, raw, display) => {
+      const html = renderNoteMath(tex, display);
+      if (display)
+        return `<div class="note-math-display">${html ?? escapeHtml(raw)}</div>`;
+      return html ?? escapeHtml(raw);
+    }),
+    {
+      name: 'ziegel-note-link',
+      level: 'inline',
+      start: (src) => {
+        const index = src.indexOf('[[');
+        return index < 0 ? undefined : index;
       },
-      image({ text }) {
-        return escapeHtml(text);
+      tokenizer(src) {
+        if (this.lexer.state.inLink) return;
+        const token = noteLinkAtStart(src);
+        if (token) return { type: 'ziegel-note-link', ...token };
+      },
+      renderer(token) {
+        const link = token.link as Pick<NoteLinkReference, 'id' | 'title'>;
+        const target = currentInlineCtx?.noteLinks?.resolve(link);
+        return target
+          ? `<button type="button" class="wiki-link" data-note-path="${escapeHtml(target.path)}">${escapeHtml(target.title)}</button>`
+          : `<span class="wiki-link-missing" title="Note link unresolved">[[${escapeHtml(link.title)}]]</span>`;
       },
     },
-    extensions: [
-      ...noteMathExtensions((tex, raw, display) => {
-        const html = renderNoteMath(tex, display);
-        if (display)
-          return `<div class="note-math-display">${html ?? escapeHtml(raw)}</div>`;
-        return html ?? escapeHtml(raw);
-      }),
-      {
-        name: 'ziegel-note-link',
-        level: 'inline',
-        start: (src) => {
-          const index = src.indexOf('[[');
-          return index < 0 ? undefined : index;
-        },
-        tokenizer(src) {
-          if (this.lexer.state.inLink) return;
-          const token = noteLinkAtStart(src);
-          if (token) return { type: 'ziegel-note-link', ...token };
-        },
-        renderer(token) {
-          const link = token.link as Pick<NoteLinkReference, 'id' | 'title'>;
-          const target = noteLinks?.resolve(link);
-          return target
-            ? `<button type="button" class="wiki-link" data-note-path="${escapeHtml(target.path)}">${escapeHtml(target.title)}</button>`
-            : `<span class="wiki-link-missing" title="Note link unresolved">[[${escapeHtml(link.title)}]]</span>`;
-        },
+    {
+      name: 'ziegel-page',
+      level: 'inline',
+      start: (src) => src.matchAll(pageLinks).next().value?.index,
+      tokenizer(src) {
+        const link = src.matchAll(pageLinks).next().value;
+        const url = link?.[2];
+        if (link?.index === 0 && url && parseZiegelUrl(url)) {
+          return { type: 'ziegel-page', raw: link[0], url };
+        }
       },
-      {
-        name: 'ziegel-page',
-        level: 'inline',
-        start: (src) => src.matchAll(pageLinks).next().value?.index,
-        tokenizer(src) {
-          const link = src.matchAll(pageLinks).next().value;
-          const url = link?.[2];
-          if (link?.index === 0 && url && parseZiegelUrl(url)) {
-            return { type: 'ziegel-page', raw: link[0], url };
-          }
-        },
-        renderer: (token) => pageButton(String(token.url)),
+      renderer: (token) => renderPageButton(String(token.url)),
+    },
+    {
+      name: 'ziegel-citation',
+      level: 'inline',
+      start: (src) => {
+        const byCitekey = currentInlineCtx?.byCitekey;
+        if (!byCitekey?.size) return undefined;
+        for (const match of src.matchAll(citations)) {
+          if (byCitekey.has(match[1])) return match.index;
+        }
+        return undefined;
       },
-      {
-        name: 'ziegel-citation',
-        level: 'inline',
-        start: (src) =>
-          Array.from(src.matchAll(citations)).find((match) =>
-            index.has(match[1]),
-          )?.index,
-        tokenizer(src) {
-          const match = src.matchAll(citations).next().value;
-          if (match?.index === 0 && index.has(match[1])) {
-            return {
-              type: 'ziegel-citation',
-              raw: match[0],
-              citekey: match[1],
-            };
-          }
-        },
-        renderer(token) {
-          const source = index.get(String(token.citekey));
-          return source
-            ? `<button type="button" class="note-citation" data-source="${escapeHtml(source.id)}">@${escapeHtml(source.citekey)}</button>`
-            : escapeHtml(token.raw);
-        },
+      tokenizer(src) {
+        const byCitekey = currentInlineCtx?.byCitekey;
+        if (!byCitekey?.size) return;
+        const match = src.matchAll(citations).next().value;
+        if (match?.index === 0 && byCitekey.has(match[1])) {
+          return {
+            type: 'ziegel-citation',
+            raw: match[0],
+            citekey: match[1],
+          };
+        }
       },
-    ],
-  });
-}
+      renderer(token) {
+        const source = currentInlineCtx?.byCitekey.get(String(token.citekey));
+        return source
+          ? `<button type="button" class="note-citation" data-source="${escapeHtml(source.id)}">@${escapeHtml(source.citekey)}</button>`
+          : escapeHtml(token.raw);
+      },
+    },
+  ],
+});
 
 export function renderInlineNote(
   text: string,
@@ -297,12 +334,21 @@ export function renderInlineNote(
   linkedSourceId?: string,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
   pageLabels?: NotePageLabels,
+  sourcesById?: ReadonlyMap<string, SourceItem>,
 ) {
-  const parser = createNoteParser(
+  const lookups = getSourceLookups(sources);
+  const previous = currentInlineCtx;
+  currentInlineCtx = {
     sources,
+    byId: sourcesById ?? lookups.byId,
+    byCitekey: lookups.byCitekey,
     linkedSourceId,
     noteLinks,
     pageLabels,
-  );
-  return parser.parseInline(text, { async: false });
+  };
+  try {
+    return inlineParser.parseInline(text, { async: false });
+  } finally {
+    currentInlineCtx = previous;
+  }
 }

@@ -105,6 +105,7 @@ export type {
 export { slugifyProjectName } from './project/project-store';
 
 import {
+  bibFieldsChanged,
   findById,
   json,
   now,
@@ -525,6 +526,7 @@ export class ProjectManager {
         const reloaded = await this.store.load(project.path);
         if (reloaded.data.meta.id !== projectId) return;
         project.data = reloaded.data;
+        project.bibVersion++;
         this.notes.reset();
         this.publishSnapshot(
           project,
@@ -590,7 +592,20 @@ export class ProjectManager {
           deletedSourceIds.length ||
           mutations.length
         ) {
+          let bibChanged = deletedSourceIds.length > 0;
+          if (!bibChanged && upsertedSources.length > 0) {
+            const previousById = new Map(
+              previous.sources.map((source) => [source.id, source]),
+            );
+            for (const source of upsertedSources) {
+              if (bibFieldsChanged(previousById.get(source.id), source)) {
+                bibChanged = true;
+                break;
+              }
+            }
+          }
           project.data = next;
+          if (bibChanged) project.bibVersion++;
           await this.publishCommit(
             project,
             mutations,
@@ -1060,7 +1075,17 @@ export class ProjectManager {
     } else if (changes?.writePlain) await changes.writePlain();
     else await commitFiles(project.path, pending);
     const previous = project.data;
+    let bibChanged = draft.deletions.size > 0;
+    if (!bibChanged && draft.upserts.size > 0) {
+      for (const [id, source] of draft.upserts) {
+        if (bibFieldsChanged(draft.previousSources.get(id), source)) {
+          bibChanged = true;
+          break;
+        }
+      }
+    }
     project.data = data;
+    if (bibChanged) project.bibVersion++;
     for (const mutation of mutations)
       await this.emitMutation(project, mutation);
     await this.publishCommit(project, mutations, scope, changes, previous);
@@ -1222,7 +1247,7 @@ export class ProjectManager {
       });
       if (outcome?.data) {
         if (current && current.data === outcome.data) return current;
-        return { path: root, data: outcome.data };
+        return { path: root, data: outcome.data, bibVersion: 0 };
       }
     }
     return this.store.load(root);
@@ -2284,7 +2309,7 @@ export class ProjectManager {
   }
 
   getActiveProjectLocation() {
-    return this.run(() =>
+    return this.store.runRead(() =>
       this.active
         ? { projectId: this.active.data.meta.id, path: this.active.path }
         : null,
@@ -2292,12 +2317,25 @@ export class ProjectManager {
   }
 
   getActiveProjectContext() {
-    return this.run(() =>
+    return this.store.runRead(() =>
       this.active
         ? {
             projectId: this.active.data.meta.id,
             path: this.active.path,
             sources: structuredClone(this.active.data.sources),
+          }
+        : null,
+    );
+  }
+
+  /** Read-only active project view for trusted internal main-process services (no deep clone). */
+  getActiveProjectReadonly() {
+    return this.store.runRead(() =>
+      this.active
+        ? {
+            projectId: this.active.data.meta.id,
+            path: this.active.path,
+            sources: this.active.data.sources as readonly SourceItem[],
           }
         : null,
     );
@@ -2857,10 +2895,16 @@ export class ProjectManager {
 
   listNotes = this.notes.listNotes.bind(this.notes);
 
-  deriveBibliography(
+  async deriveBibliography(
     expectedProjectId?: string,
     ifStale = false,
   ): Promise<string> {
+    if (ifStale) {
+      const cached = await this.store.runRead(() =>
+        this.typst.cachedBibliography(this.requireActive(expectedProjectId)),
+      );
+      if (cached !== undefined) return cached;
+    }
     return this.run(() =>
       this.typst.bibliography(this.requireActive(expectedProjectId), ifStale),
     );

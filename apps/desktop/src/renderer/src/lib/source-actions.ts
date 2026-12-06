@@ -21,9 +21,9 @@ export function sourceContextActions(
 ): SourceAction[] {
   const { layout, project, sources } = workbench;
   const attachment = source.attachment;
-  const note = project.snapshot?.notes.find(
-    ({ path }) => path === source.notePath,
-  );
+  const note = source.notePath
+    ? project.notesByPath.get(source.notePath)
+    : undefined;
   const actions: SourceAction[] = [
     {
       label: attachment
@@ -71,11 +71,8 @@ export function sourceContextActions(
           }),
         ),
     });
-  const duplicates = sources.duplicateGroups.find((group) =>
-    group.some(({ id }) => id === source.id),
-  );
+  const duplicates = sources.duplicatesBySourceId.get(source.id);
   for (const duplicate of duplicates ?? []) {
-    if (duplicate.id === source.id) continue;
     actions.push({
       label: `Merge “${duplicate.title}” into this source…`,
       action: () => mergeSource(source, duplicate),

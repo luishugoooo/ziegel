@@ -203,7 +203,13 @@ export function readTextRevision(
         counter: entry.counter,
       })),
     );
-    return normalizeSyncText(fork.getText('text').toString());
+    const text = fork.getText('text');
+    try {
+      return normalizeSyncText(text.toString());
+    } finally {
+      text.free();
+      fork.free();
+    }
   } catch {
     throw new Error('Revision frontier could not be found in document.');
   }
@@ -233,12 +239,15 @@ export function listTextRevisions(
   const vvMap = new Map<PeerID, number>();
   const groups: PendingGroup[] = [];
   const finalizeFrontiers = (group: PendingGroup) => {
-    group.frontiers = loro
-      .vvToFrontiers(new VersionVector(vvMap))
-      .map((entry) => ({
+    const vv = new VersionVector(vvMap);
+    try {
+      group.frontiers = loro.vvToFrontiers(vv).map((entry) => ({
         peer: String(entry.peer),
         counter: entry.counter,
       }));
+    } finally {
+      vv.free();
+    }
   };
 
   for (const change of orderedChanges) {
@@ -291,26 +300,31 @@ export function listTextRevisions(
   const cursorText = cursor.getText('text');
   let previousText: string | undefined;
 
-  for (const group of groups) {
-    cursor.checkout(
-      group.frontiers.map((entry) => ({
-        peer: entry.peer as PeerID,
-        counter: entry.counter,
-      })),
-    );
-    const text = cursorText.toString();
-    if (previousText !== undefined && text === previousText) {
-      continue;
+  try {
+    for (const group of groups) {
+      cursor.checkout(
+        group.frontiers.map((entry) => ({
+          peer: entry.peer as PeerID,
+          counter: entry.counter,
+        })),
+      );
+      const text = cursorText.toString();
+      if (previousText !== undefined && text === previousText) {
+        continue;
+      }
+      previousText = text;
+      revisions.push({
+        id: revisionId(group.frontiers),
+        frontiers: group.frontiers,
+        timestamp: group.timestamp,
+        ...(group.author ? { author: group.author } : {}),
+        isRestore: group.isRestore,
+        changeCount: group.changeCount,
+      });
     }
-    previousText = text;
-    revisions.push({
-      id: revisionId(group.frontiers),
-      frontiers: group.frontiers,
-      timestamp: group.timestamp,
-      ...(group.author ? { author: group.author } : {}),
-      isRestore: group.isRestore,
-      changeCount: group.changeCount,
-    });
+  } finally {
+    cursorText.free();
+    cursor.free();
   }
 
   revisions.reverse();

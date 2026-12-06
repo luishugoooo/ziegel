@@ -35,6 +35,7 @@ import { fileInfo, projectPath } from '../project-files';
 import { validateImportedImage } from './attachment-store';
 import {
   findById,
+  mapWithConcurrency,
   now,
   type OpenProject,
   type ProjectCommands,
@@ -209,15 +210,13 @@ export class NoteService {
     const validNoteCollectionIds = new Set(
       project.data.noteCollections.map(({ id }) => id),
     );
-    return Promise.all(
-      paths.map((path) =>
-        this.summary(
-          project,
-          path,
-          undefined,
-          sourcesByNotePath,
-          validNoteCollectionIds,
-        ),
+    return mapWithConcurrency(paths, 32, (path) =>
+      this.summary(
+        project,
+        path,
+        undefined,
+        sourcesByNotePath,
+        validNoteCollectionIds,
       ),
     );
   }

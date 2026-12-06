@@ -37,6 +37,58 @@ export const projectFile = '.ziegel/project.json';
 export interface OpenProject {
   path: string;
   data: ProjectData;
+  bibVersion: number;
+}
+
+const BIBTEX_SOURCE_FIELDS: readonly (keyof SourceItem)[] = [
+  'citekey',
+  'type',
+  'title',
+  'authors',
+  'year',
+  'venue',
+  'publisher',
+  'volume',
+  'issue',
+  'pages',
+  'doi',
+  'url',
+  'isbn',
+  'arxivId',
+  'abstract',
+  'tags',
+];
+
+export function bibFieldsChanged(
+  before: SourceItem | undefined,
+  after: SourceItem | undefined,
+): boolean {
+  if (!before || !after) return before !== after;
+  for (const field of BIBTEX_SOURCE_FIELDS) {
+    if (!isDeepStrictEqual(before[field], after[field])) return true;
+  }
+  return false;
+}
+
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const count = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        results[index] = await worker(items[index], index);
+      }
+    }),
+  );
+  return results;
 }
 
 export function projectFileData(data: ProjectData): ProjectFileData {
@@ -294,7 +346,12 @@ export function isInsideDir(targetPath: string, rootDir: string): boolean {
 export const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 export class ProjectStore {
-  private queue = Promise.resolve();
+  private activeReaders = 0;
+  private activeWriter = false;
+  private readonly waiters: Array<{
+    kind: 'read' | 'write';
+    start: () => void;
+  }> = [];
   private readonly revisions = new Map<string, number>();
 
   constructor(
@@ -308,13 +365,58 @@ export class ProjectStore {
     return join(this.options.registryDir(), 'recent-projects.json');
   }
 
+  private pump() {
+    while (this.waiters.length > 0) {
+      const next = this.waiters[0];
+      if (next.kind === 'read') {
+        if (this.activeWriter) return;
+        this.waiters.shift();
+        this.activeReaders++;
+        next.start();
+      } else {
+        if (this.activeWriter || this.activeReaders > 0) return;
+        this.waiters.shift();
+        this.activeWriter = true;
+        next.start();
+        return;
+      }
+    }
+  }
+
   run<T>(operation: () => Promise<T> | T): Promise<T> {
-    const result = this.queue.then(operation);
-    this.queue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return new Promise<T>((resolve, reject) => {
+      this.waiters.push({
+        kind: 'write',
+        start: () => {
+          Promise.resolve()
+            .then(operation)
+            .then(resolve, reject)
+            .finally(() => {
+              this.activeWriter = false;
+              this.pump();
+            });
+        },
+      });
+      this.pump();
+    });
+  }
+
+  runRead<T>(operation: () => Promise<T> | T): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.waiters.push({
+        kind: 'read',
+        start: () => {
+          Promise.resolve()
+            .then(operation)
+            .then(resolve, reject)
+            .finally(() => {
+              this.activeReaders--;
+              this.pump();
+            });
+        },
+      });
+      this.pump();
+    });
   }
 
   revision(projectId: string): number {
@@ -357,47 +459,45 @@ export class ProjectStore {
       if (dirInfo?.isSymbolicLink())
         throw new Error('Symbolic links are unsupported: .ziegel/sources');
       if (dirInfo?.isDirectory()) {
-        const entries = await readdir(sourcesDir, { withFileTypes: true });
-        const loaded = await Promise.all(
-          entries
-            .filter(
-              (entry) =>
-                !entry.name.startsWith('.ziegel-') &&
-                extname(entry.name).toLowerCase() === '.json',
-            )
-            .map(async (entry) => {
-              const absolute = await projectPath(
-                root,
-                `.ziegel/sources/${entry.name}`,
-                'sourceData',
-              );
-              const source = JSON.parse(
-                await readFile(absolute, 'utf8'),
-              ) as Partial<SourceItem>;
-              if (
-                typeof source.id !== 'string' ||
-                source.id !== basename(entry.name, '.json') ||
-                typeof source.title !== 'string' ||
-                !Array.isArray(source.authors) ||
-                !Array.isArray(source.tags) ||
-                !Array.isArray(source.collectionIds) ||
-                !Array.isArray(source.highlights)
-              ) {
-                throw new Error(`Invalid source metadata: ${entry.name}`);
-              }
-              const normalized: SourceItem = {
-                ...(source as SourceItem),
-                authors: source.authors
-                  .map(parseSourceAuthor)
-                  .filter((author) => author !== undefined),
-                collectionIds: sortedUniqueIds(source.collectionIds),
-              };
-              const readBy = normalizeReadBy(normalized.readBy);
-              if (readBy) normalized.readBy = readBy;
-              else delete normalized.readBy;
-              return normalized;
-            }),
+        const entries = (
+          await readdir(sourcesDir, { withFileTypes: true })
+        ).filter(
+          (entry) =>
+            !entry.name.startsWith('.ziegel-') &&
+            extname(entry.name).toLowerCase() === '.json',
         );
+        const loaded = await mapWithConcurrency(entries, 32, async (entry) => {
+          const absolute = await projectPath(
+            root,
+            `.ziegel/sources/${entry.name}`,
+            'sourceData',
+          );
+          const source = JSON.parse(
+            await readFile(absolute, 'utf8'),
+          ) as Partial<SourceItem>;
+          if (
+            typeof source.id !== 'string' ||
+            source.id !== basename(entry.name, '.json') ||
+            typeof source.title !== 'string' ||
+            !Array.isArray(source.authors) ||
+            !Array.isArray(source.tags) ||
+            !Array.isArray(source.collectionIds) ||
+            !Array.isArray(source.highlights)
+          ) {
+            throw new Error(`Invalid source metadata: ${entry.name}`);
+          }
+          const normalized: SourceItem = {
+            ...(source as SourceItem),
+            authors: source.authors
+              .map(parseSourceAuthor)
+              .filter((author) => author !== undefined),
+            collectionIds: sortedUniqueIds(source.collectionIds),
+          };
+          const readBy = normalizeReadBy(normalized.readBy);
+          if (readBy) normalized.readBy = readBy;
+          else delete normalized.readBy;
+          return normalized;
+        });
         loaded.sort((left, right) =>
           left.createdAt < right.createdAt
             ? -1
@@ -414,6 +514,7 @@ export class ProjectStore {
     }
     return {
       path: root,
+      bibVersion: 0,
       data: {
         meta: file.meta,
         collections: file.collections,
@@ -485,6 +586,7 @@ export class ProjectStore {
     const createdAt = now();
     const project: OpenProject = {
       path: root,
+      bibVersion: 0,
       data: {
         meta: {
           id: randomUUID(),

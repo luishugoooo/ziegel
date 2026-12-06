@@ -35,12 +35,15 @@ if (args[0] === 'capabilities') {
   console.log(JSON.stringify({ ...${JSON.stringify(noscoInspection())}, args }));
 } else if (args[0] === 'parse-citation' || args.includes('header')) {
   console.log(JSON.stringify({ schema_version: 2, title: args.at(-1), args }));
-} else {
+} else if (args[0] === 'process') {
   const output = args[args.indexOf('--output') + 1];
   writeFileSync(output, JSON.stringify({
     ...${JSON.stringify(noscoDocument(1))}, args, output,
     header: { schema_version: 2, abstract_text: 'x'.repeat(33 * 1024 * 1024) }
   }));
+} else {
+  console.error(\`error: unrecognized subcommand '\${args[0]}'\`);
+  process.exit(2);
 }
 `,
     { mode: 0o755 },
@@ -225,4 +228,114 @@ test('validates nested versions and UTF-8 callout spans at the document boundary
       references: [{ id: 'b1', schema_version: 1 }],
     }),
   ).toThrow('Document.references[0].schema_version');
+});
+
+test('reuses a persistent nosco serve worker across concurrent requests and shuts down cleanly', async () => {
+  const serveBinary = join(dir, 'nosco-serve');
+  await writeFile(join(models, 'fulltext.gcrf'), '');
+  await writeFile(
+    serveBinary,
+    `#!${process.execPath}
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const args = process.argv.slice(2);
+if (args[0] === 'capabilities') {
+  ${fakeNoscoCapabilities('0.4.0')}
+  process.exit(0);
+}
+if (args[0] === 'serve') {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const req = JSON.parse(line);
+    if (req.op === 'shutdown') {
+      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { shutdown: true } }) + '\\n');
+      process.exit(0);
+    }
+    if (req.op === 'inspect') {
+      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { ...${JSON.stringify(noscoInspection())}, pid: process.pid, input: req.input } }) + '\\n');
+    } else if (req.op === 'parse-citation') {
+      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { schema_version: 2, title: req.text, pid: process.pid } }) + '\\n');
+    } else if (req.op === 'fulltext') {
+      if (req.output) {
+        writeFileSync(req.output, JSON.stringify({ ...${JSON.stringify(noscoDocument(1))}, pid: process.pid, output: req.output }));
+        process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { output: req.output } }) + '\\n');
+      } else {
+        process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { ...${JSON.stringify(noscoDocument(1))}, pid: process.pid } }) + '\\n');
+      }
+    }
+  });
+}
+`,
+    { mode: 0o755 },
+  );
+  const nosco = new NoscoService({
+    binary: serveBinary,
+    modelsDir: models,
+    serveIdleTimeoutMs: 5_000,
+  });
+  try {
+    const [a, b, c] = await Promise.all([
+      nosco.inspectPdf('/tmp/paper-a.pdf'),
+      nosco.parseCitation('Vaswani et al. 2017'),
+      nosco.processFulltext('/tmp/paper-b.pdf'),
+    ]);
+    const pidA = (a as unknown as { pid?: number }).pid;
+    const pidB = (b as unknown as { pid?: number }).pid;
+    const pidC = (c as unknown as { pid?: number; output?: string }).pid;
+    const output = (c as unknown as { output?: string }).output;
+    expect(pidA).toBeGreaterThan(0);
+    expect(pidA).toBe(pidB);
+    expect(pidB).toBe(pidC);
+    expect(output).toBeDefined();
+    if (output) expect(await Bun.file(output).exists()).toBe(false);
+  } finally {
+    nosco.dispose();
+  }
+});
+
+test('handles malformed non-object serve responses without crashing and terminates the worker', async () => {
+  const badServeBinary = join(dir, 'nosco-bad-serve');
+  await writeFile(
+    badServeBinary,
+    `#!${process.execPath}
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const args = process.argv.slice(2);
+if (args[0] === 'capabilities') {
+  ${fakeNoscoCapabilities('0.4.0')}
+  process.exit(0);
+}
+if (args[0] === 'serve') {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let count = 0;
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const req = JSON.parse(line);
+    count++;
+    if (count === 1) {
+      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: ${JSON.stringify(noscoInspection())} }) + '\\n');
+    } else {
+      process.stdout.write('null\\n');
+    }
+  });
+}
+`,
+    { mode: 0o755 },
+  );
+  const nosco = new NoscoService({
+    binary: badServeBinary,
+    modelsDir: models,
+    serveIdleTimeoutMs: 5_000,
+  });
+  try {
+    await nosco.inspectPdf('/tmp/first.pdf');
+    await expect(nosco.inspectPdf('/tmp/second.pdf')).rejects.toMatchObject({
+      category: 'parse-failed',
+    });
+  } finally {
+    nosco.dispose();
+  }
 });

@@ -23,7 +23,7 @@ import {
 } from '../../../../shared/note-math-syntax';
 import { isMac } from '../../lib/platform';
 import { type NoteContext, noteContext } from './note-context';
-import { byline, citations } from './note-markdown';
+import { byline, citations, getSourceLookups } from './note-markdown';
 
 export function visibleNoteLinks(state: EditorState, from: number, to: number) {
   const tree = syntaxTree(state);
@@ -269,23 +269,27 @@ function complete(context: CompletionContext) {
 
   const query = cite.text.slice(1).toLowerCase();
   const sources = context.state.field(noteContext).sources;
-  const matched = sources.filter((source) => {
-    if (!query) return true;
-    const haystack = [source.citekey, source.title, byline(source)]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
-  });
-
-  return {
-    from: cite.from + 1,
-    filter: false,
-    options: matched.map((source) => ({
+  const options: Completion[] = [];
+  for (const source of sources) {
+    if (query) {
+      const haystack = [source.citekey, source.title, byline(source)]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(query)) continue;
+    }
+    options.push({
       label: source.citekey,
       detail: [byline(source), source.title].filter(Boolean).join(' · '),
       type: 'reference',
       apply: source.citekey,
-    })),
+    });
+    if (options.length >= 50) break;
+  }
+
+  return {
+    from: cite.from + 1,
+    filter: false,
+    options,
   };
 }
 
@@ -359,8 +363,8 @@ export const noteLinksAndCitations = [
 
       const citeEl = event.target.closest<HTMLElement>('[data-citekey]');
       if (citeEl?.dataset.citekey) {
-        const source = context.sources.find(
-          (candidate) => candidate.citekey === citeEl.dataset.citekey,
+        const source = getSourceLookups(context.sources).byCitekey.get(
+          citeEl.dataset.citekey,
         );
         if (source) {
           event.preventDefault();
@@ -390,9 +394,9 @@ export const noteLinksAndCitations = [
           line.from + (match.index ?? 0) <= pos &&
           line.from + (match.index ?? 0) + match[0].length >= pos,
       );
-      const source = context.sources.find(
-        (candidate) => candidate.citekey === citation?.[1],
-      );
+      const source = citation?.[1]
+        ? getSourceLookups(context.sources).byCitekey.get(citation[1])
+        : undefined;
       if (citation && source) {
         const start = line.from + (citation.index ?? 0);
         return {

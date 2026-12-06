@@ -7,7 +7,7 @@
   import { ArrowDown, ArrowUp, BookOpen, Globe, NotebookText, Pencil } from 'lucide-svelte';
   import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
   import { formatAuthorName } from '@ziegel/shared';
-  import { collectionOptions, matchesSource } from '../../lib/sources';
+  import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
@@ -31,8 +31,9 @@
   const savedSort = readViewState(sortKey);
   let sort = $state<SortKey>(columns.find(({ key }) => key === savedSort.sort)?.key ?? 'title');
   let descending = $state(savedSort.descending === true);
-  let options = $derived(collectionOptions(workbench.project.snapshot?.project.collections ?? [], 'All collections'));
-  let rows = $derived((workbench.project.snapshot?.project.sources ?? [])
+  let openMenuSourceId = $state<string | null>(null);
+  let options = $derived(collectionOptions(workbench.project.collections, 'All collections'));
+  let rows = $derived(workbench.project.sources
     .filter((source) => (!collection || source.collectionIds.includes(collection)) && matchesSource(source, query))
     .map((source) => ({
       source,
@@ -40,7 +41,7 @@
       author: source.authors.map(formatAuthorName).join('; '),
       year: source.year ?? '',
     }))
-    .sort((first, second) => (descending ? -1 : 1) * first[sort].localeCompare(second[sort], undefined, { numeric: true })));
+    .sort((first, second) => (descending ? -1 : 1) * naturalCollator.compare(first[sort], second[sort])));
 
   $effect(() => {
     if (collection && !options.some(({ value }) => value === collection)) collection = '';
@@ -96,7 +97,13 @@
           <tr aria-hidden="true" style:height={`${startIndex * rowHeight}px`}><td colspan="4"></td></tr>
         {/if}
         {#each rows.slice(startIndex, endIndex) as row (row.source.id)}
-          <ContextMenu.Root>
+          <ContextMenu.Root
+            open={openMenuSourceId === row.source.id}
+            onOpenChange={(open) => {
+              if (open) openMenuSourceId = row.source.id;
+              else if (openMenuSourceId === row.source.id) openMenuSourceId = null;
+            }}
+          >
             <ContextMenu.Trigger>
               {#snippet child({ props })}
                 <tr
@@ -144,9 +151,11 @@
             </ContextMenu.Trigger>
             <ContextMenu.Portal>
               <ContextMenu.Content class={menuSurface}>
-                {#each sourceContextActions(row.source) as item}
-                  <ContextMenu.Item class={cn(menuItem, item.destructive && 'text-destructive')} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
-                {/each}
+                {#if openMenuSourceId === row.source.id}
+                  {#each sourceContextActions(row.source) as item}
+                    <ContextMenu.Item class={cn(menuItem, item.destructive && 'text-destructive')} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
+                  {/each}
+                {/if}
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>

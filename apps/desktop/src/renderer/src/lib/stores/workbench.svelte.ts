@@ -212,9 +212,7 @@ class Workbench {
       if (event.projectId !== this.project.snapshot?.project.meta.id) return;
       this.sources.pdfFetchStatus[event.sourceId] = event;
       if (event.status === 'attached') {
-        const title = this.project.snapshot?.project.sources.find(
-          (item) => item.id === event.sourceId,
-        )?.title;
+        const title = this.project.sourcesById.get(event.sourceId)?.title;
         this.project.notify(
           title ? `Attached PDF to ${title}` : 'PDF attached',
           'success',
@@ -223,7 +221,7 @@ class Workbench {
     });
     const offDiagnostics = api.events.onTypstDiagnostics((event) => {
       if (event.projectId === this.project.snapshot?.project.meta.id)
-        this.typst.diagnostics[event.path] = event.diagnostics;
+        this.typst.setDiagnostics(event.path, event.diagnostics);
     });
     const offShowDocument = api.events.onTypstShowDocument((event) => {
       if (event.projectId !== this.project.snapshot?.project.meta.id) return;
@@ -255,7 +253,7 @@ class Workbench {
     });
     const offPreview = api.events.onTypstPreviewStatus((event) => {
       if (event.projectId === this.project.snapshot?.project.meta.id)
-        this.typst.previewStatus[event.path] = event;
+        this.typst.setPreviewStatus(event.path, event);
     });
     const offSyncAccount = api.events.onSyncAccountUpdated?.((account) => {
       this.syncAccount = account;
@@ -378,7 +376,7 @@ class Workbench {
         if (kind === 'note') this.layout.remapNotePath(from, to);
         else this.typst.remapTypstPaths(from, to);
       }
-      this.layout.closeRemovedTabs(previous, snapshot);
+      this.layout.closeRemovedTabs(previous, snapshot, delta);
       this.typst.removeMissingFiles(previous, snapshot);
       for (const file of typstUpdates) {
         const id = this.layout.findTabLocation(`typst:${file.path}`)?.tab
@@ -390,10 +388,9 @@ class Workbench {
         for (const id of delta.deletedSourceIds ?? []) {
           this.semantic.invalidateIndex(id);
         }
+        const previousById = this.project.sourcesById;
         for (const after of delta.upsertedSources ?? []) {
-          const before = previous.project.sources.find(
-            ({ id }) => id === after.id,
-          );
+          const before = previousById.get(after.id);
           if (!before || !sameCitationFields(before, after))
             sourcesChanged = true;
           if (
@@ -424,7 +421,9 @@ class Workbench {
         }
       }
     }
-    this.project.snapshot = snapshot;
+    this.project.commitSnapshot(snapshot, {
+      citationSourcesChanged: sourcesChanged,
+    });
     if (snapshot && sourcesChanged) {
       void this.semantic.refreshCitationGraph();
       if (this.semantic.shouldRefreshVisualGraph())
@@ -521,9 +520,7 @@ class Workbench {
         this.project.notify('Open a project to view that source.', 'info');
         return false;
       }
-      let source = this.project.snapshot.project.sources.find(
-        ({ id }) => id === target.sourceId,
-      );
+      let source = this.project.sourcesById.get(target.sourceId);
       if (!source) {
         const latest = await window.ziegel.projects
           .getActive()
@@ -533,9 +530,7 @@ class Workbench {
           latest.project.meta.id === this.project.snapshot.project.meta.id
         ) {
           this.acceptSnapshot(latest);
-          source = latest.project.sources.find(
-            ({ id }) => id === target.sourceId,
-          );
+          source = this.project.sourcesById.get(target.sourceId);
         }
       }
       if (!source) {
@@ -577,9 +572,7 @@ class Workbench {
     options: OpenTabOptions = {},
   ) {
     const id = this.layout.openTab({ kind: 'reader', sourceId }, options);
-    const source = this.project.snapshot?.project.sources.find(
-      ({ id }) => id === sourceId,
-    );
+    const source = this.project.sourcesById.get(sourceId);
     const highlight = source?.highlights.find(
       ({ id }) => id === location.highlightId,
     );

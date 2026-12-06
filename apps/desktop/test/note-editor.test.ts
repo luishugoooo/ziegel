@@ -37,6 +37,7 @@ import {
   parseMarkdownTable,
   renderInlineNote,
 } from '../src/renderer/src/components/notes/note-markdown';
+import { renderNoteMath } from '../src/renderer/src/components/notes/note-math';
 import {
   documentSave,
   mergeDocumentText,
@@ -803,5 +804,42 @@ describe('note math', () => {
       testDecorations(createNoteState(doc)),
     ).filter(({ widgetName }) => widgetName === 'MathWidget');
     expect(widgets).toHaveLength(1);
+  });
+
+  it('caches repeated valid and invalid renderNoteMath calls identically', () => {
+    const first = renderNoteMath('E = mc^2', false);
+    const second = renderNoteMath('E = mc^2', false);
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(renderNoteMath('\\frac{', false)).toBeUndefined();
+    expect(renderNoteMath('\\frac{', false)).toBeUndefined();
+  });
+
+  it('skips rebuilding noteBlocks on cursor moves that do not enter or leave blocks', () => {
+    const doc = 'Line one\nLine two\n\n$$\nx^2 + y^2\n$$\n\nTail';
+    const state0 = createNoteState(doc, 0);
+    const blocks0 = state0.field(noteBlocks);
+    const state1 = state0.update({
+      selection: EditorSelection.cursor(5),
+    }).state;
+    expect(state1.field(noteBlocks)).toBe(blocks0);
+    const stateInside = state1.update({
+      selection: EditorSelection.cursor(doc.indexOf('x^2')),
+    }).state;
+    expect(stateInside.field(noteBlocks)).not.toBe(blocks0);
+  });
+
+  it('renders inline citations and ziegel links via reusable parser', () => {
+    const byId = new Map(sampleSources.map((s) => [s.id, s]));
+    const html = renderInlineNote(
+      'See @smith2021 and [p](ziegel://source/src-1?hl=hl-1)',
+      sampleSources,
+      undefined,
+      undefined,
+      undefined,
+      byId,
+    );
+    expect(html).toContain('data-source="src-1"');
+    expect(html).toContain('data-ziegel="ziegel://source/src-1?hl=hl-1"');
   });
 });

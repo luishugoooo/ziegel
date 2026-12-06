@@ -100,6 +100,7 @@ export function withProjectEmbeddingCacheLock<T>(
 }
 const directory = '.ziegel/cache/embeddings';
 const fingerprintPattern = /^[0-9a-f]{64}$/;
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 function shardPath(root: string, fingerprint: string) {
   if (!fingerprintPattern.test(fingerprint)) throw Error('Invalid fingerprint');
   return projectPath(root, `${directory}/${fingerprint}.mvec`);
@@ -182,10 +183,28 @@ export async function readShard(root: string, fingerprint: string) {
         buffer.toString('utf8', 12, 12 + headerLength),
       );
     validate(header, fingerprint);
-    if (buffer.length !== offset + header.count * header.dim * 4) return null;
-    const vectors = new Float32Array(header.count * header.dim);
+    const count = header.count * header.dim;
+    if (buffer.length !== offset + count * 4) return null;
+    let vectors: Float32Array;
+    if (IS_LITTLE_ENDIAN) {
+      if ((buffer.byteOffset + offset) % 4 === 0) {
+        vectors = new Float32Array(
+          buffer.buffer,
+          buffer.byteOffset + offset,
+          count,
+        ).slice();
+      } else {
+        const copy = new Uint8Array(count * 4);
+        copy.set(buffer.subarray(offset, offset + count * 4));
+        vectors = new Float32Array(copy.buffer);
+      }
+    } else {
+      vectors = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        vectors[i] = buffer.readFloatLE(offset + i * 4);
+      }
+    }
     for (let i = 0; i < vectors.length; i++) {
-      vectors[i] = buffer.readFloatLE(offset + i * 4);
       if (!Number.isFinite(vectors[i])) return null;
     }
     return { ...header, vectors };

@@ -31,7 +31,10 @@
   );
   let selected = $derived(sourceActive || noteActive);
   let isRead = $derived(workbench.sources.isSourceRead(source));
-  const actions = $derived(sourceContextActions(source, collectionId));
+  let menuOpen = $state(false);
+  const actions = $derived(
+    menuOpen ? sourceContextActions(source, collectionId) : [],
+  );
 
   function openLinkedNote(event: MouseEvent) {
     event.stopPropagation();
@@ -45,7 +48,7 @@
   }
 </script>
 
-<ContextMenu.Root>
+<ContextMenu.Root bind:open={menuOpen}>
   <ContextMenu.Trigger>
     {#snippet child({ props })}
       <div

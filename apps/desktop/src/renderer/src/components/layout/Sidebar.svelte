@@ -12,7 +12,6 @@
     typstImageDragType,
   } from '../../lib/native-drag';
   import {
-    notesInCollection,
     unfiledNotes,
   } from '../../lib/note-collections';
   import {
@@ -92,36 +91,103 @@
   let resizing = $state(false);
   let startWidth = 0;
   let startX = 0;
-  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
+  let collections = $derived(workbench.project.collections);
   let sourceCollections = $derived([...collections].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.name, b.name),
   ));
-  let noteCollections = $derived([...(workbench.project.snapshot?.project.noteCollections ?? [])].sort((a, b) =>
+  let noteCollections = $derived([...workbench.project.noteCollections].sort((a, b) =>
     compareSidebarEntries(sort.notes, a.name, b.name),
   ));
-  let sources = $derived([...(workbench.project.snapshot?.project.sources ?? [])].sort((a, b) =>
+  let sources = $derived([...workbench.project.sources].sort((a, b) =>
     compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
   ));
   let notes = $derived(
-    (workbench.project.snapshot?.notes ?? [])
+    workbench.project.notes
       .filter((note) => !note.sourceId)
       .sort((a, b) =>
         compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
       ),
   );
-  let rootNoteCollections = $derived(
-    noteCollections.filter(({ parentId }) => !noteCollections.some(({ id }) => id === parentId)),
+  let sourceCollectionIds = $derived(new Set(collections.map(({ id }) => id)));
+  let rootSourceCollections = $derived(
+    sourceCollections.filter((collection) => !collection.parentId || !sourceCollectionIds.has(collection.parentId)),
   );
+  let childSourceCollections = $derived.by(() => {
+    const map = new Map<string, Collection[]>();
+    for (const collection of sourceCollections) {
+      if (!collection.parentId || collection.parentId === collection.id) continue;
+      let list = map.get(collection.parentId);
+      if (!list) {
+        list = [];
+        map.set(collection.parentId, list);
+      }
+      list.push(collection);
+    }
+    return map;
+  });
+  let sourcesByCollection = $derived.by(() => {
+    const byCollection = new Map<string, SourceItem[]>();
+    const unfiled: SourceItem[] = [];
+    const validIds = sourceCollectionIds;
+    for (const source of sources) {
+      let filed = false;
+      for (const id of source.collectionIds) {
+        if (!validIds.has(id)) continue;
+        filed = true;
+        let list = byCollection.get(id);
+        if (!list) {
+          list = [];
+          byCollection.set(id, list);
+        }
+        list.push(source);
+      }
+      if (!filed) unfiled.push(source);
+    }
+    return { byCollection, unfiled };
+  });
+  let noteCollectionIds = $derived(new Set(noteCollections.map(({ id }) => id)));
+  let rootNoteCollections = $derived(
+    noteCollections.filter(({ parentId }) => !parentId || !noteCollectionIds.has(parentId)),
+  );
+  let childNoteCollections = $derived.by(() => {
+    const map = new Map<string, Collection[]>();
+    for (const collection of noteCollections) {
+      if (!collection.parentId || collection.parentId === collection.id) continue;
+      let list = map.get(collection.parentId);
+      if (!list) {
+        list = [];
+        map.set(collection.parentId, list);
+      }
+      list.push(collection);
+    }
+    return map;
+  });
+  let notesByCollection = $derived.by(() => {
+    const byCollection = new Map<string, NoteSummary[]>();
+    for (const note of notes) {
+      for (const id of note.collectionIds) {
+        let list = byCollection.get(id);
+        if (!list) {
+          list = [];
+          byCollection.set(id, list);
+        }
+        list.push(note);
+      }
+    }
+    return byCollection;
+  });
   let looseNotes = $derived(unfiledNotes(notes, noteCollections));
   let typstTree = $derived(
     buildTypstTree(
-      workbench.project.snapshot?.typstFiles ?? [],
-      workbench.project.snapshot?.typstAssets ?? [],
-      workbench.project.snapshot?.typstFolders ?? [],
+      workbench.project.typstFiles,
+      workbench.project.typstAssets,
+      workbench.project.typstFolders,
       sort.typst,
     ),
   );
-  let queryResults = $derived(sources.filter((source) => matchesSource(source, query)));
+  let queryResults = $derived(
+    query.trim() ? sources.filter((source) => matchesSource(source, query)) : [],
+  );
   const sectionControl = 'flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-semibold text-sidebar-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60';
   const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100';
 
@@ -181,7 +247,7 @@
       event.stopPropagation();
       clearInternalFileDrag();
     }
-    const source = sources.find(({ id }) => id === sourceId);
+    const source = workbench.project.sourcesById.get(sourceId);
     if (source && !source.collectionIds.includes(collectionId)) {
       event.stopPropagation();
       void workbench.project.run(() => window.ziegel.sources.update(source.id, { collectionIds: [...source.collectionIds, collectionId] }));
@@ -222,8 +288,8 @@
       event.stopPropagation();
       clearInternalFileDrag();
     }
-    const note = notes.find(({ path }) => path === notePath);
-    if (!note) return;
+    const note = workbench.project.notesByPath.get(notePath);
+    if (!note || note.sourceId) return;
     event.stopPropagation();
     if (!note.collectionIds.includes(collectionId)) {
       void workbench.project.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));
@@ -373,15 +439,15 @@
   </ContextMenu.Root>
   {#if open}
     <div class="ziegel-sidebar-branch" style:--sidebar-depth={level}>
-      {#each (isSource ? sourceCollections : noteCollections).filter((child) => child.parentId === collection.id && !ancestors.includes(child.id) && child.id !== collection.id) as child (child.id)}
+      {#each ((isSource ? childSourceCollections : childNoteCollections).get(collection.id) ?? []).filter((child) => !ancestors.includes(child.id)) as child (child.id)}
         {@render collectionTree(child, level + 1, [...ancestors, collection.id], kind)}
       {/each}
       {#if isSource}
-        {#each sources.filter((source) => source.collectionIds.includes(collection.id)) as source (source.id)}
+        {#each sourcesByCollection.byCollection.get(collection.id) ?? [] as source (source.id)}
           <SidebarSourceRow {source} level={level + 1} collectionId={collection.id} />
         {/each}
       {:else}
-        {#each notesInCollection(notes, collection.id) as note (note.path)}
+        {#each notesByCollection.get(collection.id) ?? [] as note (note.path)}
           <SidebarNoteRow {note} level={level + 1} collectionId={collection.id} />
         {/each}
       {/if}
@@ -645,10 +711,10 @@
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
               {:else}
-                {#each sourceCollections.filter((collection) => !collections.some(({ id }) => id === collection.parentId)) as collection (collection.id)}
+                {#each rootSourceCollections as collection (collection.id)}
                   {@render collectionTree(collection, 0, [], 'sources')}
                 {/each}
-                {#each sources.filter((source) => !source.collectionIds.some((id) => collections.some((collection) => collection.id === id))) as source (source.id)}
+                {#each sourcesByCollection.unfiled as source (source.id)}
                   <SidebarSourceRow {source}  level={0} />
                 {/each}
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}

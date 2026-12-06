@@ -234,6 +234,7 @@
         onpointermove={moveResize}
         onlostpointercapture={() => {
           resizingSplitter = null;
+          workbench.layout.flushPersistLayout();
         }}
         ondblclick={() => workbench.layout.equalizeSplitter(index)}
         onkeydown={(event) => {

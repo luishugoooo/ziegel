@@ -9,6 +9,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
+import type { ProjectData } from '@ziegel/shared';
 import {
   attachmentKindForPath,
   foldedName,
@@ -159,8 +160,8 @@ export class ProjectProjector {
       temporary: string;
       validate: () => Promise<string>;
     }> = [];
-    const data = structuredClone(projection.project);
-    data.sources = [];
+    const { sources: _sources, ...projectRest } = projection.project;
+    const data: ProjectData = { ...structuredClone(projectRest), sources: [] };
     let typstChanged = false;
     const journal =
       typeof repair === 'object'
@@ -258,7 +259,10 @@ export class ProjectProjector {
         });
         journalFiles[path] = { previous: actual, next: hash };
       }
-      track(path, { ...file, sha256: hash });
+      track(path, {
+        ...file,
+        sha256: hash,
+      });
       if (!changed && previous.files[path]?.sha256 === hash) return;
       if (file.kind === 'text' && path.startsWith('notes/'))
         updatedNotes.push({ path, content });
@@ -329,7 +333,11 @@ export class ProjectProjector {
               if (attachmentKindForPath(path) === 'pdf')
                 updatedPdfHashes.add(blobId);
             }
-            track(path, { kind, docId, sha256: blobId });
+            track(path, {
+              kind,
+              docId,
+              sha256: blobId,
+            });
           }
         } catch (error) {
           quarantine('manifest', docId, error);

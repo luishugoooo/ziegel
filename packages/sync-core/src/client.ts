@@ -88,20 +88,66 @@ const MAX_CONCURRENT_CATCHUPS = 4;
 const CATCHUP_CHECKPOINT_UPDATES = 64;
 const QUOTA_RETRY_COOLDOWN_MS = 30_000;
 
+function checkedUtf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new RangeError('Invalid Unicode string');
+      }
+      bytes += 4;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new RangeError('Invalid Unicode string');
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 export function validateOutboxEntry(
   entry: OutboxEntry,
   maxFrameBytes = DEFAULT_MAX_FRAME_BYTES,
 ): void {
-  encodeFrame(
-    {
-      type: 'update',
-      seq: 0,
-      docId: entry.docId,
-      clientOpId: entry.clientOpId,
-      payload: entry.payload,
-    },
-    Math.min(maxFrameBytes, DEFAULT_MAX_FRAME_BYTES),
-  );
+  const limit = Math.min(maxFrameBytes, DEFAULT_MAX_FRAME_BYTES);
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError('Invalid frame size limit');
+  }
+  if (typeof entry.docId !== 'string') {
+    throw new TypeError('Invalid document ID');
+  }
+  if (typeof entry.clientOpId !== 'string') {
+    throw new TypeError('Invalid client operation ID');
+  }
+  if (!(entry.payload instanceof Uint8Array)) {
+    throw new TypeError('Invalid update payload');
+  }
+  // Wire layout for `update` frame: 5-byte header + u32/docId + u64/seq + u32/clientOpId + u32/payload.
+  let length = 5;
+  if (length > limit) throw new RangeError('Frame exceeds maximum size');
+  if (entry.docId.length > limit - length)
+    throw new RangeError('Frame exceeds maximum size');
+  const docIdBytes = checkedUtf8ByteLength(entry.docId);
+  if (docIdBytes > 0xffffffff) throw new RangeError('String exceeds u32 limit');
+  length += 4 + docIdBytes + 8;
+  if (length > limit) throw new RangeError('Frame exceeds maximum size');
+  if (entry.clientOpId.length > limit - length)
+    throw new RangeError('Frame exceeds maximum size');
+  const opIdBytes = checkedUtf8ByteLength(entry.clientOpId);
+  if (opIdBytes > 0xffffffff) throw new RangeError('String exceeds u32 limit');
+  length += 4 + opIdBytes;
+  if (length > limit) throw new RangeError('Frame exceeds maximum size');
+  if (entry.payload.byteLength > 0xffffffff)
+    throw new RangeError('Bytes exceed u32 limit');
+  length += 4 + entry.payload.byteLength;
+  if (length > limit) throw new RangeError('Frame exceeds maximum size');
 }
 
 interface SnapshotAssembly {

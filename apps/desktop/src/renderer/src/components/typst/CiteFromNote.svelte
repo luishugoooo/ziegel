@@ -38,11 +38,19 @@
     { action: 'block', label: 'Block quote', keys: 'Shift+Enter', shortcut: '⇧↵' },
   ] as const;
 
+  const MAX_CITE_OPTIONS = 100;
   let scoped = $state<string | undefined>();
-  let selectedSource = $derived(sources.find((candidate) => candidate.id === scoped));
+  let selectedSource = $derived(
+    scoped
+      ? (workbench.project.sourcesById.get(scoped) ??
+        sources.find((candidate) => candidate.id === scoped))
+      : undefined,
+  );
   let tab = $state<'Highlights' | 'Notes'>('Highlights');
   let filter = $state('');
-  let pool = $derived(scoped ? sources.filter((candidate) => candidate.id === scoped) : sources);
+  let pool = $derived(
+    scoped ? (selectedSource ? [selectedSource] : []) : sources,
+  );
 
   let active = $state(0);
   let reader = $state<NoteSummary>();
@@ -60,19 +68,61 @@
   let list = $state<HTMLDivElement>();
   let options = $derived.by((): Row[] => {
     const query = filter.trim().toLowerCase();
-    if (reader) return excerpts.map((excerpt, index) => ({ key: String(index), ...excerpt }))
-      .filter((row) => row.text.toLowerCase().includes(query));
-    if (tab === 'Notes') return notes.filter((note) =>
-      (!scoped || note.sourceId === scoped || note.path === selectedSource?.notePath)
-      && `${note.title} ${note.name}`.toLowerCase().includes(query),
-    ).map((note) => ({ key: note.path, text: note.title || note.name, detail: note.path, note }));
-    const sourceMatches = new Set(rankSources(pool, query).map(({ id }) => id));
-    return pool.flatMap((candidate) => candidate.highlights.filter((highlight) =>
-      highlight.text.trim().length > 0 &&
-      (sourceMatches.has(candidate.id) || `${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`.toLowerCase().includes(query)),
-    ).map((highlight) => ({
-      key: highlight.id, text: highlight.text, detail: scoped ? undefined : candidate.title, source: candidate, highlight,
-    })));
+    const results: Row[] = [];
+    if (reader) {
+      for (let index = 0; index < excerpts.length; index++) {
+        const excerpt = excerpts[index];
+        if (query && !excerpt.text.toLowerCase().includes(query)) continue;
+        results.push({ key: String(index), ...excerpt });
+        if (results.length >= MAX_CITE_OPTIONS) break;
+      }
+      return results;
+    }
+    if (tab === 'Notes') {
+      for (const note of notes) {
+        if (
+          scoped &&
+          note.sourceId !== scoped &&
+          note.path !== selectedSource?.notePath
+        )
+          continue;
+        if (query && !`${note.title} ${note.name}`.toLowerCase().includes(query))
+          continue;
+        results.push({
+          key: note.path,
+          text: note.title || note.name,
+          detail: note.path,
+          note,
+        });
+        if (results.length >= MAX_CITE_OPTIONS) break;
+      }
+      return results;
+    }
+    const sourceMatches = query
+      ? new Set(rankSources(pool, query).map(({ id }) => id))
+      : null;
+    for (const candidate of pool) {
+      const matchWholeSource = !query || sourceMatches!.has(candidate.id);
+      for (const highlight of candidate.highlights) {
+        if (highlight.text.trim().length === 0) continue;
+        if (
+          !matchWholeSource &&
+          !`${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`
+            .toLowerCase()
+            .includes(query)
+        )
+          continue;
+        results.push({
+          key: highlight.id,
+          text: highlight.text,
+          detail: scoped ? undefined : candidate.title,
+          source: candidate,
+          highlight,
+        });
+        if (results.length >= MAX_CITE_OPTIONS) return results;
+      }
+    }
+    return results;
   });
   let selected = $derived(options[active]);
   let selectedPage = $derived(selected?.highlight && highlightPage(selected.highlight));

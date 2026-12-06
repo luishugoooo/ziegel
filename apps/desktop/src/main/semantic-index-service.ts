@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { cpus } from 'node:os';
 import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -27,6 +28,7 @@ import type {
   SemanticIndexUpdatedEvent,
 } from '../shared/ipc';
 import { NoscoError, type NoscoService } from './nosco-service';
+import { mapWithConcurrency } from './project/project-store';
 import {
   atomicWrite,
   computeFileSha256,
@@ -37,7 +39,7 @@ import {
 import type { ProjectManager } from './project-manager';
 
 type ProjectContext = NonNullable<
-  Awaited<ReturnType<ProjectManager['getActiveProjectContext']>>
+  Awaited<ReturnType<ProjectManager['getActiveProjectReadonly']>>
 >;
 
 const citationFields = [
@@ -80,7 +82,23 @@ interface ActiveIndex {
 
 const minimumSampleTextChars = 32;
 const maxPngBytes = 15 * 1024 * 1024;
+const MAX_CACHED_PDFS = 24;
+const DEFAULT_PARSE_CONCURRENCY = Math.max(2, Math.min(4, cpus().length - 1));
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function putCachedPdf(
+  cache: Map<string, SemanticPdfIndex>,
+  sha256: string,
+  index: SemanticPdfIndex,
+) {
+  if (cache.has(sha256)) cache.delete(sha256);
+  cache.set(sha256, index);
+  while (cache.size > MAX_CACHED_PDFS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 function markdownText(value: string) {
   return value
@@ -304,7 +322,12 @@ export class SemanticIndexService {
     sha256: string,
   ): Promise<SemanticPdfIndex | null> {
     const cached = active.pdfs.get(sha256);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU recency.
+      active.pdfs.delete(sha256);
+      active.pdfs.set(sha256, cached);
+      return cached;
+    }
     let pending = active.readingPdfs.get(sha256);
     if (!pending) {
       pending = readIndex(active.path, sha256)
@@ -313,7 +336,7 @@ export class SemanticIndexService {
           if (latest) return latest;
           if (active.readingPdfs.get(sha256) !== pending)
             return this.readCachedIndex(active, sha256);
-          if (index) active.pdfs.set(sha256, index);
+          if (index) putCachedPdf(active.pdfs, sha256, index);
           return index;
         })
         .finally(() => {
@@ -357,7 +380,7 @@ export class SemanticIndexService {
   }
 
   async getIndex(sourceId: string): Promise<SemanticPdfIndex | null> {
-    const project = await this.projects.getActiveProjectContext();
+    const project = await this.projects.getActiveProjectReadonly();
     const source = project?.sources.find(({ id }) => id === sourceId);
     if (!project || !source) return null;
     const active = this.useProject(project);
@@ -377,7 +400,7 @@ export class SemanticIndexService {
     sourceId: string,
     options?: { force?: boolean; projectId?: string },
   ): Promise<SemanticPdfIndex | null> {
-    const project = await this.projects.getActiveProjectContext();
+    const project = await this.projects.getActiveProjectReadonly();
     if (
       !project ||
       (options?.projectId && project.projectId !== options.projectId)
@@ -416,13 +439,13 @@ export class SemanticIndexService {
             await this.projects
               .storePdfPageLabels(project.path, sha256, index.pageLabels)
               .catch(console.warn);
-          const current = await this.projects.getActiveProjectContext();
+          const current = await this.projects.getActiveProjectReadonly();
           if (
             this.active?.path === project.path &&
             this.active.projectId === project.projectId
           ) {
             const active = this.active;
-            active.pdfs.set(sha256, index);
+            putCachedPdf(active.pdfs, sha256, index);
             this.invalidateGraph(active);
             active.searchRevision++;
             for (const source of active.sources.values()) {
@@ -464,7 +487,7 @@ export class SemanticIndexService {
     sha256: string,
     previousIndex?: SemanticPdfIndex,
   ): Promise<SemanticPdfIndex> {
-    if (this.running < 1) this.running++;
+    if (this.running < DEFAULT_PARSE_CONCURRENCY) this.running++;
     else await new Promise<void>((resolve) => this.waiting.push(resolve));
     try {
       const pdfPath = await projectPath(root, relative, 'pdfSources');
@@ -618,7 +641,7 @@ export class SemanticIndexService {
   }
 
   async indexProjectInBackground(): Promise<void> {
-    const project = await this.projects.getActiveProjectContext();
+    const project = await this.projects.getActiveProjectReadonly();
     if (!project) return;
     const active = this.useProject(project);
     let availability: Promise<NoscoAvailability | undefined> | undefined;
@@ -665,7 +688,7 @@ export class SemanticIndexService {
       this.active.path === location.path
     )
       return this.active;
-    const project = await this.projects.getActiveProjectContext();
+    const project = await this.projects.getActiveProjectReadonly();
     return project ? this.useProject(project) : undefined;
   }
 
@@ -774,51 +797,63 @@ export class SemanticIndexService {
   }
 
   private async buildSearch(active: ActiveIndex) {
-    while (this.active === active && !active.search) {
-      const revision = active.searchRevision;
-      const snapshot = await this.projects.getActiveProject();
-      if (!snapshot || this.active !== active) return;
-      const search = new SemanticSearchIndex();
-      const sources = snapshot.project.sources;
-      const [indices, notes] = await Promise.all([
-        Promise.all(sources.map((source) => this.sourceIndex(active, source))),
-        Promise.all(
-          snapshot.notes.map(async (note) => ({
-            ...note,
-            content: await readFile(
-              await projectPath(active.path, note.path, 'notes'),
-              'utf8',
-            ).catch((error) => {
-              if (!isMissing(error)) throw error;
-              return '';
-            }),
-          })),
-        ),
-      ]);
-      if (this.active !== active || revision !== active.searchRevision)
-        continue;
-      for (const [i, source] of sources.entries()) {
-        search.setSource(source, indices[i]);
-        if ((i + 1) % 4 === 0) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          if (this.active !== active || revision !== active.searchRevision)
-            break;
-        }
+    if (this.active !== active || active.search) return;
+    const snapshot = await this.projects.getActiveProject();
+    if (!snapshot || this.active !== active) return;
+    const search = new SemanticSearchIndex();
+    // Publish incrementally-updatable index immediately after populating so
+    // concurrent background PDF finishes / note edits apply cleanly without
+    // throwing away a 95%-complete build and livelocking.
+    const sources = snapshot.project.sources;
+    const [indices, notes] = await Promise.all([
+      mapWithConcurrency(sources, 8, (source) =>
+        this.sourceIndex(active, source),
+      ),
+      mapWithConcurrency(snapshot.notes, 16, async (note) => ({
+        ...note,
+        content: await readFile(
+          await projectPath(active.path, note.path, 'notes'),
+          'utf8',
+        ).catch((error) => {
+          if (!isMissing(error)) throw error;
+          return '';
+        }),
+      })),
+    ]);
+    if (this.active !== active) return;
+    for (const [i, source] of sources.entries()) {
+      const latest = active.sources.get(source.id);
+      if (latest) {
+        const pdf = pdfAttachment(latest);
+        const index =
+          (pdf?.sha256 ? active.pdfs.get(pdf.sha256) : undefined) ?? indices[i];
+        search.setSource(latest, index);
       }
-      if (this.active !== active || revision !== active.searchRevision)
-        continue;
-      for (const [i, note] of notes.entries()) {
-        search.setNote(note);
-        if ((i + 1) % 20 === 0) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          if (this.active !== active || revision !== active.searchRevision)
-            break;
-        }
+      if ((i + 1) % 8 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (this.active !== active) return;
       }
-      if (this.active !== active || revision !== active.searchRevision)
-        continue;
-      active.search = search;
     }
+    for (const [i, note] of notes.entries()) {
+      search.setNote(note);
+      if ((i + 1) % 24 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (this.active !== active) return;
+      }
+    }
+    if (this.active !== active) return;
+    // Catch up any sources added while we were building.
+    const seen = new Set(sources.map((s) => s.id));
+    for (const source of active.sources.values()) {
+      if (!seen.has(source.id)) {
+        const pdf = pdfAttachment(source);
+        search.setSource(
+          source,
+          pdf?.sha256 ? (active.pdfs.get(pdf.sha256) ?? null) : null,
+        );
+      }
+    }
+    active.search = search;
   }
 
   async search(

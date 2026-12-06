@@ -190,6 +190,12 @@ function parseCursorEntry(
   };
 }
 
+function disposeEphemeralStore(store: EphemeralStore): void {
+  store.destroy();
+  const inner = (store as unknown as { inner?: { free?: () => void } }).inner;
+  inner?.free?.();
+}
+
 export function createCollabMirror(
   options: CollabMirrorOptions,
 ): CollabMirrorHandle {
@@ -217,10 +223,23 @@ export function createCollabMirror(
   let staleTimer: ReturnType<typeof setTimeout> | undefined;
   let flushChain = Promise.resolve();
   let destroyed = false;
+  let freed = false;
+  let destroyPromise: Promise<boolean> | undefined;
+  let lastKnownText = text.toString();
   let dirty = false;
   let isReadOnly = options.readOnly;
   let userName = options.user?.name ?? '';
   let presenceTick = 0;
+
+  function freeWasmResources() {
+    if (freed) return;
+    freed = true;
+    lastKnownText = text.toString();
+    text.free();
+    doc.free();
+    lastSentVersion.free();
+    disposeEphemeralStore(ephemeral);
+  }
 
   function setDirty(next: boolean) {
     if (dirty === next) return;
@@ -251,6 +270,7 @@ export function createCollabMirror(
   }
 
   function getRemoteCursors(): RemoteCursorState[] {
+    if (freed) return [];
     const states = ephemeral.getAllStates();
     const cursors: RemoteCursorState[] = [];
     for (const [key, value] of Object.entries(states)) {
@@ -324,9 +344,11 @@ export function createCollabMirror(
     flushTimer = undefined;
     const run = flushChain.then(async (): Promise<boolean> => {
       while (true) {
+        if (freed) return !dirty;
         const activeDoc = doc;
         const current = activeDoc.oplogVersion();
         if (current.compare(lastSentVersion) === 0) {
+          current.free();
           setDirty(false);
           return true;
         }
@@ -336,8 +358,14 @@ export function createCollabMirror(
         });
         try {
           await options.onLocalDelta(delta);
-          if (doc === activeDoc) lastSentVersion = current;
+          if (!freed && doc === activeDoc) {
+            lastSentVersion.free();
+            lastSentVersion = current;
+          } else {
+            current.free();
+          }
         } catch (error) {
+          current.free();
           setDirty(true);
           options.onError?.(error);
           return false;
@@ -419,18 +447,26 @@ export function createCollabMirror(
       attachedView = view;
     },
     getText() {
-      return text.toString();
+      return freed ? lastKnownText : text.toString();
     },
     hasPendingChanges() {
-      return doc.oplogVersion().compare(lastSentVersion) !== 0;
+      if (freed) return false;
+      const version = doc.oplogVersion();
+      try {
+        return version.compare(lastSentVersion) !== 0;
+      } finally {
+        version.free();
+      }
     },
     applyRemoteDelta(delta: Uint8Array) {
-      if (destroyed || delta.byteLength === 0) return;
+      if (destroyed || freed || delta.byteLength === 0) return;
       const beforeVersion = doc.oplogVersion();
       const hasUnsentLocal = beforeVersion.compare(lastSentVersion) !== 0;
+      beforeVersion.free();
       const beforeText = text.toString();
       doc.import(delta);
       if (!hasUnsentLocal) {
+        lastSentVersion.free();
         lastSentVersion = doc.oplogVersion();
         setDirty(false);
       }
@@ -439,13 +475,19 @@ export function createCollabMirror(
       applyTextToView(afterText);
     },
     resetSnapshot(snapshot: Uint8Array) {
-      if (destroyed) return;
+      if (destroyed || freed) return;
       clearTimeout(flushTimer);
       flushTimer = undefined;
       const beforeText = text.toString();
+      const previousDoc = doc;
+      const previousText = text;
+      const previousVersion = lastSentVersion;
       doc = createDoc(snapshot);
       text = doc.getText('text');
       lastSentVersion = doc.oplogVersion();
+      previousText.free();
+      previousDoc.free();
+      previousVersion.free();
       setDirty(false);
       const afterText = text.toString();
       if (afterText === beforeText) return;
@@ -487,21 +529,21 @@ export function createCollabMirror(
       return sendPendingDelta();
     },
     destroy() {
-      if (destroyed)
-        return flushChain.then(
-          () => doc.oplogVersion().compare(lastSentVersion) === 0,
-        );
+      if (destroyPromise) return destroyPromise;
       destroyed = true;
       clearTimeout(flushTimer);
       clearTimeout(labelHideTimer);
       clearTimeout(staleTimer);
       const flushing = sendPendingDelta();
-      if (options.user) {
+      if (options.user && !freed) {
         ephemeral.delete(clientKey);
         const encoded = ephemeral.encode(clientKey);
         if (encoded.byteLength > 0) options.onLocalEphemeral(encoded);
       }
-      return flushing;
+      destroyPromise = flushing.finally(() => {
+        freeWasmResources();
+      });
+      return destroyPromise;
     },
   };
 }
@@ -525,14 +567,17 @@ export function createPdfPresenceClient(options: {
   const clientKey = `reader:${options.clientKey ?? crypto.randomUUID()}`;
   let userName = options.user.name;
   let lastViewing: { sourceId: string; page: number } | undefined;
+  let disposed = false;
 
   function broadcastKey() {
+    if (disposed) return;
     const encoded = store.encode(clientKey);
     if (encoded.byteLength > 0) options.onBroadcast(encoded);
   }
 
   return {
     setViewing(sourceId: string, page: number) {
+      if (disposed) return;
       lastViewing = { sourceId, page };
       store.set(clientKey, {
         kind: 'pdf',
@@ -545,6 +590,7 @@ export function createPdfPresenceClient(options: {
       broadcastKey();
     },
     setUserName(name: string) {
+      if (disposed) return;
       const next = name.trim();
       if (!next || next === userName) return;
       userName = next;
@@ -561,13 +607,17 @@ export function createPdfPresenceClient(options: {
       }
     },
     clear() {
+      if (disposed) return;
       store.delete(clientKey);
       broadcastKey();
+      disposed = true;
+      disposeEphemeralStore(store);
     },
     applyRemote(payload: Uint8Array) {
-      if (payload.byteLength > 0) store.apply(payload);
+      if (!disposed && payload.byteLength > 0) store.apply(payload);
     },
     getViewersForSource(sourceId: string): PdfViewerPresence[] {
+      if (disposed) return [];
       const byUser = new Map<string, PdfViewerPresence>();
       for (const [key, value] of Object.entries(store.getAllStates())) {
         if (key === clientKey || !value || typeof value !== 'object') continue;

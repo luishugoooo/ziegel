@@ -91,15 +91,22 @@ type CollectionTree = 'collections' | 'noteCollections';
 export class ManifestEditor {
   private nodes: Map<string, ProjectedEntry & { nodeId: TreeId }>;
 
-  constructor(private readonly meta: MetaCrdtDoc) {
-    const nodeIds = new Map(
-      meta.manifest
-        .nodes()
-        .filter((node) => !node.isDeleted())
-        .map((node) => [node.data.get('docId'), node.id]),
-    );
+  constructor(
+    private readonly meta: MetaCrdtDoc,
+    projection?: ReturnType<typeof projectMetadata>,
+    existingNodeIds?: ReadonlyMap<string, TreeId>,
+  ) {
+    const nodeIds =
+      existingNodeIds ??
+      new Map(
+        meta.manifest
+          .nodes()
+          .filter((node) => !node.isDeleted())
+          .map((node) => [String(node.data.get('docId')), node.id]),
+      );
+    const resolved = projection ?? projectMetadata(meta);
     this.nodes = new Map(
-      projectMetadata(meta).entries.map((entry) => [
+      resolved.entries.map((entry) => [
         entry.path,
         { ...entry, nodeId: nodeIds.get(entry.docId) as TreeId },
       ]),

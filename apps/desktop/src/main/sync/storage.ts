@@ -309,6 +309,28 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     return this.use((db) => writeDocument(db, docId, record));
   }
 
+  updateDocumentCursor(
+    docId: string,
+    record: Omit<DurableDocument, 'snapshot'>,
+  ): Promise<boolean> {
+    return this.use((db) => {
+      const result = db
+        .prepare(
+          `UPDATE documents
+           SET server_history_generation = ?, server_seq = ?, recovery_snapshot_blob = ?, server_version = ?
+           WHERE doc_id = ?`,
+        )
+        .run(
+          record.historyGeneration ?? null,
+          record.seq,
+          record.recoverySnapshot ?? null,
+          JSON.stringify(record.serverVersion ?? []),
+          docKey(docId),
+        );
+      return Number(result.changes) > 0;
+    });
+  }
+
   commit(
     documents: ReadonlyMap<string, DurableDocument>,
     entries: readonly OutboxEntry[],

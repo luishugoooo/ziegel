@@ -35,7 +35,7 @@ export class SourcesStore {
     private readonly sync: () => SyncStatus,
     private readonly account: () => SyncAccount | null,
   ) {}
-  pendingConflicts = $state<AttachmentConflict[]>([]);
+  pendingConflicts = $state.raw<AttachmentConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   readOverrides = $state<
@@ -55,9 +55,10 @@ export class SourcesStore {
     openSingle = true,
   ) {
     let imported = 0;
+    const addedConflicts: AttachmentConflict[] = [];
     for (const result of results) {
       if (result.status === 'conflict') {
-        this.pendingConflicts.push({
+        addedConflicts.push({
           path: result.localFilePath,
           match: result.match,
           existingSource: result.existingSource,
@@ -72,6 +73,9 @@ export class SourcesStore {
           );
         if (openSingle && results.length === 1) this.openSource(result.source);
       }
+    }
+    if (addedConflicts.length) {
+      this.pendingConflicts = [...this.pendingConflicts, ...addedConflicts];
     }
     if (imported > 1)
       this.project.notify(`Imported ${imported} files`, 'success');
@@ -112,11 +116,10 @@ export class SourcesStore {
     if (action === 'skip' || action === 'open') {
       if (action === 'open')
         this.openSource(
-          this.project.snapshot?.project.sources.find(
-            ({ id }) => id === conflict.existingSource.id,
-          ) ?? conflict.existingSource,
+          this.project.sourcesById.get(conflict.existingSource.id) ??
+            conflict.existingSource,
         );
-      this.pendingConflicts.shift();
+      this.pendingConflicts = this.pendingConflicts.slice(1);
       return;
     }
     const generation = this.project.generation;
@@ -131,7 +134,7 @@ export class SourcesStore {
         ),
       );
       if (results && generation === this.project.generation) {
-        this.pendingConflicts.shift();
+        this.pendingConflicts = this.pendingConflicts.slice(1);
         this.acceptAttachmentImports(results, conflict.collectionId);
       }
     } finally {
@@ -215,9 +218,7 @@ export class SourcesStore {
     options: { manual?: boolean } = {},
   ): Promise<boolean> {
     const snapshot = this.project.snapshot;
-    const source = snapshot?.project.sources.find(
-      (item) => item.id === sourceId,
-    );
+    const source = this.project.sourcesById.get(sourceId);
     const key = this.readUserKey;
     if (!snapshot || !source || !key || !this.canMarkSourceRead) return false;
     const manual = options.manual !== false;
@@ -262,7 +263,7 @@ export class SourcesStore {
     const index = new WorkMatcherIndex<string>();
     const byAttachmentSha = new Map<string, string[]>();
     const groups = new Map<string, Set<SourceItem>>();
-    for (const source of this.project.snapshot?.project.sources ?? []) {
+    for (const source of this.project.citationSources) {
       const exact = index.exact(source).flatMap(({ matches }) => matches);
       const shaMatches = source.attachment?.sha256
         ? (byAttachmentSha.get(source.attachment.sha256) ?? [])
@@ -286,6 +287,19 @@ export class SourcesStore {
     return [...new Set(groups.values())]
       .filter((group) => group.size > 1)
       .map((group) => [...group]);
+  });
+
+  duplicatesBySourceId = $derived.by(() => {
+    const map = new Map<string, SourceItem[]>();
+    for (const group of this.duplicateGroups) {
+      for (const item of group) {
+        map.set(
+          item.id,
+          group.filter((other) => other.id !== item.id),
+        );
+      }
+    }
+    return map;
   });
 
   async mergeSources(targetId: string, duplicateId: string) {

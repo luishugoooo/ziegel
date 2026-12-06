@@ -145,8 +145,15 @@
         for (const event of events) handleDeepLink(event);
       })
       .catch(() => {});
+    const onBeforeUnload = () => {
+      flushChromePrefs();
+      workbench.layout.flushPersistLayout();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
     refreshSetupState();
     return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushChromePrefs();
       stopTheme();
       offWindowSave?.();
       stopWorkbench();
@@ -198,13 +205,40 @@
     });
   }
 
+  let chromeSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingChromePrefs:
+    | {
+        sidebarOpen: boolean;
+        sidebarWidth: number;
+        typstSyncScroll: boolean;
+        autoMarkAsRead: boolean;
+      }
+    | undefined;
+  function flushChromePrefs() {
+    if (chromeSaveTimer !== undefined) {
+      clearTimeout(chromeSaveTimer);
+      chromeSaveTimer = undefined;
+    }
+    if (pendingChromePrefs) {
+      savePreferences({ chrome: pendingChromePrefs });
+      pendingChromePrefs = undefined;
+    }
+  }
   $effect(() => {
-    savePreferences({ chrome: {
+    const chrome = {
       sidebarOpen: workbench.layout.sidebarOpen,
       sidebarWidth: workbench.layout.sidebarWidth,
       typstSyncScroll: workbench.typst.typstSyncScroll,
       autoMarkAsRead: workbench.sources.autoMarkAsRead,
-    } });
+    };
+    pendingChromePrefs = chrome;
+    clearTimeout(chromeSaveTimer);
+    chromeSaveTimer = setTimeout(() => {
+      chromeSaveTimer = undefined;
+      savePreferences({ chrome });
+      pendingChromePrefs = undefined;
+    }, 150);
+    return () => clearTimeout(chromeSaveTimer);
   });
 
   function toggleSidebar() { workbench.layout.sidebarOpen = !workbench.layout.sidebarOpen; }
@@ -221,12 +255,15 @@
   }
 
   $effect(() => {
-    if (!workbench.project.snapshot) return;
+    const sourcesById = workbench.project.sourcesById;
+    if (sourcesById.size === 0) return;
     for (const pane of workbench.layout.panes) {
       const tab = pane.tabs.find(({ id }) => id === pane.activeId);
-      if (tab?.kind === 'reader' && workbench.project.snapshot.project.sources.some(
-        ({ id, attachment }) => id === tab.sourceId && attachment?.kind === 'pdf',
-      )) void workbench.semantic.ensureSemanticIndex(tab.sourceId);
+      if (
+        tab?.kind === 'reader' &&
+        sourcesById.get(tab.sourceId)?.attachment?.kind === 'pdf'
+      )
+        void workbench.semantic.ensureSemanticIndex(tab.sourceId);
     }
   });
 
@@ -264,7 +301,7 @@
   });
   let activeSource = $derived(
     activeTab && 'sourceId' in activeTab
-      ? workbench.project.snapshot?.project.sources.find(({ id }) => id === activeTab.sourceId)
+      ? workbench.project.sourcesById.get(activeTab.sourceId)
       : undefined,
   );
   let commands = $derived<PaletteCommand[]>([
@@ -463,12 +500,12 @@
           {/if}
           <SplitWorkbench>
             {#snippet renderReader(sourceId, instanceId)}
-              {@const source = workbench.project.snapshot?.project.sources.find(({ id }) => id === sourceId)}
+              {@const source = workbench.project.sourcesById.get(sourceId)}
               {#if source}
                 <SourceReader
                   {instanceId}
                   {source}
-                  sources={workbench.project.snapshot?.project.sources ?? []}
+                  sources={workbench.project.sources}
                   semanticIndex={workbench.semantic.semanticIndices[sourceId]}
                   citationGraph={workbench.semantic.citationGraph}
                   linkedNoteOpen={Boolean(source.notePath && workbench.layout.isTabVisible({ kind: 'note', notePath: source.notePath }))}
@@ -482,12 +519,12 @@
               {/if}
             {/snippet}
             {#snippet renderNote(notePath, instanceId)}
-              {@const sources = workbench.project.snapshot?.project.sources ?? []}
               <NoteEditor
                 {instanceId}
                 {notePath}
-                {sources}
-                linkedSource={sources.find((source) => source.notePath === notePath) ?? null}
+                sources={workbench.project.sources}
+                citationSources={workbench.project.citationSources}
+                linkedSource={workbench.project.sourcesByNotePath.get(notePath) ?? null}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
                 onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}
@@ -499,8 +536,8 @@
               <TypstEditor
                 {instanceId}
                 {filePath}
-                sources={workbench.project.snapshot?.project.sources ?? []}
-                notes={workbench.project.snapshot?.notes ?? []}
+                sources={workbench.project.citationSources}
+                notes={workbench.project.notes}
                 diagnostics={workbench.typst.diagnostics[filePath]}
                 onOpenPreview={(path) => workbench.typst.openTypstPreview(path)}
                 onAddSource={() => openAddSource('identifier')}
@@ -520,7 +557,7 @@
               <TypstAssetPreview {filePath} />
             {/snippet}
             {#snippet renderSource(sourceId)}
-              {@const source = workbench.project.snapshot?.project.sources.find(({ id }) => id === sourceId)}
+              {@const source = workbench.project.sourcesById.get(sourceId)}
               {#if source}<SourceInspector {source} {deleteSource} />{/if}
             {/snippet}
             {#snippet renderLibrary()}<LibraryTable />{/snippet}

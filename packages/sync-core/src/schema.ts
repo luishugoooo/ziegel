@@ -47,17 +47,23 @@ function changeMembership(
 export function readMemberships(parent: LoroMap, field: string): string[] {
   const memberships = parent.get(field);
   if (!(memberships instanceof LoroMap)) return [];
-  const ids: string[] = [];
-  for (const id of memberships.keys()) {
-    const tags = memberships.get(id);
-    if (
-      tags instanceof LoroMap &&
-      tags.values().some((value) => value === true)
-    ) {
-      ids.push(id);
+  try {
+    const ids: string[] = [];
+    for (const [id, tags] of memberships.entries()) {
+      if (tags instanceof LoroMap) {
+        try {
+          if (tags.values().some((value) => value === true)) {
+            ids.push(id);
+          }
+        } finally {
+          tags.free();
+        }
+      }
     }
+    return ids.sort();
+  } finally {
+    memberships.free();
   }
-  return ids.sort();
 }
 
 export class MetaCrdtDoc extends SyncDocument {
@@ -72,6 +78,26 @@ export class MetaCrdtDoc extends SyncDocument {
 
   constructor() {
     super(META_DOC_ID);
+  }
+
+  override free(): void {
+    for (const container of [
+      this.meta,
+      this.collections,
+      this.noteCollections,
+      this.manifest,
+      this.sources,
+      this.sourceReadBy,
+      this.highlights,
+      this.peers,
+    ]) {
+      try {
+        container.free();
+      } catch {
+        // Ignore double-free.
+      }
+    }
+    super.free();
   }
 
   get appSchemaVersion(): unknown {

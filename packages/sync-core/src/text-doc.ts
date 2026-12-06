@@ -35,6 +35,16 @@ export class TextCrdtDoc extends SyncDocument {
   markInitialized(): void {
     if (this.meta.get('created') !== true) this.meta.set('created', true);
   }
+
+  override free(): void {
+    try {
+      this.text.free();
+    } catch {}
+    try {
+      this.meta.free();
+    } catch {}
+    super.free();
+  }
 }
 
 function applyEdit(text: LoroText, edit: HighlightMarkdownEdit): void {

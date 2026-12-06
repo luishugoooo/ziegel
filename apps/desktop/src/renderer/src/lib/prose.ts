@@ -152,13 +152,34 @@ export function resolveTypstDocumentGraph(
   return { root, files };
 }
 
+const MAX_TYPST_SPAN_CACHE = 4;
+const typstProseSpanCache = new Map<string, TextSpan[]>();
+
+function cachedTypstProseSpans(doc: string): TextSpan[] {
+  const cached = typstProseSpanCache.get(doc);
+  if (cached) {
+    typstProseSpanCache.delete(doc);
+    typstProseSpanCache.set(doc, cached);
+    return cached;
+  }
+  const spans = extractTypstProseSpans(doc);
+  typstProseSpanCache.set(doc, spans);
+  if (typstProseSpanCache.size > MAX_TYPST_SPAN_CACHE) {
+    const oldest = typstProseSpanCache.keys().next();
+    if (!oldest.done) typstProseSpanCache.delete(oldest.value);
+  }
+  return spans;
+}
+
 export function countTypstSelectedWords(
   doc: string,
   selection: { from: number; to: number },
 ): number {
   if (selection.to <= selection.from) return 0;
   let selectedWords = 0;
-  for (const span of extractTypstProseSpans(doc)) {
+  for (const span of cachedTypstProseSpans(doc)) {
+    if (span.to <= selection.from) continue;
+    if (span.from >= selection.to) break;
     const from = Math.max(span.from, selection.from);
     const to = Math.min(span.to, selection.to);
     if (to > from) {

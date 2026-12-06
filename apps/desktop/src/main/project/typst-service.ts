@@ -69,30 +69,34 @@ function byTypstPath(left: { path: string }, right: { path: string }) {
 
 export class TypstWorkspace {
   constructor(private readonly commands: ProjectCommands) {}
-  private derived?: {
-    root: string;
-    sources: OpenProject['data']['sources'];
-    content: string;
-  };
+  private readonly derived = new WeakMap<
+    OpenProject,
+    { bibVersion: number; content: string }
+  >();
+
+  cachedBibliography(project: OpenProject): string | undefined {
+    const entry = this.derived.get(project);
+    if (entry && entry.bibVersion === project.bibVersion) {
+      return entry.content;
+    }
+    return undefined;
+  }
 
   async bibliography(project: OpenProject, ifStale = false): Promise<string> {
-    if (
-      ifStale &&
-      this.derived?.root === project.path &&
-      this.derived.sources === project.data.sources
-    )
-      return this.derived.content;
+    if (ifStale) {
+      const cached = this.cachedBibliography(project);
+      if (cached !== undefined) return cached;
+    }
     const content = generateBibtex(project.data.sources);
     const path = await projectPath(project.path, 'references.bib');
     const before = await readFile(path, 'utf8').catch((error: unknown) => {
       if (!isMissing(error)) throw error;
     });
     if (before !== content) await atomicWrite(path, content);
-    this.derived = {
-      root: project.path,
-      sources: project.data.sources,
+    this.derived.set(project, {
+      bibVersion: project.bibVersion,
       content,
-    };
+    });
     return content;
   }
 

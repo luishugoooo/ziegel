@@ -50,8 +50,10 @@
   let root = $state<HTMLDivElement>();
   let scroll = $state<HTMLDivElement>();
   let pdf = $state.raw<PDFDocumentProxy>();
+  const MAX_CACHED_PAGES = 24;
   const pages = new SvelteMap<number, PDFPageProxy | null>();
   const pageRequests = new Map<number, Promise<PDFPageProxy | undefined>>();
+  const pageBaseSizes = new Map<number, { width: number; height: number }>();
   const pageCount = $derived(pdf?.numPages ?? 0);
   const pageNumbers = $derived(Array.from({ length: pageCount }, (_, index) => index + 1));
   let firstPage = $state.raw<PDFPageProxy>();
@@ -74,13 +76,15 @@
   let rotation = $state(0);
   let zoom = $state<Zoom>('width');
   let fitPage = $state(1);
-  let pinchBasePercent = $state<number | null>(null);
-  let pinchTimer: ReturnType<typeof setTimeout> | undefined;
+  let deferredRenderPercent = $state<number | null>(null);
+  let deferredRenderTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollRaf: number | undefined;
+  let savePositionTimer: ReturnType<typeof setTimeout> | undefined;
   const defaultViewport = $derived(firstPage && pageViewport(firstPage));
   const fitProxy = $derived(pages.get(fitPage) ?? firstPage);
   const viewport = $derived(fitProxy && pageViewport(fitProxy));
   let percent = $derived(typeof zoom === 'number' ? zoom : viewport ? Math.max(10, Math.floor(100 * Math.min((width - 32) / viewport.width, zoom === 'page' ? (height - 32) / viewport.height : Infinity))) : 100);
-  let renderPercent = $derived(pinchBasePercent ?? percent);
+  let renderPercent = $derived(deferredRenderPercent ?? percent);
   let displayPercent = $derived(Math.round(percent));
   let customZoom = $derived(typeof zoom === 'number' && !zoomSteps.includes(displayPercent) ? displayPercent : null);
   let mode = $state<ReaderMode>('paper');
@@ -163,6 +167,7 @@
   let targetPulseSeq = 0;
   let jumpedTarget: ReaderJumpLocation | undefined;
   let goToSequence = 0;
+  let pinnedJumpPage: number | undefined;
   let highlightedTarget: ReaderJumpLocation | undefined;
   let resolvingTarget: ReaderJumpLocation | undefined;
   const presenceUserId = $derived(syncStore.account?.user?.id);
@@ -246,6 +251,7 @@
     pdf = undefined;
     pages.clear();
     pageRequests.clear();
+    pageBaseSizes.clear();
     firstPage = undefined;
     documentOutline = [];
     textPages = [];
@@ -268,6 +274,7 @@
     pulse = undefined;
     targetPulse = undefined;
     goToSequence++;
+    pinnedJumpPage = undefined;
     pendingSnippet = undefined;
     jumpedTarget = undefined;
     highlightedTarget = undefined;
@@ -294,6 +301,8 @@
         pageInput = labelForPage(1);
         pdf = document;
         firstPage = first;
+        const firstBase = first.getViewport({ scale: 1 });
+        pageBaseSizes.set(1, { width: firstBase.width, height: firstBase.height });
         pages.set(1, first);
         void document.getOutline().then((items) => {
           if (!stopped) documentOutline = items ?? [];
@@ -307,6 +316,14 @@
       stopped = true;
       goToSequence++;
       clearTimeout(pulseTimer);
+      if (scrollRaf !== undefined) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = undefined;
+      }
+      if (savePositionTimer !== undefined) {
+        clearTimeout(savePositionTimer);
+        savePositionTimer = undefined;
+      }
       selectionSequence++;
       void task?.destroy().catch(() => {});
     };
@@ -314,6 +331,47 @@
 
   function pageViewport(page: PDFPageProxy, scale = 1) {
     return page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 });
+  }
+
+  function placeholderSize(number: number) {
+    const base = pageBaseSizes.get(number);
+    if (base) {
+      const swapped = rotation % 180 !== 0;
+      const w = swapped ? base.height : base.width;
+      const h = swapped ? base.width : base.height;
+      return { width: (w * percent) / 100, height: (h * percent) / 100 };
+    }
+    return {
+      width: ((defaultViewport?.width ?? 0) * percent) / 100,
+      height: ((defaultViewport?.height ?? 0) * percent) / 100,
+    };
+  }
+
+  function evictDistantPages(pinned?: number) {
+    if (pages.size <= MAX_CACHED_PAGES) return;
+    const anchor = pageNumber;
+    const candidates: number[] = [];
+    for (const key of pages.keys()) {
+      if (
+        key === 1 ||
+        key === fitPage ||
+        key === pinned ||
+        key === pinnedJumpPage ||
+        key === activeMatch?.page ||
+        key === pendingSnippet?.page ||
+        Math.abs(key - anchor) <= 6
+      ) continue;
+      candidates.push(key);
+    }
+    candidates.sort((a, b) => Math.abs(b - anchor) - Math.abs(a - anchor));
+    let excess = pages.size - MAX_CACHED_PAGES;
+    for (const key of candidates) {
+      if (excess <= 0) break;
+      const page = pages.get(key);
+      pages.delete(key);
+      page?.cleanup();
+      excess--;
+    }
   }
 
   function loadPage(number: number) {
@@ -325,7 +383,10 @@
     if (pending) return pending;
     const request = document.getPage(number).then((page) => {
       if (pdf !== document) return undefined;
+      const base = page.getViewport({ scale: 1 });
+      pageBaseSizes.set(number, { width: base.width, height: base.height });
       pages.set(number, page);
+      evictDistantPages(number);
       return page;
     }).catch(() => {
       if (pdf === document) pages.set(number, null);
@@ -348,11 +409,21 @@
   });
 
   async function extractPageText(number: number) {
-    const page = await loadPage(number);
+    const document = pdf;
+    if (!document || number < 1 || number > document.numPages) return '';
+    const cached = pages.get(number);
+    const page = cached ?? await document.getPage(number).catch(() => undefined);
     if (!page) return '';
-    return page.getTextContent().then((content) =>
-      content.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' '),
-    ).catch(() => '');
+    try {
+      const content = await page.getTextContent();
+      return content.items.flatMap((item) => 'str' in item ? [item.str] : []).join(' ');
+    } catch {
+      return '';
+    } finally {
+      if (!cached && pages.get(number) !== page) {
+        page.cleanup();
+      }
+    }
   }
 
   let pendingJump = $state.raw<ReaderJumpLocation>();
@@ -544,17 +615,20 @@
     return formatPageCitation(source.citekey, labelForPage(anchor?.kind === 'pdf' ? anchor.page : pageNumber));
   }
 
-  function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>) {
+  function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>, retried = false) {
     if (!scroll || !pageCount) return;
     const number = Math.max(1, Math.min(pageCount, page));
     const sequence = ++goToSequence;
-    if ((highlightId || y !== undefined || rects?.length) && pages.get(number) === undefined) {
+    if ((highlightId || y !== undefined || rects?.length) && !retried && pages.get(number) === undefined) {
+      pinnedJumpPage = number;
       void loadPage(number).then(async () => {
         await tick();
-        if (sequence === goToSequence) goTo(number, highlightId, animate, y, rects, rectsByPage);
+        if (sequence === goToSequence) goTo(number, highlightId, animate, y, rects, rectsByPage, true);
+        else if (pinnedJumpPage === number) pinnedJumpPage = undefined;
       });
       return;
     }
+    if (pinnedJumpPage === number) pinnedJumpPage = undefined;
     const element = pageElement(number);
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
@@ -712,10 +786,14 @@
     });
   });
 
-  function savePosition() {
+  function savePosition(knownPage?: number) {
+    if (savePositionTimer !== undefined) {
+      clearTimeout(savePositionTimer);
+      savePositionTimer = undefined;
+    }
     if (!positionReady || !scroll?.clientHeight || !pageCount) return;
     const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28;
-    const page = pageAt(reference);
+    const page = knownPage ?? pageAt(reference);
     const bounds = pageElement(page)?.getBoundingClientRect();
     if (!bounds?.height) return;
     saveViewState(positionKey, {
@@ -727,14 +805,26 @@
     });
   }
 
-  function handleScroll() {
-    if (scroll && scroll.offsetWidth === paneWidth && scroll.offsetHeight === paneHeight) {
-      lastScrollTop = scroll.scrollTop;
-      trackPage();
+  function scheduleSavePosition() {
+    if (savePositionTimer !== undefined) clearTimeout(savePositionTimer);
+    savePositionTimer = setTimeout(() => {
+      savePositionTimer = undefined;
       savePosition();
-    }
+    }, 150);
+  }
+
+  function handleScroll() {
     closePeek();
     if (!controller.composer) dismiss();
+    if (scrollRaf !== undefined) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = undefined;
+      if (scroll && scroll.offsetWidth === paneWidth && scroll.offsetHeight === paneHeight) {
+        lastScrollTop = scroll.scrollTop;
+        trackPage();
+        scheduleSavePosition();
+      }
+    });
   }
 
   $effect(() => {
@@ -772,6 +862,9 @@
       const ratio = bounds?.height ? Math.max(0, Math.min(1, (reference - bounds.top) / bounds.height)) : 0;
       // Keep any gap or padding at the viewport edge in CSS pixels.
       const offset = bounds ? bounds.top + bounds.height * ratio - reference : 0;
+      if (zoom === 'width' || zoom === 'page') {
+        deferRender(120);
+      }
       flushSync(() => {
         width = nextWidth;
         height = nextHeight;
@@ -791,9 +884,19 @@
   });
 
   function clearPinch() {
-    clearTimeout(pinchTimer);
-    pinchTimer = undefined;
-    pinchBasePercent = null;
+    clearTimeout(deferredRenderTimer);
+    deferredRenderTimer = undefined;
+    deferredRenderPercent = null;
+  }
+
+  function deferRender(delayMs = 120, onSettle?: () => void) {
+    if (deferredRenderPercent === null) deferredRenderPercent = percent;
+    clearTimeout(deferredRenderTimer);
+    deferredRenderTimer = setTimeout(() => {
+      deferredRenderTimer = undefined;
+      deferredRenderPercent = null;
+      onSettle?.();
+    }, delayMs);
   }
 
   $effect(() => {
@@ -807,21 +910,17 @@
       if (!event.deltaY) return;
       const next = zoomFromWheel(percent, event.deltaY, event.deltaMode);
       if (next === percent && typeof zoom === 'number') return;
-      if (pinchBasePercent === null) pinchBasePercent = percent;
       const page = event.target instanceof Element
         ? event.target.closest<HTMLElement>('[data-pdf-page]')
         : null;
       const anchor = { x: event.clientX, y: event.clientY, page: page ?? pageElement(pageNumber) };
-      changeZoom(next, anchor);
-      clearTimeout(pinchTimer);
-      pinchTimer = setTimeout(() => {
-        pinchTimer = undefined;
-        pinchBasePercent = null;
+      deferRender(140, () => {
         if (typeof zoom === 'number') {
           const rounded = Math.round(zoom);
           if (rounded !== zoom) changeZoom(rounded, anchor);
         }
-      }, 140);
+      });
+      changeZoom(next, anchor);
     }
     container.addEventListener('wheel', wheel, { passive: false });
     return () => {
@@ -830,8 +929,9 @@
     };
   });
 
-  function changeZoom(value: Zoom, anchor?: ZoomAnchor) {
-    if (!anchor) clearPinch();
+  function changeZoom(value: Zoom, anchor?: ZoomAnchor, defer = false) {
+    if (defer) deferRender(120);
+    else if (!anchor) clearPinch();
     const number = pageNumber;
     const container = scroll;
     const target = anchor?.page?.isConnected ? anchor.page : pageElement(number);
@@ -1083,7 +1183,7 @@
           <span class="whitespace-nowrap text-muted-foreground">/ {pageCount || '–'}</span>
         {/if}
       </form>
-      <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1))}><Minus size={14} /></button>
+      <button type="button" class={icon} title="Zoom out" aria-label="Zoom out" onclick={() => changeZoom(stepZoom(percent, -1), undefined, true)}><Minus size={14} /></button>
       <Select
         label="Zoom"
         class="h-6 w-auto shrink-0 gap-1 rounded-sm border-0 bg-transparent px-1.5 text-xs tabular-nums hover:bg-accent"
@@ -1111,7 +1211,7 @@
           changeZoom(value === 'width' || value === 'page' ? value : Number(value));
         }}
       />
-      <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1))}><Plus size={14} /></button>
+      <button type="button" class={icon} title="Zoom in" aria-label="Zoom in" onclick={() => changeZoom(stepZoom(percent, 1), undefined, true)}><Plus size={14} /></button>
     </div>
   {/snippet}
 
@@ -1246,9 +1346,10 @@
                 onHighlight={(highlight, anchor) => controller.show(highlight, readerAnchor(anchor))}
                 onRendered={() => settleMatch(number)} />
             {:else}
+              {@const size = placeholderSize(number)}
               <div class="grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"
-                style:width="{defaultViewport.width * percent / 100}px"
-                style:height="{defaultViewport.height * percent / 100}px" use:loadNear={number}>
+                style:width="{size.width}px"
+                style:height="{size.height}px" use:loadNear={number}>
                 {#if page === null}Page unavailable{/if}
               </div>
             {/if}

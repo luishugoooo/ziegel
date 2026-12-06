@@ -25,4 +25,12 @@ export class SyncDocument {
   versionVector(): VersionVector {
     return this.loro.oplogVersion();
   }
+
+  free(): void {
+    try {
+      this.loro.free();
+    } catch {
+      // Ignore double-free.
+    }
+  }
 }

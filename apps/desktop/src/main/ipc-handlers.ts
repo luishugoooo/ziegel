@@ -485,7 +485,7 @@ export function createAppHandlers({
     return { realDataDir, ...entry };
   };
   const requireProjectId = async () => {
-    const project = await projects.getActiveProjectContext();
+    const project = await projects.getActiveProjectLocation();
     if (!project) throw new Error('Open a project first.');
     return project.projectId;
   };
@@ -996,7 +996,7 @@ export function createAppHandlers({
       },
       async lspOpen(path, text, version) {
         const id = await requireProjectId();
-        await projects.deriveBibliography(id);
+        await projects.deriveBibliography(id, true);
         return lsp.openDocument(path, text, version);
       },
       async lspChange(path, text, version) {
@@ -1005,7 +1005,7 @@ export function createAppHandlers({
       },
       async lspSave(path, text) {
         const id = await requireProjectId();
-        await projects.deriveBibliography(id);
+        await projects.deriveBibliography(id, true);
         return lsp.saveDocument(path, text);
       },
       lspClose: (path) => lsp.closeDocument(path),
@@ -1018,7 +1018,7 @@ export function createAppHandlers({
       lspFormat: (path) => lsp.format(path),
       async previewStart(path) {
         const id = await requireProjectId();
-        await projects.deriveBibliography(id);
+        await projects.deriveBibliography(id, true);
         return lsp.startPreview(path);
       },
       previewKill: (path) => lsp.killPreview(path),

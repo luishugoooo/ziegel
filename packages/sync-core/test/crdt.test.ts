@@ -440,3 +440,21 @@ test('projects and merges per-user source readBy state across replicas', () => {
     projectMetadata(right).project.sources.find((s) => s.id === 'b')?.readBy,
   ).toBeUndefined();
 });
+
+test('quarantines non-LoroMap source entries instead of projecting plain values', () => {
+  const doc = MetaCrdtDoc.bootstrap(project, []);
+  doc.sources.set('plain-source', {
+    title: 'Plain JSON value',
+    citekey: 'plain2026',
+    type: 'article',
+    authors: [],
+    tags: [],
+  });
+  const projected = projectMetadata(doc);
+  expect(projected.project.sources).toEqual([]);
+  expect(projected.warnings).toContainEqual({
+    kind: 'source',
+    id: 'plain-source',
+    reason: 'Invalid or colliding source path',
+  });
+});

@@ -45,6 +45,7 @@
   interface Props {
     notePath: string;
     sources: SourceItem[];
+    citationSources?: SourceItem[];
     linkedSource?: SourceItem | null;
     instanceId: string;
     onJumpToHighlight: (
@@ -62,6 +63,7 @@
   let {
     notePath,
     sources,
+    citationSources,
     linkedSource,
     instanceId,
     onJumpToHighlight,
@@ -438,7 +440,9 @@
 
   });
 
-  let academicWords = $derived(buildAcademicAllowlist(sources));
+  let academicWords = $derived(
+    buildAcademicAllowlist(citationSources ?? sources),
+  );
 
   $effect(() => {
     const view = editor;

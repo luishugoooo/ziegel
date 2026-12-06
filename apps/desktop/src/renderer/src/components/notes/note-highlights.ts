@@ -223,12 +223,22 @@ export class HighlightCardWidget extends WidgetType {
   }
 }
 
+const highlightIndexCache = new WeakMap<
+  readonly { highlights: SourceHighlight[] }[],
+  Map<string, SourceHighlight>
+>();
+
 export function highlightIndex(sources: NoteContext['sources']) {
-  return new Map(
-    sources.flatMap(({ highlights }) =>
-      highlights.map((highlight) => [highlight.id, highlight] as const),
-    ),
-  );
+  const cached = highlightIndexCache.get(sources);
+  if (cached) return cached;
+  const map = new Map<string, SourceHighlight>();
+  for (const { highlights } of sources) {
+    for (const highlight of highlights) {
+      map.set(highlight.id, highlight);
+    }
+  }
+  highlightIndexCache.set(sources, map);
+  return map;
 }
 
 export function copyHighlightEmbeds(

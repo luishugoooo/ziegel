@@ -111,10 +111,15 @@
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
   let cite = $state<ReturnType<typeof citationContext>>(null);
-  let ranked = $derived(cite ? rankSources(sources, cite.query) : []);
+  let ranked = $derived(cite ? rankSources(sources, cite.query).slice(0, 50) : []);
   let selected = $state(0);
   let citeFromNote = $state<{ from: number; to: number; sourceId?: string }>();
-  let noteSource = $derived(sources.find((source) => source.id === citeFromNote?.sourceId));
+  let noteSource = $derived(
+    citeFromNote?.sourceId
+      ? (workbench.project.sourcesById.get(citeFromNote.sourceId) ??
+        sources.find((source) => source.id === citeFromNote?.sourceId))
+      : undefined,
+  );
   let anchor = $state({ x: 8, y: 28, above: false });
 
   $effect(() => {
@@ -229,7 +234,10 @@
         if (result.path === path) jump(result.line, result.column);
         else workbench.typst.jumpToTypst(result.path, result.line, result.column);
       } else if (result.kind === 'bib') {
-        const source = sources.find((entry) => entry.citekey === result.citekey);
+        const source = result.citekey
+          ? (workbench.project.sourcesByCitekey.get(result.citekey) ??
+            sources.find((entry) => entry.citekey === result.citekey))
+          : undefined;
         if (!source) return;
         if (citationClick && source.attachment?.path) {
           if (citationClick.page !== undefined) {
@@ -542,7 +550,7 @@
   let documentGraph = $derived.by(() => {
     void liveTypstVersion;
     const projectKey = workbench.project.projectKey;
-    const snapshotFiles = workbench.project.snapshot?.typstFiles ?? [];
+    const snapshotFiles = workbench.project.typstFiles;
     const analyses = new Map<string, TypstFileAnalysis>();
 
     for (const summary of snapshotFiles) {
@@ -873,7 +881,7 @@
       bind:this={menu}
     >
       {#if citeFromNote}
-        <CiteFromNote {sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
+        <CiteFromNote sources={workbench.project.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
       {:else}
         <div class="rounded-md border bg-popover p-1 shadow-popover">
           <div class="max-h-[min(252px,35vh)] overflow-auto" aria-label="Citations">

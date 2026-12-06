@@ -27,12 +27,23 @@ export class TypstStore {
     private readonly project: ProjectStore,
     private readonly layout: LayoutStore,
   ) {}
-  diagnostics = $state<Record<string, TypstDiagnosticsEvent['diagnostics']>>(
-    {},
-  );
-  previewStatus = $state<Record<string, TypstPreviewStatusEvent>>({});
+  diagnostics = $state.raw<
+    Record<string, TypstDiagnosticsEvent['diagnostics']>
+  >({});
+  previewStatus = $state.raw<Record<string, TypstPreviewStatusEvent>>({});
   typstSyncScroll = $state(chromeState.typstSyncScroll !== false);
   exporting = $state<Record<string, boolean>>({});
+
+  setDiagnostics(
+    path: string,
+    diagnostics: TypstDiagnosticsEvent['diagnostics'],
+  ) {
+    this.diagnostics = { ...this.diagnostics, [path]: diagnostics };
+  }
+
+  setPreviewStatus(path: string, event: TypstPreviewStatusEvent) {
+    this.previewStatus = { ...this.previewStatus, [path]: event };
+  }
   private remapRecord<T>(
     record: Record<string, T>,
     from: string,
@@ -304,14 +315,27 @@ export class TypstStore {
     }
   }
   removeMissingFiles(previous: ProjectSnapshot, next: ProjectSnapshot) {
+    if (previous.typstFiles === next.typstFiles) return;
     const nextTypstPaths = new Set(next.typstFiles.map(({ path }) => path));
+    let nextDiagnostics:
+      | Record<string, TypstDiagnosticsEvent['diagnostics']>
+      | undefined;
+    let nextPreviewStatus: Record<string, TypstPreviewStatusEvent> | undefined;
     for (const prev of previous.typstFiles) {
       if (!nextTypstPaths.has(prev.path)) {
-        delete this.diagnostics[prev.path];
-        delete this.previewStatus[prev.path];
+        if (Object.hasOwn(this.diagnostics, prev.path)) {
+          nextDiagnostics ??= { ...this.diagnostics };
+          delete nextDiagnostics[prev.path];
+        }
+        if (Object.hasOwn(this.previewStatus, prev.path)) {
+          nextPreviewStatus ??= { ...this.previewStatus };
+          delete nextPreviewStatus[prev.path];
+        }
         delete this.exporting[prev.path];
       }
     }
+    if (nextDiagnostics) this.diagnostics = nextDiagnostics;
+    if (nextPreviewStatus) this.previewStatus = nextPreviewStatus;
   }
 
   reset() {

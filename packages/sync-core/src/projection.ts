@@ -198,9 +198,10 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     throw new Error('Unsupported app schema');
   const { id, name, createdAt, updatedAt, version } = doc.meta.toJSON();
   if (
-    [id, name, createdAt, updatedAt].some(
-      (value) => typeof value !== 'string',
-    ) ||
+    typeof id !== 'string' ||
+    typeof name !== 'string' ||
+    typeof createdAt !== 'string' ||
+    typeof updatedAt !== 'string' ||
     !Number.isSafeInteger(version)
   ) {
     throw new Error('Invalid project metadata');
@@ -231,105 +232,113 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       warnings.push({ kind: 'highlight', id, reason: 'Invalid highlight' });
       continue;
     }
-    const list = highlights.get(item.sourceId) ?? [];
-    list.push(item);
-    highlights.set(item.sourceId, list);
+    const list = highlights.get(item.sourceId);
+    if (list) list.push(item);
+    else highlights.set(item.sourceId, [item]);
   }
   const sourceFiles: ProjectProjection['sourceFiles'] = [];
   const claimedSourcePaths = new Set<string>();
   const entriesByDocument = new Map(
     entries.map((entry) => [entry.docId, entry]),
   );
+  const readByKeys = new Set(doc.sourceReadBy.keys());
   for (const id of doc.sources.keys().sort()) {
     const path = sourceFilePath(id);
     const data = doc.sources.get(id);
-    if (
-      !path ||
-      !(data instanceof LoroMap) ||
-      claimedSourcePaths.has(foldedName(path))
-    ) {
-      warnings.push({
-        kind: 'source',
-        id,
-        reason: 'Invalid or colliding source path',
+    try {
+      const folded = path ? foldedName(path) : '';
+      if (
+        !path ||
+        !(data instanceof LoroMap) ||
+        claimedSourcePaths.has(folded)
+      ) {
+        warnings.push({
+          kind: 'source',
+          id,
+          reason: 'Invalid or colliding source path',
+        });
+        continue;
+      }
+      const {
+        collectionIds: _,
+        readBy: _readBy,
+        attachment: _attachment,
+        noteDocId,
+        attachmentDocId,
+        ...fields
+      } = data.toJSON();
+      if (
+        typeof fields.title !== 'string' ||
+        typeof fields.citekey !== 'string' ||
+        typeof fields.type !== 'string' ||
+        !Array.isArray(fields.authors) ||
+        !Array.isArray(fields.tags)
+      ) {
+        warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
+        continue;
+      }
+      fields.authors = Array.from(fields.authors, parseSourceAuthor).filter(
+        (author) => author !== undefined,
+      );
+      if (
+        fields.openAlexId !== undefined &&
+        typeof fields.openAlexId !== 'string'
+      ) {
+        warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
+        delete fields.openAlexId;
+      }
+      const noteEntry =
+        typeof noteDocId === 'string'
+          ? entriesByDocument.get(noteDocId)
+          : undefined;
+      const notePath =
+        noteEntry?.kind === 'text' &&
+        noteEntry.path.startsWith('notes/') &&
+        isManifestPath(noteEntry.path)
+          ? noteEntry.path
+          : undefined;
+      if (notePath) {
+        fields.notePath = notePath;
+      } else {
+        if (noteDocId !== undefined || fields.notePath !== undefined)
+          warnings.push({ kind: 'source', id, reason: 'Invalid notePath' });
+        delete fields.notePath;
+      }
+      const entry =
+        typeof attachmentDocId === 'string'
+          ? entriesByDocument.get(attachmentDocId)
+          : undefined;
+      const kind = attachmentKindForPath(entry?.path);
+      const attachment =
+        entry?.kind === 'blob' && kind
+          ? { kind, path: entry.path, sha256: entry.blobId }
+          : undefined;
+      if (attachmentDocId !== undefined && !attachment)
+        warnings.push({
+          kind: 'source',
+          id,
+          reason: 'Invalid attachment document',
+        });
+      const readBy = readByKeys.has(id)
+        ? readMemberships(doc.sourceReadBy, id)
+        : [];
+      claimedSourcePaths.add(folded);
+      sourceFiles.push({
+        path,
+        source: {
+          ...fields,
+          id,
+          ...(attachment && { attachment }),
+          ...(readBy.length && { readBy }),
+          collectionIds: readMemberships(data, 'collectionIds').filter((cid) =>
+            sourceCollectionIds.has(cid),
+          ),
+          highlights: highlights.get(id) ?? [],
+        } as SourceItem,
       });
-      continue;
+    } finally {
+      if (data instanceof LoroMap) data.free();
     }
-    const {
-      collectionIds: _,
-      readBy: _readBy,
-      attachment: _attachment,
-      noteDocId,
-      attachmentDocId,
-      ...fields
-    } = data.toJSON();
-    if (
-      typeof fields.title !== 'string' ||
-      typeof fields.citekey !== 'string' ||
-      typeof fields.type !== 'string' ||
-      !Array.isArray(fields.authors) ||
-      !Array.isArray(fields.tags)
-    ) {
-      warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
-      continue;
-    }
-    fields.authors = Array.from(fields.authors, parseSourceAuthor).filter(
-      (author) => author !== undefined,
-    );
-    if (
-      fields.openAlexId !== undefined &&
-      typeof fields.openAlexId !== 'string'
-    ) {
-      warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
-      delete fields.openAlexId;
-    }
-    const noteEntry =
-      typeof noteDocId === 'string'
-        ? entriesByDocument.get(noteDocId)
-        : undefined;
-    const notePath =
-      noteEntry?.kind === 'text' &&
-      noteEntry.path.startsWith('notes/') &&
-      isManifestPath(noteEntry.path)
-        ? noteEntry.path
-        : undefined;
-    if (notePath) {
-      fields.notePath = notePath;
-    } else {
-      if (noteDocId !== undefined || fields.notePath !== undefined)
-        warnings.push({ kind: 'source', id, reason: 'Invalid notePath' });
-      delete fields.notePath;
-    }
-    const entry =
-      typeof attachmentDocId === 'string'
-        ? entriesByDocument.get(attachmentDocId)
-        : undefined;
-    const kind = attachmentKindForPath(entry?.path);
-    const attachment =
-      entry?.kind === 'blob' && kind
-        ? { kind, path: entry.path, sha256: entry.blobId }
-        : undefined;
-    if (attachmentDocId !== undefined && !attachment)
-      warnings.push({
-        kind: 'source',
-        id,
-        reason: 'Invalid attachment document',
-      });
-    const readBy = readMemberships(doc.sourceReadBy, id);
-    claimedSourcePaths.add(foldedName(path));
-    sourceFiles.push({
-      path,
-      source: {
-        ...fields,
-        id,
-        ...(attachment && { attachment }),
-        ...(readBy.length && { readBy }),
-        collectionIds: readMemberships(data, 'collectionIds').filter((id) =>
-          sourceCollectionIds.has(id),
-        ),
-        highlights: highlights.get(id) ?? [],
-      } as SourceItem,
-    });
   }
   for (const { source } of sourceFiles) {
     if (source.notePath) delete noteCollectionIds[source.notePath];
