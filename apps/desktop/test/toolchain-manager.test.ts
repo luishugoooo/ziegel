@@ -123,7 +123,7 @@ describe('ToolchainManager', () => {
       'win32/x64',
       'win32/arm64',
     ];
-    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.3.0');
+    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.4.0');
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModelsVersion).toBe('grobid-0.9.1');
     for (const key of platforms) {
       const noscoAsset = DEFAULT_TOOLCHAIN_MANIFEST.nosco[key];
