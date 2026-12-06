@@ -182,7 +182,7 @@ describe('ToolchainManager', () => {
     expect(events.at(-1)).toMatchObject({ tool: 'nosco', stage: 'error' });
   });
 
-  test('selects the current managed Nosco and resumes a partial install', async () => {
+  test('keeps the previous managed Nosco available until the upgrade is verified', async () => {
     const noscoBinArchive = await createTarGz(
       'nosco-x86_64-unknown-linux-musl',
       {
@@ -222,6 +222,10 @@ describe('ToolchainManager', () => {
         if (target.endsWith('nosco-test.tar.gz')) {
           return streamedResponse(noscoBinArchive.bytes);
         }
+        expect(await nosco.checkAvailability()).toMatchObject({
+          version: 'nosco 0.2.0',
+          modelMode: 'full',
+        });
         if (failModelsOnce) {
           failModelsOnce = false;
           return new Response('boom', { status: 503 });
@@ -236,25 +240,46 @@ describe('ToolchainManager', () => {
       basename(manager.getNoscoBinaryPath()),
     );
     await mkdir(previousDir, { recursive: true });
-    await writeFile(previousBinary, makeFakeNoscoScript('nosco 0.2.0'));
+    await writeFile(previousBinary, makeFakeNoscoScript('nosco 0.2.0'), {
+      mode: 0o755,
+    });
+    const models = manager.getNoscoModelsDir();
+    await mkdir(models, { recursive: true });
+    await writeFile(join(models, 'header.gcrf'), 'previous header');
+    await writeFile(join(models, 'fulltext.gcrf'), 'previous fulltext');
+    const nosco = new NoscoService({
+      getSettings: () => ({ noscoSource: 'managed' }),
+      managed: () => manager.getNoscoSelection(),
+    });
     expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
+    expect(await nosco.checkAvailability()).toMatchObject({
+      version: 'nosco 0.2.0',
+      modelMode: 'full',
+    });
 
     // The update installs the binary, then fails on the models download.
-    await expect(manager.install('nosco')).rejects.toThrow(/HTTP 503/);
+    await expect(manager.updateInstalledNosco()).rejects.toThrow(/HTTP 503/);
     expect(await manager.getInstalledNoscoBinary()).toBe(
       manager.getNoscoBinaryPath(),
     );
-    expect(
-      await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
-    ).toBe(false);
+    expect(await readFile(join(models, 'header.gcrf'), 'utf8')).toBe(
+      'previous header',
+    );
+    expect(await nosco.checkAvailability()).toMatchObject({
+      binaryPath: previousBinary,
+      version: 'nosco 0.2.0',
+      modelMode: 'full',
+    });
+    const restarted = new ToolchainManager(userDataDir, { manifest });
+    expect((await restarted.getNoscoSelection()).binary).toBe(previousBinary);
     expect(requests).toEqual([
       'https://example.test/nosco-test.tar.gz',
       'https://example.test/nosco-models.tar.gz',
     ]);
 
     // Second attempt skips already-verified binary and only downloads models
-    await manager.install('nosco');
-    await manager.install('nosco');
+    expect(await manager.updateInstalledNosco()).toBe(true);
+    expect(await manager.updateInstalledNosco()).toBe(false);
     expect(requests).toEqual([
       'https://example.test/nosco-test.tar.gz',
       'https://example.test/nosco-models.tar.gz',
@@ -263,6 +288,11 @@ describe('ToolchainManager', () => {
     expect(await manager.getInstalledNoscoBinary()).toBe(
       manager.getNoscoBinaryPath(),
     );
+    expect(await nosco.checkAvailability()).toMatchObject({
+      binaryPath: manager.getNoscoBinaryPath(),
+      version: 'nosco 0.2.1',
+      modelMode: 'full',
+    });
     expect(
       await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
     ).toBe(true);
@@ -286,9 +316,20 @@ describe('ToolchainManager', () => {
     await manager.uninstall('nosco');
     expect(await readdir(manager.getToolsDir())).toEqual([]);
     expect(await manager.getInstalledNoscoBinary()).toBeUndefined();
+    expect(await manager.updateInstalledNosco()).toBe(false);
     expect(
       await Bun.file(join(manager.getNoscoModelsDir(), 'header.gcrf')).exists(),
     ).toBe(false);
+  });
+
+  test('skips the startup upgrade when Nosco has never been installed', async () => {
+    const manager = new ToolchainManager(userDataDir, {
+      fetchImpl: (async () => {
+        throw new Error('Unexpected download');
+      }) as typeof fetch,
+    });
+    expect(await manager.updateInstalledNosco()).toBe(false);
+    expect(await readdir(userDataDir)).toEqual([]);
   });
 
   test('rejects archives missing expected files or containing symbolic links', async () => {
@@ -391,7 +432,7 @@ describe('ToolchainManager', () => {
 
 test('Nosco keeps managed and external binaries and models independent', async () => {
   const toolchains = new ToolchainManager(userDataDir);
-  const managed = toolchains.getNoscoSelection();
+  const managed = await toolchains.getNoscoSelection();
   const externalDir = join(scratch, 'external');
   const externalModels = join(scratch, 'external-models');
   await mkdir(externalDir);

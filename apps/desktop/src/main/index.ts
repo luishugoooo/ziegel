@@ -19,6 +19,7 @@ import {
   IMPORT_PROGRESS,
   NOSCO_AVAILABILITY_UPDATED,
   NOTE_UPDATED,
+  type NoscoAvailability,
   PDF_FETCH_STATUS,
   PROJECT_UPDATED,
   SEMANTIC_INDEX_UPDATED,
@@ -403,8 +404,10 @@ if (!app.requestSingleInstanceLock()) {
       });
       const nosco = new NoscoService({
         getSettings: () => settings.get(),
-        managed: toolchains.getNoscoSelection(),
+        managed: () => toolchains.getNoscoSelection(),
       });
+      const publishNoscoAvailability = (availability: NoscoAvailability) =>
+        mainWindow?.webContents.send(NOSCO_AVAILABILITY_UPDATED, availability);
       const bundle = {
         isPackaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
@@ -608,11 +611,7 @@ if (!app.requestSingleInstanceLock()) {
         spellcheck,
         libraryImport,
         emitToolchainProgress,
-        (availability) =>
-          mainWindow?.webContents.send(
-            NOSCO_AVAILABILITY_UPDATED,
-            availability,
-          ),
+        publishNoscoAvailability,
         () => deepLinks.consumePendingEvents(),
       );
       await connector.start();
@@ -642,6 +641,19 @@ if (!app.requestSingleInstanceLock()) {
       if (!quitting) {
         appInitialized = true;
         if (!mainWindow) createWindow();
+        if (!devSandbox && launchSettings.noscoSource === 'managed') {
+          void toolchains
+            .updateInstalledNosco()
+            .then(async (updated) => {
+              if (!updated || quitting) return;
+              const availability = await nosco.checkAvailability();
+              if (quitting || availability.source !== 'managed') return;
+              publishNoscoAvailability(availability);
+              if (availability.canInspect)
+                await semanticIndex.indexProjectInBackground();
+            })
+            .catch((error) => console.warn('Ziegel Nosco update:', error));
+        }
       }
     })
     .catch((error: unknown) => {

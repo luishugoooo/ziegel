@@ -498,8 +498,9 @@ export class SemanticIndexService {
       };
       let index: SemanticPdfIndex;
       try {
-        const document = await this.nosco.processFulltext(pdfPath);
+        // A managed upgrade can finish while this extraction is running.
         const availability = await this.nosco.checkAvailability();
+        const document = await this.nosco.processFulltext(pdfPath);
         if (document.extraction_status === 'failed')
           throw new NoscoError(
             'parse-failed',

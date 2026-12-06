@@ -399,6 +399,11 @@
         embeddings = status;
       },
     );
+    const stopNosco = window.ziegel?.events.onNoscoAvailabilityUpdated(
+      (status) => {
+        availability = status;
+      },
+    );
     untrack(() => {
       void updatePdfEngine('check');
       void checkEmbeddings();
@@ -411,6 +416,7 @@
     return () => {
       stopProgress?.();
       stopEmbeddings?.();
+      stopNosco?.();
     };
   });
 </script>

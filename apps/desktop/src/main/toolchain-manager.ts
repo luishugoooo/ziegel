@@ -317,6 +317,7 @@ export class ToolchainManager {
   private readonly onProgress?: (event: ToolchainProgressEvent) => void;
   private readonly manifest: ToolchainManifest;
   private readonly inFlight = new Map<ToolchainId, Promise<void>>();
+  private noscoSelection?: Promise<{ binary: string; models: string }>;
 
   constructor(userDataDir: string, options: ToolchainManagerOptions = {}) {
     this.toolsDir = join(userDataDir, 'tools');
@@ -357,10 +358,67 @@ export class ToolchainManager {
   }
 
   getNoscoSelection() {
+    if (this.noscoSelection) return this.noscoSelection;
+    const selection = this.resolveNoscoSelection().catch((error) => {
+      if (this.noscoSelection === selection) this.noscoSelection = undefined;
+      throw error;
+    });
+    this.noscoSelection = selection;
+    return selection;
+  }
+
+  private async resolveNoscoSelection() {
+    const binary = this.getNoscoBinaryPath();
+    const models = this.getNoscoModelsDir();
+    const asset = this.manifest.nosco[`${this.platform}/${this.arch}`];
+    const ready =
+      asset &&
+      (await this.getInstalledNoscoBinary()) &&
+      (await this.hasVerifiedMarker(
+        this.getNoscoDir(),
+        this.manifest.noscoVersion,
+        asset,
+      )) &&
+      (await this.hasVerifiedMarker(
+        models,
+        this.manifest.noscoModelsVersion,
+        this.manifest.noscoModels,
+      ));
     return {
-      binary: this.getNoscoBinaryPath(),
-      models: this.getNoscoModelsDir(),
+      binary: ready ? binary : ((await this.getOlderNoscoBinary()) ?? binary),
+      models,
     };
+  }
+
+  private async getOlderNoscoBinary() {
+    const root = join(this.toolsDir, 'nosco');
+    const entries = await readdir(root, { withFileTypes: true }).catch(
+      (error) => {
+        if (isMissing(error)) return [];
+        throw error;
+      },
+    );
+    const compareVersions = new Intl.Collator('en', { numeric: true }).compare;
+    const versions = entries
+      .filter(
+        (entry) =>
+          entry.isDirectory() &&
+          /^v\d+\.\d+\.\d+$/.test(entry.name) &&
+          compareVersions(entry.name, this.manifest.noscoVersion) < 0,
+      )
+      .map(({ name }) => name)
+      .sort((a, b) => compareVersions(b, a));
+    for (const version of versions) {
+      const binary = join(root, version, basename(this.getNoscoBinaryPath()));
+      if (await isRegularFile(binary)) return binary;
+    }
+  }
+
+  async updateInstalledNosco(): Promise<boolean> {
+    const { binary } = await this.getNoscoSelection();
+    if (binary === this.getNoscoBinaryPath()) return false;
+    await this.install('nosco');
+    return true;
   }
 
   getNoscoDownloadBytes(options?: {
@@ -420,7 +478,10 @@ export class ToolchainManager {
     const pending = (async () => {
       try {
         if (tool === 'embeddings') await this.installEmbeddings();
-        else await this.installNosco();
+        else {
+          await this.installNosco();
+          this.noscoSelection = undefined;
+        }
         if (options.emitTerminal !== false) {
           this.emit({ tool, stage: 'done', message: 'Installed' });
         }
@@ -447,6 +508,7 @@ export class ToolchainManager {
       );
     }
     await rm(join(this.toolsDir, tool), { recursive: true, force: true });
+    if (tool === 'nosco') this.noscoSelection = undefined;
   }
 
   getEmbeddingsDir() {

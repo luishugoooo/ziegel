@@ -20,9 +20,11 @@ import { buildAugmentedEnv } from './shell-env';
 const exec = promisify(execFile);
 const DEFAULT_SERVE_IDLE_MS = 90_000;
 
+type ManagedNoscoPaths = { binary: string; models: string };
+
 interface NoscoOptions {
   getSettings?: () => Promise<NoscoSettings> | NoscoSettings;
-  managed?: { binary: string; models: string };
+  managed?: ManagedNoscoPaths | (() => Promise<ManagedNoscoPaths>);
   env?: NodeJS.ProcessEnv;
   binary?: string;
   modelsDir?: string;
@@ -268,14 +270,8 @@ class NoscoServeWorker {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
-        this.retiring = true;
-        this.onDetach(this);
+        this.retire();
         reject(new NoscoError('timeout', `Nosco ${payload.op} timed out.`));
-        if (this.pending.size === 0) {
-          this.terminateNow();
-        } else {
-          this.armIdleTimer();
-        }
       }, timeoutMs);
       timer.unref();
       this.pending.set(id, { op: payload.op, resolve, reject, timer });
@@ -322,6 +318,12 @@ class NoscoServeWorker {
       }
     }, 500);
     killTimer.unref();
+  }
+
+  retire() {
+    this.retiring = true;
+    this.onDetach(this);
+    if (this.pending.size === 0) this.terminateNow();
   }
 }
 
@@ -406,10 +408,7 @@ export class NoscoService {
     const key = this.selectionKey(paths, effectiveModels);
     if (this.serveUnsupported.has(key)) return { supported: false };
 
-    if (this.worker && this.worker.key !== key) {
-      this.worker.dispose();
-      this.worker = undefined;
-    }
+    if (this.worker && this.worker.key !== key) this.worker.retire();
     if (!this.worker) {
       const worker = new NoscoServeWorker(
         key,
@@ -450,6 +449,11 @@ export class NoscoService {
         ? buildAugmentedEnv(this.options.env)
         : { ...(this.options.env ?? process.env) };
     const external = source === 'external';
+    const managed = external
+      ? undefined
+      : typeof this.options.managed === 'function'
+        ? await this.options.managed()
+        : this.options.managed;
     return {
       source,
       env,
@@ -458,12 +462,12 @@ export class NoscoService {
           settings?.noscoBinaryPath ??
           env.NOSCO_BIN ??
           'nosco')
-        : this.options.managed?.binary,
+        : managed?.binary,
       modelsPath: external
         ? (this.options.modelsDir ??
           settings?.noscoModelsPath ??
           env.NOSCO_MODELS)
-        : this.options.managed?.models,
+        : managed?.models,
     };
   }
 

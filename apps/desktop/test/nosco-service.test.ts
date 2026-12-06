@@ -230,8 +230,11 @@ test('validates nested versions and UTF-8 callout spans at the document boundary
   ).toThrow('Document.references[0].schema_version');
 });
 
-test('reuses a persistent nosco serve worker across concurrent requests and shuts down cleanly', async () => {
+test('reuses a persistent nosco serve worker and lets pending requests finish after an upgrade', async () => {
   const serveBinary = join(dir, 'nosco-serve');
+  const updatedBinary = join(dir, 'nosco-updated');
+  const started = join(dir, 'request-started');
+  const finish = join(dir, 'finish-request');
   await writeFile(join(models, 'fulltext.gcrf'), '');
   await writeFile(
     serveBinary,
@@ -246,7 +249,7 @@ if (args[0] === 'capabilities') {
 }
 if (args[0] === 'serve') {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', (line) => {
+  rl.on('line', async (line) => {
     if (!line.trim()) return;
     const req = JSON.parse(line);
     if (req.op === 'shutdown') {
@@ -254,6 +257,10 @@ if (args[0] === 'serve') {
       process.exit(0);
     }
     if (req.op === 'inspect') {
+      if (req.input === '/tmp/pending.pdf') {
+        writeFileSync(${JSON.stringify(started)}, '');
+        while (!existsSync(${JSON.stringify(finish)})) await Bun.sleep(5);
+      }
       process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { ...${JSON.stringify(noscoInspection())}, pid: process.pid, input: req.input } }) + '\\n');
     } else if (req.op === 'parse-citation') {
       process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { schema_version: 2, title: req.text, pid: process.pid } }) + '\\n');
@@ -270,9 +277,13 @@ if (args[0] === 'serve') {
 `,
     { mode: 0o755 },
   );
+  await writeFile(updatedBinary, await Bun.file(serveBinary).text(), {
+    mode: 0o755,
+  });
+  let selectedBinary = serveBinary;
   const nosco = new NoscoService({
-    binary: serveBinary,
-    modelsDir: models,
+    getSettings: () => ({ noscoSource: 'managed' }),
+    managed: async () => ({ binary: selectedBinary, models }),
     serveIdleTimeoutMs: 5_000,
   });
   try {
@@ -290,6 +301,19 @@ if (args[0] === 'serve') {
     expect(pidB).toBe(pidC);
     expect(output).toBeDefined();
     if (output) expect(await Bun.file(output).exists()).toBe(false);
+
+    const pending = nosco.inspectPdf('/tmp/pending.pdf');
+    void pending.catch(() => undefined);
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if (await Bun.file(started).exists()) break;
+      await Bun.sleep(5);
+    }
+    expect(await Bun.file(started).exists()).toBe(true);
+    selectedBinary = updatedBinary;
+    const upgraded = await nosco.inspectPdf('/tmp/upgraded.pdf');
+    expect((upgraded as unknown as { pid?: number }).pid).not.toBe(pidA);
+    await writeFile(finish, '');
+    expect(await pending).toMatchObject({ pid: pidA });
   } finally {
     nosco.dispose();
   }
