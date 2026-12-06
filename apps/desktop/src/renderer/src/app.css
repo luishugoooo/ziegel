@@ -381,9 +381,22 @@
   gap: 6px;
   padding: 6px;
 }
-.note-highlight-card blockquote {
+.note-highlight-card blockquote,
+.note-highlight-comment {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.note-highlight-comment {
+  padding-block: 3px;
+}
+.note-highlight-comment > button {
+  margin-inline-start: 0.75em;
+  color: var(--muted-foreground);
+  font: 12px / 1.4 var(--font-sans);
+  cursor: pointer;
+}
+.note-highlight-comment > button:hover {
+  text-decoration: underline;
 }
 .note-highlight-card textarea {
   @apply outline-hidden;

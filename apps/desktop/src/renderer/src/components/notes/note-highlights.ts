@@ -5,8 +5,10 @@ import {
   type SourceHighlight,
   scanHighlightEmbeds,
 } from '@ziegel/shared';
+import { findNoteLinks } from '../../../../shared/note-links';
 import { colors } from '../pdf/pdf-model';
 import type { NoteContext } from './note-context';
+import { NoteLinkWidget } from './note-links-citations';
 
 interface HighlightCard {
   update(widget: HighlightCardWidget): void;
@@ -24,6 +26,7 @@ export class HighlightCardWidget extends WidgetType {
     readonly notify: NoteContext['onNotify'],
     readonly readOnly: boolean,
     readonly flush: NoteContext['flush'],
+    readonly noteLinks: NoteContext['noteLinks'],
   ) {
     super();
   }
@@ -36,7 +39,8 @@ export class HighlightCardWidget extends WidgetType {
       this.jump === other.jump &&
       this.notify === other.notify &&
       this.readOnly === other.readOnly &&
-      this.flush === other.flush
+      this.flush === other.flush &&
+      this.noteLinks === other.noteLinks
     );
   }
 
@@ -68,6 +72,13 @@ export class HighlightCardWidget extends WidgetType {
     annotation.setAttribute('aria-label', 'Highlight comment');
     annotation.placeholder = 'Add a comment';
     annotation.rows = 1;
+    const annotationPreview = document.createElement('div');
+    annotationPreview.className = 'note-highlight-comment';
+    const annotationText = document.createElement('span');
+    const editAnnotation = document.createElement('button');
+    editAnnotation.type = 'button';
+    editAnnotation.textContent = 'Edit comment';
+    annotationPreview.append(annotationText, editAnnotation);
     const missing = document.createElement('span');
     missing.textContent = 'Highlight unavailable';
     const options = document.createElement('details');
@@ -77,12 +88,39 @@ export class HighlightCardWidget extends WidgetType {
     summary.setAttribute('aria-label', 'Highlight options');
     const menu = document.createElement('div');
     options.append(summary, menu);
-    dom.append(options, missing, quote, link, annotation);
+    dom.append(options, missing, quote, link, annotationPreview, annotation);
 
     let widget: HighlightCardWidget = this;
     let persisted = this.highlight?.annotation ?? '';
     let submitted = persisted;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function renderAnnotation(editing = annotation === document.activeElement) {
+      const text = annotation.value;
+      const links = editing
+        ? []
+        : findNoteLinks(text).filter(({ from }) => text[from - 1] !== '!');
+      const showPreview = Boolean(widget.highlight && links.length);
+      annotationPreview.hidden = !showPreview;
+      annotation.hidden =
+        showPreview || !widget.highlight || (widget.readOnly && !text);
+      editAnnotation.hidden = widget.readOnly;
+      if (!showPreview) return;
+
+      const content = document.createDocumentFragment();
+      let end = 0;
+      for (const { from, to, link } of links) {
+        const target = widget.noteLinks?.resolve(link);
+        content.append(
+          text.slice(end, from),
+          new NoteLinkWidget(target?.title ?? link.title, target?.path).toDOM(),
+        );
+        end = to;
+      }
+      content.append(text.slice(end));
+      annotationText.replaceChildren(content);
+    }
+
     function save() {
       clearTimeout(timer);
       const highlight = widget.highlight;
@@ -189,7 +227,7 @@ export class HighlightCardWidget extends WidgetType {
         link.textContent = next.label;
         link.hidden = !highlight;
         annotation.readOnly = next.readOnly;
-        annotation.hidden = !highlight || (next.readOnly && !annotation.value);
+        renderAnnotation();
       },
     };
     annotation.value = persisted;
@@ -206,6 +244,15 @@ export class HighlightCardWidget extends WidgetType {
       );
     });
     annotation.addEventListener('change', save);
+    annotation.addEventListener('blur', () => {
+      renderAnnotation(false);
+      view.requestMeasure();
+    });
+    editAnnotation.addEventListener('click', () => {
+      renderAnnotation(true);
+      annotation.focus();
+      view.requestMeasure();
+    });
     annotation.addEventListener('keydown', (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
