@@ -389,7 +389,11 @@ if (!app.requestSingleInstanceLock()) {
       windowSession = new WindowSession(registryDir);
       const settings = new SettingsStore(registryDir);
       settingsStore = settings;
-      if (devSandbox && !(await settings.get()).setupCompleted) {
+      if (
+        devSandbox &&
+        !devSandbox.runSetup &&
+        !(await settings.get()).setupCompleted
+      ) {
         await settings.update({ setupCompleted: true });
       }
       const emitToolchainProgress = (event: ToolchainProgressEvent) =>

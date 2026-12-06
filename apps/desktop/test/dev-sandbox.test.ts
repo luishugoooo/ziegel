@@ -42,6 +42,7 @@ describe('dev throwaway sandbox', () => {
     if (!sandbox) throw new Error('Expected sandbox');
 
     expect(sandbox.cleanupOnExit).toBe(true);
+    expect(sandbox.runSetup).toBe(false);
     expect(sandbox.label).toBe('Sandbox');
     expect(existsSync(sandbox.userDataDir)).toBe(true);
     expect(existsSync(sandbox.projectsDir)).toBe(true);
@@ -70,5 +71,26 @@ describe('dev throwaway sandbox', () => {
 
     sandbox.cleanup();
     expect(existsSync(customRoot)).toBe(true);
+  });
+
+  test('enables first-run setup when requested via flag or env var', async () => {
+    const baseTmp = await makeTempDir('ziegel-sandbox-setup-');
+    const viaFlag = resolveDevSandbox({
+      isPackaged: false,
+      argv: ['electron', 'app', '--dev-sandbox', '--dev-sandbox-setup'],
+      env: {},
+      baseTmpDir: baseTmp,
+    });
+    expect(viaFlag?.runSetup).toBe(true);
+    viaFlag?.cleanup();
+
+    const viaEnv = resolveDevSandbox({
+      isPackaged: false,
+      argv: ['electron', 'app', '--dev-sandbox'],
+      env: { ZIEGEL_DEV_SANDBOX_SETUP: '1' },
+      baseTmpDir: baseTmp,
+    });
+    expect(viaEnv?.runSetup).toBe(true);
+    viaEnv?.cleanup();
   });
 });

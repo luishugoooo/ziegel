@@ -8,6 +8,7 @@ export interface DevSandbox {
   readonly projectsDir: string;
   readonly label: string;
   readonly cleanupOnExit: boolean;
+  readonly runSetup: boolean;
   cleanup(): void;
 }
 
@@ -58,6 +59,9 @@ export function resolveDevSandbox(options: {
   if (!customDir && !ephemeral) return undefined;
 
   const cleanupOnExit = !customDir;
+  const runSetup =
+    options.argv.includes('--dev-sandbox-setup') ||
+    isTruthyEnv(options.env.ZIEGEL_DEV_SANDBOX_SETUP);
   const root = customDir
     ? resolve(customDir)
     : mkdtempSync(join(options.baseTmpDir ?? tmpdir(), 'ziegel-sandbox-'));
@@ -76,6 +80,7 @@ export function resolveDevSandbox(options: {
     projectsDir,
     label,
     cleanupOnExit,
+    runSetup,
     cleanup() {
       if (!cleanupOnExit || cleaned) return;
       cleaned = true;

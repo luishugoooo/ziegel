@@ -14,5 +14,8 @@ if (sandboxIndex >= 0) {
     env.ZIEGEL_DEV_SANDBOX = '1';
   }
 }
+if (args.includes('--setup') || args.includes('--dev-sandbox-setup')) {
+  env.ZIEGEL_DEV_SANDBOX_SETUP = '1';
+}
 
 await $`install-electron && electron-vite dev`.env(env);
