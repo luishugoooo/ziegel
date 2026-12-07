@@ -512,4 +512,134 @@ describe('renderer collab-codemirror & PDF presence helpers', () => {
     expect(() => parseInviteToken('K7M4-UX9R')).toThrow('Invalid sync invite.');
     expect(() => parseInviteToken('K7M4-PX9')).toThrow('Invalid sync invite.');
   });
+
+  test('SyncHttpClient adjusts server expiry timestamps using the HTTP Date header when clocks are skewed', async () => {
+    const { routes } = await import('@ziegel-app/sync-protocol');
+    const { SyncHttpClient, adjustExpiryForClockSkew, serverClockSkewMs } =
+      await import('../src/main/sync/http-client');
+
+    const now = Date.now();
+    // Small jitter within threshold produces 0 skew.
+    expect(
+      serverClockSkewMs(
+        new Response(null, { headers: { date: new Date(now).toUTCString() } }),
+        now,
+        now + 100,
+      ),
+    ).toBe(0);
+    // Missing Date header produces 0 skew.
+    expect(serverClockSkewMs(new Response(null), now, now)).toBe(0);
+    expect(adjustExpiryForClockSkew('not-a-date', 60_000)).toBe('not-a-date');
+
+    // Simulate both client-ahead (+1h) and client-behind (-1h) clock skew.
+    let skewMs = 3_600_000;
+    const ttlMs = 10 * 60_000;
+    let receivedBody: Record<string, unknown> | undefined;
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const serverNow = Date.now() - skewMs;
+        const headers = {
+          'content-type': 'application/json',
+          date: new Date(serverNow).toUTCString(),
+        };
+        const expiresAt = new Date(serverNow + ttlMs).toISOString();
+        if (req.method === 'POST' && url.pathname === routes.invites('p1')) {
+          receivedBody = (await req.json()) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              id: 'inv-1',
+              kind: 'code',
+              role: 'editor',
+              token: 'K7M4PX9R',
+              expiresAt,
+              maxUses: 1,
+              uses: 0,
+            }),
+            { headers },
+          );
+        }
+        if (req.method === 'GET' && url.pathname === routes.invites('p1')) {
+          return new Response(
+            JSON.stringify({
+              invites: [
+                {
+                  id: 'inv-1',
+                  kind: 'code',
+                  role: 'editor',
+                  expiresAt,
+                  maxUses: 1,
+                  uses: 0,
+                },
+              ],
+            }),
+            { headers },
+          );
+        }
+        if (
+          req.method === 'GET' &&
+          url.pathname === routes.invitePreview('K7M4PX9R')
+        ) {
+          return new Response(
+            JSON.stringify({
+              projectName: 'Skewed',
+              role: 'editor',
+              expiresAt,
+            }),
+            { headers },
+          );
+        }
+        if (req.method === 'POST' && url.pathname === routes.passkeyHandoff) {
+          return new Response(
+            JSON.stringify({
+              browserUrl: `http://127.0.0.1:${server.port}/passkey`,
+              expiresAt,
+            }),
+            { headers },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const http = new SyncHttpClient(`http://127.0.0.1:${server.port}`, 'tok');
+      for (const simulatedSkew of [3_600_000, -3_600_000]) {
+        skewMs = simulatedSkew;
+        const before = Date.now();
+        const created = await http.createInvite('p1', {
+          kind: 'code',
+          role: 'editor',
+          maxUses: 1,
+        });
+        expect(receivedBody).toEqual({
+          kind: 'code',
+          role: 'editor',
+          maxUses: 1,
+        });
+        const createdRemaining = Date.parse(created.expiresAt) - before;
+        expect(createdRemaining).toBeGreaterThan(ttlMs - 2_000);
+        expect(createdRemaining).toBeLessThan(ttlMs + 2_000);
+
+        const listed = await http.listInvites('p1');
+        const listedRemaining =
+          Date.parse(listed.invites[0]?.expiresAt ?? '') - Date.now();
+        expect(listedRemaining).toBeGreaterThan(ttlMs - 2_000);
+        expect(listedRemaining).toBeLessThan(ttlMs + 2_000);
+
+        const preview = await http.previewInvite('k7m4-px9r');
+        const previewRemaining = Date.parse(preview.expiresAt) - Date.now();
+        expect(previewRemaining).toBeGreaterThan(ttlMs - 2_000);
+        expect(previewRemaining).toBeLessThan(ttlMs + 2_000);
+
+        const handoff = await http.startPasskeyHandoff('challenge');
+        const handoffRemaining = Date.parse(handoff.expiresAt) - Date.now();
+        expect(handoffRemaining).toBeGreaterThan(ttlMs - 2_000);
+        expect(handoffRemaining).toBeLessThan(ttlMs + 2_000);
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
 });

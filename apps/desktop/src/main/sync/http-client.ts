@@ -34,6 +34,32 @@ import {
 } from '@ziegel-app/sync-protocol';
 
 export const DEFAULT_SYNC_URL = 'https://sync.ziegel.example';
+const CLOCK_SKEW_THRESHOLD_MS = 2_000;
+
+export function serverClockSkewMs(
+  response: Response,
+  sentAt: number,
+  receivedAt: number,
+): number {
+  const header = response.headers.get('date');
+  if (!header) return 0;
+  const serverMs = Date.parse(header);
+  if (!Number.isFinite(serverMs)) return 0;
+  // HTTP Date headers have 1-second resolution (truncated down); compare the
+  // request midpoint against the midpoint of that server second and ignore small jitter.
+  const localMid = Math.round((sentAt + receivedAt) / 2);
+  const skew = localMid - (serverMs + 500);
+  return Math.abs(skew) > CLOCK_SKEW_THRESHOLD_MS ? skew : 0;
+}
+
+export function adjustExpiryForClockSkew(
+  expiresAt: string,
+  skewMs: number,
+): string {
+  if (!skewMs) return expiresAt;
+  const ms = Date.parse(expiresAt);
+  return Number.isFinite(ms) ? new Date(ms + skewMs).toISOString() : expiresAt;
+}
 
 export function normalizeSyncUrl(value: string) {
   const url = new URL(value.trim());
@@ -187,12 +213,13 @@ export class SyncHttpClient {
     return response;
   }
 
-  private async json<T>(
+  private async jsonWithSkew<T>(
     method: string,
     path: string,
     data?: object,
     signal?: AbortSignal,
-  ): Promise<T> {
+  ): Promise<{ data: T; skewMs: number }> {
+    const sentAt = Date.now();
     const response = await this.request(path, {
       method,
       signal,
@@ -201,9 +228,22 @@ export class SyncHttpClient {
         body: JSON.stringify(data),
       }),
     });
-    return response.status === 204
-      ? (undefined as T)
-      : (response.json() as Promise<T>);
+    const receivedAt = Date.now();
+    const skewMs = serverClockSkewMs(response, sentAt, receivedAt);
+    const body =
+      response.status === 204
+        ? (undefined as T)
+        : ((await response.json()) as T);
+    return { data: body, skewMs };
+  }
+
+  private async json<T>(
+    method: string,
+    path: string,
+    data?: object,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return (await this.jsonWithSkew<T>(method, path, data, signal)).data;
   }
 
   requestOtp(email: string) {
@@ -237,10 +277,18 @@ export class SyncHttpClient {
     );
   }
 
-  startPasskeyHandoff(challenge: string) {
-    return this.json<PasskeyHandoffResponse>('POST', routes.passkeyHandoff, {
-      challenge,
-    });
+  async startPasskeyHandoff(
+    challenge: string,
+  ): Promise<PasskeyHandoffResponse> {
+    const { data, skewMs } = await this.jsonWithSkew<PasskeyHandoffResponse>(
+      'POST',
+      routes.passkeyHandoff,
+      { challenge },
+    );
+    return {
+      ...data,
+      expiresAt: adjustExpiryForClockSkew(data.expiresAt, skewMs),
+    };
   }
 
   exchangePasskeyCode(code: string, verifier: string) {
@@ -324,22 +372,47 @@ export class SyncHttpClient {
   leaveProject(id: string) {
     return this.json<void>('POST', routes.leave(id));
   }
-  createInvite(id: string, invite: CreateInviteRequest) {
-    return this.json<CreateInviteResponse>('POST', routes.invites(id), invite);
+  async createInvite(
+    id: string,
+    invite: CreateInviteRequest,
+  ): Promise<CreateInviteResponse> {
+    const { data, skewMs } = await this.jsonWithSkew<CreateInviteResponse>(
+      'POST',
+      routes.invites(id),
+      invite,
+    );
+    return {
+      ...data,
+      expiresAt: adjustExpiryForClockSkew(data.expiresAt, skewMs),
+    };
   }
 
-  listInvites(id: string) {
-    return this.json<ListInvitesResponse>('GET', routes.invites(id));
+  async listInvites(id: string): Promise<ListInvitesResponse> {
+    const { data, skewMs } = await this.jsonWithSkew<ListInvitesResponse>(
+      'GET',
+      routes.invites(id),
+    );
+    if (!skewMs) return data;
+    return {
+      invites: data.invites.map((invite) => ({
+        ...invite,
+        expiresAt: adjustExpiryForClockSkew(invite.expiresAt, skewMs),
+      })),
+    };
   }
   revokeInvite(id: string, inviteId: string) {
     return this.json<void>('DELETE', routes.invite(id, inviteId));
   }
 
-  previewInvite(token: string) {
-    return this.json<InvitePreviewResponse>(
+  async previewInvite(token: string): Promise<InvitePreviewResponse> {
+    const { data, skewMs } = await this.jsonWithSkew<InvitePreviewResponse>(
       'GET',
       routes.invitePreview(parseInviteToken(token, this.endpointUrl)),
     );
+    return {
+      ...data,
+      expiresAt: adjustExpiryForClockSkew(data.expiresAt, skewMs),
+    };
   }
 
   redeemInvite(token: string) {

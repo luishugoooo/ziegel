@@ -111,6 +111,15 @@
     );
   }
 
+  const MAX_SHORT_CODE_MINUTES = Math.floor(INVITE_CODE_TTL_MS / 60_000);
+
+  function shortCodeMinutesLeft(expiresAt: string, now: number) {
+    return Math.min(
+      MAX_SHORT_CODE_MINUTES,
+      Math.max(1, Math.ceil((Date.parse(expiresAt) - now) / 60_000)),
+    );
+  }
+
   async function refreshRemoteLists() {
     if (!account?.user || !status.remoteProjectId) {
       members = [];
@@ -128,6 +137,7 @@
     ]);
     if (!open || account?.user?.id !== userId || status.remoteProjectId !== projectId || status.role !== role) return;
     const now = Date.now();
+    nowTick = now;
     members = memberRes.members;
     invites = inviteRes.invites.filter((invite) => isInviteActive(invite, now));
   }
@@ -160,15 +170,24 @@
   let codeCountdown = $derived(
     `${Math.floor(codeRemainingSec / 60)}:${String(codeRemainingSec % 60).padStart(2, '0')}`,
   );
+  let hasActiveShortCode = $derived(
+    Boolean(activeCode) || invites.some((inv) => inv.kind === 'code'),
+  );
   $effect(() => {
-    if (!open || !activeCode) return;
+    if (!open || !hasActiveShortCode) return;
     nowTick = Date.now();
     const timer = setInterval(() => {
       nowTick = Date.now();
+      let expired = false;
       if (activeCode && activeCode.expiresAt <= nowTick) {
         activeCode = null;
-        void refreshRemoteLists();
+        expired = true;
       }
+      if (invites.some((inv) => !isInviteActive(inv, nowTick))) {
+        invites = invites.filter((inv) => isInviteActive(inv, nowTick));
+        expired = true;
+      }
+      if (expired) void refreshRemoteLists();
     }, 1000);
     return () => clearInterval(timer);
   });
@@ -252,16 +271,18 @@
       kind: 'code',
       role: inviteRole,
       maxUses: 1,
-      expiresAt: new Date(Date.now() + INVITE_CODE_TTL_MS).toISOString(),
     });
     const code = formatInviteCode(result.token);
     await navigator.clipboard.writeText(code);
     if (!open || previewSeq !== seq) return;
     nowTick = Date.now();
+    const parsedExpiry = Date.parse(result.expiresAt);
     activeCode = {
       id: result.id,
       code,
-      expiresAt: Date.parse(result.expiresAt),
+      expiresAt: Number.isFinite(parsedExpiry)
+        ? Math.min(parsedExpiry, nowTick + INVITE_CODE_TTL_MS)
+        : nowTick + INVITE_CODE_TTL_MS,
       role: result.role,
     };
     copiedCode = true;
@@ -464,7 +485,7 @@
               {#each invites as inv (inv.id)}
                 <div class="flex h-7 items-center justify-between gap-2 text-xs">
                   <span class="truncate text-muted-foreground tabular-nums">
-                    {inv.kind === 'code' ? 'Code' : 'Link'} · {inv.role === 'editor' ? 'Editor' : 'Viewer'} · {inv.uses}/{inv.maxUses} uses{#if inv.kind === 'code'} · {Math.max(1, Math.ceil((Date.parse(inv.expiresAt) - nowTick) / 60_000))}m left{/if}
+                    {inv.kind === 'code' ? 'Code' : 'Link'} · {inv.role === 'editor' ? 'Editor' : 'Viewer'} · {inv.uses}/{inv.maxUses} uses{#if inv.kind === 'code'} · {shortCodeMinutesLeft(inv.expiresAt, nowTick)}m left{/if}
                   </span>
                   <Button
                     size="sm"
