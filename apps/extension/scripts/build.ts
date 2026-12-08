@@ -41,6 +41,7 @@ export function createManifest(base: BaseManifest, target: ExtensionTarget) {
       host_permissions: base.host_permissions,
       action: base.action,
       icons: base.icons,
+      incognito: 'not_allowed',
       background: {
         scripts: ['background.js'],
       },
@@ -53,7 +54,11 @@ export function createManifest(base: BaseManifest, target: ExtensionTarget) {
           id: 'connector@ziegel.app',
           strict_min_version: '140.0',
           data_collection_permissions: {
-            required: ['none'],
+            required: [
+              'authenticationInfo',
+              'browsingActivity',
+              'websiteContent',
+            ],
           },
         },
       },

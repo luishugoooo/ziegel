@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Ziegel Connector",
   "description": "Save academic sources and PDFs to Ziegel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "host_permissions": ["http://*/*", "https://*/*"],
   "permissions": ["activeTab", "storage"],
   "action": {

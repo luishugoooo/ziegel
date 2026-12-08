@@ -279,6 +279,7 @@ test('formats connector permission origins for Chromium and Firefox', () => {
 
 test('build produces Chromium and Firefox packages with valid manifests and icons', async () => {
   const app = join(import.meta.dir, '..');
+  const { version } = await Bun.file(join(app, 'package.json')).json();
   const build = Bun.spawnSync(['bun', 'run', 'scripts/build.ts'], { cwd: app });
   expect(build.exitCode, build.stderr.toString()).toBe(0);
 
@@ -286,6 +287,7 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
     const dist = join(app, 'dist', target);
     const manifest = await Bun.file(join(dist, 'manifest.json')).json();
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe(version);
     expect(manifest.host_permissions).toEqual(['http://*/*', 'https://*/*']);
     expect(manifest.optional_host_permissions).toBeUndefined();
 
@@ -296,6 +298,7 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
     if (target === 'firefox') {
       expect(manifest.background.scripts).toEqual(['background.js']);
       expect(manifest.background.service_worker).toBeUndefined();
+      expect(manifest.incognito).toBe('not_allowed');
       expect(manifest.content_security_policy).toEqual({
         extension_pages: "script-src 'self';",
       });
@@ -304,13 +307,18 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
           id: 'connector@ziegel.app',
           strict_min_version: '140.0',
           data_collection_permissions: {
-            required: ['none'],
+            required: [
+              'authenticationInfo',
+              'browsingActivity',
+              'websiteContent',
+            ],
           },
         },
       });
     } else {
       expect(manifest.background.service_worker).toBe('background.js');
       expect(manifest.background.scripts).toBeUndefined();
+      expect(manifest.incognito).toBeUndefined();
       expect(manifest.browser_specific_settings).toBeUndefined();
     }
 
