@@ -1,4 +1,9 @@
-import { StreamLanguage } from '@codemirror/language';
+import {
+  StreamLanguage,
+  type StreamParser,
+  StringStream,
+} from '@codemirror/language';
+import type { Text } from '@codemirror/state';
 
 export const referenceKey =
   /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?/u;
@@ -20,15 +25,48 @@ interface Mode {
   statement?: boolean;
 }
 
-export const typstLanguage = StreamLanguage.define({
-  startState: () => ({
-    modes: [{ kind: 'markup' }] as Mode[],
+interface TypstParserState {
+  modes: Mode[];
+  commentDepth: number;
+  math: boolean;
+  string: boolean;
+  raw: number;
+  emphasis: string[];
+}
+
+const opaqueTypstTokens = new Set([
+  'lineComment',
+  'blockComment',
+  'string',
+  'string.special',
+  'monospace',
+  'url',
+  'escape',
+]);
+
+function createTypstParserState(): TypstParserState {
+  return {
+    modes: [{ kind: 'markup' }],
     commentDepth: 0,
     math: false,
     string: false,
     raw: 0,
-    emphasis: [] as string[],
-  }),
+    emphasis: [],
+  };
+}
+
+function isPlainTypstMarkup(state: TypstParserState) {
+  return (
+    state.modes.at(-1)?.kind === 'markup' &&
+    !state.string &&
+    !state.raw &&
+    !state.math &&
+    !state.commentDepth
+  );
+}
+
+const typstParser: StreamParser<TypstParserState> = {
+  startState: createTypstParserState,
   copyState: (state) => ({
     ...state,
     modes: state.modes.slice(),
@@ -241,4 +279,60 @@ export const typstLanguage = StreamLanguage.define({
   languageData: {
     commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
   },
-});
+};
+
+export const typstLanguage = StreamLanguage.define(typstParser);
+
+/**
+ * Returns true when both `from` and `to` lie at plain Typst markup boundaries
+ * (not in code mode and not inside comments, strings, raw spans, math, URLs, or escapes).
+ */
+export function isTypstMarkupRange(doc: Text, from: number, to: number) {
+  const startLine = doc.lineAt(from).number;
+  const endLine = doc.lineAt(to).number;
+  const state = createTypstParserState();
+  let fromOk: boolean | undefined;
+  let toOk: boolean | undefined;
+
+  for (let lineNumber = 1; lineNumber <= endLine; lineNumber++) {
+    const line = doc.line(lineNumber);
+    const plainState =
+      !state.string && !state.raw && !state.math && !state.commentDepth;
+    state.emphasis = [];
+    if (
+      plainState &&
+      state.modes.at(-1)?.kind === 'code' &&
+      !state.modes.at(-1)?.close
+    ) {
+      state.modes.pop();
+    }
+
+    const fromCol = lineNumber === startLine ? from - line.from : -1;
+    const toCol = lineNumber === endLine ? to - line.from : -1;
+
+    if (fromCol === 0) fromOk = isPlainTypstMarkup(state);
+    if (toCol === 0) toOk = isPlainTypstMarkup(state);
+
+    const stream = new StringStream(line.text, 2, 2);
+    while (!stream.eol()) {
+      stream.start = stream.pos;
+      const token = typstParser.token(stream, state);
+      if (stream.pos === stream.start) stream.next();
+
+      if (fromCol > stream.start && fromCol < stream.pos) {
+        fromOk =
+          !opaqueTypstTokens.has(token ?? '') && isPlainTypstMarkup(state);
+      } else if (fromCol === stream.pos) {
+        fromOk = token !== 'lineComment' && isPlainTypstMarkup(state);
+      }
+
+      if (toCol > stream.start && toCol < stream.pos) {
+        toOk = !opaqueTypstTokens.has(token ?? '') && isPlainTypstMarkup(state);
+      } else if (toCol === stream.pos) {
+        toOk = token !== 'lineComment' && isPlainTypstMarkup(state);
+      }
+    }
+  }
+
+  return Boolean(fromOk && toOk);
+}

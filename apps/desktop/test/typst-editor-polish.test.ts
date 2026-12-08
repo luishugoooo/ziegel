@@ -2,10 +2,18 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nextSnippetField, snippet } from '@codemirror/autocomplete';
+import {
+  closeBrackets,
+  nextSnippetField,
+  snippet,
+} from '@codemirror/autocomplete';
 import { ensureSyntaxTree } from '@codemirror/language';
-import { EditorState, type Transaction } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
+import {
+  EditorSelection,
+  EditorState,
+  type Transaction,
+} from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import {
   escapeTypst,
@@ -21,6 +29,7 @@ import {
   tokenizeTypst,
   typstExtensions,
   unresolvedReference,
+  wrapTypstSelection,
 } from '../src/renderer/src/components/typst/typst-language';
 import {
   callContext,
@@ -251,6 +260,308 @@ describe('Typst syntax and citations', () => {
       { from: 6, to: 7 },
       { from: 9, to: 10 },
     ]);
+  });
+
+  test('wraps selected Typst text with common formatting symbols instead of overwriting it', () => {
+    const applyWrap = (state: EditorState, symbol: string) => {
+      const spec = wrapTypstSelection(state, symbol);
+      expect(spec).not.toBeNull();
+      if (!spec) throw new Error(`Expected wrap spec for ${symbol}`);
+      return state.update(spec).state;
+    };
+
+    for (const [doc, target, symbol, expected] of [
+      ['hello world', 'world', '*', 'hello *world*'],
+      ['hello world', 'world', '_', 'hello _world_'],
+      ['hello world', 'world', '`', 'hello `world`'],
+      ['value x^2 + y here', 'x^2 + y', '$', 'value $x^2 + y$ here'],
+    ] as const) {
+      const from = doc.indexOf(target);
+      const to = from + target.length;
+      const state = EditorState.create({
+        doc,
+        selection: EditorSelection.range(from, to),
+        extensions: typstExtensions,
+      });
+      const next = applyWrap(state, symbol);
+      expect(next.doc.toString()).toBe(expected);
+      expect(next.selection.main).toMatchObject({
+        anchor: from + 1,
+        head: to + 1,
+      });
+      // Pressing the same symbol again toggles the formatting off instead of doubling delimiters.
+      const toggled = applyWrap(next, symbol);
+      expect(toggled.doc.toString()).toBe(doc);
+      expect(toggled.selection.main).toMatchObject({ anchor: from, head: to });
+    }
+
+    // Preserves backwards selection direction and allows nesting styles.
+    let state = EditorState.create({
+      doc: 'hello world',
+      selection: EditorSelection.range(11, 6),
+      extensions: typstExtensions,
+    });
+    state = applyWrap(state, '*');
+    expect(state.doc.toString()).toBe('hello *world*');
+    expect(state.selection.main).toMatchObject({ anchor: 12, head: 7 });
+    state = applyWrap(state, '_');
+    expect(state.doc.toString()).toBe('hello *_world_*');
+    expect(state.selection.main).toMatchObject({ anchor: 13, head: 8 });
+
+    // Falls back to #strong[...] / #emph[...] where shorthand would produce invalid Typst.
+    for (const [doc, target, symbol, expected] of [
+      ['foobar', 'bar', '*', 'foo#strong[bar]'],
+      ['foobar', 'bar', '_', 'foo#emph[bar]'],
+      ['foobar', 'foo', '*', '#strong[foo]bar'],
+      ['a\n\nb', 'a\n\nb', '*', '#strong[a\n\nb]'],
+      ['a\n\nb', 'a\n\nb', '_', '#emph[a\n\nb]'],
+      [
+        'see https://example.com here',
+        'https://example.com',
+        '*',
+        'see #strong[https://example.com] here',
+      ],
+    ] as const) {
+      const from = doc.indexOf(target);
+      const to = from + target.length;
+      const wrapped = applyWrap(
+        EditorState.create({
+          doc,
+          selection: EditorSelection.range(from, to),
+          extensions: typstExtensions,
+        }),
+        symbol,
+      );
+      expect(wrapped.doc.toString()).toBe(expected);
+      expect(applyWrap(wrapped, symbol).doc.toString()).toBe(doc);
+    }
+
+    // Handles raw selections containing backticks and complete wrapped spans cleanly.
+    const backtickDoc = 'use a`b here';
+    const rawWrapped = applyWrap(
+      EditorState.create({
+        doc: backtickDoc,
+        selection: EditorSelection.range(4, 7),
+        extensions: typstExtensions,
+      }),
+      '`',
+    );
+    expect(rawWrapped.doc.toString()).toBe('use #raw("a`b") here');
+    for (const [doc, symbol, expected] of [
+      ['*word*', '*', 'word'],
+      ['`code`', '`', 'code'],
+      ['$x^2 + y$', '$', 'x^2 + y'],
+    ] as const) {
+      const unwrapped = applyWrap(
+        EditorState.create({
+          doc,
+          selection: EditorSelection.range(0, doc.length),
+          extensions: typstExtensions,
+        }),
+        symbol,
+      );
+      expect(unwrapped.doc.toString()).toBe(expected);
+    }
+
+    // Supports multiple selections, including empty primary + secondary selection and mixed prose/opaque selections.
+    const multi = EditorState.create({
+      doc: 'foo and bar',
+      selection: EditorSelection.create([
+        EditorSelection.range(0, 3),
+        EditorSelection.range(8, 11),
+      ]),
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        typstExtensions,
+      ],
+    });
+    const nextMulti = applyWrap(multi, '*');
+    expect(nextMulti.doc.toString()).toBe('*foo* and *bar*');
+    expect(nextMulti.selection.ranges.map((r) => [r.from, r.to])).toEqual([
+      [1, 4],
+      [11, 14],
+    ]);
+
+    const emptyPrimary = EditorState.create({
+      doc: 'one two',
+      selection: EditorSelection.create(
+        [EditorSelection.range(0, 3), EditorSelection.cursor(7)],
+        1,
+      ),
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        typstExtensions,
+      ],
+    });
+    expect(applyWrap(emptyPrimary, '*').doc.toString()).toBe('*one* two*');
+
+    const mixedOpaque = EditorState.create({
+      doc: 'one // two',
+      selection: EditorSelection.create([
+        EditorSelection.range(0, 3),
+        EditorSelection.range(7, 10),
+      ]),
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        typstExtensions,
+      ],
+    });
+    const nextMixed = applyWrap(mixedOpaque, '*');
+    expect(nextMixed.doc.toString()).toBe('*one* // two');
+
+    // Ignores empty selections, non-formatting characters, multi-char input, and read-only buffers.
+    expect(wrapTypstSelection(editor('hello', 5), '*')).toBeNull();
+    expect(
+      wrapTypstSelection(
+        EditorState.create({
+          doc: 'hello',
+          selection: EditorSelection.range(0, 5),
+          extensions: typstExtensions,
+        }),
+        '~',
+      ),
+    ).toBeNull();
+    expect(
+      wrapTypstSelection(
+        EditorState.create({
+          doc: 'hello',
+          selection: EditorSelection.range(0, 5),
+          extensions: typstExtensions,
+        }),
+        '**',
+      ),
+    ).toBeNull();
+    expect(
+      wrapTypstSelection(
+        EditorState.create({
+          doc: 'hello',
+          selection: EditorSelection.range(0, 5),
+          extensions: [EditorState.readOnly.of(true), typstExtensions],
+        }),
+        '*',
+      ),
+    ).toBeNull();
+
+    // Does not wrap in code mode or inside single-line/multiline opaque spans,
+    // but wraps markup content blocks (#foo[abc]) and whole spans in prose.
+    for (const [doc, target] of [
+      ['#let n = 1 + 2', '2'],
+      ['#foo(bar)', 'bar'],
+      ['$ a + b $', '+'],
+      ['// hello world', 'world'],
+      ['`raw code`', 'code'],
+      ['#text("hello world")', 'world'],
+      ['/*\ninterior line\n*/', 'interior line'],
+      ['#let s = "line1\ninterior line\nline3"', 'interior line'],
+      ['```\ninterior line\n```', 'interior line'],
+      ['$\nx + y\n$', 'x + y'],
+    ] as const) {
+      const from = doc.indexOf(target);
+      const opaqueState = EditorState.create({
+        doc,
+        selection: EditorSelection.range(from, from + target.length),
+        extensions: typstExtensions,
+      });
+      expect(wrapTypstSelection(opaqueState, '*')).toBeNull();
+    }
+
+    expect(
+      applyWrap(
+        EditorState.create({
+          doc: '#foo[abc]',
+          selection: EditorSelection.range(5, 8),
+          extensions: typstExtensions,
+        }),
+        '*',
+      ).doc.toString(),
+    ).toBe('#foo[*abc*]');
+
+    const wholeMath = EditorState.create({
+      doc: 'value $x$ here',
+      selection: EditorSelection.range(6, 9),
+      extensions: typstExtensions,
+    });
+    expect(applyWrap(wholeMath, '*').doc.toString()).toBe('value *$x$* here');
+
+    // Wired into typstExtensions inputHandler facet in TypstEditor's extension order with closeBrackets.
+    const runInput = (
+      initial: EditorState,
+      text: string,
+      flags: { composing?: boolean; compositionStarted?: boolean } = {},
+    ) => {
+      const fakeView = {
+        state: initial,
+        composing: Boolean(flags.composing),
+        compositionStarted: Boolean(flags.compositionStarted),
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          fakeView.state = fakeView.state.update(spec).state;
+        },
+      };
+      const { from, to } = initial.selection.main;
+      const handlers = initial.facet(EditorView.inputHandler);
+      const handled = handlers.some((handler) =>
+        handler(fakeView as unknown as EditorView, from, to, text, () =>
+          fakeView.state.update({
+            changes: { from, to, insert: text },
+            selection: { anchor: from + text.length },
+          }),
+        ),
+      );
+      return { handled, state: fakeView.state };
+    };
+
+    const editorExtensions = [
+      EditorState.allowMultipleSelections.of(true),
+      closeBrackets(),
+      typstExtensions,
+    ];
+    const boldRun = runInput(
+      EditorState.create({
+        doc: 'bold',
+        selection: EditorSelection.range(0, 4),
+        extensions: editorExtensions,
+      }),
+      '*',
+    );
+    expect(boldRun.handled).toBe(true);
+    expect(boldRun.state.doc.toString()).toBe('*bold*');
+
+    const bracketRun = runInput(
+      EditorState.create({
+        doc: 'content',
+        selection: EditorSelection.range(0, 7),
+        extensions: editorExtensions,
+      }),
+      '[',
+    );
+    expect(bracketRun.handled).toBe(true);
+    expect(bracketRun.state.doc.toString()).toBe('[content]');
+
+    const emptyPrimaryRun = runInput(
+      EditorState.create({
+        doc: 'one two',
+        selection: EditorSelection.create(
+          [EditorSelection.range(0, 3), EditorSelection.cursor(7)],
+          1,
+        ),
+        extensions: editorExtensions,
+      }),
+      '*',
+    );
+    expect(emptyPrimaryRun.handled).toBe(true);
+    expect(emptyPrimaryRun.state.doc.toString()).toBe('*one* two*');
+
+    const composingRun = runInput(
+      EditorState.create({
+        doc: 'bold',
+        selection: EditorSelection.range(0, 4),
+        extensions: editorExtensions,
+      }),
+      '*',
+      { composing: true },
+    );
+    expect(composingRun.handled).toBe(false);
+    expect(composingRun.state.doc.toString()).toBe('bold');
   });
 });
 
@@ -492,6 +803,27 @@ test.skipIf(!existsSync(bundled))(
       const citation = formatHighlightCitation(source, {
         anchor: { kind: 'pdf', page: 1, rects: [] },
       });
+      const wrappedSamples = [
+        ['hello world', 'world', '*'],
+        ['hello world', 'world', '_'],
+        ['hello world', 'world', '`'],
+        ['value x^2 + y here', 'x^2 + y', '$'],
+        ['foobar', 'bar', '*'],
+        ['foobar', 'bar', '_'],
+        ['a\n\nb', 'a\n\nb', '*'],
+        ['see https://example.com here', 'https://example.com', '*'],
+        ['use a`b here', 'a`b', '`'],
+      ].map(([doc, target, symbol]) => {
+        const from = doc.indexOf(target);
+        const state = EditorState.create({
+          doc,
+          selection: EditorSelection.range(from, from + target.length),
+          extensions: typstExtensions,
+        });
+        const spec = wrapTypstSelection(state, symbol);
+        if (!spec) throw new Error(`Expected wrap spec for ${doc}`);
+        return state.update(spec).state.doc.toString();
+      });
       writeFileSync(
         join(dir, 'main.typ'),
         [
@@ -499,6 +831,7 @@ test.skipIf(!existsSync(bundled))(
           inline,
           block,
           escapeTypst(' = heading\n + item\n - item\n / term'),
+          ...wrappedSamples,
           ...excerpts,
           ...noteExcerpts(mathMarkdown).map(({ insertion }) => insertion),
           '#bibliography("refs.bib")',

@@ -1,14 +1,16 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
+  EditorSelection,
   type EditorState,
   type Extension,
   StateEffect,
   StateField,
+  type TransactionSpec,
 } from '@codemirror/state';
 import {
   Decoration,
   type DecorationSet,
-  type EditorView,
+  EditorView,
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
@@ -16,10 +18,12 @@ import type { SourceItem, TypstDiagnostic } from '@ziegel/shared';
 import { authorSortKey } from '@ziegel/shared';
 
 import {
+  isTypstMarkupRange,
   referenceKey,
   typstLanguage,
   wordCharacter,
 } from '../../../../shared/typst-syntax';
+import { escapeTypstString } from './typst-template';
 
 export { typstLanguage };
 
@@ -198,10 +202,224 @@ const decorations = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
+type TypstWrapSymbol = '*' | '_' | '`' | '$';
+
+function isTypstWrapSymbol(text: string): text is TypstWrapSymbol {
+  return text === '*' || text === '_' || text === '`' || text === '$';
+}
+
+const bareUrlEnd = /(?:^|[\s([{"'<>])(?:https?|ftp):\/\/[^\s[\]<>"]+$/i;
+
+function selectPreservingDirection(
+  anchor: number,
+  head: number,
+  from: number,
+  to: number,
+) {
+  return anchor <= head
+    ? EditorSelection.range(from, to)
+    : EditorSelection.range(to, from);
+}
+
+function unwrapSurrounding(
+  state: EditorState,
+  from: number,
+  to: number,
+  open: string,
+  close: string,
+) {
+  if (from < open.length || to + close.length > state.doc.length) return false;
+  if (
+    state.sliceDoc(from - open.length, from) !== open ||
+    state.sliceDoc(to, to + close.length) !== close
+  ) {
+    return false;
+  }
+  return isTypstMarkupRange(state.doc, from - open.length, to + close.length);
+}
+
+export function wrapTypstSelection(
+  state: EditorState,
+  text: string,
+): TransactionSpec | null {
+  if (state.readOnly || text.length !== 1 || !isTypstWrapSymbol(text)) {
+    return null;
+  }
+  if (state.selection.ranges.every((range) => range.empty)) return null;
+
+  let handled = false;
+  const changes = state.changeByRange((range) => {
+    if (range.empty) {
+      return {
+        changes: { from: range.from, to: range.to, insert: text },
+        range: EditorSelection.cursor(range.from + text.length),
+      };
+    }
+
+    const { from, to, anchor, head } = range;
+    const selected = state.sliceDoc(from, to);
+
+    // 1. Toggle off when immediately surrounded by the same formatting delimiter.
+    const wrapperPairs: readonly [string, string][] =
+      text === '*'
+        ? [
+            ['*', '*'],
+            ['#strong[', ']'],
+          ]
+        : text === '_'
+          ? [
+              ['_', '_'],
+              ['#emph[', ']'],
+            ]
+          : [[text, text]];
+
+    for (const [open, close] of wrapperPairs) {
+      const doubledBacktick =
+        text === '`' &&
+        (state.sliceDoc(Math.max(0, from - 2), from) === '``' ||
+          state.sliceDoc(to, Math.min(state.doc.length, to + 2)) === '``');
+      if (
+        !doubledBacktick &&
+        (text !== '`' || !selected.includes('`')) &&
+        (text !== '$' || !selected.includes('$')) &&
+        unwrapSurrounding(state, from, to, open, close)
+      ) {
+        handled = true;
+        return {
+          changes: [
+            { from: from - open.length, to: from, insert: '' },
+            { from: to, to: to + close.length, insert: '' },
+          ],
+          range: selectPreservingDirection(
+            anchor,
+            head,
+            from - open.length,
+            to - open.length,
+          ),
+        };
+      }
+    }
+
+    // 2. Only wrap when both endpoints lie in plain Typst markup (not code or opaque spans).
+    // Allow raw-wrapping a selection starting in plain markup when it contains an unclosed backtick.
+    const canWrap =
+      isTypstMarkupRange(state.doc, from, to) ||
+      (text === '`' &&
+        selected.includes('`') &&
+        isTypstMarkupRange(state.doc, from, from));
+    if (!canWrap) {
+      return { range };
+    }
+
+    // 3. Toggle off when the selection itself is a complete wrapped span of the same symbol.
+    if (
+      selected.length > 2 &&
+      selected.startsWith(text) &&
+      selected.endsWith(text) &&
+      !selected.slice(1, -1).includes(text)
+    ) {
+      handled = true;
+      return {
+        changes: [
+          { from, to: from + 1, insert: '' },
+          { from: to - 1, to, insert: '' },
+        ],
+        range: selectPreservingDirection(anchor, head, from, to - 2),
+      };
+    }
+
+    // 4. Apply symbol-specific Typst wrapping.
+    if (text === '`') {
+      handled = true;
+      if (selected.includes('`')) {
+        const escaped = escapeTypstString(selected);
+        const prefix = '#raw("';
+        const insert = `${prefix}${escaped}")`;
+        return {
+          changes: { from, to, insert },
+          range: selectPreservingDirection(
+            anchor,
+            head,
+            from + prefix.length,
+            from + prefix.length + escaped.length,
+          ),
+        };
+      }
+      return {
+        changes: [
+          { from, insert: '`' },
+          { from: to, insert: '`' },
+        ],
+        range: selectPreservingDirection(anchor, head, from + 1, to + 1),
+      };
+    }
+
+    if (text === '$') {
+      handled = true;
+      return {
+        changes: [
+          { from, insert: '$' },
+          { from: to, insert: '$' },
+        ],
+        range: selectPreservingDirection(anchor, head, from + 1, to + 1),
+      };
+    }
+
+    // Bold (*) and emphasis (_): fall back to #strong[...] / #emph[...] where shorthand would fail.
+    const beforeChar = state.sliceDoc(Math.max(0, from - 1), from);
+    const afterChar = state.sliceDoc(to, Math.min(state.doc.length, to + 1));
+    const needsFunctionForm =
+      wordCharacter.test(beforeChar) ||
+      wordCharacter.test(afterChar) ||
+      /\n[ \t]*\n/.test(selected) ||
+      bareUrlEnd.test(selected);
+    const open = needsFunctionForm
+      ? text === '*'
+        ? '#strong['
+        : '#emph['
+      : text;
+    const close = needsFunctionForm ? ']' : text;
+
+    handled = true;
+    return {
+      changes: [
+        { from, insert: open },
+        { from: to, insert: close },
+      ],
+      range: selectPreservingDirection(
+        anchor,
+        head,
+        from + open.length,
+        to + open.length,
+      ),
+    };
+  });
+
+  if (!handled) return null;
+  return {
+    ...changes,
+    scrollIntoView: true,
+    userEvent: 'input.type',
+  };
+}
+
+export const typstAutoWrapSelection = EditorView.inputHandler.of(
+  (view, from, to, text) => {
+    if (view.composing || view.compositionStarted) return false;
+    const sel = view.state.selection.main;
+    if (from !== sel.from || to !== sel.to) return false;
+    const spec = wrapTypstSelection(view.state, text);
+    if (!spec) return false;
+    view.dispatch(spec);
+    return true;
+  },
+);
+
 export const typstExtensions: Extension = [
   typstLanguage,
   typstContext,
   decorations,
+  typstAutoWrapSelection,
 ];
 
 export function unresolvedReference(
