@@ -16,11 +16,11 @@
     "test": "bun test",
     "setup:tinymist": "bun scripts/setup-tinymist.ts",
     "generate:icons": "bun scripts/generate-icons.ts",
-    "package": "bun run generate:icons && bun run build && electron-builder --publish never",
-    "package:mac": "bun run generate:icons && bun run build && electron-builder --mac --publish never",
-    "package:linux": "bun run generate:icons && bun run build && electron-builder --linux --publish never",
-    "package:win": "bun run generate:icons && bun run build && electron-builder --win --publish never",
-    "package:dir": "bun run generate:icons && bun run build && electron-builder --dir --publish never"
+    "package": "bun scripts/package.ts",
+    "package:mac": "bun scripts/package.ts --mac",
+    "package:linux": "bun scripts/package.ts --linux",
+    "package:win": "bun scripts/package.ts --win",
+    "package:dir": "bun scripts/package.ts --dir"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6",

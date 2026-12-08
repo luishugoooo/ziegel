@@ -35,6 +35,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   # For signed releases, pass -c.mac.notarize=true with APPLE_ID,
   # APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID in the environment.
+  # For local macOS ad-hoc signing, pass --ad-hoc to the desktop package script.
   notarize: false
   target:
     - target: dmg
