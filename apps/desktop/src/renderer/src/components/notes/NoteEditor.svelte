@@ -773,7 +773,18 @@
     text-decoration-color: var(--ziegel-link);
   }
 
-  /* Lists & interactive task checkboxes */
+  /* Lists, tabs & interactive task checkboxes */
+  .note-editor:not(.note-source-mode) :global(.cm-line) {
+    tab-size: 1.75em;
+  }
+  .note-editor:not(.note-source-mode) :global(.cm-line.note-codeblock-line),
+  .note-editor:not(.note-source-mode) :global(.cm-line.note-table-source) {
+    tab-size: 4;
+  }
+  .note-editor :global(.cm-line.note-list-item) {
+    padding-inline-start: calc(var(--note-bq-indent, 0px) + var(--note-list-pad, 0em));
+    text-indent: var(--note-list-hang, 0em);
+  }
   .note-editor :global(.note-bullet) {
     display: inline-block;
     width: 0.75em;
@@ -825,13 +836,14 @@
 
   /* Blockquotes */
   .note-editor :global(.cm-line.note-blockquote) {
+    --note-bq-indent: 14px;
     border-left: 2px solid var(--border);
-    padding-left: 14px;
+    padding-inline-start: calc(var(--note-bq-indent) + var(--note-list-pad, 0em));
     color: var(--muted-foreground);
   }
   .note-editor :global(.cm-line.note-blockquote-nested) {
+    --note-bq-indent: 20px;
     border-left-width: 3px;
-    padding-left: 20px;
   }
 
   /* Horizontal rule */

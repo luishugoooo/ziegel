@@ -105,6 +105,7 @@ function collectDecorations(set: DecorationSet) {
     to: number;
     kind: 'replace' | 'mark' | 'line' | 'widget';
     className?: string;
+    style?: string;
     widgetName?: string;
     block?: boolean;
   }[] = [];
@@ -112,7 +113,7 @@ function collectDecorations(set: DecorationSet) {
   while (cursor.value) {
     const spec = cursor.value.spec as {
       class?: string;
-      attributes?: { class?: string };
+      attributes?: { class?: string; style?: string };
       widget?: { constructor?: { name?: string } };
       block?: boolean;
     };
@@ -136,6 +137,7 @@ function collectDecorations(set: DecorationSet) {
             ? 'replace'
             : 'mark',
       className: spec.class ?? spec.attributes?.class,
+      style: spec.attributes?.style,
       widgetName: spec.widget?.constructor?.name,
       block: spec.block,
     });
@@ -608,6 +610,104 @@ describe('Obsidian-style Live Preview decorations', () => {
       const cursor = getSearchQuery(state).getCursor(state);
       expect(cursor.next().done).toBe(livePreview);
     }
+  });
+
+  it('applies stronger list and tab indentation in Live Preview only', () => {
+    const doc = [
+      '- Top bullet',
+      '  continuation line',
+      '  - Nested two spaces',
+      '    - Nested four spaces',
+      '\t- Nested tab',
+      '- [ ] Top task',
+      '  - [x] Nested task',
+      '> - Quoted top',
+      '>   - Quoted nested',
+      'Footer',
+    ].join('\n');
+
+    const awayState = createNoteState(doc, doc.length, true);
+    const awayDecos = collectDecorations(testDecorations(awayState));
+    const listLineByLine = (lineNumber: number) => {
+      const line = awayState.doc.line(lineNumber);
+      return awayDecos.find(
+        (d) =>
+          d.kind === 'line' &&
+          d.from === line.from &&
+          d.className === 'note-list-item',
+      );
+    };
+
+    expect(listLineByLine(1)?.style).toBe(
+      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+    );
+    expect(listLineByLine(2)?.style).toBe(
+      '--note-list-pad: 1.25em; --note-list-hang: -0.5em;',
+    );
+    expect(listLineByLine(3)?.style).toBe(
+      '--note-list-pad: 3em; --note-list-hang: -1.5em;',
+    );
+    expect(listLineByLine(4)?.style).toBe(
+      '--note-list-pad: 4.75em; --note-list-hang: -2em;',
+    );
+    // Tab-indented bullet aligns identically to 2-space nested bullet when cursor is away
+    expect(listLineByLine(5)?.style).toBe(
+      '--note-list-pad: 3em; --note-list-hang: -1em;',
+    );
+    const tabLine = awayState.doc.line(5);
+    expect(
+      awayDecos.some(
+        (d) =>
+          d.kind === 'replace' &&
+          d.from === tabLine.from &&
+          d.to === tabLine.from + 1,
+      ),
+    ).toBe(true);
+    // Task items account for checkbox width
+    expect(listLineByLine(6)?.style).toBe(
+      '--note-list-pad: 1.7em; --note-list-hang: -1.45em;',
+    );
+    expect(listLineByLine(7)?.style).toBe(
+      '--note-list-pad: 3.45em; --note-list-hang: -1.95em;',
+    );
+    // Quoted lists ignore the "> " prefix when measuring list indentation
+    expect(listLineByLine(8)?.style).toBe(
+      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+    );
+    expect(listLineByLine(9)?.style).toBe(
+      '--note-list-pad: 3em; --note-list-hang: -1.5em;',
+    );
+
+    // Moving cursor onto the leading tab reveals the tab with non-negative hang
+    const onTabState = awayState.update({
+      selection: EditorSelection.cursor(tabLine.from),
+    }).state;
+    const onTabDecos = collectDecorations(testDecorations(onTabState));
+    expect(
+      onTabDecos.some(
+        (d) =>
+          d.kind === 'replace' &&
+          d.from === tabLine.from &&
+          d.to === tabLine.from + 1,
+      ),
+    ).toBe(false);
+    expect(
+      onTabDecos.find(
+        (d) =>
+          d.kind === 'line' &&
+          d.from === tabLine.from &&
+          d.className === 'note-list-item',
+      )?.style,
+    ).toBe('--note-list-pad: 0.25em; --note-list-hang: 0em;');
+
+    // Source mode does not add list-item line decorations or replace leading tabs
+    const sourceDecos = collectDecorations(
+      testDecorations(createNoteState(doc, doc.length, false)),
+    );
+    expect(sourceDecos.some((d) => d.className === 'note-list-item')).toBe(
+      false,
+    );
+    expect(sourceDecos.filter((d) => d.kind === 'replace')).toHaveLength(0);
   });
 });
 

@@ -47,6 +47,44 @@ import {
 } from './note-markdown';
 import { renderNoteMath } from './note-math';
 
+const LIST_BASE_EM = 0.25;
+const LIST_STEP_EM = 1.75;
+const LIST_SPACE_EM = 0.25;
+const LIST_MAX_LEVEL = 8;
+const BLOCKQUOTE_PREFIX = /^(?: {0,3}> ?)+/;
+
+interface ListLineDecoration {
+  pad: number;
+  hang: number;
+  hideIndent?: Interval;
+}
+
+function measureListIndent(indent: string) {
+  let spaces = 0;
+  let tabs = 0;
+  for (let i = 0; i < indent.length; i++) {
+    const ch = indent[i];
+    if (ch === '\t') tabs++;
+    else if (ch === ' ') spaces++;
+  }
+  return {
+    spaces,
+    tabs,
+    level: Math.min(tabs + spaces / 2, LIST_MAX_LEVEL),
+  };
+}
+
+function listMarkerEm(markText: string, isTask: boolean, isBullet: boolean) {
+  if (isTask) return 1.45;
+  if (isBullet) return 1;
+  return Math.max(1.05, (markText.length - 1) * 0.5 + 0.55);
+}
+
+function formatEm(value: number) {
+  const rounded = Math.round(value * 1000) / 1000;
+  return `${rounded === 0 ? 0 : rounded}em`;
+}
+
 class BulletWidget extends WidgetType {
   eq() {
     return true;
@@ -670,6 +708,7 @@ function decorateInline(
 
   // 3. Markdown AST Live Preview & Syntax Styling
   const blockquoteLines = new Map<number, number>();
+  const listLines = new Map<number, ListLineDecoration>();
 
   tree.iterate({
     from,
@@ -962,6 +1001,102 @@ function decorateInline(
         const line = state.doc.lineAt(listMark.from);
         const task = node.node.getChild('Task');
         const taskMarker = task?.getChild('TaskMarker');
+        const markText = state.sliceDoc(listMark.from, listMark.to);
+        const isBullet =
+          markText === '-' || markText === '*' || markText === '+';
+
+        if (live) {
+          const linePrefix = state.sliceDoc(line.from, listMark.from);
+          const quotePrefix =
+            BLOCKQUOTE_PREFIX.exec(linePrefix)?.[0].length ?? 0;
+          const indentFrom = line.from + quotePrefix;
+          const indentTo = listMark.from;
+          const { spaces, tabs, level } = measureListIndent(
+            linePrefix.slice(quotePrefix),
+          );
+          const markerWidth = listMarkerEm(
+            markText,
+            Boolean(taskMarker),
+            isBullet,
+          );
+          const markerStart = LIST_BASE_EM + level * LIST_STEP_EM;
+          const textStart = markerStart + markerWidth;
+
+          if (line.number >= firstLine && line.number <= lastLine) {
+            if (tabs > 0) {
+              if (!selectionTouchesRange(state, indentFrom, indentTo)) {
+                listLines.set(line.number, {
+                  pad: textStart,
+                  hang: -markerWidth,
+                  hideIndent: { from: indentFrom, to: indentTo },
+                });
+              } else {
+                listLines.set(line.number, {
+                  pad:
+                    LIST_BASE_EM + spaces * (LIST_STEP_EM / 2 - LIST_SPACE_EM),
+                  hang: 0,
+                });
+              }
+            } else {
+              const rawLeading = spaces * LIST_SPACE_EM;
+              const firstLineStart = Math.max(
+                LIST_BASE_EM,
+                markerStart - rawLeading,
+              );
+              listLines.set(line.number, {
+                pad: firstLineStart + rawLeading + markerWidth,
+                hang: -(rawLeading + markerWidth),
+              });
+            }
+          }
+
+          const bodyNodes = task
+            ? [task, ...node.node.getChildren('Paragraph')]
+            : node.node.getChildren('Paragraph');
+          for (const bodyNode of bodyNodes) {
+            const startLn = Math.max(
+              state.doc.lineAt(bodyNode.from).number,
+              firstLine,
+            );
+            const endLn = Math.min(
+              state.doc.lineAt(bodyNode.to).number,
+              lastLine,
+            );
+            for (let ln = startLn; ln <= endLn; ln++) {
+              if (ln === line.number) continue;
+              const contLine = state.doc.line(ln);
+              const contQuotePrefix =
+                BLOCKQUOTE_PREFIX.exec(contLine.text)?.[0].length ?? 0;
+              const contIndent =
+                /^[ \t]*/.exec(contLine.text.slice(contQuotePrefix))?.[0] ?? '';
+              const contFrom = contLine.from + contQuotePrefix;
+              const contTo = contFrom + contIndent.length;
+              const { spaces: contSpaces, tabs: contTabs } =
+                measureListIndent(contIndent);
+              if (contTabs > 0) {
+                if (!selectionTouchesRange(state, contFrom, contTo)) {
+                  listLines.set(ln, {
+                    pad: textStart,
+                    hang: 0,
+                    hideIndent: { from: contFrom, to: contTo },
+                  });
+                } else {
+                  listLines.set(ln, { pad: LIST_BASE_EM, hang: 0 });
+                }
+              } else {
+                const rawLeading = contSpaces * LIST_SPACE_EM;
+                const firstLineStart = Math.max(
+                  LIST_BASE_EM,
+                  textStart - rawLeading,
+                );
+                listLines.set(ln, {
+                  pad: firstLineStart + rawLeading,
+                  hang: -rawLeading,
+                });
+              }
+            }
+          }
+        }
 
         if (taskMarker) {
           const markerText = state.sliceDoc(taskMarker.from, taskMarker.to);
@@ -993,9 +1128,6 @@ function decorateInline(
           return true;
         }
 
-        const markText = state.sliceDoc(listMark.from, listMark.to);
-        const isBullet =
-          markText === '-' || markText === '*' || markText === '+';
         if (isBullet) {
           const active =
             !live ||
@@ -1198,6 +1330,23 @@ function decorateInline(
       Decoration.line({
         attributes: {
           class: `note-blockquote${depth > 1 ? ' note-blockquote-nested' : ''}`,
+        },
+      }).range(line.from),
+    );
+  }
+
+  // Apply collected list indentation line decorations once per line
+  for (const [lineNumber, { pad, hang, hideIndent }] of listLines) {
+    const line = state.doc.line(lineNumber);
+    if (line.from < line.to && insideReplaced(line.from, line.to)) continue;
+    if (hideIndent) {
+      addReplace(hideIndent.from, hideIndent.to, {});
+    }
+    decorations.push(
+      Decoration.line({
+        attributes: {
+          class: 'note-list-item',
+          style: `--note-list-pad: ${formatEm(pad)}; --note-list-hang: ${formatEm(hang)};`,
         },
       }).range(line.from),
     );
