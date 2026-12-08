@@ -20,6 +20,7 @@
     "build:extension": "bun run --cwd apps/extension build",
     "build:extension:chromium": "bun run --cwd apps/extension build:chromium",
     "build:extension:firefox": "bun run --cwd apps/extension build:firefox",
+    "package:extension:firefox:source": "bun run apps/extension/scripts/package-source.ts",
     "lint": "biome lint . --error-on-warnings",
     "format": "biome format --write .",
     "check": "biome check . --error-on-warnings",

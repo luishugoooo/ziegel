@@ -15,6 +15,21 @@
 
 TODO
 
+## Rebuild the Firefox extension
+
+The Firefox release was built on Debian 13 (x86-64) with Bun 1.4.4. Install that version with `npm install -g bun@1.4.4` or follow the [Bun installation guide](https://bun.com/docs/installation) for a specific version.
+
+From the extracted source bundle or the repository root, run:
+
+```sh
+bun install --filter @ziegel/extension --frozen-lockfile --ignore-scripts
+bun run build:extension:firefox
+```
+
+The build writes the extension files to `apps/extension/dist/firefox/`.
+
+From a Git checkout, `bun run package:extension:firefox:source` packages the source at `HEAD`. It writes `ziegel-connector-<version>-firefox-source.zip` under `release/ziegel-connector-<version>/`.
+
 ## What is Ziegel Sync?
 
 Ziegel will always be free, local-first and never requires you to sign up for an account. Ziegel Sync is an optional service that enables online synchronization and collaboration for your projects. In particular, Sync offers:
@@ -26,4 +41,4 @@ Ziegel will always be free, local-first and never requires you to sign up for an
 
 ### Git vs. Ziegel Sync
 
-You can always use Git and GitHub to backup, manage and share your projects. Ziegel Sync is designed to be the easiest way to synchronize your work automatically and the best way to work together collaboratively on Ziegel projects. You can also use both together: Ziegel is designed to facilitate that workflow in case you need it! 
+You can always use Git and GitHub to backup, manage and share your projects. Ziegel Sync is designed to be the easiest way to synchronize your work automatically and the best way to work together collaboratively on Ziegel projects. You can also use both together: Ziegel is designed to facilitate that workflow in case you need it!
