@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'electron-vite';
+import { katexWoff2OnlyPlugin } from './scripts/katex-woff2-plugin';
 
 // The workspace consumes protocol source. The published package ships compiled JS.
 const protocolSource = fileURLToPath(
@@ -37,7 +38,7 @@ export default defineConfig({
   },
   renderer: {
     resolve,
-    plugins: [tailwindcss(), svelte()],
+    plugins: [katexWoff2OnlyPlugin(), tailwindcss(), svelte()],
     build: {
       // Timing advisories depend on the machine's load during the build.
       rolldownOptions: { checks: { bundlerTimings: false } },

@@ -3,6 +3,7 @@
   import { ChevronLeft, ChevronRight, Globe, Minus, Plus } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { computeSnapshotScrollMetrics, type AutoReadSample } from '../../lib/auto-read';
+  import { collectReaderFontFaceCss } from '../../lib/reader-fonts';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
@@ -132,12 +133,17 @@
       link: token('--ziegel-link'),
       selection: token('--ziegel-selection'),
       ring: token('--ring'),
+      serif: token('--font-serif') || 'serif',
+      sans: token('--font-sans') || 'sans-serif',
+      mono: token('--font-mono') || 'monospace',
     };
+    const fontFaces = collectReaderFontFaceCss(document);
     const markStyles = colors.map((color) => {
       const fill = `color-mix(in oklch, ${token(`--hl-${color}`)} 38%, transparent)`;
       return `mark[data-ziegel-color="${color}"] { background: ${fill} !important; }`;
     }).join('\n');
     stylesheet.textContent = `
+      ${fontFaces}
       :root {
         color-scheme: ${mode === 'night' ? 'dark' : 'light'};
         background: ${p.paper} !important;
@@ -151,7 +157,7 @@
         padding: 2.25rem clamp(1.25rem, 5vw, 3rem) 5rem !important;
         background: ${p.paper} !important;
         color: ${p.ink} !important;
-        font-family: "Source Serif 4 Variable", "Source Serif 4", "Iowan Old Style", Charter, Georgia, serif !important;
+        font-family: ${p.serif} !important;
         font-size: 1.0625rem !important;
         line-height: 1.7 !important;
         overflow-wrap: break-word;
@@ -186,7 +192,7 @@
       }
       body.ziegel-article .ziegel-article-kicker {
         margin: 0 0 0.5rem;
-        font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+        font-family: ${p.sans};
         font-size: 0.78rem;
         font-weight: 500;
         letter-spacing: 0.01em;
@@ -194,7 +200,7 @@
       }
       body.ziegel-article .ziegel-article-header h1 {
         margin: 0 0 0.65rem;
-        font-family: "Source Serif 4 Variable", "Source Serif 4", "Iowan Old Style", Charter, Georgia, serif;
+        font-family: ${p.serif};
         font-size: 1.95rem;
         font-weight: 600;
         line-height: 1.22;
@@ -209,7 +215,7 @@
       }
       body.ziegel-article .ziegel-article-meta {
         margin: 0;
-        font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+        font-family: ${p.sans};
         font-size: 0.8rem;
         line-height: 1.45;
         color: ${p.muted};
@@ -218,7 +224,7 @@
       body.ziegel-article h2,
       body.ziegel-article h3,
       body.ziegel-article h4 {
-        font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+        font-family: ${p.sans};
         font-weight: 600;
         line-height: 1.3;
         letter-spacing: -0.01em;
@@ -227,7 +233,7 @@
         margin-bottom: 0.55em;
       }
       body.ziegel-article .ziegel-article-header h1 {
-        font-family: "Source Serif 4 Variable", "Source Serif 4", "Iowan Old Style", Charter, Georgia, serif;
+        font-family: ${p.serif};
         margin-top: 0;
       }
       body.ziegel-article h2 { font-size: 1.3rem; }
@@ -258,7 +264,7 @@
       }
       body.ziegel-article figcaption {
         margin-top: 0.55em;
-        font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+        font-family: ${p.sans};
         font-size: 0.82rem;
         line-height: 1.45;
         color: ${p.muted};
@@ -269,12 +275,12 @@
         border-radius: 6px;
         background: ${p.surface};
         border: 1px solid ${p.border};
-        font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-family: ${p.mono};
         font-size: 0.84rem;
         line-height: 1.55;
       }
       body.ziegel-article code {
-        font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-family: ${p.mono};
         font-size: 0.86em;
       }
       body.ziegel-article :not(pre) > code {
@@ -305,7 +311,7 @@
       }
       body.ziegel-article th {
         background: ${p.surface};
-        font-family: "Inter Variable", "Inter", system-ui, -apple-system, sans-serif;
+        font-family: ${p.sans};
         font-weight: 600;
         font-size: 0.84rem;
       }

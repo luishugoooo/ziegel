@@ -33,9 +33,7 @@ export function readGraphPalette(element: HTMLElement): GraphPalette {
     primary: read('--primary', '#a74430'),
     info: read('--ziegel-info', '#4f6d9a'),
     secondary: read('--secondary', '#ede6dc'),
-    fontSans:
-      style.fontFamily ||
-      "'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif",
+    fontSans: read('--font-sans', style.fontFamily || 'sans-serif'),
   };
 }
 

@@ -36,7 +36,7 @@ interface EpubLink {
 }
 
 const csp =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
 const tags = (names: string) => new Set(names.split(' '));
 const semantic = tags(
   'article section main header footer nav aside address div span p h1 h2 h3 h4 h5 h6 blockquote pre code kbd samp var em strong b i u s del ins mark small sub sup abbr cite q dfn time br wbr hr ul ol li dl dt dd table thead tbody tfoot tr th td caption colgroup col figure figcaption img picture source a details summary ruby rt rp bdi bdo',

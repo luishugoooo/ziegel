@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
+import { katexWoff2OnlyPlugin } from './scripts/katex-woff2-plugin';
 
 const desktopDir = import.meta.dirname;
 const bootstrapPath = resolve(desktopDir, 'src/ui-harness/bootstrap.ts');
@@ -72,6 +73,7 @@ function ziegelUiHarnessPlugin(): Plugin {
 export default defineConfig({
   root: resolve(desktopDir, 'src/renderer'),
   plugins: [
+    katexWoff2OnlyPlugin(),
     tailwindcss(),
     svelte({ configFile: resolve(desktopDir, 'svelte.config.js') }),
     ziegelUiHarnessPlugin(),
