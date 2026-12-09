@@ -38,6 +38,10 @@ import {
 import {
   citations,
   getSourceLookups,
+  isLongMarkdownArrow,
+  markdownArrowPattern,
+  markdownArrows,
+  matchArrowListLine,
   type NotePageLabels,
   pageLabel,
   pageLinks,
@@ -97,6 +101,147 @@ class BulletWidget extends WidgetType {
     bullet.textContent = '•';
     return bullet;
   }
+}
+
+class ArrowWidget extends WidgetType {
+  constructor(
+    readonly glyph: string,
+    readonly role: 'inline' | 'list' = 'inline',
+    readonly long = false,
+  ) {
+    super();
+  }
+
+  eq(widget: ArrowWidget) {
+    return (
+      widget.glyph === this.glyph &&
+      widget.role === this.role &&
+      widget.long === this.long
+    );
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+
+  toDOM() {
+    const arrow = document.createElement('span');
+    arrow.className =
+      this.role === 'list'
+        ? this.long
+          ? 'note-arrow note-list-arrow note-list-arrow-long'
+          : 'note-arrow note-list-arrow'
+        : 'note-arrow';
+    arrow.textContent = this.glyph;
+    return arrow;
+  }
+}
+
+const NON_ARROW_NODES =
+  /^(?:FencedCode|CodeBlock|InlineCode|CodeText|HTMLBlock|HTMLTag|Comment|CommentBlock|Autolink|URL|LinkReference|LinkTitle|Image|Escape|TableDelimiter|HeaderMark|ListMark|QuoteMark|CodeMark|EmphasisMark|StrikethroughMark|LinkMark|TaskMarker)$/;
+
+function inNonArrowMarkdown(
+  tree: ReturnType<typeof syntaxTree>,
+  from: number,
+  to: number,
+) {
+  for (let pos = from; pos < to; pos++) {
+    for (
+      let node = tree.resolveInner(pos, 1);
+      node.parent;
+      node = node.parent
+    ) {
+      if (
+        NON_ARROW_NODES.test(node.name) ||
+        node.name === inlineMathNode ||
+        node.name === displayMathNode
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function enclosingParagraph(tree: ReturnType<typeof syntaxTree>, pos: number) {
+  for (let node = tree.resolveInner(pos, 1); node.parent; node = node.parent) {
+    if (node.name === 'Paragraph') return node;
+    if (
+      NON_ARROW_NODES.test(node.name) ||
+      node.name === inlineMathNode ||
+      node.name === displayMathNode ||
+      node.name === 'Table'
+    ) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function buildListItemLineDecoration(
+  state: EditorState,
+  indent: string,
+  indentFrom: number,
+  indentTo: number,
+  markerWidth: number,
+): { decoration: ListLineDecoration; textStart: number } {
+  const { spaces, tabs, level } = measureListIndent(indent);
+  const markerStart = LIST_BASE_EM + level * LIST_STEP_EM;
+  const textStart = markerStart + markerWidth;
+  if (tabs > 0) {
+    if (!selectionTouchesRange(state, indentFrom, indentTo)) {
+      return {
+        decoration: {
+          pad: textStart,
+          hang: -markerWidth,
+          hideIndent: { from: indentFrom, to: indentTo },
+        },
+        textStart,
+      };
+    }
+    return {
+      decoration: {
+        pad: LIST_BASE_EM + spaces * (LIST_STEP_EM / 2 - LIST_SPACE_EM),
+        hang: 0,
+      },
+      textStart,
+    };
+  }
+  const rawLeading = spaces * LIST_SPACE_EM;
+  const firstLineStart = Math.max(LIST_BASE_EM, markerStart - rawLeading);
+  return {
+    decoration: {
+      pad: firstLineStart + rawLeading + markerWidth,
+      hang: -(rawLeading + markerWidth),
+    },
+    textStart,
+  };
+}
+
+function buildListContinuationLineDecoration(
+  state: EditorState,
+  indent: string,
+  indentFrom: number,
+  indentTo: number,
+  textStart: number,
+): ListLineDecoration {
+  const { spaces, tabs } = measureListIndent(indent);
+  if (tabs > 0) {
+    if (!selectionTouchesRange(state, indentFrom, indentTo)) {
+      return {
+        pad: textStart,
+        hang: 0,
+        hideIndent: { from: indentFrom, to: indentTo },
+      };
+    }
+    return { pad: LIST_BASE_EM, hang: 0 };
+  }
+  const rawLeading = spaces * LIST_SPACE_EM;
+  const firstLineStart = Math.max(LIST_BASE_EM, textStart - rawLeading);
+  return {
+    pad: firstLineStart + rawLeading,
+    hang: -rawLeading,
+  };
 }
 
 class TaskCheckboxWidget extends WidgetType {
@@ -709,6 +854,7 @@ function decorateInline(
   // 3. Markdown AST Live Preview & Syntax Styling
   const blockquoteLines = new Map<number, number>();
   const listLines = new Map<number, ListLineDecoration>();
+  const standardListLines = new Set<number>();
 
   tree.iterate({
     from,
@@ -1006,48 +1152,26 @@ function decorateInline(
           markText === '-' || markText === '*' || markText === '+';
 
         if (live) {
+          standardListLines.add(line.number);
           const linePrefix = state.sliceDoc(line.from, listMark.from);
           const quotePrefix =
             BLOCKQUOTE_PREFIX.exec(linePrefix)?.[0].length ?? 0;
           const indentFrom = line.from + quotePrefix;
           const indentTo = listMark.from;
-          const { spaces, tabs, level } = measureListIndent(
-            linePrefix.slice(quotePrefix),
-          );
           const markerWidth = listMarkerEm(
             markText,
             Boolean(taskMarker),
             isBullet,
           );
-          const markerStart = LIST_BASE_EM + level * LIST_STEP_EM;
-          const textStart = markerStart + markerWidth;
-
+          const { decoration, textStart } = buildListItemLineDecoration(
+            state,
+            linePrefix.slice(quotePrefix),
+            indentFrom,
+            indentTo,
+            markerWidth,
+          );
           if (line.number >= firstLine && line.number <= lastLine) {
-            if (tabs > 0) {
-              if (!selectionTouchesRange(state, indentFrom, indentTo)) {
-                listLines.set(line.number, {
-                  pad: textStart,
-                  hang: -markerWidth,
-                  hideIndent: { from: indentFrom, to: indentTo },
-                });
-              } else {
-                listLines.set(line.number, {
-                  pad:
-                    LIST_BASE_EM + spaces * (LIST_STEP_EM / 2 - LIST_SPACE_EM),
-                  hang: 0,
-                });
-              }
-            } else {
-              const rawLeading = spaces * LIST_SPACE_EM;
-              const firstLineStart = Math.max(
-                LIST_BASE_EM,
-                markerStart - rawLeading,
-              );
-              listLines.set(line.number, {
-                pad: firstLineStart + rawLeading + markerWidth,
-                hang: -(rawLeading + markerWidth),
-              });
-            }
+            listLines.set(line.number, decoration);
           }
 
           const bodyNodes = task
@@ -1071,29 +1195,16 @@ function decorateInline(
                 /^[ \t]*/.exec(contLine.text.slice(contQuotePrefix))?.[0] ?? '';
               const contFrom = contLine.from + contQuotePrefix;
               const contTo = contFrom + contIndent.length;
-              const { spaces: contSpaces, tabs: contTabs } =
-                measureListIndent(contIndent);
-              if (contTabs > 0) {
-                if (!selectionTouchesRange(state, contFrom, contTo)) {
-                  listLines.set(ln, {
-                    pad: textStart,
-                    hang: 0,
-                    hideIndent: { from: contFrom, to: contTo },
-                  });
-                } else {
-                  listLines.set(ln, { pad: LIST_BASE_EM, hang: 0 });
-                }
-              } else {
-                const rawLeading = contSpaces * LIST_SPACE_EM;
-                const firstLineStart = Math.max(
-                  LIST_BASE_EM,
-                  textStart - rawLeading,
-                );
-                listLines.set(ln, {
-                  pad: firstLineStart + rawLeading,
-                  hang: -rawLeading,
-                });
-              }
+              listLines.set(
+                ln,
+                buildListContinuationLineDecoration(
+                  state,
+                  contIndent,
+                  contFrom,
+                  contTo,
+                  textStart,
+                ),
+              );
             }
           }
         }
@@ -1322,6 +1433,111 @@ function decorateInline(
     },
   });
 
+  // Collect arrow-led list / sub-bullet items and their wrapped continuation lines
+  const arrowListMarkers = new Map<
+    number,
+    { from: number; to: number; long: boolean }
+  >();
+  if (live) {
+    let activeArrow:
+      | { paraFrom: number; paraTo: number; textStart: number }
+      | undefined;
+
+    if (firstLine > 1) {
+      const firstLineObj = state.doc.line(firstLine);
+      const firstPara = enclosingParagraph(tree, firstLineObj.from);
+      if (firstPara && firstPara.from < firstLineObj.from) {
+        const paraStartLn = state.doc.lineAt(firstPara.from).number;
+        for (let ln = firstLine - 1; ln >= paraStartLn; ln--) {
+          const prevLine = state.doc.line(ln);
+          const arrowMatch = matchArrowListLine(prevLine.text);
+          if (arrowMatch) {
+            const markerFrom = prevLine.from + arrowMatch.markerStart;
+            const markerTo = prevLine.from + arrowMatch.markerEnd;
+            if (!inNonArrowMarkdown(tree, markerFrom, markerTo)) {
+              const markerWidth = isLongMarkdownArrow(arrowMatch.marker)
+                ? 1.75
+                : 1.25;
+              const { level } = measureListIndent(arrowMatch.indent);
+              activeArrow = {
+                paraFrom: firstPara.from,
+                paraTo: firstPara.to,
+                textStart: LIST_BASE_EM + level * LIST_STEP_EM + markerWidth,
+              };
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    for (let ln = firstLine; ln <= lastLine; ln++) {
+      const line = state.doc.line(ln);
+      if (
+        standardListLines.has(ln) ||
+        (line.from < line.to && insideReplaced(line.from, line.to))
+      ) {
+        activeArrow = undefined;
+        continue;
+      }
+
+      const arrowMatch = matchArrowListLine(line.text);
+      if (arrowMatch) {
+        const markerFrom = line.from + arrowMatch.markerStart;
+        const markerTo = line.from + arrowMatch.markerEnd;
+        const para = enclosingParagraph(tree, markerFrom);
+        if (para && !inNonArrowMarkdown(tree, markerFrom, markerTo)) {
+          const long = isLongMarkdownArrow(arrowMatch.marker);
+          const markerWidth = long ? 1.75 : 1.25;
+          const indentFrom = line.from + arrowMatch.quotePrefix.length;
+          const { decoration, textStart } = buildListItemLineDecoration(
+            state,
+            arrowMatch.indent,
+            indentFrom,
+            markerFrom,
+            markerWidth,
+          );
+          listLines.set(ln, decoration);
+          arrowListMarkers.set(ln, { from: markerFrom, to: markerTo, long });
+          activeArrow = {
+            paraFrom: para.from,
+            paraTo: para.to,
+            textStart,
+          };
+          continue;
+        }
+      }
+
+      if (activeArrow) {
+        const contQuotePrefix =
+          BLOCKQUOTE_PREFIX.exec(line.text)?.[0].length ?? 0;
+        const contBody = line.text.slice(contQuotePrefix);
+        const contIndent = /^[ \t]*/.exec(contBody)?.[0] ?? '';
+        const contFrom = line.from + contQuotePrefix;
+        const contTo = contFrom + contIndent.length;
+        const para = contBody.trim() ? enclosingParagraph(tree, contTo) : null;
+        if (
+          para &&
+          para.from === activeArrow.paraFrom &&
+          para.to === activeArrow.paraTo
+        ) {
+          listLines.set(
+            ln,
+            buildListContinuationLineDecoration(
+              state,
+              contIndent,
+              contFrom,
+              contTo,
+              activeArrow.textStart,
+            ),
+          );
+        } else {
+          activeArrow = undefined;
+        }
+      }
+    }
+  }
+
   // Apply collected blockquote line decorations once per line
   for (const [lineNumber, depth] of blockquoteLines) {
     const line = state.doc.line(lineNumber);
@@ -1387,6 +1603,53 @@ function decorateInline(
       class: 'note-citation',
       attributes: { 'data-citekey': match[1] },
     });
+  }
+
+  // 5. Typographic arrows (<-, ->, <->, =>, <=>, long arrows, |->)
+  if (live) {
+    const arrowRe = new RegExp(markdownArrowPattern.source, 'g');
+    let match = arrowRe.exec(text);
+    while (match !== null) {
+      const raw = match[0];
+      const matchFrom = offset + match.index;
+      const matchTo = matchFrom + raw.length;
+      if (inNonArrowMarkdown(tree, matchFrom, matchTo)) {
+        if (
+          raw === '|->' &&
+          tree.resolveInner(matchFrom, 1).name === 'TableDelimiter'
+        ) {
+          arrowRe.lastIndex = match.index + 1;
+        }
+      } else if (
+        !overlaps(ziegelLinks, matchFrom, matchTo) &&
+        !overlaps(wikiRanges, matchFrom, matchTo) &&
+        !overlaps(replaced, matchFrom, matchTo) &&
+        !overlaps(blocks, matchFrom, matchTo)
+      ) {
+        const listMarker = arrowListMarkers.get(
+          state.doc.lineAt(matchFrom).number,
+        );
+        const isListMarker =
+          listMarker !== undefined &&
+          listMarker.from === matchFrom &&
+          listMarker.to === matchTo;
+        if (selectionTouchesRange(state, matchFrom, matchTo)) {
+          if (isListMarker) {
+            addMark(matchFrom, matchTo, { class: 'note-list-mark' });
+          }
+        } else {
+          const glyph = markdownArrows[raw];
+          if (glyph) {
+            addReplace(matchFrom, matchTo, {
+              widget: isListMarker
+                ? new ArrowWidget(glyph, 'list', listMarker.long)
+                : new ArrowWidget(glyph),
+            });
+          }
+        }
+      }
+      match = arrowRe.exec(text);
+    }
   }
 }
 

@@ -751,6 +751,18 @@
     text-decoration: line-through;
     color: var(--muted-foreground);
   }
+  .note-editor :global(.note-arrow) {
+    line-height: 1;
+  }
+  .note-editor :global(.note-list-arrow) {
+    display: inline-block;
+    min-width: 1em;
+    color: var(--muted-foreground);
+    text-align: center;
+  }
+  .note-editor :global(.note-list-arrow-long) {
+    min-width: 1.5em;
+  }
   .note-editor :global(.note-inline-code) {
     font-family: var(--font-mono, monospace);
     font-size: 0.85em;

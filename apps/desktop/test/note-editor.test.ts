@@ -22,6 +22,7 @@ import {
   noteContext,
 } from '../src/renderer/src/components/notes/note-context';
 import {
+  continueArrowList,
   indentListItem,
   insertMarkdownLink,
   outdentListItem,
@@ -36,6 +37,7 @@ import {
 import {
   parseMarkdownTable,
   renderInlineNote,
+  replaceMarkdownArrows,
 } from '../src/renderer/src/components/notes/note-markdown';
 import { renderNoteMath } from '../src/renderer/src/components/notes/note-math';
 import {
@@ -107,6 +109,8 @@ function collectDecorations(set: DecorationSet) {
     className?: string;
     style?: string;
     widgetName?: string;
+    widgetGlyph?: string;
+    widgetRole?: string;
     block?: boolean;
   }[] = [];
   const cursor = set.iter();
@@ -114,7 +118,11 @@ function collectDecorations(set: DecorationSet) {
     const spec = cursor.value.spec as {
       class?: string;
       attributes?: { class?: string; style?: string };
-      widget?: { constructor?: { name?: string } };
+      widget?: {
+        constructor?: { name?: string };
+        glyph?: string;
+        role?: string;
+      };
       block?: boolean;
     };
     const isLine =
@@ -139,6 +147,8 @@ function collectDecorations(set: DecorationSet) {
       className: spec.class ?? spec.attributes?.class,
       style: spec.attributes?.style,
       widgetName: spec.widget?.constructor?.name,
+      widgetGlyph: spec.widget?.glyph,
+      widgetRole: spec.widget?.role,
       block: spec.block,
     });
     cursor.next();
@@ -175,6 +185,7 @@ function runCommand(
     ),
     extensions: [noteMarkdown, noteLivePreview],
   });
+  syntaxTree(state);
   const fakeView = {
     get state() {
       return state;
@@ -941,5 +952,337 @@ describe('note math', () => {
     );
     expect(html).toContain('data-source="src-1"');
     expect(html).toContain('data-ziegel="ziegel://source/src-1?hl=hl-1"');
+  });
+});
+
+describe('markdown arrows', () => {
+  it('renders ASCII arrows in Live Preview and reveals them when touched or in Source mode', () => {
+    const doc = [
+      'A -> B, B <- A, A <-> B',
+      'A --> B, B <-- A, A <--> B',
+      'A => B, A <=> B, A ==> B, B <== A, A <==> B',
+      'x |-> x',
+      'Footer',
+    ].join('\n');
+
+    const away = createNoteState(doc, doc.length, true);
+    const arrowDecos = (state: EditorState) =>
+      collectDecorations(testDecorations(state))
+        .filter((d) => d.widgetName === 'ArrowWidget')
+        .map((d) => ({
+          raw: state.sliceDoc(d.from, d.to),
+          glyph: d.widgetGlyph,
+        }));
+
+    expect(arrowDecos(away)).toEqual([
+      { raw: '->', glyph: '→' },
+      { raw: '<-', glyph: '←' },
+      { raw: '<->', glyph: '↔' },
+      { raw: '-->', glyph: '⟶' },
+      { raw: '<--', glyph: '⟵' },
+      { raw: '<-->', glyph: '⟷' },
+      { raw: '=>', glyph: '⇒' },
+      { raw: '<=>', glyph: '⇔' },
+      { raw: '==>', glyph: '⟹' },
+      { raw: '<==', glyph: '⟸' },
+      { raw: '<==>', glyph: '⟺' },
+      { raw: '|->', glyph: '↦' },
+    ]);
+
+    // Cursor touching start, middle, or end of "->" reveals only that arrow
+    const firstArrow = doc.indexOf('->');
+    for (const pos of [firstArrow, firstArrow + 1, firstArrow + 2]) {
+      const active = away.update({
+        selection: EditorSelection.cursor(pos),
+      }).state;
+      const items = arrowDecos(active);
+      expect(items).toHaveLength(11);
+      expect(items[0]).toEqual({ raw: '<-', glyph: '←' });
+    }
+
+    // Source mode renders no arrow replacement widgets
+    expect(arrowDecos(createNoteState(doc, doc.length, false))).toEqual([]);
+  });
+
+  it('skips code, math, HTML, URLs, escapes, wikilinks, inequalities, and partial runs', () => {
+    const doc = [
+      '# Heading A -> B',
+      '',
+      '**bold -> text** and *em <- text* and ~~strike <=> text~~',
+      '[link -> label](https://example.com/a->b) and <https://example.com/c->d>',
+      'Bare URL https://example.com/e->f and [[Note -> Title]]',
+      'Inline `a -> b` and math $x -> y$ and escape \\-> \\<- \\|-> and literal \\\\->',
+      '<!-- block -> comment -->',
+      'Inline <!-- comment -> ignored --> and <span data-x="a->b">inner -> ok</span>',
+      'Inequalities: p <= 0.05, n >= 10, runs: ---> <--- <---> ===> <=== <<- ->> <<-> <->>',
+      '',
+      '```ts',
+      'const f = (x: number) => x -> y;',
+      '```',
+      '',
+      '    indented -> code',
+      '',
+      '>-> quoted arrow',
+      '',
+      '|-> cell | b |',
+      '| --- | --- |',
+      '| x | y |',
+      '',
+      'End',
+    ].join('\n');
+
+    // Cursor at end (table rendered as TableWidget)
+    const state = createNoteState(doc, doc.length, true);
+    const arrows = collectDecorations(testDecorations(state))
+      .filter((d) => d.widgetName === 'ArrowWidget')
+      .map((d) => ({
+        raw: state.sliceDoc(d.from, d.to),
+        glyph: d.widgetGlyph,
+        context: state.sliceDoc(Math.max(0, d.from - 6), d.to + 6),
+      }));
+
+    expect(arrows.map(({ raw, glyph }) => [raw, glyph])).toEqual([
+      ['->', '→'], // Heading
+      ['->', '→'], // bold
+      ['<-', '←'], // em
+      ['<=>', '⇔'], // strike
+      ['->', '→'], // link label (NOT URL)
+      ['->', '→'], // after \\ (escaped backslash + arrow)
+      ['->', '→'], // inner -> ok (NOT HTML attribute or comment)
+      ['->', '→'], // >-> quoted arrow
+    ]);
+
+    // When cursor enters raw table editing on row 2, "|-> cell |" keeps "|" delimiter and renders "->" as "→"
+    const inTable = state.update({
+      selection: EditorSelection.cursor(doc.indexOf('| x | y |') + 2),
+    }).state;
+    const tableArrows = collectDecorations(testDecorations(inTable))
+      .filter((d) => d.widgetName === 'ArrowWidget')
+      .map((d) => ({
+        raw: inTable.sliceDoc(d.from, d.to),
+        glyph: d.widgetGlyph,
+      }));
+    expect(tableArrows.at(-1)).toEqual({ raw: '->', glyph: '→' });
+  });
+
+  it('renders arrows inside table cells via renderInlineNote while preserving code, links, and escapes', () => {
+    expect(replaceMarkdownArrows('A -> B <- C <-> D => E <=> F |-> G')).toBe(
+      'A → B ← C ↔ D ⇒ E ⇔ F ↦ G',
+    );
+    expect(
+      replaceMarkdownArrows('p <= 0.05 and ---> <--- ===> <=== <<- ->>'),
+    ).toBe('p <= 0.05 and ---> <--- ===> <=== <<- ->>');
+
+    const html = renderInlineNote(
+      'A -> B, **C <=> D**, `e -> f`, \\-> raw, p <= 5, [x -> y](https://example.com/a->b), https://example.com/c->d',
+      sampleSources,
+    );
+    expect(html).toContain('A → B');
+    expect(html).toContain('<strong>C ⇔ D</strong>');
+    expect(html).toContain('<code>e -&gt; f</code>');
+    expect(html).toContain('-&gt; raw');
+    expect(html).toContain('p &lt;= 5');
+    expect(html).toContain(
+      '<a href="https://example.com/a-&gt;b" data-external>x → y</a>',
+    );
+    expect(html).toContain(
+      '<a href="https://example.com/c-&gt;d" data-external>https://example.com/c-&gt;d</a>',
+    );
+  });
+
+  it('aligns arrow-led lines as list and sub-bullet markers in Live Preview', () => {
+    const doc = [
+      '- Parent bullet',
+      '  -> Sub-bullet arrow',
+      '    continued line under arrow',
+      '    => Deeper double arrow',
+      '\t--> Tab long arrow',
+      '-> Top-level arrow',
+      '> -> Quoted arrow',
+      '>   -> Nested quoted arrow',
+      '- -> Bullet starting with inline arrow',
+      'Footer',
+    ].join('\n');
+
+    const away = createNoteState(doc, doc.length, true);
+    const decos = collectDecorations(testDecorations(away));
+    const listLine = (lineNumber: number) => {
+      const line = away.doc.line(lineNumber);
+      return decos.find(
+        (d) =>
+          d.kind === 'line' &&
+          d.from === line.from &&
+          d.className === 'note-list-item',
+      );
+    };
+    const arrowOnLine = (lineNumber: number) => {
+      const line = away.doc.line(lineNumber);
+      return decos.find(
+        (d) =>
+          d.widgetName === 'ArrowWidget' &&
+          d.from >= line.from &&
+          d.to <= line.to,
+      );
+    };
+
+    // Parent bullet (level 0)
+    expect(listLine(1)?.style).toBe(
+      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+    );
+    // 2-space nested arrow aligns marker at 2em (same level 1 as "  - "), text at 3.25em
+    expect(listLine(2)?.style).toBe(
+      '--note-list-pad: 3.25em; --note-list-hang: -1.75em;',
+    );
+    expect(arrowOnLine(2)).toMatchObject({
+      widgetGlyph: '→',
+      widgetRole: 'list',
+    });
+    // Hard-wrapped continuation aligns under arrow's textStart (3.25em)
+    expect(listLine(3)?.style).toBe(
+      '--note-list-pad: 3.25em; --note-list-hang: -1em;',
+    );
+    // 4-space nested double arrow aligns marker at 3.75em (level 2), text at 5em
+    expect(listLine(4)?.style).toBe(
+      '--note-list-pad: 5em; --note-list-hang: -2.25em;',
+    );
+    expect(arrowOnLine(4)).toMatchObject({
+      widgetGlyph: '⇒',
+      widgetRole: 'list',
+    });
+    // Tab-indented long arrow hides tab and reserves 1.75em marker width (textStart 3.75em)
+    expect(listLine(5)?.style).toBe(
+      '--note-list-pad: 3.75em; --note-list-hang: -1.75em;',
+    );
+    expect(arrowOnLine(5)).toMatchObject({
+      widgetGlyph: '⟶',
+      widgetRole: 'list',
+    });
+    // Top-level arrow aligns marker at 0.25em, text at 1.5em
+    expect(listLine(6)?.style).toBe(
+      '--note-list-pad: 1.5em; --note-list-hang: -1.25em;',
+    );
+    // Quoted arrow items ignore "> " prefix
+    expect(listLine(7)?.style).toBe(
+      '--note-list-pad: 1.5em; --note-list-hang: -1.25em;',
+    );
+    expect(listLine(8)?.style).toBe(
+      '--note-list-pad: 3.25em; --note-list-hang: -1.75em;',
+    );
+    // "- -> ..." keeps standard bullet and treats "->" as an inline arrow
+    expect(listLine(9)?.style).toBe(
+      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+    );
+    expect(arrowOnLine(9)).toMatchObject({
+      widgetGlyph: '→',
+      widgetRole: 'inline',
+    });
+
+    // Touching an arrow list marker reveals raw syntax with .note-list-mark
+    const arrowPos = doc.indexOf('  -> Sub-bullet') + 3;
+    const active = away.update({
+      selection: EditorSelection.cursor(arrowPos),
+    }).state;
+    const activeDecos = collectDecorations(testDecorations(active));
+    expect(
+      activeDecos.some(
+        (d) =>
+          d.kind === 'mark' &&
+          d.className === 'note-list-mark' &&
+          d.from === arrowPos - 1 &&
+          d.to === arrowPos + 1,
+      ),
+    ).toBe(true);
+
+    // Source mode adds no list-item decorations
+    const sourceDecos = collectDecorations(
+      testDecorations(createNoteState(doc, doc.length, false)),
+    );
+    expect(sourceDecos.some((d) => d.className === 'note-list-item')).toBe(
+      false,
+    );
+  });
+
+  it('continues, exits, indents, and outdents arrow list items with Enter and Tab', () => {
+    // Enter at end of arrow sub-bullet continues with matching indent and marker
+    const continued = runCommand(
+      '- Parent\n  -> First point',
+      { anchor: '- Parent\n  -> First point'.length },
+      continueArrowList,
+    );
+    expect(continued.handled).toBe(true);
+    expect(continued.state.doc.toString()).toBe(
+      '- Parent\n  -> First point\n  -> ',
+    );
+    expect(continued.state.selection.main.head).toBe(
+      continued.state.doc.length,
+    );
+
+    // Enter mid-line splits content onto the new arrow item
+    const split = runCommand(
+      '  => Hello world',
+      { anchor: '  => Hello'.length },
+      continueArrowList,
+    );
+    expect(split.handled).toBe(true);
+    expect(split.state.doc.toString()).toBe('  => Hello\n  =>  world');
+
+    // Enter on an empty arrow item exits the arrow list cleanly
+    const exited = runCommand(
+      '- Parent\n  -> ',
+      { anchor: '- Parent\n  -> '.length },
+      continueArrowList,
+    );
+    expect(exited.handled).toBe(true);
+    expect(exited.state.doc.toString()).toBe('- Parent\n');
+
+    // Enter on an empty quoted arrow item preserves the blockquote prefix
+    const exitedQuote = runCommand(
+      '>   -> ',
+      { anchor: '>   -> '.length },
+      continueArrowList,
+    );
+    expect(exitedQuote.handled).toBe(true);
+    expect(exitedQuote.state.doc.toString()).toBe('> ');
+
+    // Enter does not fire on normal bullets, before the marker, or inside code blocks
+    expect(
+      runCommand('- Bullet', { anchor: '- Bullet'.length }, continueArrowList)
+        .handled,
+    ).toBe(false);
+    expect(
+      runCommand('-> Item', { anchor: 1 }, continueArrowList).handled,
+    ).toBe(false);
+    expect(
+      runCommand(
+        '```\n-> code\n```',
+        { anchor: '```\n-> code'.length },
+        continueArrowList,
+      ).handled,
+    ).toBe(false);
+
+    // Tab / Shift-Tab indent and outdent arrow items (including quoted ones)
+    const indented = runCommand('-> Item', { anchor: 4 }, indentListItem);
+    expect(indented.handled).toBe(true);
+    expect(indented.state.doc.toString()).toBe('  -> Item');
+
+    const outdented = runCommand('  -> Item', { anchor: 6 }, outdentListItem);
+    expect(outdented.handled).toBe(true);
+    expect(outdented.state.doc.toString()).toBe('-> Item');
+
+    const indentedQuote = runCommand(
+      '> -> Quoted',
+      { anchor: 6 },
+      indentListItem,
+    );
+    expect(indentedQuote.handled).toBe(true);
+    expect(indentedQuote.state.doc.toString()).toBe('>   -> Quoted');
+
+    const outdentedQuote = runCommand(
+      '>   -> Quoted',
+      { anchor: 8 },
+      outdentListItem,
+    );
+    expect(outdentedQuote.handled).toBe(true);
+    expect(outdentedQuote.state.doc.toString()).toBe('> -> Quoted');
   });
 });

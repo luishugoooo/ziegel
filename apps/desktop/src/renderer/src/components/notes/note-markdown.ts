@@ -19,6 +19,81 @@ export const pageLinks =
 export const citations =
   /(?<![\p{L}\p{N}_.@])@([\p{L}\p{N}_][\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_]|[\p{L}\p{N}_])/gu;
 
+export const markdownArrows: Readonly<Record<string, string>> = {
+  '<-->': '⟷',
+  '<==>': '⟺',
+  '<->': '↔',
+  '<=>': '⇔',
+  '-->': '⟶',
+  '<--': '⟵',
+  '==>': '⟹',
+  '<==': '⟸',
+  '|->': '↦',
+  '->': '→',
+  '<-': '←',
+  '=>': '⇒',
+};
+
+export const markdownArrowPattern =
+  /(?<!<)<-->(?!>)|(?<!<)<==>(?!>)|(?<!<)<->(?!>)|(?<!<)<=>(?!>)|(?<![-<])-->(?!>)|(?<!<)<--(?![->])|(?<![=<])==>(?!>)|(?<!<)<==(?![=>])|(?<![|<])\|->(?!>)|(?<![-<])->(?!>)|(?<!<)<-(?![->])|(?<![=<])=>(?!>)/g;
+
+const BLOCKQUOTE_LINE_PREFIX = /^(?: {0,3}> ?)+/;
+const ARROW_LIST_LINE_PREFIX =
+  /^([ \t]*)(<-->|<==>|<->|<=>|-->|<--|==>|<==|\|->|->|<-|=>)([ \t])/;
+const LONG_MARKDOWN_ARROWS = new Set([
+  '<-->',
+  '<==>',
+  '-->',
+  '<--',
+  '==>',
+  '<==',
+]);
+
+export interface ArrowListLineMatch {
+  quotePrefix: string;
+  indent: string;
+  marker: string;
+  glyph: string;
+  space: string;
+  markerStart: number;
+  markerEnd: number;
+  contentStart: number;
+}
+
+export function isLongMarkdownArrow(marker: string): boolean {
+  return LONG_MARKDOWN_ARROWS.has(marker);
+}
+
+export function matchArrowListLine(
+  lineText: string,
+): ArrowListLineMatch | null {
+  const quotePrefix = BLOCKQUOTE_LINE_PREFIX.exec(lineText)?.[0] ?? '';
+  const match = ARROW_LIST_LINE_PREFIX.exec(lineText.slice(quotePrefix.length));
+  if (!match) return null;
+  const [, indent, marker, space] = match;
+  const glyph = markdownArrows[marker];
+  if (!glyph) return null;
+  const markerStart = quotePrefix.length + indent.length;
+  const markerEnd = markerStart + marker.length;
+  return {
+    quotePrefix,
+    indent,
+    marker,
+    glyph,
+    space,
+    markerStart,
+    markerEnd,
+    contentStart: markerEnd + space.length,
+  };
+}
+
+export function replaceMarkdownArrows(text: string): string {
+  return text.replace(
+    markdownArrowPattern,
+    (match) => markdownArrows[match] ?? match,
+  );
+}
+
 export function byline(source: SourceItem) {
   return [source.authors.map(formatAuthorName).join(', '), source.year]
     .filter(Boolean)
@@ -243,10 +318,23 @@ const inlineParser = new Marked({
   gfm: true,
   renderer: {
     html: () => '',
-    link({ href, tokens }) {
+    text(token) {
+      if ('tokens' in token && token.tokens) {
+        return this.parser.parseInline(token.tokens);
+      }
+      if (token.type === 'text' && !token.escaped) {
+        token.text = replaceMarkdownArrows(token.text);
+      }
+      return false;
+    },
+    link({ href, raw, text, tokens }) {
       const ziegel = renderPageButton(href);
       if (ziegel) return ziegel;
-      const label = this.parser.parseInline(tokens);
+      const isAutolink =
+        raw === href || raw === `<${href}>` || raw === `<${text}>`;
+      const label = isAutolink
+        ? escapeHtml(text)
+        : this.parser.parseInline(tokens);
       return /^(?:https?:\/\/|mailto:)/i.test(href)
         ? `<a href="${escapeHtml(href)}" data-external>${label}</a>`
         : label;

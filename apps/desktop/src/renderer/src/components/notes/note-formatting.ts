@@ -1,6 +1,12 @@
-import { EditorSelection } from '@codemirror/state';
+import { syntaxTree } from '@codemirror/language';
+import { EditorSelection, type EditorState } from '@codemirror/state';
 import { EditorView, type KeyBinding } from '@codemirror/view';
+import {
+  displayMathNode,
+  inlineMathNode,
+} from '../../../../shared/note-math-syntax';
 import { isSafeExternalUrl } from './note-links-citations';
+import { matchArrowListLine } from './note-markdown';
 
 export function toggleWrap(marker: string) {
   return (view: EditorView): boolean => {
@@ -122,6 +128,73 @@ export function insertMarkdownLink(view: EditorView): boolean {
 }
 
 const listLinePattern = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/;
+const nonArrowListContext =
+  /^(?:FencedCode|CodeBlock|InlineCode|CodeText|HTMLBlock|HTMLTag|Comment|CommentBlock|Table|TableDelimiter)$/;
+
+function isArrowListPosition(state: EditorState, pos: number): boolean {
+  for (
+    let node = syntaxTree(state).resolveInner(pos, 1);
+    node.parent;
+    node = node.parent
+  ) {
+    if (node.name === 'Paragraph') return true;
+    if (
+      nonArrowListContext.test(node.name) ||
+      node.name === inlineMathNode ||
+      node.name === displayMathNode
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function continueArrowList(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const hasArrowRange = state.selection.ranges.some((range) => {
+    const line = state.doc.lineAt(range.from);
+    const match = matchArrowListLine(line.text);
+    return (
+      match !== null &&
+      range.from >= line.from + match.contentStart &&
+      isArrowListPosition(state, line.from + match.markerStart)
+    );
+  });
+  if (!hasArrowRange) return false;
+
+  const spec = state.changeByRange((range) => {
+    const line = state.doc.lineAt(range.from);
+    const match = matchArrowListLine(line.text);
+    if (
+      !match ||
+      range.from < line.from + match.contentStart ||
+      !isArrowListPosition(state, line.from + match.markerStart)
+    ) {
+      return {
+        changes: { from: range.from, to: range.to, insert: '\n' },
+        range: EditorSelection.cursor(range.from + 1),
+      };
+    }
+    if (
+      range.empty &&
+      line.text.slice(match.contentStart).trim().length === 0
+    ) {
+      const clearFrom = line.from + match.quotePrefix.length;
+      return {
+        changes: { from: clearFrom, to: line.to, insert: '' },
+        range: EditorSelection.cursor(clearFrom),
+      };
+    }
+    const insert = `\n${match.quotePrefix}${match.indent}${match.marker} `;
+    return {
+      changes: { from: range.from, to: range.to, insert },
+      range: EditorSelection.cursor(range.from + insert.length),
+    };
+  });
+  view.dispatch({ ...spec, scrollIntoView: true, userEvent: 'input' });
+  return true;
+}
 
 export function indentListItem(view: EditorView): boolean {
   const { state } = view;
@@ -131,12 +204,24 @@ export function indentListItem(view: EditorView): boolean {
     const end = state.doc.lineAt(range.to).number;
     for (let ln = start; ln <= end; ln++) lines.add(ln);
   }
-  const listLines = [...lines]
-    .map((ln) => state.doc.line(ln))
-    .filter((line) => listLinePattern.test(line.text));
-  if (!listLines.length) return false;
+  const changes: { from: number; insert: string }[] = [];
+  for (const ln of lines) {
+    const line = state.doc.line(ln);
+    if (listLinePattern.test(line.text)) {
+      changes.push({ from: line.from, insert: '  ' });
+      continue;
+    }
+    const arrow = matchArrowListLine(line.text);
+    if (arrow && isArrowListPosition(state, line.from + arrow.markerStart)) {
+      changes.push({
+        from: line.from + arrow.quotePrefix.length,
+        insert: '  ',
+      });
+    }
+  }
+  if (!changes.length) return false;
   view.dispatch({
-    changes: listLines.map((line) => ({ from: line.from, insert: '  ' })),
+    changes,
     userEvent: 'input.indent',
   });
   return true;
@@ -156,6 +241,15 @@ export function outdentListItem(view: EditorView): boolean {
     const indent = /^(?: {1,2}|\t)/.exec(line.text);
     if (indent) {
       changes.push({ from: line.from, to: line.from + indent[0].length });
+      continue;
+    }
+    const arrow = matchArrowListLine(line.text);
+    if (arrow?.quotePrefix && arrow.indent) {
+      const inner = /^(?: {1,2}|\t)/.exec(arrow.indent);
+      if (inner) {
+        const start = line.from + arrow.quotePrefix.length;
+        changes.push({ from: start, to: start + inner[0].length });
+      }
     }
   }
   if (!changes.length) return false;
@@ -169,6 +263,7 @@ export const noteFormattingKeymap: KeyBinding[] = [
   { key: 'Mod-Shift-x', run: toggleWrap('~~') },
   { key: 'Mod-`', run: toggleWrap('`') },
   { key: 'Mod-Shift-k', run: insertMarkdownLink },
+  { key: 'Enter', run: continueArrowList },
   { key: 'Tab', run: indentListItem },
   { key: 'Shift-Tab', run: outdentListItem },
 ];
