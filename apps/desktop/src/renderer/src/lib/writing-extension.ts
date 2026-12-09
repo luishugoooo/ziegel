@@ -570,6 +570,11 @@ export function writingExtensions(mode: ProseMode) {
           return true;
         },
       },
+      {
+        key: 'Tab',
+        run: (view) => Boolean(view.state.field(writingMenuField)),
+        shift: (view) => Boolean(view.state.field(writingMenuField)),
+      },
     ]),
   );
 

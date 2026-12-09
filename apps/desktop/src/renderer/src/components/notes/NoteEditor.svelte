@@ -1,8 +1,8 @@
 <script lang="ts">
   import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
   import { projectViewKey, readViewState } from '../../lib/view-state';
-  import { completionKeymap } from '@codemirror/autocomplete';
-  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import { acceptCompletion, completionKeymap } from '@codemirror/autocomplete';
+  import { history, historyKeymap } from '@codemirror/commands';
   import { markdownKeymap, pasteURLAsLink } from '@codemirror/lang-markdown';
   import { bracketMatching, indentOnInput } from '@codemirror/language';
   import {
@@ -25,6 +25,10 @@
   import { noteMarkdown } from '../../../../shared/note-math-syntax';
   import { collabRemoteAnnotation } from '../../lib/collab-codemirror';
   import { mountCollabMirror } from '../../lib/codemirror/collab-session';
+  import {
+    editorDefaultKeymap,
+    preventEditorTabEscape,
+  } from '../../lib/codemirror/editor-tab';
   import { editorTheme } from '../../lib/codemirror/editor-theme';
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import { buildAcademicAllowlist } from '../../lib/spellcheck';
@@ -311,6 +315,7 @@
           editorTheme,
           noteLivePreview,
           writingExtensions('markdown'),
+          preventEditorTabEscape,
           collabCompartment.of([]),
           keymap.of([
             {
@@ -331,11 +336,12 @@
               },
             },
             ...completionKeymap,
+            { key: 'Tab', run: acceptCompletion },
             ...noteFormattingKeymap,
             ...markdownKeymap,
             ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
             ...historyKeymap,
-            ...defaultKeymap,
+            ...editorDefaultKeymap,
           ]),
           EditorView.updateListener.of((update) => {
             if (update.selectionSet || update.docChanged) position?.save();

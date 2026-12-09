@@ -16,6 +16,7 @@ import {
 import { type SourceItem, scanHighlightEmbeds } from '@ziegel/shared';
 import { noteIdentityHeader } from '../../../../shared/note-links';
 import { displayMathNode } from '../../../../shared/note-math-syntax';
+import { isPlainTabEvent } from '../../lib/codemirror/editor-tab';
 import { isMac } from '../../lib/platform';
 import { type NoteContext, noteContext } from './note-context';
 import { type NotePageLabels, renderInlineNote } from './note-markdown';
@@ -763,7 +764,7 @@ function createTableController(
       return;
     }
 
-    if (event.key === 'Tab') {
+    if (isPlainTabEvent(event)) {
       event.preventDefault();
       event.stopPropagation();
       commitActiveCell();

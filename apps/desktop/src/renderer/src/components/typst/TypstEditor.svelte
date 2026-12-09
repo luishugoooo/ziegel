@@ -20,8 +20,8 @@
     crosshairCursor, drawSelection, dropCursor, EditorView, highlightActiveLine,
     highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection,
   } from '@codemirror/view';
-  import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
-  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import { acceptCompletion, closeBrackets, closeBracketsKeymap, completionKeymap, hasNextSnippetField } from '@codemirror/autocomplete';
+  import { history, historyKeymap, indentLess, indentMore } from '@codemirror/commands';
   import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
   import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
@@ -30,6 +30,10 @@
   import { slide } from 'svelte/transition';
   import { collabRemoteAnnotation } from '../../lib/collab-codemirror';
   import { mountCollabMirror } from '../../lib/codemirror/collab-session';
+  import {
+    editorDefaultKeymap,
+    preventEditorTabEscape,
+  } from '../../lib/codemirror/editor-tab';
   import { editorTheme } from '../../lib/codemirror/editor-theme';
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import {
@@ -258,12 +262,17 @@
             { key: 'ArrowDown', run: () => selectCitation(1) },
             { key: 'ArrowUp', run: () => selectCitation(-1) },
             { key: 'Enter', run: () => insertCitation() },
-            { key: 'Tab', run: () => {
-              const source = ranked[selected];
-              if (!cite || !source) return false;
-              openCiteFromNote(source);
-              return true;
-            } },
+            {
+              key: 'Tab',
+              preventDefault: true,
+              run: () => {
+                if (!cite) return false;
+                const source = ranked[selected];
+                if (source) openCiteFromNote(source);
+                return true;
+              },
+              shift: () => Boolean(cite),
+            },
             { key: 'Escape', run: () => {
               if (!cite) return false;
               cite = null;
@@ -316,14 +325,27 @@
           highlightSelectionMatches(),
           search(),
           keymap.of([
-            ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
-            ...historyKeymap, ...foldKeymap, ...completionKeymap,
+            ...closeBracketsKeymap,
+            { key: 'Tab', run: acceptCompletion },
+            {
+              key: 'Tab',
+              run: indentMore,
+              shift: (view) =>
+                hasNextSnippetField(view.state) || indentLess(view),
+              preventDefault: true,
+            },
+            ...editorDefaultKeymap,
+            ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
+            ...historyKeymap,
+            ...foldKeymap,
+            ...completionKeymap,
           ]),
           EditorView.lineWrapping,
           theme,
           editorTheme,
           typstExtensions,
           writingExtensions('typst'),
+          preventEditorTabEscape,
           collabCompartment.of([]),
           typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
           EditorView.updateListener.of((update) => {

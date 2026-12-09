@@ -6,6 +6,7 @@ import {
   scanHighlightEmbeds,
 } from '@ziegel/shared';
 import { findNoteLinks } from '../../../../shared/note-links';
+import { isPlainTabEvent } from '../../lib/codemirror/editor-tab';
 import { colors } from '../pdf/pdf-model';
 import { commentLinkCompletion } from './note-comment-completion';
 import { type NoteContext, noteContext } from './note-context';
@@ -464,6 +465,8 @@ export class HighlightCardWidget extends WidgetType {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         session.flush();
+      } else if (isPlainTabEvent(event)) {
+        event.preventDefault();
       }
     });
     annotation.addEventListener('input', () => {

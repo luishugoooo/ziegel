@@ -196,20 +196,45 @@ export function continueArrowList(view: EditorView): boolean {
   return true;
 }
 
+function changeSelectedLines(
+  state: EditorState,
+  collect: (
+    line: ReturnType<EditorState['doc']['lineAt']>,
+    changes: { from: number; to?: number; insert?: string }[],
+  ) => void,
+) {
+  let atLine = -1;
+  let changed = false;
+  const spec = state.changeByRange((range) => {
+    const changes: { from: number; to?: number; insert?: string }[] = [];
+    for (let pos = range.from; pos <= range.to; ) {
+      const line = state.doc.lineAt(pos);
+      if (line.number > atLine && (range.empty || range.to > line.from)) {
+        collect(line, changes);
+        atLine = line.number;
+      }
+      pos = line.to + 1;
+    }
+    if (changes.length) changed = true;
+    const changeSet = state.changes(changes);
+    return {
+      changes,
+      range: EditorSelection.range(
+        changeSet.mapPos(range.anchor, 1),
+        changeSet.mapPos(range.head, 1),
+      ),
+    };
+  });
+  return changed ? spec : null;
+}
+
 export function indentListItem(view: EditorView): boolean {
   const { state } = view;
-  const lines = new Set<number>();
-  for (const range of state.selection.ranges) {
-    const start = state.doc.lineAt(range.from).number;
-    const end = state.doc.lineAt(range.to).number;
-    for (let ln = start; ln <= end; ln++) lines.add(ln);
-  }
-  const changes: { from: number; insert: string }[] = [];
-  for (const ln of lines) {
-    const line = state.doc.line(ln);
+  if (state.readOnly) return false;
+  const spec = changeSelectedLines(state, (line, changes) => {
     if (listLinePattern.test(line.text)) {
       changes.push({ from: line.from, insert: '  ' });
-      continue;
+      return;
     }
     const arrow = matchArrowListLine(line.text);
     if (arrow && isArrowListPosition(state, line.from + arrow.markerStart)) {
@@ -218,10 +243,35 @@ export function indentListItem(view: EditorView): boolean {
         insert: '  ',
       });
     }
-  }
-  if (!changes.length) return false;
+  });
+  if (!spec) return false;
   view.dispatch({
-    changes,
+    ...spec,
+    userEvent: 'input.indent',
+  });
+  return true;
+}
+
+export function indentNote(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const spec = changeSelectedLines(state, (line, changes) => {
+    const arrow = matchArrowListLine(line.text);
+    if (
+      arrow?.quotePrefix &&
+      isArrowListPosition(state, line.from + arrow.markerStart)
+    ) {
+      changes.push({
+        from: line.from + arrow.quotePrefix.length,
+        insert: '  ',
+      });
+      return;
+    }
+    changes.push({ from: line.from, insert: '  ' });
+  });
+  if (!spec) return false;
+  view.dispatch({
+    ...spec,
     userEvent: 'input.indent',
   });
   return true;
@@ -229,19 +279,12 @@ export function indentListItem(view: EditorView): boolean {
 
 export function outdentListItem(view: EditorView): boolean {
   const { state } = view;
-  const lines = new Set<number>();
-  for (const range of state.selection.ranges) {
-    const start = state.doc.lineAt(range.from).number;
-    const end = state.doc.lineAt(range.to).number;
-    for (let ln = start; ln <= end; ln++) lines.add(ln);
-  }
-  const changes: { from: number; to: number }[] = [];
-  for (const ln of lines) {
-    const line = state.doc.line(ln);
+  if (state.readOnly) return false;
+  const spec = changeSelectedLines(state, (line, changes) => {
     const indent = /^(?: {1,2}|\t)/.exec(line.text);
     if (indent) {
       changes.push({ from: line.from, to: line.from + indent[0].length });
-      continue;
+      return;
     }
     const arrow = matchArrowListLine(line.text);
     if (arrow?.quotePrefix && arrow.indent) {
@@ -251,9 +294,9 @@ export function outdentListItem(view: EditorView): boolean {
         changes.push({ from: start, to: start + inner[0].length });
       }
     }
-  }
-  if (!changes.length) return false;
-  view.dispatch({ changes, userEvent: 'delete.dedent' });
+  });
+  if (!spec) return false;
+  view.dispatch({ ...spec, userEvent: 'delete.dedent' });
   return true;
 }
 
@@ -264,8 +307,8 @@ export const noteFormattingKeymap: KeyBinding[] = [
   { key: 'Mod-`', run: toggleWrap('`') },
   { key: 'Mod-Shift-k', run: insertMarkdownLink },
   { key: 'Enter', run: continueArrowList },
-  { key: 'Tab', run: indentListItem },
-  { key: 'Shift-Tab', run: outdentListItem },
+  { key: 'Tab', run: indentNote, preventDefault: true },
+  { key: 'Shift-Tab', run: outdentListItem, preventDefault: true },
 ];
 
 const wrapPairs: Record<string, [string, string]> = {

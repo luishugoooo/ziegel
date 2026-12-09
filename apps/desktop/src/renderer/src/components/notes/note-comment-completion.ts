@@ -151,6 +151,7 @@ export function commentLinkCompletion(
         break;
       }
       case 'Enter':
+      case 'Tab':
         insert(matches[selected].note);
         break;
       case 'Escape':
