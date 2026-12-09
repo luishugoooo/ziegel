@@ -506,17 +506,14 @@ describe('Obsidian-style Live Preview decorations', () => {
       ),
     ).toBe(true);
 
-    // Move cursor inside the table -> TableWidget disappears and raw table lines get .note-table-source
+    // Move cursor onto the table -> TableWidget stays mounted for visual editing in Live Preview
     const tablePos = doc.indexOf('| A | B |') + 2;
     const onTable = awayState.update({
       selection: EditorSelection.cursor(tablePos),
     }).state;
     const tableDecos = collectDecorations(testDecorations(onTable));
-    expect(tableDecos.some((d) => d.widgetName === 'TableWidget')).toBe(false);
     expect(
-      tableDecos.some(
-        (d) => d.kind === 'line' && d.className?.includes('note-table-source'),
-      ),
+      tableDecos.some((d) => d.widgetName === 'TableWidget' && d.block),
     ).toBe(true);
   });
 
@@ -533,6 +530,11 @@ describe('Obsidian-style Live Preview decorations', () => {
     ).toBe(true);
     expect(
       decos.some((d) => d.kind === 'mark' && d.className === 'note-strong'),
+    ).toBe(true);
+    expect(
+      decos.some(
+        (d) => d.kind === 'line' && d.className?.includes('note-table-source'),
+      ),
     ).toBe(true);
   });
 
@@ -1109,17 +1111,22 @@ describe('markdown arrows', () => {
       ['->', '→'], // >-> quoted arrow
     ]);
 
-    // When cursor enters raw table editing on row 2, "|-> cell |" keeps "|" delimiter and renders "->" as "→"
+    // Moving selection onto the table keeps the visual TableWidget mounted;
+    // "|-> cell |" keeps its leading "|" delimiter and renders "->" as "→" inside the header cell.
     const inTable = state.update({
       selection: EditorSelection.cursor(doc.indexOf('| x | y |') + 2),
     }).state;
-    const tableArrows = collectDecorations(testDecorations(inTable))
-      .filter((d) => d.widgetName === 'ArrowWidget')
-      .map((d) => ({
-        raw: inTable.sliceDoc(d.from, d.to),
-        glyph: d.widgetGlyph,
-      }));
-    expect(tableArrows.at(-1)).toEqual({ raw: '->', glyph: '→' });
+    const inTableDecos = collectDecorations(testDecorations(inTable));
+    expect(
+      inTableDecos.some((d) => d.widgetName === 'TableWidget' && d.block),
+    ).toBe(true);
+    const parsedArrowTable = parseMarkdownTable(
+      doc.slice(doc.indexOf('|-> cell | b |'), doc.indexOf('\n\nEnd')),
+    );
+    expect(parsedArrowTable?.headers[0].text).toBe('-> cell');
+    expect(
+      renderInlineNote(parsedArrowTable?.headers[0].text ?? '', sampleSources),
+    ).toBe('→ cell');
   });
 
   it('renders arrows inside table cells via renderInlineNote while preserving code, links, and escapes', () => {

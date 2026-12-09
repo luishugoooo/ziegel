@@ -662,3 +662,82 @@
   margin: 4px 0;
   background: var(--border);
 }
+
+/* Visual Markdown table menus */
+.note-table-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--ziegel-shadow-popover);
+  font: 13px / 1.35 var(--font-sans);
+  user-select: none;
+}
+.note-table-align-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+}
+.note-table-align-btn {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  border-radius: 3px;
+  color: var(--muted-foreground);
+  transition:
+    background-color 100ms var(--ease-snappy),
+    color 100ms var(--ease-snappy);
+}
+.note-table-align-btn:hover {
+  color: var(--foreground);
+}
+.note-table-align-btn[data-active="true"] {
+  background: var(--background);
+  color: var(--foreground);
+}
+.note-table-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  text-align: left;
+  color: var(--popover-foreground);
+  white-space: nowrap;
+  transition:
+    background-color 100ms var(--ease-snappy),
+    color 100ms var(--ease-snappy);
+}
+.note-table-menu-item svg {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.note-table-menu-item:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.note-table-menu-item.is-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.note-table-menu-item.is-danger:hover:not(:disabled) svg {
+  color: var(--destructive);
+}
+.note-table-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.note-table-menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}

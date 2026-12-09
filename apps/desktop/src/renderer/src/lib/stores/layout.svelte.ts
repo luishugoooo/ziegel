@@ -42,6 +42,7 @@ export type TabJump =
 export interface TabHandle {
   flush?: () => Promise<boolean>;
   openFind?: () => boolean;
+  insertTable?: () => boolean;
   jump?: (target: TabJump) => void;
   format?: (save: boolean) => Promise<void>;
   diagnostics?: () => void;
@@ -692,6 +693,13 @@ export class LayoutStore {
     const tab = this.activeTab;
     return tab
       ? (this.handles.get(tab.instanceId)?.openFind?.() ?? false)
+      : false;
+  }
+
+  insertTabTable() {
+    const tab = this.activeTab;
+    return tab
+      ? (this.handles.get(tab.instanceId)?.insertTable?.() ?? false)
       : false;
   }
 

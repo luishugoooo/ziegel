@@ -3,7 +3,7 @@
   import { modals, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
   import ConfirmPromptDialog from './components/layout/ConfirmPromptDialog.svelte';
   import { Tooltip } from 'bits-ui';
-  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Users } from 'lucide-svelte';
+  import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
   import { onMount, tick } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
@@ -342,6 +342,12 @@
       ] : []),
       { label: 'Open library table', icon: Library, action: () => workbench.layout.openTab({ kind: 'library' }) },
       ...(workbench.semantic.noscoFullAvailable ? [{ label: 'Open citation graph', icon: Share2, action: () => workbench.layout.openTab({ kind: 'graph' }) }] : []),
+      ...(activeTab?.kind === 'note' ? [{
+        label: 'Insert 2×2 table',
+        keywords: '2x2 markdown grid',
+        icon: Table2,
+        action: () => { workbench.layout.insertTabTable(); },
+      }] : []),
       ...(activeTab?.kind === 'typst' ? [{
         label: 'Format Typst document', icon: FileCode2,
         action: () => { if (activeTab?.kind === 'typst') workbench.typst.requestTypstFormat(activeTab.filePath); },

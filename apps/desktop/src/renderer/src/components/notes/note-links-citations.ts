@@ -24,6 +24,7 @@ import {
 import { isMac } from '../../lib/platform';
 import { type NoteContext, noteContext } from './note-context';
 import { byline, citations, getSourceLookups } from './note-markdown';
+import { insertSimpleTable } from './note-table-widget';
 
 export function visibleNoteLinks(state: EditorState, from: number, to: number) {
   const tree = syntaxTree(state);
@@ -186,8 +187,10 @@ const slashCommands: SlashCommand[] = [
   { label: 'Code block', detail: '```', apply: insertSnippet('```\n\n```', 4) },
   {
     label: 'Table',
-    detail: '| |',
-    apply: insertSnippet('| Column 1 | Column 2 |\n| --- | --- |\n|  |  |', 2),
+    detail: '2×2',
+    apply: (view, _completion, from, to) => {
+      insertSimpleTable(view, from - 1, to);
+    },
   },
   { label: 'Divider', detail: '---', apply: insertSnippet('---\n') },
   { label: 'Citation', detail: '@', apply: insertSnippet('@', 1, true) },

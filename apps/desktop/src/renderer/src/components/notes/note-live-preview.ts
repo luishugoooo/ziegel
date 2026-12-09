@@ -7,11 +7,7 @@ import {
   ViewPlugin,
   WidgetType,
 } from '@codemirror/view';
-import {
-  parseZiegelUrl,
-  type SourceItem,
-  scanHighlightEmbeds,
-} from '@ziegel/shared';
+import { parseZiegelUrl, scanHighlightEmbeds } from '@ziegel/shared';
 import { noteIdentityHeader } from '../../../../shared/note-links';
 import {
   displayMathAtStart,
@@ -42,14 +38,13 @@ import {
   markdownArrowPattern,
   markdownArrows,
   matchArrowListLine,
-  type NotePageLabels,
   pageLabel,
   pageLinks,
   parseMarkdownTable,
-  renderInlineNote,
   sourcePageLabel,
 } from './note-markdown';
 import { renderNoteMath } from './note-math';
+import { noteTableExtensions, TableWidget } from './note-table-widget';
 
 const LIST_BASE_EM = 0.25;
 const LIST_STEP_EM = 1.75;
@@ -467,129 +462,6 @@ class MathWidget extends WidgetType {
   }
 }
 
-class TableWidget extends WidgetType {
-  readonly hasNoteLinks: boolean;
-  readonly hasSourceRefs: boolean;
-
-  constructor(
-    readonly source: string,
-    readonly sources: SourceItem[],
-    readonly linkedSourceId: string | undefined,
-    readonly noteLinks: NoteContext['noteLinks'],
-    readonly pageLabels: NotePageLabels | undefined,
-  ) {
-    super();
-    this.hasNoteLinks = source.includes('[[');
-    this.hasSourceRefs = source.includes('@') || source.includes('ziegel://');
-  }
-
-  override get estimatedHeight(): number {
-    return measuredBlockHeights.get(`table:${this.source}`) ?? -1;
-  }
-
-  eq(widget: TableWidget) {
-    if (widget.source !== this.source) return false;
-    if (this.hasNoteLinks && widget.noteLinks !== this.noteLinks) return false;
-    if (
-      this.hasSourceRefs &&
-      (widget.sources !== this.sources ||
-        widget.linkedSourceId !== this.linkedSourceId ||
-        widget.pageLabels !== this.pageLabels)
-    ) {
-      return false;
-    }
-    return true;
-  }
-
-  ignoreEvent() {
-    return true;
-  }
-
-  destroy(dom: HTMLElement) {
-    rememberBlockHeight(`table:${this.source}`, dom.offsetHeight);
-  }
-
-  toDOM(view: EditorView) {
-    const outer = document.createElement('div');
-    outer.className = 'note-table-widget';
-    const wrap = document.createElement('div');
-    wrap.className = 'note-table-wrap';
-    outer.append(wrap);
-    const parsed = parseMarkdownTable(this.source, 0);
-    if (!parsed) {
-      wrap.textContent = this.source;
-      return outer;
-    }
-    const table = document.createElement('table');
-    const thead = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    parsed.headers.forEach((cell, colIndex) => {
-      const th = document.createElement('th');
-      const align = parsed.alignments[colIndex];
-      if (align) th.style.textAlign = align;
-      th.dataset.cellOffset = String(cell.to);
-      th.innerHTML = renderInlineNote(
-        cell.text,
-        this.sources,
-        this.linkedSourceId,
-        this.noteLinks,
-        this.pageLabels,
-      );
-      headerRow.append(th);
-    });
-    thead.append(headerRow);
-    table.append(thead);
-
-    const tbody = document.createElement('tbody');
-    for (const row of parsed.rows) {
-      const tr = document.createElement('tr');
-      row.forEach((cell, colIndex) => {
-        const td = document.createElement('td');
-        const align = parsed.alignments[colIndex];
-        if (align) td.style.textAlign = align;
-        td.dataset.cellOffset = String(cell.to);
-        td.innerHTML = renderInlineNote(
-          cell.text,
-          this.sources,
-          this.linkedSourceId,
-          this.noteLinks,
-          this.pageLabels,
-        );
-        tr.append(td);
-      });
-      tbody.append(tr);
-    }
-    table.append(tbody);
-    wrap.append(table);
-
-    outer.addEventListener('mousedown', (event) => {
-      if (!(event.target instanceof Element)) return;
-      if (
-        event.target.closest(
-          'a, button, [data-ziegel], [data-source], [data-external]',
-        )
-      )
-        return;
-      event.preventDefault();
-      const tableFrom = view.posAtDOM(outer);
-      const cell = event.target.closest<HTMLElement>('[data-cell-offset]');
-      const offset = cell?.dataset.cellOffset
-        ? Number(cell.dataset.cellOffset)
-        : 0;
-      const clamped = Math.max(
-        0,
-        Math.min(view.state.doc.length, tableFrom + offset),
-      );
-      view.dispatch({
-        selection: { anchor: clamped },
-        scrollIntoView: true,
-      });
-      view.focus();
-    });
-    return outer;
-  }
-}
-
 function selectionTouchesRange(
   state: EditorState,
   from: number,
@@ -664,11 +536,10 @@ function activeBlockKey(
   let key = '';
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
-    const active =
-      candidate.kind === 'table'
-        ? selectionTouchesLines(state, candidate.from, candidate.to)
-        : selectionTouchesRange(state, candidate.from, candidate.to);
-    if (active) key += `${i},`;
+    if (candidate.kind === 'table') continue;
+    if (selectionTouchesRange(state, candidate.from, candidate.to)) {
+      key += `${i},`;
+    }
   }
   return key;
 }
@@ -724,7 +595,6 @@ function decorateBlocks(
   for (const { kind, from, to } of candidates) {
     if (from < identity.length || overlaps(embedRanges, from, to)) continue;
     if (kind === 'table') {
-      if (selectionTouchesLines(state, from, to)) continue;
       const source = state.sliceDoc(from, to);
       if (!parseMarkdownTable(source, 0)) continue;
       ranged.push(
@@ -736,6 +606,7 @@ function decorateBlocks(
             context.linkedSourceId,
             context.noteLinks,
             context.pageLabels,
+            state.readOnly,
           ),
         }).range(from, to),
       );
@@ -1882,5 +1753,6 @@ export const noteLivePreview: import('@codemirror/state').Extension = [
     },
   }),
   noteLinksAndCitations,
+  noteTableExtensions,
   autoWrapSelection,
 ];

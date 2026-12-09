@@ -5,6 +5,7 @@
     icon: typeof Check;
     action: () => void;
     shortcut?: string;
+    keywords?: string;
   }
 </script>
 
@@ -127,7 +128,12 @@
   let filteredCommands = $derived(
     (quickOpen && !actionsOnly) || prefix
       ? []
-      : commands.filter((item) => matches(words, item.label)),
+      : commands.filter((item) =>
+          matches(
+            words,
+            item.keywords ? `${item.label} ${item.keywords}` : item.label,
+          ),
+        ),
   );
   let projects = $derived(
     quickOpen || actionsOnly || prefix

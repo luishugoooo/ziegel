@@ -217,7 +217,6 @@ function splitTableRow(line: string, lineStart: number): ParsedTableCell[] {
   if (trailing && trailing.index >= start) end = trailing.index;
 
   let cellStart = start;
-  let inCode = false;
   for (let i = start; i <= end; i++) {
     const ch = line[i];
     if (ch === '\\' && i + 1 < end) {
@@ -225,10 +224,18 @@ function splitTableRow(line: string, lineStart: number): ParsedTableCell[] {
       continue;
     }
     if (ch === '`') {
-      inCode = !inCode;
+      let ticks = 1;
+      while (i + ticks < end && line[i + ticks] === '`') ticks++;
+      const fence = '`'.repeat(ticks);
+      const close = line.indexOf(fence, i + ticks);
+      if (close !== -1 && close + ticks <= end) {
+        i = close + ticks - 1;
+        continue;
+      }
+      i += ticks - 1;
       continue;
     }
-    if (i === end || (ch === '|' && !inCode)) {
+    if (i === end || ch === '|') {
       const raw = line.slice(cellStart, i);
       const leadSpaces = raw.match(/^[ \t]*/)?.[0].length ?? 0;
       const trimmed = raw.trim().replace(/\\\|/g, '|');
@@ -317,7 +324,7 @@ function renderPageButton(url: string) {
 const inlineParser = new Marked({
   gfm: true,
   renderer: {
-    html: () => '',
+    html: ({ raw }) => (/^<br\s*\/?>$/i.test(raw.trim()) ? '<br>' : ''),
     text(token) {
       if ('tokens' in token && token.tokens) {
         return this.parser.parseInline(token.tokens);

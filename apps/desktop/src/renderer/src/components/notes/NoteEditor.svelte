@@ -41,6 +41,7 @@
   import { noteFormattingKeymap } from './note-formatting';
   import { createNoteImageLoader } from './note-images';
   import { byline, type NotePageLabels } from './note-markdown';
+  import { insertSimpleTable } from './note-table-widget';
 
   interface Props {
     notePath: string;
@@ -85,6 +86,10 @@
 
   export function openFind() {
     return ready && editor ? openSearchPanel(editor) : false;
+  }
+
+  export function insertTable() {
+    return ready && editor ? insertSimpleTable(editor) : false;
   }
   let save = $state.raw<ReturnType<typeof documentSave>>();
   let collabSession = $state.raw<ReturnType<typeof mountCollabMirror>>();
@@ -402,6 +407,7 @@
       unregister = workbench.layout.registerTabHandle(instanceId, {
         flush: () => session.mirror?.flush() ?? controller.flushLatest(),
         openFind,
+        insertTable,
         discard: controller.discard,
         jump: (target) => {
           if (target.kind !== 'note') return;
@@ -996,11 +1002,14 @@
     border-radius: 6px;
   }
   .note-editor :global(.note-table-widget) {
-    padding: 12px 0;
+    padding: 14px 0 18px;
     margin: 0;
-    cursor: text;
+    cursor: default;
   }
-  .note-editor :global(.note-table-widget > .note-table-wrap) {
+  .note-editor :global(.note-table-shell) {
+    position: relative;
+  }
+  .note-editor :global(.note-table-shell > .note-table-wrap) {
     margin: 0;
   }
   .note-editor :global(.note-table-wrap table) {
@@ -1010,11 +1019,19 @@
   }
   .note-editor :global(.note-table-wrap th),
   .note-editor :global(.note-table-wrap td) {
+    position: relative;
+    min-width: 72px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
     border-right: 1px solid var(--border);
     text-align: left;
     vertical-align: top;
+    cursor: text;
+    transition: background-color 100ms var(--ease-snappy);
+  }
+  .note-editor :global(.note-table-widget[data-readonly='true'] th),
+  .note-editor :global(.note-table-widget[data-readonly='true'] td) {
+    cursor: default;
   }
   .note-editor :global(.note-table-wrap th:last-child),
   .note-editor :global(.note-table-wrap td:last-child) {
@@ -1027,6 +1044,129 @@
     font-weight: 600;
     font-size: 12.5px;
     background: color-mix(in oklab, var(--muted) 70%, var(--background));
+    color: var(--foreground);
+  }
+  .note-editor :global(.note-table-wrap th.is-menu-target),
+  .note-editor :global(.note-table-wrap td.is-menu-target) {
+    background: color-mix(in oklab, var(--accent) 65%, var(--background));
+  }
+  .note-editor :global(.note-table-wrap th.is-editing),
+  .note-editor :global(.note-table-wrap td.is-editing) {
+    box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--primary) 75%, transparent);
+    background: color-mix(in oklab, var(--primary) 4%, var(--background));
+  }
+  .note-editor :global(.note-table-wrap th.is-editing) {
+    background: color-mix(in oklab, var(--primary) 6%, var(--muted));
+  }
+  .note-editor :global(.note-table-cell-view) {
+    min-height: 1.5em;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .note-editor :global(.note-table-cell-view[hidden]) {
+    display: none;
+  }
+  .note-editor :global(.note-table-cell-input) {
+    display: block;
+    width: 100%;
+    min-height: 1.5em;
+    field-sizing: content;
+    resize: none;
+    overflow: hidden;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    line-height: inherit;
+    caret-color: var(--primary);
+  }
+  .note-editor :global(.note-table-handle) {
+    position: absolute;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--background);
+    color: var(--muted-foreground);
+    opacity: 0;
+    transition:
+      opacity 100ms var(--ease-snappy),
+      background-color 100ms var(--ease-snappy),
+      color 100ms var(--ease-snappy),
+      border-color 100ms var(--ease-snappy);
+  }
+  .note-editor :global(.note-table-handle[hidden]) {
+    display: none;
+  }
+  .note-editor :global(.note-table-col-handle) {
+    top: -9px;
+    width: 24px;
+    height: 16px;
+    transform: translateX(-50%);
+  }
+  .note-editor :global(.note-table-row-handle) {
+    left: -9px;
+    width: 16px;
+    height: 24px;
+    transform: translateY(-50%);
+  }
+  .note-editor :global(.note-table-shell:hover .note-table-handle),
+  .note-editor :global(.note-table-widget.is-active .note-table-handle),
+  .note-editor :global(.note-table-handle.is-open),
+  .note-editor :global(.note-table-handle:focus-visible) {
+    opacity: 1;
+  }
+  .note-editor :global(.note-table-handle:hover),
+  .note-editor :global(.note-table-handle.is-open) {
+    background: var(--accent);
+    color: var(--foreground);
+    border-color: color-mix(in oklab, var(--border) 70%, var(--foreground));
+  }
+  .note-editor :global(.note-table-edge-add) {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: color-mix(in oklab, var(--muted) 75%, transparent);
+    color: var(--muted-foreground);
+    opacity: 0;
+    transition:
+      opacity 100ms var(--ease-snappy),
+      background-color 100ms var(--ease-snappy),
+      color 100ms var(--ease-snappy);
+  }
+  .note-editor :global(.note-table-edge-add[hidden]) {
+    display: none;
+  }
+  .note-editor :global(.note-table-add-col) {
+    top: 0;
+    bottom: 0;
+    right: -16px;
+    width: 12px;
+  }
+  .note-editor :global(.note-table-add-row) {
+    left: 0;
+    right: 0;
+    bottom: -16px;
+    height: 12px;
+  }
+  .note-editor :global(.note-table-shell:hover .note-table-edge-add),
+  .note-editor :global(.note-table-widget.is-active .note-table-edge-add),
+  .note-editor :global(.note-table-edge-add:focus-visible) {
+    opacity: 0.7;
+  }
+  .note-editor :global(.note-table-edge-add:hover),
+  .note-editor :global(.note-table-edge-add:focus-visible) {
+    opacity: 1;
+    background: var(--accent);
     color: var(--foreground);
   }
   .note-editor :global(.note-table-wrap td code),
