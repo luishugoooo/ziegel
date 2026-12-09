@@ -650,20 +650,20 @@ describe('Obsidian-style Live Preview decorations', () => {
     };
 
     expect(listLineByLine(1)?.style).toBe(
-      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
     expect(listLineByLine(2)?.style).toBe(
-      '--note-list-pad: 1.25em; --note-list-hang: -0.5em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -0.5em;',
     );
     expect(listLineByLine(3)?.style).toBe(
-      '--note-list-pad: 3em; --note-list-hang: -1.5em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1.6em;',
     );
     expect(listLineByLine(4)?.style).toBe(
-      '--note-list-pad: 4.75em; --note-list-hang: -2em;',
+      '--note-list-pad: 4.85em; --note-list-hang: -2.1em;',
     );
     // Tab-indented bullet aligns identically to 2-space nested bullet when cursor is away
     expect(listLineByLine(5)?.style).toBe(
-      '--note-list-pad: 3em; --note-list-hang: -1em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1.1em;',
     );
     const tabLine = awayState.doc.line(5);
     expect(
@@ -683,10 +683,10 @@ describe('Obsidian-style Live Preview decorations', () => {
     );
     // Quoted lists ignore the "> " prefix when measuring list indentation
     expect(listLineByLine(8)?.style).toBe(
-      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
     expect(listLineByLine(9)?.style).toBe(
-      '--note-list-pad: 3em; --note-list-hang: -1.5em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1.6em;',
     );
 
     // Moving cursor onto the leading tab reveals the tab with non-negative hang
@@ -719,6 +719,60 @@ describe('Obsidian-style Live Preview decorations', () => {
       false,
     );
     expect(sourceDecos.filter((d) => d.kind === 'replace')).toHaveLength(0);
+  });
+
+  it('renders empty continued bullets immediately and only reveals raw dashes when touched', () => {
+    const doc = '- eine liste\n- ';
+    // Cursor at end of empty continued bullet ("- |") stays a rendered dot
+    const atEmptyEnd = createNoteState(doc, doc.length, true);
+    const emptyEndDecos = collectDecorations(testDecorations(atEmptyEnd));
+    expect(
+      emptyEndDecos.filter((d) => d.widgetName === 'BulletWidget'),
+    ).toHaveLength(2);
+
+    // Cursor touching first letter after space ("- |eine liste") stays a rendered dot
+    const atFirstLetter = atEmptyEnd.update({
+      selection: EditorSelection.cursor(2),
+    }).state;
+    const firstLetterDecos = collectDecorations(testDecorations(atFirstLetter));
+    expect(
+      firstLetterDecos.filter((d) => d.widgetName === 'BulletWidget'),
+    ).toHaveLength(2);
+
+    // Cursor directly touching "-" (pos 0 or pos 1) reveals aligned bullet mark
+    for (const pos of [0, 1]) {
+      const touchingDash = atEmptyEnd.update({
+        selection: EditorSelection.cursor(pos),
+      }).state;
+      const touchingDecos = collectDecorations(testDecorations(touchingDash));
+      expect(
+        touchingDecos.some(
+          (d) =>
+            d.kind === 'mark' &&
+            d.className === 'note-list-mark note-list-mark-bullet' &&
+            d.from === 0 &&
+            d.to === 1,
+        ),
+      ).toBe(true);
+      expect(
+        touchingDecos.some(
+          (d) => d.widgetName === 'BulletWidget' && d.from === 0,
+        ),
+      ).toBe(false);
+    }
+
+    // Source mode uses plain note-list-mark without live-preview bullet box class
+    const sourceDecos = collectDecorations(
+      testDecorations(createNoteState(doc, 0, false)),
+    );
+    expect(
+      sourceDecos.some(
+        (d) => d.kind === 'mark' && d.className === 'note-list-mark',
+      ),
+    ).toBe(true);
+    expect(
+      sourceDecos.some((d) => d.className?.includes('note-list-mark-bullet')),
+    ).toBe(false);
   });
 });
 
@@ -1125,25 +1179,25 @@ describe('markdown arrows', () => {
       );
     };
 
-    // Parent bullet (level 0)
+    // Parent bullet (level 0) and top-level arrow share identical text column (1.35em)
     expect(listLine(1)?.style).toBe(
-      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
-    // 2-space nested arrow aligns marker at 2em (same level 1 as "  - "), text at 3.25em
+    // 2-space nested arrow aligns marker at 2em (same level 1 as "  - "), text at 3.1em
     expect(listLine(2)?.style).toBe(
-      '--note-list-pad: 3.25em; --note-list-hang: -1.75em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1.6em;',
     );
     expect(arrowOnLine(2)).toMatchObject({
       widgetGlyph: '→',
       widgetRole: 'list',
     });
-    // Hard-wrapped continuation aligns under arrow's textStart (3.25em)
+    // Hard-wrapped continuation aligns under arrow's textStart (3.1em)
     expect(listLine(3)?.style).toBe(
-      '--note-list-pad: 3.25em; --note-list-hang: -1em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1em;',
     );
-    // 4-space nested double arrow aligns marker at 3.75em (level 2), text at 5em
+    // 4-space nested double arrow aligns marker at 3.75em (level 2), text at 4.85em
     expect(listLine(4)?.style).toBe(
-      '--note-list-pad: 5em; --note-list-hang: -2.25em;',
+      '--note-list-pad: 4.85em; --note-list-hang: -2.1em;',
     );
     expect(arrowOnLine(4)).toMatchObject({
       widgetGlyph: '⇒',
@@ -1157,20 +1211,20 @@ describe('markdown arrows', () => {
       widgetGlyph: '⟶',
       widgetRole: 'list',
     });
-    // Top-level arrow aligns marker at 0.25em, text at 1.5em
+    // Top-level arrow aligns marker at 0.25em, text at 1.35em (matching top-level bullet)
     expect(listLine(6)?.style).toBe(
-      '--note-list-pad: 1.5em; --note-list-hang: -1.25em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
     // Quoted arrow items ignore "> " prefix
     expect(listLine(7)?.style).toBe(
-      '--note-list-pad: 1.5em; --note-list-hang: -1.25em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
     expect(listLine(8)?.style).toBe(
-      '--note-list-pad: 3.25em; --note-list-hang: -1.75em;',
+      '--note-list-pad: 3.1em; --note-list-hang: -1.6em;',
     );
     // "- -> ..." keeps standard bullet and treats "->" as an inline arrow
     expect(listLine(9)?.style).toBe(
-      '--note-list-pad: 1.25em; --note-list-hang: -1em;',
+      '--note-list-pad: 1.35em; --note-list-hang: -1.1em;',
     );
     expect(arrowOnLine(9)).toMatchObject({
       widgetGlyph: '→',
@@ -1284,5 +1338,59 @@ describe('markdown arrows', () => {
     );
     expect(outdentedQuote.handled).toBe(true);
     expect(outdentedQuote.state.doc.toString()).toBe('> -> Quoted');
+  });
+
+  it('contracts ">" typed after an empty bullet dot into a rendered arrow list item', () => {
+    const typeGt = (
+      doc: string,
+      cursor = doc.length,
+      livePreview = true,
+      userEvent = 'input.type',
+    ) => {
+      const initial = createNoteState(doc, cursor, livePreview);
+      const next = initial.update({
+        changes: { from: cursor, to: cursor, insert: '>' },
+        selection: { anchor: cursor + 1 },
+        userEvent,
+      }).state;
+      syntaxTree(next);
+      return next;
+    };
+
+    // Empty top-level, continued, indented, tab-indented, quoted, and * / + bullets contract to "-> "
+    const cases: [string, string][] = [
+      ['- ', '-> '],
+      ['* ', '-> '],
+      ['+ ', '-> '],
+      ['- eine liste\n- ', '- eine liste\n-> '],
+      ['- eine liste\n  - ', '- eine liste\n  -> '],
+      ['- eine liste\n\t- ', '- eine liste\n\t-> '],
+      ['> - ', '> -> '],
+      ['>   - ', '>   -> '],
+    ];
+    for (const [before, expected] of cases) {
+      const next = typeGt(before);
+      expect(next.doc.toString()).toBe(expected);
+      expect(next.selection.main.head).toBe(expected.length);
+      const decos = collectDecorations(testDecorations(next));
+      const lastLine = next.doc.line(next.doc.lines);
+      expect(
+        decos.some(
+          (d) =>
+            d.widgetName === 'ArrowWidget' &&
+            d.widgetGlyph === '→' &&
+            d.widgetRole === 'list' &&
+            d.from >= lastLine.from &&
+            d.to <= lastLine.to,
+        ),
+      ).toBe(true);
+    }
+
+    // Non-empty bullets, ordered lists, code blocks, Source mode, and paste do NOT contract
+    expect(typeGt('- hello', 2).doc.toString()).toBe('- >hello');
+    expect(typeGt('1. ').doc.toString()).toBe('1. >');
+    expect(typeGt('```\n- \n```', 6).doc.toString()).toBe('```\n- >\n```');
+    expect(typeGt('- ', 2, false).doc.toString()).toBe('- >');
+    expect(typeGt('- ', 2, true, 'input.paste').doc.toString()).toBe('- >');
   });
 });

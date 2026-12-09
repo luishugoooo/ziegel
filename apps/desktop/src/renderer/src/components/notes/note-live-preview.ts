@@ -54,6 +54,8 @@ import { renderNoteMath } from './note-math';
 const LIST_BASE_EM = 0.25;
 const LIST_STEP_EM = 1.75;
 const LIST_SPACE_EM = 0.25;
+const LIST_BULLET_MARKER_EM = 1.1;
+const LIST_LONG_ARROW_MARKER_EM = 1.75;
 const LIST_MAX_LEVEL = 8;
 const BLOCKQUOTE_PREFIX = /^(?: {0,3}> ?)+/;
 
@@ -80,7 +82,7 @@ function measureListIndent(indent: string) {
 
 function listMarkerEm(markText: string, isTask: boolean, isBullet: boolean) {
   if (isTask) return 1.45;
-  if (isBullet) return 1;
+  if (isBullet) return LIST_BULLET_MARKER_EM;
   return Math.max(1.05, (markText.length - 1) * 0.5 + 0.55);
 }
 
@@ -1241,14 +1243,13 @@ function decorateInline(
 
         if (isBullet) {
           const active =
-            !live ||
-            selectionTouchesRange(
-              state,
-              listMark.from,
-              Math.min(listMark.to + 1, line.to),
-            );
+            !live || selectionTouchesRange(state, listMark.from, listMark.to);
           if (active) {
-            addMark(listMark.from, listMark.to, { class: 'note-list-mark' });
+            addMark(listMark.from, listMark.to, {
+              class: live
+                ? 'note-list-mark note-list-mark-bullet'
+                : 'note-list-mark',
+            });
           } else {
             addReplace(listMark.from, listMark.to, {
               widget: new BulletWidget(),
@@ -1456,8 +1457,8 @@ function decorateInline(
             const markerTo = prevLine.from + arrowMatch.markerEnd;
             if (!inNonArrowMarkdown(tree, markerFrom, markerTo)) {
               const markerWidth = isLongMarkdownArrow(arrowMatch.marker)
-                ? 1.75
-                : 1.25;
+                ? LIST_LONG_ARROW_MARKER_EM
+                : LIST_BULLET_MARKER_EM;
               const { level } = measureListIndent(arrowMatch.indent);
               activeArrow = {
                 paraFrom: firstPara.from,
@@ -1488,7 +1489,9 @@ function decorateInline(
         const para = enclosingParagraph(tree, markerFrom);
         if (para && !inNonArrowMarkdown(tree, markerFrom, markerTo)) {
           const long = isLongMarkdownArrow(arrowMatch.marker);
-          const markerWidth = long ? 1.75 : 1.25;
+          const markerWidth = long
+            ? LIST_LONG_ARROW_MARKER_EM
+            : LIST_BULLET_MARKER_EM;
           const indentFrom = line.from + arrowMatch.quotePrefix.length;
           const { decoration, textStart } = buildListItemLineDecoration(
             state,
@@ -1712,6 +1715,54 @@ const preserveNoteIdentity = EditorState.transactionFilter.of((transaction) => {
   return [transaction, { changes, sequential: true }];
 });
 
+const contractBulletArrow = EditorState.transactionFilter.of((transaction) => {
+  if (
+    !transaction.docChanged ||
+    !transaction.isUserEvent('input.type') ||
+    transaction.annotation(remoteNote)
+  ) {
+    return transaction;
+  }
+  const { startState } = transaction;
+  if (!startState.field(noteContext).livePreview) return transaction;
+
+  const tree = syntaxTree(startState);
+  const replacements: { from: number; to: number; insert: string }[] = [];
+
+  transaction.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (fromA !== toA || inserted.toString() !== '>') return;
+    const line = startState.doc.lineAt(fromA);
+    if (fromA < line.from + 2) return;
+    if (line.text.slice(fromA - line.from).trim().length > 0) return;
+
+    const markFrom = fromA - 2;
+    const markTo = fromA - 1;
+    const marker = startState.sliceDoc(markFrom, markTo);
+    const space = startState.sliceDoc(markTo, fromA);
+    if (
+      (marker !== '-' && marker !== '*' && marker !== '+') ||
+      (space !== ' ' && space !== '\t')
+    ) {
+      return;
+    }
+
+    const markNode = tree.resolveInner(markFrom, 1);
+    if (
+      markNode.name !== 'ListMark' ||
+      markNode.from !== markFrom ||
+      markNode.to !== markTo ||
+      markNode.parent?.name !== 'ListItem'
+    ) {
+      return;
+    }
+
+    replacements.push({ from: fromB - 2, to: toB, insert: '-> ' });
+  });
+
+  if (!replacements.length) return transaction;
+  return [transaction, { changes: replacements, sequential: true }];
+});
+
 const inlinePreview = ViewPlugin.fromClass(
   class {
     rendered;
@@ -1749,6 +1800,7 @@ export const noteLivePreview: import('@codemirror/state').Extension = [
   ),
   visibleNoteSearch,
   preserveNoteIdentity,
+  contractBulletArrow,
   EditorView.domEventHandlers({
     copy(event, view) {
       const { state } = view;

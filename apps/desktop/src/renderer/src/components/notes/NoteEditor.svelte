@@ -755,13 +755,14 @@
     line-height: 1;
   }
   .note-editor :global(.note-list-arrow) {
-    display: inline-block;
-    min-width: 1em;
+    display: inline-flex;
+    justify-content: center;
+    width: 0.85em;
     color: var(--muted-foreground);
-    text-align: center;
+    text-indent: 0;
   }
   .note-editor :global(.note-list-arrow-long) {
-    min-width: 1.5em;
+    width: 1.5em;
   }
   .note-editor :global(.note-inline-code) {
     font-family: var(--font-mono, monospace);
@@ -799,14 +800,21 @@
   }
   .note-editor :global(.note-bullet) {
     display: inline-block;
-    width: 0.75em;
+    width: 0.85em;
     color: var(--muted-foreground);
     text-align: center;
+    text-indent: 0;
     user-select: none;
   }
   .note-editor :global(.note-list-mark) {
     color: var(--muted-foreground);
     font-variant-numeric: tabular-nums;
+  }
+  .note-editor :global(.note-list-mark-bullet) {
+    display: inline-block;
+    width: 0.85em;
+    text-align: center;
+    text-indent: 0;
   }
   .note-editor :global(.note-task-checkbox){
     appearance: none;
