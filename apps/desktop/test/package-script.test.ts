@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test';
+import { Arch } from 'electron-builder';
 import {
   configureBuildCommand,
   createYargs,
   normalizeOptions,
 } from 'electron-builder/out/builder';
 import { resolvePackageInvocation } from '../scripts/package';
+import { getInstallerPath } from '../scripts/package-install';
 
 test('defaults to --publish never and preserves signing env without --ad-hoc', () => {
   const baseEnv: NodeJS.ProcessEnv = {
@@ -16,9 +18,64 @@ test('defaults to --publish never and preserves signing env without --ad-hoc', (
   const result = resolvePackageInvocation(['--mac'], baseEnv);
 
   expect(result.adHoc).toBe(false);
+  expect(result.install).toBe(false);
   expect(result.builderArgs).toEqual(['--mac', '--publish', 'never']);
   expect(result.env).toEqual(baseEnv);
   expect(result.env).not.toBe(baseEnv);
+});
+
+test('handles --install locally and preserves builder arguments', () => {
+  const result = resolvePackageInvocation([
+    '--mac',
+    '--install',
+    'dmg',
+    '--ad-hoc',
+  ]);
+
+  expect(result.install).toBe(true);
+  expect(result.adHoc).toBe(true);
+  expect(result.builderArgs.slice(0, 4)).toEqual([
+    '--mac',
+    'dmg',
+    '--publish',
+    'never',
+  ]);
+  expect(result.builderArgs).not.toContain('--install');
+});
+
+test('selects only the native Debian installer', () => {
+  const artifact = {
+    arch: Arch.x64,
+    file: '/release/Ziegel.deb',
+    target: { name: 'deb' },
+  };
+
+  expect(getInstallerPath(artifact, 'linux', Arch.x64)).toBe(artifact.file);
+  expect(getInstallerPath(artifact, 'linux', Arch.arm64)).toBeUndefined();
+  expect(
+    getInstallerPath(
+      { ...artifact, target: { name: 'AppImage' } },
+      'linux',
+      Arch.x64,
+    ),
+  ).toBeUndefined();
+});
+
+test('selects an NSIS installer that includes the Windows host architecture', () => {
+  const target = {
+    name: 'nsis',
+    archs: new Map([
+      [Arch.x64, 'win-unpacked'],
+      [Arch.arm64, 'win-arm64-unpacked'],
+    ]),
+  };
+  const artifact = { arch: null, file: 'C:/release/Ziegel Setup.exe', target };
+
+  expect(getInstallerPath(artifact, 'win32', Arch.arm64)).toBe(artifact.file);
+  expect(getInstallerPath(artifact, 'win32', Arch.ia32)).toBeUndefined();
+  expect(
+    getInstallerPath({ ...artifact, arch: Arch.x64 }, 'win32', Arch.arm64),
+  ).toBeUndefined();
 });
 
 test('does not duplicate --publish when caller specifies it', () => {

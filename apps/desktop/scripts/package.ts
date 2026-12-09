@@ -13,6 +13,7 @@ const MAC_SIGNING_ENV_KEYS = [
 
 export interface PackageInvocation {
   adHoc: boolean;
+  install: boolean;
   builderArgs: string[];
   env: NodeJS.ProcessEnv;
 }
@@ -52,11 +53,14 @@ export function resolvePackageInvocation(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): PackageInvocation {
   let adHoc = false;
+  let install = false;
   const forwardedArgs: string[] = [];
 
   for (const arg of args) {
     if (AD_HOC_FLAGS.has(arg)) {
       adHoc = true;
+    } else if (arg === '--install') {
+      install = true;
     } else {
       forwardedArgs.push(arg);
     }
@@ -97,12 +101,12 @@ export function resolvePackageInvocation(
     env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
   }
 
-  return { adHoc, builderArgs, env };
+  return { adHoc, install, builderArgs, env };
 }
 
 if (import.meta.main) {
   const desktopDir = join(import.meta.dir, '..');
-  const { adHoc, builderArgs, env } = resolvePackageInvocation(
+  const { adHoc, install, builderArgs, env } = resolvePackageInvocation(
     process.argv.slice(2),
   );
   if (adHoc) {
@@ -110,5 +114,18 @@ if (import.meta.main) {
   }
   await $`bun run generate:icons`.cwd(desktopDir);
   await $`bun run build`.cwd(desktopDir);
-  await $`bun run electron-builder ${builderArgs}`.cwd(desktopDir).env(env);
+  if (install) {
+    process.exitCode = await Bun.spawn(
+      [process.execPath, 'scripts/package-install.ts', ...builderArgs],
+      {
+        cwd: desktopDir,
+        env,
+        stdin: 'inherit',
+        stdout: 'inherit',
+        stderr: 'inherit',
+      },
+    ).exited;
+  } else {
+    await $`bun run electron-builder ${builderArgs}`.cwd(desktopDir).env(env);
+  }
 }
