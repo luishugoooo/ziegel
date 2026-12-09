@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { formatHighlightEmbed, type SourceHighlight } from '@ziegel/shared';
 import {
   APP_SCHEMA_VERSION,
   MetaCrdtDoc,
@@ -445,6 +446,7 @@ test('originating highlight edits are targeted and remote highlight and text upd
     ...input,
     anchor: { ...input.anchor, page: 1 },
     text: 'An earlier portion of the text',
+    section: undefined,
   });
   const firstDoc = await textReplica(path);
   const orderedNote = firstDoc.text.toString();
@@ -474,6 +476,54 @@ test('originating highlight edits are targeted and remote highlight and text upd
   expect(
     await secondSession.storage.listOutbox(snapshot.project.meta.id),
   ).toHaveLength(initialCount);
+});
+
+test('reopening a synced project restores highlights dropped by older clients', async () => {
+  const localFilePath = join(scratch, 'highlight.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({ localFilePath, title: 'A Paper' });
+  const { path } = await manager.ensureLinkedNote(source.id);
+  const highlight = {
+    id: 'legacy-highlight',
+    sourceId: source.id,
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 3,
+      rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.1 }],
+    },
+    text: 'A portion of the text',
+    annotation: 'Keep this comment',
+    color: 'amber',
+    createdAt: source.createdAt,
+    updatedAt: source.updatedAt,
+  } satisfies SourceHighlight;
+  const embed = formatHighlightEmbed(highlight.id);
+  await manager.writeNote(path, `${embed}\n`);
+  await enable();
+  const legacy = replica();
+  legacy.highlights.set(highlight.id, { ...highlight, section: null });
+  await manager.closeProject();
+  const record = await storage.loadDocument('', META_DOC_ID);
+  if (!record) throw new Error('Missing durable metadata');
+  await storage.saveDocument('', META_DOC_ID, {
+    ...record,
+    snapshot: legacy.exportSnapshot(),
+  });
+  legacy.free();
+
+  const reopened = await manager.openProject(root);
+  expect(reopened.project.sources[0].highlights).toEqual([highlight]);
+  expect(await readFile(join(root, path), 'utf8')).toContain(embed);
+
+  await manager.updateHighlight(source.id, highlight.id, { color: 'sage' });
+  const sourceFile = await readFile(
+    join(root, `.ziegel/sources/${source.id}.json`),
+    'utf8',
+  );
+  expect(JSON.parse(sourceFile).highlights).toEqual([
+    { ...highlight, color: 'sage', updatedAt: expect.any(String) },
+  ]);
 });
 
 test('preserves document identity through Typst moves and only deletes previously projected paths', async () => {

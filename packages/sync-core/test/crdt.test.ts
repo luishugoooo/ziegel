@@ -337,6 +337,58 @@ test('schema v1 projects attachment blobs and validates each kind of highlight a
   ]);
 });
 
+test('highlight writes omit undefined optional fields after clearing them', () => {
+  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, []);
+  const { author: _author, ...withoutOptionalFields } = highlight;
+  const withOptionalFields = {
+    ...highlight,
+    annotation: 'A comment',
+    section: 'A heading',
+  };
+  doc.setHighlight(withOptionalFields);
+  expect(doc.highlights.get(highlight.id)).toEqual(withOptionalFields);
+
+  doc.setHighlight({
+    ...withoutOptionalFields,
+    annotation: undefined,
+    author: undefined,
+    section: undefined,
+  });
+  expect(doc.highlights.get(highlight.id)).toEqual(withoutOptionalFields);
+  expect(projectMetadata(doc).project.sources[0].highlights).toEqual([
+    withoutOptionalFields,
+  ]);
+});
+
+test('projects legacy highlights with null optional fields from a replicated snapshot', () => {
+  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, []);
+  const { author: _author, ...withoutAuthor } = highlight;
+  const withComment = { ...withoutAuthor, annotation: 'Keep this comment' };
+  doc.highlights.set(highlight.id, {
+    ...withComment,
+    author: null,
+    section: null,
+  });
+  doc.highlights.set('blank', {
+    ...highlight,
+    id: 'blank',
+    annotation: null,
+    section: 'Keep this heading',
+  });
+  doc.highlights.set('invalid', { ...highlight, id: 'invalid', section: 42 });
+
+  const replica = new MetaCrdtDoc();
+  replica.import(doc.exportSnapshot());
+  const projected = projectMetadata(replica);
+  expect(projected.sourceFiles[0].source.highlights).toEqual([
+    { ...highlight, id: 'blank', section: 'Keep this heading' },
+    withComment,
+  ]);
+  expect(projected.warnings).toEqual([
+    { kind: 'highlight', id: 'invalid', reason: 'Invalid highlight' },
+  ]);
+});
+
 test('source attachment references follow conflict suffixes and reject malformed targets', () => {
   const hash = 'a'.repeat(64);
   const doc = MetaCrdtDoc.bootstrap(project, []);

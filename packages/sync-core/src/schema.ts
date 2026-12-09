@@ -226,7 +226,11 @@ export class MetaCrdtDoc extends SyncDocument {
   }
 
   setHighlight(highlight: SourceHighlight): void {
-    this.highlights.set(highlight.id, highlight);
+    // Loro stores undefined fields inside an object as null.
+    const fields = Object.fromEntries(
+      Object.entries(highlight).filter(([, value]) => value !== undefined),
+    );
+    this.highlights.set(highlight.id, fields);
   }
 
   deleteHighlight(id: string): void {

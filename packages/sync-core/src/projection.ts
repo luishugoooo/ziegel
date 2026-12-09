@@ -223,12 +223,12 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
   );
   const highlights = new Map<string, SourceHighlight[]>();
   for (const id of doc.highlights.keys().sort()) {
-    const item = doc.highlights.get(id) as Partial<SourceHighlight> | undefined;
-    if (
-      !item ||
-      item.id !== id ||
-      !isValidSourceHighlight(item, item.sourceId)
-    ) {
+    const item = doc.highlights.get(id) as Record<string, unknown> | undefined;
+    // Older clients let Loro encode missing optional fields as null.
+    if (item?.annotation === null) delete item.annotation;
+    if (item?.author === null) delete item.author;
+    if (item?.section === null) delete item.section;
+    if (item?.id !== id || !isValidSourceHighlight(item)) {
       warnings.push({ kind: 'highlight', id, reason: 'Invalid highlight' });
       continue;
     }
