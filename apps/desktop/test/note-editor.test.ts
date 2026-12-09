@@ -28,7 +28,10 @@ import {
   outdentListItem,
   toggleWrap,
 } from '../src/renderer/src/components/notes/note-formatting';
-import { copyHighlightEmbeds } from '../src/renderer/src/components/notes/note-highlights';
+import {
+  copyHighlightEmbeds,
+  createHighlightCommentSession,
+} from '../src/renderer/src/components/notes/note-highlights';
 import {
   decorateVisible,
   noteBlocks,
@@ -1392,5 +1395,307 @@ describe('markdown arrows', () => {
     expect(typeGt('```\n- \n```', 6).doc.toString()).toBe('```\n- >\n```');
     expect(typeGt('- ', 2, false).doc.toString()).toBe('- >');
     expect(typeGt('- ', 2, true, 'input.paste').doc.toString()).toBe('- >');
+
+    // Empty bullet right after a paragraph (parsed as short SetextHeading2) still contracts
+    expect(typeGt('Paragraph\n- ').doc.toString()).toBe('Paragraph\n-> ');
+  });
+});
+
+describe('markdown layout stability and highlight comment sync', () => {
+  it('does not inflate paragraphs or arrow lists into Setext headings on short underlines while keeping === / --- headings', () => {
+    for (const doc of [
+      'Paragraph\n-',
+      'Paragraph\n- ',
+      'Paragraph\n--',
+      'Paragraph\n=',
+      'Paragraph\n==',
+    ]) {
+      const state = createNoteState(doc, doc.length);
+      const decos = collectDecorations(testDecorations(state));
+      expect(decos.some((d) => d.className?.includes('note-heading'))).toBe(
+        false,
+      );
+    }
+
+    // Arrow list items stay styled when starting a bullet on the following line
+    const arrowThenBullet = createNoteState(
+      '-> First\n- ',
+      '-> First\n- '.length,
+    );
+    const arrowDecos = collectDecorations(testDecorations(arrowThenBullet));
+    expect(arrowDecos.some((d) => d.className?.includes('note-heading'))).toBe(
+      false,
+    );
+    expect(
+      arrowDecos.some(
+        (d) =>
+          d.widgetName === 'ArrowWidget' &&
+          d.widgetGlyph === '→' &&
+          d.widgetRole === 'list' &&
+          d.from === 0,
+      ),
+    ).toBe(true);
+    const secondLine = arrowThenBullet.doc.line(2);
+    expect(
+      arrowDecos.some(
+        (d) =>
+          d.kind === 'line' &&
+          d.className === 'note-list-item' &&
+          d.from === secondLine.from,
+      ),
+    ).toBe(false);
+
+    // Explicit 3+ character Setext underlines still render as headings
+    for (const [doc, cls] of [
+      ['Heading\n---', 'note-heading note-h2'],
+      ['Heading\n===', 'note-heading note-h1'],
+    ] as const) {
+      const state = createNoteState(doc, doc.length);
+      const decos = collectDecorations(testDecorations(state));
+      expect(decos.some((d) => d.kind === 'line' && d.className === cls)).toBe(
+        true,
+      );
+    }
+  });
+
+  it('keeps HighlightCardWidget, TableWidget, and MathWidget equal across unrelated edits and context refreshes', () => {
+    const secondHighlight = {
+      ...sampleSources[0].highlights[0],
+      id: 'hl-2',
+      text: 'Second quote.',
+      annotation: 'Second note',
+    };
+    const twoHighlightsSource: SourceItem = {
+      ...sampleSources[0],
+      highlights: [sampleSources[0].highlights[0], secondHighlight],
+    };
+    const doc = [
+      '![[hl:hl-1]]',
+      '',
+      'Intro text',
+      '',
+      '| A | B |',
+      '| --- | --- |',
+      '| 1 | 2 |',
+      '',
+      '$$',
+      'x^2 + y^2 = z^2',
+      '$$',
+    ].join('\n');
+
+    const getBlockWidget = (state: EditorState, name: string) => {
+      const cursor = state.field(noteBlocks).decorations.iter();
+      while (cursor.value) {
+        const widget = (
+          cursor.value.spec as {
+            widget?: {
+              eq(other: unknown): boolean;
+              constructor?: { name?: string };
+            };
+          }
+        ).widget;
+        if (widget?.constructor?.name === name) return widget;
+        cursor.next();
+      }
+      return undefined;
+    };
+
+    const noteA = {
+      path: 'notes/a.md',
+      name: 'a.md',
+      title: 'A',
+      collectionIds: [],
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+
+    let state = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(doc.indexOf('Intro text')),
+      extensions: [noteMarkdown, noteLivePreview],
+    });
+    syntaxTree(state);
+    state = state.update({
+      effects: configureNote.of({
+        sources: [twoHighlightsSource],
+        linkedSourceId: 'src-1',
+        livePreview: true,
+        noteLinks: createNoteLinkIndex([noteA]),
+        noteOptions: [{ note: noteA, detail: '' }],
+        jump: () => {},
+        openReader: () => {},
+        openExternal: () => {},
+      }),
+    }).state;
+
+    const hlBefore = getBlockWidget(state, 'HighlightCardWidget');
+    const tableBefore = getBlockWidget(state, 'TableWidget');
+    const mathBefore = getBlockWidget(state, 'MathWidget');
+    expect(hlBefore).toBeDefined();
+    expect(tableBefore).toBeDefined();
+    expect(mathBefore).toBeDefined();
+
+    // Adding a bullet between the highlight and the table/math shifts offsets below
+    const insertAt =
+      state.doc.toString().indexOf('Intro text') + 'Intro text'.length;
+    const afterBullet = state.update({
+      changes: { from: insertAt, to: insertAt, insert: '\n- new bullet' },
+      selection: { anchor: insertAt + '\n- new bullet'.length },
+    }).state;
+    syntaxTree(afterBullet);
+
+    expect(
+      hlBefore?.eq(getBlockWidget(afterBullet, 'HighlightCardWidget')),
+    ).toBe(true);
+    expect(tableBefore?.eq(getBlockWidget(afterBullet, 'TableWidget'))).toBe(
+      true,
+    );
+    expect(mathBefore?.eq(getBlockWidget(afterBullet, 'MathWidget'))).toBe(
+      true,
+    );
+
+    // Refreshing context with fresh noteLinks/noteOptions/callbacks and a cloned source
+    // where only hl-2 changed must keep hl-1 and plain tables equal
+    const clonedSources: SourceItem[] = [
+      {
+        ...twoHighlightsSource,
+        highlights: [
+          { ...sampleSources[0].highlights[0] },
+          { ...secondHighlight, annotation: 'Updated other highlight' },
+        ],
+      },
+    ];
+    const afterRefresh = afterBullet.update({
+      effects: configureNote.of({
+        sources: clonedSources,
+        linkedSourceId: 'src-1',
+        livePreview: true,
+        noteLinks: createNoteLinkIndex([
+          { ...noteA, updatedAt: '2026-01-02T00:00:00Z' },
+        ]),
+        noteOptions: [
+          { note: { ...noteA, updatedAt: '2026-01-02T00:00:00Z' }, detail: '' },
+        ],
+        jump: () => {},
+        openReader: () => {},
+        openExternal: () => {},
+      }),
+    }).state;
+
+    expect(
+      hlBefore?.eq(getBlockWidget(afterRefresh, 'HighlightCardWidget')),
+    ).toBe(true);
+    expect(tableBefore?.eq(getBlockWidget(afterRefresh, 'TableWidget'))).toBe(
+      true,
+    );
+
+    // Editing hl-1 itself invalidates its widget
+    const editedSources: SourceItem[] = [
+      {
+        ...twoHighlightsSource,
+        highlights: [
+          { ...sampleSources[0].highlights[0], annotation: 'Edited thesis' },
+          secondHighlight,
+        ],
+      },
+    ];
+    const afterOwnEdit = afterRefresh.update({
+      effects: configureNote.of({
+        sources: editedSources,
+        linkedSourceId: 'src-1',
+        livePreview: true,
+        noteLinks: createNoteLinkIndex([noteA]),
+        noteOptions: [{ note: noteA, detail: '' }],
+        jump: () => {},
+        openReader: () => {},
+        openExternal: () => {},
+      }),
+    }).state;
+
+    expect(
+      hlBefore?.eq(getBlockWidget(afterOwnEdit, 'HighlightCardWidget')),
+    ).toBe(false);
+  });
+
+  it('prevents stale in-flight highlight comment echoes from reverting deletions and serializes overlapping saves', async () => {
+    let draft = 'foo';
+    let focused = true;
+    let errors = 0;
+    const writes: Array<{
+      value: string;
+      deferred: ReturnType<typeof Promise.withResolvers<void>>;
+    }> = [];
+
+    const session = createHighlightCommentSession({
+      initial: 'foo',
+      debounceMs: 20,
+      getDraft: () => draft,
+      setDraft: (value) => {
+        draft = value;
+      },
+      isFocused: () => focused,
+      canSave: () => true,
+      persist: (value) => {
+        const deferred = Promise.withResolvers<void>();
+        writes.push({ value, deferred });
+        return deferred.promise;
+      },
+      onError: () => {
+        errors++;
+      },
+    });
+
+    // User adds " bar", save #1 starts in flight
+    draft = 'foo bar';
+    session.flush();
+    expect(writes.map((w) => w.value)).toEqual(['foo bar']);
+
+    // While save #1 is in flight, user deletes " bar" back to "foo"
+    draft = 'foo';
+    session.onInput();
+
+    // Save #1's project:changed echo arrives with "foo bar" — must NOT restore deleted text
+    session.onExternalUpdate('foo bar');
+    expect(draft).toBe('foo');
+
+    // User blurs while save #1 is still in flight — save #2 must wait until save #1 finishes
+    focused = false;
+    session.flush();
+    expect(writes).toHaveLength(1);
+
+    writes[0].deferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Serialized follow-up save persists the deletion
+    expect(writes.map((w) => w.value)).toEqual(['foo bar', 'foo']);
+    writes[1].deferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(draft).toBe('foo');
+
+    // Trailing space while focused must not be clobbered by an external update
+    focused = true;
+    draft = 'foo ';
+    session.onExternalUpdate('remote edit');
+    expect(draft).toBe('foo ');
+
+    // Idle unmodified draft accepts remote updates
+    draft = 'remote edit';
+    session.onExternalUpdate('newer remote');
+    expect(draft).toBe('newer remote');
+
+    // Failed save can be retried on subsequent flush
+    draft = 'retry me';
+    session.flush();
+    expect(writes.at(-1)?.value).toBe('retry me');
+    writes.at(-1)?.deferred.reject(new Error('network'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(errors).toBe(1);
+
+    session.flush();
+    expect(writes.filter((w) => w.value === 'retry me')).toHaveLength(2);
+    writes.at(-1)?.deferred.resolve();
+    await Promise.resolve();
   });
 });

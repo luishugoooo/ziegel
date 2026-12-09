@@ -165,9 +165,23 @@ function inNonArrowMarkdown(
   return false;
 }
 
+function isShortSetextHeading(
+  node: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']>,
+) {
+  if (node.name !== 'SetextHeading1' && node.name !== 'SetextHeading2') {
+    return false;
+  }
+  const headerMark = node.getChild('HeaderMark');
+  return !headerMark || headerMark.to - headerMark.from < 3;
+}
+
 function enclosingParagraph(tree: ReturnType<typeof syntaxTree>, pos: number) {
   for (let node = tree.resolveInner(pos, 1); node.parent; node = node.parent) {
     if (node.name === 'Paragraph') return node;
+    if (isShortSetextHeading(node)) {
+      const headerMark = node.getChild('HeaderMark');
+      return headerMark && pos < headerMark.from ? node : null;
+    }
     if (
       NON_ARROW_NODES.test(node.name) ||
       node.name === inlineMathNode ||
@@ -390,21 +404,41 @@ class ImageChipWidget extends WidgetType {
   }
 }
 
+const MAX_MEASURED_BLOCK_HEIGHTS = 256;
+const measuredBlockHeights = new Map<string, number>();
+
+function rememberBlockHeight(key: string, height: number) {
+  if (height <= 0) return;
+  measuredBlockHeights.delete(key);
+  measuredBlockHeights.set(key, height);
+  if (measuredBlockHeights.size > MAX_MEASURED_BLOCK_HEIGHTS) {
+    const oldest = measuredBlockHeights.keys().next();
+    if (!oldest.done) measuredBlockHeights.delete(oldest.value);
+  }
+}
+
 class MathWidget extends WidgetType {
   constructor(
     readonly html: string,
     readonly display: boolean,
-    readonly from: number,
   ) {
     super();
   }
 
+  override get estimatedHeight(): number {
+    return this.display
+      ? (measuredBlockHeights.get(`math:${this.html}`) ?? -1)
+      : -1;
+  }
+
   eq(widget: MathWidget) {
-    return (
-      widget.html === this.html &&
-      widget.display === this.display &&
-      widget.from === this.from
-    );
+    return widget.html === this.html && widget.display === this.display;
+  }
+
+  destroy(dom: HTMLElement) {
+    if (this.display) {
+      rememberBlockHeight(`math:${this.html}`, dom.offsetHeight);
+    }
   }
 
   toDOM(view: EditorView) {
@@ -418,8 +452,13 @@ class MathWidget extends WidgetType {
     element.addEventListener('mousedown', (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
+      const pos = view.posAtDOM(element);
+      const anchor = Math.min(
+        view.state.doc.length,
+        pos + (this.display ? 2 : 1),
+      );
       view.dispatch({
-        selection: { anchor: this.from + (this.display ? 2 : 1) },
+        selection: { anchor },
         scrollIntoView: true,
       });
       view.focus();
@@ -429,30 +468,45 @@ class MathWidget extends WidgetType {
 }
 
 class TableWidget extends WidgetType {
+  readonly hasNoteLinks: boolean;
+  readonly hasSourceRefs: boolean;
+
   constructor(
     readonly source: string,
-    readonly tableFrom: number,
     readonly sources: SourceItem[],
     readonly linkedSourceId: string | undefined,
     readonly noteLinks: NoteContext['noteLinks'],
     readonly pageLabels: NotePageLabels | undefined,
   ) {
     super();
+    this.hasNoteLinks = source.includes('[[');
+    this.hasSourceRefs = source.includes('@') || source.includes('ziegel://');
+  }
+
+  override get estimatedHeight(): number {
+    return measuredBlockHeights.get(`table:${this.source}`) ?? -1;
   }
 
   eq(widget: TableWidget) {
-    return (
-      widget.source === this.source &&
-      widget.tableFrom === this.tableFrom &&
-      widget.sources === this.sources &&
-      widget.linkedSourceId === this.linkedSourceId &&
-      widget.noteLinks === this.noteLinks &&
-      widget.pageLabels === this.pageLabels
-    );
+    if (widget.source !== this.source) return false;
+    if (this.hasNoteLinks && widget.noteLinks !== this.noteLinks) return false;
+    if (
+      this.hasSourceRefs &&
+      (widget.sources !== this.sources ||
+        widget.linkedSourceId !== this.linkedSourceId ||
+        widget.pageLabels !== this.pageLabels)
+    ) {
+      return false;
+    }
+    return true;
   }
 
   ignoreEvent() {
     return true;
+  }
+
+  destroy(dom: HTMLElement) {
+    rememberBlockHeight(`table:${this.source}`, dom.offsetHeight);
   }
 
   toDOM(view: EditorView) {
@@ -461,7 +515,7 @@ class TableWidget extends WidgetType {
     const wrap = document.createElement('div');
     wrap.className = 'note-table-wrap';
     outer.append(wrap);
-    const parsed = parseMarkdownTable(this.source, this.tableFrom);
+    const parsed = parseMarkdownTable(this.source, 0);
     if (!parsed) {
       wrap.textContent = this.source;
       return outer;
@@ -473,7 +527,7 @@ class TableWidget extends WidgetType {
       const th = document.createElement('th');
       const align = parsed.alignments[colIndex];
       if (align) th.style.textAlign = align;
-      th.dataset.cellPos = String(cell.to);
+      th.dataset.cellOffset = String(cell.to);
       th.innerHTML = renderInlineNote(
         cell.text,
         this.sources,
@@ -493,7 +547,7 @@ class TableWidget extends WidgetType {
         const td = document.createElement('td');
         const align = parsed.alignments[colIndex];
         if (align) td.style.textAlign = align;
-        td.dataset.cellPos = String(cell.to);
+        td.dataset.cellOffset = String(cell.to);
         td.innerHTML = renderInlineNote(
           cell.text,
           this.sources,
@@ -517,11 +571,15 @@ class TableWidget extends WidgetType {
       )
         return;
       event.preventDefault();
-      const cell = event.target.closest<HTMLElement>('[data-cell-pos]');
-      const pos = cell?.dataset.cellPos
-        ? Number(cell.dataset.cellPos)
-        : this.tableFrom;
-      const clamped = Math.max(0, Math.min(view.state.doc.length, pos));
+      const tableFrom = view.posAtDOM(outer);
+      const cell = event.target.closest<HTMLElement>('[data-cell-offset]');
+      const offset = cell?.dataset.cellOffset
+        ? Number(cell.dataset.cellOffset)
+        : 0;
+      const clamped = Math.max(
+        0,
+        Math.min(view.state.doc.length, tableFrom + offset),
+      );
       view.dispatch({
         selection: { anchor: clamped },
         scrollIntoView: true,
@@ -657,12 +715,8 @@ function decorateBlocks(
           id,
           highlight,
           label,
-          context.jump,
-          context.onNotify,
           state.readOnly,
-          context.flush,
           context.noteLinks,
-          context.noteOptions,
         ),
       }).range(start, end),
     );
@@ -672,13 +726,12 @@ function decorateBlocks(
     if (kind === 'table') {
       if (selectionTouchesLines(state, from, to)) continue;
       const source = state.sliceDoc(from, to);
-      if (!parseMarkdownTable(source, from)) continue;
+      if (!parseMarkdownTable(source, 0)) continue;
       ranged.push(
         Decoration.replace({
           block: true,
           widget: new TableWidget(
             source,
-            from,
             context.sources,
             context.linkedSourceId,
             context.noteLinks,
@@ -696,7 +749,7 @@ function decorateBlocks(
         ranged.push(
           Decoration.replace({
             block: true,
-            widget: new MathWidget(html, true, from),
+            widget: new MathWidget(html, true),
           }).range(from, to),
         );
     }
@@ -880,7 +933,7 @@ function decorateInline(
         const html = math && renderNoteMath(math.tex, display);
         if (html) {
           addReplace(node.from, node.to, {
-            widget: new MathWidget(html, display, node.from),
+            widget: new MathWidget(html, display),
           });
         }
         return false;
@@ -1069,12 +1122,13 @@ function decorateInline(
 
       // Setext Headings (=== / ---)
       if (node.name === 'SetextHeading1' || node.name === 'SetextHeading2') {
-        const level = node.name.endsWith('1') ? 1 : 2;
         const headerMark = node.node.getChild('HeaderMark');
+        if (!headerMark || headerMark.to - headerMark.from < 3) {
+          return true;
+        }
+        const level = node.name.endsWith('1') ? 1 : 2;
         const startLine = state.doc.lineAt(node.from);
-        const markLine = headerMark
-          ? state.doc.lineAt(headerMark.from)
-          : state.doc.lineAt(node.to);
+        const markLine = state.doc.lineAt(headerMark.from);
         for (
           let ln = Math.max(startLine.number, firstLine);
           ln <= Math.min(markLine.number - 1, lastLine);
@@ -1087,9 +1141,7 @@ function decorateInline(
             }).range(line.from),
           );
         }
-        if (headerMark) {
-          addMark(headerMark.from, headerMark.to, { class: 'note-syntax' });
-        }
+        addMark(headerMark.from, headerMark.to, { class: 'note-syntax' });
         return true;
       }
 
@@ -1747,12 +1799,18 @@ const contractBulletArrow = EditorState.transactionFilter.of((transaction) => {
     }
 
     const markNode = tree.resolveInner(markFrom, 1);
-    if (
-      markNode.name !== 'ListMark' ||
-      markNode.from !== markFrom ||
-      markNode.to !== markTo ||
-      markNode.parent?.name !== 'ListItem'
-    ) {
+    const isListBullet =
+      markNode.name === 'ListMark' &&
+      markNode.from === markFrom &&
+      markNode.to === markTo &&
+      markNode.parent?.name === 'ListItem';
+    const isShortSetextDash =
+      marker === '-' &&
+      markNode.name === 'HeaderMark' &&
+      markNode.from === markFrom &&
+      markNode.to === markTo &&
+      markNode.parent?.name === 'SetextHeading2';
+    if (!isListBullet && !isShortSetextDash) {
       return;
     }
 

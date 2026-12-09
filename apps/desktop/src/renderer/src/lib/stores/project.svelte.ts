@@ -33,6 +33,51 @@ export function errorMessage(error: unknown) {
     : String(error);
 }
 
+function sameNoteLinks(
+  a: NoteSummary['links'],
+  b: NoteSummary['links'],
+): boolean {
+  if (a === b) return true;
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (
+      left[i].id !== right[i].id ||
+      left[i].title !== right[i].title ||
+      left[i].excerpt !== right[i].excerpt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameNoteLinkMetadata(
+  prev: readonly NoteSummary[],
+  next: readonly NoteSummary[],
+): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a === b) continue;
+    if (
+      a.path !== b.path ||
+      a.title !== b.title ||
+      a.linkId !== b.linkId ||
+      a.sourceId !== b.sourceId ||
+      a.collectionIds.length !== b.collectionIds.length ||
+      a.collectionIds.some((id, idx) => id !== b.collectionIds[idx]) ||
+      !sameNoteLinks(a.links, b.links)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class ProjectStore {
   constructor(
     private readonly beforeChange: () => Promise<boolean>,
@@ -96,6 +141,7 @@ export class ProjectStore {
   sources = $state.raw<SourceItem[]>([]);
   citationSources = $state.raw<SourceItem[]>([]);
   notes = $state.raw<NoteSummary[]>([]);
+  linkNotes = $state.raw<NoteSummary[]>([]);
   typstFiles = $state.raw<TypstFileSummary[]>([]);
   typstAssets = $state.raw<TypstAssetSummary[]>([]);
   typstFolders = $state.raw<TypstFolderSummary[]>([]);
@@ -120,6 +166,7 @@ export class ProjectStore {
       if (this.sources.length) this.sources = [];
       if (this.citationSources.length) this.citationSources = [];
       if (this.notes.length) this.notes = [];
+      if (this.linkNotes.length) this.linkNotes = [];
       if (this.typstFiles.length) this.typstFiles = [];
       if (this.typstAssets.length) this.typstAssets = [];
       if (this.typstFolders.length) this.typstFolders = [];
@@ -139,6 +186,9 @@ export class ProjectStore {
     }
     if (switched || next.notes !== prev.notes) {
       this.notes = next.notes;
+      if (switched || !sameNoteLinkMetadata(this.linkNotes, next.notes)) {
+        this.linkNotes = next.notes;
+      }
     }
     if (switched || next.typstFiles !== prev.typstFiles) {
       this.typstFiles = next.typstFiles;
@@ -175,9 +225,9 @@ export class ProjectStore {
   });
   notesByPath = $derived(new Map(this.notes.map((note) => [note.path, note])));
 
-  noteLinks = $derived(createNoteLinkIndex(this.notes));
+  noteLinks = $derived(createNoteLinkIndex(this.linkNotes));
   noteLinkOptions = $derived.by(() => {
-    const notes = this.notes;
+    const notes = this.linkNotes;
     if (!notes.length) return [];
     const noteCollections = new Map(
       this.noteCollections.map(({ id, name }) => [id, name]),

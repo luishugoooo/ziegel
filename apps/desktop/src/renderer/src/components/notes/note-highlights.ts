@@ -8,42 +8,172 @@ import {
 import { findNoteLinks } from '../../../../shared/note-links';
 import { colors } from '../pdf/pdf-model';
 import { commentLinkCompletion } from './note-comment-completion';
-import type { NoteContext } from './note-context';
+import { type NoteContext, noteContext } from './note-context';
 import { NoteLinkWidget } from './note-links-citations';
 
 interface HighlightCard {
   update(widget: HighlightCardWidget): void;
-  save(): void;
+  destroy(): void;
+}
+
+export interface HighlightCommentSessionOptions {
+  initial: string;
+  debounceMs?: number;
+  getDraft: () => string;
+  setDraft: (value: string) => void;
+  isFocused: () => boolean;
+  canSave: () => boolean;
+  persist: (value: string) => Promise<void>;
+  onError: () => void;
+}
+
+export function createHighlightCommentSession(
+  options: HighlightCommentSessionOptions,
+) {
+  const debounceMs = options.debounceMs ?? 600;
+  let persisted = options.initial;
+  let lastSaved = options.initial;
+  let saving = false;
+  let resave = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!options.canSave()) return;
+    if (saving) {
+      resave = true;
+      return;
+    }
+    const value = options.getDraft().trim();
+    if (value === lastSaved) return;
+    saving = true;
+    resave = false;
+    void options
+      .persist(value)
+      .then(
+        () => {
+          lastSaved = value;
+          persisted = value;
+        },
+        () => {
+          options.onError();
+        },
+      )
+      .finally(() => {
+        saving = false;
+        if (resave) {
+          resave = false;
+          flush();
+        }
+      });
+  }
+
+  return {
+    onInput() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        flush();
+      }, debounceMs);
+    },
+    flush,
+    onExternalUpdate(nextValue: string) {
+      if (saving || timer !== undefined || resave) {
+        persisted = nextValue;
+        if (!saving) lastSaved = nextValue;
+        return;
+      }
+      const draft = options.getDraft();
+      const unmodified = options.isFocused()
+        ? draft === persisted
+        : draft.trim() === persisted;
+      if (unmodified && nextValue !== persisted) {
+        options.setDraft(nextValue);
+      }
+      persisted = nextValue;
+      lastSaved = nextValue;
+    },
+    destroy() {
+      flush();
+    },
+  };
 }
 
 const cards = new WeakMap<HTMLElement, HighlightCard>();
+const MAX_MEASURED_CARD_HEIGHTS = 256;
+const measuredCardHeights = new Map<string, number>();
+
+function rememberCardHeight(id: string, height: number) {
+  if (height <= 0) return;
+  measuredCardHeights.delete(id);
+  measuredCardHeights.set(id, height);
+  if (measuredCardHeights.size > MAX_MEASURED_CARD_HEIGHTS) {
+    const oldest = measuredCardHeights.keys().next();
+    if (!oldest.done) measuredCardHeights.delete(oldest.value);
+  }
+}
+
+function resolvedAnnotationLinksKey(
+  annotation: string | undefined,
+  noteLinks: NoteContext['noteLinks'],
+): string {
+  if (!annotation?.includes('[[')) return '';
+  const links = findNoteLinks(annotation).filter(
+    ({ from }) => annotation[from - 1] !== '!',
+  );
+  if (!links.length) return '';
+  return links
+    .map(({ link }) => {
+      const target = noteLinks?.resolve(link);
+      return `${target?.title ?? link.title}\0${target?.path ?? ''}`;
+    })
+    .join('\n');
+}
+
+function sameHighlightDisplay(
+  a: SourceHighlight | undefined,
+  b: SourceHighlight | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.sourceId === b.sourceId &&
+    a.color === b.color &&
+    a.text === b.text &&
+    (a.annotation ?? '') === (b.annotation ?? '')
+  );
+}
 
 export class HighlightCardWidget extends WidgetType {
+  readonly linksKey: string;
+
   constructor(
     readonly id: string,
     readonly highlight: SourceHighlight | undefined,
     readonly label: string,
-    readonly jump: NoteContext['jump'],
-    readonly notify: NoteContext['onNotify'],
     readonly readOnly: boolean,
-    readonly flush: NoteContext['flush'],
-    readonly noteLinks: NoteContext['noteLinks'],
-    readonly noteOptions: NoteContext['noteOptions'],
+    noteLinks: NoteContext['noteLinks'],
   ) {
     super();
+    this.linksKey = resolvedAnnotationLinksKey(
+      highlight?.annotation,
+      noteLinks,
+    );
+  }
+
+  override get estimatedHeight(): number {
+    return measuredCardHeights.get(this.id) ?? -1;
   }
 
   eq(other: HighlightCardWidget) {
     return (
       this.id === other.id &&
-      this.highlight === other.highlight &&
       this.label === other.label &&
-      this.jump === other.jump &&
-      this.notify === other.notify &&
       this.readOnly === other.readOnly &&
-      this.flush === other.flush &&
-      this.noteLinks === other.noteLinks &&
-      this.noteOptions === other.noteOptions
+      this.linksKey === other.linksKey &&
+      sameHighlightDisplay(this.highlight, other.highlight)
     );
   }
 
@@ -55,11 +185,13 @@ export class HighlightCardWidget extends WidgetType {
     const card = cards.get(dom);
     if (!card || previous.id !== this.id) return false;
     card.update(this);
+    rememberCardHeight(this.id, dom.offsetHeight);
     return true;
   }
 
   destroy(dom: HTMLElement) {
-    cards.get(dom)?.save();
+    rememberCardHeight(this.id, dom.offsetHeight);
+    cards.get(dom)?.destroy();
     cards.delete(dom);
   }
 
@@ -93,9 +225,12 @@ export class HighlightCardWidget extends WidgetType {
     options.append(summary, menu);
 
     let widget: HighlightCardWidget = this;
+    const getContext = () => view.state.field(noteContext);
+    const getLatestHighlight = () =>
+      highlightIndex(getContext().sources).get(widget.id) ?? widget.highlight;
     const completion = commentLinkCompletion(
       annotation,
-      () => widget.noteOptions,
+      () => getContext().noteOptions,
     );
     const annotationEdit = document.createElement('div');
     annotationEdit.className = 'note-highlight-comment-edit';
@@ -109,9 +244,20 @@ export class HighlightCardWidget extends WidgetType {
       annotationEdit,
     );
 
-    let persisted = this.highlight?.annotation ?? '';
-    let submitted = persisted;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastAnnotationHeight = 0;
+    let lastPreviewKey = '';
+    let lastColor: string | undefined;
+    let lastQuote: string | undefined;
+    let lastLabel: string | undefined;
+
+    function measureIfResized() {
+      const nextHeight = annotation.offsetHeight;
+      if (nextHeight !== lastAnnotationHeight) {
+        lastAnnotationHeight = nextHeight;
+        rememberCardHeight(widget.id, dom.offsetHeight);
+        view.requestMeasure();
+      }
+    }
 
     function renderAnnotation(editing = annotation === document.activeElement) {
       const text = annotation.value;
@@ -119,16 +265,30 @@ export class HighlightCardWidget extends WidgetType {
         ? []
         : findNoteLinks(text).filter(({ from }) => text[from - 1] !== '!');
       const showPreview = Boolean(widget.highlight && links.length);
+      const toggled = annotationPreview.hidden !== !showPreview;
       annotationPreview.hidden = !showPreview;
       annotation.hidden =
         showPreview || !widget.highlight || (widget.readOnly && !text);
       editAnnotation.hidden = widget.readOnly;
-      if (!showPreview) return;
+      if (!showPreview) {
+        lastPreviewKey = '';
+        if (toggled) {
+          lastAnnotationHeight = annotation.offsetHeight;
+          rememberCardHeight(widget.id, dom.offsetHeight);
+          view.requestMeasure();
+        }
+        return;
+      }
+
+      const noteLinks = getContext().noteLinks;
+      const previewKey = `${text}\0${resolvedAnnotationLinksKey(text, noteLinks)}`;
+      if (previewKey === lastPreviewKey && !toggled) return;
+      lastPreviewKey = previewKey;
 
       const content = document.createDocumentFragment();
       let end = 0;
       for (const { from, to, link } of links) {
-        const target = widget.noteLinks?.resolve(link);
+        const target = noteLinks?.resolve(link);
         content.append(
           text.slice(end, from),
           new NoteLinkWidget(target?.title ?? link.title, target?.path).toDOM(),
@@ -137,21 +297,36 @@ export class HighlightCardWidget extends WidgetType {
       }
       content.append(text.slice(end));
       annotationText.replaceChildren(content);
+      if (toggled) {
+        rememberCardHeight(widget.id, dom.offsetHeight);
+        view.requestMeasure();
+      }
     }
 
-    function save() {
-      clearTimeout(timer);
-      const highlight = widget.highlight;
-      const value = annotation.value.trim();
-      if (!highlight || widget.readOnly || value === submitted) return;
-      submitted = value;
-      void window.ziegel.highlights
-        .update(highlight.sourceId, highlight.id, { annotation: value })
-        .catch(() => {
-          if (submitted === value) submitted = persisted;
-          widget.notify?.('Could not save the highlight comment.', 'error');
-        });
-    }
+    const session = createHighlightCommentSession({
+      initial: this.highlight?.annotation ?? '',
+      getDraft: () => annotation.value,
+      setDraft: (value) => {
+        annotation.value = value;
+      },
+      isFocused: () => annotation === document.activeElement,
+      canSave: () => Boolean(getLatestHighlight() && !widget.readOnly),
+      persist: async (value) => {
+        const highlight = getLatestHighlight();
+        if (!highlight) return;
+        await window.ziegel.highlights.update(
+          highlight.sourceId,
+          highlight.id,
+          { annotation: value },
+        );
+      },
+      onError: () => {
+        getContext().onNotify?.(
+          'Could not save the highlight comment.',
+          'error',
+        );
+      },
+    });
 
     function action(label: string, run: () => void) {
       const button = document.createElement('button');
@@ -181,12 +356,15 @@ export class HighlightCardWidget extends WidgetType {
     swatches.className = 'note-highlight-swatches';
     const colorButtons = colors.map((color) => {
       const button = action('', () => {
-        const highlight = widget.highlight;
+        const highlight = getLatestHighlight();
         if (highlight)
           void window.ziegel.highlights
             .update(highlight.sourceId, highlight.id, { color })
             .catch(() =>
-              widget.notify?.('Could not update the highlight color.', 'error'),
+              getContext().onNotify?.(
+                'Could not update the highlight color.',
+                'error',
+              ),
             );
       });
       button.className = 'hl-dot';
@@ -196,42 +374,42 @@ export class HighlightCardWidget extends WidgetType {
     });
     swatches.append(...colorButtons);
     const unlink = action('Unlink highlight', () => {
-      if (widget.highlight)
+      const highlight = getLatestHighlight();
+      if (highlight)
         removeEmbed(
           formatHighlightBlock({
-            ...widget.highlight,
+            ...highlight,
             annotation: annotation.value,
           }),
         );
     });
     const remove = action('Remove embed', () => removeEmbed());
     const deleteHighlight = action('Delete highlight', () => {
-      const highlight = widget.highlight;
+      const highlight = getLatestHighlight();
       if (!highlight) return;
       void (async () => {
-        if (widget.flush && !(await widget.flush())) return;
+        const flush = getContext().flush;
+        if (flush && !(await flush())) return;
         await window.ziegel.highlights.delete(highlight.sourceId, highlight.id);
       })().catch(() =>
-        widget.notify?.('Could not delete the highlight.', 'error'),
+        getContext().onNotify?.('Could not delete the highlight.', 'error'),
       );
     });
     menu.append(swatches, unlink, remove, deleteHighlight);
 
     const card: HighlightCard = {
-      save,
+      destroy: () => session.destroy(),
       update(next) {
         widget = next;
         const highlight = next.highlight;
         const value = highlight?.annotation ?? '';
-        if (annotation.value.trim() === persisted && value !== persisted)
-          annotation.value = value;
-        if (annotation.value.trim() === value) submitted = value;
-        persisted = value;
+        session.onExternalUpdate(value);
         dom.classList.toggle('note-highlight-missing', !highlight);
-        dom.style.setProperty(
-          '--hl',
-          highlight ? `var(--hl-${highlight.color})` : '',
-        );
+        const nextColor = highlight ? `var(--hl-${highlight.color})` : '';
+        if (nextColor !== lastColor) {
+          lastColor = nextColor;
+          dom.style.setProperty('--hl', nextColor);
+        }
         options.hidden = next.readOnly;
         swatches.hidden = unlink.hidden = deleteHighlight.hidden = !highlight;
         colorButtons.forEach((button, index) => {
@@ -240,48 +418,57 @@ export class HighlightCardWidget extends WidgetType {
           button.setAttribute('aria-pressed', String(active));
         });
         missing.hidden = Boolean(highlight);
-        quote.textContent = highlight?.text ?? '';
-        quote.hidden = !highlight?.text.trim();
-        link.textContent = next.label;
+        const nextQuote = highlight?.text ?? '';
+        if (nextQuote !== lastQuote) {
+          lastQuote = nextQuote;
+          quote.textContent = nextQuote;
+        }
+        quote.hidden = !nextQuote.trim();
+        if (next.label !== lastLabel) {
+          lastLabel = next.label;
+          link.textContent = next.label;
+        }
         link.hidden = !highlight;
         annotation.readOnly = next.readOnly;
         renderAnnotation();
         completion.update();
       },
     };
-    annotation.value = persisted;
+    annotation.value = this.highlight?.annotation ?? '';
     link.addEventListener('click', (event) => {
-      const highlight = widget.highlight;
+      const highlight = getLatestHighlight();
       if (!highlight) return;
       const page =
         highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined;
-      widget.jump(
+      getContext().jump(
         highlight.sourceId,
         page,
         highlight.id,
         event.metaKey || event.ctrlKey,
       );
     });
-    annotation.addEventListener('change', save);
+    annotation.addEventListener('focus', () => {
+      lastAnnotationHeight = annotation.offsetHeight;
+    });
     annotation.addEventListener('blur', () => {
+      session.flush();
       renderAnnotation(false);
-      view.requestMeasure();
+      measureIfResized();
     });
     editAnnotation.addEventListener('click', () => {
       renderAnnotation(true);
       annotation.focus();
-      view.requestMeasure();
+      lastAnnotationHeight = annotation.offsetHeight;
     });
     annotation.addEventListener('keydown', (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
-        save();
+        session.flush();
       }
     });
     annotation.addEventListener('input', () => {
-      clearTimeout(timer);
-      timer = setTimeout(save, 600);
-      view.requestMeasure();
+      session.onInput();
+      measureIfResized();
     });
     card.update(this);
     cards.set(dom, card);

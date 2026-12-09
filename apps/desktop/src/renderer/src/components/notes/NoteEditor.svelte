@@ -96,17 +96,42 @@
 
   let backlinks = $derived(workbench.project.noteLinks.backlinks.get(notePath) ?? []);
 
+  function samePageLabelList(
+    a: readonly string[] | null | undefined,
+    b: readonly string[] | null | undefined,
+  ) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  const pageLabelCache: { current: NotePageLabels } = { current: new Map() };
+
   let pageLabels = $derived.by((): NotePageLabels => {
     const labels = new Map<string, readonly string[] | null>();
-    if (mode === 'Source') return labels;
-    for (const source of sources) {
-      if (source.attachment?.kind !== 'pdf') continue;
-      const sha = source.attachment.sha256;
-      const index = workbench.semantic.semanticIndices[source.id];
-      const embedded = source.attachment?.pageLabels ??
-        (index?.sha256 === sha ? index.pageLabels : undefined);
-      if (embedded) labels.set(sha, embedded);
+    if (mode !== 'Source') {
+      for (const source of sources) {
+        if (source.attachment?.kind !== 'pdf') continue;
+        const sha = source.attachment.sha256;
+        const index = workbench.semantic.semanticIndices[source.id];
+        const embedded = source.attachment?.pageLabels ??
+          (index?.sha256 === sha ? index.pageLabels : undefined);
+        if (embedded) labels.set(sha, embedded);
+      }
     }
+    const previous = pageLabelCache.current;
+    if (
+      labels.size === previous.size &&
+      [...labels].every(([sha, value]) =>
+        samePageLabelList(previous.get(sha), value),
+      )
+    ) {
+      return previous;
+    }
+    pageLabelCache.current = labels;
     return labels;
   });
 
