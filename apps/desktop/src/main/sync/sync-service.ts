@@ -18,6 +18,7 @@ import {
 } from '@ziegel/sync-core';
 import {
   type AccountBilling,
+  type AccountStorage,
   type BearerSession,
   type BillingInterval,
   type BlobDownloadPolicy,
@@ -116,10 +117,11 @@ export class SyncService {
   private active?: ActiveLink;
   private staging?: AbortController;
   private handoff?: { endpoint: string; verifier: string; expiresAt: string };
-  private cachedBilling?: {
+  private cachedAccountState?: {
     endpointUrl: string;
     userId: string;
     billing: AccountBilling;
+    storage?: AccountStorage;
   };
   private billingPollTimer?: ReturnType<typeof setInterval>;
   private pausedTransport = false;
@@ -195,17 +197,18 @@ export class SyncService {
   async getAccount(): Promise<SyncAccount> {
     const endpointUrl = await this.endpoint();
     const credential = await this.credential(endpointUrl);
-    const billing =
+    const cached =
       credential &&
-      this.cachedBilling?.endpointUrl === endpointUrl &&
-      this.cachedBilling.userId === credential.user.id
-        ? this.cachedBilling.billing
+      this.cachedAccountState?.endpointUrl === endpointUrl &&
+      this.cachedAccountState.userId === credential.user.id
+        ? this.cachedAccountState
         : undefined;
     return {
       endpointUrl,
       user: credential?.user,
       expiresAt: credential?.expiresAt,
-      ...(billing ? { billing } : {}),
+      ...(cached?.billing ? { billing: cached.billing } : {}),
+      ...(cached?.storage ? { storage: cached.storage } : {}),
     };
   }
 
@@ -224,7 +227,7 @@ export class SyncService {
         requestSeq >= this.appliedRefreshSeq
       ) {
         this.appliedRefreshSeq = requestSeq;
-        this.cachedBilling = undefined;
+        this.cachedAccountState = undefined;
       }
       return this.getAccount();
     }
@@ -262,10 +265,11 @@ export class SyncService {
         return this.getAccount();
       }
     }
-    this.cachedBilling = {
+    this.cachedAccountState = {
       endpointUrl: endpoint,
       userId: me.id,
       billing: me.billing,
+      ...(me.storage ? { storage: me.storage } : {}),
     };
     const account = await this.getAccount();
     this.emitAccount(account);
@@ -378,7 +382,7 @@ export class SyncService {
     this.appliedRefreshSeq = ++this.refreshSeq;
     this.accountMutationSeq++;
     this.handoff = undefined;
-    this.cachedBilling = undefined;
+    this.cachedAccountState = undefined;
     const credential = await this.options.authStore
       .load()
       .catch(() => undefined);
@@ -404,7 +408,7 @@ export class SyncService {
     this.appliedRefreshSeq = ++this.refreshSeq;
     this.accountMutationSeq++;
     this.handoff = undefined;
-    this.cachedBilling = undefined;
+    this.cachedAccountState = undefined;
     await this.options.settings.update({ syncUrl });
     this.staging?.abort();
     const link = this.active;
@@ -1003,7 +1007,7 @@ export class SyncService {
     await this.options.authStore.save({ ...session, endpointUrl: endpoint });
     this.appliedRefreshSeq = ++this.refreshSeq;
     this.accountMutationSeq++;
-    this.cachedBilling = undefined;
+    this.cachedAccountState = undefined;
     try {
       await this.refreshAccount();
     } catch (error) {

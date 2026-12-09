@@ -1,5 +1,6 @@
 import type { BlobTransferAdapter } from '@ziegel/sync-core';
 import {
+  type AccountStorage,
   type ApiErrorResponse,
   type BillingCheckoutResponse,
   type BillingInterval,
@@ -130,6 +131,28 @@ export function isBillingRequiredError(error: unknown): error is SyncHttpError {
     error instanceof SyncHttpError &&
     (error.status === 402 || error.response?.code === 'subscription_required')
   );
+}
+
+function parseAccountStorage(value: unknown): AccountStorage | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  const fields = [
+    raw.blobBytes,
+    raw.blobQuotaBytes,
+    raw.docBytes,
+    raw.docQuotaBytes,
+  ];
+  if (
+    !fields.every(
+      (field) =>
+        typeof field === 'number' && Number.isFinite(field) && field >= 0,
+    )
+  ) {
+    return undefined;
+  }
+  const [blobBytes, blobQuotaBytes, docBytes, docQuotaBytes] =
+    fields as number[];
+  return { blobBytes, blobQuotaBytes, docBytes, docQuotaBytes };
 }
 
 export class SyncHttpClient {
@@ -312,7 +335,14 @@ export class SyncHttpClient {
     const me = (await response.json()) as MeResponse;
     if (!me?.billing || typeof me.billing.entitled !== 'boolean')
       throw new Error('Invalid billing data from sync server');
-    return me;
+    const storage = parseAccountStorage(me.storage);
+    return {
+      id: me.id,
+      email: me.email,
+      name: me.name,
+      billing: me.billing,
+      ...(storage ? { storage } : {}),
+    };
   }
   createBillingCheckout(interval: BillingInterval) {
     return this.json<BillingCheckoutResponse>('POST', routes.billingCheckout, {

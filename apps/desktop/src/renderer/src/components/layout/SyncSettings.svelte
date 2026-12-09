@@ -6,6 +6,7 @@
   import Button from '../ui/Button.svelte';
   import BillingActionBar from './BillingActionBar.svelte';
   import SyncAuthForm from './SyncAuthForm.svelte';
+  import SyncStorageIndicator from './SyncStorageIndicator.svelte';
   import Input from '../ui/Input.svelte';
 
   let { onOpenProject }: { onOpenProject: () => void } = $props();
@@ -262,6 +263,12 @@
 
   {#if account?.user && account.billing?.enabled}
     <div class="border-t pt-4"><BillingActionBar {busy} {run} /></div>
+  {/if}
+
+  {#if account?.user && account.storage}
+    <div class="border-t pt-4">
+      <SyncStorageIndicator storage={account.storage} />
+    </div>
   {/if}
 
   {#if workbench.project.snapshot}

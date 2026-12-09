@@ -92,6 +92,12 @@
           "status": "active",
           "interval": "monthly",
           "hasCustomer": true
+        },
+        "storage": {
+          "blobBytes": 1200,
+          "blobQuotaBytes": 53687091200,
+          "docBytes": 4096,
+          "docQuotaBytes": 2147483648
         }
       }
     },

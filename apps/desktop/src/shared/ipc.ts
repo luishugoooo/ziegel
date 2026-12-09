@@ -31,6 +31,7 @@ import type {
 import type {
   Account,
   AccountBilling,
+  AccountStorage,
   BillingInterval,
   BlobDownloadPolicy,
   CreateInviteRequest,
@@ -451,6 +452,7 @@ export interface SyncAccount {
   user?: Account;
   expiresAt?: string;
   billing?: AccountBilling;
+  storage?: AccountStorage;
 }
 
 export interface AppInfo {

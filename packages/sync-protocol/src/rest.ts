@@ -57,6 +57,12 @@ export interface BillingCheckoutResponse {
 export interface BillingPortalResponse {
   url: string;
 }
+export interface AccountStorage {
+  blobBytes: number;
+  blobQuotaBytes: number;
+  docBytes: number;
+  docQuotaBytes: number;
+}
 export interface Account {
   id: string;
   email: string;
@@ -71,6 +77,7 @@ export type OtpVerifyResponse = BearerSession;
 export type PasskeyExchangeResponse = BearerSession;
 export interface MeResponse extends Account {
   billing: AccountBilling;
+  storage?: AccountStorage;
 }
 export interface PatchMeRequest {
   name: string | null;
