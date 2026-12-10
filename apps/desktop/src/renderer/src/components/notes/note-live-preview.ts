@@ -20,6 +20,7 @@ import {
   inlineMathAtStart,
   inlineMathNode,
 } from '../../../../shared/note-math-syntax';
+import { isHighlightDelimiter } from '../../../../shared/note-text-syntax';
 import { type NoteContext, noteContext, remoteNote } from './note-context';
 import { autoWrapSelection } from './note-formatting';
 import {
@@ -499,41 +500,45 @@ function selectionTouchesRange(
   return false;
 }
 
-function unclosedLineFormat(tree: ReturnType<typeof syntaxTree>, line: Line) {
-  const marker = /^(?:\*+|_+|~+|=+)/.exec(line.text)?.[0];
-  if (!marker) return;
-  const className = lineFormatClasses[marker];
-  if (
-    !className ||
-    !line.text.slice(marker.length).trim() ||
-    line.text.startsWith('==>')
-  )
-    return;
+function unclosedLineFormats(tree: ReturnType<typeof syntaxTree>, line: Line) {
+  const formats: (Interval & { className: string })[] = [];
+  const text = line.text;
+  for (const { 0: marker, index } of text.matchAll(/\*+|_+|~+|=+/g)) {
+    const className = lineFormatClasses[marker];
+    const before = text.charAt(index - 1);
+    const after = text.charAt(index + marker.length);
+    if (!className || !/\S/.test(after)) continue;
+    if (marker === '==' && !isHighlightDelimiter(before, after)) continue;
+    if (marker.startsWith('_') && /[\p{L}\p{N}]/u.test(before)) continue;
 
-  const markerEnd = line.from + marker.length;
-  const start = tree.resolveInner(line.from, 1);
-  let container = start;
-  if (start.name === 'EmphasisMark' && start.parent && marker.length > 1) {
-    if (start.to === markerEnd) return;
-    // Paired bold and italic are separate, nested nodes in the Markdown tree.
-    if (marker.length === 3) {
-      const inner = tree.resolveInner(start.to, 1);
-      if (
-        inner.name === 'EmphasisMark' &&
-        inner.to === markerEnd &&
-        inner.parent?.parent?.from === line.from
-      )
-        return;
+    const from = line.from + index;
+    const to = from + marker.length;
+    const start = tree.resolveInner(from, 1);
+    let container = start;
+    if (start.name === 'EmphasisMark' && start.parent && marker.length > 1) {
+      if (start.parent.from !== from || start.to === to) continue;
+      // Paired bold and italic are separate, nested nodes in the Markdown tree.
+      if (marker.length === 3) {
+        const inner = tree.resolveInner(start.to, 1);
+        if (
+          inner.name === 'EmphasisMark' &&
+          inner.to === to &&
+          inner.parent?.parent?.from === from
+        )
+          continue;
+      }
+      if (!start.parent.parent) continue;
+      container = start.parent.parent;
     }
-    if (!start.parent.parent) return;
-    container = start.parent.parent;
+    if (
+      container.name === 'Paragraph' ||
+      container.name === 'Task' ||
+      container.type.is('Heading') ||
+      (container.name !== 'InlineCode' && inlineFormats[container.name])
+    )
+      formats.push({ from, to, className });
   }
-  if (
-    container.name === 'Paragraph' ||
-    container.name === 'SetextHeading1' ||
-    container.name === 'SetextHeading2'
-  )
-    return { markerEnd, className };
+  return formats;
 }
 
 function selectionTouchesLines(
@@ -810,17 +815,28 @@ function decorateInline(
     decorations.push(Decoration.mark(spec).range(start, end));
   };
 
+  const shorthandByLine = new Map<
+    number,
+    ReturnType<typeof unclosedLineFormats>
+  >();
+  const shorthandOnLine = (line: Line) => {
+    let formats = shorthandByLine.get(line.number);
+    if (!formats) {
+      formats = unclosedLineFormats(tree, line);
+      shorthandByLine.set(line.number, formats);
+    }
+    return formats;
+  };
+
   for (let number = firstLine; number <= lastLine; number++) {
     const line = state.doc.line(number);
-    const format = unclosedLineFormat(tree, line);
-    if (!format) continue;
-
-    const { markerEnd, className } = format;
-    addMark(markerEnd, line.to, { class: className });
-    if (!live || selectionTouchesRange(state, line.from, line.to)) {
-      addMark(line.from, markerEnd, { class: 'note-syntax' });
-    } else {
-      addReplace(line.from, markerEnd, {});
+    for (const { from, to, className } of shorthandOnLine(line)) {
+      addMark(to, line.to, { class: className });
+      if (!live || selectionTouchesRange(state, from, line.to)) {
+        addMark(from, to, { class: 'note-syntax' });
+      } else {
+        addReplace(from, to, {});
+      }
     }
   }
 
@@ -970,11 +986,8 @@ function decorateInline(
         if (marks.length) {
           const open = marks[0];
           if (format.marker === 'EmphasisMark') {
-            const line = state.doc.lineAt(open.from);
-            if (open.from < line.from + 3) {
-              const shorthand = unclosedLineFormat(tree, line);
-              if (shorthand && open.from < shorthand.markerEnd) return true;
-            }
+            const shorthand = shorthandOnLine(state.doc.lineAt(open.from));
+            if (overlaps(shorthand, open.from, open.to)) return true;
           }
 
           const active =

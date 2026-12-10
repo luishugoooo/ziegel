@@ -1,14 +1,26 @@
 import type { MarkdownConfig } from '@lezer/markdown';
 
 const highlightDelimiter = { resolve: 'Highlight', mark: 'HighlightMark' };
-let isSourceLineStart: ((position: number) => boolean) | undefined;
+const wordCharacter = /[\p{L}\p{N}]/u;
+let isSourceLineEnd: ((position: number) => boolean) | undefined;
+
+export function isHighlightDelimiter(before: string, after: string) {
+  return (
+    before !== '=' &&
+    before !== '<' &&
+    after !== '=' &&
+    after !== '>' &&
+    !(wordCharacter.test(before) && wordCharacter.test(after))
+  );
+}
 
 export const noteTextSyntax: MarkdownConfig = {
   defineNodes: [highlightDelimiter.resolve, highlightDelimiter.mark],
   wrap(parse, input) {
-    // Inline contexts can also start inside a heading, list item, or table cell.
-    const startsLine = (position: number) =>
-      position === 0 || input.read(position - 1, position) === '\n';
+    // An inline context can end before the source line, such as in a table cell.
+    const endsLine = (position: number) =>
+      position === input.length ||
+      /[\r\n]/.test(input.read(position, position + 1));
     return {
       get parsedPos() {
         return parse.parsedPos;
@@ -18,12 +30,12 @@ export const noteTextSyntax: MarkdownConfig = {
       },
       stopAt: (position) => parse.stopAt(position),
       advance() {
-        const previous = isSourceLineStart;
-        isSourceLineStart = startsLine;
+        const previous = isSourceLineEnd;
+        isSourceLineEnd = endsLine;
         try {
           return parse.advance();
         } finally {
-          isSourceLineStart = previous;
+          isSourceLineEnd = previous;
         }
       },
     };
@@ -39,10 +51,7 @@ export const noteTextSyntax: MarkdownConfig = {
           position,
         );
         const after = context.slice(position + 2, position + 3);
-        if (before === '=' || before === '<' || after === '=' || after === '>')
-          return -1;
-        if (/[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after))
-          return -1;
+        if (!isHighlightDelimiter(before, after)) return -1;
 
         return context.addDelimiter(
           highlightDelimiter,
@@ -57,18 +66,26 @@ export const noteTextSyntax: MarkdownConfig = {
       name: 'LineCode',
       after: 'InlineCode',
       parse(context, next, position) {
-        if (next !== 96 || !isSourceLineStart?.(position)) return -1;
+        if (
+          next !== 96 ||
+          context.char(position - 1) === 96 ||
+          context.hasOpenLink
+        )
+          return -1;
+
+        const markerEnd =
+          position + (context.char(position + 1) === 96 ? 2 : 1);
+        const after = context.slice(markerEnd, markerEnd + 1);
+        if (after === '`' || !/\S/.test(after)) return -1;
 
         // The regular code parser has already tried to find a closing run.
         const newline = context.text.indexOf('\n', position - context.offset);
         const end = newline < 0 ? context.end : context.offset + newline;
-        const line = context.slice(position, end);
-        const marker = /^`{1,2}(?!`)/.exec(line)?.[0];
-        if (!marker || !line.slice(marker.length).trim()) return -1;
+        if (!isSourceLineEnd?.(end)) return -1;
 
         return context.addElement(
           context.elt('InlineCode', position, end, [
-            context.elt('CodeMark', position, position + marker.length),
+            context.elt('CodeMark', position, markerEnd),
           ]),
         );
       },
