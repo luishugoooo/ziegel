@@ -1,7 +1,64 @@
 <script lang="ts">
+  import { page } from '$app/state';
+  import { githubUrl, noscoUrl, releasesUrl } from '#lib/links.ts';
+  import ZiegelMark from '#lib/ZiegelMark.svelte';
   import '../app.css';
 
   let { children } = $props();
+
+  const isPricing = $derived(page.url.pathname === '/pricing' || page.url.pathname === '/pricing/');
 </script>
 
-{@render children()}
+<div class="mx-auto flex min-h-svh max-w-2xl flex-col px-6 py-10 sm:py-16">
+  <header class="flex items-center justify-between">
+    <a
+      href="/"
+      class="inline-flex items-center gap-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+    >
+      <ZiegelMark size={20} class="text-ziegel-mark" />
+      <span class="text-base font-semibold tracking-[-0.01em] text-foreground">Ziegel</span>
+    </a>
+
+    <nav aria-label="Primary" class="flex items-center gap-5 text-sm text-muted-foreground">
+      <a
+        href="/pricing"
+        aria-current={isPricing ? 'page' : undefined}
+        class="rounded-sm transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 {isPricing
+          ? 'font-medium text-foreground'
+          : ''}"
+      >
+        Pricing
+      </a>
+      <a
+        href={releasesUrl}
+        class="rounded-sm transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        Releases
+      </a>
+      <a
+        href={githubUrl}
+        class="rounded-sm transition-colors duration-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        GitHub
+      </a>
+    </nav>
+  </header>
+
+  <main class="mt-16 flex-1 sm:mt-24">
+    {@render children()}
+  </main>
+
+  <footer class="mt-16 flex items-center justify-between border-t border-border pt-6 text-xs text-muted-foreground">
+    <span class="inline-flex items-center gap-1.5">
+      <ZiegelMark size={14} class="text-muted-foreground/70" />
+      <span>Ziegel</span>
+    </span>
+
+    <div class="flex items-center gap-4">
+      <a href="/pricing" class="transition-colors duration-100 hover:text-foreground">Pricing</a>
+      <a href={releasesUrl} class="transition-colors duration-100 hover:text-foreground">Releases</a>
+      <a href={githubUrl} class="transition-colors duration-100 hover:text-foreground">GitHub</a>
+      <a href={noscoUrl} class="transition-colors duration-100 hover:text-foreground">nosco</a>
+    </div>
+  </footer>
+</div>
