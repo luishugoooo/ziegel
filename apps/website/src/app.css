@@ -1,0 +1,60 @@
+@import "tailwindcss";
+@import "@ziegel/ui/styles/tokens.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/source-serif-4";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --ziegel-link: oklch(0.48 0.12 34);
+  --ziegel-selection: oklch(0.515 0.135 33 / 0.16);
+}
+
+.dark {
+  --ziegel-link: oklch(0.76 0.11 36);
+  --ziegel-selection: oklch(0.68 0.12 34 / 0.26);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-ziegel-mark: var(--ziegel-mark);
+  --color-ziegel-link: var(--ziegel-link);
+
+  --font-sans: var(--ziegel-font-sans);
+  --font-serif: var(--ziegel-font-serif);
+  --font-mono: var(--ziegel-font-mono);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    font-size: 16px;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "cv11";
+  }
+
+  ::selection {
+    background: var(--ziegel-selection);
+  }
+}

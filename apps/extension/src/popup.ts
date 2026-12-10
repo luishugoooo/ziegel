@@ -109,7 +109,7 @@ function showSettings(visible: boolean): void {
 }
 
 settingsToggle.addEventListener('click', () => {
-  showSettings(settingsForm.hidden);
+  showSettings(Boolean(settingsForm.hidden));
 });
 
 settingsForm.addEventListener('submit', async (event) => {
@@ -368,7 +368,9 @@ function setTitleEditing(editing: boolean): void {
   }
 }
 
-editTitle.addEventListener('click', () => setTitleEditing(titleInput.hidden));
+editTitle.addEventListener('click', () =>
+  setTitleEditing(Boolean(titleInput.hidden)),
+);
 
 function updateSaveState(): void {
   const busy = saveState === 'saving';
@@ -399,7 +401,7 @@ function updateSaveState(): void {
   collection.disabled =
     locked || !project.value || collection.options.length < 2;
   editTitle.disabled = locked;
-  titleInput.disabled = locked || titleInput.hidden;
+  titleInput.disabled = locked || Boolean(titleInput.hidden);
   attachPdf.disabled = locked || existingWithAttachment;
   attachSnapshot.disabled = locked || existingWithAttachment;
   settingsToggle.disabled = busy || fallbackBusy;

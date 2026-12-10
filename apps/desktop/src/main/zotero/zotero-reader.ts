@@ -1296,9 +1296,10 @@ function buildSourceFromZotero(
   const archiveId = fields.get('archiveID');
   const arxivId =
     extra.arxivId ??
-    (archiveId ? (extractArxivId(archiveId) ?? undefined) : undefined) ??
-    (doi ? (extractArxivId(doi) ?? undefined) : undefined) ??
-    (url ? (extractArxivId(url) ?? undefined) : undefined);
+    (archiveId ? extractArxivId(archiveId) : null) ??
+    (doi ? extractArxivId(doi) : null) ??
+    (url ? extractArxivId(url) : null) ??
+    undefined;
   if (arxivId && (type === 'misc' || type === 'webpage')) type = 'preprint';
 
   const citekey = [bbtKey, fields.get('citationKey'), extra.citationKey].find(

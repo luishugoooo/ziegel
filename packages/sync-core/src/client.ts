@@ -1063,7 +1063,7 @@ export class SyncClient {
       connection.welcome.limits.maxFrameBytes,
       DEFAULT_MAX_FRAME_BYTES,
     );
-    let encoded: Uint8Array;
+    let encoded: Uint8Array<ArrayBuffer>;
     try {
       encoded = encodeFrame(frame, limit);
     } catch (error) {

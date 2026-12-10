@@ -219,8 +219,9 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
 
   const arxivId =
     extra.arxivId ??
-    (doi ? (extractArxivId(doi) ?? undefined) : undefined) ??
-    (url ? (extractArxivId(url) ?? undefined) : undefined);
+    (doi ? extractArxivId(doi) : null) ??
+    (url ? extractArxivId(url) : null) ??
+    undefined;
 
   if (arxivId && (type === 'misc' || type === 'webpage')) type = 'preprint';
 

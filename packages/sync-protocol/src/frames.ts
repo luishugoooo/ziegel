@@ -104,7 +104,7 @@ function validateLimit(value: number): void {
 export function encodeFrame(
   frame: Frame,
   maxFrameBytes = DEFAULT_MAX_FRAME_BYTES,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   validateLimit(maxFrameBytes);
   const chunks: Uint8Array[] = [];
   let length = 0;
