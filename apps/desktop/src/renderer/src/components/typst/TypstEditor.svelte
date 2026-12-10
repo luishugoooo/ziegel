@@ -56,7 +56,7 @@
   import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
   import CiteFromNote from './CiteFromNote.svelte';
   import { escapeTypstString } from './typst-template';
-  import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions } from './typst-language';
+  import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions, typstFormattingKeymap } from './typst-language';
 
   interface Props {
     filePath: string;
@@ -334,6 +334,7 @@
                 hasNextSnippetField(view.state) || indentLess(view),
               preventDefault: true,
             },
+            ...typstFormattingKeymap,
             ...editorDefaultKeymap,
             ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
             ...historyKeymap,

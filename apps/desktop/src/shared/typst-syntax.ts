@@ -42,6 +42,7 @@ const opaqueTypstTokens = new Set([
   'monospace',
   'url',
   'escape',
+  'tagName',
 ]);
 
 function createTypstParserState(): TypstParserState {
@@ -335,4 +336,45 @@ export function isTypstMarkupRange(doc: Text, from: number, to: number) {
   }
 
   return Boolean(fromOk && toOk);
+}
+
+/**
+ * Returns true when `from` lies in plain Typst markup and scanning `from..to`
+ * from plain markup ends inside an unclosed raw span opened by an unmatched
+ * backtick inside the selection (rather than inside code, comments, math, or strings).
+ */
+export function isTypstUnclosedRawSelection(
+  doc: Text,
+  from: number,
+  to: number,
+) {
+  if (from >= to || !isTypstMarkupRange(doc, from, from)) return false;
+  const selected = doc.sliceString(from, to);
+  if (!selected.includes('`')) return false;
+  const state = createTypstParserState();
+  for (const lineText of selected.split('\n')) {
+    const plainState =
+      !state.string && !state.raw && !state.math && !state.commentDepth;
+    state.emphasis = [];
+    if (
+      plainState &&
+      state.modes.at(-1)?.kind === 'code' &&
+      !state.modes.at(-1)?.close
+    ) {
+      state.modes.pop();
+    }
+    const stream = new StringStream(lineText, 2, 2);
+    while (!stream.eol()) {
+      stream.start = stream.pos;
+      typstParser.token(stream, state);
+      if (stream.pos === stream.start) stream.next();
+    }
+  }
+  return (
+    state.raw > 0 &&
+    !state.string &&
+    !state.math &&
+    !state.commentDepth &&
+    state.modes.at(-1)?.kind === 'markup'
+  );
 }

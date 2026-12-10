@@ -108,14 +108,19 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
   listeners.keydown({ ...shortcut, key: '-' });
   listeners.keydown({ ...shortcut, key: '0' });
   listeners.keydown({ ...shortcut, key: '2' });
+  listeners.keydown({ ...shortcut, key: 'p' });
+  listeners.keydown({ ...shortcut, shiftKey: true, key: 'B' });
+  listeners.keydown({ ...shortcut, shiftKey: true, key: 'P' });
   listeners.keydown({ ...shortcut, key: 'Tab' });
   listeners.keydown({ ...shortcut, altKey: true, key: 'ArrowRight' });
   listeners.keydown({ ...shortcut, key: '\\', repeat: true });
   listeners.keydown({ ...shortcut, key: 'w', isComposing: true });
+  listeners.keydown({ ...shortcut, key: 'b' });
+  listeners.keydown({ ...shortcut, key: 'k' });
   listeners.keydown({ ...shortcut, key: 'c' });
   listeners.keydown({ ...shortcut, key: 'a' });
   expect(messages).toEqual([
-    ...['\\', '=', '-', '0', '2', 'tab'].map((key) => ({
+    ...['\\', '=', '-', '0', '2', 'p'].map((key) => ({
       source: 'ziegel-typst-preview',
       type: 'shortcut',
       key,
@@ -126,6 +131,28 @@ test('gates each session and rewrites preview HTML and asset URLs', async () => 
       altKey: undefined,
       repeat: undefined,
     })),
+    ...['b', 'p'].map((key) => ({
+      source: 'ziegel-typst-preview',
+      type: 'shortcut',
+      key,
+      code: undefined,
+      ctrlKey: true,
+      metaKey: undefined,
+      shiftKey: true,
+      altKey: undefined,
+      repeat: undefined,
+    })),
+    {
+      source: 'ziegel-typst-preview',
+      type: 'shortcut',
+      key: 'tab',
+      code: undefined,
+      ctrlKey: true,
+      metaKey: undefined,
+      shiftKey: undefined,
+      altKey: undefined,
+      repeat: undefined,
+    },
     {
       source: 'ziegel-typst-preview',
       type: 'shortcut',

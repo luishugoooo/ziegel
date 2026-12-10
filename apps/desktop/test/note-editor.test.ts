@@ -25,6 +25,7 @@ import {
   continueArrowList,
   indentListItem,
   insertMarkdownLink,
+  noteFormattingKeymap,
   outdentListItem,
   toggleWrap,
 } from '../src/renderer/src/components/notes/note-formatting';
@@ -814,6 +815,160 @@ describe('note formatting', () => {
     const outdented = runCommand('  - item', { anchor: 6 }, outdentListItem);
     expect(outdented.handled).toBe(true);
     expect(outdented.state.doc.toString()).toBe('- item');
+  });
+
+  it('uses conventional formatting shortcuts and toggles empty wrappers cleanly', () => {
+    const bindings = new Map<string, ((view: EditorView) => boolean)[]>();
+    for (const binding of noteFormattingKeymap) {
+      if (!binding.key || !binding.run) continue;
+      const list = bindings.get(binding.key) ?? [];
+      list.push(binding.run);
+      bindings.set(binding.key, list);
+    }
+
+    expect(bindings.has('Mod-b')).toBe(true);
+    expect(bindings.has('Mod-Shift-b')).toBe(false);
+    expect(bindings.has('Mod-i')).toBe(true);
+    expect(bindings.has('Mod-Shift-x')).toBe(true);
+    expect(bindings.has('Mod-e')).toBe(true);
+    expect(bindings.has('Mod-`')).toBe(true);
+    expect(bindings.has('Mod-k')).toBe(true);
+    expect(bindings.has('Mod-Shift-k')).toBe(false);
+
+    const boldEmpty = runCommand('', { anchor: 0 }, toggleWrap('**'));
+    expect(boldEmpty.state.doc.toString()).toBe('****');
+    expect(boldEmpty.state.selection.main.head).toBe(2);
+
+    const unboldEmpty = runCommand('****', { anchor: 2 }, toggleWrap('**'));
+    expect(unboldEmpty.state.doc.toString()).toBe('');
+    expect(unboldEmpty.state.selection.main.head).toBe(0);
+
+    const codeViaModE = runCommand(
+      'value',
+      { anchor: 0, head: 5 },
+      bindings.get('Mod-e')?.[0] as (view: EditorView) => boolean,
+    );
+    expect(codeViaModE.state.doc.toString()).toBe('`value`');
+
+    const linkViaModK = runCommand(
+      'https://example.com',
+      { anchor: 0, head: 19 },
+      bindings.get('Mod-k')?.[0] as (view: EditorView) => boolean,
+    );
+    expect(linkViaModK.state.doc.toString()).toBe('[](https://example.com)');
+
+    let roState = EditorState.create({
+      doc: 'readonly',
+      selection: EditorSelection.range(0, 8),
+      extensions: [EditorState.readOnly.of(true)],
+    });
+    const roView = {
+      get state() {
+        return roState;
+      },
+      dispatch(spec: Parameters<EditorState['update']>[0]) {
+        roState = roState.update(spec).state;
+      },
+    } as unknown as EditorView;
+    expect(toggleWrap('**')(roView)).toBe(false);
+    expect(insertMarkdownLink(roView)).toBe(false);
+    expect(roState.doc.toString()).toBe('readonly');
+  });
+
+  it('handles multi-cursor word expansion, multi-cursor links, and nested bold/italic emphasis', () => {
+    const runMulti = (
+      initial: EditorState,
+      command: (view: EditorView) => boolean,
+    ) => {
+      let state = initial;
+      const view = {
+        get state() {
+          return state;
+        },
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          state = state.update(spec).state;
+        },
+      } as unknown as EditorView;
+      const handled = command(view);
+      return { handled, state };
+    };
+
+    // Two carets in one word format once and map both carets cleanly.
+    const twoCarets = EditorState.create({
+      doc: 'hello',
+      selection: EditorSelection.create([
+        EditorSelection.cursor(1),
+        EditorSelection.cursor(4),
+      ]),
+      extensions: [EditorState.allowMultipleSelections.of(true)],
+    });
+    const boldOnce = runMulti(twoCarets, toggleWrap('**'));
+    expect(boldOnce.state.doc.toString()).toBe('**hello**');
+    expect(
+      boldOnce.state.selection.ranges.map((r) => [r.anchor, r.head]),
+    ).toEqual([
+      [3, 3],
+      [6, 6],
+    ]);
+    const unboldOnce = runMulti(boldOnce.state, toggleWrap('**'));
+    expect(unboldOnce.state.doc.toString()).toBe('hello');
+    expect(
+      unboldOnce.state.selection.ranges.map((r) => [r.anchor, r.head]),
+    ).toEqual([
+      [1, 1],
+      [4, 4],
+    ]);
+
+    // Multi-cursor Mod+K links every selection rather than dropping secondary ranges.
+    const twoWords = EditorState.create({
+      doc: 'foo and bar',
+      selection: EditorSelection.create([
+        EditorSelection.range(0, 3),
+        EditorSelection.range(8, 11),
+      ]),
+      extensions: [EditorState.allowMultipleSelections.of(true)],
+    });
+    const linkedBoth = runMulti(twoWords, insertMarkdownLink);
+    expect(linkedBoth.state.doc.toString()).toBe(
+      '[foo](https://) and [bar](https://)',
+    );
+    expect(
+      linkedBoth.state.selection.ranges.map((r) =>
+        linkedBoth.state.sliceDoc(r.from, r.to),
+      ),
+    ).toEqual(['https://', 'https://']);
+
+    // Mod+I inside **hello** nests italic instead of stripping bold.
+    const boldToBoldItalic = runCommand(
+      '**hello**',
+      { anchor: 4 },
+      toggleWrap('*'),
+    );
+    expect(boldToBoldItalic.state.doc.toString()).toBe('***hello***');
+    expect(boldToBoldItalic.state.selection.main.head).toBe(5);
+
+    const boldItalicRemoveItalic = runCommand(
+      '***hello***',
+      { anchor: 5 },
+      toggleWrap('*'),
+    );
+    expect(boldItalicRemoveItalic.state.doc.toString()).toBe('**hello**');
+    expect(boldItalicRemoveItalic.state.selection.main.head).toBe(4);
+
+    const boldItalicRemoveBold = runCommand(
+      '***hello***',
+      { anchor: 5 },
+      toggleWrap('**'),
+    );
+    expect(boldItalicRemoveBold.state.doc.toString()).toBe('*hello*');
+    expect(boldItalicRemoveBold.state.selection.main.head).toBe(3);
+
+    const selectedBoldItalic = runCommand(
+      '**hello**',
+      { anchor: 0, head: 9 },
+      toggleWrap('*'),
+    );
+    expect(selectedBoldItalic.state.doc.toString()).toBe('***hello***');
   });
 });
 

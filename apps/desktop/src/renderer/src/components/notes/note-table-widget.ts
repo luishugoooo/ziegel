@@ -702,7 +702,7 @@ function createTableController(
         return;
       }
       // Inline Markdown formatting shortcuts matching note-formatting.ts
-      if (key === 'b' && event.shiftKey) {
+      if (key === 'b' && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
         applyTextareaTransform(activeTextarea, (v, s, e) =>
@@ -726,7 +726,7 @@ function createTableController(
         );
         return;
       }
-      if (event.key === '`' && !event.shiftKey) {
+      if ((key === 'e' || event.key === '`') && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
         applyTextareaTransform(activeTextarea, (v, s, e) =>
@@ -734,7 +734,7 @@ function createTableController(
         );
         return;
       }
-      if (key === 'k' && event.shiftKey) {
+      if (key === 'k' && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
         applyTextareaTransform(activeTextarea, applyCellMarkdownLink);
@@ -746,7 +746,7 @@ function createTableController(
         exitTable('after', true);
         return;
       }
-      // Allow Mod+S, Mod+E, Mod+K, Mod+P, Mod+F, Mod+A/C/V/X etc. to work natively
+      // Allow Mod+S, Mod+Shift+E, Mod+Shift+B, Mod+P, Mod+Shift+P, Mod+F, Mod+A/C/V/X etc. to work natively
       return;
     }
 

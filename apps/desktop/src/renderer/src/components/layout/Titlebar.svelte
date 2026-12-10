@@ -112,7 +112,7 @@
       {/snippet}
     </DropdownMenu>
     {#if project}
-      <Tooltip label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('B')}>
+      <Tooltip label={workbench.layout.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} shortcut={formatShortcut('Shift', 'B')}>
         {#snippet trigger(props)}
           <Button {...props} size="icon" aria-label="Toggle sidebar" aria-pressed={workbench.layout.sidebarOpen} onclick={() => { workbench.layout.sidebarOpen = !workbench.layout.sidebarOpen; }}>
             <PanelLeft size={16} strokeWidth={1.75} />
@@ -126,7 +126,7 @@
       <Button variant="outline" class="h-6.5 w-full max-w-80 justify-start border-border bg-background/60 px-2 text-xs font-normal text-muted-foreground" onclick={openPalette}>
         <Search size={14} strokeWidth={1.75} class="shrink-0" />
         <span class="truncate">Search or run a command</span>
-        <kbd class="ml-auto text-2xs">{formatShortcut('K')}</kbd>
+        <kbd class="ml-auto text-2xs">{formatShortcut('Shift', 'P')}</kbd>
       </Button>
     {/if}
   </div>

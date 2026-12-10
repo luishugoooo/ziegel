@@ -186,7 +186,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | Icon button | 24px (`size-6`), 20px compact (`size-5`) |
 | Input / select | 28px (`h-7`); inline filter 24px (`h-6`) |
 | Icons | Lucide (`@lucide/svelte`), `stroke-width={1.75}`, 14px default, 16px titlebar, 12px inside 20px buttons |
-| Sidebar width | 248px default, 200–400 resizable, collapsible (`Ctrl/Cmd+B`) |
+| Sidebar width | 248px default, 200–400 resizable, collapsible (`Ctrl/Cmd+Shift+B`) |
 | Min pane width | 320px |
 
 ### 3.4 Borders, radius, elevation
@@ -226,7 +226,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 
 ```
 +--------------------------+-----------------------------------------------------------------+
-| * Thesis 2026 v      [|] |        [ Search or run a command...    Ctrl K ]         - [] x  |  36 titlebar (bg-sidebar, drag)
+| * Thesis 2026 v      [|] |     [ Search or run a command...  Ctrl Shift P ]       - [] x  |  36 titlebar (bg-sidebar, drag)
 +--------------------------+--------------------------------+--------------------------------+
 | v Sources          / +   |=============                   |==============                  |  <- 2px ziegel indicator (focused)
 |   > Methods              | Smith 2021  x | Lee 2019   || ..| Smith 2021 notes  x         .. |  34 tab bars (one per pane)
@@ -268,7 +268,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
   - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click equalizes the two adjacent panes.
   - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
 - **Linked pairs:** opening a source's note, a page-jump link, or a Typst preview targets the adjacent pane on the right, or the one on the left when the current pane is rightmost. With one pane, split if space permits. If the destination tab is already open elsewhere, reveal it there.
-- **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl K` commands). No illustration and no heading.
+- **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl Shift P` commands). No illustration and no heading.
 
 ### 4.4 Sidebar
 
@@ -323,7 +323,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 
 ### 4.6 Markdown note editor
 
-Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Markdown and inline decorations. **Source** shows raw Markdown. Use `Mod-E` (`Cmd-E` on macOS, `Ctrl-E` elsewhere) to toggle between them.
+Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Markdown and inline decorations. **Source** shows raw Markdown. Use `Mod-Shift-E` (`Cmd-Shift-E` on macOS, `Ctrl-Shift-E` elsewhere) to toggle between them.
 
 - **Column:** `max-w-[72ch] mx-auto px-10 pt-8 pb-[40vh]`, `font-serif text-note`. Paragraph spacing `0.75em`.
 - **Headings:** `font-sans font-semibold tracking-[-0.01em]`.

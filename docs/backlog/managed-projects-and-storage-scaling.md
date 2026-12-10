@@ -20,7 +20,7 @@ Remove folder-picker friction for casual projects while keeping every project a 
 - **Managed projects root:** Add `projectsDir?: string` to `SettingsStore` (`settings.json`), defaulting to a visible user directory (`<Documents>/Ziegel`) and configurable in `SettingsDialog.svelte`. Managed projects share the exact same on-disk layout as custom-folder projects so they remain inspectable, backup-friendly, and Git-ready.
 - **One-step project creation:** Update `projects.create(name, options?)` (`WelcomeScreen.svelte`, *New project* dialog in `App.svelte`, and `ipc-handlers.ts`) so creating a project defaults to a slugified folder inside `projectsDir` with zero folder picker, keeping *Choose custom folder…* as a secondary option for existing repos.
 - **Auto-discovery:** Discover valid `.ziegel/project.json` folders inside `projectsDir` alongside `recent-projects.json` so managed projects remain listed even if the recents registry is cleared.
-- **First-class switching & tab persistence:** Add project switching directly to `Cmd/Ctrl+K` (`CommandPalette.svelte`), and persist open tabs, active pane, and split ratio per `projectId` in `localStorage` so switching between papers and courses preserves context instantaneously.
+- **First-class switching & tab persistence:** Add project switching directly to `Cmd/Ctrl+Shift+P` (`CommandPalette.svelte`), and persist open tabs, active pane, and split ratio per `projectId` in `localStorage` so switching between papers and courses preserves context instantaneously.
 
 ## Phase 3 — Cross-Project Source Reuse
 

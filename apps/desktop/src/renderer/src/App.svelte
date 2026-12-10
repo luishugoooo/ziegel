@@ -332,7 +332,7 @@
         icon: CircleCheck,
         action: () => void workbench.sources.setSourceRead(activeSource.id, !workbench.sources.isSourceRead(activeSource)),
       }] : []),
-      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('B'), action: toggleSidebar },
+      { label: 'Toggle sidebar', icon: PanelLeft, shortcut: formatShortcut('Shift', 'B'), action: toggleSidebar },
       { label: 'Split right', icon: Columns2, shortcut: formatShortcut('\\'), action: () => workbench.layout.splitRight() },
       ...(workbench.layout.panes.length > 1 ? [
         { label: 'Focus next pane', icon: Columns2, action: () => workbench.layout.focusAdjacentPane(1) },
@@ -410,14 +410,15 @@
       }
       return;
     }
-    if ((modals.surface === 'palette') && (key === 'k' || key === 'p') && !input.shiftKey)
+    if (modals.surface === 'palette' && key === 'p')
       return () => { modals.setOpen('palette', false); };
     if (modals.isOpen()) return;
     if (!input.shiftKey && key === ',') return () => { modals.show('settings'); };
     if (setupPhase !== 'done') return;
-    if (!input.shiftKey && (key === 'k' || key === 'p')) return () => openPalette(key === 'p');
+    if (key === 'p') return () => openPalette(!input.shiftKey);
     if (!workbench.project.snapshot || workbench.project.loading) return;
     const active = workbench.layout.activeTab;
+    if (input.shiftKey && key === 'b') return toggleSidebar;
     if (input.shiftKey && key === 'v') {
       if (previewPath) return () => workbench.typst.revealTypstSource(previewPath);
       if (active?.kind === 'typst') return () => workbench.typst.openTypstPreview(active.filePath);
@@ -434,7 +435,6 @@
           : undefined);
       if (path) return () => workbench.typst.requestTypstSave(path);
     }
-    if (key === 'b') return toggleSidebar;
     if (key === '\\') return () => workbench.layout.splitRight();
     if (key === 'n') return () => newDocument('notes');
     if (key === 'w') return () => workbench.layout.closeActiveOrPane();

@@ -31,6 +31,7 @@
   } from '../../lib/codemirror/editor-tab';
   import { editorTheme } from '../../lib/codemirror/editor-theme';
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
+  import { formatShortcut } from '../../lib/platform';
   import { buildAcademicAllowlist } from '../../lib/spellcheck';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -79,9 +80,10 @@
   }: Props = $props();
 
   type Mode = 'Edit' | 'Source';
+  const modeShortcut = formatShortcut('Shift', 'E');
   const modes: { value: Mode; label: string; title: string }[] = [
-    { value: 'Edit', label: 'Edit', title: 'Live preview (hybrid editor)' },
-    { value: 'Source', label: 'Source', title: 'Raw Markdown source' },
+    { value: 'Edit', label: 'Edit', title: `Live preview (${modeShortcut})` },
+    { value: 'Source', label: 'Source', title: `Raw Markdown source (${modeShortcut})` },
   ];
 
   let mode = $state<Mode>('Edit');
@@ -328,7 +330,7 @@
               },
             },
             {
-              key: 'Mod-e',
+              key: 'Mod-Shift-e',
               preventDefault: true,
               run: () => {
                 setMode(mode === 'Edit' ? 'Source' : 'Edit');
@@ -564,7 +566,7 @@
       else void save?.flush();
     } else if (
       (event.ctrlKey || event.metaKey) &&
-      !event.shiftKey &&
+      event.shiftKey &&
       !event.altKey &&
       event.key.toLowerCase() === 'e'
     ) {

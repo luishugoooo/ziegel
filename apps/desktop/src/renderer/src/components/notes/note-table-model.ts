@@ -1,3 +1,7 @@
+import {
+  isInnerWrappedByMarkdownMarker,
+  isWrappedByMarkdownMarker,
+} from './note-formatting';
 import { isSafeExternalUrl } from './note-links-citations';
 import { parseMarkdownTable, type TableAlign } from './note-markdown';
 
@@ -469,10 +473,18 @@ export function applyCellInlineWrap(
   marker: string,
 ): CellEditTransform {
   const len = marker.length;
+  const isWrapped = (start: number, end: number) =>
+    isWrappedByMarkdownMarker(
+      value.length,
+      (a, b) => value.slice(a, b),
+      start,
+      end,
+      marker,
+    );
   let from = Math.min(selectionStart, selectionEnd);
   let to = Math.max(selectionStart, selectionEnd);
   let expandedWord = false;
-  if (from === to) {
+  if (from === to && !isWrapped(from, to)) {
     const word = wordBoundsAt(value, from);
     if (word) {
       from = word.from;
@@ -480,13 +492,11 @@ export function applyCellInlineWrap(
       expandedWord = true;
     }
   }
-  const before = value.slice(Math.max(0, from - len), from);
-  const after = value.slice(to, Math.min(value.length, to + len));
   const selected = value.slice(from, to);
 
-  if (before === marker && after === marker && (from < to || expandedWord)) {
+  if (isWrapped(from, to)) {
     const next = value.slice(0, from - len) + selected + value.slice(to + len);
-    if (expandedWord) {
+    if (expandedWord || from === to) {
       const caret = Math.max(0, selectionStart - len);
       return { value: next, selectionStart: caret, selectionEnd: caret };
     }
@@ -496,12 +506,7 @@ export function applyCellInlineWrap(
       selectionEnd: to - len,
     };
   }
-  if (
-    !expandedWord &&
-    selected.length >= len * 2 &&
-    selected.startsWith(marker) &&
-    selected.endsWith(marker)
-  ) {
+  if (!expandedWord && isInnerWrappedByMarkdownMarker(selected, marker)) {
     const inner = selected.slice(len, -len);
     const next = value.slice(0, from) + inner + value.slice(to);
     return {

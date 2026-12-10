@@ -24,10 +24,16 @@ import {
 import {
   citationContext,
   citationPageAt,
+  formatTypstSelection,
+  insertTypstLink,
+  insertTypstLinkSpec,
   knownReferences,
   matchRanges,
+  type TypstFormatKind,
+  toggleTypstFormat,
   tokenizeTypst,
   typstExtensions,
+  typstFormattingKeymap,
   unresolvedReference,
   wrapTypstSelection,
 } from '../src/renderer/src/components/typst/typst-language';
@@ -562,6 +568,389 @@ describe('Typst syntax and citations', () => {
     );
     expect(composingRun.handled).toBe(false);
     expect(composingRun.state.doc.toString()).toBe('bold');
+  });
+
+  test('applies conventional formatting shortcuts in Typst markup and skips code/opaque spans', () => {
+    const applyFormat = (state: EditorState, kind: TypstFormatKind) => {
+      const spec = formatTypstSelection(state, kind);
+      expect(spec).not.toBeNull();
+      if (!spec) throw new Error(`Expected format spec for ${kind}`);
+      return state.update(spec).state;
+    };
+
+    // Selection wrap and toggle off for all formatting kinds.
+    for (const [doc, target, kind, expected] of [
+      ['hello world', 'world', 'bold', 'hello *world*'],
+      ['hello world', 'world', 'italic', 'hello _world_'],
+      ['hello world', 'world', 'code', 'hello `world`'],
+      ['hello world', 'world', 'strike', 'hello #strike[world]'],
+      ['hello world', 'world', 'underline', 'hello #underline[world]'],
+      ['foobar', 'bar', 'bold', 'foo#strong[bar]'],
+      ['foobar', 'bar', 'italic', 'foo#emph[bar]'],
+    ] as const) {
+      const from = doc.indexOf(target);
+      const to = from + target.length;
+      const state = EditorState.create({
+        doc,
+        selection: EditorSelection.range(from, to),
+        extensions: typstExtensions,
+      });
+      const formatted = applyFormat(state, kind);
+      expect(formatted.doc.toString()).toBe(expected);
+      const toggled = applyFormat(formatted, kind);
+      expect(toggled.doc.toString()).toBe(doc);
+      expect(toggled.selection.main).toMatchObject({ anchor: from, head: to });
+    }
+
+    // Complete wrapped function spans unwrap when balanced and stay intact when unbalanced.
+    expect(
+      applyFormat(
+        EditorState.create({
+          doc: '#strike[a [b] c]',
+          selection: EditorSelection.range(0, 16),
+          extensions: typstExtensions,
+        }),
+        'strike',
+      ).doc.toString(),
+    ).toBe('a [b] c');
+    expect(
+      applyFormat(
+        EditorState.create({
+          doc: '#strike[a] and #strike[b]',
+          selection: EditorSelection.range(0, 25),
+          extensions: typstExtensions,
+        }),
+        'strike',
+      ).doc.toString(),
+    ).toBe('#strike[#strike[a] and #strike[b]]');
+
+    // Collapsed cursor on a word toggles bold and italic cleanly in either nesting order.
+    let wordState = EditorState.create({
+      doc: 'hello world',
+      selection: EditorSelection.cursor(8),
+      extensions: typstExtensions,
+    });
+    wordState = applyFormat(wordState, 'italic');
+    expect(wordState.doc.toString()).toBe('hello _world_');
+    expect(wordState.selection.main.head).toBe(9);
+    wordState = applyFormat(wordState, 'bold');
+    expect(wordState.doc.toString()).toBe('hello *_world_*');
+    expect(wordState.selection.main.head).toBe(10);
+    wordState = applyFormat(wordState, 'italic');
+    expect(wordState.doc.toString()).toBe('hello *world*');
+    expect(wordState.selection.main.head).toBe(9);
+    wordState = applyFormat(wordState, 'bold');
+    expect(wordState.doc.toString()).toBe('hello world');
+    expect(wordState.selection.main.head).toBe(8);
+
+    // Collapsed cursor in empty space inserts an empty delimiter pair and toggles it off.
+    for (const [kind, emptyWrapped, caretOffset] of [
+      ['bold', '**', 1],
+      ['italic', '__', 1],
+      ['code', '``', 1],
+      ['strike', '#strike[]', 8],
+      ['underline', '#underline[]', 11],
+    ] as const) {
+      const inserted = applyFormat(editor(''), kind);
+      expect(inserted.doc.toString()).toBe(emptyWrapped);
+      expect(inserted.selection.main.head).toBe(caretOffset);
+      const cleared = applyFormat(inserted, kind);
+      expect(cleared.doc.toString()).toBe('');
+      expect(cleared.selection.main.head).toBe(0);
+    }
+
+    // Link insertion handles selected text, selected URL, and empty cursor.
+    const textLink = insertTypstLinkSpec(
+      EditorState.create({
+        doc: 'click here',
+        selection: EditorSelection.range(0, 10),
+        extensions: typstExtensions,
+      }),
+    );
+    expect(textLink).not.toBeNull();
+    if (textLink) {
+      const linked = EditorState.create({
+        doc: 'click here',
+        selection: EditorSelection.range(0, 10),
+        extensions: typstExtensions,
+      }).update(textLink).state;
+      expect(linked.doc.toString()).toBe('#link("https://")[click here]');
+      expect(
+        linked.sliceDoc(linked.selection.main.from, linked.selection.main.to),
+      ).toBe('https://');
+    }
+
+    const urlDoc = 'https://example.com/a"b';
+    const urlState = EditorState.create({
+      doc: urlDoc,
+      selection: EditorSelection.range(0, urlDoc.length),
+      extensions: typstExtensions,
+    });
+    const urlSpec = insertTypstLinkSpec(urlState);
+    expect(urlSpec).not.toBeNull();
+    if (urlSpec) {
+      const linkedUrl = urlState.update(urlSpec).state;
+      expect(linkedUrl.doc.toString()).toBe(
+        '#link("https://example.com/a\\"b")[]',
+      );
+      expect(linkedUrl.selection.main.head).toBe(
+        linkedUrl.doc.toString().length - 1,
+      );
+    }
+
+    const emptyLinkSpec = insertTypstLinkSpec(editor(''));
+    expect(emptyLinkSpec).not.toBeNull();
+    if (emptyLinkSpec) {
+      const emptyLinked = editor('').update(emptyLinkSpec).state;
+      expect(emptyLinked.doc.toString()).toBe('#link("https://")[]');
+      expect(
+        emptyLinked.sliceDoc(
+          emptyLinked.selection.main.from,
+          emptyLinked.selection.main.to,
+        ),
+      ).toBe('https://');
+    }
+
+    // Skips code mode, comments, math, raw blocks, and read-only buffers.
+    for (const [doc, target] of [
+      ['#let n = 1 + 2', '2'],
+      ['// comment text', 'text'],
+      ['$ x + y $', 'x'],
+      ['#text("a string")', 'string'],
+    ] as const) {
+      const from = doc.indexOf(target);
+      const opaqueState = EditorState.create({
+        doc,
+        selection: EditorSelection.range(from, from + target.length),
+        extensions: typstExtensions,
+      });
+      expect(formatTypstSelection(opaqueState, 'bold')).toBeNull();
+      expect(insertTypstLinkSpec(opaqueState)).toBeNull();
+    }
+
+    // Keymap exposes all conventional shortcuts and consumes them outside markup without mutating.
+    const keymapByKey = new Map(
+      typstFormattingKeymap.map((binding) => [binding.key, binding.run]),
+    );
+    expect([...keymapByKey.keys()]).toEqual([
+      'Mod-b',
+      'Mod-i',
+      'Mod-Shift-x',
+      'Mod-u',
+      'Mod-e',
+      'Mod-`',
+      'Mod-k',
+    ]);
+
+    const runKey = (initial: EditorState, key: string) => {
+      const fakeView = {
+        state: initial,
+        dispatch(spec: Parameters<EditorState['update']>[0]) {
+          fakeView.state = fakeView.state.update(spec).state;
+        },
+      };
+      const handled = Boolean(
+        keymapByKey.get(key)?.(fakeView as unknown as EditorView),
+      );
+      return { handled, state: fakeView.state };
+    };
+
+    const codeState = EditorState.create({
+      doc: '#let x = 1',
+      selection: EditorSelection.cursor(6),
+      extensions: typstExtensions,
+    });
+    const inCode = runKey(codeState, 'Mod-u');
+    expect(inCode.handled).toBe(true);
+    expect(inCode.state.doc.toString()).toBe('#let x = 1');
+
+    const roState = EditorState.create({
+      doc: 'hello',
+      selection: EditorSelection.range(0, 5),
+      extensions: [EditorState.readOnly.of(true), typstExtensions],
+    });
+    expect(runKey(roState, 'Mod-b').handled).toBe(false);
+    expect(
+      toggleTypstFormat('bold')({
+        state: roState,
+        dispatch() {},
+      } as unknown as EditorView),
+    ).toBe(false);
+    expect(
+      insertTypstLink({
+        state: roState,
+        dispatch() {},
+      } as unknown as EditorView),
+    ).toBe(false);
+
+    // Never strips delimiters belonging to two separate spans.
+    const crossStrikeDoc = '#strike[a] and #strike[b]';
+    const crossStrikeFrom = crossStrikeDoc.indexOf('a]');
+    const crossStrikeTo = crossStrikeDoc.lastIndexOf(']');
+    const crossStrike = applyFormat(
+      EditorState.create({
+        doc: crossStrikeDoc,
+        selection: EditorSelection.range(crossStrikeFrom, crossStrikeTo),
+        extensions: typstExtensions,
+      }),
+      'strike',
+    );
+    expect(crossStrike.doc.toString()).toBe(
+      '#strike[#strike[a] and #strike[b]]',
+    );
+    const crossBoldDoc = '*a* and *b*';
+    const crossBold = applyFormat(
+      EditorState.create({
+        doc: crossBoldDoc,
+        selection: EditorSelection.range(1, crossBoldDoc.length - 1),
+        extensions: typstExtensions,
+      }),
+      'bold',
+    );
+    expect(crossBold.doc.toString()).not.toBe('a* and *b');
+    const crossItalicDoc = '_a_ and _b_';
+    const crossItalic = applyFormat(
+      EditorState.create({
+        doc: crossItalicDoc,
+        selection: EditorSelection.range(1, crossItalicDoc.length - 1),
+        extensions: typstExtensions,
+      }),
+      'italic',
+    );
+    expect(crossItalic.doc.toString()).not.toBe('a_ and _b');
+    // Intraword underscore inside an italic span still unwraps cleanly.
+    const intrawordItalic = applyFormat(
+      EditorState.create({
+        doc: '_foo_bar_',
+        selection: EditorSelection.range(1, 8),
+        extensions: typstExtensions,
+      }),
+      'italic',
+    );
+    expect(intrawordItalic.doc.toString()).toBe('foo_bar');
+
+    // Two carets in the same word format once and map both carets cleanly.
+    const twoCarets = EditorState.create({
+      doc: 'hello',
+      selection: EditorSelection.create([
+        EditorSelection.cursor(1),
+        EditorSelection.cursor(4),
+      ]),
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        typstExtensions,
+      ],
+    });
+    const boldOnce = applyFormat(twoCarets, 'bold');
+    expect(boldOnce.doc.toString()).toBe('*hello*');
+    expect(boldOnce.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [2, 2],
+      [5, 5],
+    ]);
+    const unboldOnce = applyFormat(boldOnce, 'bold');
+    expect(unboldOnce.doc.toString()).toBe('hello');
+    expect(unboldOnce.selection.ranges.map((r) => [r.anchor, r.head])).toEqual([
+      [1, 1],
+      [4, 4],
+    ]);
+
+    // Raw formatting skips selections that end inside a code expression after a closed raw span.
+    const rawIntoCodeDoc = 'plain `raw` #let x = 1';
+    const rawIntoCodeState = EditorState.create({
+      doc: rawIntoCodeDoc,
+      selection: EditorSelection.range(0, rawIntoCodeDoc.indexOf(' x')),
+      extensions: typstExtensions,
+    });
+    expect(formatTypstSelection(rawIntoCodeState, 'code')).toBeNull();
+    expect(wrapTypstSelection(rawIntoCodeState, '`')).toBeNull();
+
+    // Mod+E round-trips #raw("...") including backticks, quotes, backslashes, and newlines.
+    const rawInput = 'a `b` "c" \\d\ne';
+    const rawWrapped = applyFormat(
+      EditorState.create({
+        doc: rawInput,
+        selection: EditorSelection.range(0, rawInput.length),
+        extensions: typstExtensions,
+      }),
+      'code',
+    );
+    expect(rawWrapped.doc.toString()).toBe('#raw("a `b` \\"c\\" \\\\d\\ne")');
+    const rawUnwrapped = applyFormat(rawWrapped, 'code');
+    expect(rawUnwrapped.doc.toString()).toBe(rawInput);
+    expect(
+      rawUnwrapped.sliceDoc(
+        rawUnwrapped.selection.main.from,
+        rawUnwrapped.selection.main.to,
+      ),
+    ).toBe(rawInput);
+    // Fully selected #raw("...") also unwraps, while two separate #raw calls do not.
+    expect(
+      applyFormat(
+        EditorState.create({
+          doc: rawWrapped.doc.toString(),
+          selection: EditorSelection.range(0, rawWrapped.doc.length),
+          extensions: typstExtensions,
+        }),
+        'code',
+      ).doc.toString(),
+    ).toBe(rawInput);
+    const twoRawDoc = '#raw("a") + #raw("b")';
+    expect(
+      applyFormat(
+        EditorState.create({
+          doc: twoRawDoc,
+          selection: EditorSelection.range(0, twoRawDoc.length),
+          extensions: typstExtensions,
+        }),
+        'code',
+      ).doc.toString(),
+    ).toBe('`#raw("a") + #raw("b")`');
+
+    // Caret inside a Typst citation formats the whole @reference rather than splitting it.
+    const citeState = EditorState.create({
+      doc: 'See @doe2024 here',
+      selection: EditorSelection.cursor(8),
+      extensions: typstExtensions,
+    });
+    const boldCite = applyFormat(citeState, 'bold');
+    expect(boldCite.doc.toString()).toBe('See *@doe2024* here');
+    expect(boldCite.selection.main.head).toBe(9);
+    const unboldCite = applyFormat(boldCite, 'bold');
+    expect(unboldCite.doc.toString()).toBe('See @doe2024 here');
+    expect(unboldCite.selection.main.head).toBe(8);
+
+    // Caret inside a <label> is left untouched instead of breaking the label.
+    const labelState = EditorState.create({
+      doc: '= Intro <sec-intro>',
+      selection: EditorSelection.cursor(12),
+      extensions: typstExtensions,
+    });
+    expect(formatTypstSelection(labelState, 'bold')).toBeNull();
+
+    // Multi-cursor Mod+K links every markup selection and preserves secondary selections.
+    const multiLinkState = EditorState.create({
+      doc: 'foo and bar // baz',
+      selection: EditorSelection.create([
+        EditorSelection.range(0, 3),
+        EditorSelection.range(8, 11),
+        EditorSelection.range(15, 18),
+      ]),
+      extensions: [
+        EditorState.allowMultipleSelections.of(true),
+        typstExtensions,
+      ],
+    });
+    const multiLinkSpec = insertTypstLinkSpec(multiLinkState);
+    expect(multiLinkSpec).not.toBeNull();
+    if (multiLinkSpec) {
+      const linked = multiLinkState.update(multiLinkSpec).state;
+      expect(linked.doc.toString()).toBe(
+        '#link("https://")[foo] and #link("https://")[bar] // baz',
+      );
+      expect(
+        linked.selection.ranges.map((r) => linked.sliceDoc(r.from, r.to)),
+      ).toEqual(['https://', 'https://', 'baz']);
+    }
   });
 });
 

@@ -8,87 +8,214 @@ import {
 import { isSafeExternalUrl } from './note-links-citations';
 import { matchArrowListLine } from './note-markdown';
 
+export function isWrappedByMarkdownMarker(
+  length: number,
+  slice: (from: number, to: number) => string,
+  from: number,
+  to: number,
+  marker: string,
+): boolean {
+  const len = marker.length;
+  if (from < len || to + len > length) return false;
+  if (slice(from - len, from) !== marker || slice(to, to + len) !== marker) {
+    return false;
+  }
+  if (marker !== '*') return true;
+  let before = 0;
+  while (from - before > 0 && slice(from - before - 1, from - before) === '*')
+    before++;
+  let after = 0;
+  while (to + after < length && slice(to + after, to + after + 1) === '*')
+    after++;
+  return Math.min(before, after) % 2 === 1;
+}
+
+export function isInnerWrappedByMarkdownMarker(
+  selected: string,
+  marker: string,
+): boolean {
+  const len = marker.length;
+  if (
+    selected.length < len * 2 ||
+    !selected.startsWith(marker) ||
+    !selected.endsWith(marker)
+  ) {
+    return false;
+  }
+  if (marker !== '*') return true;
+  const lead = /^\*+/.exec(selected)?.[0].length ?? 0;
+  const trail = /\*+$/.exec(selected)?.[0].length ?? 0;
+  return lead + trail < selected.length && Math.min(lead, trail) % 2 === 1;
+}
+
+function isWrappedByMarker(
+  state: EditorState,
+  from: number,
+  to: number,
+  marker: string,
+): boolean {
+  return isWrappedByMarkdownMarker(
+    state.doc.length,
+    (a, b) => state.sliceDoc(a, b),
+    from,
+    to,
+    marker,
+  );
+}
+
+function selectPreservingDirection(
+  anchor: number,
+  head: number,
+  from: number,
+  to: number,
+) {
+  return anchor <= head
+    ? EditorSelection.range(from, to)
+    : EditorSelection.range(to, from);
+}
+
 export function toggleWrap(marker: string) {
   return (view: EditorView): boolean => {
     const { state } = view;
+    if (state.readOnly) return false;
     const len = marker.length;
-    const changes: { from: number; to: number; insert: string }[] = [];
-    let delta = 0;
-    const nextRanges: { anchor: number; head: number }[] = [];
+    const nonEmptyRanges = state.selection.ranges.filter((r) => !r.empty);
 
-    for (const range of state.selection.ranges) {
+    type TargetGroup = {
+      from: number;
+      to: number;
+      expandedWord: boolean;
+      members: {
+        index: number;
+        range: (typeof state.selection.ranges)[number];
+      }[];
+    };
+
+    const groups: TargetGroup[] = [];
+    for (let index = 0; index < state.selection.ranges.length; index++) {
+      const range = state.selection.ranges[index];
       let from = range.from;
       let to = range.to;
       let expandedWord = false;
-      if (from === to) {
+      if (range.empty && !isWrappedByMarker(state, from, to, marker)) {
         const word = state.wordAt(from);
-        if (word) {
+        if (
+          word &&
+          !nonEmptyRanges.some(
+            (other) => word.from < other.to && word.to > other.from,
+          )
+        ) {
           from = word.from;
           to = word.to;
           expandedWord = true;
         }
       }
+      const previous = groups.at(-1);
+      if (
+        previous?.expandedWord &&
+        expandedWord &&
+        previous.from === from &&
+        previous.to === to
+      ) {
+        previous.members.push({ index, range });
+      } else {
+        groups.push({
+          from,
+          to,
+          expandedWord,
+          members: [{ index, range }],
+        });
+      }
+    }
 
-      const before = state.sliceDoc(Math.max(0, from - len), from);
-      const after = state.sliceDoc(to, Math.min(state.doc.length, to + len));
+    const changes: { from: number; to?: number; insert: string }[] = [];
+    let delta = 0;
+    let lastEditEnd = 0;
+    const nextRanges = new Array<ReturnType<typeof EditorSelection.range>>(
+      state.selection.ranges.length,
+    );
+
+    for (const group of groups) {
+      const { from, to, expandedWord, members } = group;
       const selected = state.sliceDoc(from, to);
 
       if (
-        before === marker &&
-        after === marker &&
-        (from < to || expandedWord)
+        from - len >= lastEditEnd &&
+        isWrappedByMarker(state, from, to, marker)
       ) {
         changes.push({ from: from - len, to: from, insert: '' });
         changes.push({ from: to, to: to + len, insert: '' });
-        if (expandedWord) {
-          const cursor = range.head - len + delta;
-          nextRanges.push({ anchor: cursor, head: cursor });
-        } else {
-          nextRanges.push({
-            anchor: from - len + delta,
-            head: to - len + delta,
-          });
+        const nextFrom = from - len + delta;
+        const nextTo = to - len + delta;
+        for (const { index, range } of members) {
+          nextRanges[index] =
+            expandedWord || range.empty
+              ? EditorSelection.cursor(
+                  Math.max(
+                    nextFrom,
+                    Math.min(nextTo, range.head - len + delta),
+                  ),
+                )
+              : selectPreservingDirection(
+                  range.anchor,
+                  range.head,
+                  nextFrom,
+                  nextTo,
+                );
         }
         delta -= len * 2;
+        lastEditEnd = to + len;
       } else if (
         !expandedWord &&
-        selected.length >= len * 2 &&
-        selected.startsWith(marker) &&
-        selected.endsWith(marker)
+        from >= lastEditEnd &&
+        isInnerWrappedByMarkdownMarker(selected, marker)
       ) {
-        const inner = selected.slice(len, -len);
-        changes.push({ from, to, insert: inner });
-        nextRanges.push({
-          anchor: from + delta,
-          head: from + inner.length + delta,
-        });
+        changes.push(
+          { from, to: from + len, insert: '' },
+          { from: to - len, to, insert: '' },
+        );
+        const nextFrom = from + delta;
+        const nextTo = to - len * 2 + delta;
+        for (const { index, range } of members) {
+          nextRanges[index] = selectPreservingDirection(
+            range.anchor,
+            range.head,
+            nextFrom,
+            nextTo,
+          );
+        }
         delta -= len * 2;
+        lastEditEnd = to;
       } else if (from === to) {
         changes.push({ from, to, insert: marker + marker });
         const cursor = from + len + delta;
-        nextRanges.push({ anchor: cursor, head: cursor });
-        delta += len * 2;
-      } else {
-        changes.push({ from, to, insert: `${marker}${selected}${marker}` });
-        if (expandedWord) {
-          const cursor = range.head + len + delta;
-          nextRanges.push({ anchor: cursor, head: cursor });
-        } else {
-          nextRanges.push({
-            anchor: from + len + delta,
-            head: to + len + delta,
-          });
+        for (const { index } of members) {
+          nextRanges[index] = EditorSelection.cursor(cursor);
         }
         delta += len * 2;
+        lastEditEnd = to;
+      } else {
+        changes.push({ from, insert: marker }, { from: to, insert: marker });
+        const nextFrom = from + len + delta;
+        const nextTo = to + len + delta;
+        for (const { index, range } of members) {
+          nextRanges[index] = expandedWord
+            ? EditorSelection.cursor(range.head + len + delta)
+            : selectPreservingDirection(
+                range.anchor,
+                range.head,
+                nextFrom,
+                nextTo,
+              );
+        }
+        delta += len * 2;
+        lastEditEnd = to;
       }
     }
 
     view.dispatch({
       changes,
-      selection: EditorSelection.create(
-        nextRanges.map((r) => EditorSelection.range(r.anchor, r.head)),
-        state.selection.mainIndex,
-      ),
+      selection: EditorSelection.create(nextRanges, state.selection.mainIndex),
       userEvent: 'input',
     });
     return true;
@@ -97,33 +224,32 @@ export function toggleWrap(marker: string) {
 
 export function insertMarkdownLink(view: EditorView): boolean {
   const { state } = view;
-  const { from, to } = state.selection.main;
-  const selected = state.sliceDoc(from, to);
-  if (selected && isSafeExternalUrl(selected)) {
-    const insert = `[](${selected})`;
-    view.dispatch({
+  if (state.readOnly) return false;
+  const spec = state.changeByRange((range) => {
+    const { from, to } = range;
+    const selected = state.sliceDoc(from, to);
+    if (selected && isSafeExternalUrl(selected)) {
+      const insert = `[](${selected})`;
+      return {
+        changes: { from, to, insert },
+        range: EditorSelection.cursor(from + 1),
+      };
+    }
+    if (selected) {
+      const insert = `[${selected}](https://)`;
+      const urlStart = from + selected.length + 3;
+      return {
+        changes: { from, to, insert },
+        range: EditorSelection.range(urlStart, urlStart + 8),
+      };
+    }
+    const insert = '[](https://)';
+    return {
       changes: { from, to, insert },
-      selection: { anchor: from + 1 },
-      userEvent: 'input',
-    });
-    return true;
-  }
-  if (selected) {
-    const insert = `[${selected}](https://)`;
-    const urlStart = from + selected.length + 3;
-    view.dispatch({
-      changes: { from, to, insert },
-      selection: { anchor: urlStart, head: urlStart + 8 },
-      userEvent: 'input',
-    });
-    return true;
-  }
-  const insert = '[](https://)';
-  view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from + 1 },
-    userEvent: 'input',
+      range: EditorSelection.cursor(from + 1),
+    };
   });
+  view.dispatch({ ...spec, scrollIntoView: true, userEvent: 'input' });
   return true;
 }
 
@@ -301,11 +427,12 @@ export function outdentListItem(view: EditorView): boolean {
 }
 
 export const noteFormattingKeymap: KeyBinding[] = [
-  { key: 'Mod-Shift-b', run: toggleWrap('**') },
+  { key: 'Mod-b', run: toggleWrap('**') },
   { key: 'Mod-i', run: toggleWrap('*') },
   { key: 'Mod-Shift-x', run: toggleWrap('~~') },
+  { key: 'Mod-e', run: toggleWrap('`') },
   { key: 'Mod-`', run: toggleWrap('`') },
-  { key: 'Mod-Shift-k', run: insertMarkdownLink },
+  { key: 'Mod-k', run: insertMarkdownLink },
   { key: 'Enter', run: continueArrowList },
   { key: 'Tab', run: indentNote, preventDefault: true },
   { key: 'Shift-Tab', run: outdentListItem, preventDefault: true },

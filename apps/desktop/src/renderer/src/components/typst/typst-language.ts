@@ -11,6 +11,7 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  type KeyBinding,
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
@@ -19,10 +20,12 @@ import { authorSortKey } from '@ziegel/shared';
 
 import {
   isTypstMarkupRange,
+  isTypstUnclosedRawSelection,
   referenceKey,
   typstLanguage,
   wordCharacter,
 } from '../../../../shared/typst-syntax';
+import { isSafeExternalUrl } from '../notes/note-links-citations';
 import { escapeTypstString } from './typst-template';
 
 export { typstLanguage };
@@ -202,13 +205,30 @@ const decorations = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
+export type TypstFormatKind =
+  | 'bold'
+  | 'italic'
+  | 'code'
+  | 'strike'
+  | 'underline';
+
+type TypstInternalFormatKind = TypstFormatKind | 'math';
 type TypstWrapSymbol = '*' | '_' | '`' | '$';
 
+const wrapSymbolToKind: Record<TypstWrapSymbol, TypstInternalFormatKind> = {
+  '*': 'bold',
+  _: 'italic',
+  '`': 'code',
+  $: 'math',
+};
+
 function isTypstWrapSymbol(text: string): text is TypstWrapSymbol {
-  return text === '*' || text === '_' || text === '`' || text === '$';
+  return text in wrapSymbolToKind;
 }
 
 const bareUrlEnd = /(?:^|[\s([{"'<>])(?:https?|ftp):\/\/[^\s[\]<>"]+$/i;
+const RAW_PREFIX = '#raw("';
+const RAW_SUFFIX = '")';
 
 function selectPreservingDirection(
   anchor: number,
@@ -219,6 +239,74 @@ function selectPreservingDirection(
   return anchor <= head
     ? EditorSelection.range(from, to)
     : EditorSelection.range(to, from);
+}
+
+function isBalancedBrackets(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function hasUnescapedDelimiter(text: string, delimiter: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch !== delimiter) continue;
+    if (
+      delimiter === '_' &&
+      wordCharacter.test(text[i - 1] ?? '') &&
+      wordCharacter.test(text[i + 1] ?? '')
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isValidWrappedInner(
+  inner: string,
+  open: string,
+  close: string,
+): boolean {
+  if (close === ']') return isBalancedBrackets(inner);
+  if (open === '`') return !inner.includes('`');
+  return !hasUnescapedDelimiter(inner, open);
+}
+
+function unescapeTypstString(value: string): string | null {
+  let result = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"') return null;
+    if (ch === '\\') {
+      if (i + 1 >= value.length) return null;
+      const next = value[++i];
+      if (next === '\\') result += '\\';
+      else if (next === '"') result += '"';
+      else if (next === 'n') result += '\n';
+      else if (next === 'r') result += '\r';
+      else if (next === 't') result += '\t';
+      else return null;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
 }
 
 function unwrapSurrounding(
@@ -235,173 +323,535 @@ function unwrapSurrounding(
   ) {
     return false;
   }
+  const inner = state.sliceDoc(from, to);
+  if (!isValidWrappedInner(inner, open, close)) return false;
   return isTypstMarkupRange(state.doc, from - open.length, to + close.length);
+}
+
+function matchSurroundingRawCall(
+  state: EditorState,
+  from: number,
+  to: number,
+): { rawFrom: number; rawTo: number; unescaped: string } | null {
+  if (from < RAW_PREFIX.length || to + RAW_SUFFIX.length > state.doc.length) {
+    return null;
+  }
+  const rawFrom = from - RAW_PREFIX.length;
+  const rawTo = to + RAW_SUFFIX.length;
+  if (
+    state.sliceDoc(rawFrom, from) !== RAW_PREFIX ||
+    state.sliceDoc(to, rawTo) !== RAW_SUFFIX ||
+    !isTypstMarkupRange(state.doc, rawFrom, rawTo)
+  ) {
+    return null;
+  }
+  const unescaped = unescapeTypstString(state.sliceDoc(from, to));
+  return unescaped === null ? null : { rawFrom, rawTo, unescaped };
+}
+
+function matchSelectedRawCall(selected: string): string | null {
+  if (
+    selected.length <= RAW_PREFIX.length + RAW_SUFFIX.length ||
+    !selected.startsWith(RAW_PREFIX) ||
+    !selected.endsWith(RAW_SUFFIX)
+  ) {
+    return null;
+  }
+  return unescapeTypstString(
+    selected.slice(RAW_PREFIX.length, -RAW_SUFFIX.length),
+  );
+}
+
+function typstTokenAt(state: EditorState, pos: number) {
+  const tree =
+    ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 10) ??
+    syntaxTree(state);
+  for (const side of [1, -1] as const) {
+    const node = tree.resolveInner(pos, side);
+    if (node.name === 'labelName' || node.name === 'tagName') return node;
+  }
+  return null;
+}
+
+function typstWordAt(
+  state: EditorState,
+  pos: number,
+  stripOuterUnderscores: boolean,
+) {
+  const token = typstTokenAt(state, pos);
+  if (token) {
+    return token.name === 'labelName'
+      ? { from: token.from, to: token.to }
+      : null;
+  }
+  const word = state.wordAt(pos);
+  if (!word) return null;
+  if (
+    stripOuterUnderscores &&
+    word.to - word.from > 2 &&
+    state.sliceDoc(word.from, word.from + 1) === '_' &&
+    state.sliceDoc(word.to - 1, word.to) === '_'
+  ) {
+    return { from: word.from + 1, to: word.to - 1 };
+  }
+  return word;
+}
+
+function typstWrapperPairs(
+  kind: TypstInternalFormatKind,
+): readonly [string, string][] {
+  switch (kind) {
+    case 'bold':
+      return [
+        ['*', '*'],
+        ['#strong[', ']'],
+      ];
+    case 'italic':
+      return [
+        ['_', '_'],
+        ['#emph[', ']'],
+      ];
+    case 'code':
+      return [['`', '`']];
+    case 'math':
+      return [['$', '$']];
+    case 'strike':
+      return [['#strike[', ']']];
+    case 'underline':
+      return [['#underline[', ']']];
+  }
+}
+
+function hasDoubledBacktick(state: EditorState, from: number, to: number) {
+  return (
+    state.sliceDoc(Math.max(0, from - 2), from) === '``' ||
+    state.sliceDoc(to, Math.min(state.doc.length, to + 2)) === '``'
+  );
+}
+
+function matchEmptyTypstSurrounding(
+  state: EditorState,
+  pos: number,
+  kind: TypstInternalFormatKind,
+  wrapperPairs: readonly [string, string][],
+): readonly [string, string] | null {
+  for (const pair of wrapperPairs) {
+    const [open, close] = pair;
+    const isSurrounding =
+      kind === 'code'
+        ? !hasDoubledBacktick(state, pos, pos) &&
+          pos >= 1 &&
+          pos + 1 <= state.doc.length &&
+          state.sliceDoc(pos - 1, pos) === '`' &&
+          state.sliceDoc(pos, pos + 1) === '`' &&
+          isTypstMarkupRange(state.doc, pos - 1, pos - 1)
+        : unwrapSurrounding(state, pos, pos, open, close);
+    if (isSurrounding) return pair;
+  }
+  return null;
+}
+
+function applyTypstFormat(
+  state: EditorState,
+  kind: TypstInternalFormatKind,
+  typedSymbol?: TypstWrapSymbol,
+): TransactionSpec | null {
+  if (state.readOnly) return null;
+  if (typedSymbol && state.selection.ranges.every((range) => range.empty)) {
+    return null;
+  }
+
+  const wrapperPairs = typstWrapperPairs(kind);
+  const defaultPair = wrapperPairs[0];
+  const nonEmptyRanges = state.selection.ranges.filter((r) => !r.empty);
+
+  type TargetGroup = {
+    from: number;
+    to: number;
+    expandedWord: boolean;
+    emptyPair: readonly [string, string] | null;
+    members: {
+      index: number;
+      range: (typeof state.selection.ranges)[number];
+    }[];
+  };
+
+  const groups: TargetGroup[] = [];
+  for (let index = 0; index < state.selection.ranges.length; index++) {
+    const range = state.selection.ranges[index];
+    let from = range.from;
+    let to = range.to;
+    let expandedWord = false;
+    let emptyPair: readonly [string, string] | null = null;
+
+    if (range.empty && !typedSymbol) {
+      emptyPair = matchEmptyTypstSurrounding(state, from, kind, wrapperPairs);
+      if (!emptyPair) {
+        const word = typstWordAt(state, from, kind === 'italic');
+        if (
+          word &&
+          !nonEmptyRanges.some(
+            (other) => word.from < other.to && word.to > other.from,
+          )
+        ) {
+          from = word.from;
+          to = word.to;
+          expandedWord = true;
+        }
+      }
+    }
+
+    const previous = groups.at(-1);
+    if (
+      previous?.expandedWord &&
+      expandedWord &&
+      previous.from === from &&
+      previous.to === to
+    ) {
+      previous.members.push({ index, range });
+    } else {
+      groups.push({
+        from,
+        to,
+        expandedWord,
+        emptyPair,
+        members: [{ index, range }],
+      });
+    }
+  }
+
+  let handled = false;
+  let delta = 0;
+  let lastEditEnd = 0;
+  const changes: { from: number; to?: number; insert: string }[] = [];
+  const nextRanges = new Array<ReturnType<typeof EditorSelection.range>>(
+    state.selection.ranges.length,
+  );
+
+  const mapMembers = (
+    group: TargetGroup,
+    nextFrom: number,
+    nextTo: number,
+    headShift: number,
+    cursorOnly = false,
+  ) => {
+    for (const { index, range } of group.members) {
+      nextRanges[index] =
+        cursorOnly || group.expandedWord || range.empty
+          ? EditorSelection.cursor(
+              Math.max(nextFrom, Math.min(nextTo, range.head + headShift)),
+            )
+          : selectPreservingDirection(
+              range.anchor,
+              range.head,
+              nextFrom,
+              nextTo,
+            );
+    }
+  };
+
+  for (const group of groups) {
+    const { from, to, expandedWord, emptyPair, members } = group;
+
+    // Typed auto-wrap leaves empty secondary carets inserting the literal character.
+    if (typedSymbol && from === to) {
+      changes.push({ from, to, insert: typedSymbol });
+      const pos = from + typedSymbol.length + delta;
+      mapMembers(group, pos, pos, 0, true);
+      delta += typedSymbol.length;
+      lastEditEnd = to;
+      continue;
+    }
+
+    // 0. Unwrap an empty delimiter pair directly around a collapsed caret.
+    if (emptyPair) {
+      const [open, close] = emptyPair;
+      const editFrom = from - open.length;
+      const editTo = to + close.length;
+      if (editFrom < lastEditEnd) {
+        for (const { index, range } of members) {
+          nextRanges[index] = EditorSelection.range(
+            range.anchor + delta,
+            range.head + delta,
+          );
+        }
+        continue;
+      }
+      handled = true;
+      changes.push(
+        { from: editFrom, to: from, insert: '' },
+        { from: to, to: editTo, insert: '' },
+      );
+      const nextPos = editFrom + delta;
+      mapMembers(group, nextPos, nextPos, 0, true);
+      delta -= open.length + close.length;
+      lastEditEnd = editTo;
+      continue;
+    }
+
+    const selected = state.sliceDoc(from, to);
+
+    // 1. Toggle off when immediately surrounded by the same formatting delimiter.
+    let unwrapped = false;
+    for (const [open, close] of wrapperPairs) {
+      const editFrom = from - open.length;
+      const editTo = to + close.length;
+      if (
+        (kind !== 'code' || !hasDoubledBacktick(state, from, to)) &&
+        editFrom >= lastEditEnd &&
+        unwrapSurrounding(state, from, to, open, close)
+      ) {
+        handled = true;
+        unwrapped = true;
+        changes.push(
+          { from: editFrom, to: from, insert: '' },
+          { from: to, to: editTo, insert: '' },
+        );
+        mapMembers(
+          group,
+          editFrom + delta,
+          to - open.length + delta,
+          delta - open.length,
+        );
+        delta -= open.length + close.length;
+        lastEditEnd = editTo;
+        break;
+      }
+    }
+    if (unwrapped) continue;
+
+    if (kind === 'code') {
+      const surroundingRaw = matchSurroundingRawCall(state, from, to);
+      if (surroundingRaw && surroundingRaw.rawFrom >= lastEditEnd) {
+        handled = true;
+        changes.push({
+          from: surroundingRaw.rawFrom,
+          to: surroundingRaw.rawTo,
+          insert: surroundingRaw.unescaped,
+        });
+        const nextFrom = surroundingRaw.rawFrom + delta;
+        const nextTo = nextFrom + surroundingRaw.unescaped.length;
+        mapMembers(group, nextFrom, nextTo, nextTo);
+        delta +=
+          surroundingRaw.unescaped.length -
+          (surroundingRaw.rawTo - surroundingRaw.rawFrom);
+        lastEditEnd = surroundingRaw.rawTo;
+        continue;
+      }
+    }
+
+    // 2. Only format when endpoints lie in plain Typst markup (not code or opaque spans).
+    const canWrap =
+      from >= lastEditEnd &&
+      (isTypstMarkupRange(state.doc, from, to) ||
+        (kind === 'code' && isTypstUnclosedRawSelection(state.doc, from, to)));
+    if (!canWrap) {
+      for (const { index, range } of members) {
+        nextRanges[index] = EditorSelection.range(
+          range.anchor + delta,
+          range.head + delta,
+        );
+      }
+      continue;
+    }
+
+    // 3. Toggle off when the selection itself is a complete wrapped span of the same format.
+    if (!expandedWord && from < to) {
+      if (kind === 'code') {
+        const selectedRaw = matchSelectedRawCall(selected);
+        if (selectedRaw !== null) {
+          handled = true;
+          changes.push({ from, to, insert: selectedRaw });
+          const nextFrom = from + delta;
+          mapMembers(group, nextFrom, nextFrom + selectedRaw.length, delta);
+          delta += selectedRaw.length - (to - from);
+          lastEditEnd = to;
+          continue;
+        }
+      }
+
+      let unwrappedInner = false;
+      for (const [open, close] of wrapperPairs) {
+        if (
+          selected.length > open.length + close.length &&
+          selected.startsWith(open) &&
+          selected.endsWith(close) &&
+          isValidWrappedInner(
+            selected.slice(open.length, -close.length),
+            open,
+            close,
+          )
+        ) {
+          handled = true;
+          unwrappedInner = true;
+          changes.push(
+            { from, to: from + open.length, insert: '' },
+            { from: to - close.length, to, insert: '' },
+          );
+          mapMembers(
+            group,
+            from + delta,
+            to - open.length - close.length + delta,
+            delta,
+          );
+          delta -= open.length + close.length;
+          lastEditEnd = to;
+          break;
+        }
+      }
+      if (unwrappedInner) continue;
+    }
+
+    // 4. Insert empty wrapper pair at a collapsed cursor not on a word.
+    if (from === to) {
+      const [open, close] = defaultPair;
+      handled = true;
+      changes.push({ from, to, insert: open + close });
+      const nextPos = from + open.length + delta;
+      mapMembers(group, nextPos, nextPos, 0, true);
+      delta += open.length + close.length;
+      lastEditEnd = to;
+      continue;
+    }
+
+    // 5. Apply kind-specific Typst wrapping.
+    if (kind === 'code' && selected.includes('`')) {
+      handled = true;
+      const escaped = escapeTypstString(selected);
+      const insert = `${RAW_PREFIX}${escaped}${RAW_SUFFIX}`;
+      changes.push({ from, to, insert });
+      const contentStart = from + delta + RAW_PREFIX.length;
+      for (const { index, range } of members) {
+        nextRanges[index] = expandedWord
+          ? EditorSelection.cursor(
+              contentStart +
+                escapeTypstString(state.sliceDoc(from, range.head)).length,
+            )
+          : selectPreservingDirection(
+              range.anchor,
+              range.head,
+              contentStart,
+              contentStart + escaped.length,
+            );
+      }
+      delta += insert.length - (to - from);
+      lastEditEnd = to;
+      continue;
+    }
+
+    const useFunctionForm =
+      (kind === 'bold' || kind === 'italic') &&
+      (wordCharacter.test(state.sliceDoc(Math.max(0, from - 1), from)) ||
+        wordCharacter.test(
+          state.sliceDoc(to, Math.min(state.doc.length, to + 1)),
+        ) ||
+        /\n[ \t]*\n/.test(selected) ||
+        bareUrlEnd.test(selected));
+    const [open, close] = useFunctionForm ? wrapperPairs[1] : defaultPair;
+
+    handled = true;
+    changes.push({ from, insert: open }, { from: to, insert: close });
+    mapMembers(
+      group,
+      from + open.length + delta,
+      to + open.length + delta,
+      open.length + delta,
+    );
+    delta += open.length + close.length;
+    lastEditEnd = to;
+  }
+
+  if (!handled) return null;
+  return {
+    changes,
+    selection: EditorSelection.create(nextRanges, state.selection.mainIndex),
+    scrollIntoView: true,
+    userEvent: typedSymbol ? 'input.type' : 'input',
+  };
 }
 
 export function wrapTypstSelection(
   state: EditorState,
   text: string,
 ): TransactionSpec | null {
-  if (state.readOnly || text.length !== 1 || !isTypstWrapSymbol(text)) {
-    return null;
-  }
-  if (state.selection.ranges.every((range) => range.empty)) return null;
+  if (text.length !== 1 || !isTypstWrapSymbol(text)) return null;
+  return applyTypstFormat(state, wrapSymbolToKind[text], text);
+}
 
+export function formatTypstSelection(
+  state: EditorState,
+  kind: TypstFormatKind,
+): TransactionSpec | null {
+  return applyTypstFormat(state, kind);
+}
+
+export function insertTypstLinkSpec(
+  state: EditorState,
+): TransactionSpec | null {
+  if (state.readOnly) return null;
   let handled = false;
-  const changes = state.changeByRange((range) => {
-    if (range.empty) {
-      return {
-        changes: { from: range.from, to: range.to, insert: text },
-        range: EditorSelection.cursor(range.from + text.length),
-      };
-    }
-
-    const { from, to, anchor, head } = range;
-    const selected = state.sliceDoc(from, to);
-
-    // 1. Toggle off when immediately surrounded by the same formatting delimiter.
-    const wrapperPairs: readonly [string, string][] =
-      text === '*'
-        ? [
-            ['*', '*'],
-            ['#strong[', ']'],
-          ]
-        : text === '_'
-          ? [
-              ['_', '_'],
-              ['#emph[', ']'],
-            ]
-          : [[text, text]];
-
-    for (const [open, close] of wrapperPairs) {
-      const doubledBacktick =
-        text === '`' &&
-        (state.sliceDoc(Math.max(0, from - 2), from) === '``' ||
-          state.sliceDoc(to, Math.min(state.doc.length, to + 2)) === '``');
-      if (
-        !doubledBacktick &&
-        (text !== '`' || !selected.includes('`')) &&
-        (text !== '$' || !selected.includes('$')) &&
-        unwrapSurrounding(state, from, to, open, close)
-      ) {
-        handled = true;
-        return {
-          changes: [
-            { from: from - open.length, to: from, insert: '' },
-            { from: to, to: to + close.length, insert: '' },
-          ],
-          range: selectPreservingDirection(
-            anchor,
-            head,
-            from - open.length,
-            to - open.length,
-          ),
-        };
-      }
-    }
-
-    // 2. Only wrap when both endpoints lie in plain Typst markup (not code or opaque spans).
-    // Allow raw-wrapping a selection starting in plain markup when it contains an unclosed backtick.
-    const canWrap =
-      isTypstMarkupRange(state.doc, from, to) ||
-      (text === '`' &&
-        selected.includes('`') &&
-        isTypstMarkupRange(state.doc, from, from));
-    if (!canWrap) {
+  const spec = state.changeByRange((range) => {
+    const { from, to } = range;
+    if (!isTypstMarkupRange(state.doc, from, to)) {
       return { range };
     }
-
-    // 3. Toggle off when the selection itself is a complete wrapped span of the same symbol.
-    if (
-      selected.length > 2 &&
-      selected.startsWith(text) &&
-      selected.endsWith(text) &&
-      !selected.slice(1, -1).includes(text)
-    ) {
-      handled = true;
-      return {
-        changes: [
-          { from, to: from + 1, insert: '' },
-          { from: to - 1, to, insert: '' },
-        ],
-        range: selectPreservingDirection(anchor, head, from, to - 2),
-      };
-    }
-
-    // 4. Apply symbol-specific Typst wrapping.
-    if (text === '`') {
-      handled = true;
-      if (selected.includes('`')) {
-        const escaped = escapeTypstString(selected);
-        const prefix = '#raw("';
-        const insert = `${prefix}${escaped}")`;
-        return {
-          changes: { from, to, insert },
-          range: selectPreservingDirection(
-            anchor,
-            head,
-            from + prefix.length,
-            from + prefix.length + escaped.length,
-          ),
-        };
-      }
-      return {
-        changes: [
-          { from, insert: '`' },
-          { from: to, insert: '`' },
-        ],
-        range: selectPreservingDirection(anchor, head, from + 1, to + 1),
-      };
-    }
-
-    if (text === '$') {
-      handled = true;
-      return {
-        changes: [
-          { from, insert: '$' },
-          { from: to, insert: '$' },
-        ],
-        range: selectPreservingDirection(anchor, head, from + 1, to + 1),
-      };
-    }
-
-    // Bold (*) and emphasis (_): fall back to #strong[...] / #emph[...] where shorthand would fail.
-    const beforeChar = state.sliceDoc(Math.max(0, from - 1), from);
-    const afterChar = state.sliceDoc(to, Math.min(state.doc.length, to + 1));
-    const needsFunctionForm =
-      wordCharacter.test(beforeChar) ||
-      wordCharacter.test(afterChar) ||
-      /\n[ \t]*\n/.test(selected) ||
-      bareUrlEnd.test(selected);
-    const open = needsFunctionForm
-      ? text === '*'
-        ? '#strong['
-        : '#emph['
-      : text;
-    const close = needsFunctionForm ? ']' : text;
-
     handled = true;
+    const selected = state.sliceDoc(from, to);
+    if (selected && isSafeExternalUrl(selected)) {
+      const prefix = `#link("${escapeTypstString(selected)}")[`;
+      return {
+        changes: { from, to, insert: `${prefix}]` },
+        range: EditorSelection.cursor(from + prefix.length),
+      };
+    }
+    const prefix = '#link("';
+    const placeholder = 'https://';
+    const insert = `${prefix}${placeholder}")[${selected}]`;
     return {
-      changes: [
-        { from, insert: open },
-        { from: to, insert: close },
-      ],
-      range: selectPreservingDirection(
-        anchor,
-        head,
-        from + open.length,
-        to + open.length,
+      changes: { from, to, insert },
+      range: EditorSelection.range(
+        from + prefix.length,
+        from + prefix.length + placeholder.length,
       ),
     };
   });
-
   if (!handled) return null;
   return {
-    ...changes,
+    ...spec,
     scrollIntoView: true,
-    userEvent: 'input.type',
+    userEvent: 'input',
   };
 }
+
+export function toggleTypstFormat(kind: TypstFormatKind) {
+  return (view: EditorView): boolean => {
+    const spec = formatTypstSelection(view.state, kind);
+    if (!spec) return false;
+    view.dispatch(spec);
+    return true;
+  };
+}
+
+export function insertTypstLink(view: EditorView): boolean {
+  const spec = insertTypstLinkSpec(view.state);
+  if (!spec) return false;
+  view.dispatch(spec);
+  return true;
+}
+
+function consumeInTypst(command: (view: EditorView) => boolean) {
+  return (view: EditorView): boolean => command(view) || !view.state.readOnly;
+}
+
+export const typstFormattingKeymap: KeyBinding[] = [
+  { key: 'Mod-b', run: consumeInTypst(toggleTypstFormat('bold')) },
+  { key: 'Mod-i', run: consumeInTypst(toggleTypstFormat('italic')) },
+  { key: 'Mod-Shift-x', run: consumeInTypst(toggleTypstFormat('strike')) },
+  { key: 'Mod-u', run: consumeInTypst(toggleTypstFormat('underline')) },
+  { key: 'Mod-e', run: consumeInTypst(toggleTypstFormat('code')) },
+  { key: 'Mod-`', run: consumeInTypst(toggleTypstFormat('code')) },
+  { key: 'Mod-k', run: consumeInTypst(insertTypstLink) },
+];
 
 export const typstAutoWrapSelection = EditorView.inputHandler.of(
   (view, from, to, text) => {

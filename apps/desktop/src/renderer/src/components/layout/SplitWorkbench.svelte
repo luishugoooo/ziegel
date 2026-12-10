@@ -200,7 +200,7 @@
       <div class="grid grid-cols-[auto_auto] gap-x-3 gap-y-1">
         <span>Open</span><kbd class="text-2xs">{formatShortcut('P')}</kbd>
         <span>New note</span><kbd class="text-2xs">{formatShortcut('N')}</kbd>
-        <span>Commands</span><kbd class="text-2xs">{formatShortcut('K')}</kbd>
+        <span>Commands</span><kbd class="text-2xs">{formatShortcut('Shift', 'P')}</kbd>
       </div>
     </div>
   </div>

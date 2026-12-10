@@ -289,6 +289,46 @@ describe('note-table-model', () => {
       selectionStart: 1,
       selectionEnd: 1,
     });
+    // Empty wrapper toggles cleanly back to empty cell text.
+    const emptyWrapped = applyCellInlineWrap('', 0, 0, '**');
+    expect(emptyWrapped).toEqual({
+      value: '****',
+      selectionStart: 2,
+      selectionEnd: 2,
+    });
+    expect(
+      applyCellInlineWrap(
+        emptyWrapped.value,
+        emptyWrapped.selectionStart,
+        emptyWrapped.selectionEnd,
+        '**',
+      ),
+    ).toEqual({
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    // Nested emphasis preserves bold when toggling italic and vice versa.
+    expect(applyCellInlineWrap('**hello**', 4, 4, '*')).toEqual({
+      value: '***hello***',
+      selectionStart: 5,
+      selectionEnd: 5,
+    });
+    expect(applyCellInlineWrap('***hello***', 5, 5, '*')).toEqual({
+      value: '**hello**',
+      selectionStart: 4,
+      selectionEnd: 4,
+    });
+    expect(applyCellInlineWrap('***hello***', 5, 5, '**')).toEqual({
+      value: '*hello*',
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+    expect(applyCellInlineWrap('**hello**', 0, 9, '*')).toEqual({
+      value: '***hello***',
+      selectionStart: 1,
+      selectionEnd: 10,
+    });
   });
 
   it('plans blank-line-safe 2x2 table insertions at any document offset', () => {

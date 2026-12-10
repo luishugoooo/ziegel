@@ -188,9 +188,9 @@ export const typstPreviewBridgeHtml = `<script id="ziegel-preview-bridge">
     const key = event.key.toLowerCase(), mod = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey;
     const isCtrlTab = event.ctrlKey && !event.metaKey && !event.altKey && key === 'tab';
     const isPaneMove = mod && event.altKey && !event.shiftKey && (key === 'arrowleft' || key === 'arrowright');
-    const isModShortcut = mod && !event.altKey && ((!event.shiftKey && ['s','k','p','b','n','w',',','\\\\','1','2','3','4','5','6','7','8','9'].includes(key))
+    const isModShortcut = mod && !event.altKey && ((!event.shiftKey && ['s','p','n','w',',','\\\\','1','2','3','4','5','6','7','8','9'].includes(key))
         || ['=', '+', '-', '0'].includes(key)
-        || (event.shiftKey && (key === 'v' || event.code === 'BracketLeft' || event.code === 'BracketRight')));
+        || (event.shiftKey && (['b','p','v'].includes(key) || event.code === 'BracketLeft' || event.code === 'BracketRight')));
     if (isModShortcut || isCtrlTab || isPaneMove) {
       event.preventDefault(); event.stopImmediatePropagation();
       send('shortcut', { key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, repeat: event.repeat });

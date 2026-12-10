@@ -21,7 +21,7 @@
   - Start preview tasks via `tinymist.doStartPreview` with `--task-id=<file>` (isolating multiple open `.typ` tabs), `--data-plane-host=127.0.0.1:0`, and `--invert-colors=never`. Call `tinymist.doKillPreview` when closing tabs or switching projects.
   - Serve the preview through a lightweight Electron main-process HTTP + WebSocket proxy on `127.0.0.1:0` gated by a per-launch random path token:
     - Fetches Tinymist's bundled preview HTML, hides Tinymist's built-in floating toolbar, and injects Ziegel's theme stylesheet (`--ziegel-canvas`, `--ziegel-paper`, `--ziegel-shadow-paper`, `--ziegel-page-filter`, `--ziegel-scrollbar`, `--ziegel-pdf-selection`) so dark mode uses Ziegel's warm dimming instead of harsh color inversion.
-    - Injects a thin `postMessage` bridge script (~60–80 LOC) to push theme/dimming/zoom/scroll updates into the iframe, report `pageNumber` / `totalPages` / zoom back to Ziegel's own toolbar in `TypstPreview.svelte`, and forward Ziegel global shortcuts (`Mod+S`, `Mod+K`, `Mod+Shift+V`, etc.) out of the iframe while leaving native `Mod+C` / `Mod+A` text selection and copy intact.
+    - Injects a thin `postMessage` bridge script (~60–80 LOC) to push theme/dimming/zoom/scroll updates into the iframe, report `pageNumber` / `totalPages` / zoom back to Ziegel's own toolbar in `TypstPreview.svelte`, and forward Ziegel global shortcuts (`Mod+S`, `Mod+Shift+P`, `Mod+Shift+V`, etc.) out of the iframe while leaving native `Mod+C` / `Mod+A` text selection and copy intact.
     - Proxies WebSocket upgrades to Tinymist with the expected loopback `Origin` header, while keeping preview content isolated inside a sandboxed `<iframe>` with no access to `window.ziegel`.
 
 ## Sync Scope
