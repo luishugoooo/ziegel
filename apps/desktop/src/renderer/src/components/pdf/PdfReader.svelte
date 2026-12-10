@@ -100,7 +100,7 @@
   let query = $state('');
   let textPages = $state.raw<string[]>([]);
   let indexing = $state(false);
-  let matchIndex = $state(0);
+  let matchIndex = $state(-1);
   let matches = $derived.by(() => {
     const term = query.trim();
     if (!term) return [];
@@ -110,6 +110,16 @@
       start: match.index,
       end: match.index + match[0].length,
     })));
+  });
+  let matchesByPage = $derived.by(() => {
+    const groups = new Map<number, FindHit[]>();
+    if (!findOpen) return groups;
+    for (const hit of matches) {
+      const group = groups.get(hit.page);
+      if (group) group.push(hit);
+      else groups.set(hit.page, [hit]);
+    }
+    return groups;
   });
   let activeMatch = $derived(findOpen ? matches[matchIndex] : undefined);
   let pendingFindHit: FindHit | undefined;
@@ -264,7 +274,7 @@
     firstPage = undefined;
     documentOutline = [];
     textPages = [];
-    matchIndex = 0;
+    resetFindMatch();
     loadError = '';
     positionReady = false;
     savedPosition = readViewState(positionKey);
@@ -586,16 +596,6 @@
     if (textPages.length === total) indexing = false;
     else void indexPages();
     return () => { stopped = true; };
-  });
-
-  $effect(() => {
-    const hit = activeMatch;
-    pendingFindHit = hit;
-    if (!hit) return;
-    void tick().then(() => {
-      if (activeMatch !== hit || pendingFindHit !== hit) return;
-      if (!settleMatch(hit.page)) goTo(hit.page);
-    });
   });
 
   function pageElement(page: number) {
@@ -1137,15 +1137,33 @@
     return shell?.openFind() ?? false;
   }
 
+  function resetFindMatch() {
+    matchIndex = -1;
+    pendingFindHit = undefined;
+  }
+
+  function setFindOpen(open: boolean) {
+    findOpen = open;
+    if (!open) pendingFindHit = undefined;
+  }
+
   function findNext(direction: number) {
-    if (matches.length) matchIndex = (matchIndex + direction + matches.length) % matches.length;
+    if (!matches.length) return;
+    const from = matchIndex < 0 && direction < 0 ? 0 : matchIndex;
+    matchIndex = (from + direction + matches.length) % matches.length;
+    const hit = matches[matchIndex];
+    pendingFindHit = hit;
+    void tick().then(() => {
+      if (activeMatch !== hit || pendingFindHit !== hit) return;
+      if (!settleMatch(hit.page)) goTo(hit.page);
+    });
   }
 
   function settleMatch(page: number) {
     const container = scroll;
     const match = activeMatch;
     if (match?.page !== page || match !== pendingFindHit || !container) return false;
-    const rect = pageElement(page)?.querySelector('.find-hit')?.getBoundingClientRect();
+    const rect = pageElement(page)?.querySelector('.find-hit[data-current]')?.getBoundingClientRect();
     if (!rect) return false;
     pendingFindHit = undefined;
     container.scrollTop += rect.top - container.getBoundingClientRect().top - container.clientHeight * 0.3;
@@ -1167,11 +1185,11 @@
 <svelte:document onselectionchange={keepSelectedTextLayers} />
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
-  bind:mode bind:findOpen bind:query {source} {controller}
+  bind:mode bind:findOpen={() => findOpen, setFindOpen} bind:query {source} {controller}
   {linkedNoteOpen} {onOpenLinkedNote} {onOpenSourceInspector} {tracking}
-  findStatus={indexing ? 'Indexing…' : `${matches.length ? matchIndex + 1 : 0} / ${matches.length}`}
+  findStatus={indexing ? 'Indexing…' : `${matchIndex + 1} / ${matches.length}`}
   keepHighlightOnPointerDown={(target) => Boolean(scroll?.contains(target))}
-  findCount={matches.length} onFindStep={findNext} onFindInput={() => { matchIndex = 0; }}
+  findCount={matches.length} onFindStep={findNext} onFindInput={resetFindMatch}
   findUnavailable={activeIndex?.isScanned && !indexing && !textPages.some((text) => text.trim()) ? 'Scanned PDF — text search unavailable' : undefined}
   focusContent={() => scroll?.focus({ preventScroll: true })}
   colorTools={drawMode} onAutoHighlight={() => { drawMode = false; }}
@@ -1363,9 +1381,10 @@
                 onCalloutHover={(target, anchor) => semanticPeek?.showCallout(target, readerAnchor(anchor))}
                 onCalloutClick={(target, anchor) => semanticPeek?.showCallout(target, readerAnchor(anchor))}
                 onCalloutLeave={() => semanticPeek?.scheduleClose()} onCalloutTargets={rememberCallouts}
-                findHit={activeMatch?.page === number ? activeMatch : undefined}
+                findHits={matchesByPage.get(number)}
+                activeFindHit={activeMatch?.page === number ? activeMatch : undefined}
                 onHighlight={(highlight, anchor) => controller.show(highlight, readerAnchor(anchor))}
-                onRendered={() => settleMatch(number)} />
+                onFindRendered={() => settleMatch(number)} />
             {:else}
               {@const size = placeholderSize(number)}
               <div class="grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"

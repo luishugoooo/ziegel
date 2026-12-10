@@ -30,7 +30,8 @@
     rotation: number;
     highlights?: PdfAnchoredHighlight[];
     pulse?: { id: string; nonce: number };
-    findHit?: FindHit;
+    findHits?: FindHit[];
+    activeFindHit?: FindHit;
     thumbnail?: boolean;
     retainText?: boolean;
     drawMode?: boolean;
@@ -39,7 +40,7 @@
     onDrawStart?: () => void;
     onFreehandCreate?: (page: number, strokes: FreehandStroke[], rects: HighlightRect[]) => void;
     onHighlight?: (highlight: PdfAnchoredHighlight, anchor: DOMRect) => void;
-    onRendered?: () => void;
+    onFindRendered?: () => void;
     semanticIndex?: SemanticPdfIndex | null;
     targetPulse?: { rects: HighlightRect[]; nonce: number };
     onTargetPulseEnd?: (nonce: number) => void;
@@ -51,7 +52,7 @@
     onCalloutTargets?: (page: number, targets: CalloutTarget[]) => void;
   }
 
-  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, retainText = false, drawMode = false, drawColor = 'amber', drawStyle = 'highlighter', onDrawStart, onFreehandCreate, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
+  let { page, scale, renderScale, rotation, highlights = [], pulse, findHits, activeFindHit, thumbnail = false, retainText = false, drawMode = false, drawColor = 'amber', drawStyle = 'highlighter', onDrawStart, onFreehandCreate, onHighlight, onFindRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
   let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
   let shortEdge = $derived(Math.min(viewport.width, viewport.height));
@@ -68,7 +69,7 @@
   let rendered = $state.raw<TextLayer>();
   let textLayerVersion = $state(0);
   let renderError = $state(false);
-  let hitRects = $state<HighlightRect[]>([]);
+  let hitRects = $state.raw<{ hit: FindHit; rect: HighlightRect }[]>([]);
   let element: HTMLDivElement;
 
   let draftPoints = $state.raw<FreehandPoint[]>([]);
@@ -378,27 +379,40 @@
 
   $effect(() => {
     void textLayerVersion;
-    const hit = findHit;
+    const hits = findHits;
     const layer = rendered;
-    const bounds = element?.getBoundingClientRect();
-    hitRects = [];
-    if (!layer || !hit || !bounds) return;
+    if (!visible || !layer || !hits?.length) {
+      hitRects = [];
+      return;
+    }
+    const bounds = element.getBoundingClientRect();
+    const range = element.ownerDocument.createRange();
+    const rects: { hit: FindHit; rect: HighlightRect }[] = [];
     let offset = 0;
-    const rects: HighlightRect[] = [];
-    layer.textContentItemsStr.some((value, index) => {
+    let hitIndex = 0;
+    // Both the text items and the matches are ordered by offset within the page.
+    for (const [index, value] of layer.textContentItemsStr.entries()) {
       const start = offset;
-      offset += value.length + 1;
+      const end = start + value.length;
       const node = layer.textDivs[index].firstChild;
-      if (node && start < hit.end && offset > hit.start) {
-        const range = document.createRange();
-        range.setStart(node, Math.max(0, Math.min(value.length, hit.start - start)));
-        range.setEnd(node, Math.min(value.length, hit.end - start));
-        rects.push(...normalizedRects(range.getClientRects(), bounds));
+      offset = end + 1;
+      while (hitIndex < hits.length) {
+        const hit = hits[hitIndex];
+        if (hit.start >= end) break;
+        if (node && hit.end > start) {
+          range.setStart(node, Math.max(0, hit.start - start));
+          range.setEnd(node, Math.min(value.length, hit.end - start));
+          for (const rect of normalizedRects(range.getClientRects(), bounds)) {
+            rects.push({ hit, rect });
+          }
+        }
+        if (hit.end > end) break;
+        hitIndex++;
       }
-      return offset >= hit.end;
-    });
+      if (hitIndex === hits.length) break;
+    }
     hitRects = rects;
-    void tick().then(() => { if (findHit === hit) onRendered?.(); });
+    void tick().then(() => { if (findHits === hits) onFindRendered?.(); });
   });
 
   $effect(() => {
@@ -530,8 +544,8 @@
             {/if}
           </svg>
         {/if}
-        {#each hitRects as rect}
-          <span class="find-hit" style={rectStyle(rect)}></span>
+        {#each hitRects as { hit, rect }}
+          <span class="find-hit" data-current={hit === activeFindHit ? '' : undefined} style={rectStyle(rect)}></span>
         {/each}
         {#if targetPulse && canvasReady}
           {#key targetPulse.nonce}
@@ -667,7 +681,8 @@
       transition: opacity 400ms 1200ms;
     }
   }
-  .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; outline: 1px solid var(--ziegel-info); }
+  .find-hit { position: absolute; background: var(--hl-slate); opacity: .5; }
+  .find-hit[data-current] { opacity: .85; outline: 1px solid var(--ziegel-info); }
   @media (prefers-reduced-motion: reduce) {
     .hl-rect[data-pulse] { background: var(--hl-strong); }
     .hl-stroke-group[data-pulse] .hl-stroke { stroke: var(--hl-strong); }
