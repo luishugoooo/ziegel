@@ -245,6 +245,26 @@ test('Ziegel links round trip escaped IDs and validate highlight/page links', ()
     expect(parseZiegelUrl(url)).toBeNull();
 });
 
+test('validates PDF highlight continuations in increasing page order', () => {
+  const { anchor } = highlight;
+  const continuation = { page: anchor.page + 1, rects: anchor.rects };
+  expect(
+    isValidHighlightAnchor({ ...anchor, continuations: [continuation] }),
+  ).toBe(true);
+  expect(
+    isValidHighlightAnchor({
+      ...anchor,
+      continuations: [continuation, continuation],
+    }),
+  ).toBe(false);
+  expect(
+    isValidHighlightAnchor({
+      ...anchor,
+      continuations: [{ ...continuation, rects: [] }],
+    }),
+  ).toBe(false);
+});
+
 test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors', () => {
   expect(storedAttachmentKindForPath('sources/paper.pdf')).toBe('pdf');
   expect(storedAttachmentKindForPath('sources/book.epub')).toBe('epub');

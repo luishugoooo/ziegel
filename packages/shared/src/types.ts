@@ -90,6 +90,8 @@ export interface PdfHighlightAnchor {
   /** One-indexed PDF page number. */
   page: number;
   rects: HighlightRect[];
+  /** Selected rectangles on later pages, in page order. */
+  continuations?: { page: number; rects: HighlightRect[] }[];
   /** Present on freehand highlights/annotations. */
   strokes?: FreehandStroke[];
 }

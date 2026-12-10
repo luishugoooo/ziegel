@@ -356,6 +356,12 @@ export type PdfAnchoredHighlight = SourceHighlight & {
   anchor: PdfHighlightAnchor;
 };
 
+export function pdfHighlightRects(anchor: PdfHighlightAnchor, page: number) {
+  return anchor.page === page
+    ? anchor.rects
+    : (anchor.continuations?.find((part) => part.page === page)?.rects ?? []);
+}
+
 export function hitTestFreehandHighlight(
   x: number,
   y: number,

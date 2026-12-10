@@ -15,7 +15,7 @@ import {
   type SourceHighlight,
 } from '@ziegel/shared';
 import type { PDFPageProxy } from 'pdfjs-dist';
-import { normalizedRects, rotateRect } from './pdf-model';
+import { normalizedRects, pdfHighlightRects, rotateRect } from './pdf-model';
 
 export { resolveBibItems, resolveFootnote };
 
@@ -420,12 +420,10 @@ export function findCalloutsInHighlight(
   if (anchor.kind !== 'pdf' || anchor.strokes?.length) return [];
   const document = index.document;
   const callouts = targets
-    .filter(
-      (target) =>
-        target.page === anchor.page &&
-        target.rects.some((rect) =>
-          anchor.rects.some((selection) => intersects(rect, selection)),
-        ),
+    .filter((target) =>
+      pdfHighlightRects(anchor, target.page).some((selection) =>
+        target.rects.some((rect) => intersects(rect, selection)),
+      ),
     )
     .map((target) => target.callout);
   callouts.push(

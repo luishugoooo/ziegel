@@ -20,9 +20,9 @@
   import PdfReferencesPanel from './PdfReferencesPanel.svelte';
   import PdfSemanticPeek, { type Visual, visualLabel } from './PdfSemanticPeek.svelte';
   import { openPdfDocument } from './pdf-document';
-  import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, normalizedRects, observeNear, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
+  import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, observeNear, pdfHighlightRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { createPdfReferences } from './pdf-references.svelte';
-  import { selectPdfText } from './pdf-text-selection';
+  import { pdfSelectionGeometry, pdfSelectionRange, selectPdfText } from './pdf-text-selection';
   import { createPdfWheelScroll } from './pdf-wheel-scroll';
   import { type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect } from './semantic-overlay';
 
@@ -94,6 +94,8 @@
   let pulse = $state.raw<{ id: string; nonce: number }>();
   let pulseTimer: ReturnType<typeof setTimeout>;
   let selectionSequence = 0;
+  let firstSelectedPage = $state(0);
+  let lastSelectedPage = $state(0);
   let findOpen = $state(false);
   let query = $state('');
   let textPages = $state.raw<string[]>([]);
@@ -130,9 +132,12 @@
     const groups = new Map<number, PdfAnchoredHighlight[]>();
     for (const highlight of highlights) {
       if (!isCurrentHighlight(highlight)) continue;
-      const group = groups.get(highlight.anchor.page) ?? [];
-      group.push(highlight);
-      groups.set(highlight.anchor.page, group);
+      const { page, continuations } = highlight.anchor;
+      for (const number of [page, ...(continuations?.map((part) => part.page) ?? [])]) {
+        const group = groups.get(number) ?? [];
+        group.push(highlight);
+        groups.set(number, group);
+      }
     }
     return new Map([...groups].sort(([a], [b]) => a - b));
   });
@@ -155,9 +160,13 @@
   const hasReferences = $derived(Boolean(activeIndex?.document.references?.length || citationGraph?.citedBySource[source.id]?.length));
   let pageCallouts = $state.raw(new Map<number, CalloutTarget[]>());
   const popupHighlight = $derived(controller.popup?.highlight);
-  const citedRefs = $derived(popupHighlight && isCurrentHighlight(popupHighlight) && activeIndex
-    ? findCalloutsInHighlight(popupHighlight, activeIndex, pageCallouts.get(popupHighlight.anchor.page))
-    : []);
+  const citedRefs = $derived.by(() => {
+    if (!popupHighlight || !isCurrentHighlight(popupHighlight) || !activeIndex) return [];
+    const { page, continuations } = popupHighlight.anchor;
+    const targets = [page, ...(continuations?.map((part) => part.page) ?? [])]
+      .flatMap((number) => pageCallouts.get(number) ?? []);
+    return findCalloutsInHighlight(popupHighlight, activeIndex, targets);
+  });
   let expandedCitations = $state.raw<SourceHighlight>();
   const showCitedRefs = $derived(Boolean(popupHighlight && expandedCitations === popupHighlight && citedRefs.length));
   let readerWidth = $state(0);
@@ -359,6 +368,7 @@
         key === pinnedJumpPage ||
         key === activeMatch?.page ||
         key === pendingSnippet?.page ||
+        isSelectedPage(key) ||
         Math.abs(key - anchor) <= 6
       ) continue;
       candidates.push(key);
@@ -612,7 +622,9 @@
 
   function passageCitation() {
     const anchor = (controller.popup?.highlight ?? controller.popup?.selection)?.anchor;
-    return formatPageCitation(source.citekey, labelForPage(anchor?.kind === 'pdf' ? anchor.page : pageNumber));
+    const first = labelForPage(anchor?.kind === 'pdf' ? anchor.page : pageNumber);
+    const last = anchor?.kind === 'pdf' ? anchor.continuations?.at(-1)?.page : undefined;
+    return formatPageCitation(source.citekey, last === undefined ? first : `${first}–${labelForPage(last)}`);
   }
 
   function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>, retried = false) {
@@ -632,8 +644,9 @@
     const element = pageElement(number);
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
-    const top = highlight
-      ? Math.min(...highlight.anchor.rects.map((rect) => rotateRect(rect, rotation).y))
+    const highlightRects = highlight ? pdfHighlightRects(highlight.anchor, number) : undefined;
+    const top = highlightRects
+      ? Math.min(...highlightRects.map((rect) => rotateRect(rect, rotation).y))
       : rects?.length
         ? Math.min(...rects.map((rect) => rotateRect(rect, rotation).y))
         : y !== undefined
@@ -648,7 +661,7 @@
           : y !== undefined
             ? top * element.offsetHeight - 80
             : -16);
-    const targetBounds = highlight ? highlight.anchor.rects : rects;
+    const targetBounds = highlightRects ?? rects;
     let leftPosition: number | undefined;
     if (targetBounds?.length && scroll.scrollWidth > scroll.clientWidth) {
       const rotatedBounds = targetBounds.map((rect) => rotateRect(rect, rotation));
@@ -1037,6 +1050,20 @@
     dismiss();
   }
 
+  function isSelectedPage(page: number) {
+    return page >= firstSelectedPage && page <= lastSelectedPage;
+  }
+
+  function keepSelectedTextLayers() {
+    const selected = scroll && pdfSelectionRange(scroll, getSelection());
+    const first = Number(selected?.first.getAttribute('data-pdf-page') ?? 0);
+    const last = Number(selected?.last.getAttribute('data-pdf-page') ?? 0);
+    if (first === firstSelectedPage && last === lastSelectedPage) return;
+    firstSelectedPage = first;
+    lastSelectedPage = last;
+    evictDistantPages();
+  }
+
   function inspectSelection(event: PointerEvent) {
     if (drawMode || !(event.target instanceof Element) || !scroll?.contains(event.target) || event.button !== 0) return;
     const { clientX, clientY } = event;
@@ -1045,8 +1072,6 @@
     queueMicrotask(() => {
       if (sequence !== selectionSequence || document !== pdf || controller.busy) return;
       const selection = getSelection();
-      const startPage = selection?.anchorNode?.parentElement?.closest<HTMLElement>('[data-pdf-page]');
-      const endPage = selection?.focusNode?.parentElement?.closest('[data-pdf-page]');
       const text = selection?.toString().trim();
       if (!selection?.rangeCount || !text) {
         if (event.target instanceof Element && event.target.closest('[data-highlight]')) return;
@@ -1077,15 +1102,11 @@
         dismiss();
         return;
       }
-      if (!startPage || startPage !== endPage || !scroll?.contains(startPage)) return;
-      const range = selection.getRangeAt(0);
-      const clientRects = range.getClientRects();
-      const rects = normalizedRects(clientRects, startPage.getBoundingClientRect()).map((rect) => rotateRect(rect, -rotation));
-      const forward = selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
-      const visibleRects = Array.from(clientRects).filter((rect) => rect.width > 0 && rect.height > 0);
-      const anchor = forward ? visibleRects.at(-1) : visibleRects[0];
-      if (!rects.length || !anchor) return;
-      const number = Number(startPage.dataset.pdfPage);
+      if (!scroll || !pdfSha) return;
+      const geometry = pdfSelectionGeometry(scroll, selection, rotation);
+      if (!geometry) return;
+      const { anchor, focus } = geometry;
+      const { page: number, rects } = anchor;
       const page = pages.get(number);
       const size = page ? { width: Math.max(1, page.view[2] - page.view[0]), height: Math.max(1, page.view[3] - page.view[1]) } : undefined;
       const absoluteRects = page && size ? rects.map((rect) => {
@@ -1093,13 +1114,12 @@
         return { ...unrotated, x: unrotated.x + page.view[0] / size.width, y: unrotated.y + page.view[1] / size.height };
       }) : undefined;
       const reconciled = reconcileSelectionText(text, activeIndex?.document, number, absoluteRects, size);
-      if (!pdfSha) return;
       controller.select({
         attachmentSha256: pdfSha,
-        anchor: { kind: 'pdf', page: number, rects },
+        anchor,
         text: reconciled.text,
         section: reconciled.section,
-      }, readerAnchor(anchor));
+      }, readerAnchor(focus));
     });
   }
 
@@ -1144,6 +1164,7 @@
 </script>
 
 <svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} />
+<svelte:document onselectionchange={keepSelectedTextLayers} />
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
   bind:mode bind:findOpen bind:query {source} {controller}
@@ -1158,7 +1179,7 @@
     { label: 'Select whole words', icon: wholeWords ? Check : undefined, action: () => { wholeWords = !wholeWords; } },
     { label: 'Rotate clockwise', action: () => { rotation = (rotation + 90) % 360; changeZoom(zoom); } },
   ]}
-  annotations={[...[...byPage.values()].flat(), ...highlights.filter((highlight) => !isCurrentHighlight(highlight))]}
+  annotations={[...[...byPage].flatMap(([page, entries]) => entries.filter((entry) => entry.anchor.page === page)), ...highlights.filter((highlight) => !isCurrentHighlight(highlight))]}
   annotationLocation={(highlight) => [
     highlight.author?.name,
     highlight.anchor.kind === 'pdf' ? `p. ${labelForPage(highlight.anchor.page)}` : undefined,
@@ -1331,7 +1352,7 @@
           {@const page = pages.get(number)}
           <div class="shrink-0" data-pdf-page={number}>
             {#if page}
-              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(number)} {pulse} semanticIndex={activeIndex ?? null}
+              <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(number)} {pulse} semanticIndex={activeIndex ?? null} retainText={isSelectedPage(number)}
                 {drawMode} drawColor={controller.color} {drawStyle}
                 onDrawStart={() => { startTextDrag(); closePeek(); scroll?.focus({ preventScroll: true }); }}
                 onFreehandCreate={createFreehand}

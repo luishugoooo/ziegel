@@ -1,3 +1,6 @@
+import type { PdfHighlightAnchor } from '@ziegel/shared';
+import { normalizedRects, rotateRect } from './pdf-model';
+
 type Caret = { node: Text; offset: number };
 
 export type Orientation = 'horizontal' | 'vertical' | 'diagonal';
@@ -55,8 +58,85 @@ type Options = {
 };
 
 const layerSelector = '[data-pdf-text-layer]';
+const pageSelector = '[data-pdf-page]';
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
 let probeRange: Range | undefined;
+
+export function pdfSelectionRange(
+  scroll: HTMLElement,
+  selection: Selection | null,
+) {
+  if (!selection?.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  const { startContainer, endContainer } = range;
+  const first = (
+    startContainer instanceof Element
+      ? startContainer
+      : startContainer.parentElement
+  )?.closest(pageSelector);
+  const last = (
+    endContainer instanceof Element ? endContainer : endContainer.parentElement
+  )?.closest(pageSelector);
+  if (!first || !last || !scroll.contains(first) || !scroll.contains(last))
+    return;
+  return { range, first, last };
+}
+
+export function pdfSelectionGeometry(
+  scroll: HTMLElement,
+  selection: Selection,
+  rotation: number,
+) {
+  if (selection.isCollapsed) return;
+  const selected = pdfSelectionRange(scroll, selection);
+  if (!selected) return;
+  const { range, first, last } = selected;
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const forward =
+    selection.anchorNode === startContainer &&
+    selection.anchorOffset === startOffset;
+  const parts: NonNullable<PdfHighlightAnchor['continuations']> = [];
+  let focus: DOMRect | undefined;
+  const pageRange = range.cloneRange();
+  for (let page: Element | null = first; page; page = page.nextElementSibling) {
+    const layer = page.querySelector(layerSelector);
+    if (layer && range.intersectsNode(layer)) {
+      // Limit geometry to the text layer so fully selected pages don't
+      // contribute canvas, overlay, or page-sized element boxes.
+      pageRange.selectNodeContents(layer);
+      if (layer.contains(startContainer))
+        pageRange.setStart(startContainer, startOffset);
+      if (layer.contains(endContainer))
+        pageRange.setEnd(endContainer, endOffset);
+      const bounds = page.getBoundingClientRect();
+      const rects = normalizedRects(pageRange.getClientRects(), bounds);
+      const edge = forward ? rects.at(-1) : rects[0];
+      if (edge) {
+        parts.push({
+          page: Number(page.getAttribute('data-pdf-page')),
+          rects: rects.map((rect) => rotateRect(rect, -rotation)),
+        });
+        if (forward || !focus) {
+          focus = new DOMRect(
+            bounds.left + edge.x * bounds.width,
+            bounds.top + edge.y * bounds.height,
+            edge.width * bounds.width,
+            edge.height * bounds.height,
+          );
+        }
+      }
+    }
+    if (page === last) break;
+  }
+  const [primary, ...continuations] = parts;
+  if (!primary || !focus) return;
+  const anchor: PdfHighlightAnchor = {
+    kind: 'pdf',
+    ...primary,
+    ...(continuations.length ? { continuations } : {}),
+  };
+  return { anchor, focus };
+}
 
 function getProbeRange() {
   if (!probeRange) probeRange = document.createRange();

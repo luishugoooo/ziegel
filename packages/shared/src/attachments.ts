@@ -224,6 +224,25 @@ export function isValidHighlightAnchor(
         !value.strokes.every(isValidFreehandStroke))
     )
       return false;
+    if (value.continuations !== undefined) {
+      if (!Array.isArray(value.continuations) || value.strokes?.length) {
+        return false;
+      }
+      let previousPage = value.page;
+      for (const part of value.continuations) {
+        if (
+          !isRecord(part) ||
+          typeof part.page !== 'number' ||
+          !Number.isSafeInteger(part.page) ||
+          part.page <= previousPage ||
+          !Array.isArray(part.rects) ||
+          !part.rects.length ||
+          !part.rects.every(isValidHighlightRect)
+        )
+          return false;
+        previousPage = part.page;
+      }
+    }
     return value.rects.length > 0 || Boolean(value.strokes?.length);
   }
   if (value.kind === 'snapshot') {

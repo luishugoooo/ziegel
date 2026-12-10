@@ -12,6 +12,7 @@
     type PdfAnchoredHighlight,
     normalizedRects,
     observeNear,
+    pdfHighlightRects,
     rectStyle,
     rotatePoint,
     rotateRect,
@@ -31,6 +32,7 @@
     pulse?: { id: string; nonce: number };
     findHit?: FindHit;
     thumbnail?: boolean;
+    retainText?: boolean;
     drawMode?: boolean;
     drawColor?: HighlightColor;
     drawStyle?: FreehandTool;
@@ -49,7 +51,7 @@
     onCalloutTargets?: (page: number, targets: CalloutTarget[]) => void;
   }
 
-  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, drawMode = false, drawColor = 'amber', drawStyle = 'highlighter', onDrawStart, onFreehandCreate, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
+  let { page, scale, renderScale, rotation, highlights = [], pulse, findHit, thumbnail = false, retainText = false, drawMode = false, drawColor = 'amber', drawStyle = 'highlighter', onDrawStart, onFreehandCreate, onHighlight, onRendered, semanticIndex, targetPulse, onTargetPulseEnd, snippetTarget, onSnippetLocated, onCalloutHover, onCalloutClick, onCalloutLeave, onCalloutTargets }: Props = $props();
   let viewport = $derived(page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 }));
   let renderViewport = $derived(page.getViewport({ scale: renderScale ?? scale, rotation: (page.rotate + rotation) % 360 }));
   let shortEdge = $derived(Math.min(viewport.width, viewport.height));
@@ -222,7 +224,7 @@
     const ny = localY / bounds.height;
     for (let i = rectHighlights.length - 1; i >= 0; i--) {
       const candidate = rectHighlights[i];
-      const hit = candidate.anchor.rects.some((rect) => {
+      const hit = pdfHighlightRects(candidate.anchor, page.pageNumber).some((rect) => {
         const rotated = rotateRect(rect, rotation);
         return nx >= rotated.x && nx <= rotated.x + rotated.width && ny >= rotated.y && ny <= rotated.y + rotated.height;
       });
@@ -467,7 +469,7 @@
     {#if !thumbnail}
       <div class="hl-layer">
         {#each rectHighlights as highlight (highlight.id)}
-          {@const lineRects = highlightLineRects(highlight.anchor.rects, pageHeightToWidth)}
+          {@const lineRects = highlightLineRects(pdfHighlightRects(highlight.anchor, page.pageNumber), pageHeightToWidth)}
           {#each lineRects as rect, index}
             <button
               type="button"
@@ -539,7 +541,6 @@
           {/key}
         {/if}
       </div>
-      <div class="textLayer" bind:this={text} data-pdf-text-layer={rendered ? '' : undefined}></div>
       {#if freehandHighlights.some((h) => h.anchor.strokes?.some((s) => s.style === 'pen')) || (draftPoints.length > 0 && drawStyle === 'pen')}
         <div class="ink-layer">
           <svg class="stroke-svg" viewBox={`0 0 ${viewport.width} ${viewport.height}`}>
@@ -603,6 +604,9 @@
     {#if renderError}
       <span class="absolute inset-x-0 bottom-2 text-center text-xs text-muted-foreground">Page rendering was incomplete.</span>
     {/if}
+  {/if}
+  {#if !thumbnail && (visible || retainText)}
+    <div class="textLayer" bind:this={text} data-pdf-text-layer={rendered ? '' : undefined}></div>
   {/if}
 </div>
 

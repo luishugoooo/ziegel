@@ -118,7 +118,7 @@ test('opens a linked note before highlighting and preserves it on repeated opens
 });
 
 test('creates a linked note and syncs highlight edits while preserving prose', async () => {
-  await manager.createProject(root, 'Research');
+  const snapshot = await manager.createProject(root, 'Research');
   const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -134,6 +134,9 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
       kind: 'pdf',
       page: 2,
       rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+      continuations: [
+        { page: 3, rects: [{ x: 0.1, y: 0.08, width: 0.2, height: 0.04 }] },
+      ],
     },
     text: 'A result worth keeping',
     color: 'amber',
@@ -180,6 +183,9 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   });
   const restoredNote = await manager.readNote(relative);
   expect(restoredNote).toContain(`![[hl:${highlight.id}]]`);
+  const reopened = new ProjectManager({ registryDir });
+  const persisted = await reopened.openRecent(snapshot.project.meta.id);
+  expect(persisted.project.sources[0].highlights).toEqual([restored]);
   expect(restoredNote).toContain('## Analysis\n\nMy own interpretation.');
   await expect(
     manager.addHighlight(source.id, annotated, restored),
