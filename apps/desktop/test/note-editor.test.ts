@@ -566,6 +566,68 @@ describe('Obsidian-style Live Preview decorations', () => {
     }
   });
 
+  it.each([
+    ['*', 'note-em'],
+    ['_', 'note-em'],
+    ['__', 'note-strong'],
+    ['***', 'note-strong note-em'],
+    ['___', 'note-strong note-em'],
+    ['~~', 'note-strike'],
+    ['==', 'note-highlight'],
+    ['`', 'note-inline-code'],
+    ['``', 'note-inline-code'],
+  ])(
+    'formats a line beginning with %s and respects its closer',
+    (marker, className) => {
+      const text = 'Formatted line';
+      const doc = `Intro\n${marker}${text}\nPlain text`;
+      const state = createNoteState(doc);
+      const { from, to } = state.doc.line(2);
+      const markerEnd = from + marker.length;
+      const marks = collectDecorations(testDecorations(state));
+      expect(marks).toContainEqual(
+        expect.objectContaining({
+          kind: 'mark',
+          className,
+          from: markerEnd,
+          to,
+        }),
+      );
+      expect(marks).toContainEqual(
+        expect.objectContaining({ kind: 'replace', from, to: markerEnd }),
+      );
+
+      const closing = `${marker} and plain`;
+      const paired = state.update({
+        changes: { from: to, insert: closing },
+      }).state;
+      const pairedMarks = collectDecorations(testDecorations(paired));
+      for (const style of className.split(' ')) {
+        expect(pairedMarks).toContainEqual(
+          expect.objectContaining({ kind: 'mark', className: style }),
+        );
+      }
+      expect(pairedMarks.every((mark) => mark.to <= to + marker.length)).toBe(
+        true,
+      );
+    },
+  );
+
+  it('keeps the contents of shorthand code literal', () => {
+    const code = '*literal* [[Missing]] @smith2021 -> $x$';
+    const state = createNoteState(`\`${code}\nPlain`, code.length + 2);
+    const decos = collectDecorations(testDecorations(state));
+    expect(decos).toEqual([
+      expect.objectContaining({ kind: 'replace', from: 0, to: 1 }),
+      expect.objectContaining({
+        kind: 'mark',
+        className: 'note-inline-code',
+        from: 1,
+        to: code.length + 1,
+      }),
+    ]);
+  });
+
   it('keeps a lone closing star from extending formatting onto the next line', () => {
     const doc = '**Shorthand\nPlain*';
     const state = createNoteState(doc, doc.length);
@@ -598,6 +660,16 @@ describe('Obsidian-style Live Preview decorations', () => {
       '```',
       '',
       '** **',
+      '',
+      '___',
+      '',
+      '* Bullet',
+      '',
+      '==> Arrow',
+      '',
+      'a==b and c==d',
+      '',
+      '# `Heading with a literal backtick',
     ].join('\n');
     const decos = collectDecorations(testDecorations(createNoteState(doc)));
     expect(
@@ -608,6 +680,10 @@ describe('Obsidian-style Live Preview decorations', () => {
     expect(decos.some((d) => d.widgetName === 'HorizontalRuleWidget')).toBe(
       true,
     );
+    expect(decos.some((d) => d.widgetName === 'BulletWidget')).toBe(true);
+    expect(decos.some((d) => d.widgetGlyph === '⟹')).toBe(true);
+    expect(decos.some((d) => d.className === 'note-highlight')).toBe(false);
+    expect(decos.some((d) => d.className === 'note-inline-code')).toBe(false);
   });
 
   it('decorates inline syntax only for visible lines and keeps embeds atomic in live preview', () => {

@@ -59,6 +59,27 @@ const LIST_LONG_ARROW_MARKER_EM = 1.75;
 const LIST_MAX_LEVEL = 8;
 const BLOCKQUOTE_PREFIX = /^(?: {0,3}> ?)+/;
 
+const lineFormatClasses: Readonly<Record<string, string>> = {
+  '*': 'note-em',
+  _: 'note-em',
+  '**': 'note-strong',
+  __: 'note-strong',
+  '***': 'note-strong note-em',
+  ___: 'note-strong note-em',
+  '~~': 'note-strike',
+  '==': 'note-highlight',
+};
+
+const inlineFormats: Readonly<
+  Record<string, { marker: string; className: string }>
+> = {
+  Emphasis: { marker: 'EmphasisMark', className: 'note-em' },
+  StrongEmphasis: { marker: 'EmphasisMark', className: 'note-strong' },
+  Strikethrough: { marker: 'StrikethroughMark', className: 'note-strike' },
+  Highlight: { marker: 'HighlightMark', className: 'note-highlight' },
+  InlineCode: { marker: 'CodeMark', className: 'note-inline-code' },
+};
+
 interface ListLineDecoration {
   pad: number;
   hang: number;
@@ -140,7 +161,7 @@ class ArrowWidget extends WidgetType {
 }
 
 const NON_ARROW_NODES =
-  /^(?:FencedCode|CodeBlock|InlineCode|CodeText|HTMLBlock|HTMLTag|Comment|CommentBlock|Autolink|URL|LinkReference|LinkTitle|Image|Escape|TableDelimiter|HeaderMark|ListMark|QuoteMark|CodeMark|EmphasisMark|StrikethroughMark|LinkMark|TaskMarker)$/;
+  /^(?:FencedCode|CodeBlock|InlineCode|CodeText|HTMLBlock|HTMLTag|Comment|CommentBlock|Autolink|URL|LinkReference|LinkTitle|Image|Escape|TableDelimiter|HeaderMark|ListMark|QuoteMark|CodeMark|EmphasisMark|StrikethroughMark|HighlightMark|LinkMark|TaskMarker)$/;
 
 function inNonArrowMarkdown(
   tree: ReturnType<typeof syntaxTree>,
@@ -478,21 +499,41 @@ function selectionTouchesRange(
   return false;
 }
 
-function hasLineBold(tree: ReturnType<typeof syntaxTree>, line: Line): boolean {
-  if (!/^\*\*(?!\*)/.test(line.text) || !line.text.slice(2).trim())
-    return false;
+function unclosedLineFormat(tree: ReturnType<typeof syntaxTree>, line: Line) {
+  const marker = /^(?:\*+|_+|~+|=+)/.exec(line.text)?.[0];
+  if (!marker) return;
+  const className = lineFormatClasses[marker];
+  if (
+    !className ||
+    !line.text.slice(marker.length).trim() ||
+    line.text.startsWith('==>')
+  )
+    return;
 
-  const node = tree.resolveInner(line.from, 1);
-  // CommonMark can match the two stars separately as italic delimiters.
-  const container =
-    node.name === 'EmphasisMark' && node.parent?.name === 'Emphasis'
-      ? node.parent.parent
-      : node;
-  return (
-    container?.name === 'Paragraph' ||
-    container?.name === 'SetextHeading1' ||
-    container?.name === 'SetextHeading2'
-  );
+  const markerEnd = line.from + marker.length;
+  const start = tree.resolveInner(line.from, 1);
+  let container = start;
+  if (start.name === 'EmphasisMark' && start.parent && marker.length > 1) {
+    if (start.to === markerEnd) return;
+    // Paired bold and italic are separate, nested nodes in the Markdown tree.
+    if (marker.length === 3) {
+      const inner = tree.resolveInner(start.to, 1);
+      if (
+        inner.name === 'EmphasisMark' &&
+        inner.to === markerEnd &&
+        inner.parent?.parent?.from === line.from
+      )
+        return;
+    }
+    if (!start.parent.parent) return;
+    container = start.parent.parent;
+  }
+  if (
+    container.name === 'Paragraph' ||
+    container.name === 'SetextHeading1' ||
+    container.name === 'SetextHeading2'
+  )
+    return { markerEnd, className };
 }
 
 function selectionTouchesLines(
@@ -771,10 +812,11 @@ function decorateInline(
 
   for (let number = firstLine; number <= lastLine; number++) {
     const line = state.doc.line(number);
-    if (!hasLineBold(tree, line)) continue;
+    const format = unclosedLineFormat(tree, line);
+    if (!format) continue;
 
-    const markerEnd = line.from + 2;
-    addMark(markerEnd, line.to, { class: 'note-strong' });
+    const { markerEnd, className } = format;
+    addMark(markerEnd, line.to, { class: className });
     if (!live || selectionTouchesRange(state, line.from, line.to)) {
       addMark(line.from, markerEnd, { class: 'note-syntax' });
     } else {
@@ -921,30 +963,38 @@ function decorateInline(
         return false;
       }
 
-      // Inline Code
-      if (node.name === 'InlineCode') {
-        const marks = node.node.getChildren('CodeMark');
-        if (marks.length >= 2) {
+      const format = inlineFormats[node.name];
+      if (format) {
+        const code = node.name === 'InlineCode';
+        const marks = node.node.getChildren(format.marker);
+        if (marks.length) {
           const open = marks[0];
-          const close = marks[marks.length - 1];
+          if (format.marker === 'EmphasisMark') {
+            const line = state.doc.lineAt(open.from);
+            if (open.from < line.from + 3) {
+              const shorthand = unclosedLineFormat(tree, line);
+              if (shorthand && open.from < shorthand.markerEnd) return true;
+            }
+          }
+
           const active =
             !live || selectionTouchesRange(state, node.from, node.to);
-          if (open.to < close.from) {
-            addMark(open.to, close.from, { class: 'note-inline-code' });
-          }
-          if (active) {
-            addMark(open.from, open.to, {
-              class: 'note-syntax note-inline-code-mark',
-            });
-            addMark(close.from, close.to, {
-              class: 'note-syntax note-inline-code-mark',
-            });
-          } else {
-            addReplace(open.from, open.to, {});
-            addReplace(close.from, close.to, {});
+          addMark(open.to, marks[1]?.from ?? node.to, {
+            class: format.className,
+          });
+          for (const mark of marks) {
+            if (active) {
+              addMark(mark.from, mark.to, {
+                class: code
+                  ? 'note-syntax note-inline-code-mark'
+                  : 'note-syntax',
+              });
+            } else {
+              addReplace(mark.from, mark.to, {});
+            }
           }
         }
-        return false;
+        return !code;
       }
 
       // GFM Tables
@@ -1215,74 +1265,6 @@ function decorateInline(
           }
         } else {
           addMark(listMark.from, listMark.to, { class: 'note-list-mark' });
-        }
-        return true;
-      }
-
-      // Strong Emphasis (**bold** / __bold__)
-      if (node.name === 'StrongEmphasis') {
-        const marks = node.node.getChildren('EmphasisMark');
-        if (marks.length >= 2) {
-          const open = marks[0];
-          const close = marks[marks.length - 1];
-          const active =
-            !live || selectionTouchesRange(state, node.from, node.to);
-          if (open.to < close.from) {
-            addMark(open.to, close.from, { class: 'note-strong' });
-          }
-          if (active) {
-            addMark(open.from, open.to, { class: 'note-syntax' });
-            addMark(close.from, close.to, { class: 'note-syntax' });
-          } else {
-            addReplace(open.from, open.to, {});
-            addReplace(close.from, close.to, {});
-          }
-        }
-        return true;
-      }
-
-      // Emphasis (*italic* / _italic_)
-      if (node.name === 'Emphasis') {
-        const marks = node.node.getChildren('EmphasisMark');
-        if (marks.length >= 2) {
-          const open = marks[0];
-          const line = state.doc.lineAt(open.from);
-          if (open.from < line.from + 2 && hasLineBold(tree, line)) return true;
-          const close = marks[marks.length - 1];
-          const active =
-            !live || selectionTouchesRange(state, node.from, node.to);
-          if (open.to < close.from) {
-            addMark(open.to, close.from, { class: 'note-em' });
-          }
-          if (active) {
-            addMark(open.from, open.to, { class: 'note-syntax' });
-            addMark(close.from, close.to, { class: 'note-syntax' });
-          } else {
-            addReplace(open.from, open.to, {});
-            addReplace(close.from, close.to, {});
-          }
-        }
-        return true;
-      }
-
-      // Strikethrough (~~text~~)
-      if (node.name === 'Strikethrough') {
-        const marks = node.node.getChildren('StrikethroughMark');
-        if (marks.length >= 2) {
-          const open = marks[0];
-          const close = marks[marks.length - 1];
-          const active =
-            !live || selectionTouchesRange(state, node.from, node.to);
-          if (open.to < close.from) {
-            addMark(open.to, close.from, { class: 'note-strike' });
-          }
-          if (active) {
-            addMark(open.from, open.to, { class: 'note-syntax' });
-            addMark(close.from, close.to, { class: 'note-syntax' });
-          } else {
-            addReplace(open.from, open.to, {});
-            addReplace(close.from, close.to, {});
-          }
         }
         return true;
       }

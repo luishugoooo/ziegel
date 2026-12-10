@@ -1,5 +1,6 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import type { MarkdownConfig } from '@lezer/markdown';
+import { noteTextSyntax } from './note-text-syntax';
 
 export const inlineMathNode = 'NoteInlineMath';
 export const displayMathNode = 'NoteDisplayMath';
@@ -98,6 +99,6 @@ const mathSyntax: MarkdownConfig = {
 
 export const noteMarkdown = markdown({
   base: markdownLanguage,
-  extensions: mathSyntax,
+  extensions: [mathSyntax, noteTextSyntax],
   addKeymap: false,
 });

@@ -790,6 +790,10 @@
     text-decoration: line-through;
     color: var(--muted-foreground);
   }
+  .note-editor :global(.note-highlight) {
+    background: color-mix(in oklab, var(--hl-amber) 35%, transparent);
+    border-radius: 2px;
+  }
   .note-editor :global(.note-arrow) {
     line-height: 1;
   }
