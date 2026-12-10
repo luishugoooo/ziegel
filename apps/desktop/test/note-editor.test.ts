@@ -539,6 +539,77 @@ describe('Obsidian-style Live Preview decorations', () => {
     ).toBe(true);
   });
 
+  it('bolds an unclosed line-start marker and reveals it while editing', () => {
+    const doc = 'Intro\n**A line with *italic* text\n** Another line\nPlain';
+    const state = createNoteState(doc);
+    const first = state.doc.line(2);
+    const second = state.doc.line(3);
+    const decos = collectDecorations(testDecorations(state));
+    expect(decos.filter((d) => d.className === 'note-strong')).toEqual(
+      [first, second].map((line) =>
+        expect.objectContaining({ from: line.from + 2, to: line.to }),
+      ),
+    );
+    expect(decos).toContainEqual(
+      expect.objectContaining({ kind: 'mark', className: 'note-em' }),
+    );
+
+    for (const [editorState, kind] of [
+      [state, 'replace'],
+      [state.update({ selection: { anchor: first.to } }).state, 'mark'],
+      [createNoteState(doc, 0, false), 'mark'],
+    ] as const) {
+      expect(collectDecorations(testDecorations(editorState))).toContainEqual(
+        expect.objectContaining({ kind, from: first.from, to: first.from + 2 }),
+      );
+      expect(editorState.doc.toString()).toBe(doc);
+    }
+  });
+
+  it('keeps a lone closing star from extending formatting onto the next line', () => {
+    const doc = '**Shorthand\nPlain*';
+    const state = createNoteState(doc, doc.length);
+    const decos = collectDecorations(testDecorations(state));
+    expect(
+      decos
+        .filter(
+          (d) => d.className === 'note-strong' || d.className === 'note-em',
+        )
+        .map(({ from, to }) => doc.slice(from, to)),
+    ).toEqual(['Shorthand']);
+    const secondLine = state.doc.line(2);
+    const visible = decorateVisible(state, [secondLine]).decorations;
+    expect(visible.size).toBe(0);
+  });
+
+  it('preserves paired emphasis, literal markers, and thematic breaks', () => {
+    const doc = [
+      '**Paired** and plain',
+      '',
+      '**Multiline',
+      'bold** and plain',
+      '',
+      'Midline **literal',
+      '\\**Escaped',
+      '**',
+      '',
+      '```md',
+      '**Code',
+      '```',
+      '',
+      '** **',
+    ].join('\n');
+    const decos = collectDecorations(testDecorations(createNoteState(doc)));
+    expect(
+      decos
+        .filter((d) => d.className === 'note-strong')
+        .map(({ from, to }) => doc.slice(from, to)),
+    ).toEqual(['Paired', 'Multiline\nbold']);
+    expect(decos.some((d) => d.widgetName === 'HorizontalRuleWidget')).toBe(
+      true,
+    );
+  });
+
   it('decorates inline syntax only for visible lines and keeps embeds atomic in live preview', () => {
     const embed = formatHighlightEmbed('hl-1');
     const doc = [

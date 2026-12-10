@@ -1,6 +1,11 @@
 import { syntaxTree } from '@codemirror/language';
 import { SearchQuery, setSearchQuery } from '@codemirror/search';
-import { EditorState, type Range, StateField } from '@codemirror/state';
+import {
+  EditorState,
+  type Line,
+  type Range,
+  StateField,
+} from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -473,6 +478,23 @@ function selectionTouchesRange(
   return false;
 }
 
+function hasLineBold(tree: ReturnType<typeof syntaxTree>, line: Line): boolean {
+  if (!/^\*\*(?!\*)/.test(line.text) || !line.text.slice(2).trim())
+    return false;
+
+  const node = tree.resolveInner(line.from, 1);
+  // CommonMark can match the two stars separately as italic delimiters.
+  const container =
+    node.name === 'EmphasisMark' && node.parent?.name === 'Emphasis'
+      ? node.parent.parent
+      : node;
+  return (
+    container?.name === 'Paragraph' ||
+    container?.name === 'SetextHeading1' ||
+    container?.name === 'SetextHeading2'
+  );
+}
+
 function selectionTouchesLines(
   state: EditorState,
   from: number,
@@ -746,6 +768,19 @@ function decorateInline(
     if (start >= end || insideReplaced(start, end)) return;
     decorations.push(Decoration.mark(spec).range(start, end));
   };
+
+  for (let number = firstLine; number <= lastLine; number++) {
+    const line = state.doc.line(number);
+    if (!hasLineBold(tree, line)) continue;
+
+    const markerEnd = line.from + 2;
+    addMark(markerEnd, line.to, { class: 'note-strong' });
+    if (!live || selectionTouchesRange(state, line.from, line.to)) {
+      addMark(line.from, markerEnd, { class: 'note-syntax' });
+    } else {
+      addReplace(line.from, markerEnd, {});
+    }
+  }
 
   const ziegelLinks: Interval[] = [];
   for (const match of text.matchAll(pageLinks)) {
@@ -1211,6 +1246,8 @@ function decorateInline(
         const marks = node.node.getChildren('EmphasisMark');
         if (marks.length >= 2) {
           const open = marks[0];
+          const line = state.doc.lineAt(open.from);
+          if (open.from < line.from + 2 && hasLineBold(tree, line)) return true;
           const close = marks[marks.length - 1];
           const active =
             !live || selectionTouchesRange(state, node.from, node.to);
