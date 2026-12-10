@@ -5,6 +5,20 @@
 
   const symbol = $derived(currency === 'eur' ? '€' : '$');
   const taxNote = $derived(currency === 'eur' ? 'incl. VAT' : '+ taxes');
+
+  function scrollToStudentOffer(event: MouseEvent) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    const target = document.getElementById('student-offer');
+    if (!target) return;
+    event.preventDefault();
+    const prefersReducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }
 </script>
 
 <svelte:head>
@@ -78,7 +92,7 @@
         </p>
       </div>
 
-      <p class="mt-4 text-xs text-muted-foreground">{taxNote}</p>
+      <p class="mt-4 text-xs text-muted-foreground sm:flex sm:min-h-7 sm:items-center">{taxNote}</p>
     </div>
 
     <div
@@ -100,7 +114,16 @@
         </p>
       </div>
 
-      <p class="mt-4 text-xs text-muted-foreground">{taxNote}</p>
+      <div class="mt-4 flex items-center justify-between gap-2">
+        <p class="text-xs text-muted-foreground">{taxNote}</p>
+        <a
+          href="#student-offer"
+          onclick={scrollToStudentOffer}
+          class="inline-flex h-7 items-center rounded-md border border-primary/35 bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-100 hover:border-primary/60 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
+          Claim offer
+        </a>
+      </div>
     </div>
   </div>
 
@@ -166,4 +189,35 @@
       Subscriptions help fund the ongoing development and maintenance of Ziegel.
     </li>
   </ul>
+</section>
+
+<section
+  id="student-offer"
+  aria-labelledby="student-offer-heading"
+  class="mt-12 scroll-mt-8 border-t border-border pt-10"
+>
+  <h2 id="student-offer-heading" class="text-sm font-semibold text-foreground">Claiming the student offer</h2>
+
+  <ol class="mt-5 space-y-3.5 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
+    <li class="flex items-baseline gap-3">
+      <span class="shrink-0 font-sans text-sm font-medium text-foreground tabular-nums">1.</span>
+      <span>
+        Sign up for a Ziegel account with your university email, or change your existing account to use that address.
+      </span>
+    </li>
+    <li class="flex items-baseline gap-3">
+      <span class="shrink-0 font-sans text-sm font-medium text-foreground tabular-nums">2.</span>
+      <span>
+        Email proof of enrollment from that address to
+        <a
+          href="mailto:support@ziegel.app"
+          class="text-ziegel-link underline decoration-ziegel-link/40 underline-offset-3 transition-colors duration-100 hover:decoration-ziegel-link"
+        >support@ziegel.app</a>. Your full name, institution, and enrollment status should be clearly identifiable.
+      </span>
+    </li>
+    <li class="flex items-baseline gap-3">
+      <span class="shrink-0 font-sans text-sm font-medium text-foreground tabular-nums">3.</span>
+      <span>Receive a personalized discount code for the student plan.</span>
+    </li>
+  </ol>
 </section>
