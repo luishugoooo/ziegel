@@ -3,7 +3,6 @@ import {
   type Completion,
   type CompletionContext,
   pickedCompletion,
-  startCompletion,
 } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import { EditorState } from '@codemirror/state';
@@ -22,8 +21,17 @@ import {
   inlineMathNode,
 } from '../../../../shared/note-math-syntax';
 import { isMac } from '../../lib/platform';
+import {
+  type RenderedCitationEntry,
+  resolveCitationEntries,
+  resolveLocatorPage,
+} from '../citations/apa';
+import {
+  findMarkdownCitations,
+  inNonCitationMarkdown,
+} from '../citations/markdown-citations';
 import { type NoteContext, noteContext } from './note-context';
-import { byline, citations, getSourceLookups } from './note-markdown';
+import { byline, getSourceLookups } from './note-markdown';
 import { insertSimpleTable } from './note-table-widget';
 
 export function visibleNoteLinks(state: EditorState, from: number, to: number) {
@@ -87,6 +95,79 @@ export class PageLinkWidget extends WidgetType {
           link.highlightId,
           event.metaKey || event.ctrlKey,
         );
+    });
+    return button;
+  }
+}
+
+export { type RenderedCitationEntry, resolveCitationEntries };
+
+export class CitationParenWidget extends WidgetType {
+  constructor(readonly glyph: '(' | ')') {
+    super();
+  }
+
+  eq(widget: CitationParenWidget) {
+    return widget.glyph === this.glyph;
+  }
+
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'note-citation-group';
+    span.textContent = this.glyph;
+    return span;
+  }
+}
+
+export class CitationWidget extends WidgetType {
+  constructor(
+    readonly entry: RenderedCitationEntry,
+    readonly jump: NoteContext['jump'],
+    readonly openReader: NoteContext['openReader'],
+  ) {
+    super();
+  }
+
+  eq(widget: CitationWidget) {
+    return (
+      widget.jump === this.jump &&
+      widget.openReader === this.openReader &&
+      widget.entry.sourceId === this.entry.sourceId &&
+      widget.entry.label === this.entry.label &&
+      widget.entry.page === this.entry.page &&
+      widget.entry.title === this.entry.title
+    );
+  }
+
+  ignoreEvent(event: Event) {
+    return event.type === 'mousedown' || event.type === 'click';
+  }
+
+  toDOM() {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'note-citation';
+    button.dataset.source = this.entry.sourceId;
+    if (this.entry.page !== undefined) {
+      button.dataset.page = String(this.entry.page);
+    }
+    if (this.entry.title) button.title = this.entry.title;
+    button.textContent = this.entry.label;
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const inCurrentPane = event.metaKey || event.ctrlKey;
+      if (this.entry.page !== undefined) {
+        this.jump(
+          this.entry.sourceId,
+          this.entry.page,
+          undefined,
+          inCurrentPane,
+        );
+      } else {
+        this.openReader(this.entry.sourceId, inCurrentPane);
+      }
     });
     return button;
   }
@@ -156,7 +237,7 @@ interface SlashCommand {
 function insertSnippet(
   snippet: string,
   cursorOffset = snippet.length,
-  triggerCompletion = false,
+  userEvent = 'input.complete',
 ) {
   return (
     view: EditorView,
@@ -168,11 +249,8 @@ function insertSnippet(
     view.dispatch({
       changes: { from: start, to, insert: snippet },
       selection: { anchor: start + cursorOffset },
-      userEvent: 'input.complete',
+      userEvent,
     });
-    if (triggerCompletion) {
-      queueMicrotask(() => startCompletion(view));
-    }
   };
 }
 
@@ -193,7 +271,11 @@ const slashCommands: SlashCommand[] = [
     },
   },
   { label: 'Divider', detail: '---', apply: insertSnippet('---\n') },
-  { label: 'Citation', detail: '@', apply: insertSnippet('@', 1, true) },
+  {
+    label: 'Citation',
+    detail: '@',
+    apply: insertSnippet('@', 1, 'input.type'),
+  },
 ];
 
 export function matchingNoteOptions(
@@ -273,38 +355,7 @@ function complete(context: CompletionContext) {
     };
   }
 
-  const cite = context.matchBefore(/@[\p{L}\p{N}_:.+/-]*/u);
-  if (!cite || inCodeOrMath(context.state, cite.from)) return null;
-  const charBefore =
-    cite.from > line.from
-      ? context.state.sliceDoc(cite.from - 1, cite.from)
-      : '';
-  if (charBefore && /[\p{L}\p{N}_.@]/u.test(charBefore)) return null;
-
-  const query = cite.text.slice(1).toLowerCase();
-  const sources = context.state.field(noteContext).sources;
-  const options: Completion[] = [];
-  for (const source of sources) {
-    if (query) {
-      const haystack = [source.citekey, source.title, byline(source)]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(query)) continue;
-    }
-    options.push({
-      label: source.citekey,
-      detail: [byline(source), source.title].filter(Boolean).join(' · '),
-      type: 'reference',
-      apply: source.citekey,
-    });
-    if (options.length >= 50) break;
-  }
-
-  return {
-    from: cite.from + 1,
-    filter: false,
-    options,
-  };
+  return null;
 }
 
 const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
@@ -382,7 +433,14 @@ export const noteLinksAndCitations = [
         );
         if (source) {
           event.preventDefault();
-          context.openReader(source.id, false);
+          const page = citeEl.dataset.page
+            ? Number(citeEl.dataset.page)
+            : undefined;
+          if (page !== undefined && Number.isSafeInteger(page) && page > 0) {
+            context.jump(source.id, page, undefined, false);
+          } else {
+            context.openReader(source.id, false);
+          }
           return true;
         }
       }
@@ -403,19 +461,44 @@ export const noteLinksAndCitations = [
       const line = view.state.doc.lineAt(pos);
 
       // Citation hover card
-      const citation = Array.from(line.text.matchAll(citations)).find(
+      const byCitekey = getSourceLookups(context.sources).byCitekey;
+      const parsedCitation = findMarkdownCitations(
+        line.text,
+        line.from,
+        byCitekey,
+      ).find(
         (match) =>
-          line.from + (match.index ?? 0) <= pos &&
-          line.from + (match.index ?? 0) + match[0].length >= pos,
+          match.from <= pos &&
+          match.to >= pos &&
+          !inNonCitationMarkdown(view.state, match.from),
       );
-      const source = citation?.[1]
-        ? getSourceLookups(context.sources).byCitekey.get(citation[1])
+      const hoveredItem =
+        parsedCitation?.items.find(
+          (item) =>
+            item.from <= pos && item.to >= pos && byCitekey.has(item.citekey),
+        ) ??
+        (parsedCitation?.items.length === 1
+          ? parsedCitation.items.find((item) => byCitekey.has(item.citekey))
+          : undefined);
+      const source = hoveredItem
+        ? byCitekey.get(hoveredItem.citekey)
         : undefined;
-      if (citation && source) {
-        const start = line.from + (citation.index ?? 0);
+      if (parsedCitation && hoveredItem && source) {
+        const labels =
+          source.attachment?.kind === 'pdf'
+            ? context.pageLabels?.get(source.attachment.sha256)
+            : undefined;
+        const page = resolveLocatorPage(hoveredItem.locator, labels);
+        const locator = hoveredItem.locator;
         return {
-          pos: start,
-          end: start + citation[0].length,
+          pos:
+            parsedCitation.items.length === 1
+              ? parsedCitation.from
+              : hoveredItem.from,
+          end:
+            parsedCitation.items.length === 1
+              ? parsedCitation.to
+              : hoveredItem.to,
           above: true,
           create() {
             const dom = document.createElement('div');
@@ -426,10 +509,16 @@ export const noteLinksAndCitations = [
             metadata.textContent = byline(source);
             const button = document.createElement('button');
             button.type = 'button';
-            button.textContent = 'Open reader';
-            button.addEventListener('click', (event) =>
-              context.openReader(source.id, event.metaKey || event.ctrlKey),
-            );
+            button.textContent =
+              page !== undefined && locator ? `Open ${locator}` : 'Open reader';
+            button.addEventListener('click', (event) => {
+              const inCurrentPane = event.metaKey || event.ctrlKey;
+              if (page !== undefined) {
+                context.jump(source.id, page, undefined, inCurrentPane);
+              } else {
+                context.openReader(source.id, inCurrentPane);
+              }
+            });
             dom.append(title, metadata, button);
             return { dom };
           },

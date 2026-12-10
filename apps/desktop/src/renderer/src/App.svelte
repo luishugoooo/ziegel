@@ -548,9 +548,11 @@
                 {notePath}
                 sources={workbench.project.sources}
                 citationSources={workbench.project.citationSources}
+                notes={workbench.project.notes}
                 linkedSource={workbench.project.sourcesByNotePath.get(notePath) ?? null}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
                 onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
+                onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}
                 onOpenHistory={(path) => void openFileHistory(path)}
                 onNotify={(message, kind) => workbench.project.notify(message, kind)}

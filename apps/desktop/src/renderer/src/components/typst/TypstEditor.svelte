@@ -54,9 +54,16 @@
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
-  import CiteFromNote from './CiteFromNote.svelte';
+  import CitationMenu from '../citations/CitationMenu.svelte';
+  import CiteFromNote from '../citations/CiteFromNote.svelte';
+  import type { CitationForm } from '../citations/apa';
+  import {
+    computePopoverAnchor,
+    mapCitationRange,
+    syncCitationAria,
+  } from '../citations/citation-popover';
   import { escapeTypstString } from './typst-template';
-  import { citationContext, inCurrentFile, linePosition, matchRanges, rankSources, referenceAuthors, setTypstContext, typstExtensions, typstFormattingKeymap } from './typst-language';
+  import { applyTypstCitationChoice, citationContext, inCurrentFile, linePosition, rankSources, setTypstContext, typstExtensions, typstFormattingKeymap } from './typst-language';
 
   interface Props {
     filePath: string;
@@ -117,7 +124,12 @@
   let cite = $state<ReturnType<typeof citationContext>>(null);
   let ranked = $derived(cite ? rankSources(sources, cite.query).slice(0, 50) : []);
   let selected = $state(0);
-  let citeFromNote = $state<{ from: number; to: number; sourceId?: string }>();
+  let citeFromNote = $state<{
+    from: number;
+    to: number;
+    sourceId?: string;
+    codeMode?: boolean;
+  }>();
   let noteSource = $derived(
     citeFromNote?.sourceId
       ? (workbench.project.sourcesById.get(citeFromNote.sourceId) ??
@@ -261,14 +273,19 @@
           keymap.of([
             { key: 'ArrowDown', run: () => selectCitation(1) },
             { key: 'ArrowUp', run: () => selectCitation(-1) },
-            { key: 'Enter', run: () => insertCitation() },
+            {
+              key: 'Enter',
+              run: () => insertCitation(undefined, 'parenthetical'),
+              shift: () => insertCitation(undefined, 'intext'),
+            },
             {
               key: 'Tab',
               preventDefault: true,
               run: () => {
                 if (!cite) return false;
                 const source = ranked[selected];
-                if (source) openCiteFromNote(source);
+                if (!source) return false;
+                openCiteFromNote(source);
                 return true;
               },
               shift: () => Boolean(cite),
@@ -389,10 +406,16 @@
             }
             if (citeFromNote) {
               if (update.docChanged) {
-                const from = update.changes.mapPos(citeFromNote.from, -1);
-                const to = update.changes.mapPos(citeFromNote.to, 1);
-                citeFromNote = { ...citeFromNote, from, to };
+                citeFromNote = mapCitationRange(citeFromNote, update.changes);
               }
+              return;
+            }
+            if (
+              update.transactions.some((transaction) =>
+                transaction.isUserEvent('input.complete'),
+              )
+            ) {
+              cite = null;
               return;
             }
             const next = citationContext(state);
@@ -671,26 +694,33 @@
   function placeMenu(pos: number) {
     const view = editor;
     if (!view || !root) return;
-    const bounds = root.getBoundingClientRect();
-    const caret = view.coordsAtPos(pos);
-    const viewport = view.scrollDOM.getBoundingClientRect();
-    if (!caret || caret.bottom <= viewport.top || caret.top >= viewport.bottom ||
-        caret.right < viewport.left || caret.left > viewport.right) {
+    const next = computePopoverAnchor(root, view, pos, {
+      maxWidth: citeFromNote ? 420 : 360,
+      menu: citeFromNote ? menu : undefined,
+    });
+    if (!next) {
       if (citeFromNote) closeCiteFromNote();
       cite = null;
       return;
     }
-    const spaceBelow = bounds.bottom - caret.bottom;
-    const spaceAbove = caret.top - bounds.top;
-    const requiredHeight = citeFromNote && menu ? menu.offsetHeight + 4 : Math.min(290, bounds.height * 0.55);
-    const above = spaceBelow < requiredHeight && spaceAbove > spaceBelow;
-    const width = Math.min(citeFromNote ? 420 : 360, bounds.width - 12);
-    anchor = {
-      x: Math.max(6, Math.min(caret.left - bounds.left, bounds.width - width - 6)),
-      y: above ? bounds.bottom - caret.top + 4 : caret.bottom - bounds.top + 4,
-      above,
-    };
+    anchor = next;
   }
+
+  const citationListboxId = $derived(`typst-citations-${instanceId}`);
+
+  $effect(() => {
+    selected = Math.min(selected, Math.max(0, ranked.length - 1));
+  });
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    return syncCitationAria(
+      view,
+      citationListboxId,
+      cite && ranked.length > 0 ? selected : null,
+    );
+  });
 
   function openCiteFromNote(source?: SourceItem) {
     if (!editor || !ready) return;
@@ -698,10 +728,16 @@
       closeCiteFromNote();
       return;
     }
+    const current = citationContext(editor.state);
     const selection = editor.state.selection.main;
-    citeFromNote = source && cite
-      ? { from: cite.quoteFrom, to: cite.quoteTo, sourceId: source.id }
-      : { from: selection.from, to: selection.to };
+    citeFromNote = current
+      ? {
+          from: current.quoteFrom,
+          to: current.quoteTo,
+          sourceId: source?.id,
+          codeMode: current.codeMode,
+        }
+      : { from: selection.from, to: selection.to, sourceId: source?.id };
     cite = null;
   }
 
@@ -719,15 +755,23 @@
     editor.focus();
   }
 
-  function insertCitation(source = ranked[selected]) {
+  function insertCitation(
+    source = ranked[selected],
+    form: CitationForm = 'parenthetical',
+  ) {
     if (!source || !cite || !editor) return false;
-    const { from, to, label } = cite;
-    if (label) {
-      const suffix = editor.state.sliceDoc(to, editor.state.doc.lineAt(to).to);
-      const hasLabelEnd = suffix.startsWith('>');
-      const hasCallEnd = /^>?\s*\)/.test(suffix);
-      insert(from, to + (hasLabelEnd ? 1 : 0), `<${source.citekey}>${hasCallEnd ? '' : ')'}`);
-    } else insert(from, to, `@${source.citekey}`);
+    const current = citationContext(editor.state);
+    if (!current) {
+      cite = null;
+      return false;
+    }
+    const replacement = applyTypstCitationChoice(
+      editor.state,
+      current,
+      source.citekey,
+      form,
+    );
+    insert(replacement.from, replacement.to, replacement.insert);
     return true;
   }
 
@@ -824,11 +868,6 @@
   }
 </script>
 
-{#snippet matched(text: string, query: string)}
-  {@const ranges = matchRanges(query, text)}
-  {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="font-medium text-foreground">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
-{/snippet}
-
 <svelte:window onpointerdown={dismissOutside} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -904,22 +943,18 @@
       bind:this={menu}
     >
       {#if citeFromNote}
-        <CiteFromNote sources={workbench.project.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
-      {:else}
-        <div class="rounded-md border bg-popover p-1 shadow-popover">
-          <div class="max-h-[min(252px,35vh)] overflow-auto" aria-label="Citations">
-            {#each ranked as source, index (source.id)}
-              <button type="button" title={source.title} class="flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent" class:bg-accent={selected === index} data-selected={selected === index ? '' : undefined} onmousedown={(event) => event.preventDefault()} onpointerenter={() => { selected = index; }} onclick={() => insertCitation(source)}>
-                <span class="w-full truncate text-sm">{@render matched(source.title, cite?.query ?? '')}</span>
-                <span class="w-full truncate text-2xs text-muted-foreground"><span class="font-mono text-ziegel-link">@{@render matched(source.citekey, cite?.query ?? '')}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), cite?.query ?? '')}{/if}{#if source.year}{' · '}{@render matched(source.year, cite?.query ?? '')}{/if}</span>
-              </button>
-            {:else}
-              <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
-              {#if onAddSource}<button type="button" class="{tool} mx-1" onclick={() => { cite = null; onAddSource?.(); }}>Add source…</button>{/if}
-            {/each}
-          </div>
-          <div class="-mx-1 -mb-1 mt-1 flex h-6 items-center border-t px-2 text-2xs text-muted-foreground">↵ cite · ⇥ cite from note · esc</div>
-        </div>
+        <CiteFromNote mode="typst" typstCodeMode={citeFromNote.codeMode} sources={workbench.project.sources} {notes} source={noteSource} onInsert={insertFromNote} onClose={() => closeCiteFromNote()} />
+      {:else if cite}
+        <CitationMenu
+          query={cite.query}
+          sources={ranked}
+          {selected}
+          listboxId={citationListboxId}
+          onSelect={(index) => { selected = index; }}
+          onCite={(source, form) => { insertCitation(source, form); }}
+          onCiteFromNote={(source) => openCiteFromNote(source)}
+          onAddSource={onAddSource ? () => { cite = null; onAddSource(); } : undefined}
+        />
       {/if}
     </div>
   {/if}

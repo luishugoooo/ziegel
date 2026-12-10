@@ -10,10 +10,8 @@ import {
   spansOutside,
   type TextSpan,
 } from '../../../shared/typst-analysis';
-import {
-  citations as markdownCitations,
-  pageLinks as markdownPageLinks,
-} from '../components/notes/note-markdown';
+import { findMarkdownCitations } from '../components/citations/markdown-citations';
+import { pageLinks as markdownPageLinks } from '../components/notes/note-markdown';
 
 export {
   analyzeTypstFile,
@@ -79,8 +77,8 @@ export function extractMarkdownProseSpans(doc: string): TextSpan[] {
     for (const m of span.text.matchAll(markdownPageLinks)) {
       excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
     }
-    for (const m of span.text.matchAll(markdownCitations)) {
-      excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
+    for (const citation of findMarkdownCitations(span.text, span.from)) {
+      excluded.push([citation.from, citation.to]);
     }
   }
 

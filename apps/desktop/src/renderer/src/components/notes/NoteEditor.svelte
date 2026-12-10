@@ -18,8 +18,8 @@
     EditorView,
     keymap,
   } from '@codemirror/view';
-  import { parseZiegelUrl, scanHighlightEmbeds, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, History, NotebookText } from 'lucide-svelte';
+  import { type NoteSummary, parseZiegelUrl, scanHighlightEmbeds, type SourceItem } from '@ziegel/shared';
+  import { AtSign, BookOpen, History, NotebookText, Quote } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
   import { noteMarkdown } from '../../../../shared/note-math-syntax';
@@ -41,6 +41,20 @@
     writingExtensions,
   } from '../../lib/writing-extension';
   import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
+  import CitationMenu from '../citations/CitationMenu.svelte';
+  import CiteFromNote from '../citations/CiteFromNote.svelte';
+  import type { CitationForm } from '../citations/apa';
+  import {
+    computePopoverAnchor,
+    mapCitationRange,
+    syncCitationAria,
+  } from '../citations/citation-popover';
+  import {
+    applyMarkdownCitationChoice,
+    type MarkdownCitationContext,
+    markdownCitationContext,
+  } from '../citations/markdown-citations';
+  import { rankSources } from '../typst/typst-language';
   import { refreshNotes, remoteNote } from './note-context';
   import { canInsertNoteImage, noteLivePreview } from './note-live-preview';
   import { noteFormattingKeymap } from './note-formatting';
@@ -52,6 +66,7 @@
     notePath: string;
     sources: SourceItem[];
     citationSources?: SourceItem[];
+    notes?: NoteSummary[];
     linkedSource?: SourceItem | null;
     instanceId: string;
     onJumpToHighlight: (
@@ -61,6 +76,7 @@
       inCurrentPane?: boolean,
     ) => void;
     onOpenSourceReader: (sourceId: string, inCurrentPane?: boolean) => void;
+    onAddSource?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
     onOpenHistory?: (path: string) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
@@ -70,25 +86,49 @@
     notePath,
     sources,
     citationSources,
+    notes = [],
     linkedSource,
     instanceId,
     onJumpToHighlight,
     onOpenSourceReader,
+    onAddSource,
     onDirtyChange,
     onOpenHistory,
     onNotify,
   }: Props = $props();
 
   type Mode = 'Edit' | 'Source';
+  const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const modeShortcut = formatShortcut('Shift', 'E');
   const modes: { value: Mode; label: string; title: string }[] = [
     { value: 'Edit', label: 'Edit', title: `Live preview (${modeShortcut})` },
     { value: 'Source', label: 'Source', title: `Raw Markdown source (${modeShortcut})` },
   ];
 
+  let root: HTMLDivElement;
   let mode = $state<Mode>('Edit');
   let host = $state<HTMLDivElement>();
+  let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+  let cite = $state<MarkdownCitationContext | null>(null);
+  let searchableSources = $derived(citationSources ?? sources);
+  let ranked = $derived(
+    cite ? rankSources(searchableSources, cite.query).slice(0, 50) : [],
+  );
+  let selected = $state(0);
+  let citeFromNote = $state<{
+    from: number;
+    to: number;
+    sourceId?: string;
+    inGroup?: boolean;
+  }>();
+  let noteSource = $derived(
+    citeFromNote?.sourceId
+      ? (workbench.project.sourcesById.get(citeFromNote.sourceId) ??
+        sources.find((source) => source.id === citeFromNote?.sourceId))
+      : undefined,
+  );
+  let anchor = $state({ x: 8, y: 28, above: false });
 
   export function openFind() {
     return ready && editor ? openSearchPanel(editor) : false;
@@ -123,15 +163,14 @@
 
   let pageLabels = $derived.by((): NotePageLabels => {
     const labels = new Map<string, readonly string[] | null>();
-    if (mode !== 'Source') {
-      for (const source of sources) {
-        if (source.attachment?.kind !== 'pdf') continue;
-        const sha = source.attachment.sha256;
-        const index = workbench.semantic.semanticIndices[source.id];
-        const embedded = source.attachment?.pageLabels ??
-          (index?.sha256 === sha ? index.pageLabels : undefined);
-        if (embedded) labels.set(sha, embedded);
-      }
+    for (const source of sources) {
+      if (source.attachment?.kind !== 'pdf') continue;
+      const sha = source.attachment.sha256;
+      const index = workbench.semantic.semanticIndices[source.id];
+      const embedded =
+        source.attachment?.pageLabels ??
+        (index?.sha256 === sha ? index.pageLabels : undefined);
+      if (embedded) labels.set(sha, embedded);
     }
     const previous = pageLabelCache.current;
     if (
@@ -219,6 +258,8 @@
     ready = false;
     status = 'saved';
     error = '';
+    cite = null;
+    citeFromNote = undefined;
 
     function accept(next: string) {
       if (!active) return;
@@ -258,6 +299,35 @@
       parent: node,
       state: EditorState.create({
         extensions: [
+          keymap.of([
+            { key: 'ArrowDown', run: () => selectCitation(1) },
+            { key: 'ArrowUp', run: () => selectCitation(-1) },
+            {
+              key: 'Enter',
+              run: () => insertCitation(undefined, 'parenthetical'),
+              shift: () => insertCitation(undefined, 'intext'),
+            },
+            {
+              key: 'Tab',
+              preventDefault: true,
+              run: () => {
+                if (!cite) return false;
+                const source = ranked[selected];
+                if (!source) return false;
+                openCiteFromNote(source);
+                return true;
+              },
+              shift: () => Boolean(cite),
+            },
+            {
+              key: 'Escape',
+              run: () => {
+                if (!cite) return false;
+                cite = null;
+                return true;
+              },
+            },
+          ]),
           history(),
           drawSelection(),
           dropCursor(),
@@ -347,15 +417,39 @@
           ]),
           EditorView.updateListener.of((update) => {
             if (update.selectionSet || update.docChanged) position?.save();
-            if (
-              !update.docChanged ||
-              update.transactions.some(
-                (transaction) =>
-                  transaction.annotation(remoteNote) ||
-                  transaction.annotation(collabRemoteAnnotation),
-              )
-            )
-              return;
+            const isRemote = update.transactions.some(
+              (transaction) =>
+                transaction.annotation(remoteNote) ||
+                transaction.annotation(collabRemoteAnnotation),
+            );
+            if (update.docChanged || update.selectionSet) {
+              if (citeFromNote) {
+                if (update.docChanged) {
+                  citeFromNote = mapCitationRange(citeFromNote, update.changes);
+                }
+              } else if (isRemote) {
+                if (cite && update.docChanged) {
+                  const next = markdownCitationContext(update.state);
+                  if (next?.query !== cite.query || next?.from !== cite.from) {
+                    selected = 0;
+                  }
+                  cite = next;
+                }
+              } else if (
+                !update.transactions.some((transaction) =>
+                  transaction.isUserEvent('input.complete'),
+                )
+              ) {
+                const next = markdownCitationContext(update.state);
+                if (next?.query !== cite?.query || next?.from !== cite?.from) {
+                  selected = 0;
+                }
+                cite = next;
+              } else {
+                cite = null;
+              }
+            }
+            if (!update.docChanged || isRemote) return;
             if (session.mirror) return;
             lastPersisted = '';
             controller.edit(update.state.doc.toString());
@@ -500,6 +594,7 @@
     const available = sources;
     const id = linkedSource?.id;
     const livePreview = mode !== 'Source';
+    const activeCitationFrom = cite?.from;
     if (view)
       refreshNotes(view, {
         sources: available,
@@ -511,6 +606,7 @@
         noteOptions: workbench.project.noteLinkOptions,
         openNote,
         livePreview,
+        activeCitationFrom,
         jump: onJumpToHighlight,
         openReader: onOpenSourceReader,
         openExternal,
@@ -518,6 +614,155 @@
         flush: flushNote,
       });
   });
+
+  $effect(() => {
+    const view = editor;
+    const pos = citeFromNote?.from ?? cite?.from;
+    if (!view || pos == null) return;
+    const popover = citeFromNote ? menu : undefined;
+    let frame = 0;
+    const reposition = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => placeMenu(pos));
+    };
+    const observer = new ResizeObserver(reposition);
+    observer.observe(view.scrollDOM);
+    observer.observe(root);
+    if (popover) observer.observe(popover);
+    view.scrollDOM.addEventListener('scroll', reposition, { passive: true });
+    reposition();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      view.scrollDOM.removeEventListener('scroll', reposition);
+    };
+  });
+
+  function placeMenu(pos: number) {
+    const view = editor;
+    if (!view || !root) return;
+    const next = computePopoverAnchor(root, view, pos, {
+      maxWidth: citeFromNote ? 420 : 360,
+      menu: citeFromNote ? menu : undefined,
+    });
+    if (!next) {
+      if (citeFromNote) closeCiteFromNote();
+      cite = null;
+      return;
+    }
+    anchor = next;
+  }
+
+  const citationListboxId = $derived(`note-citations-${instanceId}`);
+
+  $effect(() => {
+    selected = Math.min(selected, Math.max(0, ranked.length - 1));
+  });
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    return syncCitationAria(
+      view,
+      citationListboxId,
+      cite && ranked.length > 0 ? selected : null,
+    );
+  });
+
+  function openCiteFromNote(source?: SourceItem) {
+    if (!editor || !ready || editor.state.readOnly) return;
+    if (citeFromNote) {
+      closeCiteFromNote();
+      return;
+    }
+    const current = markdownCitationContext(editor.state);
+    const selection = editor.state.selection.main;
+    citeFromNote = current
+      ? {
+          from: current.quoteFrom,
+          to: current.quoteTo,
+          sourceId: source?.id,
+          inGroup: current.inGroup,
+        }
+      : { from: selection.from, to: selection.to, sourceId: source?.id };
+    cite = null;
+  }
+
+  function closeCiteFromNote(focus = true) {
+    citeFromNote = undefined;
+    if (focus) editor?.focus();
+  }
+
+  function selectCitation(direction: number) {
+    if (!cite || !ranked.length) return false;
+    selected = (selected + direction + ranked.length) % ranked.length;
+    void tick().then(() =>
+      menu?.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest' }),
+    );
+    return true;
+  }
+
+  function insertText(from: number, to: number, text: string) {
+    if (!editor) return;
+    editor.dispatch({
+      changes: { from, to, insert: text },
+      selection: { anchor: from + text.length },
+      userEvent: 'input.complete',
+      scrollIntoView: true,
+    });
+    cite = null;
+    editor.focus();
+  }
+
+  function insertCitation(
+    source = ranked[selected],
+    form: CitationForm = 'parenthetical',
+  ) {
+    if (!source || !cite || !editor) return false;
+    const current = markdownCitationContext(editor.state);
+    if (!current) {
+      cite = null;
+      return false;
+    }
+    const replacement = applyMarkdownCitationChoice(current, source.citekey, form);
+    if (!replacement) return true;
+    insertText(replacement.from, replacement.to, replacement.insert);
+    return true;
+  }
+
+  function startCitation() {
+    if (!editor || !ready || editor.state.readOnly) return;
+    const { from, to } = editor.state.selection.main;
+    const previous = editor.state.sliceDoc(Math.max(0, from - 1), from);
+    const marker = /[\p{L}\p{N}_.@\\]/u.test(previous) ? ' @' : '@';
+    editor.focus();
+    editor.dispatch({
+      changes: { from, to, insert: marker },
+      selection: { anchor: from + marker.length },
+      userEvent: 'input.type',
+      scrollIntoView: true,
+    });
+  }
+
+  function insertFromNote(content: string) {
+    if (!citeFromNote) return;
+    const { from, to } = citeFromNote;
+    closeCiteFromNote(false);
+    insertText(from, to, content);
+  }
+
+  function dismissOutside(event: PointerEvent) {
+    if (
+      !(event.target instanceof Node) ||
+      !root ||
+      menu?.contains(event.target) ||
+      (event.target instanceof Element &&
+        event.target.closest('[data-select-content]'))
+    )
+      return;
+    if (citeFromNote) closeCiteFromNote(false);
+    if (!host?.contains(event.target)) cite = null;
+  }
 
   function setMode(choice: Mode) {
     mode = choice;
@@ -544,18 +789,26 @@
           inCurrentPane,
         );
     } else if (target.dataset.source) {
-      onOpenSourceReader(target.dataset.source, inCurrentPane);
+      const page = target.dataset.page ? Number(target.dataset.page) : undefined;
+      if (page !== undefined && Number.isSafeInteger(page) && page > 0) {
+        onJumpToHighlight(target.dataset.source, page, undefined, inCurrentPane);
+      } else {
+        onOpenSourceReader(target.dataset.source, inCurrentPane);
+      }
     } else if (target instanceof HTMLAnchorElement) {
       openExternal(target.href);
     }
   }
 </script>
 
+<svelte:window onpointerdown={dismissOutside} />
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Delegates events from rendered Markdown buttons and links.) -->
 <div
+  bind:this={root}
   role="region"
   aria-label="Markdown note editor"
-  class="note-editor flex h-full min-h-0 min-w-0 flex-col bg-background"
+  class="note-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background"
   class:note-source-mode={mode === 'Source'}
   onclick={handleClick}
   onkeydown={(event) => {
@@ -572,12 +825,43 @@
     ) {
       event.preventDefault();
       setMode(mode === 'Edit' ? 'Source' : 'Edit');
+    } else if (
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'h'
+    ) {
+      event.preventDefault();
+      openCiteFromNote();
     }
   }}
 >
-  <div class="chrome flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs">
+  <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5 text-xs">
+    <button
+      type="button"
+      class={tool}
+      title={`Cite from note (${formatShortcut('Shift', 'H')})`}
+      aria-label="Cite from note"
+      disabled={!ready}
+      onclick={() => openCiteFromNote()}
+    >
+      <Quote size={14} strokeWidth={1.75} />
+      <span class={linkedSource ? 'hidden md:inline' : ''}>Cite from note</span>
+    </button>
+    <button
+      type="button"
+      class={tool}
+      title="Insert citation"
+      aria-label="Insert citation"
+      disabled={!ready}
+      onclick={startCitation}
+    >
+      <AtSign size={14} strokeWidth={1.75} />
+      <span class={linkedSource ? 'hidden lg:inline' : 'hidden sm:inline'}>Citation</span>
+    </button>
     {#if linkedSource}
       {@const source = linkedSource}
+      <span class="mx-0.5 h-3.5 w-px shrink-0 bg-border" aria-hidden="true"></span>
       <button
         type="button"
         class="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -684,6 +968,42 @@
         </div>
       </details>
     {/key}
+  {/if}
+
+  {#if cite || citeFromNote}
+    <div
+      class="absolute z-20"
+      style:width={citeFromNote ? 'min(420px, calc(100% - 12px))' : 'min(360px, calc(100% - 12px))'}
+      style:left="{anchor.x}px"
+      style:top={anchor.above ? undefined : `${anchor.y}px`}
+      style:bottom={anchor.above ? `${anchor.y}px` : undefined}
+      bind:this={menu}
+    >
+      {#if citeFromNote}
+        <CiteFromNote
+          mode="markdown"
+          livePreview={mode !== 'Source'}
+          inGroup={citeFromNote.inGroup}
+          {sources}
+          {notes}
+          source={noteSource}
+          onInsert={insertFromNote}
+          onClose={() => closeCiteFromNote()}
+        />
+      {:else if cite}
+        <CitationMenu
+          query={cite.query}
+          sources={ranked}
+          {selected}
+          listboxId={citationListboxId}
+          allowInText={!cite.inGroup}
+          onSelect={(index) => { selected = index; }}
+          onCite={(source, form) => { insertCitation(source, form); }}
+          onCiteFromNote={(source) => openCiteFromNote(source)}
+          onAddSource={onAddSource ? () => { cite = null; onAddSource(); } : undefined}
+        />
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -1195,9 +1515,23 @@
   }
 
   .note-editor :global(.note-citation) {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
     color: var(--ziegel-link);
-    font: 500 0.9em var(--font-sans, sans-serif);
     cursor: pointer;
+    text-align: inherit;
+    text-decoration: none;
+  }
+  .note-editor :global(.note-citation:hover) {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--ziegel-link) 50%, transparent);
+    text-underline-offset: 3px;
+  }
+  .note-editor :global(.note-citation-group) {
+    color: var(--ziegel-link);
   }
   .note-editor :global(.note-hover-card){
     display: grid;

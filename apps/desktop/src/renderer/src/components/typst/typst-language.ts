@@ -25,7 +25,9 @@ import {
   typstLanguage,
   wordCharacter,
 } from '../../../../shared/typst-syntax';
+import type { CitationForm } from '../citations/apa';
 import { isSafeExternalUrl } from '../notes/note-links-citations';
+import { formatTypstCitation } from './typst-markup';
 import { escapeTypstString } from './typst-template';
 
 export { typstLanguage };
@@ -889,7 +891,7 @@ export function unresolvedReference(
 export function citationPageAt(state: EditorState, pos: number) {
   const line = state.doc.lineAt(pos);
   const pattern =
-    /(@[\p{L}\p{N}_:.+/-]+)\[([^[\]]*)\]|\bcite\(\s*(<[\p{L}\p{N}_:.+/-]+>)\s*,\s*supplement:\s*(?:\[([^[\]]*)\]|"([^"]*)")/gu;
+    /(@[\p{L}\p{N}_:.+/-]+)\[([^[\]]*)\]|\bcite\(\s*(<[\p{L}\p{N}_:.+/-]+>)(?:\s*,\s*[^()]*?)?\s*,\s*supplement:\s*(?:\[([^[\]]*)\]|"([^"]*)")/gu;
   for (const match of line.text.matchAll(pattern)) {
     const from = line.from + match.index;
     if (pos < from || pos > from + match[0].length) continue;
@@ -939,22 +941,162 @@ export function diagnosticRange(
   return { from, to: Math.max(from, to) };
 }
 
+const MAX_TYPST_CALL_SCAN = 4000;
+const MAX_TYPST_SUPPLEMENT_SCAN = 512;
+
+function skipTypstComment(text: string, i: number): number {
+  if (text[i] === '/' && text[i + 1] === '/') {
+    const nl = text.indexOf('\n', i + 2);
+    return nl < 0 ? text.length - 1 : nl;
+  }
+  if (text[i] === '/' && text[i + 1] === '*') {
+    let depth = 1;
+    let cursor = i + 2;
+    while (cursor < text.length && depth > 0) {
+      if (text[cursor] === '/' && text[cursor + 1] === '*') {
+        depth++;
+        cursor += 2;
+      } else if (text[cursor] === '*' && text[cursor + 1] === '/') {
+        depth--;
+        cursor += 2;
+      } else {
+        cursor++;
+      }
+    }
+    return cursor - 1;
+  }
+  return -1;
+}
+
+function skipTypstSpaceAndComments(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i++;
+      continue;
+    }
+    const commentEnd = skipTypstComment(text, i);
+    if (commentEnd >= 0) {
+      i = commentEnd + 1;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function startsBlankLine(text: string, i: number): boolean {
+  if (text[i] !== '\n') return false;
+  let j = i + 1;
+  while (
+    j < text.length &&
+    (text[j] === ' ' || text[j] === '\t' || text[j] === '\r')
+  ) {
+    j++;
+  }
+  return text[j] === '\n';
+}
+
+/**
+ * Walk Typst code-mode text from `start`, tracking nested `()`, `{}`, `[]`,
+ * `"..."` strings, and comments while treating delimiters inside `[...]`
+ * content blocks as literal markup. Calls `onTopLevel` at each character at
+ * depth 0; returning a non-undefined value stops the scan and returns it.
+ */
+function scanTypstCode<T>(
+  text: string,
+  start: number,
+  onTopLevel: (ch: string, index: number) => T | undefined,
+): T | undefined {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    const commentEnd = skipTypstComment(text, i);
+    if (commentEnd >= 0) {
+      i = commentEnd;
+      continue;
+    }
+    if (bracketDepth > 0) {
+      if (ch === '\\') i++;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']') bracketDepth--;
+      continue;
+    }
+    if (parenDepth === 0 && braceDepth === 0) {
+      const result = onTopLevel(ch, i);
+      if (result !== undefined) return result;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return undefined;
+}
+
+function findTypstCallClose(text: string, start = 0): number {
+  const first = skipTypstSpaceAndComments(text, start);
+  if (text[first] !== ')' && text[first] !== ',') return -1;
+  return (
+    scanTypstCode(text, first, (ch, i) => {
+      if (startsBlankLine(text, i)) return -1;
+      if (ch === ')') return i;
+      return undefined;
+    }) ?? -1
+  );
+}
+
+function findTypstBracketClose(text: string, start = 0): number {
+  if (text[start] !== '[') return -1;
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    const commentEnd = skipTypstComment(text, i);
+    if (commentEnd >= 0) {
+      i = commentEnd;
+      continue;
+    }
+    if (startsBlankLine(text, i)) return -1;
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 export function citationContext(state: EditorState) {
   const { head, empty } = state.selection.main;
   if (!empty) return null;
   const line = state.doc.lineAt(head);
   const prefix = state.sliceDoc(line.from, head);
+  const lookbackStart = Math.max(0, head - 256);
+  const lookback = state.sliceDoc(lookbackStart, head);
   const label = /(^|[^\p{L}\p{N}_])(#?cite\(\s*<)([\p{L}\p{N}_:.+/-]*)$/u.exec(
-    prefix,
+    lookback,
   );
   const cite = /@([\p{L}\p{N}_:.+/-]*)$/u.exec(prefix);
   if (!label && !cite) return null;
   const query = label?.[3] ?? cite?.[1] ?? '';
   const marker = head - query.length - 1;
-  const before = prefix.slice(
-    0,
-    label ? marker - line.from - label[2].length + 1 : marker - line.from,
-  );
+  const before = label
+    ? lookback.slice(0, marker - lookbackStart - label[2].length + 1)
+    : prefix.slice(0, marker - line.from);
   const escapes = /\\+$/.exec(before)?.[0].length ?? 0;
   const previous =
     Array.from(before.slice(0, before.length - escapes)).at(-1) ?? '';
@@ -967,17 +1109,141 @@ export function citationContext(state: EditorState) {
   const key = referenceKey.exec(state.sliceDoc(marker + 1, line.to))?.[0] ?? '';
   if (query.length > key.length) return null;
   const end = marker + 1 + key.length;
-  const tail = state.sliceDoc(end, line.to);
+  let quoteTo = end;
+  if (label) {
+    const tail = state.sliceDoc(
+      end,
+      Math.min(state.doc.length, end + MAX_TYPST_CALL_SCAN),
+    );
+    const labelCloseOffset = tail.startsWith('>') ? 1 : 0;
+    const callClose = findTypstCallClose(tail, labelCloseOffset);
+    quoteTo = callClose >= 0 ? end + callClose + 1 : end + labelCloseOffset;
+  } else {
+    const tail = state.sliceDoc(
+      end,
+      Math.min(state.doc.length, end + MAX_TYPST_SUPPLEMENT_SCAN),
+    );
+    const supplementClose = findTypstBracketClose(tail, 0);
+    if (supplementClose > 0) quoteTo = end + supplementClose + 1;
+  }
   return {
     from: marker,
     to: end,
     query,
     label: Boolean(label),
+    codeMode: Boolean(label && !label[2].startsWith('#')),
     quoteFrom: label ? marker - label[2].length + 1 : marker,
-    quoteTo: label
-      ? end +
-        (tail.match(/^>?\s*\)/)?.[0].length ?? (tail.startsWith('>') ? 1 : 0))
-      : end,
+    quoteTo,
+  };
+}
+
+function findTopLevelFormArg(
+  args: string,
+): { from: number; to: number } | null {
+  return (
+    scanTypstCode(args, 0, (ch, i) => {
+      if (ch !== ',') return undefined;
+      const nameStart = skipTypstSpaceAndComments(args, i + 1);
+      const header = /^form\s*:/.exec(args.slice(nameStart));
+      if (!header) return undefined;
+      const valueStart = nameStart + header[0].length;
+      const end =
+        scanTypstCode(args, valueStart, (v, pos) =>
+          v === ',' ? pos : undefined,
+        ) ?? args.length;
+      return { from: i, to: end };
+    }) ?? null
+  );
+}
+
+/**
+ * Compute the exact document replacement when accepting a Typst citation from
+ * the autocomplete menu, preserving surrounding `cite(...)` calls, code mode
+ * (`cite(...)` without `#`), shorthand supplements (`@key[p. 7]`), and
+ * existing named arguments such as `supplement:`.
+ */
+export function applyTypstCitationChoice(
+  state: EditorState,
+  ctx: NonNullable<ReturnType<typeof citationContext>>,
+  citekey: string,
+  form: CitationForm,
+): { from: number; to: number; insert: string } {
+  if (!ctx.label) {
+    if (form === 'intext') {
+      const tail = state.sliceDoc(
+        ctx.to,
+        Math.min(state.doc.length, ctx.to + MAX_TYPST_SUPPLEMENT_SCAN),
+      );
+      const supplementClose = findTypstBracketClose(tail, 0);
+      if (supplementClose > 0) {
+        const supplement = tail.slice(0, supplementClose + 1);
+        return {
+          from: ctx.from,
+          to: ctx.to + supplementClose + 1,
+          insert: `#cite(<${citekey}>, form: "prose", supplement: ${supplement})`,
+        };
+      }
+    }
+    return {
+      from: ctx.from,
+      to: ctx.to,
+      insert: formatTypstCitation(citekey, form),
+    };
+  }
+  const scanEnd = Math.min(state.doc.length, ctx.to + MAX_TYPST_CALL_SCAN);
+  const tail = state.sliceDoc(ctx.to, scanEnd);
+  const hasLabelEnd = tail.startsWith('>');
+  const labelTo = ctx.to + (hasLabelEnd ? 1 : 0);
+  const afterLabel = tail.slice(hasLabelEnd ? 1 : 0);
+  const callClose = findTypstCallClose(afterLabel, 0);
+
+  if (form === 'parenthetical') {
+    if (callClose >= 0) {
+      const restArgs = afterLabel.slice(0, callClose);
+      const existingForm = findTopLevelFormArg(restArgs);
+      if (existingForm) {
+        const updated =
+          restArgs.slice(0, existingForm.from) +
+          restArgs.slice(existingForm.to);
+        return {
+          from: ctx.from,
+          to: labelTo + callClose,
+          insert: `<${citekey}>${updated}`,
+        };
+      }
+    }
+    return {
+      from: ctx.from,
+      to: labelTo,
+      insert: `<${citekey}>${callClose >= 0 ? '' : ')'}`,
+    };
+  }
+
+  if (callClose >= 0) {
+    const restArgs = afterLabel.slice(0, callClose);
+    const existingForm = findTopLevelFormArg(restArgs);
+    if (existingForm) {
+      const updated =
+        restArgs.slice(0, existingForm.from) +
+        ', form: "prose"' +
+        restArgs.slice(existingForm.to);
+      return {
+        from: ctx.from,
+        to: labelTo + callClose,
+        insert: `<${citekey}>${updated}`,
+      };
+    }
+    return {
+      from: ctx.from,
+      to: labelTo,
+      insert: `<${citekey}>, form: "prose"`,
+    };
+  }
+
+  return {
+    from: ctx.from,
+    to: labelTo,
+    insert: `<${citekey}>, form: "prose")`,
   };
 }
 

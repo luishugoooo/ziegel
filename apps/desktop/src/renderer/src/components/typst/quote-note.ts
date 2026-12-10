@@ -1,14 +1,18 @@
 import {
-  formatHighlightBlock,
   highlightPage,
   type SourceHighlight,
   type SourceItem,
-  scanHighlightEmbeds,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
 import { tex2typst } from 'tex2typst';
+import type { CitationForm } from '../citations/apa';
+import {
+  expandNoteHighlightEmbeds,
+  isSkippableExcerptToken,
+  markdownCitationMarkedExtension,
+} from '../citations/markdown-citations';
 import { noteMathExtensions } from '../notes/note-math';
-import { escapeTypst, formatPageCitation } from './typst-markup';
+import { escapeTypst, formatTypstCitation } from './typst-markup';
 
 export { escapeTypst } from './typst-markup';
 
@@ -44,38 +48,69 @@ export function formatHighlightCitation(
   source: Pick<SourceItem, 'citekey'>,
   highlight: Pick<SourceHighlight, 'anchor'>,
   pageLabel?: string,
+  form: CitationForm = 'parenthetical',
+  endPageLabel?: string,
 ) {
   const page = highlightPage(highlight);
-  return formatPageCitation(
+  return formatTypstCitation(
     source.citekey,
+    form,
     page === undefined ? undefined : (pageLabel ?? String(page)),
+    endPageLabel,
   );
 }
 
 export function formatQuote(
   source: Pick<SourceItem, 'citekey'>,
   highlight: SourceHighlight,
-  block: boolean,
   pageLabel?: string,
+  endPageLabel?: string,
 ) {
   const passage = escapeTypst(highlight.text.trim().replace(/\s+/g, ' '));
-  const reference = formatHighlightCitation(source, highlight, pageLabel);
-  return block
-    ? `#quote(block: true, attribution: [${reference}])[${passage}]`
-    : `#quote[${passage}] ${reference}`;
+  const reference = formatHighlightCitation(
+    source,
+    highlight,
+    pageLabel,
+    'parenthetical',
+    endPageLabel,
+  );
+  return `#quote[${passage}] ${reference}`;
 }
 
+let activeKnownCitekeys: ReadonlySet<string> | undefined;
+
 const converter = new Marked({
-  extensions: noteMathExtensions((tex, raw, display) => {
-    try {
-      const equation = tex2typst(tex, { nonStrict: false }).trim();
-      if (equation) return display ? `$ ${equation} $\n\n` : `$${equation}$`;
-    } catch {
-      // Preserve formulas the converter does not recognize.
-    }
-    const source = `#raw(${JSON.stringify(raw)}${display ? ', block: true' : ''})`;
-    return display ? `${source}\n\n` : source;
-  }),
+  extensions: [
+    ...noteMathExtensions((tex, raw, display) => {
+      try {
+        const equation = tex2typst(tex, { nonStrict: false }).trim();
+        if (equation) return display ? `$ ${equation} $\n\n` : `$${equation}$`;
+      } catch {
+        // Preserve formulas the converter does not recognize.
+      }
+      const source = `#raw(${JSON.stringify(raw)}${display ? ', block: true' : ''})`;
+      return display ? `${source}\n\n` : source;
+    }),
+    markdownCitationMarkedExtension({
+      name: 'ziegel-typst-citation',
+      getKnownCitekeys: () => activeKnownCitekeys,
+      render(citation) {
+        return citation.items
+          .map((item) => {
+            const locator = item.locator?.trim();
+            if (citation.form === 'intext') {
+              return locator
+                ? `#cite(<${item.citekey}>, form: "prose", supplement: [${escapeTypst(locator)}])`
+                : `#cite(<${item.citekey}>, form: "prose")`;
+            }
+            return locator
+              ? `@${item.citekey}[${escapeTypst(locator)}]`
+              : `@${item.citekey}`;
+          })
+          .join(' ');
+      },
+    }),
+  ],
   renderer: {
     html: () => '',
     paragraph({ tokens }) {
@@ -139,45 +174,24 @@ const converter = new Marked({
   },
 });
 
-const highlightMetaPattern =
-  /^\[(?:\\.|[^\]\r\n])+\]\(ziegel:\/\/source\/[^\s)]+[?&]hl=[^\s)]+\)(?: · [^\r\n]+)?\s*$/;
-
-function expandNoteEmbeds(
-  markdown: string,
-  highlightsById?: ReadonlyMap<string, SourceHighlight>,
-) {
-  const embeds = scanHighlightEmbeds(markdown);
-  if (!embeds.length) return markdown;
-  const parts: string[] = [];
-  let start = 0;
-  for (const embed of embeds) {
-    const highlight = highlightsById?.get(embed.id);
-    parts.push(
-      markdown.slice(start, embed.start),
-      highlight ? `\n\n${formatHighlightBlock(highlight)}\n\n` : '\n\n',
-    );
-    start = embed.end;
-  }
-  return parts.join('') + markdown.slice(start);
-}
-
 export function noteExcerpts(
   markdown: string,
   highlightsById?: ReadonlyMap<string, SourceHighlight>,
+  knownCitekeys?: ReadonlySet<string>,
 ) {
-  return converter
-    .lexer(expandNoteEmbeds(markdown, highlightsById))
-    .flatMap((token) => {
-      if (['space', 'heading', 'html', 'def', 'hr'].includes(token.type))
-        return [];
-      if (
-        /^\[p\. \d+\]\(ziegel:\/\/source\//.test(token.raw) ||
-        highlightMetaPattern.test(token.raw)
-      )
-        return [];
-      const insertion = converter.parser([token]).trim();
-      return insertion
-        ? [{ insertion, text: token.raw.trim().replace(/^> ?/gm, '') }]
-        : [];
-    });
+  const previous = activeKnownCitekeys;
+  activeKnownCitekeys = knownCitekeys;
+  try {
+    return converter
+      .lexer(expandNoteHighlightEmbeds(markdown, highlightsById))
+      .flatMap((token) => {
+        if (isSkippableExcerptToken(token)) return [];
+        const insertion = converter.parser([token]).trim();
+        return insertion
+          ? [{ insertion, text: token.raw.trim().replace(/^> ?/gm, '') }]
+          : [];
+      });
+  } finally {
+    activeKnownCitekeys = previous;
+  }
 }

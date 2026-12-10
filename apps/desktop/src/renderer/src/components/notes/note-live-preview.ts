@@ -21,6 +21,10 @@ import {
   inlineMathNode,
 } from '../../../../shared/note-math-syntax';
 import { isHighlightDelimiter } from '../../../../shared/note-text-syntax';
+import {
+  findMarkdownCitations,
+  inNonCitationMarkdown,
+} from '../citations/markdown-citations';
 import { type NoteContext, noteContext, remoteNote } from './note-context';
 import { autoWrapSelection } from './note-formatting';
 import {
@@ -30,15 +34,17 @@ import {
 } from './note-highlights';
 import { type NoteImageLoader, resolveNoteImagePath } from './note-images';
 import {
+  CitationParenWidget,
+  CitationWidget,
   inCodeOrMath,
   isSafeExternalUrl,
   NoteLinkWidget,
   noteLinksAndCitations,
   PageLinkWidget,
+  resolveCitationEntries,
   visibleNoteLinks,
 } from './note-links-citations';
 import {
-  citations,
   getSourceLookups,
   isLongMarkdownArrow,
   markdownArrowPattern,
@@ -870,6 +876,102 @@ function decorateInline(
     }
   }
 
+  const wikiRanges = visibleNoteLinks(state, from, to);
+
+  // Citations run before the inline Markdown AST walk so escapes (e.g. `S-\[1\]`)
+  // and underscores in citekeys (e.g. `@a_b_c`) don't preempt citation widgets.
+  const byCitekey = getSourceLookups(context.sources).byCitekey;
+  const citationRanges: Interval[] = [];
+  if (byCitekey.size > 0) {
+    for (const citation of findMarkdownCitations(text, offset, byCitekey)) {
+      const { from: citeFrom, to: citeTo, form, items } = citation;
+      if (
+        inNonCitationMarkdown(state, citeFrom) ||
+        overlaps(ziegelLinks, citeFrom, citeTo) ||
+        overlaps(wikiRanges, citeFrom, citeTo) ||
+        overlaps(replaced, citeFrom, citeTo) ||
+        overlaps(blocks, citeFrom, citeTo)
+      )
+        continue;
+      const entries = resolveCitationEntries(
+        form,
+        items,
+        byCitekey,
+        context.pageLabels,
+      );
+      if (!entries) continue;
+      citationRanges.push({ from: citeFrom, to: citeTo });
+      const activeMenuHere =
+        context.activeCitationFrom !== undefined &&
+        context.activeCitationFrom >= citeFrom &&
+        context.activeCitationFrom < citeTo;
+      const editing =
+        activeMenuHere ||
+        state.selection.ranges.some(
+          (range) => range.from < citeTo && range.to >= citeFrom,
+        );
+      if (live && !editing) {
+        if (entries.length === 1) {
+          addReplace(citeFrom, citeTo, {
+            widget: new CitationWidget(
+              entries[0],
+              context.jump,
+              context.openReader,
+            ),
+          });
+        } else {
+          addReplace(citeFrom, citeFrom + 1, {
+            widget: new CitationParenWidget('('),
+          });
+          items.forEach((item, index) => {
+            const entry = entries[index];
+            if (!entry) return;
+            addReplace(item.from, item.to, {
+              widget: new CitationWidget(
+                entry,
+                context.jump,
+                context.openReader,
+              ),
+            });
+            const nextItem = items[index + 1];
+            if (nextItem && item.to < nextItem.from) {
+              addMark(item.to, nextItem.from, {
+                class: 'note-citation-group',
+              });
+            }
+          });
+          addReplace(citeTo - 1, citeTo, {
+            widget: new CitationParenWidget(')'),
+          });
+        }
+      } else if (items.length === 1) {
+        const entry = entries[0];
+        addMark(citeFrom, citeTo, {
+          class: 'note-citation',
+          attributes: {
+            'data-citekey': items[0].citekey,
+            ...(entry.page !== undefined
+              ? { 'data-page': String(entry.page) }
+              : {}),
+          },
+        });
+      } else {
+        items.forEach((item, index) => {
+          const entry = entries[index];
+          addMark(item.keyFrom, item.keyTo, {
+            class: 'note-citation',
+            attributes: {
+              'data-citekey': item.citekey,
+              ...(entry?.page !== undefined
+                ? { 'data-page': String(entry.page) }
+                : {}),
+            },
+          });
+        });
+      }
+    }
+  }
+
   // 3. Markdown AST Live Preview & Syntax Styling
   const blockquoteLines = new Map<number, number>();
   const listLines = new Map<number, ListLineDecoration>();
@@ -1526,7 +1628,6 @@ function decorateInline(
     );
   }
 
-  const wikiRanges = visibleNoteLinks(state, from, to);
   for (const { from, to, link } of wikiRanges) {
     if (overlaps(replaced, from, to) || overlaps(blocks, from, to)) continue;
     const target = context.noteLinks?.resolve(link);
@@ -1543,24 +1644,6 @@ function decorateInline(
         attributes: target ? { 'data-note-edit-path': target.path } : undefined,
       });
     }
-  }
-
-  // 4. @citekey citations
-  for (const match of text.matchAll(citations)) {
-    const from = offset + match.index;
-    const to = from + match[0].length;
-    if (
-      inCodeOrMath(state, from) ||
-      overlaps(ziegelLinks, from, to) ||
-      overlaps(wikiRanges, from, to) ||
-      overlaps(replaced, from, to) ||
-      overlaps(blocks, from, to)
-    )
-      continue;
-    addMark(from, to, {
-      class: 'note-citation',
-      attributes: { 'data-citekey': match[1] },
-    });
   }
 
   // 5. Typographic arrows (<-, ->, <->, =>, <=>, long arrows, |->)
@@ -1581,6 +1664,7 @@ function decorateInline(
       } else if (
         !overlaps(ziegelLinks, matchFrom, matchTo) &&
         !overlaps(wikiRanges, matchFrom, matchTo) &&
+        !overlaps(citationRanges, matchFrom, matchTo) &&
         !overlaps(replaced, matchFrom, matchTo) &&
         !overlaps(blocks, matchFrom, matchTo)
       ) {

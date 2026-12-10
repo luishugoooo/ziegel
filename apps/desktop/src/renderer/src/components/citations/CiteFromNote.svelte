@@ -3,22 +3,46 @@
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { isMac } from '../../lib/platform';
+  import { workbench } from '../../lib/stores/workbench.svelte';
   import { highlightIndex } from '../notes/note-highlights';
   import { byline } from '../notes/note-markdown';
-  import { workbench } from '../../lib/stores/workbench.svelte';
   import { pdfPageLabel } from '../pdf/pdf-model';
+  import { formatHighlightCitation, formatQuote, noteExcerpts } from '../typst/quote-note';
+  import { formatTypstCodeCitation } from '../typst/typst-markup';
+  import { rankSources } from '../typst/typst-language';
   import Input from '../ui/Input.svelte';
-  import { formatHighlightCitation, formatQuote, noteExcerpts } from './quote-note';
-  import { rankSources } from './typst-language';
+  import { formatApaCitation, formatApaGroupItem } from './apa';
+  import {
+    formatMarkdownGroupItem,
+    formatMarkdownHighlightCitation,
+    formatMarkdownInlineQuote,
+    formatPageLocator,
+    markdownNoteExcerpts,
+    unescapeMarkdownLocator,
+  } from './markdown-citations';
 
   interface Props {
+    mode?: 'typst' | 'markdown';
+    livePreview?: boolean;
+    inGroup?: boolean;
+    typstCodeMode?: boolean;
     source?: SourceItem;
     sources: SourceItem[];
     notes: NoteSummary[];
     onInsert: (text: string) => void;
     onClose: () => void;
   }
-  let { source, sources, notes, onInsert, onClose }: Props = $props();
+  let {
+    mode = 'typst',
+    livePreview = true,
+    inGroup = false,
+    typstCodeMode = false,
+    source,
+    sources,
+    notes,
+    onInsert,
+    onClose,
+  }: Props = $props();
 
   type Row = {
     key: string;
@@ -30,12 +54,12 @@
     note?: NoteSummary;
   };
 
-  type HighlightAction = 'cite' | 'inline' | 'block';
+  type HighlightAction = 'cite' | 'intext' | 'inline';
 
   const highlightActions = [
     { action: 'cite', label: 'Cite page', keys: 'Enter', shortcut: '↵' },
+    { action: 'intext', label: 'In-text', keys: 'Shift+Enter', shortcut: '⇧↵' },
     { action: 'inline', label: 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt ↵' },
-    { action: 'block', label: 'Block quote', keys: 'Shift+Enter', shortcut: '⇧↵' },
   ] as const;
 
   const MAX_CITE_OPTIONS = 100;
@@ -53,14 +77,24 @@
   );
 
   let active = $state(0);
+  let hoveredAction = $state<HighlightAction | null>(null);
   let reader = $state<NoteSummary>();
-  let heading = $derived(reader
-    ? reader.title || reader.name
-    : selectedSource ? byline(selectedSource) || selectedSource.title : 'Cite from note');
+  let heading = $derived(
+    reader
+      ? reader.title || reader.name
+      : selectedSource
+        ? byline(selectedSource) || selectedSource.title
+        : 'Cite from note',
+  );
   let noteMarkdown = $state<string>();
   let highlightsById = $derived(highlightIndex(sources));
+  let knownCitekeys = $derived(new Set(sources.map((candidate) => candidate.citekey)));
   let excerpts = $derived(
-    noteMarkdown === undefined ? [] : noteExcerpts(noteMarkdown, highlightsById),
+    noteMarkdown === undefined
+      ? []
+      : mode === 'markdown'
+        ? markdownNoteExcerpts(noteMarkdown, highlightsById)
+        : noteExcerpts(noteMarkdown, highlightsById, knownCitekeys),
   );
   let loading = $state(false);
   let failed = $state(false);
@@ -126,14 +160,130 @@
   });
   let selected = $derived(options[active]);
   let selectedPage = $derived(selected?.highlight && highlightPage(selected.highlight));
+
+  function highlightPageRange(row: Row) {
+    const highlight = row.highlight;
+    if (!highlight) return undefined;
+    const page = highlightPage(highlight);
+    if (page === undefined) return undefined;
+    const labels = pageLabels(row);
+    const startLabel = pdfPageLabel(page, labels);
+    const lastPage =
+      highlight.anchor.kind === 'pdf'
+        ? highlight.anchor.continuations?.at(-1)?.page
+        : undefined;
+    const endLabel =
+      lastPage !== undefined && lastPage !== page
+        ? pdfPageLabel(lastPage, labels)
+        : undefined;
+    return { startLabel, endLabel };
+  }
+
+  let markdownGroupMode = $derived(mode === 'markdown' && inGroup);
+  let codeMode = $derived(mode === 'typst' && typstCodeMode);
+  let allowNotesTab = $derived(!markdownGroupMode && !codeMode);
+
+  function actionAllowed(action: HighlightAction) {
+    if (markdownGroupMode) return action === 'cite';
+    if (codeMode) return action !== 'inline';
+    return true;
+  }
+
+  function formatHighlightInsertion(
+    targetSource: SourceItem,
+    highlight: SourceHighlight,
+    action: HighlightAction,
+    startLabel?: string,
+    endLabel?: string,
+  ) {
+    if (mode === 'markdown') {
+      if (markdownGroupMode) {
+        return formatMarkdownGroupItem(targetSource.citekey, startLabel, endLabel);
+      }
+      if (action === 'inline') {
+        return formatMarkdownInlineQuote(targetSource, highlight, startLabel, endLabel);
+      }
+      return formatMarkdownHighlightCitation(
+        targetSource,
+        highlight,
+        action === 'intext' ? 'intext' : 'parenthetical',
+        startLabel,
+        endLabel,
+      );
+    }
+    if (codeMode) {
+      return formatTypstCodeCitation(
+        targetSource.citekey,
+        action === 'intext' ? 'intext' : 'parenthetical',
+        startLabel,
+        endLabel,
+      );
+    }
+    if (action === 'inline') {
+      return formatQuote(targetSource, highlight, startLabel, endLabel);
+    }
+    return formatHighlightCitation(
+      targetSource,
+      highlight,
+      startLabel,
+      action === 'intext' ? 'intext' : 'parenthetical',
+      endLabel,
+    );
+  }
+
+  function formatActionPreview(
+    targetSource: SourceItem,
+    highlight: SourceHighlight,
+    action: HighlightAction,
+    startLabel?: string,
+    endLabel?: string,
+  ) {
+    if (mode === 'markdown' && livePreview) {
+      const rawLocator = formatPageLocator(startLabel, endLabel);
+      const locator = rawLocator ? unescapeMarkdownLocator(rawLocator) : undefined;
+      if (markdownGroupMode) {
+        return formatApaGroupItem(targetSource, locator);
+      }
+      if (action === 'inline') {
+        const passage = highlight.text.trim().replace(/\s+/g, ' ');
+        return `"${passage}" ${formatApaCitation(targetSource, 'parenthetical', locator)}`;
+      }
+      return formatApaCitation(
+        targetSource,
+        action === 'intext' ? 'intext' : 'parenthetical',
+        locator,
+      );
+    }
+    return formatHighlightInsertion(targetSource, highlight, action, startLabel, endLabel);
+  }
+
   let preview = $derived.by(() => {
     if (!selected?.highlight || !selected.source) return;
-    const labels = pageLabels(selected);
-    const label = selectedPage === undefined ? undefined : pdfPageLabel(selectedPage, labels);
-    return formatHighlightCitation(selected.source, selected.highlight, label);
+    const range = highlightPageRange(selected);
+    return formatActionPreview(
+      selected.source,
+      selected.highlight,
+      hoveredAction ?? 'cite',
+      range?.startLabel,
+      range?.endLabel,
+    );
   });
 
-  $effect(() => { scoped = source?.id; });
+  $effect(() => {
+    scoped = source?.id;
+    reader = undefined;
+    if (!allowNotesTab) {
+      tab = 'Highlights';
+      return;
+    }
+    if (source) {
+      const hasHighlights = source.highlights.some((h) => h.text.trim().length > 0);
+      const hasNote = notes.some(
+        (note) => note.sourceId === source.id || note.path === source.notePath,
+      );
+      tab = !hasHighlights && hasNote ? 'Notes' : 'Highlights';
+    }
+  });
   $effect(() => { input?.focus(); });
   $effect(() => {
     active = Math.min(active, Math.max(0, options.length - 1));
@@ -155,6 +305,7 @@
   function reset() {
     filter = '';
     active = 0;
+    hoveredAction = null;
     list?.scrollTo({ top: 0 });
     input?.focus();
   }
@@ -178,13 +329,17 @@
     if (!row) return;
     if (row.insertion) onInsert(row.insertion);
     else if (row.highlight && row.source) {
-      const { highlight, source } = row;
-      const page = highlightPage(highlight);
-      const labels = pageLabels(row);
-      const label = page === undefined ? undefined : pdfPageLabel(page, labels);
-      onInsert(action === 'cite'
-        ? formatHighlightCitation(source, highlight, label)
-        : formatQuote(source, highlight, action === 'block', label));
+      if (!actionAllowed(action)) return;
+      const range = highlightPageRange(row);
+      onInsert(
+        formatHighlightInsertion(
+          row.source,
+          row.highlight,
+          action,
+          range?.startLabel,
+          range?.endLabel,
+        ),
+      );
     }
     else if (row.note) {
       reader = row.note;
@@ -213,7 +368,7 @@
       });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      void choose(selected, event.shiftKey ? 'block' : event.altKey ? 'inline' : 'cite');
+      void choose(selected, event.shiftKey ? 'intext' : event.altKey ? 'inline' : 'cite');
     }
   }
 </script>
@@ -225,13 +380,15 @@
       <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" title="Back" aria-label="Back" onclick={back}><ChevronLeft size={14} /></button>
     {/if}
     <div class="min-w-0 flex-1 truncate font-semibold" title={selectedSource && !reader ? selectedSource.title : heading}>{heading}</div>
-    <div class="flex shrink-0 gap-0.5 rounded-md bg-muted p-0.5" role="group" aria-label="Content">
-      {#each (['Highlights', 'Notes'] as const) as choice (choice)}
-        <button type="button" class="h-5 rounded-sm px-1.5 aria-pressed:bg-popover aria-pressed:text-foreground text-muted-foreground hover:text-foreground" aria-pressed={tab === choice} onclick={() => { tab = choice; reader = undefined; reset(); }}>
-          {choice}
-        </button>
-      {/each}
-    </div>
+    {#if allowNotesTab}
+      <div class="flex shrink-0 gap-0.5 rounded-md bg-muted p-0.5" role="group" aria-label="Content">
+        {#each (['Highlights', 'Notes'] as const) as choice (choice)}
+          <button type="button" class="h-5 rounded-sm px-1.5 aria-pressed:bg-popover aria-pressed:text-foreground text-muted-foreground hover:text-foreground" aria-pressed={tab === choice} onclick={() => { tab = choice; reader = undefined; reset(); }}>
+            {choice}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
   <div class="relative mx-2.5">
     <Search size={13} class="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" />
@@ -247,10 +404,23 @@
   </div>
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
-      {@const page = row.highlight && highlightPage(row.highlight)}
-      {@const labels = pageLabels(row)}
+      {@const pageRange = highlightPageRange(row)}
       {@const detail = [row.detail, row.highlight?.section].filter(Boolean).join(' · ')}
-      <button type="button" class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent" aria-pressed={row.note ? undefined : active === index} class:bg-accent={row.note && active === index} data-selected={active === index ? '' : undefined} data-note-row onfocus={() => { active = index; }} onclick={() => { active = index; if (row.note) choose(row); }}>
+      <button
+        type="button"
+        class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent"
+        aria-pressed={row.note ? undefined : active === index}
+        class:bg-accent={row.note && active === index}
+        data-selected={active === index ? '' : undefined}
+        data-note-row
+        onfocus={() => { active = index; }}
+        onclick={() => {
+          active = index;
+          if (row.note) choose(row);
+          else input?.focus({ preventScroll: true });
+        }}
+        ondblclick={() => { if (!row.note) choose(row, 'cite'); }}
+      >
         {#if row.highlight}
           <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${row.highlight.color})`}></span>
         {:else}
@@ -261,8 +431,10 @@
           {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.highlight.annotation}</span>{/if}
           {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
         </span>
-        {#if page !== undefined}
-          <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">p. {pdfPageLabel(page, labels)}</span>
+        {#if pageRange}
+          <span class="shrink-0 text-2xs tabular-nums text-muted-foreground">
+            {pageRange.endLabel ? `pp. ${pageRange.startLabel}–${pageRange.endLabel}` : `p. ${pageRange.startLabel}`}
+          </span>
         {/if}
       </button>
     {:else}
@@ -276,7 +448,18 @@
     <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Insert actions">
       {#if tab === 'Highlights'}
         {#each highlightActions as { action, label, keys, shortcut } (action)}
-          <button type="button" class="insert-action" class:primary={action === 'cite'} aria-keyshortcuts={keys} disabled={!selected} onclick={() => choose(selected, action)}>
+          <button
+            type="button"
+            class="insert-action"
+            class:primary={action === 'cite'}
+            aria-keyshortcuts={keys}
+            disabled={!selected || !actionAllowed(action)}
+            onpointerenter={() => { if (actionAllowed(action)) hoveredAction = action; }}
+            onpointerleave={() => { if (hoveredAction === action) hoveredAction = null; }}
+            onfocus={() => { if (actionAllowed(action)) hoveredAction = action; }}
+            onblur={() => { if (hoveredAction === action) hoveredAction = null; }}
+            onclick={() => choose(selected, action)}
+          >
             {action === 'cite' && selected && selectedPage === undefined ? 'Cite source' : label}
             <kbd aria-hidden="true">{shortcut}</kbd>
           </button>
@@ -290,7 +473,11 @@
     {#if preview}
       <div class="flex items-baseline gap-2 px-1 pt-1 text-2xs text-muted-foreground">
         <span>Preview</span>
-        <code class="truncate text-foreground" title={preview}>{preview}</code>
+        {#if mode === 'markdown' && livePreview}
+          <span class="truncate text-foreground" title={preview}>{preview}</span>
+        {:else}
+          <code class="truncate text-foreground" title={preview}>{preview}</code>
+        {/if}
       </div>
     {/if}
   </div>

@@ -15,6 +15,7 @@ export interface NoteContext {
   noteOptions?: { note: NoteSummary; detail: string }[];
   openNote?: (path: string) => void;
   livePreview: boolean;
+  activeCitationFrom?: number;
   onNotify?: (message: string, kind: 'error') => void;
   flush?: () => Promise<boolean>;
   jump: (

@@ -22,6 +22,7 @@ import {
   noteExcerpts,
 } from '../src/renderer/src/components/typst/quote-note';
 import {
+  applyTypstCitationChoice,
   citationContext,
   citationPageAt,
   formatTypstSelection,
@@ -46,6 +47,7 @@ import {
   renderDocumentation,
   signatureParameterRange,
 } from '../src/renderer/src/components/typst/typst-lsp';
+import { formatTypstCodeCitation } from '../src/renderer/src/components/typst/typst-markup';
 
 function editor(doc: string, anchor = doc.length) {
   return EditorState.create({
@@ -71,6 +73,7 @@ describe('Typst syntax and citations', () => {
     for (const [doc, key, locator, page] of [
       ['@first[p. 12] @second[pp. 34–36]', 'second', '34', 34],
       ['#cite(<paper>, supplement: [p. 12])', 'paper', '12', 12],
+      ['#cite(<paper>, form: "prose", supplement: [p. 12])', 'paper', '12', 12],
       ['#cite(<paper>, supplement: "page 7")', 'paper', '7', 7],
       ['@paper[12]', 'paper', '12', 12],
     ] as const) {
@@ -261,6 +264,149 @@ describe('Typst syntax and citations', () => {
       quoteFrom: 0,
       quoteTo: 19,
     });
+    expect(
+      citationContext(editor('#cite(<smith.2021>, supplement: [p. 7])', 17)),
+    ).toMatchObject({
+      query: 'smith.2021',
+      quoteFrom: 0,
+      quoteTo: 39,
+    });
+
+    const applyTypstChoice = (
+      doc: string,
+      anchor: number,
+      citekey: string,
+      form: 'parenthetical' | 'intext',
+    ) => {
+      const state = editor(doc, anchor);
+      const ctx = citationContext(state);
+      expect(ctx).not.toBeNull();
+      if (!ctx) throw new Error(`Expected citationContext for ${doc}`);
+      const edit = applyTypstCitationChoice(state, ctx, citekey, form);
+      return doc.slice(0, edit.from) + edit.insert + doc.slice(edit.to);
+    };
+
+    expect(applyTypstChoice('See @abc', 8, 'new2024', 'parenthetical')).toBe(
+      'See @new2024',
+    );
+    expect(applyTypstChoice('See @abc', 8, 'new2024', 'intext')).toBe(
+      'See #cite(<new2024>, form: "prose")',
+    );
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, supplement: [p. 7])',
+        10,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(<new2024>, form: "prose", supplement: [p. 7])');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, supplement: [p. 7])',
+        10,
+        'new2024',
+        'parenthetical',
+      ),
+    ).toBe('#cite(<new2024>, supplement: [p. 7])');
+    expect(
+      applyTypstChoice('#let c = cite(<abc>)', 18, 'new2024', 'intext'),
+    ).toBe('#let c = cite(<new2024>, form: "prose")');
+    expect(
+      applyTypstChoice('#cite(<abc>, form: "normal")', 10, 'new2024', 'intext'),
+    ).toBe('#cite(<new2024>, form: "prose")');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, form: "prose")',
+        10,
+        'new2024',
+        'parenthetical',
+      ),
+    ).toBe('#cite(<new2024>)');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, form: "prose", supplement: [p. 7])',
+        10,
+        'new2024',
+        'parenthetical',
+      ),
+    ).toBe('#cite(<new2024>, supplement: [p. 7])');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, /* style */ form: get-form())',
+        10,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(<new2024>, form: "prose")');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, supplement: [sec. (a])',
+        10,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(<new2024>, form: "prose", supplement: [sec. (a])');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, supplement: [sec. (a])',
+        10,
+        'new2024',
+        'parenthetical',
+      ),
+    ).toBe('#cite(<new2024>, supplement: [sec. (a])');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>, form: get-form())',
+        10,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(<new2024>, form: "prose")');
+    expect(
+      applyTypstChoice(
+        '#cite(<abc>,\n  supplement: [p. 7],\n)',
+        10,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(<new2024>, form: "prose",\n  supplement: [p. 7],\n)');
+    expect(
+      applyTypstChoice(
+        '#cite(\n  <abc>,\n  supplement: [p. 7],\n)',
+        13,
+        'new2024',
+        'intext',
+      ),
+    ).toBe('#cite(\n  <new2024>, form: "prose",\n  supplement: [p. 7],\n)');
+    expect(
+      citationContext(editor('#cite(<abc\n\nLater paragraph (note).', 10)),
+    ).toMatchObject({
+      quoteFrom: 0,
+      quoteTo: 10,
+    });
+    expect(applyTypstChoice('See @abc[p. 7]', 8, 'new2024', 'intext')).toBe(
+      'See #cite(<new2024>, form: "prose", supplement: [p. 7])',
+    );
+    expect(applyTypstChoice('See @abc[p.\n7]', 8, 'new2024', 'intext')).toBe(
+      'See #cite(<new2024>, form: "prose", supplement: [p.\n7])',
+    );
+    expect(
+      applyTypstChoice('See @abc[p. 7]', 8, 'new2024', 'parenthetical'),
+    ).toBe('See @new2024[p. 7]');
+    expect(citationContext(editor('#let c = cite(<abc>)', 18))).toMatchObject({
+      codeMode: true,
+      quoteFrom: 9,
+      quoteTo: 20,
+    });
+    expect(formatTypstCodeCitation('new2024', 'intext', '12')).toBe(
+      'cite(<new2024>, form: "prose", supplement: [p. 12])',
+    );
+    expect(formatTypstCodeCitation('new2024', 'parenthetical')).toBe(
+      'cite(<new2024>)',
+    );
+    expect(applyTypstChoice('#cite(<abc', 10, 'new2024', 'intext')).toBe(
+      '#cite(<new2024>, form: "prose")',
+    );
     expect(matchRanges('s21', 'smith.2021')).toEqual([
       { from: 0, to: 1 },
       { from: 6, to: 7 },
@@ -1138,7 +1284,7 @@ $$
 
 Unsupported $\unknown{x}$.`;
 
-test('quotes cite the embedded page label and escape Typst markup', () => {
+test('quotes and in-text citations use the embedded page label and escape Typst markup', () => {
   const source = { citekey: 'ziegel' } as SourceItem;
   const highlight = {
     anchor: { kind: 'pdf', page: 5, rects: [] },
@@ -1147,12 +1293,31 @@ test('quotes cite the embedded page label and escape Typst markup', () => {
   expect(formatHighlightCitation(source, highlight, 'S-[1]')).toBe(
     String.raw`@ziegel[p. S-\[1\]]`,
   );
-  expect(formatQuote(source, highlight, false, 'S-[1]')).toBe(
+  expect(formatHighlightCitation(source, highlight, 'S-[1]', 'intext')).toBe(
+    String.raw`#cite(<ziegel>, form: "prose", supplement: [p. S-\[1\]])`,
+  );
+  expect(
+    formatHighlightCitation(
+      source,
+      {
+        anchor: {
+          kind: 'snapshot',
+          sectionIndex: 0,
+          quote: { exact: 'Passage', start: 0, end: 7 },
+        },
+      },
+      undefined,
+      'intext',
+    ),
+  ).toBe('#cite(<ziegel>, form: "prose")');
+  expect(
+    formatHighlightCitation(source, highlight, '5', 'parenthetical', '7'),
+  ).toBe('@ziegel[pp. 5–7]');
+  expect(formatQuote(source, highlight, 'S-[1]')).toBe(
     String.raw`#quote[Passage] @ziegel[p. S-\[1\]]`,
   );
-  expect(formatQuote(source, highlight, true)).toContain('@ziegel[p. 5]');
-  expect(formatQuote(source, highlight, true, 'iv')).toBe(
-    '#quote(block: true, attribution: [@ziegel[p. iv]])[Passage]',
+  expect(formatQuote(source, highlight, 'iv')).toBe(
+    '#quote[Passage] @ziegel[p. iv]',
   );
 });
 
@@ -1162,7 +1327,7 @@ const bundled = join(
   process.platform === 'win32' ? 'tinymist.exe' : 'tinymist',
 );
 test.skipIf(!existsSync(bundled))(
-  'bundled Tinymist compiles generated quotes and notes',
+  'bundled Tinymist compiles generated quotes, in-text citations, and notes',
   () => {
     const dir = mkdtempSync(join(tmpdir(), 'ziegel-typst-polish-'));
     try {
@@ -1177,18 +1342,33 @@ test.skipIf(!existsSync(bundled))(
           anchor: { kind: 'pdf', page: 2, rects: [] },
           text: 'a // b',
         } as SourceHighlight,
-        false,
         'S-[1]',
       );
-      const block = formatQuote(
+      const inText = formatHighlightCitation(
         source,
         {
           anchor: { kind: 'pdf', page: 3, rects: [] },
-          text: '/* note',
-        } as SourceHighlight,
-        true,
+        },
+        undefined,
+        'intext',
       );
-      const excerpts = noteExcerpts(markdown).map(({ insertion }) => insertion);
+      const inTextNoPage = formatHighlightCitation(
+        source,
+        {
+          anchor: {
+            kind: 'snapshot',
+            sectionIndex: 0,
+            quote: { exact: 'x', start: 0, end: 1 },
+          },
+        },
+        undefined,
+        'intext',
+      );
+      const excerpts = noteExcerpts(
+        markdown,
+        undefined,
+        new Set(['ziegel']),
+      ).map(({ insertion }) => insertion);
       const citation = formatHighlightCitation(source, {
         anchor: { kind: 'pdf', page: 1, rects: [] },
       });
@@ -1217,8 +1397,9 @@ test.skipIf(!existsSync(bundled))(
         join(dir, 'main.typ'),
         [
           citation,
+          inText,
+          inTextNoPage,
           inline,
-          block,
           escapeTypst(' = heading\n + item\n - item\n / term'),
           ...wrappedSamples,
           ...excerpts,
@@ -1373,5 +1554,20 @@ test('note excerpts expand highlight embeds using project highlights and omit un
   // Even without a highlight map, raw embed lines outside code fences are not emitted.
   expect(noteExcerpts('![[hl:abc123]]\n\nOwn paragraph.')).toEqual([
     { insertion: 'Own paragraph.', text: 'Own paragraph.' },
+  ]);
+});
+
+test('note excerpts convert known Markdown citations to Typst citations while keeping unknown mentions and link labels escaped', () => {
+  const note = String.raw`See [@smith2021, p. S-\[1\]], @smith2021 [p. 4], @smith2021, [@smith2021; @jones2022], [@smith2021](https://example.com), and @unknown.`;
+  const excerpts = noteExcerpts(
+    note,
+    undefined,
+    new Set(['smith2021', 'jones2022']),
+  );
+  expect(excerpts).toEqual([
+    {
+      text: note,
+      insertion: String.raw`See @smith2021[p. S-\[1\]], #cite(<smith2021>, form: "prose", supplement: [p. 4]), #cite(<smith2021>, form: "prose"), @smith2021 @jones2022, #link("https://example.com")[\@smith2021], and \@unknown.`,
+    },
   ]);
 });

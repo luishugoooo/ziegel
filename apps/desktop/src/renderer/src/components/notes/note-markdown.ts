@@ -11,6 +11,8 @@ import {
   type createNoteLinkIndex,
   noteLinkAtStart,
 } from '../../../../shared/note-links';
+import { resolveCitationEntries } from '../citations/apa';
+import { markdownCitationMarkedExtension } from '../citations/markdown-citations';
 import { pdfPageLabel } from '../pdf/pdf-model';
 import { noteMathExtensions, renderNoteMath } from './note-math';
 
@@ -390,36 +392,25 @@ const inlineParser = new Marked({
       },
       renderer: (token) => renderPageButton(String(token.url)),
     },
-    {
+    markdownCitationMarkedExtension({
       name: 'ziegel-citation',
-      level: 'inline',
-      start: (src) => {
-        const byCitekey = currentInlineCtx?.byCitekey;
-        if (!byCitekey?.size) return undefined;
-        for (const match of src.matchAll(citations)) {
-          if (byCitekey.has(match[1])) return match.index;
-        }
-        return undefined;
+      getKnownCitekeys: () => currentInlineCtx?.byCitekey,
+      render(citation, raw) {
+        const ctx = currentInlineCtx;
+        if (!ctx) return escapeHtml(raw);
+        const entries = resolveCitationEntries(
+          citation.form,
+          citation.items,
+          ctx.byCitekey,
+          ctx.pageLabels,
+        );
+        if (!entries) return escapeHtml(raw);
+        const renderButton = (entry: (typeof entries)[number]) =>
+          `<button type="button" class="note-citation" data-source="${escapeHtml(entry.sourceId)}"${entry.page !== undefined ? ` data-page="${entry.page}"` : ''}>${escapeHtml(entry.label)}</button>`;
+        if (entries.length === 1) return renderButton(entries[0]);
+        return `<span class="note-citation-group">(${entries.map(renderButton).join('; ')})</span>`;
       },
-      tokenizer(src) {
-        const byCitekey = currentInlineCtx?.byCitekey;
-        if (!byCitekey?.size) return;
-        const match = src.matchAll(citations).next().value;
-        if (match?.index === 0 && byCitekey.has(match[1])) {
-          return {
-            type: 'ziegel-citation',
-            raw: match[0],
-            citekey: match[1],
-          };
-        }
-      },
-      renderer(token) {
-        const source = currentInlineCtx?.byCitekey.get(String(token.citekey));
-        return source
-          ? `<button type="button" class="note-citation" data-source="${escapeHtml(source.id)}">@${escapeHtml(source.citekey)}</button>`
-          : escapeHtml(token.raw);
-      },
-    },
+    }),
   ],
 });
 
