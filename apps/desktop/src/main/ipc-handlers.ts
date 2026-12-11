@@ -1082,7 +1082,6 @@ export function createAppHandlers({
         resolveFirstRunSetupState(
           settings,
           () => nosco.checkAvailability(),
-          () => embeddingIndex.checkAvailability(),
           (availability) =>
             toolchains.getNoscoDownloadBytes?.({
               modelsOnly:

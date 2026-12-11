@@ -1,8 +1,4 @@
-import type {
-  EmbeddingsAvailability,
-  NoscoAvailability,
-  SetupState,
-} from './ipc';
+import type { NoscoAvailability, SetupState } from './ipc';
 
 export function isNoscoReady(
   availability:
@@ -23,37 +19,6 @@ export function needsNoscoInstall(
     availability !== null &&
     availability !== undefined &&
     !isNoscoReady(availability)
-  );
-}
-
-export function canInstallEmbeddings(
-  availability: EmbeddingsAvailability | null | undefined,
-): boolean {
-  return Boolean(
-    availability?.hardware.supported && availability.hardware.meetsFloor,
-  );
-}
-
-export function isEmbeddingsReady(
-  availability: EmbeddingsAvailability | null | undefined,
-): boolean {
-  return Boolean(availability?.available && availability.enabled);
-}
-
-export function needsEmbeddingsSetup(
-  availability: EmbeddingsAvailability | null | undefined,
-): boolean {
-  return canInstallEmbeddings(availability) && !isEmbeddingsReady(availability);
-}
-
-export function isEmbeddingsRecommended(
-  availability: EmbeddingsAvailability | null | undefined,
-): boolean {
-  if (!availability) return false;
-  if (isEmbeddingsReady(availability)) return true;
-  return (
-    canInstallEmbeddings(availability) &&
-    Boolean(availability.hardware.recommended)
   );
 }
 

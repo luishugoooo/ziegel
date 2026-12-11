@@ -319,7 +319,6 @@ export interface SetupState {
   completed: boolean;
   nosco?: NoscoAvailability;
   noscoDownloadBytes?: number;
-  embeddings?: EmbeddingsAvailability;
 }
 
 export interface ProjectsDirInfo {
