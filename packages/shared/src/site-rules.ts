@@ -88,7 +88,7 @@ const siteRules: SiteRule[] = [
     pdf: ([, id]) => `https://eprint.iacr.org/${id}.pdf`,
   },
   {
-    host: /(?:^|\.)(?:onlinelibrary\.wiley\.com|dl\.acm\.org|tandfonline\.com|journals\.sagepub\.com|science\.org|pnas\.org|pubs\.acs\.org|nejm\.org|annualreviews\.org)$/,
+    host: /(?:^|\.)(?:onlinelibrary\.wiley\.com|dl\.acm\.org|tandfonline\.com|journals\.sagepub\.com|journals\.uchicago\.edu|science\.org|pnas\.org|pubs\.acs\.org|nejm\.org|annualreviews\.org)$/,
     path: /^\/doi\//,
     type: 'article',
     pdf: (_, url) => {
@@ -99,7 +99,8 @@ const siteRules: SiteRule[] = [
         ? `/doi/pdfdirect/${doi}?download=true`
         : url.hostname.endsWith('tandfonline.com')
           ? `${endpoint}?needAccess=true`
-          : url.hostname.endsWith('journals.sagepub.com')
+          : url.hostname.endsWith('journals.sagepub.com') ||
+              url.hostname.endsWith('journals.uchicago.edu')
             ? `${endpoint}?download=true`
             : endpoint;
       return [primary, endpoint];

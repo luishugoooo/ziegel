@@ -125,6 +125,25 @@ describe('page extraction', () => {
     });
   });
 
+  test('Chicago Press prioritizes the article download over the PDF reader', () => {
+    const origin = 'https://www.journals.uchicago.edu';
+    const doi = '10.1017/S0022381614000139';
+    const pdf = `${origin}/doi/pdf/${doi}`;
+    const reader = `${origin}/doi/reader/${doi}`;
+    const result = extractPage(
+      page(
+        `${origin}/doi/abs/${doi}?journalCode=jop`,
+        `<meta name="citation_doi" content="${doi}">
+         <meta name="citation_pdf_url" content="${reader}">`,
+      ),
+    );
+    expect(result).toMatchObject({
+      source: { type: 'article', doi },
+      pdfUrl: `${pdf}?download=true`,
+      pdfFallbackUrls: [pdf, reader],
+    });
+  });
+
   test('selects a JSON-LD scholarly article from a graph after malformed JSON-LD', () => {
     const result = extractPage(
       page(

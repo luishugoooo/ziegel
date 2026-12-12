@@ -68,6 +68,11 @@ const cases = [
     'article',
     '/doi/pdf/10.1177/example?download=true',
   ],
+  [
+    'www.journals.uchicago.edu/doi/reader/10.1017/S0022381614000139',
+    'article',
+    '/doi/pdf/10.1017/S0022381614000139?download=true',
+  ],
   ['academic.oup.com/nar/article/51/D1/D523/6825349', 'article'],
   ['jamanetwork.com/journals/jama/fullarticle/2762130', 'article'],
   ['www.cambridge.org/core/journals/foo/article/bar', 'article'],
