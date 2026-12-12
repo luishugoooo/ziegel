@@ -335,7 +335,6 @@ export interface AppHandlerDependencies {
   nosco: Pick<NoscoService, 'checkAvailability' | 'invalidateCapabilities'>;
   semanticIndex: Pick<
     SemanticIndexService,
-    | 'clipFigure'
     | 'getCitationContexts'
     | 'getCitationGraph'
     | 'getIndex'
@@ -817,7 +816,6 @@ export function createAppHandlers({
         return path ? projects.attachFile(id, path) : null;
       },
       detachAttachment: (id) => projects.detachAttachment(id),
-      ensureLinkedNote: (id) => projects.ensureLinkedNote(id),
       readPdf: (id) => projects.readPdf(id),
       getReaderManifest: (id) => projects.getReaderManifest(id),
       readReaderSection: (id, sectionIndex, expectedSha256) =>
@@ -931,7 +929,6 @@ export function createAppHandlers({
       cancelVectorSearch: async (requestId) => {
         embeddingIndex.cancelVectorSearch(requestId);
       },
-      clipFigure: (input) => semanticIndex.clipFigure(input),
     },
     highlights: {
       async add(sourceId, input, restore) {
@@ -1095,14 +1092,6 @@ export function createAppHandlers({
     connector: {
       status: () => connector.status(),
       getToken: () => settings.ensureConnectorToken(),
-    },
-    annotations: {
-      getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
-      async setHighlightInsertionOrder(order) {
-        if (order !== 'end' && order !== 'source')
-          throw new Error('Invalid highlight insertion order.');
-        await settings.update({ highlightInsertionOrder: order });
-      },
     },
     shell: {
       async openExternal(input) {

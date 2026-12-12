@@ -182,25 +182,20 @@ export class MetaCrdtDoc extends SyncDocument {
 
   setSource(
     source: Omit<SourceItem, 'highlights' | 'collectionIds' | 'readBy'>,
+    attachmentDocId?: string,
   ): void {
     if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
     const { id, attachment: _, ...fields } = source;
-    setFields(this.sources.ensureMergeableMap(id), fields);
+    setFields(this.sources.ensureMergeableMap(id), {
+      ...fields,
+      attachmentDocId,
+    });
   }
 
   setSourceCitekey(id: string, citekey: string): void {
     const source = this.sources.get(id);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
     source.set('citekey', citekey);
-  }
-
-  setSourceDocuments(
-    sourceId: string,
-    fields: { noteDocId?: string; attachmentDocId?: string },
-  ): void {
-    const source = this.sources.get(sourceId);
-    if (!(source instanceof LoroMap)) throw new Error('Unknown source');
-    setFields(source, fields);
   }
 
   setSourceMembership(
@@ -359,17 +354,13 @@ export class MetaCrdtDoc extends SyncDocument {
       readBy,
       ...source
     } of project.sources) {
-      doc.setSource(source);
       const attachment = source.attachment
         ? nodes.get(source.attachment.path)
         : undefined;
-      doc.setSourceDocuments(source.id, {
-        noteDocId: source.notePath
-          ? nodes.get(source.notePath)?.docId
-          : undefined,
-        attachmentDocId:
-          attachment?.kind === 'blob' ? attachment.docId : undefined,
-      });
+      doc.setSource(
+        source,
+        attachment?.kind === 'blob' ? attachment.docId : undefined,
+      );
       for (const id of collectionIds)
         doc.setSourceMembership(source.id, id, true);
       for (const userId of readBy ?? [])

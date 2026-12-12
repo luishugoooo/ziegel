@@ -1,24 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   type AttachmentKind,
   attachmentExtensionForKind,
   authorSortKey,
   type Collection,
-  createSourceNoteTemplate,
   detectDuplicateOrPreprint,
   firstAuthorKey,
   generateCitekey,
-  type HighlightInsertionOrder,
   isBookCompatibleIsbnMatch,
   isValidCitekey,
   normalizeTitle,
   type ProjectData,
   type SourceHighlight,
   type SourceItem,
-  shouldSyncHighlightToNote,
   sourceIdentifiers,
-  upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 import type { BulkImportDuplicatePolicy } from '../../shared/ipc';
 import type { ProjectMutationPayload } from '../project-events';
@@ -320,7 +316,7 @@ export interface BulkImportSourceInput {
       page?: number;
     }>;
   }>;
-  /** Additional markdown sections (e.g. converted Zotero child notes) to append to the linked note. */
+  /** Additional markdown sections (e.g. converted Zotero child notes) to import as ordinary notes. */
   childNoteSections?: Array<{
     stableKey?: string;
     title?: string;
@@ -420,62 +416,6 @@ function formatFallbackQuotesMarkdown(
   return blocks.join('\n\n');
 }
 
-function appendSectionsToLinkedNote(
-  existingMarkdown: string,
-  source: SourceItem,
-  newHighlights: SourceHighlight[],
-  fallbackQuotes: Array<{ text?: string; comment?: string; page?: number }>,
-  childNotes: Array<{ stableKey?: string; title?: string; markdown: string }>,
-  insertionOrder: HighlightInsertionOrder | undefined,
-): string | undefined {
-  const syncableHighlights = newHighlights.filter((highlight) =>
-    shouldSyncHighlightToNote(highlight),
-  );
-  const nonEmptyChildNotes = childNotes.filter((note) => note.markdown.trim());
-  if (
-    !syncableHighlights.length &&
-    !fallbackQuotes.length &&
-    !nonEmptyChildNotes.length
-  ) {
-    return undefined;
-  }
-  let content = existingMarkdown || createSourceNoteTemplate(source);
-  for (const highlight of syncableHighlights) {
-    content = upsertHighlightInMarkdown(content, source, highlight, {
-      insertionOrder,
-    });
-  }
-  const extraParts: string[] = [];
-  const fallbackMd = formatFallbackQuotesMarkdown(fallbackQuotes);
-  if (fallbackMd && !content.includes(fallbackMd)) {
-    extraParts.push(fallbackMd);
-  }
-  for (const note of nonEmptyChildNotes) {
-    const trimmed = note.markdown.trim();
-    if (!trimmed) continue;
-    const marker = note.stableKey
-      ? stableNoteMarker(note.stableKey)
-      : undefined;
-    if (marker && content.includes(marker)) continue;
-    if (!marker && content.includes(trimmed)) continue;
-    const body =
-      note.title?.trim() && !trimmed.startsWith('#')
-        ? `### ${note.title.trim()}\n\n${trimmed}`
-        : trimmed;
-    extraParts.push(marker ? `${marker}\n${body}` : body);
-  }
-  if (extraParts.length) {
-    const needsNotesHeading = !/^##\s+Notes\b/im.test(content);
-    const separator = content.endsWith('\n\n')
-      ? ''
-      : content.endsWith('\n')
-        ? '\n'
-        : '\n\n';
-    content += `${separator}${needsNotesHeading ? '## Notes\n\n' : ''}${extraParts.join('\n\n')}\n`;
-  }
-  return content;
-}
-
 export type BulkImportOptions = {
   /** When true, requires `projectId` to remain the active project through commit and enforces Sync writability. */
   requireActive?: boolean;
@@ -492,7 +432,6 @@ interface ImportContext {
   resolveTarget(id: string, requireActive: boolean): Promise<OpenProject>;
   assertWritable(project: OpenProject): void;
   isActive(project: OpenProject): boolean;
-  getInsertionOrder?: () => Promise<HighlightInsertionOrder | undefined>;
   commit(
     project: OpenProject,
     draft: ProjectDraft,
@@ -634,18 +573,12 @@ export async function bulkImportIntoProject(
         throw new Error('The import project moved during staging.');
       context.assertWritable(target);
       const isActiveTarget = context.isActive(target);
-      const insertionOrder = await context.getInsertionOrder?.();
 
       const draft = new ProjectDraft(target);
       const { data } = draft;
       const files: FileChange[] = [];
       const usedPathsLower = new Set<string>();
       for (const existing of data.sources) {
-        if (existing.notePath) {
-          usedPathsLower.add(
-            join(target.path, ...existing.notePath.split('/')).toLowerCase(),
-          );
-        }
         if (existing.attachment?.path) {
           usedPathsLower.add(
             join(
@@ -666,38 +599,7 @@ export async function bulkImportIntoProject(
       const writtenNotes: Array<{
         path: string;
         content: string;
-        created: boolean;
       }> = [];
-      const stagedNoteContents = new Map<string, string>();
-      const writtenNoteIndex = new Map<string, number>();
-      const fileWriteIndex = new Map<string, number>();
-      const recordNoteWrite = (
-        notePath: string,
-        absolutePath: string,
-        content: string,
-        created: boolean,
-      ) => {
-        stagedNoteContents.set(notePath, content);
-        const fileIdx = fileWriteIndex.get(absolutePath);
-        if (fileIdx !== undefined) {
-          files[fileIdx] = { path: absolutePath, content };
-        } else {
-          fileWriteIndex.set(absolutePath, files.length);
-          files.push({ path: absolutePath, content });
-        }
-        const noteIdx = writtenNoteIndex.get(notePath);
-        if (noteIdx !== undefined) {
-          const prev = writtenNotes[noteIdx];
-          writtenNotes[noteIdx] = {
-            path: notePath,
-            content,
-            created: prev.created || created,
-          };
-        } else {
-          writtenNoteIndex.set(notePath, writtenNotes.length);
-          writtenNotes.push({ path: notePath, content, created });
-        }
-      };
       const pdfSourcesToIndex: string[] = [];
 
       let importedSources = 0;
@@ -801,52 +703,30 @@ export async function bulkImportIntoProject(
         if (stagedAtt.kind === 'pdf') pdfSourcesToIndex.push(source.id);
       };
 
-      const syncLinkedNote = async (
+      // Preserve imported writing and passages that could not be anchored.
+      // Anchored highlights already live on the source.
+      const importedNotes = [...(batch.standaloneNotes ?? [])];
+      function collectNotes(
         source: SourceItem,
-        newHighlights: SourceHighlight[],
-        fallbackQuotes: FallbackQuote[],
-        childNotes: NonNullable<BulkImportSourceInput['childNoteSections']>,
-      ): Promise<boolean> => {
-        const existingNotePath = source.notePath;
-        const currentNote = existingNotePath
-          ? ((stagedNoteContents.has(existingNotePath)
-              ? stagedNoteContents.get(existingNotePath)
-              : await readIfPresent(
-                  await projectPath(target.path, existingNotePath, 'notes'),
-                )) ?? '')
-          : '';
-        const updatedNote = appendSectionsToLinkedNote(
-          currentNote,
-          source,
-          newHighlights,
-          fallbackQuotes,
-          childNotes,
-          insertionOrder,
-        );
-        if (updatedNote === undefined || updatedNote === currentNote)
-          return false;
-        const created = !existingNotePath;
-        const noteDest = existingNotePath
-          ? {
-              path: existingNotePath,
-              absolute: await projectPath(
-                target.path,
-                existingNotePath,
-                'notes',
-              ),
-            }
-          : await availableCaseInsensitiveCopyPath(
-              target.path,
-              `notes/${safeFilenameStem(source.citekey, source.id.slice(0, 8))}.md`,
-              'notes',
-              usedPathsLower,
-              source.id.slice(0, 8),
-            );
-        source.notePath = noteDest.path;
-        recordNoteWrite(noteDest.path, noteDest.absolute, updatedNote, created);
-        if (created) notesImported++;
-        return true;
-      };
+        quotes: FallbackQuote[],
+        item: BulkImportSourceInput,
+      ) {
+        const children = [...(item.childNoteSections ?? [])];
+        const fallback = formatFallbackQuotesMarkdown(quotes);
+        if (fallback)
+          children.push({ title: source.title, markdown: fallback });
+        for (const child of children) {
+          const body = child.markdown.trim();
+          if (!body) continue;
+          importedNotes.push({
+            title: child.title?.trim() || source.title,
+            stableKey:
+              child.stableKey ??
+              createHash('sha256').update(source.id).update(body).digest('hex'),
+            markdown: `${body}\n\n[@${source.citekey}]`,
+          });
+        }
+      }
 
       // 2. Apply prepared sources
       let anySourceChanged = false;
@@ -935,7 +815,6 @@ export async function bulkImportIntoProject(
             changed = true;
           }
 
-          const newHighlights: SourceHighlight[] = [];
           const attachmentMatches = Boolean(
             stagedAtt && existingMatch.attachment?.sha256 === stagedAtt.sha256,
           );
@@ -955,7 +834,6 @@ export async function bulkImportIntoProject(
                 validateHighlight(remapped, existingMatch);
                 existingMatch.highlights.push(remapped);
                 existingKeys.add(key);
-                newHighlights.push(remapped);
                 highlightsImported++;
                 changed = true;
               }
@@ -972,17 +850,7 @@ export async function bulkImportIntoProject(
             }
           }
 
-          if (
-            await syncLinkedNote(
-              existingMatch,
-              newHighlights,
-              fallbackQuotes,
-              item.childNoteSections ?? [],
-            )
-          ) {
-            changed = true;
-          }
-
+          collectNotes(existingMatch, fallbackQuotes, item);
           if (changed || canonicalJson(existingMatch) !== beforeJson) {
             existingMatch.updatedAt = now();
             validateSource(data, existingMatch);
@@ -1027,13 +895,7 @@ export async function bulkImportIntoProject(
           }
         }
 
-        await syncLinkedNote(
-          source,
-          source.highlights,
-          fallbackQuotes,
-          item.childNoteSections ?? [],
-        );
-
+        collectNotes(source, fallbackQuotes, item);
         validateSource(data, source);
         if (item.originKey) {
           source.importOrigins = [item.originKey];
@@ -1045,10 +907,10 @@ export async function bulkImportIntoProject(
         importedSources++;
       }
 
-      const existingStandaloneMarkers = new Set<string>();
+      const importedKeys = new Set<string>();
       if (
         policy !== 'keep-both' &&
-        (batch.standaloneNotes?.some((n) => Boolean(n.stableKey)) ?? false)
+        importedNotes.some((n) => Boolean(n.stableKey))
       ) {
         for (const notePath of await listFiles(target.path)) {
           const text = await readIfPresent(
@@ -1058,28 +920,24 @@ export async function bulkImportIntoProject(
           for (const match of text.matchAll(
             /<!-- ziegel:import:([^\s>]+) -->/g,
           )) {
-            existingStandaloneMarkers.add(match[1]);
+            importedKeys.add(match[1]);
           }
         }
       }
 
-      // 3. Write standalone notes (skipping already-imported stableKey notes unless keep-both)
-      for (const note of batch.standaloneNotes ?? []) {
+      // 3. Write notes (skipping already-imported stableKey notes unless keep-both)
+      for (const note of importedNotes) {
         checkCancelled();
         options?.onProgress?.({
           current: ++completedSteps,
-          total: totalSteps,
+          total: preparedSources.length + importedNotes.length,
           label: note.title,
         });
         const body = note.markdown.trim();
         if (!body) continue;
 
         const cleanKey = note.stableKey?.replace(/[^\w:.-]/g, '_');
-        if (
-          policy !== 'keep-both' &&
-          cleanKey &&
-          existingStandaloneMarkers.has(cleanKey)
-        ) {
+        if (policy !== 'keep-both' && cleanKey && importedKeys.has(cleanKey)) {
           continue;
         }
 
@@ -1101,8 +959,9 @@ export async function bulkImportIntoProject(
           usedPathsLower,
           randomUUID().slice(0, 8),
         );
-        if (cleanKey) existingStandaloneMarkers.add(cleanKey);
-        recordNoteWrite(noteDest.path, noteDest.absolute, content, true);
+        if (cleanKey) importedKeys.add(cleanKey);
+        files.push({ path: noteDest.absolute, content });
+        writtenNotes.push({ path: noteDest.path, content });
         notesImported++;
       }
 

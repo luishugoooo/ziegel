@@ -69,7 +69,6 @@ function sameNoteLinkMetadata(
       a.path !== b.path ||
       a.title !== b.title ||
       a.linkId !== b.linkId ||
-      a.sourceId !== b.sourceId ||
       a.collectionIds.length !== b.collectionIds.length ||
       a.collectionIds.some((id, idx) => id !== b.collectionIds[idx]) ||
       !sameNoteLinks(a.links, b.links)
@@ -218,13 +217,6 @@ export class ProjectStore {
   sourcesByCitekey = $derived(
     new Map(this.sources.map((source) => [source.citekey, source])),
   );
-  sourcesByNotePath = $derived.by(() => {
-    const map = new Map<string, SourceItem>();
-    for (const source of this.sources) {
-      if (source.notePath) map.set(source.notePath, source);
-    }
-    return map;
-  });
   notesByPath = $derived(new Map(this.notes.map((note) => [note.path, note])));
 
   noteLinks = $derived(createNoteLinkIndex(this.linkNotes));
@@ -238,9 +230,6 @@ export class ProjectStore {
     const noteCollections = new Map(
       this.noteCollections.map(({ id, name }) => [id, name]),
     );
-    const sourceKeys = new Map(
-      this.citationSources.map(({ id, citekey }) => [id, citekey]),
-    );
     const titleCounts = new Map<string, number>();
     for (const { title } of notes) {
       const key = noteTitleKey(title);
@@ -248,12 +237,10 @@ export class ProjectStore {
     }
     return notes
       .map((note) => {
-        const grouping = note.sourceId
-          ? sourceKeys.get(note.sourceId)
-          : note.collectionIds
-              .map((id) => noteCollections.get(id))
-              .filter(Boolean)
-              .join(', ');
+        const grouping = note.collectionIds
+          .map((id) => noteCollections.get(id))
+          .filter(Boolean)
+          .join(', ');
         const duplicate = (titleCounts.get(noteTitleKey(note.title)) ?? 0) > 1;
         const detail =
           duplicate || !grouping

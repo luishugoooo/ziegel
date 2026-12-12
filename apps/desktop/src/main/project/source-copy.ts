@@ -1,30 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { posix } from 'node:path';
 import {
   attachmentExtensionForKind,
-  buildSourceLink,
   detectDuplicateOrPreprint,
-  formatHighlightEmbed,
-  parseZiegelUrl,
-  removeHighlightFromMarkdown,
   type SourceItem,
-  scanHighlightEmbeds,
-  syncSourceNoteMetadata,
 } from '@ziegel/shared';
 import type {
   CopySourcesFromProjectInput,
   CopySourcesFromProjectResult,
   SkippedCopySource,
 } from '../../shared/ipc';
-import { noteIdentityHeader } from '../../shared/note-links';
 import { copySourceEmbeddingShard } from '../embedding-cache';
-import {
-  type FileChange,
-  fileInfo,
-  isMissing,
-  projectPath,
-} from '../project-files';
+import { type FileChange, fileInfo, projectPath } from '../project-files';
 import { stageAttachment } from './attachment-store';
 import {
   findById,
@@ -39,7 +27,6 @@ import { availableCitekey, sourceFields } from './source-service';
 async function availableCopyPath(
   root: string,
   path: string,
-  kind: 'sources' | 'notes' | 'assets',
   used: Set<string>,
   suffix: string,
 ) {
@@ -50,84 +37,11 @@ async function availableCopyPath(
       attempt === 0
         ? path
         : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await projectPath(root, candidate, kind);
+    const absolute = await projectPath(root, candidate, 'sources');
     if (used.has(absolute) || (await fileInfo(absolute))) continue;
     used.add(absolute);
     return { path: candidate, absolute };
   }
-}
-
-async function copyNoteAssets(
-  content: string,
-  fromRoot: string,
-  fromNote: string,
-  toRoot: string,
-  toNote: string,
-  files: FileChange[],
-  usedPaths: Set<string>,
-  copiedAssetPaths?: string[],
-) {
-  const images =
-    /(!?\[[^\]\r\n]*\]\(\s*)(?:<([^<>\r\n]+)>|([^\s<>()]+))(?=\s|\))|(<img\b[^>]*?\s+src\s*=\s*)(["'])([^"']+)\5/gi;
-  const replacements = new Map<string, string>();
-  const assets = new Map<string, string>();
-  for (const match of content.matchAll(images)) {
-    const target = match[2] ?? match[3] ?? match[6];
-    if (replacements.has(target) || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(target))
-      continue;
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(target);
-    } catch {
-      continue;
-    }
-    const path = decoded.startsWith('notes/assets/')
-      ? posix.normalize(decoded)
-      : posix.join(posix.dirname(fromNote), decoded);
-    if (!/^notes\/assets\/[^/]+\.png$/i.test(path)) continue;
-    let copied = assets.get(path);
-    if (!copied) {
-      const absolute = await projectPath(fromRoot, path, 'assets');
-      const bytes = await readFile(absolute).catch((error) => {
-        if (!isMissing(error)) throw error;
-      });
-      if (!bytes) continue;
-      const destination = await availableCopyPath(
-        toRoot,
-        path,
-        'assets',
-        usedPaths,
-        randomUUID().slice(0, 8),
-      );
-      files.push({ path: destination.absolute, content: bytes });
-      copied = destination.path;
-      assets.set(path, copied);
-      copiedAssetPaths?.push(copied);
-    }
-    replacements.set(
-      target,
-      posix
-        .relative(posix.dirname(toNote), copied)
-        .split('/')
-        .map((part) =>
-          encodeURIComponent(part).replace(
-            /[()']/g,
-            (char) => `%${char.charCodeAt(0).toString(16)}`,
-          ),
-        )
-        .join('/'),
-    );
-  }
-  return content.replace(
-    images,
-    (image, markdown, angleHref, href, html, quote, src) => {
-      const replacement = replacements.get(angleHref ?? href ?? src);
-      if (!replacement) return image;
-      return markdown
-        ? `${markdown}${angleHref ? `<${replacement}>` : replacement}`
-        : `${html}${quote}${replacement}${quote}`;
-    },
-  );
 }
 
 export function copySourcesFromProject(
@@ -146,7 +60,6 @@ export function copySourcesFromProject(
     const fromProject = await options.resolve(input.fromProjectId);
     const { targetCollectionId } = input;
     const includeHighlights = input.includeHighlights ?? true;
-    const includeNote = input.includeNote ?? true;
     const forceDuplicate = input.forceDuplicate ?? false;
     const draft = new ProjectDraft(destination);
     const { data } = draft;
@@ -154,11 +67,6 @@ export function copySourcesFromProject(
       findById(data.collections, targetCollectionId, 'Collection');
     const files: FileChange[] = [];
     const stagedPaths: string[] = [];
-    const copiedNotes: Array<{
-      path: string;
-      content: string;
-      assetPaths: string[];
-    }> = [];
     const copiedPdfSourceIdsWithoutCache: string[] = [];
     const copied: SourceItem[] = [];
     const skipped: SkippedCopySource[] = [];
@@ -171,11 +79,6 @@ export function copySourcesFromProject(
             existing.attachment.path,
             'sources',
           ),
-        );
-      }
-      if (existing.notePath) {
-        usedPaths.add(
-          await projectPath(destination.path, existing.notePath, 'notes'),
         );
       }
     }
@@ -248,7 +151,6 @@ export function copySourcesFromProject(
           const target = await availableCopyPath(
             destination.path,
             `sources/${source.citekey}${ext}`,
-            'sources',
             usedPaths,
             source.id,
           );
@@ -321,7 +223,6 @@ export function copySourcesFromProject(
             : undefined,
           source.id,
         ).catch(() => false);
-        const highlightIds = new Map<string, string>();
         if (includeHighlights) {
           const remappedSnapshotHash =
             originalAttachment?.kind === 'snapshot' &&
@@ -332,7 +233,6 @@ export function copySourcesFromProject(
               : undefined;
           source.highlights = original.highlights.map((highlight) => {
             const id = randomUUID();
-            highlightIds.set(highlight.id, id);
             return {
               ...structuredClone(highlight),
               id,
@@ -345,68 +245,6 @@ export function copySourcesFromProject(
           });
         }
 
-        if (includeNote && original.notePath) {
-          const originalNote = await readIfPresent(
-            await projectPath(fromProject.path, original.notePath, 'notes'),
-          );
-          if (originalNote !== undefined) {
-            const target = await availableCopyPath(
-              destination.path,
-              `notes/${source.citekey}.md`,
-              'notes',
-              usedPaths,
-              source.id.slice(0, 8),
-            );
-            let content = syncSourceNoteMetadata(
-              originalNote.slice(noteIdentityHeader(originalNote).length),
-              original,
-              source,
-            );
-            const originalIds = new Set(
-              original.highlights.map(({ id }) => id),
-            );
-            for (const embed of scanHighlightEmbeds(content).reverse()) {
-              if (!originalIds.has(embed.id)) continue;
-              const replacement = highlightIds.get(embed.id);
-              content = replacement
-                ? content.slice(0, embed.start) +
-                  formatHighlightEmbed(replacement) +
-                  content.slice(embed.end)
-                : removeHighlightFromMarkdown(content, embed.id);
-            }
-            content = content.replace(
-              /ziegel:\/\/source\/[^\s<>"')]+/gi,
-              (link) => {
-                const parsed = parseZiegelUrl(link);
-                if (parsed?.sourceId !== original.id) return link;
-                return buildSourceLink(source.id, {
-                  projectId: parsed.projectId
-                    ? destination.data.meta.id
-                    : undefined,
-                  page: parsed.page,
-                  highlightId: parsed.highlightId
-                    ? highlightIds.get(parsed.highlightId)
-                    : undefined,
-                });
-              },
-            );
-            const assetPaths: string[] = [];
-            content = await copyNoteAssets(
-              content,
-              fromProject.path,
-              original.notePath,
-              destination.path,
-              target.path,
-              files,
-              usedPaths,
-              assetPaths,
-            );
-            source.notePath = target.path;
-            files.push({ path: target.absolute, content });
-            copiedNotes.push({ path: target.path, content, assetPaths });
-          }
-        }
-
         draft.insert(source);
         if (
           source.attachment?.sha256 &&
@@ -417,36 +255,14 @@ export function copySourcesFromProject(
         copied.push(structuredClone(source));
       }
       if (copied.length) {
-        const copiedNoteMap = new Map(
-          copiedNotes.map((note) => [note.path, note]),
-        );
         await commands.commit(destination, draft, files, {
           updatedPdfHashes,
-          mutations: copied.map((source) => {
-            const note = source.notePath
-              ? copiedNoteMap.get(source.notePath)
-              : undefined;
-            return {
-              type: 'source:upserted',
-              source: structuredClone(source),
-              attachmentChanged: Boolean(source.attachment),
-              ...(note
-                ? {
-                    noteUpdated: {
-                      path: note.path,
-                      content: note.content,
-                      created: true,
-                      ...(note.assetPaths.length
-                        ? { assetPaths: [...note.assetPaths] }
-                        : {}),
-                    },
-                  }
-                : {}),
-            };
-          }),
+          mutations: copied.map((source) => ({
+            type: 'source:upserted',
+            source,
+            attachmentChanged: Boolean(source.attachment),
+          })),
         });
-        for (const note of copiedNotes)
-          commands.notifyNote(destination, note.path, note.content);
         for (const sourceId of copiedPdfSourceIdsWithoutCache)
           options.pdfAttached(destination.data.meta.id, sourceId);
       }

@@ -1,6 +1,6 @@
 import type { Collection, NoteSummary } from '@ziegel/shared';
 
-/** Standalone notes explicitly assigned to a note collection. */
+/** Notes explicitly assigned to a note collection. */
 export function notesInCollection(
   notes: NoteSummary[],
   collectionId: string,
@@ -8,7 +8,7 @@ export function notesInCollection(
   return notes.filter((note) => note.collectionIds.includes(collectionId));
 }
 
-/** Standalone notes not belonging to any existing note collection. */
+/** Notes not belonging to any existing note collection. */
 export function unfiledNotes(
   notes: NoteSummary[],
   noteCollections: Collection[],

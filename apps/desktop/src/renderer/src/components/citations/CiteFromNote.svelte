@@ -112,12 +112,6 @@
     }
     if (tab === 'Notes') {
       for (const note of notes) {
-        if (
-          scoped &&
-          note.sourceId !== scoped &&
-          note.path !== selectedSource?.notePath
-        )
-          continue;
         if (query && !`${note.title} ${note.name}`.toLowerCase().includes(query))
           continue;
         results.push({
@@ -287,17 +281,7 @@
   $effect(() => {
     scoped = source?.id;
     reader = undefined;
-    if (!allowNotesTab) {
-      tab = 'Highlights';
-      return;
-    }
-    if (source) {
-      const hasHighlights = source.highlights.some((h) => h.text.trim());
-      const hasNote = notes.some(
-        (note) => note.sourceId === source.id || note.path === source.notePath,
-      );
-      tab = !hasHighlights && hasNote ? 'Notes' : 'Highlights';
-    }
+    tab = 'Highlights';
   });
   $effect(() => { input?.focus(); });
   $effect(() => {
@@ -409,7 +393,7 @@
     {#if allowNotesTab}
       <div class="flex shrink-0 gap-0.5 rounded-md bg-muted p-0.5" role="group" aria-label="Content">
         {#each (['Highlights', 'Notes'] as const) as choice (choice)}
-          <button type="button" class="h-5 rounded-sm px-1.5 aria-pressed:bg-popover aria-pressed:text-foreground text-muted-foreground hover:text-foreground" aria-pressed={tab === choice} onclick={() => { tab = choice; reader = undefined; reset(); }}>
+          <button type="button" class="h-5 rounded-sm px-1.5 aria-pressed:bg-popover aria-pressed:text-foreground text-muted-foreground hover:text-foreground" aria-pressed={tab === choice} onclick={() => { tab = choice; if (choice === 'Notes') scoped = undefined; reader = undefined; reset(); }}>
             {choice}
           </button>
         {/each}

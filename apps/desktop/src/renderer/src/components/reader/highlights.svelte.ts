@@ -30,7 +30,6 @@ export function createHighlightController(options: {
   isCurrent: (highlight: SourceHighlight) => boolean;
   clearSelection: () => void;
   focusContent: () => void;
-  onCreated?: (highlight: SourceHighlight) => void;
   notify: (message: string) => void;
 }) {
   let edits = $state.raw(new Map<string, SourceHighlight | null>());
@@ -199,7 +198,6 @@ export function createHighlightController(options: {
           options.focusContent();
         show(after, current.anchor);
       }
-      if (!before) options.onCreated?.(after);
     } catch {
       options.notify('Could not save the highlight.');
     } finally {
@@ -225,7 +223,6 @@ export function createHighlightController(options: {
       if (!stillCurrent(generation, sourceId, input.attachmentSha256)) return;
       applyEdit(after.id, after, id);
       record({ after });
-      options.onCreated?.(after);
     } catch {
       const next = new Map(edits);
       next.delete(id);

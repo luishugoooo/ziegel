@@ -24,11 +24,9 @@ import {
   type ReplicaCommit,
   type ReplicaCursor,
   readTextRevision,
-  removeHighlightInTextDoc,
   resolveCitekeyCollisions,
   restoreTextRevision,
   sourceFilePath,
-  spliceHighlightInTextDoc,
   TextCrdtDoc,
   validateOutboxEntry,
 } from '@ziegel/sync-core';
@@ -168,11 +166,7 @@ function parseProject(
 
 function parseSource(contents: string, path: string): SourceItem {
   const source = JSON.parse(contents) as SourceItem;
-  if (
-    !isSyncSource(source) ||
-    sourceFilePath(source.id) !== path ||
-    (source.notePath && syncFileKind(source.notePath) !== 'text')
-  ) {
+  if (!isSyncSource(source) || sourceFilePath(source.id) !== path) {
     throw new Error('Invalid source metadata');
   }
   return source;
@@ -1006,18 +1000,13 @@ export class LocalSyncSession {
       return readFile(file?.staged ?? absolute, 'utf8');
     };
 
-    const text = async (
-      path: string,
-      content: string,
-      edit?: (doc: TextCrdtDoc) => void,
-    ) => {
+    const text = async (path: string, content: string) => {
       const node = manifest.ensure(path, 'text');
       const doc = await this.text(node.docId, true);
       if (!doc) return;
       if (!versions.has(doc)) versions.set(doc, doc.versionVector());
       doc.markInitialized();
-      if (edit) edit(doc);
-      else applyTextDiffToLoroText(doc.text, content);
+      applyTextDiffToLoroText(doc.text, content);
       paths.add(path);
     };
     const asset = async (path: string) => {
@@ -1043,55 +1032,12 @@ export class LocalSyncSession {
         case 'note:written':
         case 'typst:fileWritten':
           await text(event.path, event.content);
-          if (event.type === 'note:written' && event.assetPath)
-            await asset(event.assetPath);
           if (event.type === 'note:written' && event.collectionIds)
             manifest.noteMemberships(
               event.path,
               previous.noteCollectionIds[event.path] ?? [],
               event.collectionIds,
             );
-          break;
-        case 'highlight:upserted':
-        case 'highlight:deleted': {
-          if (!event.notePath) break;
-          const existing = manifest.get(event.notePath)?.kind === 'text';
-          if (event.type === 'highlight:deleted') {
-            if (!existing) break;
-            await text(event.notePath, event.noteContent ?? '', (doc) => {
-              removeHighlightInTextDoc(doc, event.highlightId);
-            });
-            break;
-          }
-          if (event.noteContent === undefined) break;
-          const noteContent = event.noteContent;
-          const source = data.sources.find(
-            (item) => item.id === event.sourceId,
-          );
-          await text(
-            event.notePath,
-            noteContent,
-            (!event.noteCreated || existing) && source
-              ? (doc) => {
-                  if (event.noteCreated && doc.text.toString().length === 0) {
-                    applyTextDiffToLoroText(doc.text, noteContent);
-                  } else {
-                    spliceHighlightInTextDoc(doc, source, event.highlight, {
-                      onlyIfPresent: !event.created,
-                      insertionOrder: event.insertionOrder,
-                    });
-                  }
-                }
-              : undefined,
-          );
-          break;
-        }
-        case 'source:upserted':
-          if (event.noteUpdated) {
-            await text(event.noteUpdated.path, event.noteUpdated.content);
-            for (const path of event.noteUpdated.assetPaths ?? [])
-              await asset(path);
-          }
           break;
         case 'note:moved':
         case 'typst:entryMoved':
@@ -1166,8 +1112,6 @@ export class LocalSyncSession {
       diffProject(this.meta, manifest, oldProject, newProject);
       paths.add(PROJECT_FILE_PATH);
     }
-    // Moving a note carries its memberships with the document. A newly
-    // created linked note may arrive after its source's commit event.
     const sourceIds = new Set([
       ...command.deletedSourceIds,
       ...command.upsertedSources.map(({ id }) => id),
@@ -1191,7 +1135,6 @@ export class LocalSyncSession {
             await asset(attachment.path);
         }
         diffSource(this.meta, manifest, previous, source);
-        manifest.sourceLinks(source);
       }
       for (const file of command.files) {
         if (file.content !== undefined || file.staged) continue;
@@ -1199,14 +1142,6 @@ export class LocalSyncSession {
           .split(sep)
           .join('/');
         if (path.startsWith('sources/')) manifest.remove(path);
-        if (
-          path.startsWith('notes/') &&
-          mutations.some(
-            (event) =>
-              event.type === 'source:deleted' && event.removedNotePath === path,
-          )
-        )
-          manifest.remove(path);
       }
     }
     await this.recordTextPeerAuthors(versions);
@@ -1679,7 +1614,7 @@ export class LocalSyncSession {
     if (metaTouched) {
       const m = getManifest();
       for (const source of this.getProjection().project.sources)
-        m.sourceLinks(source);
+        m.sourceAttachment(source);
     }
     return ingested;
   }

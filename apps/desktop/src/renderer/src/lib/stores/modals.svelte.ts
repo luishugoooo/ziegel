@@ -1,4 +1,9 @@
-import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
+import type {
+  Collection,
+  NoteSummary,
+  SourceHighlight,
+  SourceItem,
+} from '@ziegel/shared';
 import type { ZoteroImportMode } from '../../../../shared/ipc';
 import type { AddMode } from '../../components/sources/AddSourceDialog.svelte';
 import { normalizeTypstFilePath } from '../../components/typst/typst-template';
@@ -32,13 +37,34 @@ interface Prompt {
   custom?: Action;
 }
 
+export type NoteDestination =
+  | { kind: 'source'; sourceId: string }
+  | { kind: 'highlight'; sourceId: string; highlightId: string }
+  | {
+      kind: 'figure';
+      sourceId: string;
+      page: number;
+      label: string;
+      caption?: string;
+      png: Uint8Array;
+    };
+
 class Modals {
+  noteDestination = $state.raw<NoteDestination>();
   surface = $state<Surface | null>(null);
   request = $state.raw<Prompt>();
   addMode = $state<AddMode>('identifier');
   sourceCollection = $state('');
   zoteroDefaultMode = $state<ZoteroImportMode>();
   typstTemplateFolder = $state('');
+
+  createNoteFromSource(sourceId: string) {
+    this.noteDestination = { kind: 'source', sourceId };
+  }
+
+  addHighlightToNote({ sourceId, id }: SourceHighlight) {
+    this.noteDestination = { kind: 'highlight', sourceId, highlightId: id };
+  }
 
   show(surface: Surface) {
     this.surface = surface;
@@ -68,6 +94,7 @@ class Modals {
     return Boolean(
       this.surface ||
         this.request ||
+        this.noteDestination ||
         document.querySelector('[role="dialog"][data-state="open"]'),
     );
   }
@@ -139,22 +166,16 @@ export function deleteSource(source: SourceItem) {
       const sources = workbench.project.snapshot?.project.sources ?? [];
       const current = sources.find(({ id }) => id === source.id) ?? source;
       const others = sources.filter(({ id }) => id !== current.id);
-      const note =
-        current.notePath &&
-        !others.some((item) => item.notePath === current.notePath);
       const attachment =
         current.attachment?.path &&
         !others.some(
           (item) => item.attachment?.path === current.attachment?.path,
         );
       const detail =
-        note && attachment
-          ? ' Its linked note and attached file will also be deleted.'
-          : note
-            ? ' Its linked note will also be deleted.'
-            : attachment
-              ? ' Its attached file will also be deleted.'
-              : '';
+        (attachment ? ' Its attached file will also be deleted.' : '') +
+        (current.highlights.length
+          ? ' Notes will keep their links, but these highlights will no longer be available.'
+          : '');
       return `Delete “${current.title}” from this project?${detail}`;
     },
     () => window.ziegel.sources.delete(source.id),

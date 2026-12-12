@@ -118,7 +118,6 @@
   let sourceQuery = $state('');
   let selectedIds = $state.raw(new Set<string>());
   let includeHighlights = $state(true);
-  let includeNote = $state(true);
   let includeDuplicates = $state(false);
   let destinationHashes = $derived(new Set(destinationSources.map(({ attachment }) => attachment?.sha256).filter(Boolean)));
   let sourceRows = $derived(
@@ -147,7 +146,7 @@
       busy = false;
       attach = true;
       preferredProjectId = sourceQuery = '';
-      includeHighlights = includeNote = true;
+      includeHighlights = true;
       includeDuplicates = false;
     }
   });
@@ -208,7 +207,6 @@
       fromProjectId: selectedProjectId,
       sourceIds: [...selectedIds],
       includeHighlights,
-      includeNote,
       targetCollectionId: collection || undefined,
       forceDuplicate: includeDuplicates,
     });
@@ -489,7 +487,6 @@
                             <span>{authorYear(source)}</span>
                             {#if source.attachment}<span>{attachmentLabel(source.attachment.kind)}</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
-                            {#if source.notePath}<span>Note</span>{/if}
                             {#if duplicate}<span class="text-ziegel-warning">Already in project</span>{/if}
                           </span>
                         </span>
@@ -502,7 +499,6 @@
               {/if}
               <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs">
                 <Checkbox label="Include highlights" bind:checked={includeHighlights} disabled={busy} />
-                <Checkbox label="Include linked note" bind:checked={includeNote} disabled={busy} />
                 <Checkbox label="Include duplicates" bind:checked={() => includeDuplicates, setIncludeDuplicates} disabled={busy} />
               </div>
             {/if}

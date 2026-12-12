@@ -14,7 +14,6 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import {
   generateBibtex,
-  type HighlightInsertionOrder,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
@@ -196,19 +195,13 @@ export class ProjectDraft {
 }
 
 export function normalizeNoteCollectionIds(
-  data: Pick<ProjectData, 'noteCollections' | 'noteCollectionIds' | 'sources'>,
+  data: Pick<ProjectData, 'noteCollections' | 'noteCollectionIds'>,
 ): Record<string, string[]> {
   const validNoteCollectionIds = new Set(
     data.noteCollections.map(({ id }) => id),
   );
-  const linkedPaths = new Set(
-    data.sources
-      .map((source) => source.notePath)
-      .filter((path): path is string => Boolean(path)),
-  );
   const normalized: Record<string, string[]> = {};
   for (const path of Object.keys(data.noteCollectionIds).sort()) {
-    if (linkedPaths.has(path)) continue;
     const ids = sortedUniqueIds(
       (data.noteCollectionIds[path] ?? []).filter((id) =>
         validNoteCollectionIds.has(id),
@@ -319,9 +312,6 @@ export interface ProjectCommands {
     options?: ProjectCommitOptions,
   ): Promise<void>;
   notifyNote(project: OpenProject, path: string, content: string | null): void;
-  highlightInsertionOrder():
-    | Promise<HighlightInsertionOrder | undefined>
-    | undefined;
   typstFilesCreated(project: OpenProject, paths: string[]): void;
   bumpSourceGeneration(projectId: string, sourceId: string): void;
 }
@@ -522,7 +512,6 @@ export class ProjectStore {
         noteCollectionIds: normalizeNoteCollectionIds({
           noteCollections: file.noteCollections,
           noteCollectionIds: file.noteCollectionIds,
-          sources,
         }),
         sources,
       },

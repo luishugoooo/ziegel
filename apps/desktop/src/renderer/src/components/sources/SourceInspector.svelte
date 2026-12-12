@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, Globe, LoaderCircle, NotebookText, Search } from 'lucide-svelte';
+  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, Globe, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -218,7 +219,7 @@
         {/if}
         <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach file…</Button>
       {/if}
-      <Button disabled={busy} onclick={() => void workbench.openLinkedNote(source.id, undefined, 'sibling')}><NotebookText size={14} strokeWidth={1.75} /> Open linked note</Button>
+      <Button disabled={busy} onclick={() => modals.createNoteFromSource(source.id)}><BookPlus size={14} strokeWidth={1.75} /> Create note from source…</Button>
     </div>
     {#if citedBy.length}
       <section aria-label="Cited by in this project" class="grid gap-1 border-t pt-2">

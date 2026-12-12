@@ -1,11 +1,6 @@
 import { attachmentLabel, type SourceItem } from '@ziegel/shared';
 import { startNativeFileDrag } from './native-drag';
-import {
-  deleteNote,
-  deleteSource,
-  mergeSource,
-  renameNote,
-} from './stores/modals.svelte';
+import { deleteSource, mergeSource, modals } from './stores/modals.svelte';
 import { errorMessage, workbench } from './stores/workbench.svelte';
 
 interface SourceAction {
@@ -21,9 +16,6 @@ export function sourceContextActions(
 ): SourceAction[] {
   const { layout, project, sources } = workbench;
   const attachment = source.attachment;
-  const note = source.notePath
-    ? project.notesByPath.get(source.notePath)
-    : undefined;
   const actions: SourceAction[] = [
     {
       label: attachment
@@ -37,15 +29,10 @@ export function sourceContextActions(
       action: () => layout.openTab({ kind: 'source', sourceId: source.id }),
     },
     {
-      label: 'Open linked note',
-      action: () => void workbench.openLinkedNote(source.id),
+      label: 'Create note from source…',
+      action: () => modals.createNoteFromSource(source.id),
     },
   ];
-  if (note)
-    actions.push({
-      label: 'Rename linked note…',
-      action: () => renameNote(note),
-    });
   if (sources.canMarkSourceRead) {
     const read = sources.isSourceRead(source);
     actions.push({
@@ -78,12 +65,6 @@ export function sourceContextActions(
       action: () => mergeSource(source, duplicate),
     });
   }
-  if (note)
-    actions.push({
-      label: 'Delete linked note…',
-      destructive: true,
-      action: () => deleteNote(note),
-    });
   actions.push({
     label: 'Delete source…',
     destructive: true,

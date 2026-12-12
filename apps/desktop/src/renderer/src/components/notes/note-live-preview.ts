@@ -652,7 +652,6 @@ function decorateBlocks(
     const label = highlight
       ? sourcePageLabel(
           undefined,
-          context.linkedSourceId,
           context.pageLabels,
           sourcesById?.get(highlight.sourceId),
           highlight,
@@ -682,7 +681,6 @@ function decorateBlocks(
           widget: new TableWidget(
             source,
             context.sources,
-            context.linkedSourceId,
             context.noteLinks,
             context.pageLabels,
             state.readOnly,
@@ -861,12 +859,7 @@ function decorateInline(
     if (!link || overlaps(blocks, from, to)) continue;
     ziegelLinks.push({ from, to });
     if (live) {
-      const label = pageLabel(
-        link,
-        context.sources,
-        context.linkedSourceId,
-        context.pageLabels,
-      );
+      const label = pageLabel(link, context.sources, context.pageLabels);
       addReplace(
         from,
         to,

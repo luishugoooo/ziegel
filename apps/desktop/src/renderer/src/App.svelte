@@ -1,6 +1,7 @@
 <script lang="ts">
   import { savePreferences } from './lib/storage';
   import { modals, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
+  import NoteDestinationDialog from './components/notes/NoteDestinationDialog.svelte';
   import ConfirmPromptDialog from './components/layout/ConfirmPromptDialog.svelte';
   import { Tooltip } from 'bits-ui';
   import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
@@ -519,8 +520,6 @@
                   sources={workbench.project.sources}
                   semanticIndex={workbench.semantic.semanticIndices[sourceId]}
                   citationGraph={workbench.semantic.citationGraph}
-                  linkedNoteOpen={Boolean(source.notePath && workbench.layout.isTabVisible({ kind: 'note', notePath: source.notePath }))}
-                  onOpenLinkedNote={(id, highlightId) => void workbench.openLinkedNote(id, highlightId, 'sibling')}
                   onOpenSourceInspector={(id) => workbench.layout.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourceReader={(id) => workbench.layout.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.sources.addReferenceSource(bib)}
@@ -535,7 +534,6 @@
                 {notePath}
                 sources={workbench.project.sources}
                 citationSources={workbench.project.citationSources}
-                linkedSource={workbench.project.sourcesByNotePath.get(notePath) ?? null}
                 onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
                 onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onAddSource={() => openAddSource('identifier')}
@@ -607,6 +605,11 @@
     initialTokenNonce={syncJoinNonce}
   />
   <FileHistoryDialog bind:open={() => modals.surface === 'history', (open) => modals.setOpen('history', open)} filePath={historyFilePath} />
+  {#if modals.noteDestination}
+    {#key modals.noteDestination}
+      <NoteDestinationDialog request={modals.noteDestination} />
+    {/key}
+  {/if}
   <ConfirmPromptDialog />
   <ToastStack />
 </Tooltip.Provider>

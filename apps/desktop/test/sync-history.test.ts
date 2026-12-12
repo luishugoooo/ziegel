@@ -266,7 +266,6 @@ describe('per-file edit history & restore (desktop main)', () => {
         authors: [{ kind: 'person', first: 'John', last: 'Brown' }],
         year: '1989',
       });
-      const { path: notePath } = await manager.ensureLinkedNote(source.id);
       const highlight = await manager.addHighlight(source.id, {
         attachmentSha256: source.attachment?.sha256 ?? '',
         anchor: {
@@ -278,7 +277,10 @@ describe('per-file edit history & restore (desktop main)', () => {
         text: 'Knowledge is situated.',
         annotation: 'Key thesis',
       });
-
+      const { path: notePath } = await manager.createNote(
+        'notes/ideas.md',
+        `![[hl:${highlight.id}]]\n`,
+      );
       const sourceJsonPath = join(
         projectDir,
         `.ziegel/sources/${source.id}.json`,
@@ -287,7 +289,7 @@ describe('per-file edit history & restore (desktop main)', () => {
 
       // Edit the note text via mirror with a later timestamp so it creates a distinct revision.
       const mirror = await sync.openMirror(notePath);
-      if (!mirror) throw new Error('Expected linked note mirror');
+      if (!mirror) throw new Error('Expected note mirror');
       const doc = new LoroDoc();
       doc.setPeerId(8001n);
       doc.setRecordTimestamp(true);

@@ -31,16 +31,13 @@
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
     citationGraph?: ProjectCitationGraph | null;
-    linkedNoteOpen?: boolean;
-    onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
     onOpenSourceReader?: (sourceId: string) => void;
     onAddReferenceSource?: (bibItem: NoscoBibItem) => Promise<SourceItem | null>;
-    onHighlightCreated?: (highlight: SourceHighlight) => void;
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, sources = [], semanticIndex, citationGraph, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onHighlightCreated, onNotify }: Props = $props();
+  let { source, sources = [], semanticIndex, citationGraph, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onNotify }: Props = $props();
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type Zoom = 'width' | 'page' | number;
@@ -128,7 +125,6 @@
     isCurrent: isCurrentHighlight,
     clearSelection: () => getSelection()?.removeAllRanges(),
     focusContent: () => scroll?.focus({ preventScroll: true }),
-    onCreated: (highlight) => onHighlightCreated?.(highlight),
     notify: (message) => onNotify ? onNotify(message, 'error') : workbench.project.notify(message, 'error'),
   });
   const highlights = $derived(controller.highlights);
@@ -149,7 +145,7 @@
         groups.set(number, group);
       }
     }
-    return new Map([...groups].sort(([a], [b]) => a - b));
+    return groups;
   });
 
   const activeIndex = $derived(semanticIndex);
@@ -1186,7 +1182,7 @@
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
   bind:mode bind:findOpen={() => findOpen, setFindOpen} bind:query {source} {controller}
-  {linkedNoteOpen} {onOpenLinkedNote} {onOpenSourceInspector} {tracking}
+  {onOpenSourceInspector} {tracking}
   findStatus={indexing ? 'Indexing…' : `${matchIndex + 1} / ${matches.length}`}
   keepHighlightOnPointerDown={(target) => Boolean(scroll?.contains(target))}
   findCount={matches.length} onFindStep={findNext} onFindInput={resetFindMatch}
@@ -1197,7 +1193,6 @@
     { label: 'Select whole words', icon: wholeWords ? Check : undefined, action: () => { wholeWords = !wholeWords; } },
     { label: 'Rotate clockwise', action: () => { rotation = (rotation + 90) % 360; changeZoom(zoom); } },
   ]}
-  annotations={[...[...byPage].flatMap(([page, entries]) => entries.filter((entry) => entry.anchor.page === page)), ...highlights.filter((highlight) => !isCurrentHighlight(highlight))]}
   annotationLocation={(highlight) => [
     highlight.author?.name,
     highlight.anchor.kind === 'pdf' ? `p. ${labelForPage(highlight.anchor.page)}` : undefined,

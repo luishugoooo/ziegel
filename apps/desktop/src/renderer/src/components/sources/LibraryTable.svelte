@@ -4,7 +4,7 @@
   import type { SourceItem } from '@ziegel/shared';
   import { untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
-  import { ArrowDown, ArrowUp, BookOpen, Globe, NotebookText, Pencil } from 'lucide-svelte';
+  import { ArrowDown, ArrowUp, BookOpen, Globe, Pencil } from 'lucide-svelte';
   import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
   import { formatAuthorName } from '@ziegel/shared';
   import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
@@ -142,7 +142,6 @@
                   <td>
                     <div class="flex items-center gap-0.5" data-row-actions>
                       <Button size="compact" title={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} aria-label={row.source.attachment ? `Open ${attachmentLabel(row.source.attachment.kind)}` : 'Open attachment'} disabled={!row.source.attachment?.path} onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: row.source.id })}>{#if row.source.attachment?.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if}</Button>
-                      <Button size="compact" title="Open linked note" aria-label="Open linked note" onclick={() => void workbench.openLinkedNote(row.source.id)}><NotebookText size={12} strokeWidth={1.75} /></Button>
                       <Button size="compact" title="Edit metadata" aria-label="Edit metadata" onclick={() => workbench.layout.openTab({ kind: 'source', sourceId: row.source.id })}><Pencil size={12} strokeWidth={1.75} /></Button>
                     </div>
                   </td>

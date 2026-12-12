@@ -81,7 +81,6 @@ async function createWorkspace(
     registryDir,
     getProjectsDir: async () =>
       (await settings.get()).projectsDir ?? projectsDir,
-    getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
     nosco,
     fetchImpl,
     onProjectChange(event) {
@@ -140,7 +139,6 @@ async function createWorkspace(
       },
     },
     semanticIndex: {
-      clipFigure: semanticIndex.clipFigure.bind(semanticIndex),
       getIndex: semanticIndex.getIndex.bind(semanticIndex),
       reindex: semanticIndex.reindex.bind(semanticIndex),
       getCitationGraph: semanticIndex.getCitationGraph.bind(semanticIndex),

@@ -15,13 +15,11 @@
 
   interface Props {
     source: SourceItem;
-    linkedNoteOpen?: boolean;
-    onOpenLinkedNote: (id: string, highlightId?: string) => void;
     onOpenSourceInspector: (id: string) => void;
     onShortcut?: (event: KeyboardEvent) => void;
   }
 
-  let { source, linkedNoteOpen = false, onOpenLinkedNote, onOpenSourceInspector, onShortcut }: Props = $props();
+  let { source, onOpenSourceInspector, onShortcut }: Props = $props();
   type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; position?: { x: number; y: number }; nonce: number };
 
   let shell: ReturnType<typeof ReaderShell> | undefined;
@@ -742,7 +740,7 @@
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
   bind:mode bind:findOpen bind:query {source} {controller}
-  {linkedNoteOpen} {onOpenLinkedNote} {onOpenSourceInspector} {onShortcut} {tracking}
+  {onOpenSourceInspector} {onShortcut} {tracking}
   findStatus={searching ? 'Searching…' : hits.length ? `${hitIndex + 1} / ${hits.length}` : query.trim() ? '0 / 0' : ''}
   findCount={hits.length} onFindStep={stepHit} focusContent={() => frame?.focus({ preventScroll: true })}
   options={source.url ? [{ label: 'Open original URL', action: () => openUrl(source.url!) }] : []}

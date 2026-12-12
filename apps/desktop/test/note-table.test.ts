@@ -468,30 +468,15 @@ describe('note-table inline rendering and CM6 commands', () => {
 
   it('tracks readOnly in TableWidget.eq()', () => {
     const source = '| A | B |\n| --- | --- |\n| 1 | 2 |';
-    const editable = new TableWidget(
-      source,
-      [],
-      undefined,
-      undefined,
-      undefined,
-      false,
-    );
+    const editable = new TableWidget(source, [], undefined, undefined, false);
     const editableCopy = new TableWidget(
       source,
       [],
       undefined,
       undefined,
-      undefined,
       false,
     );
-    const readOnly = new TableWidget(
-      source,
-      [],
-      undefined,
-      undefined,
-      undefined,
-      true,
-    );
+    const readOnly = new TableWidget(source, [], undefined, undefined, true);
     expect(editable.eq(editableCopy)).toBe(true);
     expect(editable.eq(readOnly)).toBe(false);
   });

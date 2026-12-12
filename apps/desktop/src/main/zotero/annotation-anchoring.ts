@@ -158,7 +158,7 @@ export function buildCollapsedTextIndex(
  * Anchor a quote string inside a pre-indexed canonical section text.
  * - Scans all occurrences without an arbitrary match cap when a hint offset is supplied.
  * - Returns `undefined` when multiple occurrences exist and no disambiguating hint is available,
- *   so callers can preserve the quote in the linked note instead of anchoring the wrong passage.
+ *   so callers can preserve the quote in an imported note instead of anchoring the wrong passage.
  */
 export function anchorTextQuoteFromIndex(
   index: CollapsedTextIndex,

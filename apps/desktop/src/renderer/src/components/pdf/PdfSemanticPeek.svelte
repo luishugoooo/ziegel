@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { modals } from '../../lib/stores/modals.svelte';
   import { formatTableAsMarkdown, formatTableAsTypst, type NoscoBBox, type NoscoBibItem, type NoscoFootnote, type SemanticPdfIndex, type SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, Copy, NotebookText } from 'lucide-svelte';
   import type { PDFPageProxy } from 'pdfjs-dist';
@@ -123,16 +124,17 @@
     if (!bbox || peekBusy) return;
     peekBusy = true;
     try {
+      const png = Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0));
       if (clip) {
-        await window.ziegel.semantic.clipFigure({ sourceId: source.id, pngBase64: image.base64,
-          page: bbox.page, label: visualLabel(visual), caption: visual.item.caption ?? undefined });
-      } else {
-        const blob = new Blob([Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0))], { type: 'image/png' });
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        modals.noteDestination = {kind:'figure', sourceId:source.id, png, page:bbox.page, label:visualLabel(visual), caption:visual.item.caption ?? undefined};
+        close();
+        return;
       }
-      onNotify?.(clip ? 'Clipped figure to note' : 'Copied image', 'success');
+      const blob = new Blob([png], { type: 'image/png' });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      onNotify?.('Copied image', 'success');
     } catch {
-      onNotify?.(clip ? 'Could not clip to the note.' : 'Could not copy the image.', 'error');
+      onNotify?.('Could not copy the image.', 'error');
     } finally {
       peekBusy = false;
     }
@@ -186,7 +188,7 @@
           <div class="mt-1 flex flex-wrap gap-0.5">
             {#if bbox}<button type="button" class="{paneButton} flex items-center gap-1" onclick={() => onJump(bbox)}><ArrowUpRight size={12} />Jump to p. {labelForPage(bbox.page)}</button>{/if}
             <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, false)}><Copy size={12} />Copy image</button>
-            <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Clip to note</button>
+            <button type="button" class="{paneButton} flex items-center gap-1" disabled={peekBusy} onclick={() => captureVisual(visual, image, true)}><NotebookText size={12} />Add to note…</button>
           </div>
         {:catch}
           <p class="py-2 text-xs text-muted-foreground">Preview unavailable.</p>

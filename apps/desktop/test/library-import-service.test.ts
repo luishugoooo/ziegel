@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -153,11 +153,11 @@ describe('LibraryImportService', () => {
       expect(perLib.totals.importedSources).toBe(3);
       expect(perLib.totals.attachmentsImported).toBe(3);
       expect(perLib.totals.highlightsImported).toBe(3); // PDF rect + PDF ink + snapshot highlight
-      expect(perLib.totals.notesImported).toBe(3); // 2 linked source notes + 1 standalone note
+      expect(perLib.totals.notesImported).toBe(2);
       expect(events.some((e) => e.stage === 'done')).toBe(true);
 
       // Verify active opened project (My Library) has citekey with colon preserved,
-      // safe filename, nested collections, linked note with highlight + child note, and standalone note.
+      // Anchored highlights live on the source. Written notes are separate files.
       const active = await pm.getActiveProject();
       expect(active?.project.meta.name).toBe('My Library');
       expect(active?.project.collections.map((c) => c.name)).toEqual([
@@ -170,30 +170,25 @@ describe('LibraryImportService', () => {
       expect(engine).toBeDefined();
       expect(engine?.attachment?.path).toBe('sources/lovelace_1843.pdf');
       expect(engine?.highlights).toHaveLength(2);
-      expect(engine?.notePath).toBeDefined();
-      const linkedNote = await readFile(
-        join(active?.path as string, engine?.notePath as string),
-        'utf8',
+      const imported = active?.notes.find((note) =>
+        note.path.toLowerCase().includes('bernoulli'),
       );
+      if (!imported) throw new Error('Missing imported child note');
+      const body = await pm.readNote(imported.path);
       const textHighlight = engine?.highlights.find((h) => h.text.trim());
       expect(textHighlight?.text).toContain(
         'Engine weaves algebraic patterns.',
       );
       expect(textHighlight?.annotation).toContain('Iconic quote');
-      expect(linkedNote).toContain(`![[hl:${textHighlight?.id}]]`);
-      expect(linkedNote).toContain('Bernoulli numbers');
-      // Freehand ink without text/comment stays out of linked note
-      expect(linkedNote.match(/!\[\[hl:[^\]]+\]\]/g)?.length).toBe(1);
-
-      // Standalone Zotero notes import unfiled (never assigned citation collections).
-      const standaloneNotes = active?.notes.filter((n) => !n.sourceId) ?? [];
-      expect(standaloneNotes).toHaveLength(1);
-      expect(standaloneNotes[0].collectionIds).toEqual([]);
+      expect(body).toContain('Bernoulli numbers');
+      expect(body).toContain('[@lovelace:1843]');
+      expect(body).not.toContain('![[hl:');
+      expect(active?.notes).toHaveLength(2);
+      expect(active?.notes.every((n) => !n.collectionIds.length)).toBe(true);
       expect(active?.project.noteCollectionIds).toEqual({});
-
-      // Verify user edits on linked note are NOT clobbered on `merge` re-import!
-      const userEditedNote = `${linkedNote}\nMy custom personal insight.\n`;
-      await pm.writeNote(engine?.notePath as string, userEditedNote);
+      // Re-import must preserve user edits.
+      const userEditedNote = `${body}\nMy custom personal insight.\n`;
+      await pm.writeNote(imported.path, userEditedNote);
 
       // 2. current-project re-import with `skip`
       const skipRes = await service.runZoteroImport({
@@ -222,11 +217,8 @@ describe('LibraryImportService', () => {
       );
       expect(mergedEngine?.tags).toContain('auto-noise');
       expect(mergedEngine?.highlights).toHaveLength(2); // no duplicate highlights!
-      const afterMergeNote = await readFile(
-        join(afterMerge?.path as string, mergedEngine?.notePath as string),
-        'utf8',
-      );
-      expect(afterMergeNote).toContain('My custom personal insight.');
+      expect(await pm.readNote(imported.path)).toBe(userEditedNote);
+      expect(afterMerge?.notes).toHaveLength(2);
 
       // 4. per-collection (top-level) mode
       const perColTop = await service.runZoteroImport({

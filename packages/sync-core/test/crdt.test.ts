@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test';
-import { formatHighlightEmbed } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
   attachmentKindForPath,
@@ -8,24 +7,19 @@ import {
   isSupportedAppSchema,
   MetaCrdtDoc,
   projectMetadata,
-  removeHighlightInTextDoc,
   resolveCitekeyCollisions,
-  spliceHighlightInTextDoc,
   TextCrdtDoc,
 } from '../src/index.js';
 import { highlight, project, source, time } from './data.js';
 
 test('two replicas converge on trees, memberships, highlights, names and deleted subtrees', () => {
-  const left = MetaCrdtDoc.bootstrap(
-    { ...project, sources: [source('a', { notePath: 'notes/Linked.md' })] },
-    [
-      { path: 'notes', docId: 'notes', kind: 'folder' },
-      { path: 'notes/Linked.md', docId: 'linked', kind: 'text' },
-      { path: 'notes/Standalone.md', docId: 'standalone', kind: 'text' },
-      { path: 'notes/archive', docId: 'archive', kind: 'folder' },
-      { path: 'notes/archive/child.md', docId: 'child', kind: 'text' },
-    ],
-  );
+  const left = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
+    { path: 'notes', docId: 'notes', kind: 'folder' },
+    { path: 'notes/Ideas.md', docId: 'ideasNote', kind: 'text' },
+    { path: 'notes/Draft.md', docId: 'draft', kind: 'text' },
+    { path: 'notes/archive', docId: 'archive', kind: 'folder' },
+    { path: 'notes/archive/child.md', docId: 'child', kind: 'text' },
+  ]);
   const node = (id: string) => {
     const match = left.manifest
       .nodes()
@@ -34,8 +28,8 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     return match.id;
   };
   const notes = node('notes');
-  const linked = node('linked');
-  const standalone = node('standalone');
+  const ideasNote = node('ideasNote');
+  const draft = node('draft');
   const archive = node('archive');
   const child = node('child');
   const papers = left.createCollection('collections', {
@@ -49,18 +43,18 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     papers,
   );
   left.setSourceMembership('a', 'papers', true);
-  left.setNoteMembership(linked, 'papers', true);
-  left.setNoteMembership(standalone, 'papers', true);
-  left.setNoteMembership(standalone, 'discarded', true);
+  left.setNoteMembership(ideasNote, 'papers', true);
+  left.setNoteMembership(draft, 'papers', true);
+  left.setNoteMembership(draft, 'discarded', true);
   const right = new MetaCrdtDoc();
   right.import(left.exportSnapshot());
   const common = left.versionVector();
   left.setSourceMembership('a', 'papers', false);
-  left.setNoteMembership(linked, 'papers', false);
+  left.setNoteMembership(ideasNote, 'papers', false);
   left.deleteCollection('collections', discarded);
   left.deleteManifestEntry(archive);
-  left.renameManifestEntry(linked, 'Renamed.md');
-  left.renameManifestEntry(standalone, 'StandaloneRenamed.md');
+  left.renameManifestEntry(ideasNote, 'Renamed.md');
+  left.renameManifestEntry(draft, 'DraftRenamed.md');
   left.createManifestEntry(
     { name: 'Same.md', docId: 'a-file', kind: 'text' },
     notes,
@@ -70,7 +64,7 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     notes,
   );
   right.setSourceMembership('a', 'papers', true);
-  right.setNoteMembership(linked, 'papers', true);
+  right.setNoteMembership(ideasNote, 'papers', true);
   right.renameManifestEntry(child, 'edited.md');
   right.createManifestEntry(
     { name: 'same.md', docId: 'b-file', kind: 'text' },
@@ -86,8 +80,8 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     { id: 'drafts', name: 'Drafts', createdAt: time },
     ideas,
   );
-  right.setNoteMembership(linked, 'ideas', true);
-  right.setNoteMembership(standalone, 'ideas', true);
+  right.setNoteMembership(ideasNote, 'ideas', true);
+  right.setNoteMembership(draft, 'ideas', true);
   right.setHighlight(highlight);
   const leftUpdate = left.exportUpdates(common);
   left.import(right.exportUpdates(common));
@@ -96,15 +90,15 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
   expect(projectMetadata(right)).toEqual(result);
   expect(result.entries.map((entry) => entry.path)).toEqual([
     'notes',
+    'notes/DraftRenamed.md',
     'notes/Renamed.md',
     'notes/Same.md',
-    'notes/StandaloneRenamed.md',
     'notes/same~b-file.md',
     'notes/same~b-file~2.md',
   ]);
-  // Linked notes and citation collection IDs are excluded from projected noteCollectionIds.
   expect(result.project.noteCollectionIds).toEqual({
-    'notes/StandaloneRenamed.md': ['ideas'],
+    'notes/Renamed.md': ['ideas'],
+    'notes/DraftRenamed.md': ['ideas'],
   });
   expect(result.project.collections.map((item) => item.id)).toEqual(['papers']);
   expect(result.project.noteCollections.map((item) => item.parentId)).toEqual([
@@ -112,13 +106,14 @@ test('two replicas converge on trees, memberships, highlights, names and deleted
     'ideas',
   ]);
   expect(result.project.sources[0]).toMatchObject({
-    notePath: 'notes/Renamed.md',
     collectionIds: ['papers'],
     highlights: [highlight],
   });
   left.setSourceMembership('a', 'papers', false);
-  left.setNoteMembership(standalone, 'ideas', false);
-  expect(projectMetadata(left).project.noteCollectionIds).toEqual({});
+  left.setNoteMembership(draft, 'ideas', false);
+  expect(projectMetadata(left).project.noteCollectionIds).toEqual({
+    'notes/Renamed.md': ['ideas'],
+  });
   expect(projectMetadata(left).project.sources[0].collectionIds).toEqual([]);
 });
 
@@ -163,7 +158,7 @@ test('remote paths and collisions are quarantined without blocking valid project
   doc.setSource(source('A'));
   doc.setSource(source('a'));
   doc.sources.set('../bad', {});
-  doc.setSource(source('safe', { notePath: 'notes/../private' }));
+  doc.setSource(source('safe'));
   const replica = new MetaCrdtDoc();
   replica.import(doc.exportSnapshot());
   const output = projectMetadata(replica);
@@ -175,37 +170,7 @@ test('remote paths and collisions are quarantined without blocking valid project
     '.ziegel/sources/A.json',
     '.ziegel/sources/safe.json',
   ]);
-  expect(output.project.sources[1].notePath).toBeUndefined();
-  expect(output.warnings).toHaveLength(badNames.length + 6);
-});
-
-test('highlight splicing preserves concurrent typing and uses the actual Markdown range', () => {
-  const left = new TextCrdtDoc('note');
-  const paper = source('a');
-  left.text.insert(0, '# 📓\n\n## Highlights\n\n## Other\n\nKeep me');
-  const right = new TextCrdtDoc('note');
-  right.import(left.exportSnapshot());
-  const base = left.versionVector();
-  spliceHighlightInTextDoc(left, paper, highlight);
-  right.text.insert(right.text.length, ' and my edit');
-  const delta = left.exportUpdates(base);
-  left.import(right.exportUpdates(base));
-  right.import(delta);
-  expect(left.text.toString()).toBe(right.text.toString());
-  expect(left.text.toString()).toContain(
-    `${formatHighlightEmbed(highlight.id)}\n\n## Other`,
-  );
-  expect(left.text.toString()).toEndWith('Keep me and my edit');
-  const beforeEdit = left.versionVector();
-  spliceHighlightInTextDoc(left, paper, {
-    ...highlight,
-    annotation: 'Updated',
-  });
-  expect(left.versionVector().compare(beforeEdit)).toBe(0);
-  removeHighlightInTextDoc(left, highlight.id);
-  expect(left.text.toString()).toBe(
-    '# 📓\n\n## Highlights\n\n## Other\n\nKeep me and my edit',
-  );
+  expect(output.warnings).toHaveLength(badNames.length + 5);
 });
 
 test('Myers ingestion preserves unchanged CRDT ranges across Unicode edits', () => {
@@ -424,8 +389,8 @@ test('source attachment references follow conflict suffixes and reject malformed
       source(id, {
         attachment: { kind: 'pdf', path: 'sources/fake.pdf', sha256: hash },
       }),
+      id !== 'unlinked' ? id : undefined,
     );
-    if (id !== 'unlinked') doc.setSourceDocuments(id, { attachmentDocId: id });
   }
   const projected = projectMetadata(doc);
   for (const source of projected.project.sources) {

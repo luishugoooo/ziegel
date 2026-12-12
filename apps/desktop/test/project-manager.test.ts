@@ -92,32 +92,7 @@ test('creates and reopens a portable project with collections, unique citekeys, 
   ).toMatchObject([{ id: source.id, collectionIds: [collection.id] }]);
 });
 
-test('opens a linked note before highlighting and preserves it on repeated opens', async () => {
-  const snapshot = await manager.createProject(root, 'Research');
-  const source = await manager.addSource({ title: 'Ziegel Study' });
-  const path = `notes/${source.citekey}.md`;
-  const [first, second] = await Promise.all([
-    manager.ensureLinkedNote(source.id),
-    manager.ensureLinkedNote(source.id),
-  ]);
-  expect(first).toEqual(second);
-  expect(first).toMatchObject({
-    path,
-    source: { id: source.id, notePath: path },
-  });
-  expect(noteEvents).toHaveLength(1);
-  expect(await manager.readNote(path)).toContain('# Ziegel Study');
-
-  await manager.writeNote(path, '# My notes\n');
-  const reopened = new ProjectManager({ registryDir });
-  expect(
-    (await reopened.openRecent(snapshot.project.meta.id)).notes,
-  ).toMatchObject([{ path, sourceId: source.id }]);
-  expect(await reopened.ensureLinkedNote(source.id)).toEqual(second);
-  expect(await reopened.readNote(path)).toBe('# My notes\n');
-});
-
-test('creates a linked note and syncs highlight edits while preserving prose', async () => {
+test('highlight lifecycle never writes Markdown, including on delete and restore', async () => {
   const snapshot = await manager.createProject(root, 'Research');
   const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
@@ -141,15 +116,10 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     text: 'A result worth keeping',
     color: 'amber',
   });
-  const original = await manager.readNote(relative);
-  expect(original).toContain(`![[hl:${highlight.id}]]`);
-  expect(original).not.toContain('A result worth keeping');
+  expect(await manager.listNotes()).toEqual([]);
+  const original = `# Notes\n\n![[hl:${highlight.id}]]\n`;
+  await manager.createNote(relative, original);
   expect((await manager.listNotes())[0].highlightIds).toEqual([highlight.id]);
-  expect((await manager.listNotes())[0]).toMatchObject({
-    path: relative,
-    sourceId: source.id,
-  });
-
   await manager.writeNote(
     relative,
     `${original}\n## Analysis\n\nMy own interpretation.\n`,
@@ -170,9 +140,9 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
 
   await manager.deleteHighlight(source.id, highlight.id);
   const final = await manager.readNote(relative);
-  expect(final).not.toContain('![[hl:');
+  expect(final).toBe(beforeEdit);
   expect(final).toContain('## Analysis\n\nMy own interpretation.');
-  expect(noteEvents.at(-1)).toMatchObject({ path: relative, content: final });
+  expect(noteEvents).toHaveLength(beforeEvents);
 
   const restored = await manager.addHighlight(source.id, annotated, {
     id: annotated.id,
@@ -236,7 +206,7 @@ test('reusing a deleted note path does not redirect an annotation link', async (
   ).toBeUndefined();
 });
 
-test('copies highlight embeds to the new source identity and keeps fenced examples literal', async () => {
+test('copying a source remaps highlights without bringing notes along', async () => {
   const project = await manager.createProject(root, 'Research');
   const localFilePath = join(scratch, 'copy.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
@@ -255,17 +225,13 @@ test('copies highlight embeds to the new source identity and keeps fenced exampl
     annotation: 'Note about the result',
     color: 'amber',
   });
-  const linked = await manager.ensureLinkedNote(source.id);
-  const example = `~~~markdown\n![[hl:${highlight.id}]]\n~~~\n`;
-  const body = await manager.readNote(linked.path);
-  await manager.writeNote(linked.path, `${body}\n${example}`);
+  await manager.createNote('notes/example.md', `![[hl:${highlight.id}]]`);
   await manager.createProject(join(scratch, 'copy-project'), 'Copy');
   const {
     copied: [copy],
   } = await manager.copySourcesFromProject({
     fromProjectId: project.project.meta.id,
     sourceIds: [source.id],
-    includeNote: true,
     includeHighlights: true,
   });
   expect(copy.highlights[0]).toMatchObject({
@@ -274,14 +240,10 @@ test('copies highlight embeds to the new source identity and keeps fenced exampl
     annotation: highlight.annotation,
   });
   expect(copy.highlights[0].id).not.toBe(highlight.id);
-  const note = await manager.readNote(copy.notePath ?? '');
-  expect(note).toContain(`![[hl:${copy.highlights[0].id}]]`);
-  expect(note).toEndWith(example);
-  expect(note).not.toContain('Quoted result');
-  expect((await manager.listNotes())[0].links ?? []).toEqual([]);
+  expect(await manager.listNotes()).toEqual([]);
 });
 
-test('persists freehand highlights quietly and syncs them to notes only when annotated', async () => {
+test('freehand highlights with and without comments stay on the source', async () => {
   await manager.createProject(root, 'Research');
   const localFilePath = join(scratch, 'sketch.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
@@ -290,7 +252,6 @@ test('persists freehand highlights quietly and syncs them to notes only when ann
     localFilePath,
   });
   const sha = source.attachment?.sha256 ?? '';
-  const relative = `notes/${source.citekey}.md`;
   const strokes = [
     {
       points: [
@@ -323,12 +284,9 @@ test('persists freehand highlights quietly and syncs them to notes only when ann
   expect(annotated.anchor.kind === 'pdf' && annotated.anchor.strokes).toEqual(
     strokes,
   );
-  const note = await manager.readNote(relative);
-  expect(note).toContain(`![[hl:${freehand.id}]]`);
-  expect(note).not.toContain('Key derivation step');
-
+  expect(await manager.listNotes()).toEqual([]);
   await manager.deleteHighlight(source.id, freehand.id);
-  expect(await manager.readNote(relative)).not.toContain(freehand.id);
+  expect(await manager.listNotes()).toEqual([]);
 
   await expect(
     manager.addHighlight(source.id, {
@@ -479,15 +437,10 @@ test('autosaves documents without touching metadata and caches note summaries by
   const sourceMetadata = join(root, `.ziegel/sources/${source.id}.json`);
   const metadataBefore = await readFile(metadata, 'utf8');
   const sourceBefore = await readFile(sourceMetadata, 'utf8');
-  const { path } = await manager.ensureLinkedNote(source.id);
+  const { path } = await manager.createNote('notes/Paper.md', '# Paper');
   await manager.createTypstFile('typst/main.typ', '= Original');
   expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
-  const linkedSourceMetadata = await readFile(sourceMetadata, 'utf8');
-  expect(linkedSourceMetadata).not.toBe(sourceBefore);
-  expect((await manager.getActiveProject())?.project.sources[0].notePath).toBe(
-    path,
-  );
-
+  expect(await readFile(sourceMetadata, 'utf8')).toBe(sourceBefore);
   const updates: ProjectChangeEvent[] = [];
   const unsubscribe = manager.addListener({
     onProjectChange: (event) => updates.push(event),
@@ -499,7 +452,7 @@ test('autosaves documents without touching metadata and caches note summaries by
   await manager.writeNote(path, '# Autosaved');
   expect(await readFile(metadata, 'utf8')).toBe(metadataBefore);
   expect((await stat(metadata)).mtimeMs).toBe(sentinel.getTime());
-  expect(await readFile(sourceMetadata, 'utf8')).toBe(linkedSourceMetadata);
+  expect(await readFile(sourceMetadata, 'utf8')).toBe(sourceBefore);
   expect((await stat(sourceMetadata)).mtimeMs).toBe(sentinel.getTime());
   expect(updates).toHaveLength(2);
   expect(updates[1].upsertedNotes?.[0].title).toBe('Autosaved');
@@ -614,9 +567,8 @@ test('reconciles a managed move with the recent timestamp through a symlinked ro
   );
 });
 
-test('settings preserve independent updates and honor an explicit highlight insertion order', async () => {
+test('settings preserve independent updates', async () => {
   const settings = new SettingsStore(registryDir);
-  expect(await settings.getHighlightInsertionOrder()).toBe('source');
   await Promise.all([
     settings.update({ projectsDir: root }),
     settings.update({
@@ -624,16 +576,13 @@ test('settings preserve independent updates and honor an explicit highlight inse
       noscoBinaryPath: '/nosco',
       noscoModelsPath: '/models',
     }),
-    settings.update({ highlightInsertionOrder: 'end' }),
   ]);
   const reopened = new SettingsStore(registryDir);
-  expect(await reopened.getHighlightInsertionOrder()).toBe('end');
   expect(await reopened.get()).toEqual({
     projectsDir: root,
     noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
-    highlightInsertionOrder: 'end',
   });
   await reopened.update({ projectsDir: undefined });
   expect(await settings.get()).toEqual({
@@ -641,18 +590,17 @@ test('settings preserve independent updates and honor an explicit highlight inse
     noscoSource: 'external',
     noscoBinaryPath: '/nosco',
     noscoModelsPath: '/models',
-    highlightInsertionOrder: 'end',
   });
 });
 
-test('edits citation keys and tags with atomic updates to the bibliography and linked note', async () => {
-  const project = await manager.createProject(root, 'Research');
+test('edits citation keys and tags with atomic updates to the bibliography without changing notes', async () => {
+  await manager.createProject(root, 'Research');
   const source = await manager.addSource({
     title: 'Original title',
     year: '2025',
   });
   const other = await manager.addSource({ title: 'Another source' });
-  const { path } = await manager.ensureLinkedNote(source.id);
+  const { path } = await manager.createNote('notes/Notes.md', '# Notes');
   await manager.writeNote(
     path,
     `# My notes\n\n2025 · @${source.citekey}\n\nProse citing @${source.citekey}.\n`,
@@ -682,16 +630,8 @@ test('edits citation keys and tags with atomic updates to the bibliography and l
   expect(edited).toMatchObject({
     citekey: 'ada:paper.v2',
     tags: ['methods', 'reading'],
-    notePath: path,
   });
-  const content =
-    '# My notes\n\nAda Example · 2026 · @ada:paper.v2\n\nProse citing @ada:paper.v2.\n';
-  expect(await manager.readNote(path)).toBe(content);
-  expect(noteEvents.at(-1)).toEqual({
-    projectId: project.project.meta.id,
-    path,
-    content,
-  });
+  expect(await manager.readNote(path)).toBe(oldMarkdown);
   const bib = await manager.deriveBibliography();
   expect(bib).toContain('{ada:paper.v2,');
   expect(bib).toContain('keywords = {methods, reading}');
@@ -754,179 +694,27 @@ test('stores sources in canonical per-source JSON files with minimal writes', as
   ]);
 });
 
-test('deleting a source deletes its unshared linked note, preserves shared notes, and deleteNote clears stale links', async () => {
-  const created = await manager.createProject(root, 'LinkedNoteLifecycle');
-  const noteEvents: Array<{ path: string; content: string | null }> = [];
-  const off = manager.addListener({
-    onNoteUpdated: (event) =>
-      noteEvents.push({ path: event.path, content: event.content }),
-  });
-
-  const col = await manager.addCollection({ name: 'Foundations' });
-  const source = await manager.addSource({
-    title: 'Key Theorem',
-    collectionIds: [col.id],
-  });
-  const { path } = await manager.ensureLinkedNote(source.id);
-
-  expect(await manager.listNotes()).toMatchObject([
-    {
-      path,
-      sourceId: source.id,
-      collectionIds: [],
-    },
-  ]);
-
-  // Deleting the source deletes its linked note from disk too.
-  await manager.deleteSource(source.id);
-  off();
-  expect(await manager.listNotes()).toEqual([]);
-  await expect(stat(join(root, path))).rejects.toThrow();
-  expect(noteEvents).toContainEqual({ path, content: null });
-
-  // Shared-owner deletion preserves the linked note until the last owner is deleted.
-  const first = await manager.addSource({ title: 'Shared First' });
-  const second = await manager.addSource({ title: 'Shared Second' });
-  const { path: sharedPath } = await manager.ensureLinkedNote(first.id);
-  await manager.closeProject();
-  const secondJsonPath = join(root, `.ziegel/sources/${second.id}.json`);
-  const secondData = JSON.parse(await readFile(secondJsonPath, 'utf8'));
-  secondData.notePath = sharedPath;
-  await writeFile(secondJsonPath, JSON.stringify(secondData));
-  await manager.openProject(root);
-
-  await manager.deleteSource(first.id);
-  expect(await readFile(join(root, sharedPath), 'utf8')).toContain(
-    'Shared First',
-  );
-  expect(await manager.listNotes()).toMatchObject([
-    { path: sharedPath, sourceId: second.id },
-  ]);
-
-  await manager.deleteSource(second.id);
-  await expect(stat(join(root, sharedPath))).rejects.toThrow();
-  expect(await manager.listNotes()).toEqual([]);
-
-  // deleteNote clears a stale source.notePath even when the file was already removed externally,
-  // and while stale, standalone createNote/renameNote cannot claim the vacant linked path.
-  const stale = await manager.addSource({ title: 'Stale Link' });
-  const { path: stalePath } = await manager.ensureLinkedNote(stale.id);
-  await rm(join(root, stalePath));
-  await expect(manager.createNote(stalePath, '# Hijacked?\n')).rejects.toThrow(
-    'Note path is already linked to a source',
-  );
-  await manager.createNote('notes/other.md', '# Other\n');
-  await expect(manager.renameNote('notes/other.md', stalePath)).rejects.toThrow(
-    'Note path is already linked to a source',
-  );
-  await manager.deleteNote('notes/other.md');
-  // Bulk import must not write a standalone note into a vacant path held by a stale source link.
-  await manager.bulkImportIntoProject(created.project.meta.id, {
-    sources: [],
-    standaloneNotes: [
-      {
-        title: stale.citekey,
-        markdown: '# Imported Standalone\nShould not inherit stale link.\n',
-      },
-    ],
-  });
-  const importedAtStale = (await manager.listNotes()).find(
-    (n) => n.title === 'Imported Standalone',
-  );
-  expect(importedAtStale).toBeDefined();
-  expect(importedAtStale?.path).not.toBe(stalePath);
-  expect(importedAtStale?.sourceId).toBeUndefined();
-  await manager.deleteNote(importedAtStale?.path as string);
-
-  await manager.deleteNote(stalePath);
-  expect(
-    (await manager.getActiveProject())?.project.sources.find(
-      (s) => s.id === stale.id,
-    )?.notePath,
-  ).toBeUndefined();
-  await manager.deleteSource(stale.id);
-
-  // Reopening preserves clean state.
-  const reopened = new ProjectManager({ registryDir });
-  expect((await reopened.openRecent(created.project.meta.id)).notes).toEqual(
-    [],
-  );
-});
-
-test('does not implicitly link standalone notes on filename collision and allocates fresh linked-note paths', async () => {
-  await manager.createProject(root, 'NoImplicitLink');
-  const ideas = await manager.addNoteCollection({ name: 'Ideas' });
-
-  // 1. Standalone note created in a note collection at notes/<citekey>.md, edited, then source deleted.
-  const sourceA = await manager.addSource({
-    title: 'Alpha Study',
-  });
-  const collidingPath = `notes/${sourceA.citekey}.md`;
-  await manager.createNote(collidingPath, '# My Standalone Note\n', ideas.id);
-  await manager.writeNote(collidingPath, '# My Standalone Note\nEdited.\n');
-  expect(
-    (await manager.getActiveProject())?.project.sources.find(
-      (s) => s.id === sourceA.id,
-    )?.notePath,
-  ).toBeUndefined();
-  await manager.deleteSource(sourceA.id);
-  expect(await readFile(join(root, collidingPath), 'utf8')).toBe(
-    '# My Standalone Note\nEdited.\n',
-  );
-  expect(await manager.listNotes()).toMatchObject([
-    { path: collidingPath, sourceId: undefined, collectionIds: [ideas.id] },
-  ]);
-
-  // 2. Standalone note exists BEFORE adding a source with a matching citekey -> stays standalone.
-  const sourceB = await manager.addSource({
-    title: 'Alpha Redux',
-  });
-  expect(sourceB.citekey).toBe(sourceA.citekey);
-  expect(sourceB.notePath).toBeUndefined();
-
-  // 3. Explicit ensureLinkedNote allocates a fresh non-colliding path and leaves the standalone note intact.
-  const linkedB = await manager.ensureLinkedNote(sourceB.id);
-  expect(linkedB.path).toBe(`notes/${sourceB.citekey}-2.md`);
-  expect(await readFile(join(root, collidingPath), 'utf8')).toBe(
-    '# My Standalone Note\nEdited.\n',
-  );
-
-  // 4. Adding a highlight on a source whose default path is occupied by a standalone note also allocates a fresh path.
-  const localFilePath = join(scratch, 'beta.pdf');
+test('a note named after a source is independent of its metadata and attachment', async () => {
+  await manager.createProject(root, 'Research');
+  const localFilePath = join(scratch, 'study.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
-  const sourceC = await manager.addSource({
-    title: 'Beta Study',
-    localFilePath,
-  });
-  const betaStandalone = `notes/${sourceC.citekey}.md`;
-  await manager.createNote(betaStandalone, '# Beta Standalone\n');
-  expect(sourceC.notePath).toBeUndefined();
-  await manager.addHighlight(sourceC.id, {
-    attachmentSha256: sourceC.attachment?.sha256 ?? '',
-    anchor: {
-      kind: 'pdf',
-      page: 1,
-      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
-    },
-    text: 'Beta highlight',
-    color: 'amber',
-  });
-  const updatedC = (await manager.getActiveProject())?.project.sources.find(
-    (s) => s.id === sourceC.id,
+  const source = await manager.addSource({ title: 'Study', localFilePath });
+  const path = `notes/${source.citekey}.md`;
+  const content = `# Research\n\n[@${source.citekey}]`;
+  await manager.createNote(path, content);
+  const before = noteEvents.length;
+  await manager.deleteSource(source.id);
+  expect(await manager.readNote(path)).toBe(content);
+  expect(noteEvents).toHaveLength(before);
+  await expect(stat(join(root, source.attachment?.path ?? ''))).rejects.toThrow(
+    'ENOENT',
   );
-  expect(updatedC?.notePath).toBe(`notes/${sourceC.citekey}-2.md`);
-  expect(await readFile(join(root, betaStandalone), 'utf8')).toBe(
-    '# Beta Standalone\n',
-  );
-
-  // 5. A directory occupying notes/<citekey>.md is skipped cleanly by ensureLinkedNote.
-  const sourceD = await manager.addSource({ title: 'Gamma Study' });
-  await mkdir(join(root, `notes/${sourceD.citekey}.md`), { recursive: true });
-  const linkedD = await manager.ensureLinkedNote(sourceD.id);
-  expect(linkedD.path).toBe(`notes/${sourceD.citekey}-2.md`);
+  expect(await manager.listNotes()).toMatchObject([
+    { path, collectionIds: [] },
+  ]);
 });
 
-test('keeps note collections strictly disjoint from citation collections and linked notes', async () => {
+test('keeps note collections strictly disjoint from citation collections', async () => {
   const created = await manager.createProject(root, 'NoteCollections');
   const citationCol = await manager.addCollection({ name: 'Citations' });
   const ideas = await manager.addNoteCollection({ name: 'Ideas' });
@@ -955,22 +743,11 @@ test('keeps note collections strictly disjoint from citation collections and lin
   );
   expect(standaloneInCustom).toMatchObject({
     path: 'notes/draft.md',
-    sourceId: undefined,
     collectionIds: [drafts.id],
   });
   await expect(
     manager.updateNoteCollections('notes/draft.md', [citationCol.id]),
   ).rejects.toThrow('Collection not found.');
-
-  // Linked notes cannot be assigned to note collections.
-  const source = await manager.addSource({
-    title: 'Auto Linked',
-    collectionIds: [citationCol.id],
-  });
-  const { path: linkedPath } = await manager.ensureLinkedNote(source.id);
-  await expect(
-    manager.updateNoteCollections(linkedPath, [drafts.id]),
-  ).rejects.toThrow('Linked notes cannot be assigned to note collections.');
 
   // Renaming a standalone note preserves its noteCollectionIds mapping.
   await manager.renameNote('notes/draft.md', 'notes/draft-v2.md');
@@ -998,13 +775,6 @@ test('keeps note collections strictly disjoint from citation collections and lin
       ?.collectionIds,
   ).toEqual([drafts.id]);
 
-  // Deleting a linked note clears source.notePath.
-  await manager.deleteNote(linkedPath);
-  const afterDeleteNote = await manager.getActiveProject();
-  expect(
-    afterDeleteNote?.project.sources.find((s) => s.id === source.id)?.notePath,
-  ).toBeUndefined();
-
   // Bulk-imported standalone notes land unfiled.
   await manager.bulkImportIntoProject(created.project.meta.id, {
     collections: [{ key: 'z-col', name: 'Imported' }],
@@ -1017,7 +787,6 @@ test('keeps note collections strictly disjoint from citation collections and lin
     (n) => n.title === 'Unfiled Note',
   );
   expect(importedNote).toMatchObject({
-    sourceId: undefined,
     collectionIds: [],
   });
 
@@ -1032,7 +801,7 @@ test('keeps note collections strictly disjoint from citation collections and lin
   ).toEqual([drafts.id]);
 });
 
-test('ignores dangling, citation, and linked-note collection IDs on load while preserving valid assignments', async () => {
+test('ignores dangling and citation collection IDs on load while preserving valid assignments', async () => {
   const created = await manager.createProject(root, 'Dangling');
   const validCit = await manager.addCollection({ name: 'Valid Cit' });
   const validNoteCol = await manager.addNoteCollection({ name: 'Valid Note' });
@@ -1040,7 +809,6 @@ test('ignores dangling, citation, and linked-note collection IDs on load while p
     title: 'Paper',
     collectionIds: [validCit.id],
   });
-  const { path: linkedPath } = await manager.ensureLinkedNote(source.id);
   const standalone = await manager.createNote(
     'notes/standalone.md',
     '# Standalone\n',
@@ -1048,10 +816,9 @@ test('ignores dangling, citation, and linked-note collection IDs on load while p
   );
   await manager.closeProject();
 
-  // Simulate an external edit leaving dangling/citation/linked-note IDs in project.json and per-source JSON.
+  // Simulate an external edit leaving dangling/citation IDs in project.json and per-source JSON.
   const projectJsonPath = join(root, '.ziegel/project.json');
   const projectFile = JSON.parse(await readFile(projectJsonPath, 'utf8'));
-  projectFile.noteCollectionIds[linkedPath] = [validNoteCol.id];
   projectFile.noteCollectionIds[standalone.path] = [
     'ghost-col',
     validCit.id,
@@ -1069,14 +836,8 @@ test('ignores dangling, citation, and linked-note collection IDs on load while p
   expect(snapshot.project.noteCollectionIds).toEqual({
     [standalone.path]: [validNoteCol.id],
   });
-  expect(snapshot.notes.find((n) => n.path === linkedPath)).toMatchObject({
-    path: linkedPath,
-    sourceId: source.id,
-    collectionIds: [],
-  });
   expect(snapshot.notes.find((n) => n.path === standalone.path)).toMatchObject({
     path: standalone.path,
-    sourceId: undefined,
     collectionIds: [validNoteCol.id],
   });
 
@@ -1529,7 +1290,7 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
     sourceA2.id,
   ]);
 
-  // Standalone note linking to sourceA2 (which has no linked note) is rewritten on merge.
+  // Standalone note linking to sourceA2 is rewritten on merge.
   const standalone = await manager.createNote(
     'notes/standalone.md',
     `See [copy](ziegel://source/${sourceA2.id}?page=2) and @${sourceA2.citekey}.`,

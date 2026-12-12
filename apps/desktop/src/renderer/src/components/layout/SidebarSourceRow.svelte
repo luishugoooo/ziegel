@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { SourceItem } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
-  import { NotebookText } from 'lucide-svelte';
   import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
   import { authorYear } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -15,37 +14,19 @@
     trail?: string;
   } = $props();
 
-  let noteActive = $derived(
-    Boolean(
-      source.notePath &&
-        workbench.layout.activeTab?.kind === 'note' &&
-        workbench.layout.activeTab.notePath === source.notePath,
-    ),
-  );
-  let sourceActive = $derived(
+  let selected = $derived(
     Boolean(
       workbench.layout.activeTab &&
         'sourceId' in workbench.layout.activeTab &&
         workbench.layout.activeTab.sourceId === source.id,
     ),
   );
-  let selected = $derived(sourceActive || noteActive);
   let isRead = $derived(workbench.sources.isSourceRead(source));
   let menuOpen = $state(false);
   const actions = $derived(
     menuOpen ? sourceContextActions(source, collectionId) : [],
   );
 
-  function openLinkedNote(event: MouseEvent) {
-    event.stopPropagation();
-    const active = workbench.layout.activeTab;
-    const activeIsThisSource =
-      active &&
-      (active.kind === 'reader' || active.kind === 'source') &&
-      active.sourceId === source.id;
-    const target = event.altKey || activeIsThisSource ? 'sibling' : undefined;
-    void workbench.openLinkedNote(source.id, undefined, target);
-  }
 </script>
 
 <ContextMenu.Root bind:open={menuOpen}>
@@ -82,22 +63,6 @@
             <span class="max-w-[44%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums">{trail ?? authorYear(source)}</span>
           {/if}
         </button>
-        {#if source.notePath}
-          <button
-            type="button"
-            draggable="false"
-            title="Open linked note"
-            aria-label={`Open linked note for ${source.title}`}
-            class={cn(
-              'relative z-10 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors duration-100 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60',
-              selected && !noteActive && 'hover:bg-foreground/10 hover:text-sidebar-accent-foreground',
-              noteActive && 'bg-foreground/10 text-sidebar-accent-foreground',
-            )}
-            onclick={openLinkedNote}
-          >
-            <NotebookText size={12} strokeWidth={1.75} />
-          </button>
-        {/if}
       </div>
     {/snippet}
   </ContextMenu.Trigger>

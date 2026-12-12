@@ -4,9 +4,7 @@ export type { ProjectChangeEvent } from '../shared/ipc';
 
 import type {
   Collection,
-  HighlightInsertionOrder,
   ProjectData,
-  SourceHighlight,
   SourceItem,
   TypstEntryKind,
 } from '@ziegel/shared';
@@ -46,51 +44,24 @@ export type ProjectMutationPayload =
       type: 'source:upserted';
       source: SourceItem;
       attachmentChanged?: boolean;
-      noteUpdated?: {
-        path: string;
-        content: string;
-        created?: boolean;
-        assetPaths?: string[];
-      };
     }
   | {
       type: 'source:deleted';
       sourceId: string;
       removedAttachmentPath?: string;
-      removedNotePath?: string;
     }
   | {
       type: 'source:merged';
       targetId: string;
       duplicateId: string;
-      notes: Array<{ path: string; content: string; created: boolean }>;
+      notes: Array<{ path: string; content: string }>;
       typstFiles?: Array<{ path: string; content: string }>;
-    }
-  | {
-      type: 'highlight:upserted';
-      sourceId: string;
-      highlight: SourceHighlight;
-      created: boolean;
-      insertionOrder?: HighlightInsertionOrder;
-      notePath?: string;
-      noteContent?: string;
-      noteCreated?: boolean;
-    }
-  | {
-      type: 'highlight:deleted';
-      sourceId: string;
-      highlightId: string;
-      notePath?: string;
-      noteContent?: string;
-      noteCreated?: boolean;
     }
   | {
       type: 'note:written';
       path: string;
       content: string;
       created: boolean;
-      assetPath?: string;
-      linkedSourceId?: string;
       collectionIds?: string[];
     }
   | {
@@ -139,11 +110,7 @@ export type ProjectMutationPayload =
     }
   | {
       type: 'project:bulkImported';
-      notes: Array<{
-        path: string;
-        content: string;
-        created: boolean;
-      }>;
+      notes: Array<{ path: string; content: string }>;
     };
 
 export type ProjectMutationEvent = ProjectMutationBase & ProjectMutationPayload;

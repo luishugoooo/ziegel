@@ -32,7 +32,7 @@ The Electron main process invokes the Nosco CLI for structured extraction and us
 - **One-click reference snowballing:** Browse a paper's parsed bibliography, see which references are already in the project, and import missing papers into collections in one click.
 - **In-project "Cited by" with context:** Automatically link every paper in a project to every other paper that cites it—jumping directly to the exact paragraph and callout where it is discussed.
 - **Primary-source nudges:** Detect inline citations inside a highlighted passage so Ziegel can surface or import the primary source before you secondary-cite in Typst.
-- **Direct figure/table capture:** Clip a detected figure with its parsed caption into a linked note, or copy a parsed table region straight into Markdown or Typst `#table(...)`.
+- **Direct figure/table capture:** Clip a detected figure with its parsed caption into a note of your choice, or copy a parsed table region straight into Markdown or Typst `#table(...)`.
 - **Section-aware notes & quotes:** Tag highlights with their enclosing section (`Methods`, `Results`, `Limitations`) to filter inside the `Ctrl+Shift+Q` Quote Inserter or group synced notes.
 - **Zone-aware `Ctrl/Cmd+Shift+P` fulltext search:** Extend project-wide search (notes, highlights, sources) by indexing PDF **Abstract**, **Body**, **Captions**, and **References** separately so queries return high-signal body passages with section + page-jump links instead of bibliography noise.
 - **Structured context for optional AI:** If Ziegel later adds opt-in cross-paper synthesis, pass clean section slices (`Methods`, `Results`) instead of raw PDF dumps.

@@ -66,7 +66,7 @@ afterEach(async () => {
   await rm(scratch, { recursive: true, force: true });
 });
 
-test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skips Nosco PDF indexing', async () => {
+test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, and skips Nosco PDF indexing', async () => {
   const epubPath = join(scratch, 'bricks.epub');
   await writeFile(epubPath, makeEpub3());
 
@@ -133,7 +133,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
   expect(hits).toHaveLength(2);
   expect(hits[1].sectionIndex).toBe(1);
 
-  // Highlight second chapter occurrence -> linked Markdown note uses chapter label + hl link.
+  // Keep the chapter locator on the source.
   const start = ch2?.canonicalText.indexOf('shared exact phrase') ?? -1;
   expect(start).toBeGreaterThan(-1);
   const hl = await manager.addHighlight(source.id, {
@@ -159,8 +159,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
     section: 'Chapter Two',
     color: 'sage',
   });
-  const note = await manager.readNote(`notes/${source.citekey}.md`);
-  expect(note).toContain(`![[hl:${hl.id}]]`);
+  expect(await manager.listNotes()).toEqual([]);
   expect(hl.section).toBe('Chapter Two');
   expect(hl.annotation).toBe('Check chapter two wording');
 
@@ -174,11 +173,6 @@ test('imports EPUB with OPF metadata, highlights chapter 2, syncs note, and skip
       kind: 'blob',
       blobId: source.attachment.sha256,
       sizeBytes: 1024,
-    },
-    {
-      path: `notes/${source.citekey}.md`,
-      docId: 'doc-note-1',
-      kind: 'text',
     },
   ]);
   const projected = projectMetadata(meta);
@@ -257,7 +251,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
     });
     expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 
-    // 3. Read snapshot section, highlight second occurrence, verify note & stored HTML
+    // 3. Read snapshot section, highlight second occurrence, verify stored HTML
     const section = await manager.readReaderSection(
       first.source.id,
       0,
@@ -296,8 +290,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
       section: 'Details',
       color: 'ziegel',
     });
-    const note = await manager.readNote(`notes/${second.source.citekey}.md`);
-    expect(note).toContain(`![[hl:${hl.id}]]`);
+    expect(await manager.listNotes()).toEqual([]);
     expect(hl.section).toBe('Details');
     expect(hl.annotation).toBe('Second occurrence annotation');
     const diskHtml = await readFile(
@@ -371,7 +364,6 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
     fromProjectId: projectAId as string,
     sourceIds: [sourceA.id],
     includeHighlights: true,
-    includeNote: false,
   });
   expect(copyRes.copied).toHaveLength(1);
   const copied = copyRes.copied[0];

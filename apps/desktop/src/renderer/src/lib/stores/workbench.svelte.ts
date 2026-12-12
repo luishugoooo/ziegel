@@ -619,20 +619,6 @@ class Workbench {
     );
   }
 
-  async openLinkedNote(
-    sourceId: string,
-    highlightId?: string,
-    target?: OpenTabTarget,
-  ) {
-    const generation = this.project.generation;
-    const originPaneId = this.layout.focusedPaneId;
-    const note = await this.project.run(() =>
-      window.ziegel.sources.ensureLinkedNote(sourceId),
-    );
-    if (!note || generation !== this.project.generation) return;
-    this.openNoteAtHighlight(note.path, highlightId, 0, target, originPaneId);
-  }
-
   openNoteAtHighlight(
     notePath: string,
     highlightId?: string,

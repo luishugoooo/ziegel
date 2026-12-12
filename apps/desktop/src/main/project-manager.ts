@@ -19,7 +19,6 @@ import {
   extractDoi,
   extractIsbn,
   extractMetadataFromHtml,
-  type HighlightInsertionOrder,
   isBookCompatibleIsbnMatch,
   listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
@@ -123,9 +122,6 @@ import { type TypstEntries, TypstWorkspace } from './project/typst-service';
 interface ProjectManagerOptions {
   registryDir: string;
   getProjectsDir?: () => Promise<string | undefined> | string | undefined;
-  getHighlightInsertionOrder?: () => Promise<
-    HighlightInsertionOrder | undefined
-  >;
   nosco?: NoscoService;
   onSourceUpgraded?: (event: SourceUpgradedEvent) => void;
   onPdfAttached?: (projectId: string, sourceId: string) => void;
@@ -232,7 +228,6 @@ export class ProjectManager {
       this.commit(project, draft, files, options),
     notifyNote: (project, path, content) =>
       this.notifyNote(project, path, content),
-    highlightInsertionOrder: () => this.options.getHighlightInsertionOrder?.(),
     typstFilesCreated: (project, paths) =>
       this.deliver(() =>
         this.options.onTypstFilesCreated?.(
@@ -832,7 +827,6 @@ export class ProjectManager {
       upsertedSources: SourceItem[];
       deletedSourceIds: string[];
       metadataChanged: boolean;
-      previousSources?: ReadonlyMap<string, SourceItem>;
     },
     changes?: {
       origin?: ProjectMutationOrigin;
@@ -874,27 +868,11 @@ export class ProjectManager {
         else typstScan = true;
       }
       switch (command.type) {
-        case 'source:upserted':
-          if (command.noteUpdated)
-            noteWrites.set(
-              command.noteUpdated.path,
-              command.noteUpdated.content,
-            );
-          break;
-        case 'highlight:upserted':
-        case 'highlight:deleted':
-          if (command.notePath)
-            noteWrites.set(command.notePath, command.noteContent);
-          break;
         case 'note:written':
           noteWrites.set(command.path, command.content);
           break;
         case 'note:collectionsUpdated':
           noteWrites.set(command.path, undefined);
-          break;
-        case 'source:deleted':
-          if (command.removedNotePath)
-            deletedNotePaths.add(command.removedNotePath);
           break;
         case 'note:deleted':
           deletedNotePaths.add(command.path);
@@ -928,29 +906,6 @@ export class ProjectManager {
             updatedTypstFiles.push(file);
           }
           break;
-      }
-    }
-    const changedSources = new Set([
-      ...scope.deletedSourceIds,
-      ...scope.upsertedSources.map(({ id }) => id),
-    ]);
-    if (changedSources.size) {
-      for (const source of scope.previousSources?.values() ??
-        previous?.sources ??
-        []) {
-        if (!source.notePath || !changedSources.has(source.id)) continue;
-        this.notes.relink(source.notePath);
-        if (
-          !deletedNotePaths.has(source.notePath) &&
-          !noteWrites.has(source.notePath)
-        )
-          noteWrites.set(source.notePath, undefined);
-      }
-      for (const source of scope.upsertedSources) {
-        if (!source.notePath) continue;
-        this.notes.relink(source.notePath, source);
-        if (!noteWrites.has(source.notePath))
-          noteWrites.set(source.notePath, undefined);
       }
     }
     if (scope.metadataChanged && previous) {
@@ -1925,7 +1880,7 @@ export class ProjectManager {
           );
           updated.openAlexId = openAlexId;
           updated.updatedAt = now();
-          await this.sources.saveSourceEdit(project, draft, existing, updated);
+          await this.sources.saveSourceEdit(project, draft, updated);
           source = updated;
         }
         return {
@@ -2296,7 +2251,7 @@ export class ProjectManager {
           data.sources.filter(({ id }) => id !== source.id),
         );
       }
-      await this.sources.saveSourceEdit(target, draft, before, source);
+      await this.sources.saveSourceEdit(target, draft, source);
       this.deliver(() =>
         this.options.onSourceUpgraded?.({
           projectId: data.meta.id,
@@ -2363,7 +2318,7 @@ export class ProjectManager {
 
   /**
    * Atomically bulk-import nested collections, sources, attachments (PDF/EPUB/HTML),
-   * highlights/freehand ink, and linked/standalone notes into a target project.
+   * highlights/freehand ink, and notes into a target project.
    *
    * Heavy attachment staging and annotation anchoring run outside the global
    * `ProjectManager` queue so UI actions stay responsive; the target project is
@@ -2384,7 +2339,6 @@ export class ProjectManager {
             : this.resolveImportProject(id),
         assertWritable: (project) => this.assertWritable(project),
         isActive: (project) => this.active === project,
-        getInsertionOrder: this.options.getHighlightInsertionOrder,
         commit: (project, draft, files, mutations) =>
           this.commit(project, draft, files, { mutations }),
         notifyNote: (project, path, content) =>
@@ -2715,19 +2669,13 @@ export class ProjectManager {
                 payload.collectionId &&
                 !existing.collectionIds.includes(payload.collectionId)
               ) {
-                const before = structuredClone(existing);
                 existing.collectionIds = [
                   ...existing.collectionIds,
                   payload.collectionId,
                 ];
                 existing.updatedAt = now();
                 validateSource(data, existing);
-                await this.sources.saveSourceEdit(
-                  target,
-                  draft,
-                  before,
-                  existing,
-                );
+                await this.sources.saveSourceEdit(target, draft, existing);
               }
               return {
                 source: structuredClone(existing),
@@ -2883,15 +2831,11 @@ export class ProjectManager {
   prepareExternalAttachmentPath =
     this.attachments.prepareExternalAttachmentPath.bind(this.attachments);
 
-  ensureLinkedNote = this.notes.ensureLinkedNote.bind(this.notes);
+  addHighlight = this.sources.addHighlight.bind(this.sources);
 
-  appendSourceFigure = this.notes.appendSourceFigure.bind(this.notes);
+  updateHighlight = this.sources.updateHighlight.bind(this.sources);
 
-  addHighlight = this.notes.addHighlight.bind(this.notes);
-
-  updateHighlight = this.notes.updateHighlight.bind(this.notes);
-
-  deleteHighlight = this.notes.deleteHighlight.bind(this.notes);
+  deleteHighlight = this.sources.deleteHighlight.bind(this.sources);
 
   listNotes = this.notes.listNotes.bind(this.notes);
 

@@ -95,7 +95,6 @@ export const ipcDescriptor = {
       consolidate: 'ziegel:sources:consolidate',
       attachFile: 'ziegel:sources:attachFile',
       detachAttachment: 'ziegel:sources:detachAttachment',
-      ensureLinkedNote: 'ziegel:sources:ensureLinkedNote',
       readPdf: 'ziegel:sources:readPdf',
       getReaderManifest: 'ziegel:sources:getReaderManifest',
       readReaderSection: 'ziegel:sources:readReaderSection',
@@ -126,7 +125,6 @@ export const ipcDescriptor = {
       reindexEmbeddings: 'ziegel:semantic:reindexEmbeddings',
       searchVectors: 'ziegel:semantic:searchVectors',
       cancelVectorSearch: 'ziegel:semantic:cancelVectorSearch',
-      clipFigure: 'ziegel:semantic:clipFigure',
     },
     highlights: {
       add: 'ziegel:highlights:add',
@@ -186,12 +184,6 @@ export const ipcDescriptor = {
     connector: {
       status: 'ziegel:connector:status',
       getToken: 'ziegel:connector:getToken',
-    },
-    annotations: {
-      getHighlightInsertionOrder:
-        'ziegel:annotations:getHighlightInsertionOrder',
-      setHighlightInsertionOrder:
-        'ziegel:annotations:setHighlightInsertionOrder',
     },
     shell: {
       openExternal: 'ziegel:shell:openExternal',

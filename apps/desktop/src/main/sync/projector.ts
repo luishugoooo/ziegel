@@ -368,15 +368,6 @@ export class ProjectProjector {
         }
         try {
           if (!isSyncSource(source)) throw new Error('Invalid source metadata');
-          if (source.notePath) {
-            const path = source.notePath;
-            if (syncFileKind(path) !== 'text') delete source.notePath;
-            else if (selected(path))
-              await syncPath(root, path).catch((error) => {
-                quarantine('source', source.id, error);
-                delete source.notePath;
-              });
-          }
           if (source.attachment) {
             const path = source.attachment.path;
             if (syncFileKind(path) !== 'blob') delete source.attachment;

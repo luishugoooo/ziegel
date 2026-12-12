@@ -14,12 +14,16 @@ import {
   type ProjectData,
   type SourceHighlight,
   type SourceItem,
-  syncSourceNoteMetadata,
   WorkMatcherIndex,
 } from '@ziegel/shared';
-import type { SourceFields, SourceUpdateFields } from '../../shared/ipc';
-import { noteIdentityHeader } from '../../shared/note-links';
-import { type FileChange, projectPath } from '../project-files';
+import type {
+  HighlightIdentity,
+  HighlightInput,
+  HighlightUpdateFields,
+  SourceFields,
+  SourceUpdateFields,
+} from '../../shared/ipc';
+import { projectPath } from '../project-files';
 import { removeAttachment } from './attachment-store';
 import { planMergedNotes } from './note-service';
 import {
@@ -29,7 +33,6 @@ import {
   type OpenProject,
   type ProjectCommands,
   ProjectDraft,
-  readIfPresent,
   requiredName,
   sortedUniqueIds,
 } from './project-store';
@@ -306,40 +309,9 @@ export class SourceService {
   async saveSourceEdit(
     project: OpenProject,
     draft: ProjectDraft,
-    before: SourceItem,
     source: SourceItem,
   ) {
     this.commands.assertWritable(project);
-    const relative = source.notePath;
-    if (
-      relative &&
-      (before.title !== source.title ||
-        before.year !== source.year ||
-        before.citekey !== source.citekey ||
-        !isDeepStrictEqual(before.authors, source.authors))
-    ) {
-      const path = await projectPath(project.path, relative, 'notes');
-      const existing = await readIfPresent(path);
-      if (existing !== undefined) {
-        const header = noteIdentityHeader(existing);
-        const content =
-          header +
-          syncSourceNoteMetadata(existing.slice(header.length), before, source);
-        if (content !== existing) {
-          await this.commands.commit(project, draft, [{ path, content }], {
-            mutations: [
-              {
-                type: 'source:upserted',
-                source: structuredClone(source),
-                noteUpdated: { path: relative, content },
-              },
-            ],
-          });
-          this.commands.notifyNote(project, relative, content);
-          return;
-        }
-      }
-    }
     await this.commands.commit(project, draft, [], {
       mutations: [
         {
@@ -347,6 +319,105 @@ export class SourceService {
           source: structuredClone(source),
         },
       ],
+    });
+  }
+
+  private editHighlight<T>(
+    sourceId: string,
+    edit: (source: SourceItem) => T,
+  ): Promise<T> {
+    return this.commands.run(async () => {
+      const project = this.commands.active();
+      this.commands.assertWritable(project);
+      const draft = new ProjectDraft(project);
+      const source = draft.update(
+        findById(project.data.sources, sourceId, 'Source'),
+      );
+      const result = edit(source);
+      source.updatedAt = now();
+      await this.saveSourceEdit(project, draft, source);
+      return structuredClone(result);
+    });
+  }
+
+  addHighlight(
+    sourceId: string,
+    input: HighlightInput,
+    restore?: HighlightIdentity,
+  ): Promise<SourceHighlight> {
+    return this.editHighlight(sourceId, (source) => {
+      if (
+        restore &&
+        (typeof restore.id !== 'string' ||
+          !/^[\w-]+$/.test(restore.id) ||
+          !Number.isFinite(Date.parse(restore.createdAt)) ||
+          source.highlights.some(({ id }) => id === restore.id))
+      ) {
+        throw new Error('Could not restore the highlight identity.');
+      }
+      if (!restore) {
+        if (!source.attachment) {
+          throw new Error('Cannot create a highlight without an attachment.');
+        }
+        if (
+          source.attachment.sha256 !== input.attachmentSha256 ||
+          source.attachment.kind !== input.anchor.kind
+        ) {
+          throw new Error(
+            'The attachment changed before the highlight was saved.',
+          );
+        }
+      }
+      const timestamp = now();
+      const highlight: SourceHighlight = {
+        ...input,
+        id: restore?.id ?? randomUUID(),
+        sourceId,
+        createdAt: restore?.createdAt ?? timestamp,
+        updatedAt: timestamp,
+      };
+      validateHighlight(highlight, source);
+      source.highlights.push(highlight);
+      return highlight;
+    });
+  }
+
+  updateHighlight(
+    sourceId: string,
+    id: string,
+    changes: HighlightUpdateFields,
+  ): Promise<SourceHighlight> {
+    return this.editHighlight(sourceId, (source) => {
+      const highlight = findById(source.highlights, id, 'Highlight');
+      const { text, annotation, section, color } = {
+        ...highlight,
+        ...changes,
+      };
+      Object.assign(highlight, {
+        text,
+        annotation,
+        section,
+        color,
+        updatedAt: now(),
+      });
+      if (
+        Object.hasOwn(changes, 'annotation') &&
+        changes.annotation === undefined
+      ) {
+        delete highlight.annotation;
+      }
+      if (Object.hasOwn(changes, 'section') && changes.section === undefined) {
+        delete highlight.section;
+      }
+      validateHighlight(highlight, source);
+      return highlight;
+    });
+  }
+
+  deleteHighlight(sourceId: string, id: string): Promise<void> {
+    return this.editHighlight(sourceId, (source) => {
+      findById(source.highlights, id, 'Highlight');
+      source.highlights = source.highlights.filter((entry) => entry.id !== id);
     });
   }
 
@@ -380,7 +451,7 @@ export class SourceService {
       ) {
         this.commands.bumpSourceGeneration(data.meta.id, source.id);
       }
-      await this.saveSourceEdit(project, draft, before, source);
+      await this.saveSourceEdit(project, draft, source);
       return structuredClone(source);
     });
   }
@@ -409,7 +480,7 @@ export class SourceService {
         return structuredClone(source);
       }
       validateSource(data, source);
-      await this.saveSourceEdit(project, draft, before, source);
+      await this.saveSourceEdit(project, draft, source);
       return structuredClone(source);
     });
   }
@@ -449,26 +520,6 @@ export class SourceService {
     });
   }
 
-  private async removeLinkedNote(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-  ): Promise<{ files: FileChange[]; removedPath?: string }> {
-    const notePath = source.notePath;
-    if (
-      !notePath ||
-      data.sources.some(
-        (entry) => entry.id !== source.id && entry.notePath === notePath,
-      )
-    )
-      return { files: [] };
-    delete data.noteCollectionIds[notePath];
-    return {
-      files: [{ path: await projectPath(project.path, notePath, 'notes') }],
-      removedPath: notePath,
-    };
-  }
-
   findDuplicates(): Promise<Array<[string, string]>> {
     return this.commands.run(async () =>
       findDuplicateSources(this.commands.active().data.sources),
@@ -489,7 +540,6 @@ export class SourceService {
       const notes = await planMergedNotes(
         project,
         target,
-        previous,
         duplicate,
         highlightIds,
       );
@@ -498,7 +548,6 @@ export class SourceService {
         duplicate.citekey,
         target.citekey,
       );
-      if (target.notePath) delete draft.data.noteCollectionIds[target.notePath];
       draft.delete(duplicateId);
       const noteFileChanges = await Promise.all(
         notes.map(async (note) => ({
@@ -555,25 +604,15 @@ export class SourceService {
       const removedAttachmentPath = removedAttachments.length
         ? source.attachment?.path
         : undefined;
-      const { files: removedNotes, removedPath: removedNotePath } =
-        await this.removeLinkedNote(project, data, source);
-      await this.commands.commit(
-        project,
-        draft,
-        [...removedAttachments, ...removedNotes],
-        {
-          mutations: [
-            {
-              type: 'source:deleted',
-              sourceId: id,
-              removedAttachmentPath,
-              removedNotePath,
-            },
-          ],
-        },
-      );
-      if (removedNotePath)
-        this.commands.notifyNote(project, removedNotePath, null);
+      await this.commands.commit(project, draft, removedAttachments, {
+        mutations: [
+          {
+            type: 'source:deleted',
+            sourceId: id,
+            removedAttachmentPath,
+          },
+        ],
+      });
     });
   }
 }

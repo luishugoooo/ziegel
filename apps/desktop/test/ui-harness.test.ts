@@ -83,7 +83,6 @@ describe('ui-harness fixtures and browser API', () => {
         expect(active).not.toBeNull();
         for (const note of active?.notes ?? []) {
           expect(Array.isArray(note.collectionIds)).toBe(true);
-          if (note.sourceId) expect(note.collectionIds).toEqual([]);
         }
       }
     }
@@ -173,12 +172,12 @@ describe('ui-harness fixtures and browser API', () => {
 
     await expect(
       api.notes.updateCollections('notes/vance2025.md', ['ncol-drafts']),
-    ).rejects.toThrow('Linked notes cannot be assigned to note collections.');
+    ).resolves.toMatchObject({ collectionIds: ['ncol-drafts'] });
     await api.sources.delete('src-vance-2025');
     const afterDelete = await api.projects.getActive();
     expect(
       afterDelete?.notes.some((n) => n.path === 'notes/vance2025.md'),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test('mock preview HTML embeds the real Ziegel preview bridge protocol', () => {

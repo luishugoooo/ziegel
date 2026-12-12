@@ -9,7 +9,6 @@ import {
 } from '@ziegel/shared';
 import {
   isLogicalName,
-  isManifestPath,
   type MetaCrdtDoc,
   type ProjectedEntry,
   projectMetadata,
@@ -49,10 +48,6 @@ export function isSyncSource(source: SourceItem) {
         (item) =>
           isValidSourceHighlight(item, source.id) && isLogicalName(item.id),
       ) &&
-      (source.notePath === undefined ||
-        (typeof source.notePath === 'string' &&
-          source.notePath.startsWith('notes/') &&
-          isManifestPath(source.notePath))) &&
       (source.attachment === undefined ||
         isValidSourceAttachment(source.attachment)) &&
       [
@@ -215,30 +210,19 @@ export class ManifestEditor {
     );
   }
 
-  sourceLinks(
-    source: Pick<SourceItem, 'id' | 'notePath' | 'attachment'>,
-    previous?: SourceItem,
-  ) {
+  sourceAttachment(source: SourceItem, previous?: SourceItem) {
     const data = this.meta.sources.ensureMergeableMap(source.id);
-    for (const [docKey, path, previousPath, kind] of [
-      ['noteDocId', source.notePath, previous?.notePath, 'text'],
-      [
-        'attachmentDocId',
-        source.attachment?.path,
-        previous?.attachment?.path,
-        'blob',
-      ],
-    ] as const) {
-      const entry = path ? this.get(path) : undefined;
-      const docId = entry?.kind === kind ? entry.docId : undefined;
-      if (docId && data.get(docKey) !== docId) data.set(docKey, docId);
-      else if (
-        !docId &&
-        previousPath !== path &&
-        data.get(docKey) !== undefined
-      )
-        data.delete(docKey);
-    }
+    const path = source.attachment?.path;
+    const entry = path ? this.get(path) : undefined;
+    const docId = entry?.kind === 'blob' ? entry.docId : undefined;
+    if (docId && data.get('attachmentDocId') !== docId)
+      data.set('attachmentDocId', docId);
+    else if (
+      !docId &&
+      previous?.attachment?.path !== path &&
+      data.get('attachmentDocId') !== undefined
+    )
+      data.delete('attachmentDocId');
   }
 }
 
@@ -350,12 +334,7 @@ export function diffSource(
     ...before
   } = previous ?? {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
-    if (
-      key === 'noteDocId' ||
-      key === 'attachmentDocId' ||
-      key === 'attachment'
-    )
-      continue;
+    if (key === 'attachmentDocId' || key === 'attachment') continue;
     const old = Object.hasOwn(before, key)
       ? Reflect.get(before, key)
       : undefined;
@@ -366,7 +345,7 @@ export function diffSource(
     if (value === undefined) source.delete(key);
     else source.set(key, value);
   }
-  manifest.sourceLinks(next, previous);
+  manifest.sourceAttachment(next, previous);
   diffMemberships(
     previous?.collectionIds ?? [],
     collectionIds,

@@ -429,7 +429,6 @@ if (!app.requestSingleInstanceLock()) {
         registryDir,
         getProjectsDir: async () =>
           (await settings.get()).projectsDir ?? defaultProjectsDir,
-        getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
         nosco,
         onPdfAttached: (projectId, sourceId) => {
           void semanticIndex

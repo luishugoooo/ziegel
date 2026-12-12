@@ -545,7 +545,6 @@ describe('Markdown Live Preview APA citations', () => {
       'See [@smith2021, p. ii] and @smithjones2022 and [@smith2021; @smith2023]',
       allSources,
       undefined,
-      undefined,
       new Map([['sha-smith', ['i', 'ii', '1', '2', '3']]]),
     );
     expect(html).toContain(

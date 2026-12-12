@@ -130,7 +130,6 @@ export function getSourceLookups(
 export function pageLabel(
   link: NonNullable<ReturnType<typeof parseZiegelUrl>>,
   sources: SourceItem[],
-  linkedSourceId?: string,
   pageLabels?: NotePageLabels,
   sourcesById?: ReadonlyMap<string, SourceItem>,
 ) {
@@ -140,18 +139,11 @@ export function pageLabel(
   const highlight = source?.highlights.find(
     ({ id }) => id === link.highlightId,
   );
-  return sourcePageLabel(
-    link.page,
-    linkedSourceId,
-    pageLabels,
-    source,
-    highlight,
-  );
+  return sourcePageLabel(link.page, pageLabels, source, highlight);
 }
 
 export function sourcePageLabel(
   requestedPage: number | undefined,
-  linkedSourceId: string | undefined,
   pageLabels: NotePageLabels | undefined,
   source: SourceItem | undefined,
   highlight: SourceHighlight | undefined,
@@ -174,9 +166,9 @@ export function sourcePageLabel(
       : labels?.[page - 1]?.trim()
         ? `p. ${pdfPageLabel(page, labels)}`
         : `PDF page ${page}`;
-  if (!source || source.id === linkedSourceId) return location;
+  if (!source) return location;
   const name = source.authors[0];
-  const reference = [authorSortKey(name), source.year]
+  const reference = [authorSortKey(name) || source.title, source.year]
     .filter(Boolean)
     .join(' ');
   return reference ? `${reference}, ${location}` : location;
@@ -309,7 +301,6 @@ interface InlineNoteContext {
   sources: SourceItem[];
   byId: ReadonlyMap<string, SourceItem>;
   byCitekey: ReadonlyMap<string, SourceItem>;
-  linkedSourceId?: string;
   noteLinks?: ReturnType<typeof createNoteLinkIndex>;
   pageLabels?: NotePageLabels;
 }
@@ -320,7 +311,7 @@ function renderPageButton(url: string) {
   const ctx = currentInlineCtx;
   const link = parseZiegelUrl(url);
   if (!link || !ctx) return '';
-  return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, ctx.sources, ctx.linkedSourceId, ctx.pageLabels, ctx.byId))}</button>`;
+  return `<button type="button" class="page-link" data-ziegel="${escapeHtml(url)}">${escapeHtml(pageLabel(link, ctx.sources, ctx.pageLabels, ctx.byId))}</button>`;
 }
 
 const inlineParser = new Marked({
@@ -417,7 +408,6 @@ const inlineParser = new Marked({
 export function renderInlineNote(
   text: string,
   sources: SourceItem[],
-  linkedSourceId?: string,
   noteLinks?: ReturnType<typeof createNoteLinkIndex>,
   pageLabels?: NotePageLabels,
   sourcesById?: ReadonlyMap<string, SourceItem>,
@@ -428,7 +418,6 @@ export function renderInlineNote(
     sources,
     byId: sourcesById ?? lookups.byId,
     byCitekey: lookups.byCitekey,
-    linkedSourceId,
     noteLinks,
     pageLabels,
   };

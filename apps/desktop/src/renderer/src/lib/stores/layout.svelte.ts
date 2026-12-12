@@ -46,6 +46,7 @@ export interface TabHandle {
   jump?: (target: TabJump) => void;
   format?: (save: boolean) => Promise<void>;
   diagnostics?: () => void;
+  appendMarkdown?: (block: string) => void;
   updateNote?: (content: string) => void;
   updateTypst?: (content: string) => void;
   discard?: () => void;
@@ -53,7 +54,7 @@ export interface TabHandle {
 
 type QueuedAction = Pick<
   TabHandle,
-  'jump' | 'diagnostics' | 'updateNote' | 'updateTypst'
+  'appendMarkdown' | 'jump' | 'diagnostics' | 'updateNote' | 'updateTypst'
 >;
 type Action = keyof QueuedAction;
 
@@ -96,7 +97,16 @@ export class TabHandles {
       return;
     }
     const queued = this.pending.get(id) ?? new Map();
-    queued.set(action, invoke);
+    const previous = action === 'appendMarkdown' && queued.get(action);
+    queued.set(
+      action,
+      previous
+        ? (handle: TabHandle) => {
+            previous(handle);
+            invoke(handle);
+          }
+        : invoke,
+    );
     this.pending.set(id, queued);
   }
 

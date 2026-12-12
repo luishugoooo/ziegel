@@ -25,7 +25,6 @@ import {
   noscoPersonToSourceAuthor,
   noteSearchChunk,
   reconcileSelectionText,
-  removeHighlightFromMarkdown,
   resolveDataCite,
   resolveDoi,
   resolveSearchChunkBBoxes,
@@ -40,7 +39,6 @@ import {
   scoreSemanticSearchChunk,
   searchTokens,
   titleSimilarity,
-  upsertHighlightInMarkdown,
   visitHighlightSearchChunks,
   visitPdfSearchChunks,
   zoneWeights,
@@ -1136,7 +1134,7 @@ test('arXiv consolidation retains the arXiv ID and OA PDF after DOI resolution',
   });
 });
 
-test('section text extends the highlight link without changing Markdown updates', () => {
+test('section text extends the highlight link', () => {
   const highlight = {
     id: 'h',
     sourceId: 'paper',
@@ -1160,15 +1158,6 @@ test('section text extends the highlight link without changing Markdown updates'
   expect(formatHighlightBlock(withSection)).toContain(
     `${link} · Methods \\[Analysis\\]`,
   );
-  const note = '# Note\n\n## Highlights\n\n## Discussion\n';
-  const original = upsertHighlightInMarkdown(note, source('paper'), highlight);
-  const updated = upsertHighlightInMarkdown(
-    original,
-    source('paper'),
-    withSection,
-  );
-  expect(updated).toBe(original);
-  expect(removeHighlightFromMarkdown(updated, 'h')).toBe(note);
 });
 
 test('noscoBibItemToSourceFields extracts CoRR arXiv IDs from raw citations', () => {

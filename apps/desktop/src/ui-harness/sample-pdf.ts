@@ -141,7 +141,7 @@ export const SAMPLE_PDF_PRIMARY: Uint8Array = buildSamplePdf(
       },
       { text: '1. Introduction', size: 13, x: 64, y: 552, bold: true },
       {
-        text: 'Local computers are fast enough that navigating citations, opening linked notes,',
+        text: 'Local computers are fast enough that navigating citations, opening notes,',
         size: 10.5,
         x: 64,
         y: 532,

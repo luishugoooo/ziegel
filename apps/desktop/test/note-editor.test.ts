@@ -105,7 +105,6 @@ function createNoteState(doc: string, cursor = 0, livePreview = true) {
   state = state.update({
     effects: configureNote.of({
       sources: sampleSources,
-      linkedSourceId: 'src-1',
       livePreview,
       jump: () => {},
       openReader: () => {},
@@ -1253,7 +1252,7 @@ describe('note links', () => {
         excerpt: 'See Fieldwork [draft] | 2026 for the observations.',
       },
     ]);
-    const html = renderInlineNote(formatNoteLink(target), [], undefined, index);
+    const html = renderInlineNote(formatNoteLink(target), [], index);
     expect(html).toContain('data-note-path="notes/renamed.md"');
     expect(html).toContain('Fieldwork &amp; results</button>');
     expect(
@@ -1348,7 +1347,6 @@ describe('note math', () => {
     const html = renderInlineNote(
       'See @smith2021 and [p](ziegel://source/src-1?hl=hl-1)',
       sampleSources,
-      undefined,
       undefined,
       undefined,
       byId,
@@ -1868,7 +1866,6 @@ describe('markdown layout stability and highlight comment sync', () => {
     state = state.update({
       effects: configureNote.of({
         sources: [twoHighlightsSource],
-        linkedSourceId: 'src-1',
         livePreview: true,
         noteLinks: createNoteLinkIndex([noteA]),
         noteOptions: [{ note: noteA, detail: '' }],
@@ -1918,7 +1915,6 @@ describe('markdown layout stability and highlight comment sync', () => {
     const afterRefresh = afterBullet.update({
       effects: configureNote.of({
         sources: clonedSources,
-        linkedSourceId: 'src-1',
         livePreview: true,
         noteLinks: createNoteLinkIndex([
           { ...noteA, updatedAt: '2026-01-02T00:00:00Z' },
@@ -1952,7 +1948,6 @@ describe('markdown layout stability and highlight comment sync', () => {
     const afterOwnEdit = afterRefresh.update({
       effects: configureNote.of({
         sources: editedSources,
-        linkedSourceId: 'src-1',
         livePreview: true,
         noteLinks: createNoteLinkIndex([noteA]),
         noteOptions: [{ note: noteA, detail: '' }],

@@ -5,8 +5,9 @@
 </script>
 
 <script lang="ts">
-  import { isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, NotebookText, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
+  import { modals } from '../../lib/stores/modals.svelte';
+  import { canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
+  import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, BookPlus, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
   import { type Snippet, tick, untrack } from 'svelte';
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
   import { formatShortcut } from '../../lib/platform';
@@ -21,19 +22,17 @@
   type Tracking = Pick<AutoReadTrackingOptions, 'kind' | 'scrollTargets' | 'sample'> & { frame?: Document };
   type Tab = 'annotations' | 'outline' | 'pages' | 'references';
   let {
-    source, controller, linkedNoteOpen, onOpenLinkedNote, onOpenSourceInspector,
+    source, controller, onOpenSourceInspector,
     root = $bindable(), width = $bindable(0), height = $bindable(0),
     mode = $bindable('paper'), findOpen = $bindable(false), query = $bindable(''),
     findStatus, findCount, findUnavailable, onFindStep, onFindInput, focusContent,
     tracking, navigation, tools, options = [], children, overlay, outline, thumbnails,
-    references, annotations, annotationLocation, onAnnotation, citation,
+    references, annotationLocation, onAnnotation, citation,
     highlightActions, highlightDetails, colorTools = false, onAutoHighlight,
     beforeEscape, afterEscape, onShortcut, keepHighlightOnPointerDown,
   }: {
     source: SourceItem;
     controller: HighlightController;
-    linkedNoteOpen: boolean;
-    onOpenLinkedNote: (sourceId: string, highlightId?: string) => void;
     onOpenSourceInspector: (sourceId: string) => void;
     root?: HTMLDivElement;
     width?: number;
@@ -56,7 +55,6 @@
     outline: Snippet;
     thumbnails?: Snippet;
     references?: Snippet;
-    annotations?: SourceHighlight[];
     annotationLocation?: (highlight: SourceHighlight) => string | undefined;
     onAnnotation: (highlight: SourceHighlight) => void;
     citation: () => string;
@@ -77,7 +75,18 @@
   const sourceId = $derived(source.id);
   const attachmentSha = $derived(source.attachment?.sha256 ?? '');
   const activeProjectId = $derived(workbench.project.snapshot?.project.meta.id);
-  const entries = $derived(annotations ?? controller.highlights);
+  let filter = $state('');
+  let color = $state<SourceHighlight['color']>();
+  const entries = $derived(highlightsInReadingOrder(controller.highlights));
+  const filtered = $derived.by(() => {
+    const term = filter.trim().toLowerCase();
+    return entries.filter(h => {
+      if (color && h.color !== color) return false;
+      if (!term) return true;
+      return [h.text, annotationText(h.annotation ?? '', workbench.project.noteLinks), h.section, annotationLocation?.(h)]
+        .some(value => value?.toLowerCase().includes(term));
+    });
+  });
   const tabs = $derived([
     { id: 'annotations' as const, label: 'Annotations', icon: Highlighter },
     { id: 'outline' as const, label: 'Outline', icon: ListTree },
@@ -117,13 +126,6 @@
   function annotationFallback(highlight: SourceHighlight) {
     if (!isFreehandHighlight(highlight) || highlight.anchor.kind !== 'pdf') return 'Annotation';
     return highlight.anchor.strokes?.[0]?.style === 'pen' ? 'Freehand drawing' : 'Freehand highlight';
-  }
-
-  function toggleLinkedNote() {
-    const noteId = source.notePath && `note:${source.notePath}`;
-    const sibling = noteId && workbench.layout.panes.find(({ activeId }) => activeId === noteId);
-    if (sibling && linkedNoteOpen) void workbench.layout.closeTab(sibling.id, noteId);
-    else onOpenLinkedNote(source.id);
   }
 
   function toggleFind(open = !findOpen) {
@@ -207,7 +209,7 @@
         {/each}
       {/if}
       <button type="button" class={readerIcon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
-      <button type="button" class={readerIcon} title="Linked note" aria-label="Linked note" aria-pressed={linkedNoteOpen} class:bg-accent={linkedNoteOpen} onclick={toggleLinkedNote}><NotebookText size={14} /></button>
+      <button type="button" class={readerIcon} title="Create note from source…" aria-label="Create note from source…" onclick={() => modals.createNoteFromSource(sourceId)}><BookPlus size={14} /></button>
       {#if workbench.sources.canMarkSourceRead}
         <button type="button" class={readerIcon} title={isRead ? 'Mark as unread' : 'Mark as read'}
           aria-label={isRead ? 'Mark as unread' : 'Mark as read'} aria-pressed={isRead}
@@ -263,6 +265,21 @@
             </button>
           {/each}
         </div>
+        {#if activeTab === 'annotations' && entries.length}
+          <div class="grid shrink-0 gap-1 border-b p-2 pb-1">
+            <input type="search" aria-label="Filter annotations" placeholder="Filter annotations…" bind:value={filter}
+              class="ziegel-field-focus h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 text-xs" />
+            <div class="flex flex-wrap items-center">
+              <button type="button" class={readerButton} class:bg-accent={!color} aria-pressed={!color} onclick={() => {color = undefined;}}>All</button>
+              {#each colors as swatch (swatch)}
+                <button type="button" class={readerIcon} title={swatch} aria-label={`Filter by ${swatch}`} aria-pressed={color === swatch} onclick={() => {color = color === swatch ? undefined : swatch;}}>
+                  <span class="hl-dot" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
+                </button>
+              {/each}
+              <span class="ml-auto text-2xs tabular-nums text-muted-foreground">{filtered.length}/{entries.length}</span>
+            </div>
+          </div>
+        {/if}
         <div class="min-h-0 flex-1 overflow-auto p-1" data-pdf-scroll={thumbnails ? '' : undefined}>
           {#if activeTab === 'outline'}
             {@render outline()}
@@ -271,25 +288,33 @@
           {:else if activeTab === 'references'}
             {@render references?.()}
           {:else}
-            {#each entries as highlight (highlight.id)}
+            {#each filtered as highlight (highlight.id)}
               {@const current = controller.isCurrent(highlight)}
               {@const label = annotationLocation?.(highlight)}
               {@const comment = annotationText(highlight.annotation ?? '', workbench.project.noteLinks)}
-              {@const draggable = current && !highlight.id.startsWith('__freehand_') && Boolean(highlight.text || comment)}
-              <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
-                {draggable} ondragstart={(event) => dragHighlight(event, highlight)}
-                title={draggable ? 'Drag to embed in a note' : undefined}
-                disabled={!current || highlight.id.startsWith('__freehand_')} onclick={() => onAnnotation(highlight)}>
-                <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
-                <span class="min-w-0 flex-1">
-                  <span class="line-clamp-2 text-xs">{highlight.text || comment || annotationFallback(highlight)}</span>
-                  {#if highlight.annotation && highlight.text}<span class="line-clamp-2 text-xs text-muted-foreground">{comment}</span>{/if}
-                  {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
-                </span>
-                {#if label}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={label}>{label}</span>{/if}
-              </button>
+              {@const draggable = current && !highlight.id.startsWith('__freehand_') && canEmbedHighlight(highlight)}
+              <div class="group relative">
+                <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
+                  {draggable} ondragstart={(event) => dragHighlight(event, highlight)}
+                  title={draggable ? 'Drag to embed in a note' : undefined}
+                  disabled={!current || highlight.id.startsWith('__freehand_')} onclick={() => onAnnotation(highlight)}>
+                  <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
+                  <span class="min-w-0 flex-1">
+                    {#if label || draggable}
+                      <span class="block h-5 truncate pr-5 text-2xs tabular-nums text-muted-foreground" title={label}>{label || 'Highlight'}</span>
+                    {/if}
+                    <span class="line-clamp-4 text-xs">{highlight.text || comment || annotationFallback(highlight)}</span>
+                    {#if highlight.annotation && highlight.text}<span class="line-clamp-4 text-xs text-muted-foreground">{comment}</span>{/if}
+                    {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
+                  </span>
+                </button>
+                {#if draggable}
+                  <button type="button" class="{readerIcon} absolute right-1 top-0.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100" title="Add to note…" aria-label="Add to note…"
+                    onclick={() => modals.addHighlightToNote(highlight)}><BookPlus size={13} /></button>
+                {/if}
+              </div>
             {:else}
-              <p class="px-2 py-1 text-xs text-muted-foreground">No annotations yet.</p>
+              <p class="px-2 py-1 text-xs text-muted-foreground">{entries.length ? 'No matching annotations.' : 'No annotations yet.'}</p>
             {/each}
           {/if}
         </div>
@@ -298,7 +323,6 @@
     {@render children()}
   </div>
 
-  <HighlightPopover {controller} {width} {height} {citation} actions={highlightActions} details={highlightDetails}
-    onOpenNote={(id) => onOpenLinkedNote(source.id, id)} />
+  <HighlightPopover {controller} {width} {height} {citation} actions={highlightActions} details={highlightDetails} />
   {@render overlay?.()}
 </div>

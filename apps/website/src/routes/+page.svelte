@@ -51,9 +51,9 @@
     </div>
 
     <div>
-      <dt class="text-sm font-semibold text-foreground">Linked notes</dt>
+      <dt class="text-sm font-semibold text-foreground">Markdown notes</dt>
       <dd class="mt-1 font-serif text-[0.96875rem] leading-[1.65] text-muted-foreground">
-        Write Markdown notes whose highlights and page references stay connected to the exact passage in the PDF.
+        Use a highlight in as many notes as you like. Edit its comment once and see the change everywhere, or jump back to the passage in the PDF.
       </dd>
     </div>
 

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import {
-  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -9,7 +8,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import type { NoscoDocument } from '@ziegel/shared';
 import { generateCitekey } from '@ziegel/shared';
 import { NoscoError, NoscoService } from '../src/main/nosco-service';
@@ -157,7 +156,10 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
   expect(result.status).toBe('imported');
   if (result.status !== 'imported') throw new Error('Expected local import.');
   const source = result.source;
-  const { path: note } = await projects.ensureLinkedNote(source.id);
+  const { path: note } = await projects.createNote(
+    'notes/comment.md',
+    '# My own notes',
+  );
   await projects.updateSource(source.id, { title: 'My edited title' });
   await Promise.all(attached);
   const index = await semantic.getIndex(source.id);
@@ -198,10 +200,7 @@ test('imports offline, indexes the PDF, and consolidates without overwriting a m
     },
   });
   expect(await projects.deriveBibliography()).toContain('Ziegel Press');
-  const markdown = await projects.readNote(note);
-  expect(markdown).toContain('# My edited title');
-  expect(markdown).toContain(`2026 · @${source.citekey}`);
-  expect(noteEvents.at(-1)).toMatchObject({ path: note, content: markdown });
+  expect(await projects.readNote(note)).toBe('# My own notes');
 });
 
 test('classifies PDFs with an extracted ISBN as books', async () => {
@@ -299,50 +298,29 @@ test('parses raw citations, builds a citation graph, and searches selected zones
   expect(await semantic.search('Ziegel', ['reference'])).toEqual([]);
 });
 
-test('clips a PNG into a linked note and rejects invalid PNGs and symlink escapes', async () => {
-  const { projects, semantic } = await setup();
-  const source = await projects.addSource({ title: 'Paper' });
+test('note image import rejects invalid PNGs and symlink escapes', async () => {
+  const { projects } = await setup();
+  const { path } = await projects.createNote('notes/figures.md', '# Figures');
   const pngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMl8AAAAASUVORK5CYII=';
-  const input = {
-    sourceId: source.id,
-    page: 3,
-    label: 'Fig. 2',
-    caption: 'Brick diagram',
-    pngBase64,
-  };
+  const png = Buffer.from(pngBase64, 'base64');
+  const save = () => projects.importNoteImage(path, 'Fig. 2.png', png);
   await expect(
-    semantic.clipFigure({ ...input, pngBase64: '../bad' }),
-  ).rejects.toThrow('base64 PNG');
+    projects.importNoteImage(path, 'invalid.png', Buffer.from('bad')),
+  ).rejects.toThrow();
   await expect(
-    semantic.clipFigure({ ...input, sourceId: '../outside' }),
-  ).rejects.toThrow('Source not found');
+    projects.importNoteImage('notes/absent.md', 'test.png', png),
+  ).rejects.toThrow('Note not found');
   await symlink(
     dir,
     join(root, 'notes', 'assets'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  await expect(semantic.clipFigure(input)).rejects.toThrow('Symbolic links');
+  await expect(save()).rejects.toThrow('Symbolic links');
   await rm(join(root, 'notes', 'assets'));
-  const result = await semantic.clipFigure({
-    ...input,
-    pngBase64: `data:image/png;base64,${pngBase64}`,
-  });
-  expect(result.imagePath).toMatch(/^notes\/assets\/.*-fig-2-[\da-f]{8}\.png$/);
-  expect(await readFile(join(root, result.imagePath))).toEqual(
-    Buffer.from(pngBase64, 'base64'),
-  );
-  const markdown = await projects.readNote(result.notePath);
-  expect(markdown).toContain(
-    `![Fig. 2](${result.imagePath.slice('notes/'.length)})`,
-  );
-  expect(markdown).toContain(
-    `*Fig. 2: Brick diagram* ([p. 3](ziegel://source/${source.id}?page=3))`,
-  );
-  expect(noteEvents.at(-1)).toMatchObject({
-    path: result.notePath,
-    content: markdown,
-  });
+  const asset = await save();
+  expect(await readFile(join(root, asset))).toEqual(png);
+  expect(await projects.readNote(path)).toBe('# Figures');
 });
 
 async function writeMetadataPdf(text: string | string[], metadata: string) {
@@ -626,8 +604,10 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   expect(updatedGraph.referencesBySource[source.id]).toMatchObject([
     { matchedSourceId: reference.id },
   ]);
-  const linked = await projects.ensureLinkedNote(source.id);
-  await projects.writeNote(linked.path, '# Fieldwork\nDendrochronology');
+  const reading = await projects.createNote(
+    'notes/reading.md',
+    '# Fieldwork\nDendrochronology',
+  );
   expect(await semantic.search('Dendrochronology', ['note'])).toHaveLength(1);
   expect(await semantic.search('Paleobotany', ['note'])).toHaveLength(1);
   const highlight = await projects.addHighlight(source.id, {
@@ -647,7 +627,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   expect(await semantic.search('Evergreen', ['highlight'])).toEqual([]);
   expect(await semantic.search('Deciduous', ['highlight'])).toHaveLength(1);
   expect(await semantic.getCitationGraph()).toBe(updatedGraph);
-  await projects.renameNote(linked.path, 'notes/fieldwork.md');
+  await projects.renameNote(reading.path, 'notes/fieldwork.md');
   expect(await semantic.search('Dendrochronology', ['note'])).toMatchObject([
     { notePath: 'notes/fieldwork.md' },
   ]);
@@ -685,7 +665,7 @@ test('reuses disk-parsed PDFs and citation graphs, then updates search increment
   expect(await semantic.search('Paleobotany', ['note'])).toEqual([]);
 });
 
-test('copies sources with cached PDFs, rebased highlights and collision-safe note assets', async () => {
+test('copies sources with cached PDFs and rebased highlights independently of notes', async () => {
   const registryDir = join(dir, 'registry');
   let parses = 0;
   const attachedIds: string[] = [];
@@ -727,30 +707,7 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     text: 'Quoted observation',
     color: 'amber',
   });
-  const note = `notes/${original.citekey}.md`;
-  await projects.renameNote(note, 'notes/nested/reading.md');
-  const pngBase64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMl8AAAAASUVORK5CYII=';
-  const figure = await semantic.clipFigure({
-    sourceId: original.id,
-    page: 4,
-    pngBase64,
-  });
-  const filename = basename(figure.imagePath);
-  await projects.writeNote(
-    figure.notePath,
-    [
-      (await projects.readNote(figure.notePath)).replace(
-        `Example · 2026 · @${original.citekey}`,
-        `Stale Author · 2025 · @${original.citekey}`,
-      ),
-      `Citing @${original.citekey}.`,
-      `![relative](../assets/${filename})`,
-      `[download](<notes/assets/${filename}>)`,
-      `<img src="notes/assets/${filename}">`,
-      `[loose](ziegel://source/${original.id}?page=3&hl=${highlight.id})`,
-    ].join('\n'),
-  );
+  await projects.createNote('notes/reading.md', `![[hl:${highlight.id}]]`);
   await Promise.all(attached);
   expect(parses).toBe(1);
 
@@ -761,8 +718,6 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   });
   const generated = generateCitekey(edited);
   await projects.updateSource(collision.id, { citekey: generated });
-  await mkdir(join(root, 'notes/assets'), { recursive: true });
-  await writeFile(join(root, figure.imagePath), 'existing asset');
   const occupiedPdf = `sources/${generated}a.pdf`;
   const occupiedNote = `notes/${generated}a.md`;
   await writeFile(join(root, occupiedPdf), 'existing PDF');
@@ -788,12 +743,8 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   });
   expect(source.id).not.toBe(original.id);
   expect(source.attachment?.path).not.toBe(occupiedPdf);
-  expect(source.notePath).not.toBe(occupiedNote);
   expect(await projects.readNote(occupiedNote)).toBe('# Existing note');
   expect(await readFile(join(root, occupiedPdf), 'utf8')).toBe('existing PDF');
-  expect(await readFile(join(root, figure.imagePath), 'utf8')).toBe(
-    'existing asset',
-  );
   expect(
     await readFile(join(root, source.attachment?.path ?? ''), 'utf8'),
   ).toBe(await readFile(pdf, 'utf8'));
@@ -815,26 +766,8 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
     text: highlight.text,
   });
   expect(copiedHighlight.id).not.toBe(highlight.id);
-  const markdown = await projects.readNote(source.notePath ?? '');
   expect(source.citekey).toBe(`${generated}a`);
-  expect(markdown).toStartWith(
-    `# ${edited.title}\n\nExample · 2026 · @${source.citekey}\n`,
-  );
-  expect(markdown).toContain(`Citing @${source.citekey}.`);
-  expect(markdown).not.toContain(`@${original.citekey}`);
-  expect(markdown).toContain(`![[hl:${copiedHighlight.id}]]`);
-  expect(markdown).not.toContain(`<!-- ziegel:hl:`);
-  expect(markdown).toContain(
-    `ziegel://source/${source.id}?page=3&hl=${copiedHighlight.id}`,
-  );
-  expect(markdown).not.toContain(original.id);
-  const asset = /!\[relative\]\((assets\/[^)]+)\)/.exec(markdown)?.[1];
-  expect(asset).toBeDefined();
-  expect(markdown).toContain(`<img src="${asset}">`);
-  expect(markdown).toContain(`[download](<${asset}>)`);
-  expect(await readFile(join(root, 'notes', asset ?? ''))).toEqual(
-    Buffer.from(pngBase64, 'base64'),
-  );
+  expect(await projects.listNotes()).toHaveLength(1);
 
   const duplicating = { ...input, sourceIds: [original.id] };
   expect(await projects.copySourcesFromProject(duplicating)).toEqual({
@@ -885,25 +818,11 @@ test('copies sources with cached PDFs, rebased highlights and collision-safe not
   ]);
   expect(withoutHighlights.citekey).not.toBe(source.citekey);
   expect(withoutHighlights.highlights).toEqual([]);
-  const stripped = await projects.readNote(withoutHighlights.notePath ?? '');
-  expect(stripped).not.toContain('Quoted observation');
-  expect(stripped).not.toContain('ziegel:hl:');
-  expect(stripped).toContain(
-    `[loose](ziegel://source/${withoutHighlights.id}?page=3)`,
-  );
-  const withoutNote = (
-    await projects.copySourcesFromProject({
-      ...duplicating,
-      forceDuplicate: true,
-      includeNote: false,
-    })
-  ).copied[0];
-  expect(withoutNote.notePath).toBeUndefined();
-  expect(withoutNote.highlights).toHaveLength(1);
+  expect(await projects.listNotes()).toHaveLength(1);
   expect(attachedIds).toEqual([original.id]);
   expect(
     await projects.listProjectSources(destination.project.meta.id),
-  ).toHaveLength(5);
+  ).toHaveLength(4);
   await expect(
     projects.copySourcesFromProject({
       ...input,

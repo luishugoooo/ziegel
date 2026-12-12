@@ -1,11 +1,3 @@
-import {
-  type HighlightMarkdownEdit,
-  type HighlightUpsertOptions,
-  highlightRemovalEdit,
-  highlightUpsertEdit,
-  type SourceHighlight,
-  type SourceItem,
-} from '@ziegel/shared';
 import type { LoroText } from 'loro-crdt';
 import { SyncDocument } from './document.js';
 
@@ -45,38 +37,6 @@ export class TextCrdtDoc extends SyncDocument {
     } catch {}
     super.free();
   }
-}
-
-function applyEdit(text: LoroText, edit: HighlightMarkdownEdit): void {
-  const { start, end } = edit;
-  const replacement = normalizeSyncText(edit.text);
-  if (text.slice(start, end) === replacement) return;
-  if (end > start) text.delete(start, end - start);
-  if (replacement) text.insert(start, replacement);
-}
-
-export function spliceHighlightInTextDoc(
-  doc: TextCrdtDoc,
-  source: SourceItem,
-  highlight: SourceHighlight,
-  options?: HighlightUpsertOptions,
-): void {
-  if (options?.onlyIfPresent) return;
-  const edit = highlightUpsertEdit(
-    doc.text.toString(),
-    source,
-    highlight,
-    options,
-  );
-  if (edit) applyEdit(doc.text, edit);
-}
-
-export function removeHighlightInTextDoc(
-  doc: TextCrdtDoc,
-  highlightId: string,
-): void {
-  const edit = highlightRemovalEdit(doc.text.toString(), highlightId);
-  if (edit) applyEdit(doc.text, edit);
 }
 
 export function normalizeSyncText(content: string): string {

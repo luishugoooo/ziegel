@@ -431,7 +431,6 @@ function createTableController(
       ? renderInlineNote(
           text,
           widget.sources,
-          widget.linkedSourceId,
           widget.noteLinks,
           widget.pageLabels,
         )
@@ -1550,7 +1549,6 @@ export class TableWidget extends WidgetType {
   constructor(
     readonly source: string,
     readonly sources: SourceItem[],
-    readonly linkedSourceId: string | undefined,
     readonly noteLinks: NoteContext['noteLinks'],
     readonly pageLabels: NotePageLabels | undefined,
     readonly readOnly = false,
@@ -1570,9 +1568,7 @@ export class TableWidget extends WidgetType {
     if (this.hasNoteLinks && widget.noteLinks !== this.noteLinks) return false;
     if (
       this.hasSourceRefs &&
-      (widget.sources !== this.sources ||
-        widget.linkedSourceId !== this.linkedSourceId ||
-        widget.pageLabels !== this.pageLabels)
+      (widget.sources !== this.sources || widget.pageLabels !== this.pageLabels)
     ) {
       return false;
     }

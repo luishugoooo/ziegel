@@ -1,10 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  type AppSettings,
-  DEFAULT_HIGHLIGHT_INSERTION_ORDER,
-} from '../shared/ipc';
+import type { AppSettings } from '../shared/ipc';
 import { atomicWrite, isMissing } from './project-files';
 
 function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
@@ -45,11 +42,6 @@ function parseSettings(raw: unknown): AppSettings {
     embeddingsEnabled: settings?.embeddingsEnabled === true ? true : undefined,
     setupCompleted: settings?.setupCompleted === true ? true : undefined,
     connectorToken: text(settings?.connectorToken),
-    highlightInsertionOrder:
-      settings?.highlightInsertionOrder === 'source' ||
-      settings?.highlightInsertionOrder === 'end'
-        ? settings.highlightInsertionOrder
-        : undefined,
     spellcheckEnabled:
       typeof settings?.spellcheckEnabled === 'boolean'
         ? settings.spellcheckEnabled
@@ -106,13 +98,6 @@ export class SettingsStore {
       }
       throw error;
     }
-  }
-
-  async getHighlightInsertionOrder() {
-    return (
-      (await this.get()).highlightInsertionOrder ??
-      DEFAULT_HIGHLIGHT_INSERTION_ORDER
-    );
   }
 
   async ensureConnectorToken(): Promise<string> {

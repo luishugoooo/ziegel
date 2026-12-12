@@ -170,8 +170,6 @@ export interface SourceItem extends BibliographicFields {
   /** Stable source identities assigned by library importers. */
   importOrigins?: string[];
   attachment?: SourceAttachment;
-  /** Relative to the project root, e.g. notes/smith2024.md. */
-  notePath?: string;
   highlights: SourceHighlight[];
   createdAt: string;
   updatedAt: string;
@@ -181,7 +179,7 @@ export interface ProjectFileData {
   meta: ProjectMeta;
   collections: Collection[];
   noteCollections: Collection[];
-  /** Relative standalone note path (e.g. notes/ideas.md) -> explicit note collection IDs. */
+  /** Relative note path (e.g. notes/ideas.md) -> explicit note collection IDs. */
   noteCollectionIds: Record<string, string[]>;
 }
 
@@ -200,8 +198,7 @@ export interface NoteSummary {
   path: string;
   name: string;
   title: string;
-  sourceId?: string;
-  /** Explicit note collection IDs assigned to this standalone note (empty for source-linked notes). */
+  /** Explicit note collection IDs assigned to this note. */
   collectionIds: string[];
   updatedAt: string;
   /** Persisted link identity when it differs from the current path. */

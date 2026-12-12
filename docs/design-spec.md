@@ -267,7 +267,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 - **Panes:** one or more side-by-side panes, each with its own tab strip. Allow approximately `floor(containerWidth / 320px)` panes, accounting for 1px splitters and always allowing a single pane. Disable additional splits when they would take a pane below 320px.
   - **Splitter:** 1px `bg-border` with a 7px invisible hit area and `cursor-col-resize`. On hover (150ms delay) or drag it shows a 2px `bg-primary/60` line. Double-click equalizes the two adjacent panes.
   - **Drag a tab to a pane half:** the drop zone shows `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40 rounded-md m-1`, with a 120ms fade.
-- **Linked pairs:** opening a source's note, a page-jump link, or a Typst preview targets the adjacent pane on the right, or the one on the left when the current pane is rightmost. With one pane, split if space permits. If the destination tab is already open elsewhere, reveal it there.
+- **Linked pairs:** opening a note from a reader, a page-jump link, or a Typst preview targets the adjacent pane on the right, or the one on the left when the current pane is rightmost. With one pane, split if space permits. If the destination tab is already open elsewhere, reveal it there.
 - **Empty pane:** the brick mark at 32px with `opacity-10`, and below it 3 shortcut lines in `text-xs text-muted-foreground` (`Ctrl P` open, `Ctrl N` new note, `Ctrl Shift P` commands). No illustration and no heading.
 
 ### 4.4 Sidebar
@@ -282,8 +282,8 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 - **Filtering** uses `/` to focus the current filter from within the sidebar. `Esc` clears the query and returns focus to the selected tab. Sources match title, author, year and citekey in a flat list with collection paths. Notes match standalone note titles. Typst matches file, asset and folder names, showing ancestors of matches and the contents of matching folders.
 - **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 12px)`):
   - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
-  - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021", then an inline `notebook-text` (`size-5`, 12px) button whenever a linked note exists. The trailing author-year text is hidden when the sidebar is narrower than 232px while the linked-note icon stays visible. The row is also selected when its linked note tab is active (with the note icon emphasized). Unfiled sources are listed at root level after collections.
-  - **Note:** standalone notes only (`!sourceId`), organized by note collections; `notebook-text`, then title. Source-linked notes live on their source row rather than in `Notes`.
+  - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". Hide the author and year when the sidebar is narrower than 232px. Unfiled sources are listed at root level after collections.
+  - **Note** — All Markdown files appear in Notes, organized by note collections. Show `notebook-text` followed by the title. A note can belong to a collection regardless of how it was created.
   - **Typst file:** `file-code-2` (`.typ`) or `image`. The main file is listed first, in `font-medium`, with the tooltip "Main file". No badge.
   - States:
     - hover: `bg-sidebar-accent/60`
@@ -304,20 +304,20 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
     - `whole-word` toggle (*Select whole words*), on by default. When off, drags select by character.
     - `highlighter` toggle (*Highlight on select*). When pressed it shows `bg-accent text-foreground`.
     - `search` (find bar).
-    - `notebook-text` (*Linked note*). It opens or focuses the note in the sibling pane and appears pressed while that note is visible.
+    - `book-plus` (*Create note from source…*) opens a form with a suggested name and options for a citation and current highlights. The source menu and inspector offer the same action. It creates an ordinary Markdown file once and opens it alongside the reader. Include passages in reading order, skipping ink without a comment. New highlights stay in the reader until the writer chooses to use them.
     - `ellipsis`: Page mode (Paper / Sepia / Night), Rotate, Open externally, Edit metadata.
 - **Find bar** (under the toolbar, `h-8 px-2 border-b gap-1`): input `h-6 w-56`, `3 / 12` (`text-2xs text-muted-foreground tabular-nums`), `chevron-up`, `chevron-down`, `x`.
 - **Side panel** (inside the tab, left side): `w-56 bg-sidebar border-r`. At the top is an icon segmented control `h-7`: `layout-grid` thumbnails, `list-tree` outline, `highlighter` annotations.
-  - Annotation rows: `px-2 py-1.5 rounded-sm hover:bg-sidebar-accent/60 flex gap-2`.
-  - Each row has a 3px `rounded-full` bar in the dot color, quote text `text-xs line-clamp-2`, comment `text-xs text-muted-foreground line-clamp-2`, and `p. 12` (`text-2xs text-muted-foreground tabular-nums`) top-right.
-  - Rows are grouped by page with no group headers (the page refs suffice).
+  - **Annotations** opens first. Filter by passage, comment, section, location, and color. Show the matching and total counts.
+  - List annotations in reading order. Give each row a 3px color bar and place the location above the passage and muted comment. Clamp each text block to four lines. Click to jump to the passage, drag to embed it, or use **Add to note…** on hover or keyboard focus.
 - **Canvas:** `bg-ziegel-canvas`, pages centered, 12px gap, 16px scroll padding. Each page is `bg-ziegel-paper shadow-paper` with the page-mode filter from §2.2. Default page mode is Paper in both themes (dark dims via `--ziegel-page-filter`).
 - **Selection popover** (level 2, appears 80ms after mouseup, anchored to the end of the selection; placed on top with an 8px offset, flips to bottom):
   - Layout: `h-8 p-1 flex items-center gap-0.5 rounded-lg`.
   - Contents: `[● ● ● ●] │ [message-square-plus] [copy] [quote]`. That is: 4 swatch buttons `size-6` (dot 14px), a separator `w-px h-4 bg-border mx-0.5`, then *Comment*, *Copy*, and *Copy citation*.
   - Keys: `1`–`4` highlight, `C` comment, `Esc` dismiss. If *Highlight on select* is on, the highlight is created immediately in the current color and the popover opens in the "existing highlight" state.
   - **Comment composer:** the popover grows to `w-72`. It contains a borderless `textarea` (`text-sm`, 2–8 rows auto-grow, placeholder "Add a comment…") and a single footer line `text-2xs text-muted-foreground`: "↵ save · ⇧↵ newline · esc". It saves on blur too. Typing `[[` offers the same note suggestions as a highlight in a note. Enter accepts an open suggestion before saving the comment.
-  - **Existing highlight** (on click): `[● ● ● ●] │ [message-square] [arrow-up-right "Show in note"] [trash-2]`. The current color is outlined. The comment appears below the actions with clickable note links. **Used in N notes** lists each live embed, grouping repeated uses by note and jumping to the selected occurrence in the sibling pane. The linked source note counts when it contains the highlight.
+  - **Existing highlight** (on click): `[● ● ● ●] │ [message-square] [book-plus "Add to note…"] [trash-2]`. The current color is outlined. The comment appears below the actions with clickable note links. **Used in N notes** lists each live embed, grouping repeated uses by note and jumping to the selected occurrence in the sibling pane.
+  - **Add to note…** searches all notes by title, collection, or path. Pick a note to append a live embed or create a new note. Figure capture uses the same picker to insert the image, caption, and page link.
   - Drag an annotation row or the popover's **Copy highlight** button to a note to embed it. Copying an existing highlight puts a live reference and a portable Markdown block on the clipboard. Copying an ordinary reader selection still copies text.
 - **Jump-to pulse:** see §2.2.
 
@@ -331,7 +331,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   - H2 `text-lg mt-6 mb-2`.
   - H3 `text-[15px] mt-5 mb-1.5`.
   - `#` markers show only on the active line, in `text-muted-foreground/60`.
-- **Source line** (source-linked notes only): one non-editable widget under H1, `h-6 text-xs text-muted-foreground font-sans`. It shows `book-open` 12px and "Smith & Lee 2021 · Situated cognition…". Clicking it opens the PDF in the sibling pane.
+- Writers control note contents. Highlight edits update the rendered card. Source deletion leaves the note and its references intact. Renaming, filing, or deleting a note leaves source data intact.
 - **Synced highlight card:** Store each highlight as a single `![[hl:<id>]]` line. Edit mode renders the line as one atomic card with the quote, page link, and annotation. Source mode exposes the embed line.
 
   ```
@@ -340,7 +340,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   ┃ Comment from the PDF annotation (editable, syncs back).
   ```
 
-  - In any project note the quote uses the body typeface, a 2px highlight-colored rule and a light tint. The page link includes author and year outside the source note. Show the comment below it in muted sans text. Show options and Add/Edit comment on hover or keyboard focus. Changes to color or comment sync to the reader and every embed. Prose outside the block belongs to that note.
+  - In any project note the quote uses the body typeface, a 2px highlight-colored rule and a light tint. The page link includes author and year, falling back to the title for an unnamed author. Show the comment below it in muted sans text. Show options and Add/Edit comment on hover or keyboard focus. Changes to color or comment sync to the reader and every embed. Prose outside the block belongs to that note.
   - Copying live blocks preserves references when pasted into another note with those highlights available. Other applications receive ordinary Markdown. A pasted or dropped embed occupies its own line.
   - A note's **Backlinks** includes annotations linking to it, once per highlight. Show a short passage, source and location, and the comment. Click the passage to jump to the reader or use **Embed** to insert it in the note.
   - The options menu contains color swatches, **Copy highlight**, **Unlink highlight** (convert to ordinary Markdown), **Remove embed**, and **Delete highlight everywhere**.

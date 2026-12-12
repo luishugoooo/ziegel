@@ -19,7 +19,7 @@
     keymap,
   } from '@codemirror/view';
   import { parseZiegelUrl, scanHighlightEmbeds, type SourceItem } from '@ziegel/shared';
-  import { AtSign, BookOpen, Highlighter, History, NotebookText } from 'lucide-svelte';
+  import { AtSign, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
   import { noteMarkdown } from '../../../../shared/note-math-syntax';
@@ -34,6 +34,7 @@
   import { formatShortcut } from '../../lib/platform';
   import { buildAcademicAllowlist } from '../../lib/spellcheck';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
+  import { isReadOnly } from '../../lib/stores/sync.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { typstBasename, typstImageMimeType } from '../../lib/typst-tree';
   import {
@@ -60,14 +61,13 @@
   import { canInsertNoteImage, noteLivePreview } from './note-live-preview';
   import { noteFormattingKeymap } from './note-formatting';
   import { createNoteImageLoader } from './note-images';
-  import { byline, type NotePageLabels, sourcePageLabel } from './note-markdown';
+  import { type NotePageLabels, sourcePageLabel } from './note-markdown';
   import { insertSimpleTable } from './note-table-widget';
 
   interface Props {
     notePath: string;
     sources: SourceItem[];
     citationSources?: SourceItem[];
-    linkedSource?: SourceItem | null;
     instanceId: string;
     onJumpToHighlight: (
       sourceId: string,
@@ -86,7 +86,6 @@
     notePath,
     sources,
     citationSources,
-    linkedSource,
     instanceId,
     onJumpToHighlight,
     onOpenSourceReader,
@@ -545,6 +544,24 @@
             });
           });
         },
+        appendMarkdown: (block) => {
+          if (view.state.readOnly || isReadOnly(workbench.syncStatus)) {
+            onNotify?.('Cannot add to a read-only note.', 'error');
+            return;
+          }
+          jumped = true;
+          const doc = view.state.doc;
+          const end = doc.length;
+          const tail = doc.sliceString(Math.max(0, end - 2));
+          const gap = !end || tail.endsWith('\n\n') ? '' : tail.endsWith('\n') ? '\n' : '\n\n';
+          const insert = gap + block + '\n\n';
+          view.dispatch({
+            changes: { from: end, insert },
+            selection: { anchor: end + insert.length },
+            scrollIntoView: true,
+            userEvent: 'input.paste',
+          });
+        },
         updateNote: (next) => {
           if (!session.mirror && next !== lastPersisted) accept(next);
         },
@@ -617,7 +634,6 @@
   $effect(() => {
     const view = editor;
     const available = sources;
-    const id = linkedSource?.id;
     const livePreview = mode !== 'Source';
     const activeCitationFrom = cite?.from;
     if (view)
@@ -625,7 +641,6 @@
         sources: available,
         notePath,
         loadImage,
-        linkedSourceId: id,
         noteLinks: workbench.project.noteLinks,
         pageLabels,
         noteOptions: workbench.project.noteLinkOptions,
@@ -871,7 +886,7 @@
       onclick={() => openCiteFromNote()}
     >
       <Highlighter size={14} strokeWidth={1.75} />
-      <span class={linkedSource ? 'hidden md:inline' : ''}>Insert highlight</span>
+      <span>Insert highlight</span>
     </button>
     <button
       type="button"
@@ -882,23 +897,8 @@
       onclick={startCitation}
     >
       <AtSign size={14} strokeWidth={1.75} />
-      <span class={linkedSource ? 'hidden lg:inline' : 'hidden sm:inline'}>Citation</span>
+      <span class="hidden sm:inline">Citation</span>
     </button>
-    {#if linkedSource}
-      {@const source = linkedSource}
-      <span class="mx-0.5 h-3.5 w-px shrink-0 bg-border" aria-hidden="true"></span>
-      <button
-        type="button"
-        class="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-        title={source.title}
-        onclick={(event) => onOpenSourceReader(source.id, event.metaKey || event.ctrlKey)}
-      >
-        <BookOpen class="shrink-0" size={12} strokeWidth={1.75} />
-        <span class="truncate"
-          >{[byline(source), source.title].filter(Boolean).join(' · ')}</span
-        >
-      </button>
-    {/if}
     <div class="ml-auto flex shrink-0 items-center gap-1">
       <span
         class="pr-1.5 text-2xs {status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
@@ -973,7 +973,7 @@
         </summary>
         <div class="max-h-[25vh] overflow-y-auto px-2 pb-2">
           {#each annotationBacklinks as { source, highlight, excerpt } (highlight.id)}
-            {@const label = sourcePageLabel(undefined, undefined, pageLabels, source, highlight)}
+            {@const label = sourcePageLabel(undefined, pageLabels, source, highlight)}
             <div class="flex items-center gap-1 rounded-sm hover:bg-accent">
               <button type="button" class="flex min-w-0 flex-1 gap-2 px-2 py-1.5 text-left"
                 title={source.title}

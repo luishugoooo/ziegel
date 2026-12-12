@@ -58,8 +58,6 @@
     <DomReader
       bind:this={reader}
       {source}
-      linkedNoteOpen={props.linkedNoteOpen}
-      onOpenLinkedNote={props.onOpenLinkedNote}
       onOpenSourceInspector={props.onOpenSourceInspector}
       {onShortcut}
     />

@@ -1,29 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile } from 'node:fs/promises';
-import { basename, dirname, extname, join, posix } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
 import {
   buildSourceLink,
-  createSourceNoteTemplate,
   formatHighlightEmbed,
-  type HighlightInsertionOrder,
   type NoteSummary,
   type ProjectData,
   parseZiegelUrl,
-  removeHighlightFromMarkdown,
-  type SourceHighlight,
   type SourceItem,
   scanHighlightEmbeds,
-  shouldSyncHighlightToNote,
-  syncSourceNoteMetadata,
-  upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 import { rewriteMarkdownCitations } from '../../shared/citation-rewrite';
-import type {
-  ClipFigureResult,
-  HighlightIdentity,
-  HighlightInput,
-  HighlightUpdateFields,
-} from '../../shared/ipc';
 import { renameLeadingNoteHeading } from '../../shared/note-heading';
 import {
   annotationLinks,
@@ -35,16 +22,12 @@ import type { FileChange } from '../project-files';
 import { fileInfo, projectPath } from '../project-files';
 import { validateImportedImage } from './attachment-store';
 import {
-  findById,
   mapWithConcurrency,
-  now,
   type OpenProject,
   type ProjectCommands,
   ProjectDraft,
   readIfPresent,
-  safeFilenameStem,
 } from './project-store';
-import { validateHighlight } from './source-service';
 
 export async function listFiles(
   root: string,
@@ -90,7 +73,6 @@ export class NoteService {
   constructor(private readonly commands: ProjectCommands) {}
 
   private root?: string;
-  private linked = new Map<string, SourceItem>();
   private readonly content = new Map<
     string,
     {
@@ -105,7 +87,6 @@ export class NoteService {
     this.root = project?.path;
     this.content.clear();
     this.summaries.clear();
-    this.linked.clear();
   }
 
   forget(path: string) {
@@ -124,16 +105,10 @@ export class NoteService {
     return this.root === project.path ? this.summaries.get(path) : undefined;
   }
 
-  relink(path: string, source?: SourceItem) {
-    if (source) this.linked.set(path, source);
-    else this.linked.delete(path);
-  }
-
   async summary(
     project: OpenProject,
     path: string,
     content?: string,
-    sourcesByNotePath?: Map<string, SourceItem>,
     validNoteCollectionIds?: Set<string>,
   ): Promise<NoteSummary> {
     const absolute = await projectPath(project.path, path, 'notes');
@@ -156,19 +131,14 @@ export class NoteService {
       };
       if (this.root === project.path) this.content.set(path, cached);
     }
-    const linkedSource = sourcesByNotePath
-      ? sourcesByNotePath.get(path)
-      : this.linked.get(path);
     const noteCollectionIds =
       validNoteCollectionIds ??
       new Set(project.data.noteCollections.map(({ id }) => id));
-    const collectionIds = linkedSource
-      ? []
-      : sortedUniqueIds(
-          (project.data.noteCollectionIds[path] ?? []).filter((id) =>
-            noteCollectionIds.has(id),
-          ),
-        );
+    const collectionIds = sortedUniqueIds(
+      (project.data.noteCollectionIds[path] ?? []).filter((id) =>
+        noteCollectionIds.has(id),
+      ),
+    );
     const summary = {
       path,
       name,
@@ -179,7 +149,6 @@ export class NoteService {
         ? { highlightIds: cached.highlightIds }
         : {}),
       updatedAt: cached.updatedAt,
-      sourceId: linkedSource?.id,
       collectionIds,
     };
     if (this.root === project.path) this.summaries.set(path, summary);
@@ -195,357 +164,13 @@ export class NoteService {
         if (!existing.has(path)) this.forget(path);
       }
     }
-    const sourcesByNotePath = new Map<string, SourceItem>();
-    for (const source of project.data.sources) {
-      if (source.notePath && !sourcesByNotePath.has(source.notePath))
-        sourcesByNotePath.set(source.notePath, source);
-    }
-    if (cache) this.linked = sourcesByNotePath;
     const validNoteCollectionIds = new Set(
       project.data.noteCollections.map(({ id }) => id),
     );
     return mapWithConcurrency(paths, 32, (path) =>
-      this.summary(
-        project,
-        path,
-        undefined,
-        sourcesByNotePath,
-        validNoteCollectionIds,
-      ),
+      this.summary(project, path, undefined, validNoteCollectionIds),
     );
   }
-  ensureLinkedNote(
-    sourceId: string,
-  ): Promise<{ path: string; source: SourceItem }> {
-    return this.commands.run(() =>
-      this.saveLinkedNote(this.commands.active(), sourceId),
-    );
-  }
-
-  appendSourceFigure(
-    sourceId: string,
-    png: Uint8Array,
-    slug: string,
-    figureBlock: (source: SourceItem, link: string) => string,
-  ): Promise<ClipFigureResult> {
-    return this.commands.run(async () => {
-      const { path, imagePath } = await this.saveLinkedNote(
-        this.commands.active(),
-        sourceId,
-        { png, slug, figureBlock },
-      );
-      if (!imagePath) throw new Error('Figure image path is missing.');
-      return { notePath: path, imagePath };
-    });
-  }
-
-  private async resolveLinkedNotePath(
-    project: OpenProject,
-    data: ProjectData,
-    source: SourceItem,
-  ): Promise<{ relative: string; absolute: string }> {
-    if (source.notePath) {
-      return {
-        relative: source.notePath,
-        absolute: await projectPath(project.path, source.notePath, 'notes'),
-      };
-    }
-    const stem = safeFilenameStem(source.citekey, source.id.slice(0, 8));
-    const occupied = new Set(
-      (await listFiles(project.path)).map((entry) => entry.toLowerCase()),
-    );
-    for (const entry of data.sources) {
-      if (entry.notePath) occupied.add(entry.notePath.toLowerCase());
-    }
-    for (let attempt = 0; ; attempt++) {
-      const relative =
-        attempt === 0 ? `notes/${stem}.md` : `notes/${stem}-${attempt + 1}.md`;
-      if (
-        occupied.has(relative.toLowerCase()) ||
-        (await fileInfo(join(project.path, relative)))
-      ) {
-        continue;
-      }
-      const absolute = await projectPath(project.path, relative, 'notes');
-      return { relative, absolute };
-    }
-  }
-
-  private async saveLinkedNote(
-    project: OpenProject,
-    sourceId: string,
-    figure?: {
-      png: Uint8Array;
-      slug: string;
-      figureBlock: (source: SourceItem, link: string) => string;
-    },
-  ) {
-    const draft = new ProjectDraft(project);
-    const { data } = draft;
-    const source = draft.update(findById(data.sources, sourceId, 'Source'));
-    const { relative, absolute: path } = await this.resolveLinkedNotePath(
-      project,
-      data,
-      source,
-    );
-    const existing = await readIfPresent(path);
-    if (!figure && existing !== undefined && source.notePath === relative)
-      return { path: relative, source };
-    this.commands.assertWritable(project);
-
-    const files: FileChange[] = [];
-    const insertionOrder =
-      existing === undefined
-        ? await this.commands.highlightInsertionOrder()
-        : undefined;
-    let content =
-      existing ??
-      source.highlights.reduce(
-        (markdown, highlight) =>
-          shouldSyncHighlightToNote(highlight)
-            ? upsertHighlightInMarkdown(markdown, source, highlight, {
-                insertionOrder,
-              })
-            : markdown,
-        createSourceNoteTemplate(source),
-      );
-    let imagePath: string | undefined;
-    if (figure) {
-      const citekey = source.citekey
-        .replace(/[^a-z0-9_-]+/gi, '-')
-        .slice(0, 80);
-      imagePath = `notes/assets/${citekey}-${figure.slug}-${randomUUID().slice(0, 8)}.png`;
-      const asset = await projectPath(project.path, imagePath, 'assets');
-      await mkdir(dirname(asset), { recursive: true });
-      files.push({ path: asset, content: figure.png });
-      const link = posix.relative(posix.dirname(relative), imagePath);
-      content = `${content.trimEnd()}\n\n${figure.figureBlock(source, link)}\n`;
-    }
-    if (existing === undefined)
-      content = await this.initializeNoteIdentity(project, relative, content);
-    if (content !== existing) files.push({ path, content });
-    source.notePath = relative;
-    delete data.noteCollectionIds[relative];
-    source.updatedAt = now();
-    await this.commands.commit(project, draft, files, {
-      mutations:
-        content !== existing
-          ? [
-              {
-                type: 'note:written',
-                path: relative,
-                content,
-                created: existing === undefined,
-                assetPath: imagePath,
-                linkedSourceId: source.id,
-              },
-            ]
-          : [],
-    });
-    if (content !== existing)
-      this.commands.notifyNote(project, relative, content);
-    return { path: relative, source, imagePath };
-  }
-
-  private editHighlight<T>(
-    sourceId: string,
-    edit: (source: SourceItem) => {
-      highlight: SourceHighlight;
-      result: T;
-      created?: boolean;
-      removed?: boolean;
-      insertInNote?: boolean;
-    },
-  ): Promise<T> {
-    return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const draft = new ProjectDraft(project);
-      const { data } = draft;
-      const source = draft.update(findById(data.sources, sourceId, 'Source'));
-      const {
-        highlight,
-        result,
-        created = false,
-        removed,
-        insertInNote = created,
-      } = edit(source);
-      const syncToNote = shouldSyncHighlightToNote(highlight);
-      const targetNote =
-        (removed && source.notePath) || (insertInNote && syncToNote)
-          ? await this.resolveLinkedNotePath(project, data, source)
-          : undefined;
-      const previous = targetNote
-        ? await readIfPresent(targetNote.absolute)
-        : undefined;
-      let noteCreated = false;
-      let noteTouched = false;
-      let content = previous;
-      let insertionOrder: HighlightInsertionOrder | undefined;
-      if (removed) {
-        if (previous !== undefined) {
-          content = removeHighlightFromMarkdown(previous, highlight.id);
-          noteTouched = content !== previous;
-        }
-      } else if (insertInNote && syncToNote && targetNote) {
-        noteCreated = previous === undefined;
-        insertionOrder = await this.commands.highlightInsertionOrder();
-        let nextContent = previous ?? createSourceNoteTemplate(source);
-        nextContent = upsertHighlightInMarkdown(
-          nextContent,
-          source,
-          highlight,
-          {
-            insertionOrder,
-          },
-        );
-        if (noteCreated) {
-          for (const entry of source.highlights) {
-            if (entry.id !== highlight.id && shouldSyncHighlightToNote(entry))
-              nextContent = upsertHighlightInMarkdown(
-                nextContent,
-                source,
-                entry,
-                { insertionOrder },
-              );
-          }
-        }
-        content = noteCreated
-          ? await this.initializeNoteIdentity(
-              project,
-              targetNote.relative,
-              nextContent,
-            )
-          : nextContent;
-        noteTouched = content !== previous || noteCreated;
-        source.notePath = targetNote.relative;
-        delete data.noteCollectionIds[targetNote.relative];
-      }
-      source.updatedAt = now();
-      const files =
-        targetNote && noteTouched && content !== undefined
-          ? [{ path: targetNote.absolute, content }]
-          : [];
-      const noteEvent =
-        targetNote && noteTouched && content !== undefined
-          ? { notePath: targetNote.relative, noteContent: content, noteCreated }
-          : removed && targetNote
-            ? { notePath: targetNote.relative }
-            : {};
-      await this.commands.commit(project, draft, files, {
-        mutations: [
-          removed
-            ? {
-                type: 'highlight:deleted',
-                sourceId,
-                highlightId: highlight.id,
-                ...noteEvent,
-              }
-            : {
-                type: 'highlight:upserted',
-                sourceId,
-                highlight: structuredClone(highlight),
-                created: insertInNote,
-                insertionOrder,
-                ...noteEvent,
-              },
-        ],
-      });
-      if (targetNote && files.length && content !== undefined) {
-        const emitted = (await readIfPresent(targetNote.absolute)) ?? content;
-        this.commands.notifyNote(project, targetNote.relative, emitted);
-      }
-      return structuredClone(result);
-    });
-  }
-
-  addHighlight(
-    sourceId: string,
-    input: HighlightInput,
-    restore?: HighlightIdentity,
-  ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
-      if (
-        restore &&
-        (typeof restore.id !== 'string' ||
-          !/^[\w-]+$/.test(restore.id) ||
-          !Number.isFinite(Date.parse(restore.createdAt)) ||
-          source.highlights.some(({ id }) => id === restore.id))
-      ) {
-        throw new Error('Could not restore the highlight identity.');
-      }
-      if (!restore) {
-        if (!source.attachment) {
-          throw new Error('Cannot create a highlight without an attachment.');
-        }
-        if (
-          source.attachment.sha256 !== input.attachmentSha256 ||
-          source.attachment.kind !== input.anchor.kind
-        ) {
-          throw new Error(
-            'The attachment changed before the highlight was saved.',
-          );
-        }
-      }
-      const timestamp = now();
-      const highlight: SourceHighlight = {
-        ...input,
-        id: restore?.id ?? randomUUID(),
-        sourceId,
-        createdAt: restore?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-      };
-      validateHighlight(highlight, source);
-      source.highlights.push(highlight);
-      return { highlight, result: highlight, created: true };
-    });
-  }
-
-  updateHighlight(
-    sourceId: string,
-    id: string,
-    changes: HighlightUpdateFields,
-  ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
-      const highlight = findById(source.highlights, id, 'Highlight');
-      const wasSynced = shouldSyncHighlightToNote(highlight);
-      const { text, annotation, section, color } = {
-        ...highlight,
-        ...changes,
-      };
-      Object.assign(highlight, {
-        text,
-        annotation,
-        section,
-        color,
-        updatedAt: now(),
-      });
-      if (
-        Object.hasOwn(changes, 'annotation') &&
-        changes.annotation === undefined
-      ) {
-        delete highlight.annotation;
-      }
-      if (Object.hasOwn(changes, 'section') && changes.section === undefined) {
-        delete highlight.section;
-      }
-      validateHighlight(highlight, source);
-      return {
-        highlight,
-        result: highlight,
-        insertInNote: !wasSynced && shouldSyncHighlightToNote(highlight),
-      };
-    });
-  }
-
-  deleteHighlight(sourceId: string, id: string): Promise<void> {
-    return this.editHighlight(sourceId, (source) => {
-      const highlight = findById(source.highlights, id, 'Highlight');
-      source.highlights = source.highlights.filter((entry) => entry.id !== id);
-      return { highlight, result: undefined, removed: true };
-    });
-  }
-
   listNotes(): Promise<NoteSummary[]> {
     return this.commands.run(() => this.list(this.commands.active()));
   }
@@ -661,9 +286,6 @@ export class NoteService {
         throw new Error(`Note not found: ${path}`);
       const draft = new ProjectDraft(project);
       const { data } = draft;
-      if (data.sources.some((source) => source.notePath === path)) {
-        throw new Error('Linked notes cannot be assigned to note collections.');
-      }
       const validIds = validateNoteCollectionIds(data, collectionIds);
       if (validIds.length) data.noteCollectionIds[path] = validIds;
       else delete data.noteCollectionIds[path];
@@ -683,25 +305,12 @@ export class NoteService {
   private async moveNote(project: OpenProject, path: string, newPath?: string) {
     this.commands.assertWritable(project);
     const absolute = await projectPath(project.path, path, 'notes');
-    const exists = Boolean(await fileInfo(absolute));
-    const hasLinkedSource = project.data.sources.some(
-      (source) => source.notePath === path,
-    );
-    if (!exists && (newPath !== undefined || !hasLinkedSource)) {
+    if (!(await fileInfo(absolute))) {
       throw new Error(`File not found: ${path}`);
     }
-    const files: FileChange[] = exists ? [{ path: absolute }] : [];
+    const files: FileChange[] = [{ path: absolute }];
     let content: string | undefined;
     if (newPath !== undefined) {
-      if (
-        project.data.sources.some(
-          (source) =>
-            source.notePath !== path &&
-            source.notePath?.toLowerCase() === newPath.toLowerCase(),
-        )
-      ) {
-        throw new Error(`Note path is already linked to a source: ${newPath}`);
-      }
       const destination = await projectPath(project.path, newPath, 'notes');
       if (await fileInfo(destination))
         throw new Error(`File already exists: ${newPath}`);
@@ -717,13 +326,6 @@ export class NoteService {
     }
     const draft = new ProjectDraft(project);
     const { data } = draft;
-    for (const original of data.sources) {
-      if (original.notePath === path) {
-        const source = draft.update(original);
-        if (newPath === undefined) delete source.notePath;
-        else source.notePath = newPath;
-      }
-    }
     if (Object.hasOwn(data.noteCollectionIds, path)) {
       const existingIds = data.noteCollectionIds[path];
       delete data.noteCollectionIds[path];
@@ -780,14 +382,6 @@ export class NoteService {
       throw new Error(
         create ? `File already exists: ${path}` : `File not found: ${path}`,
       );
-    if (
-      create &&
-      project.data.sources.some(
-        (source) => source.notePath?.toLowerCase() === path.toLowerCase(),
-      )
-    ) {
-      throw new Error(`Note path is already linked to a source: ${path}`);
-    }
     if (create && collectionId)
       validateNoteCollectionId(project.data, collectionId);
     const files = [{ path: absolute, content }];
@@ -843,102 +437,12 @@ function rewriteMergedSourceLinks(
 export async function planMergedNotes(
   project: OpenProject,
   target: SourceItem,
-  previous: SourceItem,
   duplicate: SourceItem,
   highlightIds: Map<string, string>,
 ) {
   const projectId = project.data.meta.id;
-  const primary = target.notePath;
-  const primaryText = primary
-    ? await readIfPresent(await projectPath(project.path, primary, 'notes'))
-    : undefined;
-  const identity =
-    primaryText === undefined ? '' : noteIdentityHeader(primaryText);
-  const primaryUpdated =
-    primaryText === undefined
-      ? undefined
-      : identity +
-        rewriteMergedSourceLinks(
-          syncSourceNoteMetadata(
-            primaryText.slice(identity.length),
-            previous,
-            target,
-          ),
-          projectId,
-          duplicate,
-          target,
-          highlightIds,
-        );
-  const secondary = duplicate.notePath;
-  const handled = new Set<string>();
-  const planned: Array<{ path: string; content: string; created: boolean }> =
-    [];
-
-  if (secondary) {
-    target.notePath ??= secondary;
-    const secondaryText =
-      primary === secondary
-        ? primaryUpdated
-        : await readIfPresent(
-            await projectPath(project.path, secondary, 'notes'),
-          );
-    if (secondaryText !== undefined) {
-      const header = noteIdentityHeader(secondaryText);
-      const body = rewriteMergedSourceLinks(
-        syncSourceNoteMetadata(
-          secondaryText.slice(header.length),
-          duplicate,
-          target,
-        ),
-        projectId,
-        duplicate,
-        target,
-        highlightIds,
-      );
-      const retained = {
-        path: secondary,
-        content: header + body,
-        created: false,
-      };
-      handled.add(secondary);
-      if (!primary || primary === secondary) {
-        planned.push(retained);
-      } else if (primaryUpdated === undefined) {
-        target.notePath = secondary;
-        planned.push(retained);
-      } else {
-        const rebased = body.replace(
-          /\]\((<?)([^\s)>]+)(>?)/g,
-          (match, left, href, right) => {
-            if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(href)) return match;
-            const destination = posix.join(posix.dirname(secondary), href);
-            return `](${left}${posix.relative(posix.dirname(primary), destination)}${right}`;
-          },
-        );
-        // Keep the secondary note addressable by its original note identity.
-        planned.push(retained, {
-          path: primary,
-          content: `${primaryUpdated.trimEnd()}\n\n${rebased.trim()}\n`,
-          created: false,
-        });
-        handled.add(primary);
-      }
-    }
-  }
-
-  if (
-    primary &&
-    !handled.has(primary) &&
-    primaryUpdated !== undefined &&
-    primaryUpdated !== primaryText
-  ) {
-    planned.push({ path: primary, content: primaryUpdated, created: false });
-    handled.add(primary);
-  }
-  if (primary) handled.add(primary);
-
+  const planned: Array<{ path: string; content: string }> = [];
   for (const notePath of await listFiles(project.path)) {
-    if (handled.has(notePath)) continue;
     const absolute = await projectPath(project.path, notePath, 'notes');
     const existing = await readIfPresent(absolute);
     if (existing === undefined) continue;
@@ -954,7 +458,7 @@ export async function planMergedNotes(
         highlightIds,
       );
     if (rewritten !== existing) {
-      planned.push({ path: notePath, content: rewritten, created: false });
+      planned.push({ path: notePath, content: rewritten });
     }
   }
   return planned;

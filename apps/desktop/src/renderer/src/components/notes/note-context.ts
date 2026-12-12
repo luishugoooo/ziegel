@@ -9,7 +9,6 @@ export interface NoteContext {
   sources: SourceItem[];
   notePath?: string;
   loadImage?: NoteImageLoader;
-  linkedSourceId?: string;
   noteLinks?: ReturnType<typeof createNoteLinkIndex>;
   pageLabels?: NotePageLabels;
   noteOptions?: { note: NoteSummary; detail: string }[];

@@ -100,8 +100,7 @@
     compareSidebarEntries(sort.sources, a.title, b.title, a.updatedAt, b.updatedAt),
   ));
   let notes = $derived(
-    workbench.project.notes
-      .filter((note) => !note.sourceId)
+    [...workbench.project.notes]
       .sort((a, b) =>
         compareSidebarEntries(sort.notes, a.title, b.title, a.updatedAt, b.updatedAt),
       ),
@@ -279,7 +278,7 @@
       clearInternalFileDrag();
     }
     const note = workbench.project.notesByPath.get(notePath);
-    if (!note || note.sourceId) return;
+    if (!note) return;
     event.stopPropagation();
     if (!note.collectionIds.includes(collectionId)) {
       void workbench.project.run(() => window.ziegel.notes.updateCollections(note.path, [...note.collectionIds, collectionId]));

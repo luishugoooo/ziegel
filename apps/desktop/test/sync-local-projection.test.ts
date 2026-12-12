@@ -22,7 +22,6 @@ import {
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { ProjectManager } from '../src/main/project-manager';
-import { SettingsStore } from '../src/main/settings-store';
 import {
   type DiskSyncConfig,
   DiskSyncStorage,
@@ -64,10 +63,8 @@ afterEach(async () => {
 
 function createManager(registry: string) {
   const registryDir = join(scratch, registry);
-  const settings = new SettingsStore(registryDir);
   const manager = new ProjectManager({
     registryDir,
-    getHighlightInsertionOrder: () => settings.getHighlightInsertionOrder(),
   });
   const sync = installLocalSync(manager, (event) => events.push(event));
   cleanups.push(async () => {
@@ -410,7 +407,6 @@ test('originating highlight edits are targeted and remote highlight and text upd
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
-  const { path } = await manager.ensureLinkedNote(source.id);
   const input = {
     attachmentSha256: source.attachment?.sha256 ?? '',
     anchor: {
@@ -422,6 +418,10 @@ test('originating highlight edits are targeted and remote highlight and text upd
     color: 'amber',
   } satisfies HighlightInput;
   const later = await manager.addHighlight(source.id, input);
+  const { path } = await manager.createNote(
+    'notes/reading.md',
+    formatHighlightEmbed(later.id),
+  );
   const snapshot = await enable();
   const cloneRoot = join(scratch, 'second-project');
   await cp(root, cloneRoot, { recursive: true });
@@ -448,13 +448,12 @@ test('originating highlight edits are targeted and remote highlight and text upd
     text: 'An earlier portion of the text',
     section: undefined,
   });
+  expect((await textReplica(path)).text.toString()).toBe(noteBefore);
+  await manager.writeNote(
+    path,
+    `${noteBefore}\n\n${formatHighlightEmbed(highlight.id)}`,
+  );
   const firstDoc = await textReplica(path);
-  const orderedNote = firstDoc.text.toString();
-  expect(orderedNote).toBe(await readFile(join(root, path), 'utf8'));
-  expect(orderedNote.match(/!\[\[hl:[^\]]+\]\]/g)).toEqual([
-    `![[hl:${highlight.id}]]`,
-    `![[hl:${later.id}]]`,
-  ]);
   await secondSession.applyRemoteMetaUpdate(
     second.manager,
     active().meta.exportUpdates(beforeMeta),
@@ -482,7 +481,7 @@ test('reopening a synced project restores highlights dropped by older clients', 
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
-  const { path } = await manager.ensureLinkedNote(source.id);
+  const { path } = await manager.createNote('notes/Review.md', '# Review');
   const highlight = {
     id: 'legacy-highlight',
     sourceId: source.id,
@@ -572,7 +571,7 @@ test('higher remote schema fences ProjectManager writes and survives reopening',
 
 test('preserves offline duplicate sources and note histories while disambiguating citekeys', async () => {
   const original = await manager.addSource({ title: 'A Repeated Paper' });
-  const { path } = await manager.ensureLinkedNote(original.id);
+  const { path } = await manager.createNote('notes/Review.md', '# Review');
   await manager.writeNote(path, 'Existing observations');
   const snapshot = await enable();
   const remote = replica();
@@ -596,9 +595,7 @@ test('preserves offline duplicate sources and note histories while disambiguatin
     ...original,
     id: '0-duplicate',
     citekey: original.citekey,
-    notePath: 'notes/duplicate.md',
   });
-  remote.setSourceDocuments('0-duplicate', { noteDocId: duplicate.docId });
   for (const [id, title] of [
     ['collision-a', 'A Distinct Paper'],
     ['collision-b', 'An Unrelated Paper'],
@@ -639,7 +636,7 @@ test('preserves offline duplicate sources and note histories while disambiguatin
   ).toBeGreaterThan(count);
 });
 
-test('missing references.bib does not erase offline note edits, empty text files project, and unlinked highlights stay unlinked', async () => {
+test('missing references.bib does not erase offline note edits, empty text files project, and highlights never populate notes', async () => {
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({
@@ -657,8 +654,7 @@ test('missing references.bib does not erase offline note edits, empty text files
     color: 'amber',
   });
   const notePath = `notes/${source.citekey}.md`;
-  // Unlink the highlight block from the note, then edit the PDF highlight.
-  await manager.writeNote(notePath, '# Custom Note\n\nManual text only.\n');
+  await manager.createNote(notePath, '# Custom Note\n\nManual text only.\n');
   await manager.updateHighlight(source.id, highlight.id, {
     annotation: 'Updated on PDF only',
   });
@@ -733,14 +729,16 @@ test('offline duplicates retain the original source highlight links', async () =
     text: 'Key finding',
     color: 'amber',
   });
-  const { path } = await manager.ensureLinkedNote(losing.id);
+  const { path } = await manager.createNote(
+    'notes/findings.md',
+    formatHighlightEmbed(hl.id),
+  );
   await enable();
   const remote = replica();
   remote.setSource({
     ...losing,
     id: '000-winner',
     citekey: 'winner2026',
-    notePath: undefined,
   });
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
   const content = await readFile(join(root, path), 'utf8');
@@ -785,14 +783,16 @@ test('registers a snapshot blob before publishing its source and removes the las
 
   const remote = replica();
   const secondId = 'second-snapshot-source';
-  remote.setSource({
-    ...source,
-    id: secondId,
-    title: 'Second snapshot source',
-    citekey: 'secondSnapshot',
-    doi: '10.1234/second',
-  });
-  remote.setSourceDocuments(secondId, { attachmentDocId: entry.docId });
+  remote.setSource(
+    {
+      ...source,
+      id: secondId,
+      title: 'Second snapshot source',
+      citekey: 'secondSnapshot',
+      doi: '10.1234/second',
+    },
+    entry.docId,
+  );
   await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
 
   await manager.detachAttachment(source.id);
@@ -849,30 +849,29 @@ test('stores editor images as synced blobs before writing a reference', async ()
   }
 });
 
-test('deleting a source removes its linked note from the CRDT manifest and renaming a linked note preserves its docId', async () => {
+test('a synced note preserves its docId across rename and source deletion', async () => {
   await enable();
   const source = await manager.addSource({ title: 'Synced Paper' });
-  const { path: originalPath } = await manager.ensureLinkedNote(source.id);
+  const { path: originalPath } = await manager.createNote(
+    'notes/paper.md',
+    `[@${source.citekey}]`,
+  );
   const before = projectMetadata(active().meta).entries.find(
     ({ path }) => path === originalPath,
   );
-  if (!before) throw new Error('Expected linked note entry');
+  if (!before) throw new Error('Expected note entry');
 
-  await manager.renameNote(originalPath, 'notes/renamed-linked.md');
+  await manager.renameNote(originalPath, 'notes/renamed.md');
   const afterRename = projectMetadata(active().meta);
   expect(
-    afterRename.entries.find(({ path }) => path === 'notes/renamed-linked.md')
-      ?.docId,
+    afterRename.entries.find(({ path }) => path === 'notes/renamed.md')?.docId,
   ).toBe(before.docId);
-  expect(
-    afterRename.project.sources.find(({ id }) => id === source.id)?.notePath,
-  ).toBe('notes/renamed-linked.md');
 
   await manager.deleteSource(source.id);
   const afterDelete = projectMetadata(active().meta);
   expect(
-    afterDelete.entries.some(({ path }) => path === 'notes/renamed-linked.md'),
-  ).toBe(false);
+    afterDelete.entries.some(({ path }) => path === 'notes/renamed.md'),
+  ).toBe(true);
   expect(afterDelete.project.sources.some(({ id }) => id === source.id)).toBe(
     false,
   );
@@ -1185,11 +1184,12 @@ for (const linked of [false, true]) {
       collectionIds: [collection.id],
       localFilePath: pdf,
     });
-    const primary = await manager.ensureLinkedNote(target.id);
-    await manager.writeNote(primary.path, '# Primary\n\nPrimary note body.');
-    const secondary = await manager.ensureLinkedNote(duplicate.id);
-    await manager.writeNote(
-      secondary.path,
+    const primary = await manager.createNote(
+      'notes/primary.md',
+      '# Primary\n\nPrimary note body.',
+    );
+    const secondary = await manager.createNote(
+      'notes/secondary.md',
       '# Secondary\n\nSecondary note body.',
     );
     const standalone = await manager.createNote(
@@ -1224,15 +1224,13 @@ for (const linked of [false, true]) {
       collectionIds: [collection.id],
       attachment: duplicate.attachment,
       highlights: [{ ...highlight, sourceId: target.id }],
-      notePath: primary.path,
     });
     expect(await manager.readNote(primary.path)).toContain(
       'Primary note body.',
     );
-    expect(await manager.readNote(primary.path)).toContain(
+    expect(await manager.readNote(primary.path)).not.toContain(
       'Secondary note body.',
     );
-    expect(await manager.readNote(primary.path)).toContain('![[hl:');
     expect(await manager.readNote(secondary.path)).toContain(
       'Secondary note body.',
     );
@@ -1254,9 +1252,7 @@ for (const linked of [false, true]) {
     await manager.closeProject();
     const reopened = await manager.openProject(root);
     expect(reopened.project.sources).toEqual([merged]);
-    expect(
-      reopened.notes.find(({ path }) => path === secondary.path)?.sourceId,
-    ).toBeUndefined();
+    expect(reopened.notes.map((n) => n.path)).toContain(secondary.path);
     await expect(
       readFile(join(root, `.ziegel/sources/${duplicate.id}.json`)),
     ).rejects.toThrow('ENOENT');
@@ -1273,14 +1269,17 @@ test('highlight edit during delayed projection preserves concurrent peer note te
     title: 'Delayed Projection Paper',
     localFilePath: pdf,
   });
-  const linked = await manager.ensureLinkedNote(source.id);
+  const reading = await manager.createNote(
+    'notes/Observations.md',
+    '# Observations',
+  );
   await manager.writeNote(
-    linked.path,
+    reading.path,
     '# Delayed Projection Paper\n\nIntro.\n',
   );
 
-  const docId = active().findTextDocId(linked.path);
-  if (!docId) throw new Error('Expected linked note docId');
+  const docId = active().findTextDocId(reading.path);
+  if (!docId) throw new Error('Expected note docId');
   const current = await active().exportTextSnapshot(docId);
   if (!current) throw new Error('Expected note snapshot');
 
@@ -1298,11 +1297,11 @@ test('highlight edit during delayed projection preserves concurrent peer note te
   });
 
   // Disk still holds the previously materialized text (delayed projection).
-  expect(await readFile(join(root, linked.path), 'utf8')).not.toContain(
+  expect(await readFile(join(root, reading.path), 'utf8')).not.toContain(
     'Peer sentence.',
   );
 
-  // Adding a highlight must splice directly into the live replica, keeping peer text.
+  // A highlight edit must leave the live text replica untouched.
   const highlight = await manager.addHighlight(source.id, {
     anchor: {
       kind: 'pdf',
@@ -1314,9 +1313,9 @@ test('highlight edit during delayed projection preserves concurrent peer note te
     color: 'amber',
   });
 
-  const projected = await readFile(join(root, linked.path), 'utf8');
-  expect(projected).toContain('Peer sentence.');
-  expect(projected).toContain(`![[hl:${highlight.id}]]`);
+  const text = (await textReplica(reading.path)).text.toString();
+  expect(text).toContain('Peer sentence.');
+  expect(text).not.toContain(highlight.id);
 });
 
 test('viewer reconnect after server restore generation resets active replica and notifies open mirrors', async () => {

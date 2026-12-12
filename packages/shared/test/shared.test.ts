@@ -3,8 +3,6 @@ import {
   attachmentKindForFilePath,
   buildHighlightLink,
   buildSourceLink,
-  createSourceNoteTemplate,
-  expandHighlightEmbedsForExport,
   extractArxivId,
   extractDoi,
   extractIsbn,
@@ -17,9 +15,9 @@ import {
   isValidHighlightAnchor,
   isValidSourceAttachment,
   isValidSourceHighlight,
+  noteFromSourceMarkdown,
   parseBibtex,
   parseZiegelUrl,
-  removeHighlightFromMarkdown,
   resolveArxiv,
   resolveDoi,
   resolveIdentifierOrUrl,
@@ -28,11 +26,7 @@ import {
   type SourceHighlight,
   type SourceItem,
   sanitizeCitekey,
-  scanHighlightEmbeds,
-  shouldSyncHighlightToNote,
   storedAttachmentKindForPath,
-  syncSourceNoteMetadata,
-  upsertHighlightInMarkdown,
 } from '../src/index.js';
 import { mockHttp } from './fixtures';
 
@@ -354,48 +348,39 @@ test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors'
   ).toContain('[Overview](ziegel://source/web?hl=hl-snap)');
 });
 
-test('highlight insertion and deletion preserve notes while edits leave embeds intact', () => {
-  const note =
-    '# My note\n\nOpening prose.\n\n## Highlights\n\nMy observations.\n\n## Discussion\n\nClosing prose.\n';
-  expect(createSourceNoteTemplate(source)).toContain(
-    'Ashish Vaswani · 2017 · @vaswani2017attention',
+test('creating a note from a source optionally seeds a citation and live embeds once', () => {
+  const paper = { ...source, highlights: [highlight] };
+  const initial = noteFromSourceMarkdown(paper, {
+    citation: true,
+    highlights: true,
+  });
+  expect(initial).toBe(
+    `# ${source.title}\n\n[@${source.citekey}]\n\n${formatHighlightEmbed(highlight.id)}\n\n`,
   );
+  expect(
+    noteFromSourceMarkdown(paper, { citation: false, highlights: false }),
+  ).toBe(`# ${source.title}\n\n`);
+  expect(
+    noteFromSourceMarkdown(paper, { citation: true, highlights: false }),
+  ).toBe(`# ${source.title}\n\n[@${source.citekey}]\n\n`);
   expect(formatHighlightBlock(highlight)).toContain(
     '> First line\n>\n> Second paragraph.',
   );
   expect(formatHighlightBlock(highlight)).toContain(
     '[p. 3](ziegel://source/paper?hl=selection)',
   );
-  const inserted = upsertHighlightInMarkdown(note, source, highlight);
-  expect(inserted).toBe(
-    note.replace(
-      '## Discussion',
-      `${formatHighlightEmbed(highlight.id)}\n\n## Discussion`,
-    ),
-  );
-  const next = { ...highlight, id: 'other', text: 'Other quote.' };
-  const withTwo = upsertHighlightInMarkdown(inserted, source, next);
-  const revision = {
+  const earlier = {
     ...highlight,
-    text: 'Revised quote.',
-    annotation: '**An edited annotation.**',
+    id: 'first',
+    anchor: { ...highlight.anchor, page: 1 },
   };
-  const refreshed = upsertHighlightInMarkdown(withTwo, source, revision);
-  expect(refreshed).toBe(withTwo);
-  expect(
-    expandHighlightEmbedsForExport(
-      refreshed,
-      new Map([[revision.id, revision]]),
-    ),
-  ).toContain(
-    '> Revised quote.\n\n[p. 3](ziegel://source/paper?hl=selection)\n\n**An edited annotation.**',
-  );
-  expect(removeHighlightFromMarkdown(refreshed, highlight.id)).toBe(
-    upsertHighlightInMarkdown(note, source, next),
-  );
-  expect(removeHighlightFromMarkdown(inserted, highlight.id)).toBe(note);
-  expect(removeHighlightFromMarkdown(note, 'missing')).toBe(note);
-
+  const outOfOrder = { ...source, highlights: [highlight, earlier] };
+  const body = noteFromSourceMarkdown(outOfOrder, {
+    citation: false,
+    highlights: true,
+  });
+  expect(body).toEndWith('![[hl:first]]\n\n![[hl:selection]]\n\n');
+  expect(outOfOrder.highlights).toEqual([highlight, earlier]);
   const freehand = {
     ...highlight,
     id: 'freehand-1',
@@ -419,175 +404,23 @@ test('highlight insertion and deletion preserve notes while edits leave embeds i
   } satisfies SourceHighlight;
   expect(isFreehandHighlight(highlight)).toBe(false);
   expect(isFreehandHighlight(freehand)).toBe(true);
-  expect(shouldSyncHighlightToNote(highlight)).toBe(true);
-  expect(shouldSyncHighlightToNote(freehand)).toBe(false);
   const annotatedFreehand = { ...freehand, annotation: 'Check denominator' };
-  expect(shouldSyncHighlightToNote(annotatedFreehand)).toBe(true);
+  const options = { citation: false, highlights: true };
+  expect(
+    noteFromSourceMarkdown({ ...paper, highlights: [freehand] }, options),
+  ).toBe(`# ${source.title}\n\n`);
+  expect(
+    noteFromSourceMarkdown(
+      { ...paper, highlights: [annotatedFreehand] },
+      options,
+    ),
+  ).toEndWith(`${formatHighlightEmbed(freehand.id)}\n\n`);
   expect(formatHighlightBlock(annotatedFreehand)).toBe(
     [
       '[p. 3](ziegel://source/paper?hl=freehand-1)',
       '',
       'Check denominator',
     ].join('\n'),
-  );
-});
-
-test('source-order insertion uses PDF position and leaves existing blocks and prose in place', () => {
-  const earlier = {
-    ...highlight,
-    id: 'earlier',
-    anchor: {
-      ...highlight.anchor,
-      rects: [{ x: 0.1, y: 0.4, width: 0.1, height: 0.02 }],
-    },
-  };
-  const later = {
-    ...highlight,
-    id: 'later',
-    anchor: { ...highlight.anchor, page: 5 },
-  };
-  const outside = { ...later, id: 'outside' };
-  const paper = { ...source, highlights: [later, highlight, earlier, outside] };
-  const note = [
-    '## Background',
-    formatHighlightEmbed(outside.id),
-    '## Highlights',
-    formatHighlightEmbed(highlight.id),
-    'Prose between blocks.',
-    formatHighlightEmbed(later.id),
-    '## Discussion',
-  ].join('\n\n');
-
-  const ordered = upsertHighlightInMarkdown(note, paper, earlier, {
-    insertionOrder: 'source',
-  });
-  expect(ordered).toBe(
-    note.replace(
-      formatHighlightEmbed(highlight.id),
-      (block) => `${formatHighlightEmbed(earlier.id)}\n\n${block}`,
-    ),
-  );
-  const appended = upsertHighlightInMarkdown(note, paper, earlier, {
-    insertionOrder: 'end',
-  });
-  expect(appended).toBe(
-    note.replace(
-      '## Discussion',
-      `${formatHighlightEmbed(earlier.id)}\n\n## Discussion`,
-    ),
-  );
-  const revision = { ...later, anchor: { ...later.anchor, page: 1 } };
-  expect(
-    upsertHighlightInMarkdown(ordered, paper, revision, {
-      insertionOrder: 'source',
-    }),
-  ).toBe(ordered);
-});
-
-test.each(['## Reading notes', '# My note'])(
-  'source-order insertion works without a Highlights heading under %s',
-  (heading) => {
-    const earlier = {
-      ...highlight,
-      id: 'earlier',
-      anchor: { ...highlight.anchor, page: 2 },
-    };
-    const paper = { ...source, highlights: [highlight, earlier] };
-    const intro = `${heading}\n\nMy observations.\n\n`;
-    const laterBlock = formatHighlightEmbed(highlight.id);
-    const earlierBlock = formatHighlightEmbed(earlier.id);
-    const note = `${intro}${laterBlock}\n`;
-    expect(
-      upsertHighlightInMarkdown(note, paper, earlier, {
-        insertionOrder: 'source',
-      }),
-    ).toBe(`${intro}${earlierBlock}\n\n${laterBlock}\n`);
-    expect(
-      upsertHighlightInMarkdown(note, paper, earlier, {
-        insertionOrder: 'end',
-      }),
-    ).toBe(`${intro}${laterBlock}\n\n${earlierBlock}\n`);
-  },
-);
-
-test.each(['epub', 'snapshot'] as const)(
-  'source-order insertion uses %s text offsets',
-  (kind) => {
-    const at = (
-      id: string,
-      sectionIndex: number,
-      start: number,
-    ): SourceHighlight => ({
-      ...highlight,
-      id,
-      anchor: {
-        ...(kind === 'epub'
-          ? { kind, sectionIndex, spineHref: `chapter-${sectionIndex}.html` }
-          : { kind, sectionIndex: 0 }),
-        quote: { exact: 'text', prefix: '', suffix: '', start, end: start + 4 },
-      },
-    });
-    const earlier = at('earlier', 0, 20);
-    const later = kind === 'epub' ? at('later', 1, 0) : at('later', 0, 30);
-    const middle = kind === 'epub' ? at('middle', 0, 30) : at('middle', 0, 25);
-    const paper = { ...source, highlights: [earlier, later, middle] };
-    const note = [
-      '## Highlights',
-      formatHighlightEmbed(earlier.id),
-      formatHighlightEmbed(later.id),
-    ]
-      .join('\r\n\r\n')
-      .replace(/(?<!\r)\n/g, '\r\n');
-    expect(
-      upsertHighlightInMarkdown(note, paper, middle, {
-        insertionOrder: 'source',
-      }),
-    ).toBe(
-      note.replace(
-        '![[hl:later]]',
-        `${formatHighlightEmbed(middle.id).replaceAll('\n', '\r\n')}\r\n\r\n![[hl:later]]`,
-      ),
-    );
-  },
-);
-
-test('Markdown updates ignore fenced examples and preserve CRLF', () => {
-  const eol = '\r\n';
-  const demo = [
-    '~~~markdown',
-    '## Highlights',
-    formatHighlightEmbed(highlight.id),
-    '~~~',
-  ]
-    .join('\n')
-    .replaceAll('\n', eol);
-  const note = [
-    demo,
-    '',
-    '## Highlights',
-    '',
-    'User prose.',
-    '',
-    '## Next',
-    '',
-  ].join(eol);
-  const inserted = upsertHighlightInMarkdown(note, source, highlight);
-  expect(inserted.startsWith(demo)).toBe(true);
-  expect(inserted.replaceAll(eol, '')).not.toContain('\n');
-  const updated = upsertHighlightInMarkdown(inserted, source, {
-    ...highlight,
-    text: 'Updated',
-  });
-  expect(updated).toBe(inserted);
-  expect(scanHighlightEmbeds(updated).map(({ id }) => id)).toEqual([
-    highlight.id,
-  ]);
-  expect(removeHighlightFromMarkdown(updated, highlight.id)).toBe(note);
-  expect(
-    upsertHighlightInMarkdown('User prose only.', source, highlight),
-  ).toStartWith('User prose only.\n\n![[');
-  expect(upsertHighlightInMarkdown('', source, highlight)).toStartWith(
-    createSourceNoteTemplate(source),
   );
 });
 
@@ -837,54 +670,4 @@ test('URL lookup uses an arXiv identifier declared on a different site', async (
     source: { title: 'arXiv title', arxivId: '1706.03762' },
     pdfUrl: 'https://arxiv.org/pdf/1706.03762.pdf',
   });
-});
-
-test('syncs generated note metadata while preserving custom headings, prose, and fenced code', () => {
-  const previous = { ...source, citekey: 'paper.v1' };
-  const next: SourceItem = {
-    ...previous,
-    title: 'Paper *revised*',
-    authors: [{ kind: 'person', first: 'Ada', last: 'Example' }],
-    year: '2026',
-    citekey: 'paper:v2',
-  };
-  const body = [
-    'See @paper.v1. Keep @paper.v10, @paper.v1.extra and mail@paper.v1.',
-    '````typst',
-    '@paper.v1',
-    '```',
-    '@paper.v1',
-    '````',
-    '~~~',
-    '@paper.v1',
-    '~~~',
-    'See @paper.v1[p. 3].',
-  ];
-  const markdown = [
-    '# My heading',
-    '',
-    'Stale Author · 2025 · @paper.v1',
-    '',
-    ...body,
-  ].join('\r\n');
-  const expected = [
-    '# My heading',
-    '',
-    'Ada Example · 2026 · @paper:v2',
-    '',
-    'See @paper:v2. Keep @paper.v10, @paper.v1.extra and mail@paper.v1.',
-    ...body.slice(1, -1),
-    'See @paper:v2[p. 3].',
-  ].join('\r\n');
-  expect(syncSourceNoteMetadata(markdown, previous, next)).toBe(expected);
-  expect(
-    syncSourceNoteMetadata(createSourceNoteTemplate(previous), previous, next),
-  ).toBe(createSourceNoteTemplate(next));
-  expect(
-    syncSourceNoteMetadata(
-      '# My heading\n\nSee @paper.v1 for context.',
-      previous,
-      next,
-    ),
-  ).toBe('# My heading\n\nSee @paper:v2 for context.');
 });

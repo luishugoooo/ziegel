@@ -4,7 +4,6 @@ import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   buildCitationGraph,
-  buildSourceLink,
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
   collectVisualCitationContexts,
@@ -21,8 +20,6 @@ import {
   type VisualCitationGraph,
 } from '@ziegel/shared';
 import type {
-  ClipFigureInput,
-  ClipFigureResult,
   NoscoAvailability,
   ProjectChangeEvent,
   SemanticIndexUpdatedEvent,
@@ -81,10 +78,8 @@ interface ActiveIndex {
 }
 
 const minimumSampleTextChars = 32;
-const maxPngBytes = 15 * 1024 * 1024;
 const MAX_CACHED_PDFS = 24;
 const DEFAULT_PARSE_CONCURRENCY = Math.max(2, Math.min(4, cpus().length - 1));
-const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function putCachedPdf(
   cache: Map<string, SemanticPdfIndex>,
@@ -98,13 +93,6 @@ function putCachedPdf(
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
-}
-
-function markdownText(value: string) {
-  return value
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[\\[`*_[\]<>!&]/g, '\\$&');
 }
 
 async function cachePath(root: string, sha256: string) {
@@ -874,39 +862,5 @@ export class SemanticIndexService {
       await Promise.all(active.updating);
     if (this.active !== active) return this.search(query, zones);
     return active.search?.search(query, { zones }) ?? [];
-  }
-
-  async clipFigure(input: ClipFigureInput): Promise<ClipFigureResult> {
-    if (!Number.isSafeInteger(input.page) || input.page < 1)
-      throw new Error('A figure requires a positive page number.');
-    const base64 = input.pngBase64.replace(/^data:image\/png;base64,/, '');
-    if (
-      base64.length > Math.ceil(maxPngBytes / 3) * 4 ||
-      !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
-    )
-      throw new Error('Provide a base64 PNG of at most 15 MiB.');
-    const png = Buffer.from(base64, 'base64');
-    if (
-      png.length > maxPngBytes ||
-      png.toString('base64') !== base64 ||
-      !png.subarray(0, pngSignature.length).equals(pngSignature)
-    )
-      throw new Error('Provide a base64 PNG of at most 15 MiB.');
-    const rawLabel = input.label?.trim() || 'Figure';
-    const label = markdownText(rawLabel);
-    const caption = markdownText(input.caption ?? '');
-    const slug =
-      rawLabel
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 48) || 'figure';
-    return this.projects.appendSourceFigure(
-      input.sourceId,
-      png,
-      slug,
-      (source, link) =>
-        `![${label}](${link})\n*${caption ? `${label}: ${caption}` : label}* ([p. ${input.page}](${buildSourceLink(source.id, { page: input.page })}))`,
-    );
   }
 }

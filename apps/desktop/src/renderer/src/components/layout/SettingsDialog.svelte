@@ -1,6 +1,5 @@
 <script lang="ts">
-  import type { HighlightInsertionOrder } from '@ziegel/shared';
-  import { Cloud, Highlighter, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
+  import { Cloud, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import type {
     AppInfo,
@@ -28,12 +27,11 @@
   import ZiegelMark from '../ui/ZiegelMark.svelte';
   import SyncSettings from './SyncSettings.svelte';
 
-  type SettingsTab = 'general' | 'annotations' | 'connector' | 'sync' | 'about';
+  type SettingsTab = 'general' | 'connector' | 'sync' | 'about';
 
   const tabs: { id: SettingsTab; label: string; icon: typeof SlidersHorizontal }[] =
     [
       { id: 'general', label: 'General', icon: SlidersHorizontal },
-      { id: 'annotations', label: 'Annotation and Notes', icon: Highlighter },
       { id: 'connector', label: 'Connector', icon: Plug },
       { id: 'sync', label: 'Account & Sync', icon: Cloud },
       { id: 'about', label: 'About', icon: Info },
@@ -48,29 +46,6 @@
   let projectsDir = $state<ProjectsDirInfo | null>(null);
   let projectsDirBusy = $state(false);
   let projectsDirError = $state('');
-  let highlightInsertionOrder = $state<HighlightInsertionOrder | null>(null);
-  let highlightInsertionBusy = $state(false);
-  let highlightInsertionError = $state('');
-
-  async function updateHighlightInsertionOrder(order?: HighlightInsertionOrder) {
-    if (highlightInsertionBusy) return;
-    highlightInsertionBusy = true;
-    highlightInsertionError = '';
-    try {
-      const api = window.ziegel.annotations;
-      if (order) {
-        await api.setHighlightInsertionOrder(order);
-        highlightInsertionOrder = order;
-      } else {
-        highlightInsertionOrder = await api.getHighlightInsertionOrder();
-      }
-    } catch (error) {
-      highlightInsertionError = errorMessage(error);
-    } finally {
-      highlightInsertionBusy = false;
-    }
-  }
-
   let startupBehavior = $state<StartupBehavior>('reopen');
   let startupBusy = $state(false);
   let startupError = $state('');
@@ -408,7 +383,6 @@
       void updatePdfEngine('check');
       void checkEmbeddings();
       void updateProjectsDir('load');
-      void updateHighlightInsertionOrder();
       void updateStartupBehavior();
       checkConnector();
       loadAppInfo();
@@ -817,32 +791,6 @@
                 </p>
               {/if}
             </section>
-          </div>
-        {:else if activeTab === 'annotations'}
-          <div class="grid gap-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span>New highlight blocks</span>
-              <Select
-                label="New highlight blocks"
-                class="w-40"
-                disabled={highlightInsertionBusy || highlightInsertionOrder === null}
-                bind:value={
-                  () => highlightInsertionOrder ?? '',
-                  (value) => {
-                    if (value === 'end' || value === 'source')
-                      void updateHighlightInsertionOrder(value);
-                  }
-                }
-                options={[
-                  { value: 'end', label: 'At the end' },
-                  { value: 'source', label: 'In source order' },
-                ]}
-              />
-            </div>
-            <p class="text-xs text-muted-foreground">Applies to linked notes in all projects.</p>
-            {#if highlightInsertionError}
-              <p class="text-xs text-destructive" role="alert">{highlightInsertionError}</p>
-            {/if}
           </div>
         {:else if activeTab === 'connector'}
           <div class="grid gap-4">

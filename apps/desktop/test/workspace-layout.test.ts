@@ -498,6 +498,17 @@ describe('workspace-layout persistence', () => {
   });
 });
 
+test('all additions to a loading note reach its editor once and in order', () => {
+  const handles = new TabHandles();
+  const added: string[] = [];
+  handles.dispatch('note', 'appendMarkdown', 'first');
+  handles.dispatch('note', 'appendMarkdown', 'second');
+  handles.register('note', { appendMarkdown: (block) => added.push(block) })();
+  handles.register('note', { appendMarkdown: (block) => added.push(block) });
+  handles.dispatch('note', 'appendMarkdown', 'third');
+  expect(added).toEqual(['first', 'second', 'third']);
+});
+
 test('queued tab actions survive path changes and are dropped when a tab closes', () => {
   const handles = new TabHandles();
   const jumps: string[] = [];

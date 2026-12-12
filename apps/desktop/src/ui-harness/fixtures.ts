@@ -1,12 +1,11 @@
 import {
   type Collection,
-  createSourceNoteTemplate,
+  noteFromSourceMarkdown,
   type ProjectData,
   type ProjectRegistryEntry,
   type SemanticPdfIndex,
   type SourceHighlight,
   type SourceItem,
-  upsertHighlightInMarkdown,
 } from '@ziegel/shared';
 import type { SetupState } from '../shared/ipc';
 import { SAMPLE_PDF_PRIMARY, SAMPLE_PDF_SECONDARY } from './sample-pdf';
@@ -205,7 +204,6 @@ function buildRichProject(): ScenarioProjectState {
         path: 'sources/vance2025.pdf',
         sha256: VANCE_SHA,
       },
-      notePath: 'notes/vance2025.md',
       highlights: highlightsVance,
       createdAt: EARLIER,
       updatedAt: NOW,
@@ -231,7 +229,6 @@ function buildRichProject(): ScenarioProjectState {
         path: 'sources/knuth1984.pdf',
         sha256: KNUTH_SHA,
       },
-      notePath: 'notes/knuth1984.md',
       highlights: highlightsKnuth,
       createdAt: OLDER,
       updatedAt: EARLIER,
@@ -298,21 +295,21 @@ function buildRichProject(): ScenarioProjectState {
     },
   ];
 
-  let vanceNote = createSourceNoteTemplate(sources[0]);
-  for (const hl of highlightsVance) {
-    vanceNote = upsertHighlightInMarkdown(vanceNote, sources[0], hl);
-  }
+  let vanceNote = noteFromSourceMarkdown(sources[0], {
+    citation: true,
+    highlights: true,
+  });
   vanceNote +=
-    '\n## Synthesis\n\nKey takeaway: keeping citations, linked notes, and Typst source under one local project folder avoids synchronization friction. Cross-check with @knuth1984 and @hauge2024.\n';
+    '\n## Synthesis\n\nKey takeaway: keeping citations, notes, and Typst source under one local project folder avoids synchronization friction. Cross-check with @knuth1984 and @hauge2024.\n';
 
-  let knuthNote = createSourceNoteTemplate(sources[1]);
-  for (const hl of highlightsKnuth) {
-    knuthNote = upsertHighlightInMarkdown(knuthNote, sources[1], hl);
-  }
+  const knuthNote = noteFromSourceMarkdown(sources[1], {
+    citation: true,
+    highlights: true,
+  });
 
   const draftOutlineNote = `# Literature Review Outline and Long-Form Wrapping Stress Test
 
-This standalone note is filed under **Draft Outlines** and deliberately includes longer paragraphs, inline formatting, lists, and a fenced code block so layout wrapping and narrow viewports are easy to inspect.
+This note is filed under **Draft Outlines** and deliberately includes longer paragraphs, inline formatting, lists, and a fenced code block so layout wrapping and narrow viewports are easy to inspect.
 
 ## Research Questions
 
@@ -408,7 +405,7 @@ Let $L_"total" = L_"read" + L_"cite" + L_"compile"$ denote the round-trip latenc
           elements: [
             {
               Paragraph: {
-                text: 'Local computers are fast enough that navigating citations, opening linked notes, and recompiling structured manuscripts should feel instantaneous. Prior studies on structured typesetting [1] and associative trails [3, 4] show that tight feedback loops improve revision quality.',
+                text: 'Local computers are fast enough that navigating citations, opening notes, and recompiling structured manuscripts should feel instantaneous. Prior studies on structured typesetting [1] and associative trails [3, 4] show that tight feedback loops improve revision quality.',
                 bboxes: [{ page: 1, x: 64, y: 245, width: 470, height: 64 }],
                 callouts: [
                   {

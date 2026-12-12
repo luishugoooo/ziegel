@@ -3,7 +3,6 @@ import type {
   BibliographicFields,
   Collection,
   ConnectorStatusResponse,
-  HighlightInsertionOrder,
   MetadataConsolidationResult,
   MetadataLookupResult,
   NoteSummary,
@@ -111,7 +110,6 @@ export type SourceFields = Omit<
   | 'updatedAt'
   | 'readBy'
   | 'attachment'
-  | 'notePath'
   | 'highlights'
 >;
 export type SourceUpdateFields = Partial<SourceFields> & { citekey?: string };
@@ -297,13 +295,9 @@ export interface AppSettings extends NoscoSettings {
   syncUrl?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
-  highlightInsertionOrder?: HighlightInsertionOrder;
   spellcheckEnabled?: boolean;
   spellcheckLanguages?: string[];
 }
-
-export const DEFAULT_HIGHLIGHT_INSERTION_ORDER: HighlightInsertionOrder =
-  'source';
 
 export interface SpellcheckState {
   version: number;
@@ -336,7 +330,6 @@ export interface CopySourcesFromProjectInput {
   fromProjectId: string;
   sourceIds: string[];
   includeHighlights?: boolean;
-  includeNote?: boolean;
   targetCollectionId?: string;
   forceDuplicate?: boolean;
 }
@@ -408,19 +401,6 @@ export interface ImportAttachmentOptions {
   collectionId?: string;
   forceDuplicate?: boolean;
   replaceSourceId?: string;
-}
-
-export interface ClipFigureInput {
-  sourceId: string;
-  pngBase64: string;
-  page: number;
-  label?: string;
-  caption?: string;
-}
-
-export interface ClipFigureResult {
-  imagePath: string;
-  notePath: string;
 }
 
 export interface CitationEnrichmentStatusEvent {
@@ -662,9 +642,6 @@ export interface ZiegelApi {
     consolidate(id: string): Promise<MetadataConsolidationResult | null>;
     attachFile(id: string): Promise<SourceItem | null>;
     detachAttachment(id: string): Promise<SourceItem>;
-    ensureLinkedNote(
-      sourceId: string,
-    ): Promise<{ path: string; source: SourceItem }>;
     readPdf(id: string): Promise<Uint8Array | null>;
     getReaderManifest(id: string): Promise<ReaderManifest | null>;
     readReaderSection(
@@ -713,7 +690,6 @@ export interface ZiegelApi {
       request: SemanticVectorSearchRequest,
     ): Promise<SemanticVectorSearchHit[]>;
     cancelVectorSearch(requestId: string): Promise<void>;
-    clipFigure(input: ClipFigureInput): Promise<ClipFigureResult>;
   };
   files: {
     getPath(file: File): string;
@@ -825,10 +801,6 @@ export interface ZiegelApi {
   connector: {
     status(): Promise<ConnectorStatusResponse>;
     getToken(): Promise<string>;
-  };
-  annotations: {
-    getHighlightInsertionOrder(): Promise<HighlightInsertionOrder>;
-    setHighlightInsertionOrder(order: HighlightInsertionOrder): Promise<void>;
   };
   shell: {
     openExternal(url: string): Promise<void>;

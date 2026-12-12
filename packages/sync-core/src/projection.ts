@@ -14,7 +14,6 @@ import {
   compareId,
   foldedName,
   isLogicalName,
-  isManifestPath,
   isManifestRoot,
   sourceFilePath,
 } from './paths.js';
@@ -263,7 +262,6 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         collectionIds: _,
         readBy: _readBy,
         attachment: _attachment,
-        noteDocId,
         attachmentDocId,
         ...fields
       } = data.toJSON();
@@ -286,23 +284,6 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       ) {
         warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
         delete fields.openAlexId;
-      }
-      const noteEntry =
-        typeof noteDocId === 'string'
-          ? entriesByDocument.get(noteDocId)
-          : undefined;
-      const notePath =
-        noteEntry?.kind === 'text' &&
-        noteEntry.path.startsWith('notes/') &&
-        isManifestPath(noteEntry.path)
-          ? noteEntry.path
-          : undefined;
-      if (notePath) {
-        fields.notePath = notePath;
-      } else {
-        if (noteDocId !== undefined || fields.notePath !== undefined)
-          warnings.push({ kind: 'source', id, reason: 'Invalid notePath' });
-        delete fields.notePath;
       }
       const entry =
         typeof attachmentDocId === 'string'
@@ -339,9 +320,6 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
     } finally {
       if (data instanceof LoroMap) data.free();
     }
-  }
-  for (const { source } of sourceFiles) {
-    if (source.notePath) delete noteCollectionIds[source.notePath];
   }
   return {
     project: {

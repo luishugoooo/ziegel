@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { isFreehandHighlight } from '@ziegel/shared';
-  import { ArrowUpRight, Copy, MessageSquare, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
+  import { modals } from '../../lib/stores/modals.svelte';
+  import { canEmbedHighlight } from '@ziegel/shared';
+  import { BookPlus, Copy, MessageSquare, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
   import type { Snippet } from 'svelte';
   import { annotationParts } from '../../../../shared/note-links';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -9,12 +10,11 @@
   import { colors } from '../pdf/pdf-model';
   import { clampOverlay, type HighlightController } from './highlights.svelte';
 
-  let { controller, width, height, citation, onOpenNote, actions, details }: {
+  let { controller, width, height, citation, actions, details }: {
     controller: HighlightController;
     width: number;
     height: number;
     citation: () => string;
-    onOpenNote: (id: string) => void;
     actions?: Snippet;
     details?: Snippet;
   } = $props();
@@ -23,7 +23,7 @@
   let popupHeight = $state(0);
   const popup = $derived(controller.popup);
   const highlight = $derived(popup?.highlight);
-  const freehand = $derived(highlight ? isFreehandHighlight(highlight) : false);
+  const embeddable = $derived(highlight && canEmbedHighlight(highlight));
   const icon = 'grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent disabled:opacity-40';
 
   const uses = $derived(highlight && workbench.project.highlightUses.get(highlight.id));
@@ -92,18 +92,18 @@
         {#if !highlight}
           <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
         {/if}
-        {#if highlight && (!freehand || highlight.annotation?.trim())}
+        {#if highlight && embeddable}
           <button type="button" class={icon} title="Copy highlight or drag to a note" aria-label="Copy highlight" draggable="true"
             ondragstart={(event) => dragHighlight(event, highlight)}
             onclick={() => void controller.copy(highlight)}><Copy size={14} /></button>
-        {:else if !freehand}
+        {:else if !highlight}
           <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(popup?.selection?.text ?? '')}><Copy size={14} /></button>
         {/if}
         <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
         {#if highlight}
           <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquare size={14} /></button>
-          {#if !freehand || highlight.annotation?.trim()}
-            <button type="button" class={icon} title="Show in note" aria-label="Show in note" onclick={() => { onOpenNote(highlight.id); controller.dismiss(); }}><ArrowUpRight size={14} /></button>
+          {#if embeddable}
+            <button type="button" class={icon} title="Add to note…" aria-label="Add to note…" onclick={() => { modals.addHighlightToNote(highlight); controller.dismiss(); }}><BookPlus size={14} /></button>
           {/if}
           <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={controller.busy} onclick={() => void controller.remove()}><Trash2 size={14} /></button>
         {/if}

@@ -387,7 +387,10 @@ test.skipIf(!serverRepo)(
         text: 'First observation',
         color: 'amber',
       });
-      const notePath = (await owner.manager.ensureLinkedNote(source.id)).path;
+      const { path: notePath } = await owner.manager.createNote(
+        'notes/ideas.md',
+        `![[hl:${highlight.id}]]\n`,
+      );
       const originalNote = await owner.manager.readNote(notePath);
       expect(originalNote).toContain(highlight.id);
       await owner.manager.createTypstFile('typst/main.typ', '= Research\n');
@@ -506,7 +509,7 @@ test.skipIf(!serverRepo)(
         const note = await editor.manager.readNote(notePath);
         const typst = await readFile(join(custom, 'typst/main.typ'), 'utf8');
         if (
-          note?.includes(newerHighlight.id) &&
+          !note?.includes(newerHighlight.id) &&
           note.includes('Editor introduction') &&
           typst.includes('Editor preface') &&
           typst.includes('Owner draft') &&
@@ -640,7 +643,7 @@ test.skipIf(!serverRepo)(
 
       await owner.sync.unlinkActiveProject();
       expect(owner.sync.getStatus().state).toBe('unlinked');
-      expect(await owner.manager.readNote(notePath)).toContain(
+      expect(await owner.manager.readNote(notePath)).not.toContain(
         newerHighlight.id,
       );
     } finally {
