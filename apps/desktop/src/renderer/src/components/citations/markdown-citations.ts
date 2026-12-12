@@ -68,11 +68,14 @@ export function inNonCitationMarkdown(
   state: EditorState,
   pos: number,
 ): boolean {
-  for (
-    let node = syntaxTree(state).resolveInner(pos, 1);
-    node.parent;
-    node = node.parent
-  ) {
+  return inNonCitationTree(syntaxTree(state), pos);
+}
+
+export function inNonCitationTree(
+  tree: ReturnType<typeof syntaxTree>,
+  pos: number,
+) {
+  for (let node = tree.resolveInner(pos, 1); node.parent; node = node.parent) {
     if (NON_CITATION_NODES.has(node.name)) return true;
     if (
       node.name === 'Link' &&

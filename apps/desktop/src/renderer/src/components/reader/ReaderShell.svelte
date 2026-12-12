@@ -12,7 +12,7 @@
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
   import { formatShortcut } from '../../lib/platform';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { annotationText } from '../../../../shared/note-links';
+  import { annotationText } from '../notes/comment-references';
   import { dragHighlight } from '../notes/highlight-transfer';
   import { colors } from '../pdf/pdf-model';
   import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
@@ -83,7 +83,7 @@
     return entries.filter(h => {
       if (color && h.color !== color) return false;
       if (!term) return true;
-      return [h.text, annotationText(h.annotation ?? '', workbench.project.noteLinks), h.section, annotationLocation?.(h)]
+      return [h.text, h.annotation, annotationText(h.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey), h.section, annotationLocation?.(h)]
         .some(value => value?.toLowerCase().includes(term));
     });
   });
@@ -291,7 +291,7 @@
             {#each filtered as highlight (highlight.id)}
               {@const current = controller.isCurrent(highlight)}
               {@const label = annotationLocation?.(highlight)}
-              {@const comment = annotationText(highlight.annotation ?? '', workbench.project.noteLinks)}
+              {@const comment = annotationText(highlight.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey)}
               {@const draggable = current && !highlight.id.startsWith('__freehand_') && canEmbedHighlight(highlight)}
               <div class="group relative">
                 <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"

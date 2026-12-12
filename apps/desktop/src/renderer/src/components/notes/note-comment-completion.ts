@@ -1,37 +1,107 @@
-import type { NoteSummary } from '@ziegel/shared';
+import { EditorState } from '@codemirror/state';
+import type { SourceItem } from '@ziegel/shared';
 import {
   formatNoteLink,
   inLiteralMarkdown,
   noteLinkQuery,
 } from '../../../../shared/note-links';
 import { noteMarkdown } from '../../../../shared/note-math-syntax';
+import { formatApaCitation } from '../citations/apa';
+import {
+  formatMarkdownCitation,
+  markdownCitationContext,
+} from '../citations/markdown-citations';
+import { rankSources } from '../typst/typst-language';
 import type { NoteContext } from './note-context';
 import {
   matchingNoteOptions,
   noteLinkCompletionEnd,
 } from './note-links-citations';
 
+interface Suggestion {
+  title: string;
+  detail: string;
+  insert: string;
+}
+
+export function commentSuggestions(
+  value: string,
+  caret: number,
+  notes: NoteContext['noteOptions'],
+  sources: SourceItem[],
+) {
+  const before = value.slice(0, caret);
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const line = before.slice(lineStart);
+  const wiki = noteLinkQuery(line);
+  if (wiki) {
+    const from = lineStart + wiki.from;
+    if (
+      value[from - 1] === '!' ||
+      inLiteralMarkdown(noteMarkdown.language.parser.parse(value), from)
+    )
+      return;
+    return {
+      label: 'Note suggestions',
+      from,
+      to: noteLinkCompletionEnd(value, caret),
+      options: matchingNoteOptions(notes, wiki.query)
+        .slice(0, 50)
+        .map(({ note, detail }) => ({
+          title: note.title,
+          detail,
+          insert: formatNoteLink(note),
+        })),
+    };
+  }
+  if (!line.includes('@')) return;
+  const state = EditorState.create({
+    doc: value,
+    selection: { anchor: caret },
+    extensions: noteMarkdown,
+  });
+  const cite = markdownCitationContext(state);
+  if (!cite || cite.inGroup || cite.locator) return;
+  return {
+    label: 'Source suggestions',
+    from: cite.quoteFrom,
+    to: cite.quoteTo,
+    options: rankSources(sources, cite.query)
+      .slice(0, 50)
+      .map((source) => ({
+        title: source.title,
+        detail: `${formatApaCitation(source, 'intext')} · @${source.citekey}`,
+        insert: formatMarkdownCitation(source.citekey, 'parenthetical'),
+      })),
+  };
+}
+
 let nextListId = 0;
 
 export function commentLinkCompletion(
   input: HTMLTextAreaElement,
   getOptions: () => NoteContext['noteOptions'],
+  getSources: () => SourceItem[],
 ) {
   const list = document.createElement('div');
   list.id = `note-comment-links-${++nextListId}`;
   list.className = 'note-comment-completions';
   list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', 'Note suggestions');
   list.hidden = true;
   input.setAttribute('aria-autocomplete', 'list');
   input.setAttribute('aria-controls', list.id);
 
-  let current:
-    | { from: number; query: string; options: NoteContext['noteOptions'] }
-    | undefined;
+  let current: ReturnType<typeof commentSuggestions>;
   let selected = 0;
   let composing = false;
-  let matches: ReturnType<typeof matchingNoteOptions> = [];
+  let previous:
+    | {
+        value: string;
+        caret: number;
+        notes: NoteContext['noteOptions'];
+        sources: SourceItem[];
+      }
+    | undefined;
 
   function close() {
     list.hidden = true;
@@ -46,66 +116,54 @@ export function commentLinkCompletion(
     input.setAttribute('aria-activedescendant', option.id);
   }
 
-  function insert(note: NoteSummary) {
+  function insert(option: Suggestion) {
     if (!current || list.hidden) return;
-    const end = noteLinkCompletionEnd(input.value, input.selectionStart);
-    input.setRangeText(formatNoteLink(note), current.from, end, 'end');
+    input.setRangeText(option.insert, current.from, current.to, 'end');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function update() {
     const { value, selectionStart: caret } = input;
-    const before = value.slice(0, caret);
-    const lineStart = before.lastIndexOf('\n') + 1;
-    const wiki = noteLinkQuery(before.slice(lineStart));
     if (
-      !wiki ||
       input.hidden ||
       input.readOnly ||
       input !== document.activeElement ||
       caret !== input.selectionEnd ||
       composing
     ) {
-      current = undefined;
+      previous = undefined;
       close();
       return;
     }
-
-    const from = lineStart + wiki.from;
-    const options = getOptions();
+    const notes = getOptions();
+    const sources = getSources();
     if (
-      current?.from === from &&
-      current.query === wiki.query &&
-      current.options === options
+      previous?.value === value &&
+      previous.caret === caret &&
+      previous.notes === notes &&
+      previous.sources === sources
     )
       return;
-    current = { from, query: wiki.query, options };
-    if (
-      value[from - 1] === '!' ||
-      inLiteralMarkdown(noteMarkdown.language.parser.parse(value), from)
-    ) {
+    previous = { value, caret, notes, sources };
+    current = commentSuggestions(value, caret, notes, sources);
+    if (!current?.options.length) {
       close();
       return;
     }
-
-    matches = matchingNoteOptions(options, wiki.query).slice(0, 50);
-    if (!matches.length) {
-      close();
-      return;
-    }
+    list.setAttribute('aria-label', current.label);
     list.replaceChildren(
-      ...matches.map(({ note, detail }, index) => {
+      ...current.options.map((suggestion, index) => {
         const option = document.createElement('div');
         option.id = `${list.id}-${index}`;
         option.setAttribute('role', 'option');
         option.setAttribute('aria-selected', 'false');
-        option.textContent = note.title;
-        if (detail) {
+        option.textContent = suggestion.title;
+        if (suggestion.detail) {
           const label = document.createElement('span');
-          label.textContent = detail;
+          label.textContent = suggestion.detail;
           option.append(label);
         }
-        option.addEventListener('click', () => insert(note));
+        option.addEventListener('click', () => insert(suggestion));
         return option;
       }),
     );
@@ -119,7 +177,7 @@ export function commentLinkCompletion(
   });
   input.addEventListener('focus', update);
   input.addEventListener('blur', () => {
-    current = undefined;
+    previous = undefined;
     close();
   });
   input.addEventListener('input', update);
@@ -134,6 +192,7 @@ export function commentLinkCompletion(
   });
   input.addEventListener('keydown', (event) => {
     if (
+      !current ||
       list.hidden ||
       event.isComposing ||
       event.altKey ||
@@ -146,13 +205,16 @@ export function commentLinkCompletion(
       case 'ArrowDown':
       case 'ArrowUp': {
         const direction = event.key === 'ArrowDown' ? 1 : -1;
-        select((selected + direction + matches.length) % matches.length);
+        select(
+          (selected + direction + current.options.length) %
+            current.options.length,
+        );
         list.children[selected].scrollIntoView({ block: 'nearest' });
         break;
       }
       case 'Enter':
       case 'Tab':
-        insert(matches[selected].note);
+        insert(current.options[selected]);
         break;
       case 'Escape':
         close();

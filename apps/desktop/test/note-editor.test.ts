@@ -18,10 +18,15 @@ import {
   type SourceItem,
 } from '@ziegel/shared';
 import {
+  annotationParts,
+  annotationText,
+} from '../src/renderer/src/components/notes/comment-references';
+import {
   emptyBlock,
   highlightInsertion,
   transferredMarkdown,
 } from '../src/renderer/src/components/notes/highlight-transfer';
+import { commentSuggestions } from '../src/renderer/src/components/notes/note-comment-completion';
 import {
   configureNote,
   noteContext,
@@ -56,7 +61,6 @@ import {
 } from '../src/renderer/src/lib/document-save';
 import {
   annotationBacklinks,
-  annotationText,
   createNoteLinkIndex,
   formatNoteLink,
   highlightUses,
@@ -72,7 +76,7 @@ const sampleSources: SourceItem[] = [
     type: 'article',
     title: 'Situated Cognition and Learning',
     authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
-    year: 2021,
+    year: '2021',
     collectionIds: [],
     tags: [],
     highlights: [
@@ -2104,7 +2108,7 @@ describe('cross-note highlights', () => {
     expect(incoming.get(renamed.path)?.map((row) => row.highlight.id)).toEqual([
       'hl-1',
     ]);
-    expect(annotationText(annotation, index)).toBe(
+    expect(annotationText(annotation, index, new Map())).toBe(
       'See Approach and Approach.',
     );
     expect(
@@ -2113,6 +2117,59 @@ describe('cross-note highlights', () => {
         index,
       ).size,
     ).toBe(0);
+  });
+
+  it('suggests single sources after @ in comments, without groups, locators or embeds', () => {
+    const [source] = sampleSources;
+    const suggest = (text: string) =>
+      commentSuggestions(text, text.length, [], sampleSources);
+    const bare = suggest('See @smi');
+    expect(bare?.label).toBe('Source suggestions');
+    expect(bare && [bare.from, bare.to]).toEqual([4, 8]);
+    expect(bare?.options.map((option) => option.insert)).toEqual([
+      '[@smith2021]',
+    ]);
+    expect(suggest('See [@smi')?.from).toBe(4);
+    for (const text of [
+      'mail@smi',
+      '[@smith2021]',
+      '[@smith2021; @smi',
+      '[@smith2021, p. 3',
+    ])
+      expect(suggest(text)).toBeUndefined();
+    expect(commentSuggestions('[[Situ', 6, [], [source])?.options).toEqual([]);
+  });
+
+  it('renders comment citations and note links as flat references', () => {
+    const sources = new Map([['smith2021', sampleSources[0]]]);
+    const index = createNoteLinkIndex([target]);
+    const text = `Compare [@smith2021] with ${formatNoteLink(target)}.`;
+    const parts = annotationParts(text, index, sources);
+    expect(parts.map((part) => part.text)).toEqual([
+      'Compare ',
+      '(Smith, 2021)',
+      ' with ',
+      target.title,
+      '.',
+    ]);
+    expect(parts[1].source?.id).toBe('src-1');
+    expect(parts[3].note?.path).toBe(target.path);
+    expect(parts.map((part) => part.from)).toEqual([
+      0,
+      8,
+      20,
+      26,
+      text.length - 1,
+    ]);
+    for (const literal of [
+      '`[@smith2021]`',
+      '\\@smith2021',
+      '[@smith2021](https://example.com)',
+      '[@smith2021; @smith2021]',
+      '[@smith2021, p. 3]',
+      '![[hl:hl-1]]',
+    ])
+      expect(annotationText(literal, index, sources)).toBe(literal);
   });
 
   it('copies selected prose and live embeds together with a portable Markdown fallback', () => {

@@ -665,7 +665,7 @@ function decorateBlocks(
           highlight,
           label,
           state.readOnly,
-          context.noteLinks,
+          context,
         ),
       }).range(start, end),
     );

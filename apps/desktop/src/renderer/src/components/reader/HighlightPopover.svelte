@@ -3,7 +3,7 @@
   import { canEmbedHighlight } from '@ziegel/shared';
   import { BookPlus, Copy, MessageSquare, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
   import type { Snippet } from 'svelte';
-  import { annotationParts } from '../../../../shared/note-links';
+  import { annotationParts } from '../notes/comment-references';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { dragHighlight } from '../notes/highlight-transfer';
   import { commentLinkCompletion } from '../notes/note-comment-completion';
@@ -29,7 +29,7 @@
   const uses = $derived(highlight && workbench.project.highlightUses.get(highlight.id));
 
   function focusComment(node: HTMLTextAreaElement) {
-    const completion = commentLinkCompletion(node, () => workbench.project.noteLinkOptions);
+    const completion = commentLinkCompletion(node, () => workbench.project.noteLinkOptions, () => workbench.project.citationSources);
     node.after(completion.list);
     node.focus();
     return { destroy: () => completion.list.remove() };
@@ -110,8 +110,12 @@
       </div>
       {#if highlight?.annotation}
         <div class="mt-1 max-h-32 max-w-72 overflow-auto border-t px-1 pt-1 text-xs whitespace-pre-wrap text-muted-foreground">
-          {#each annotationParts(highlight.annotation, workbench.project.noteLinks) as part, index (index)}{#if part.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
-            if (part.path) workbench.layout.openTab({kind: 'note', notePath: part.path}, {target: 'sibling'});
+          {#each annotationParts(highlight.annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey) as part, index (index)}{#if part.note?.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
+            if (part.note?.path) workbench.layout.openTab({kind: 'note', notePath: part.note.path}, {target: 'sibling'});
+            controller.dismiss();
+          }}>{part.text}</button>{:else if part.source}<button type="button" title={part.source.title} class="text-ziegel-link hover:underline" onclick={(event) => {
+            const source = part.source && workbench.project.sourcesById.get(part.source.id);
+            if (source) workbench.sources.openSource(source, {target: event.metaKey || event.ctrlKey ? 'focused' : 'sibling'});
             controller.dismiss();
           }}>{part.text}</button>{:else}{part.text}{/if}{/each}
         </div>

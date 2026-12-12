@@ -329,23 +329,25 @@
 .note-highlight-card {
   position: relative;
   --hl: var(--hl-amber);
-  border-block: 4px solid var(--background);
-  padding: 6px 30px 6px 10px;
+  padding-inline: 12px 22px;
   border-inline-start: 2px solid var(--hl);
-  background: color-mix(
-    in oklab,
-    var(--hl) calc(var(--hl-tint-mix) * 0.45),
-    var(--background)
-  );
+  font-size: 0.925em;
+  line-height: 1.5;
+  white-space: normal;
 }
 .note-highlight-card:not(:hover, :focus-within)
-  :is(.note-highlight-options:not([open]), .note-highlight-edit) {
+  .note-highlight-options:not([open]) {
   opacity: 0;
+}
+.note-highlight-card blockquote {
+  display: inline;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .note-highlight-options {
   position: absolute;
-  inset-block-start: 3px;
-  inset-inline-end: 6px;
+  inset-block-start: 0;
+  inset-inline-end: 0;
   font: 12px / 1.4 var(--font-sans);
 }
 .note-highlight-options summary {
@@ -379,27 +381,40 @@
   gap: 6px;
   padding: 6px;
 }
-.note-highlight-card blockquote,
-.note-highlight-comment {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.note-highlight-comment {
-  padding-block: 3px;
-  color: var(--muted-foreground);
-  font: 0.9em / 1.5 var(--font-sans);
-}
-.note-highlight-edit {
-  margin-inline-start: 0.75em;
-  color: var(--muted-foreground);
-  font: 12px / 1.4 var(--font-sans);
-  cursor: pointer;
-}
-.note-highlight-edit:hover {
-  text-decoration: underline;
-}
 .note-highlight-comment-edit {
   position: relative;
+  color: var(--muted-foreground);
+  font: 0.875em / 1.45 var(--font-sans);
+  padding-block-start: 2px;
+}
+.note-highlight-comment,
+.note-highlight-card textarea {
+  display: block;
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  font: inherit;
+}
+.note-highlight-card textarea {
+  field-sizing: content;
+  resize: none;
+  background: transparent;
+  outline: none;
+  color: inherit;
+}
+.note-highlight-card textarea:focus {
+  color: var(--foreground);
+}
+.note-highlight-card:not(:hover, :focus-within) textarea::placeholder {
+  color: transparent;
+}
+.note-highlight-comment-edit.has-preview textarea {
+  position: absolute;
+  inset: 0;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 .note-comment-completions {
   position: absolute;
@@ -431,15 +446,6 @@
 .note-comment-completions span {
   display: block;
   color: var(--muted-foreground);
-}
-.note-highlight-card textarea {
-  font: 0.9em / 1.5 var(--font-sans);
-  @apply outline-hidden;
-  display: block;
-  width: 100%;
-  field-sizing: content;
-  resize: none;
-  padding-block: 3px;
 }
 .note-highlight-card [hidden] {
   display: none;
@@ -475,6 +481,19 @@
 }
 .page-link:hover::after {
   opacity: 0.85;
+}
+.note-highlight-card .page-link {
+  margin-inline-start: 0.35em;
+  font-size: 0.84em;
+  line-height: inherit;
+  padding: 0;
+  text-decoration: none;
+}
+.note-highlight-card .page-link::after {
+  content: none;
+}
+.note-highlight-card .page-link:hover {
+  text-decoration: underline;
 }
 @layer base {
   :root {

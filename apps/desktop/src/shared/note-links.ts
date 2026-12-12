@@ -247,30 +247,3 @@ export function annotationBacklinks(
   }
   return incoming;
 }
-
-export function annotationParts(
-  text: string,
-  index: ReturnType<typeof createNoteLinkIndex>,
-) {
-  const parts: { text: string; path?: string }[] = [];
-  let start = 0;
-  for (const { from, to, link } of annotationLinks(text)) {
-    const target = index.resolve(link);
-    if (start < from) parts.push({ text: text.slice(start, from) });
-    parts.push({ text: target?.title ?? link.title, path: target?.path });
-    start = to;
-  }
-  if (start < text.length) parts.push({ text: text.slice(start) });
-  return parts;
-}
-
-export function annotationText(
-  text: string,
-  index: ReturnType<typeof createNoteLinkIndex>,
-) {
-  return text.includes('[[')
-    ? annotationParts(text, index)
-        .map((part) => part.text)
-        .join('')
-    : text;
-}

@@ -2,7 +2,7 @@
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
-  import { annotationText } from '../../../../shared/note-links';
+  import { annotationText } from '../notes/comment-references';
   import { isMac } from '../../lib/platform';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { highlightIndex } from '../notes/note-highlights';
@@ -438,7 +438,7 @@
         {/if}
         <span class="min-w-0 flex-1">
           <span class="line-clamp-3 text-xs">{row.text}</span>
-          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{annotationText(row.highlight.annotation, workbench.project.noteLinks)}</span>{/if}
+          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{annotationText(row.highlight.annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey)}</span>{/if}
           {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
         </span>
         {#if pageRange}
