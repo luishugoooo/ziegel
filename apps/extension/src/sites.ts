@@ -2,6 +2,7 @@ import {
   extractArxivId,
   extractDoi,
   extractIsbn,
+  normalizeMetadataAuthor,
   parseSourceAuthor,
   type SourceAuthor,
   type SourceType,
@@ -53,7 +54,8 @@ export function person(value: unknown): SourceAuthor | undefined {
 export function people(value: unknown): SourceAuthor[] | undefined {
   const authors = (Array.isArray(value) ? value : [value])
     .map(person)
-    .filter((author): author is SourceAuthor => Boolean(author));
+    .filter((author): author is SourceAuthor => Boolean(author))
+    .map(normalizeMetadataAuthor);
   return authors.length ? authors : undefined;
 }
 

@@ -87,6 +87,64 @@ test('maps sanitized Nosco metadata and edited books and recognizes chapter and 
   ).toMatchObject({ type: 'preprint', arxivId: '2401.12345' });
 });
 
+test('Crossref enrichment keeps PDF author casing while filling in publication details', async () => {
+  const local = noscoHeaderToSourceFields({
+    schema_version: 2,
+    title: 'Research Note',
+    doi: '10.1017/S0003055426101932',
+    authors: [
+      { first_name: 'Andrew', middle_name: 'C. W.', last_name: 'Myers' },
+      { first_name: 'Maria', last_name: 'Silfa' },
+      { first_name: 'Alexander', last_name: 'Fouirnaies' },
+      { first_name: 'Andrew', middle_name: 'B.', last_name: 'Hall' },
+    ],
+  });
+  const title = 'Do Incumbents Still Enjoy a Financial Advantage?';
+  const { source } = await consolidateMetadata(
+    local,
+    mockHttp(() =>
+      Response.json({
+        message: {
+          title: [title],
+          published: { 'date-parts': [[2026]] },
+          author: [
+            { given: 'ANDREW C. W.', family: 'MYERS' },
+            { given: 'MARIA', family: 'SILFA' },
+            { given: 'ALEXANDER', family: 'FOUIRNAIES' },
+            { given: 'ANDREW B.', family: 'HALL' },
+          ],
+        },
+      }),
+    ),
+  );
+  expect(source).toMatchObject({ title, year: '2026', authors: local.authors });
+});
+
+test('provider name casing preserves punctuation, mixed case and organizations', async () => {
+  const { source } = await resolveDoi(
+    '10.1234/example',
+    mockHttp(() =>
+      Response.json({
+        message: {
+          title: ['Example'],
+          author: [
+            { given: 'ÉVA-MARIE J.', family: 'O’NEILL' },
+            { given: 'Jo', family: 'McDonald' },
+            { given: 'J. P.', family: 'de Vries' },
+            { name: 'WHO' },
+          ],
+        },
+      }),
+    ),
+  );
+  expect(source.authors).toEqual([
+    { kind: 'person', first: 'Éva-Marie J.', last: 'O’Neill' },
+    { kind: 'person', first: 'Jo', last: 'McDonald' },
+    { kind: 'person', first: 'J. P.', last: 'de Vries' },
+    { kind: 'org', name: 'WHO' },
+  ]);
+});
+
 test('retries a throttled Crossref request and uses the print year and clean edited title', async () => {
   let calls = 0;
   const work = await resolveDoi(

@@ -1,3 +1,4 @@
+import { normalizeMetadataAuthor } from './authors.js';
 import { normalizeTitle } from './title-matching.js';
 import type {
   BibliographicFields,
@@ -52,6 +53,8 @@ export function result(
   resolvedFrom: MetadataLookupResult['resolvedFrom'],
   pdfUrl?: string,
 ): MetadataLookupResult {
+  if (source.authors && resolvedFrom !== 'bibtex')
+    source.authors = source.authors.map(normalizeMetadataAuthor);
   return {
     source: withoutEmptySourceFields(source),
     resolvedFrom,

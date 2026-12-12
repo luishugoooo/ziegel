@@ -54,6 +54,25 @@ function page(
 }
 
 describe('page extraction', () => {
+  test('recovers personal name casing from uppercase Cambridge bylines', () => {
+    const result = extractPage(
+      page(
+        'https://www.cambridge.org/core/journals/apsr/article/incumbents',
+        `<meta name="citation_title" content="Do Incumbents Still Enjoy a Financial Advantage?">
+        <meta name="citation_author" content="MYERS, ANDREW C. W.">
+        <meta name="citation_author" content="MARIA SILFA">
+        <meta name="citation_author" content="ALEXANDER FOUIRNAIES">
+        <meta name="citation_author" content="HALL, ANDREW B.">`,
+      ),
+    );
+    expect(result?.source.authors).toEqual([
+      { kind: 'person', first: 'Andrew C. W.', last: 'Myers' },
+      { kind: 'person', first: 'Maria', last: 'Silfa' },
+      { kind: 'person', first: 'Alexander', last: 'Fouirnaies' },
+      { kind: 'person', first: 'Andrew B.', last: 'Hall' },
+    ]);
+  });
+
   test('arXiv preserves the version, author order and a canonical abstract URL', () => {
     const result = extractPage(
       page(
@@ -203,6 +222,7 @@ describe('page extraction', () => {
         selectors: {
           'span.citation-doi': { textContent: '10.1234/example' },
           'h1.heading-title': { textContent: 'A PubMed article' },
+          '.authors-list .full-name': { textContent: 'ANDREW C. W. MYERS' },
           '.journal-actions-trigger': { textContent: 'Example Journal' },
         },
       }),
@@ -211,6 +231,7 @@ describe('page extraction', () => {
       detectedAcademic: true,
       source: {
         title: 'A PubMed article',
+        authors: [{ kind: 'person', first: 'Andrew C. W.', last: 'Myers' }],
         type: 'article',
         doi: '10.1234/example',
         venue: 'Example Journal',

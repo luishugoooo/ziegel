@@ -10,6 +10,28 @@ export function formatAuthorName(author: SourceAuthor): string {
     : [author.first, author.last].filter(Boolean).join(' ');
 }
 
+// Publishers sometimes export the typography of the printed byline.
+// Leave mixed-case spellings and ambiguous single names (e.g. acronyms) alone.
+export function normalizeMetadataAuthor(author: SourceAuthor): SourceAuthor {
+  if (
+    author.kind !== 'person' ||
+    !author.first ||
+    /\p{Ll}/u.test(author.first + author.last)
+  )
+    return author;
+
+  const nameCase = (name: string) =>
+    name.replace(
+      /(\p{Lu})([\p{Lu}\p{M}]+)/gu,
+      (_, head, tail) => head + tail.toLowerCase(),
+    );
+  return {
+    ...author,
+    first: nameCase(author.first),
+    last: nameCase(author.last),
+  };
+}
+
 export function isSourceAuthor(raw: unknown): raw is SourceAuthor {
   if (!raw || typeof raw !== 'object' || !('kind' in raw)) return false;
   return raw.kind === 'org'
