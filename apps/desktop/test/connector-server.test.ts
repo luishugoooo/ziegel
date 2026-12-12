@@ -7,6 +7,7 @@ import { ConnectorServer } from '../src/main/connector-server';
 import { ProjectManager } from '../src/main/project-manager';
 import type { ProjectChangeEvent } from '../src/shared/ipc';
 
+let opened: unknown[];
 let scratch: string;
 let root: string;
 let manager: ProjectManager;
@@ -17,6 +18,7 @@ beforeEach(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'ziegel-connector-test-'));
   root = join(scratch, 'project');
   projectEvents = [];
+  opened = [];
   manager = new ProjectManager({
     registryDir: join(scratch, 'registry'),
     allowPrivatePdfHosts: true,
@@ -24,6 +26,7 @@ beforeEach(async () => {
   });
   connector = new ConnectorServer(manager, {
     port: 0,
+    onOpenSource: (source) => opened.push(source),
     authToken: 'test-token',
     version: '0.1.0',
   });
@@ -44,6 +47,22 @@ function authorizedFetch(url: string, init?: RequestInit) {
 const endpoint = (path: string) => `http://127.0.0.1:${connector.port}${path}`;
 const extensionOrigin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
 
+test('only opens authenticated project source links', async () => {
+  const request = (url: string, authorized = true) =>
+    (authorized ? authorizedFetch : fetch)(endpoint('/api/open-source'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: extensionOrigin },
+      body: JSON.stringify({ url }),
+    });
+  const link = 'ziegel://source/paper?project=research';
+  expect((await request(link, false)).status).toBe(401);
+  expect((await request('ziegel://join/token')).status).toBe(400);
+  expect((await request('ziegel://source/paper')).status).toBe(400);
+  expect(opened).toEqual([]);
+  expect((await request(link)).status).toBe(200);
+  expect(opened).toEqual([{ sourceId: 'paper', projectId: 'research' }]);
+});
+
 test('reports the active project and collections and imports a source with its PDF', async () => {
   const project = await manager.createProject(root, 'Research');
   const collection = await manager.addCollection({ name: 'Fieldwork' });
@@ -59,6 +78,7 @@ test('reports the active project and collections and imports a source with its P
     ok: true,
     app: 'ziegel',
     authenticated: true,
+    canOpenSource: true,
     version: '0.1.0',
     activeProjectId: project.project.meta.id,
     projects: [

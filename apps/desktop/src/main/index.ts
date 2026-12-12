@@ -567,6 +567,8 @@ if (!app.requestSingleInstanceLock()) {
         ...(devSandbox ? { port: 0 } : {}),
         version: app.getVersion(),
         authToken: connectorToken,
+        onOpenSource: (source) =>
+          deepLinks.dispatch({ kind: 'source', ...source }),
         onError: (error) => console.warn('Ziegel connector:', error.message),
       });
       const spellcheck = new SpellcheckService({

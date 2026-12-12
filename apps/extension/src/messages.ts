@@ -26,6 +26,7 @@ export type ImportResponse =
   | { ok: false; error: string };
 
 type PopupMessage =
+  | { type: 'ZIEGEL_OPEN_SOURCE'; url: string }
   | { type: 'ZIEGEL_GET_STATUS' }
   | { type: 'ZIEGEL_MATCH_SOURCE'; payload: ConnectorMatchRequest }
   | {
@@ -44,11 +45,13 @@ export function messageType(message: unknown): unknown {
 export function sendPopupMessage<T extends PopupMessage>(
   message: T,
 ): Promise<
-  T extends { type: 'ZIEGEL_GET_STATUS' }
-    ? StatusResponse
-    : T extends { type: 'ZIEGEL_MATCH_SOURCE' }
-      ? MatchResponse
-      : ImportResponse
+  T extends { type: 'ZIEGEL_OPEN_SOURCE' }
+    ? boolean
+    : T extends { type: 'ZIEGEL_GET_STATUS' }
+      ? StatusResponse
+      : T extends { type: 'ZIEGEL_MATCH_SOURCE' }
+        ? MatchResponse
+        : ImportResponse
 > {
   return extensionApi().runtime.sendMessage(message);
 }

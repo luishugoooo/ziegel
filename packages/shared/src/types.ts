@@ -318,6 +318,7 @@ export interface ConnectorImportResponse {
 }
 
 export interface ConnectorStatusResponse {
+  canOpenSource?: boolean;
   ok: boolean;
   app: 'ziegel';
   version: string;

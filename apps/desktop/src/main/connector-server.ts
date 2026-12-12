@@ -16,7 +16,11 @@ import type {
   ConnectorMatchRequest,
   ConnectorStatusResponse,
 } from '@ziegel/shared';
-import { isSourceAuthor } from '@ziegel/shared';
+import {
+  isSourceAuthor,
+  parseZiegelUrl,
+  type SourceLink,
+} from '@ziegel/shared';
 import { createPdfStreamValidator, maxPdfBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
 import { MAX_SNAPSHOT_BYTES } from './publications';
@@ -196,6 +200,7 @@ interface ConnectorServerOptions {
   port?: number;
   version: string;
   authToken: string;
+  onOpenSource?: (source: SourceLink) => void;
   onError?: (error: Error) => void;
 }
 
@@ -467,8 +472,24 @@ export class ConnectorServer {
           projects: [],
         } satisfies ConnectorStatusResponse);
       } else {
-        send(response, 200, await this.status());
+        send(response, 200, {
+          ...(await this.status()),
+          canOpenSource: !!this.options.onOpenSource,
+        });
       }
+    } else if (request.method === 'POST' && pathname === '/api/open-source') {
+      this.requireAuthorized(request);
+      const payload = await readJsonBody(request);
+      const source =
+        record(payload) && typeof payload.url === 'string'
+          ? parseZiegelUrl(payload.url)
+          : null;
+      if (!source?.projectId)
+        throw new RequestError(400, 'Invalid source link.');
+      if (!this.options.onOpenSource)
+        throw new RequestError(404, 'Opening sources is unavailable.');
+      this.options.onOpenSource(source);
+      send(response, 200, { ok: true });
     } else if (request.method === 'POST' && pathname === '/api/match') {
       this.requireAuthorized(request);
       const payload = await readMatch(request);

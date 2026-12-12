@@ -79,6 +79,28 @@ function updateTheme(): void {
 updateTheme();
 darkMode.addEventListener('change', updateTheme);
 
+saved.addEventListener('click', async (event) => {
+  if (
+    !status?.canOpenSource ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  const opened = await sendPopupMessage({
+    type: 'ZIEGEL_OPEN_SOURCE',
+    url: saved.href,
+  }).catch(() => false);
+  if (opened) window.close();
+  else
+    setError(
+      saveError,
+      'Could not open the source. Check the desktop app and try again.',
+    );
+});
+
 function setError(node: HTMLElement, message = ''): void {
   node.textContent = message;
   node.hidden = !message;

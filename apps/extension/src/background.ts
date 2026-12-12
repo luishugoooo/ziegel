@@ -365,6 +365,24 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (sender.url !== ext.runtime.getURL('popup.html')) return undefined;
 
+  if (
+    type === 'ZIEGEL_OPEN_SOURCE' &&
+    typeof message === 'object' &&
+    message &&
+    'url' in message &&
+    typeof message.url === 'string'
+  ) {
+    void connectorRequest('/api/open-source', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: message.url }),
+      signal: AbortSignal.timeout(5000),
+    }).then(
+      (response) => sendResponse(response.ok),
+      () => sendResponse(false),
+    );
+    return true;
+  }
   if (type === 'ZIEGEL_GET_STATUS') {
     void getStatus().then(sendResponse);
     return true;
