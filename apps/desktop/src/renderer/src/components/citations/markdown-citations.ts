@@ -7,7 +7,7 @@ import {
   type SourceItem,
   scanHighlightEmbeds,
 } from '@ziegel/shared';
-import { Marked, type TokenizerAndRendererExtension } from 'marked';
+import type { TokenizerAndRendererExtension } from 'marked';
 import {
   displayMathNode,
   inlineMathNode,
@@ -680,8 +680,6 @@ export function isSkippableExcerptToken(token: {
   );
 }
 
-const markdownLexer = new Marked({ gfm: true });
-
 export function expandNoteHighlightEmbeds(
   markdown: string,
   highlightsById?: ReadonlyMap<string, SourceHighlight>,
@@ -699,26 +697,4 @@ export function expandNoteHighlightEmbeds(
     start = embed.end;
   }
   return parts.join('') + markdown.slice(start);
-}
-
-/**
- * Extract Markdown excerpts from a note for insertion into another Markdown
- * note via Cite from note.
- */
-export function markdownNoteExcerpts(
-  markdown: string,
-  highlightsById?: ReadonlyMap<string, SourceHighlight>,
-): { text: string; insertion: string }[] {
-  return markdownLexer
-    .lexer(expandNoteHighlightEmbeds(markdown, highlightsById))
-    .flatMap((token) => {
-      if (isSkippableExcerptToken(token)) return [];
-      const raw = token.raw.trim();
-      return [
-        {
-          insertion: raw,
-          text: raw.replace(/^> ?/gm, ''),
-        },
-      ];
-    });
 }

@@ -4,6 +4,7 @@
   import type { CitationForm } from './apa';
 
   interface Props {
+    mode?: 'typst' | 'markdown';
     query: string;
     sources: SourceItem[];
     selected: number;
@@ -16,6 +17,7 @@
   }
 
   let {
+    mode = 'typst',
     query,
     sources,
     selected,
@@ -107,7 +109,7 @@
         onmousedown={(event) => event.preventDefault()}
         onclick={() => { if (current) onCiteFromNote(current); }}
       >
-        From note <kbd aria-hidden="true">⇥</kbd>
+        {mode === 'markdown' ? 'Highlights' : 'From note'} <kbd aria-hidden="true">⇥</kbd>
       </button>
     </div>
   </div>

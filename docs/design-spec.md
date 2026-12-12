@@ -362,7 +362,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
 
   - Rendered as an atomic widget: "p. 12", or "Smith 2021, p. 12" when it's outside its source's note.
   - Click → reveal the PDF in the sibling pane, scroll, and pulse. `Ctrl/Cmd+click` opens it in a new tab in the same pane (or reveals it in place if already open in another pane). In Source mode (and on editable `@citekey` text in Edit mode), where plain click places the caret, `Ctrl/Cmd+click` follows the link into the sibling pane.
-- **Citations in notes (`[@citekey]`, `[@citekey, p. 12]`, `@citekey`, `@citekey [p. 12]`):** Edit mode renders resolved citations as clickable APA-style links (`(Smith, 2021)`, `(Smith, 2021, p. 12)`, `Smith (2021)`, `Smith (2021, p. 12)`) in `text-ziegel-link` inheriting the prose font with a subtle hover underline. Click opens the reader (and jumps to the page when a locator is present) in the sibling pane; `Ctrl/Cmd+click` opens in the current pane. Moving the caret into a citation reveals its raw syntax. After 350ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and an open button ("Open reader" or "Open p. 12"). Typing `@` or pressing `Ctrl Shift H` (`⌘ Shift H` on macOS) opens the same citation and Cite from note menus as the Typst editor.
+- **Citations in notes (`[@citekey]`, `[@citekey, p. 12]`, `@citekey`, `@citekey [p. 12]`):** Edit mode renders resolved citations as clickable APA-style links (`(Smith, 2021)`, `(Smith, 2021, p. 12)`, `Smith (2021)`, `Smith (2021, p. 12)`) in `text-ziegel-link` inheriting the prose font with a subtle hover underline. Click opens the reader (and jumps to the page when a locator is present) in the sibling pane; `Ctrl/Cmd+click` opens in the current pane. Moving the caret into a citation reveals its raw syntax. After 350ms of hover it shows a hover card `w-80 p-3`: title `text-sm font-medium`, authors · year `text-xs text-muted-foreground`, and an open button ("Open reader" or "Open p. 12"). Typing `@` opens citation autocomplete. **Insert highlight** (`Ctrl Shift H`, `⌘ Shift H` on macOS) searches highlights directly.
 - **Other Markdown:**
   - Links: `text-ziegel-link underline underline-offset-3 decoration-ziegel-link/40`.
   - Math uses LaTeX syntax with `$...$` for inline equations and `$$` on its own lines for display equations. Edit mode renders equations with KaTeX. Moving the caret into an equation reveals its source.
@@ -421,9 +421,9 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
     - Line 2: `text-2xs text-muted-foreground truncate`, showing `@smith2021` in `font-mono` · "Smith, Lee · 2021". Matched characters are `text-foreground font-medium`.
   - Selected row: `bg-accent`.
   - Fuzzy matching on key, authors, title, and year.
-  - Footer: clickable action buttons with keycap hints — **Cite** (`Enter`), **In-text** (`Shift+Enter`), and **From note** (`Tab`). In Typst, **Cite** inserts `@smith2021` and **In-text** inserts `#cite(<smith2021>, form: "prose")`; in Markdown notes, **Cite** inserts `[@smith2021]` (`(Smith, 2021)`) and **In-text** inserts `@smith2021` (`Smith (2021)`).
-- **Cite from note** opens from the toolbar, `Ctrl Shift H` (`⌘ Shift H` on macOS), or `Tab` on a citation autocomplete row (in both Typst and Markdown editors).
-  - Use a popover up to 420 px wide. The single-line header shows the menu title or current source or note, alongside the Highlights / Notes control. Show a back button when viewing a single source or an open note. Dismiss with `Esc` or a click outside.
+  - Footer: clickable action buttons with keycap hints — **Cite** (`Enter`), **In-text** (`Shift+Enter`), and **Highlights** in Markdown or **From note** in Typst (`Tab`). In Typst, **Cite** inserts `@smith2021` and **In-text** inserts `#cite(<smith2021>, form: "prose")`; in Markdown notes, **Cite** inserts `[@smith2021]` (`(Smith, 2021)`) and **In-text** inserts `@smith2021` (`Smith (2021)`).
+- **Insert highlight** in Markdown and **Cite from note** in Typst open from the toolbar, `Ctrl Shift H` (`⌘ Shift H` on macOS), or `Tab` on a citation autocomplete row.
+  - Use a popover up to 420 px wide. The single-line header shows the menu title or current source or note. Only Typst shows the Highlights / Notes control. Show a back button when viewing a single source or an open note. Dismiss with `Esc` or a click outside.
   - Focus the filter on open. Use the placeholder "Filter highlights…", "Filter notes…", or "Filter excerpts…" for the current view. Highlight search also matches section names.
   - Rows: `px-2.5 py-1.5 flex gap-2 hover:bg-accent/60`.
     - Highlights get a 3px dot-color bar; notes get `notebook-text` 12px.
@@ -433,7 +433,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
     - **Cite page** (`Enter` in Typst and within prose) inserts `@smith2021[p. 12]` in Typst or `[@smith2021, p. 12]` in Markdown (`(Smith, 2021, p. 12)`). For a highlight without a page number, **Cite source** inserts `@smith2021` or `[@smith2021]`.
     - **In-text** (`Shift+Enter`) inserts `#cite(<smith2021>, form: "prose", supplement: [p. 12])` in Typst (or `#cite(<smith2021>, form: "prose")` without a page) and `@smith2021 [p. 12]` in Markdown (`Smith (2021, p. 12)`).
     - **Inline quote** (`Alt+Enter`, `⌥ Enter` on macOS) inserts `#quote[Quoted text] @smith2021[p. 12]` in Typst or `"Quoted text" [@smith2021, p. 12]` in Markdown.
-  - In Notes, `Enter` opens the selected note or inserts the selected excerpt (converted to Typst markup in Typst, or as Markdown in notes). `Esc` goes back or closes the popover.
+  - In the Typst Notes tab, `Enter` opens the selected note or inserts the selected excerpt as Typst markup. `Esc` goes back or closes the popover.
 
 ### 4.8 Browser extension popup ("Ziegel Connector")
 

@@ -18,7 +18,6 @@
     formatMarkdownHighlightCitation,
     formatMarkdownInlineQuote,
     formatPageLocator,
-    markdownNoteExcerpts,
     unescapeMarkdownLocator,
   } from './markdown-citations';
 
@@ -29,7 +28,7 @@
     typstCodeMode?: boolean;
     source?: SourceItem;
     sources: SourceItem[];
-    notes: NoteSummary[];
+    notes?: NoteSummary[];
     preferEmbed?: boolean;
     onEmbed?: (id: string) => void;
     onInsert: (text: string) => void;
@@ -42,7 +41,7 @@
     typstCodeMode = false,
     source,
     sources,
-    notes,
+    notes = [],
     preferEmbed = false,
     onEmbed,
     onInsert,
@@ -78,12 +77,13 @@
   let active = $state(0);
   let hoveredAction = $state<HighlightAction | null>(null);
   let reader = $state<NoteSummary>();
+  const title = $derived(mode === 'markdown' ? 'Insert highlight' : 'Cite from note');
   let heading = $derived(
     reader
       ? reader.title || reader.name
       : selectedSource
         ? byline(selectedSource) || selectedSource.title
-        : 'Cite from note',
+        : title,
   );
   let noteMarkdown = $state<string>();
   let highlightsById = $derived(highlightIndex(sources));
@@ -91,9 +91,7 @@
   let excerpts = $derived(
     noteMarkdown === undefined
       ? []
-      : mode === 'markdown'
-        ? markdownNoteExcerpts(noteMarkdown, highlightsById)
-        : noteExcerpts(noteMarkdown, highlightsById, knownCitekeys),
+      : noteExcerpts(noteMarkdown, highlightsById, knownCitekeys),
   );
   let loading = $state(false);
   let failed = $state(false);
@@ -195,7 +193,7 @@
   ] as const);
   let markdownGroupMode = $derived(mode === 'markdown' && inGroup);
   let codeMode = $derived(mode === 'typst' && typstCodeMode);
-  let allowNotesTab = $derived(!markdownGroupMode && !codeMode);
+  let allowNotesTab = $derived(mode === 'typst' && !codeMode);
 
   function actionAllowed(action: HighlightAction) {
     if (action === 'embed') return canEmbed;
@@ -294,7 +292,7 @@
       return;
     }
     if (source) {
-      const hasHighlights = source.highlights.some((h) => h.text.trim() || (canEmbed && h.annotation?.trim()));
+      const hasHighlights = source.highlights.some((h) => h.text.trim());
       const hasNote = notes.some(
         (note) => note.sourceId === source.id || note.path === source.notePath,
       );
@@ -402,7 +400,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Shortcuts are delegated from the filter and buttons.) -->
-<div class="overflow-hidden rounded-md border bg-popover shadow-popover" role="group" aria-label="Cite from note" onkeydown={keyboard}>
+<div class="overflow-hidden rounded-md border bg-popover shadow-popover" role="group" aria-label={title} onkeydown={keyboard}>
   <div class="flex items-center gap-1.5 px-2.5 py-2 text-xs">
     {#if scoped || reader}
       <button type="button" class="grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent" title="Back" aria-label="Back" onclick={back}><ChevronLeft size={14} /></button>

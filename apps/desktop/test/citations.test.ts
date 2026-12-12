@@ -17,7 +17,6 @@ import {
   formatMarkdownHighlightCitation,
   formatMarkdownInlineQuote,
   markdownCitationContext,
-  markdownNoteExcerpts,
 } from '../src/renderer/src/components/citations/markdown-citations';
 import {
   configureNote,
@@ -409,38 +408,6 @@ describe('Markdown citation formatting and parsing', () => {
         ),
       ).toBeNull();
     }
-  });
-
-  test('extracts Markdown note excerpts expanding highlight embeds and omitting metadata', () => {
-    const highlights = new Map<string, SourceHighlight>([
-      [
-        'hl-1',
-        {
-          id: 'hl-1',
-          sourceId: 'src-1',
-          color: 'amber',
-          text: 'Quoted text.',
-          annotation: 'My **comment** [@smith2021].',
-          anchor: { kind: 'pdf', page: 5, rects: [] },
-          createdAt: '2026-01-01T00:00:00Z',
-        },
-      ],
-    ]);
-    const excerpts = markdownNoteExcerpts(
-      '# Title\n\n![[hl:hl-1]]\n\nOwn paragraph with [@smith2021, p. 2].',
-      highlights,
-    );
-    expect(excerpts).toEqual([
-      { text: 'Quoted text.', insertion: '> Quoted text.' },
-      {
-        text: 'My **comment** [@smith2021].',
-        insertion: 'My **comment** [@smith2021].',
-      },
-      {
-        text: 'Own paragraph with [@smith2021, p. 2].',
-        insertion: 'Own paragraph with [@smith2021, p. 2].',
-      },
-    ]);
   });
 });
 

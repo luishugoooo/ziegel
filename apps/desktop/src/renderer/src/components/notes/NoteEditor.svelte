@@ -18,8 +18,8 @@
     EditorView,
     keymap,
   } from '@codemirror/view';
-  import { type NoteSummary, parseZiegelUrl, scanHighlightEmbeds, type SourceItem } from '@ziegel/shared';
-  import { AtSign, BookOpen, History, NotebookText, Quote } from 'lucide-svelte';
+  import { parseZiegelUrl, scanHighlightEmbeds, type SourceItem } from '@ziegel/shared';
+  import { AtSign, BookOpen, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
   import { noteMarkdown } from '../../../../shared/note-math-syntax';
@@ -67,7 +67,6 @@
     notePath: string;
     sources: SourceItem[];
     citationSources?: SourceItem[];
-    notes?: NoteSummary[];
     linkedSource?: SourceItem | null;
     instanceId: string;
     onJumpToHighlight: (
@@ -87,7 +86,6 @@
     notePath,
     sources,
     citationSources,
-    notes = [],
     linkedSource,
     instanceId,
     onJumpToHighlight,
@@ -867,13 +865,13 @@
     <button
       type="button"
       class={tool}
-      title={`Cite from note (${formatShortcut('Shift', 'H')})`}
-      aria-label="Cite from note"
+      title={`Insert highlight (${formatShortcut('Shift', 'H')})`}
+      aria-label="Insert highlight"
       disabled={!ready}
       onclick={() => openCiteFromNote()}
     >
-      <Quote size={14} strokeWidth={1.75} />
-      <span class={linkedSource ? 'hidden md:inline' : ''}>Cite from note</span>
+      <Highlighter size={14} strokeWidth={1.75} />
+      <span class={linkedSource ? 'hidden md:inline' : ''}>Insert highlight</span>
     </button>
     <button
       type="button"
@@ -1031,7 +1029,6 @@
           livePreview={mode !== 'Source'}
           inGroup={citeFromNote.inGroup}
           {sources}
-          {notes}
           source={noteSource}
           {preferEmbed}
           onEmbed={embedFromNote}
@@ -1044,6 +1041,7 @@
           sources={ranked}
           {selected}
           listboxId={citationListboxId}
+          mode="markdown"
           allowInText={!cite.inGroup}
           onSelect={(index) => { selected = index; }}
           onCite={(source, form) => { insertCitation(source, form); }}
