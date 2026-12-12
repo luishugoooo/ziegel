@@ -1,0 +1,40 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const esbuild = require('esbuild');
+
+// Keep the DOM, PDF worker and Loro WASM together as one offline Expo asset.
+// Hermes never needs to resolve browser packages or execute WebAssembly.
+function bundle() {
+  const { outputFiles } = esbuild.buildSync({
+    absWorkingDir: __dirname,
+    entryPoints: ['workspace/main.tsx'],
+    outdir: 'dist',
+    write: false,
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    target: ['safari17', 'chrome120'],
+    loader: { '.woff2': 'dataurl' },
+    alias: { 'loro-crdt': 'loro-crdt/base64' },
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      PDF_WORKER: JSON.stringify(
+        fs.readFileSync(
+          require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs'),
+          'utf8',
+        ),
+      ),
+    },
+    logOverride: { 'empty-import-meta': 'silent' },
+  });
+  const js = outputFiles.find((f) => f.path.endsWith('.js')).text;
+  const css = outputFiles.find((f) => f.path.endsWith('.css')).text;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; font-src data: blob:; img-src data: blob:; worker-src blob:; connect-src wss: blob:; base-uri 'none'; form-action 'none'">
+  <style>${css}</style></head><body><div id="root">Opening Ziegel…</div><script>${js.replace(/<\/script/gi, '<\\/script')}</script></body></html>`;
+  fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(__dirname, 'dist/workspace.html'), html);
+}
+module.exports = bundle;
+if (require.main === module) bundle();

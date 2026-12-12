@@ -1,0 +1,66 @@
+import type {
+  DurableDocument,
+  OutboxEntry,
+  SyncStorageAdapter,
+} from '@ziegel/sync-core';
+import { fromByteArray, toByteArray } from 'base64-js';
+import type { Device, Row } from '../src/api';
+
+function encode(value: unknown) {
+  return JSON.stringify(value, (_, v) =>
+    v instanceof Uint8Array ? { bytes: fromByteArray(v) } : v,
+  );
+}
+function decode(value: string) {
+  return JSON.parse(value, (_, v) =>
+    typeof v?.bytes === 'string' ? toByteArray(v.bytes) : v,
+  );
+}
+
+// Confirmed snapshots and unacknowledged edits are distinct. An incoming
+// checkpoint must never replace a local edit that is still waiting for an ack.
+export class Storage implements SyncStorageAdapter {
+  readonly pending = new Map<string, OutboxEntry>();
+  constructor(
+    private device: Pick<Device, 'read' | 'rows' | 'write'>,
+    readonly scope: string,
+    private changed: () => void,
+  ) {}
+  async init() {
+    for (const [key, value] of await this.device.rows(`${this.scope}/queue`))
+      if (value) this.pending.set(key, decode(value));
+  }
+  async loadDocument(
+    _: string,
+    id: string,
+  ): Promise<DurableDocument | undefined> {
+    const raw = await this.device.read(`${this.scope}/docs`, id);
+    return raw ? decode(raw) : undefined;
+  }
+  saveDocument(_: string, id: string, record: DurableDocument) {
+    return this.device.write(`${this.scope}/docs`, [[id, encode(record)]]);
+  }
+  saveLocal(records: DurableDocument[], ids: string[]) {
+    const rows: Row[] = records.map((record, i) => [ids[i], encode(record)]);
+    return this.device.write(`${this.scope}/docs`, rows);
+  }
+  appendOutbox(project: string, entry: OutboxEntry) {
+    return this.appendOutboxBatch(project, [entry]);
+  }
+  async appendOutboxBatch(_: string, entries: readonly OutboxEntry[]) {
+    await this.device.write(
+      `${this.scope}/queue`,
+      entries.map((entry) => [entry.clientOpId, encode(entry)]),
+    );
+    for (const entry of entries) this.pending.set(entry.clientOpId, entry);
+    this.changed();
+  }
+  async listOutbox() {
+    return [...this.pending.values()];
+  }
+  async removeOutbox(_: string, id: string) {
+    await this.device.write(`${this.scope}/queue`, [[id, null]]);
+    this.pending.delete(id);
+    this.changed();
+  }
+}

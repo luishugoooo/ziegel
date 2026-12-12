@@ -10,6 +10,7 @@
     "build": "bun --filter '*' --filter '!ziegel' --if-present build",
     "test": "bun test",
     "typecheck": "bun --filter '*' --filter '!ziegel' --if-present typecheck",
+    "dev:mobile": "bun run --cwd apps/mobile dev",
     "dev:desktop": "bun run --cwd apps/desktop dev",
     "dev:desktop:sandbox": "bun run --cwd apps/desktop dev:sandbox",
     "dev:ui": "bun run --cwd apps/desktop dev:ui",

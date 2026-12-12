@@ -1,0 +1,374 @@
+import { expect, test } from 'bun:test';
+import { MetaCrdtDoc, projectMetadata, TextCrdtDoc } from '@ziegel/sync-core';
+import {
+  decodeFrame,
+  encodeFrame,
+  type Frame,
+} from '@ziegel-app/sync-protocol';
+import {
+  highlight,
+  project,
+  source,
+} from '../../../packages/sync-core/test/data';
+import type { Device, Row } from '../src/api';
+import { hit, rotate, turnRect } from '../workspace/geometry';
+import { Project, pinnedSources } from '../workspace/project';
+
+async function until(check: () => boolean) {
+  const start = Date.now();
+  while (!check() && Date.now() - start < 2000) await Bun.sleep(5);
+  expect(check()).toBe(true);
+}
+function memory() {
+  const db = new Map<string, Map<string, string>>();
+  const writes: Row[][] = [];
+  let full = false;
+  const device: Pick<
+    Device,
+    'read' | 'rows' | 'write' | 'ensure' | 'setPins' | 'socket' | 'upload'
+  > = {
+    async read(scope, key) {
+      return db.get(scope)?.get(key) ?? null;
+    },
+    async rows(scope) {
+      return [...(db.get(scope) ?? [])];
+    },
+    async write(scope, rows) {
+      if (full) throw new Error('Storage full');
+      writes.push(rows);
+      const table = db.get(scope) ?? new Map<string, string>();
+      for (const [key, value] of rows)
+        if (value === null) table.delete(key);
+        else table.set(key, value);
+      db.set(scope, table);
+    },
+    async setPins() {},
+    async ensure() {
+      return 1;
+    },
+    async socket() {
+      throw new Error('Offline');
+    },
+    async upload() {},
+  };
+  return {
+    device,
+    writes,
+    capacity: (ok: boolean) => {
+      full = !ok;
+    },
+  };
+}
+const ref = { id: 'project', name: 'Test' };
+const session = {
+  origin: 'https://test.invalid',
+  user: { id: 'me', email: 'me@example.org', name: 'Me' },
+};
+const file = { hash: 'a'.repeat(64), size: 1234, name: 'Example.pdf' };
+test('local PDF, collection, annotation and note survive restart and a failed atomic save', async () => {
+  const { device, capacity, writes } = memory();
+  const p = new Project(ref, null, device, () => {});
+  await p.open(true);
+  const collection = p.collection('Papers');
+  const id = p.importPdf(file, collection);
+  const s = p.projection?.project.sources[0];
+  if (!s || !p.projection) throw new Error('No source');
+  expect(pinnedSources(p.projection, [`collection:${collection}`])).toEqual([
+    s,
+  ]);
+  await until(() => !p.saving);
+  p.highlight(s, { ...highlight, sourceId: id });
+  await until(() => !p.saving);
+  expect(p.noteEntries).toHaveLength(0);
+  const updated = p.projection.project.sources[0];
+  capacity(false);
+  const noteId = p.createNote('Reader notes', {
+    source: updated,
+    citation: true,
+    highlights: true,
+  });
+  await until(() => Boolean(p.writeError));
+  expect(() => p.close()).toThrow();
+  capacity(true);
+  p.retry();
+  await until(() => !p.saving);
+  expect(writes.at(-1)).toHaveLength(2);
+  p.close();
+  const restored = new Project(ref, null, device, () => {});
+  await restored.open();
+  await until(() => restored.notes.size === 1);
+  const saved = restored.projection?.project.sources[0];
+  if (!saved) throw new Error('Missing PDF');
+  expect(saved.highlights[0].text).toBe(highlight.text);
+  expect(saved.collectionIds).toEqual([collection]);
+  const note = restored.notes.get(noteId);
+  expect(note?.text.toString()).toContain('![[hl:highlight]]');
+  restored.updateSource(
+    saved,
+    { title: 'Revised title', authors: [], year: '2026' },
+    [],
+  );
+  expect(note?.text.toString()).toContain('# Reader notes');
+  expect(note?.text.toString()).toContain(`[@${saved.citekey}]`);
+  expect(restored.projection?.project.sources[0].attachment?.sha256).toBe(
+    file.hash,
+  );
+  expect(restored.projection?.project.sources[0].collectionIds).toEqual([]);
+  const other = restored.createNote('Synthesis');
+  restored.embed(other, saved.highlights[0]);
+  const synthesis = restored.notes.get(other);
+  expect(synthesis?.text.toString()).toContain('![[hl:highlight]]');
+  const before = [note, synthesis].map((doc) => doc?.text.toString());
+  restored.highlight(saved, {
+    ...saved.highlights[0],
+    annotation: 'New comment',
+  });
+  expect(restored.projection?.project.sources[0].highlights[0].annotation).toBe(
+    'New comment',
+  );
+  expect([note, synthesis].map((doc) => doc?.text.toString())).toEqual(before);
+  restored.highlight(saved, saved.highlights[0], true);
+  // Deletion leaves an unresolved reference, preserving independent note text.
+  expect(note?.text.toString()).toContain('![[hl:highlight]]');
+  expect(restored.projection?.project.sources[0].highlights).toHaveLength(0);
+  await until(() => !restored.saving);
+  restored.close();
+});
+test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and viewer fencing', async () => {
+  const { device } = memory();
+  const desktop = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [
+        source('a', {
+          attachment: {
+            kind: 'pdf',
+            path: 'sources/paper.pdf',
+            sha256: file.hash,
+          },
+        }),
+      ],
+    },
+    [
+      { path: 'notes/a.md', docId: 'note', kind: 'text' },
+      {
+        path: 'sources/paper.pdf',
+        docId: 'pdf',
+        kind: 'blob',
+        blobId: file.hash,
+      },
+    ],
+  );
+  const text = new TextCrdtDoc('note');
+  text.text.insert(0, '# Desktop\n');
+  const replica = new Project(ref, session, device, () => {});
+  for (const doc of [desktop, text])
+    await replica.storage.saveDocument(ref.id, doc.docId, {
+      seq: 1,
+      historyGeneration: 'history',
+      snapshot: doc.exportSnapshot(),
+    });
+  await replica.open();
+  await until(() => replica.notes.size === 1);
+  const paper = replica.projection?.project.sources[0];
+  if (!paper) throw new Error('Missing paper');
+  replica.highlight(paper, highlight);
+  replica.embed('note', highlight);
+  await until(() => !replica.saving);
+  expect(replica.storage.pending.size).toBe(2);
+  replica.close();
+  // Desktop edits the other end of the note while the tablet is offline.
+  const version = text.versionVector();
+  text.text.insert(0, 'Desktop edit\n');
+  const remote = text.exportUpdates(version);
+  version.free();
+  const seen = new Set<string>();
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req, s) {
+      if (!s.upgrade(req)) return new Response(null, { status: 400 });
+    },
+    websocket: {
+      message(ws, bytes) {
+        const frame = decodeFrame(new Uint8Array(bytes as Buffer));
+        const send = (f: Frame) => ws.send(encodeFrame(f));
+        if (frame.type === 'hello')
+          send({
+            type: 'welcome',
+            wireVersion: 2,
+            loroFormatVersion: 1,
+            historyGeneration: 'history',
+            role: 'editor',
+            projectId: ref.id,
+            serverTime: 1,
+            limits: { maxFrameBytes: 1000000, maxBlobBytes: 1000000 },
+          });
+        if (frame.type === 'subscribe') {
+          const { docId } = frame;
+          if (docId === 'note')
+            send({
+              type: 'update',
+              seq: 2,
+              docId,
+              clientOpId: 'desktop',
+              payload: remote,
+            });
+          send({
+            type: 'catchup_done',
+            docId,
+            highWaterSeq: docId === 'note' ? 2 : 1,
+          });
+        }
+        if (frame.type === 'update') {
+          const { docId, clientOpId } = frame;
+          const seq = docId === 'note' ? 3 : 2;
+          (docId === 'note' ? text : desktop).import(frame.payload);
+          seen.add(docId);
+          send({ ...frame, seq });
+          send({ type: 'ack', seq, clientOpId, docId, duplicate: false });
+          if (seen.size === 2) send({ type: 'role_changed', role: 'viewer' });
+        }
+      },
+    },
+  });
+  device.socket = async () => `ws://127.0.0.1:${server.port}`;
+  const restored = new Project(ref, session, device, () => {});
+  try {
+    await restored.open();
+    await until(
+      () => restored.role === 'viewer' && restored.storage.pending.size === 0,
+    );
+    expect(projectMetadata(desktop).project.sources[0].highlights).toEqual([
+      highlight,
+    ]);
+    expect(text.text.toString()).toContain('![[hl:highlight]]');
+    expect(restored.notes.get('note')?.text.toString()).toBe(
+      text.text.toString(),
+    );
+    expect(text.text.toString()).toContain('Desktop edit');
+    expect(() => restored.text('note', 'viewer edit')).toThrow('read only');
+  } finally {
+    restored.close();
+    await server.stop(true);
+    desktop.free();
+    text.free();
+  }
+});
+test('rotation round trips and stroke hit testing respect page coordinates', () => {
+  const rect = { x: 0.25, y: 0.125, width: 0.5, height: 0.125 };
+  for (const angle of [0, 90, 180, 270]) {
+    expect(turnRect(turnRect(rect, angle), -angle)).toEqual(rect);
+    expect(rotate(rotate({ x: 0.25, y: 0.125 }, angle), -angle)).toEqual({
+      x: 0.25,
+      y: 0.125,
+    });
+  }
+  const stroke = {
+    ...highlight,
+    anchor: {
+      kind: 'pdf' as const,
+      page: 1,
+      rects: [],
+      strokes: [
+        {
+          width: 0.005,
+          points: [
+            { x: 0, y: 0 },
+            { x: 1, y: 1 },
+          ],
+        },
+      ],
+    },
+  };
+  expect(hit(stroke, 1, { x: 0.5, y: 0.5 }, 500, 700)).toBe(true);
+  expect(hit(stroke, 2, { x: 0.5, y: 0.5 }, 500, 700)).toBe(false);
+});
+test('metadata edits preserve the primary PDF and overlapping pins retain all PDFs until final unpin', async () => {
+  const supplement = 'b'.repeat(64);
+  const { device } = memory();
+  const replica = new Project(ref, session, device, () => {});
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      collections: [
+        { id: 'topic', name: 'Topic', createdAt: '2026-01-01' },
+        {
+          id: 'child',
+          parentId: 'topic',
+          name: 'Section',
+          createdAt: '2026-01-01',
+        },
+      ],
+      sources: [
+        source('a', {
+          collectionIds: ['child'],
+          additionalAttachments: [
+            { kind: 'pdf', path: 'sources/supplement.pdf', sha256: supplement },
+          ],
+          attachment: {
+            kind: 'pdf',
+            path: 'sources/paper.pdf',
+            sha256: file.hash,
+          },
+        }),
+      ],
+    },
+    [
+      {
+        path: 'sources/paper.pdf',
+        docId: 'pdf',
+        kind: 'blob',
+        blobId: file.hash,
+      },
+      {
+        path: 'sources/supplement.pdf',
+        docId: 'aaa',
+        kind: 'blob',
+        blobId: supplement,
+      },
+    ],
+  );
+  await replica.storage.saveDocument(ref.id, doc.docId, {
+    seq: 1,
+    historyGeneration: 'history',
+    snapshot: doc.exportSnapshot(),
+  });
+  const pins: string[][] = [];
+  device.setPins = async (_, hashes) => {
+    pins.push(hashes);
+  };
+  let tries = 0;
+  device.ensure = async () => {
+    if (!tries++) throw new Error('Offline');
+    return 1234;
+  };
+  await replica.open();
+  const paper = replica.projection?.project.sources[0];
+  if (!paper) throw new Error('Missing paper');
+  replica.updateSource(
+    paper,
+    { title: 'Edited', authors: [], year: '2026' },
+    paper.collectionIds,
+  );
+  replica.highlight(paper, { ...highlight, attachmentSha256: supplement });
+  await until(() => !replica.saving);
+  const updated = replica.projection?.project.sources[0];
+  expect(updated?.title).toBe('Edited');
+  expect(updated?.attachment?.sha256).toBe(file.hash);
+  expect(updated?.additionalAttachments?.[0].sha256).toBe(supplement);
+  expect(updated?.highlights[0].attachmentSha256).toBe(supplement);
+  replica.togglePin('collection:topic');
+  await until(() => !!replica.pinError);
+  await replica.fetchPins();
+  expect(replica.pinError).toBe('');
+  replica.togglePin('all');
+  replica.togglePin('collection:topic');
+  expect(pins).toEqual([[file.hash, supplement]]);
+  replica.togglePin('all');
+  await until(() => pins.length === 2);
+  expect(pins[1]).toEqual([]);
+  expect(tries).toBe(3);
+  replica.close();
+  doc.free();
+});
