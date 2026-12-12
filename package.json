@@ -39,7 +39,8 @@
   },
   "trustedDependencies": [
     "electron",
-    "electron-winstaller"
+    "electron-winstaller",
+    "esbuild"
   ],
   "catalog": {
     "loro-crdt": "^1.19.1",

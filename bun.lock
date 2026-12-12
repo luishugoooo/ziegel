@@ -162,6 +162,7 @@
   },
   "trustedDependencies": [
     "electron",
+    "esbuild",
     "electron-winstaller",
   ],
   "catalog": {
