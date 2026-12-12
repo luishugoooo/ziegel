@@ -214,7 +214,8 @@
       fontSize: '15px',
       lineHeight: '1.65',
       overflow: 'auto',
-      scrollbarGutter: 'stable both-edges',
+      // A left gutter shifts CodeMirror's cursor and selection layers away from the text.
+      scrollbarGutter: 'stable',
     },
     '.cm-content': {
       width: '100%',
