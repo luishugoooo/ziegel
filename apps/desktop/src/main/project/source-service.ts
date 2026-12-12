@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  appendAttachment,
   extractArxivId,
   extractDoi,
   extractIsbn,
@@ -14,6 +15,8 @@ import {
   type ProjectData,
   type SourceHighlight,
   type SourceItem,
+  sourceAttachment,
+  sourceAttachments,
   WorkMatcherIndex,
 } from '@ziegel/shared';
 import { rewriteAnnotation } from '../../shared/annotation-references';
@@ -25,7 +28,7 @@ import type {
   SourceUpdateFields,
 } from '../../shared/ipc';
 import { projectPath } from '../project-files';
-import { removeAttachment } from './attachment-store';
+import { unreferencedAttachmentFiles } from './attachment-store';
 import { planMergedNotes } from './note-service';
 import {
   findById,
@@ -206,41 +209,27 @@ export function findDuplicateSources(
   const pairs: Array<[string, string]> = [];
   for (const source of sources) {
     const exact = index.exact(source).flatMap(({ matches }) => matches);
-    const shaMatches = source.attachment?.sha256
-      ? (byAttachmentSha.get(source.attachment.sha256) ?? [])
-      : [];
+    const shaMatches = sourceAttachments(source).flatMap(
+      (file) => byAttachmentSha.get(file.sha256) ?? [],
+    );
     const matches = new Set([
       ...(exact.length ? exact : index.fuzzy(source)),
       ...shaMatches,
     ]);
     for (const id of matches) pairs.push([id, source.id]);
     index.add(source.id, source);
-    if (source.attachment?.sha256) {
-      const list = byAttachmentSha.get(source.attachment.sha256) ?? [];
+    for (const file of sourceAttachments(source)) {
+      const list = byAttachmentSha.get(file.sha256) ?? [];
       list.push(source.id);
-      byAttachmentSha.set(source.attachment.sha256, list);
+      byAttachmentSha.set(file.sha256, list);
     }
   }
   return pairs;
 }
 
 export function mergeSourceRecords(target: SourceItem, duplicate: SourceItem) {
-  if (
-    target.attachment &&
-    duplicate.attachment &&
-    target.attachment.sha256 !== duplicate.attachment.sha256
-  ) {
-    const targetSha = target.attachment.sha256;
-    const stranded = duplicate.highlights.some(
-      (highlight) =>
-        !highlight.attachmentSha256 || highlight.attachmentSha256 !== targetSha,
-    );
-    if (stranded) {
-      throw new Error(
-        'Cannot merge sources with different attached files while the duplicate source has highlights. Remove those highlights first or merge in the opposite direction.',
-      );
-    }
-  }
+  for (const file of sourceAttachments(duplicate))
+    appendAttachment(target, structuredClone(file));
   mergeMissingMetadata(target, duplicate);
   for (const key of [
     'year',
@@ -270,8 +259,6 @@ export function mergeSourceRecords(target: SourceItem, duplicate: SourceItem) {
     ...(duplicate.importOrigins ?? []),
   ]);
   if (origins.length) target.importOrigins = origins;
-  if (!target.attachment && duplicate.attachment)
-    target.attachment = structuredClone(duplicate.attachment);
   const knownIds = new Set(target.highlights.map(({ id }) => id));
   const highlightIds = new Map<string, string>();
   for (const highlight of duplicate.highlights) {
@@ -361,8 +348,8 @@ export class SourceService {
           throw new Error('Cannot create a highlight without an attachment.');
         }
         if (
-          source.attachment.sha256 !== input.attachmentSha256 ||
-          source.attachment.kind !== input.anchor.kind
+          sourceAttachment(source, input.attachmentSha256)?.kind !==
+          input.anchor.kind
         ) {
           throw new Error(
             'The attachment changed before the highlight was saved.',
@@ -584,7 +571,15 @@ export class SourceService {
       await this.commands.commit(
         project,
         draft,
-        [...noteFileChanges, ...typstFileChanges],
+        [
+          ...noteFileChanges,
+          ...typstFileChanges,
+          ...(await unreferencedAttachmentFiles(
+            project,
+            draft.data,
+            duplicate,
+          )),
+        ],
         {
           mutations: [
             {
@@ -620,16 +615,16 @@ export class SourceService {
       const source = draft.update(findById(data.sources, id, 'Source'));
       this.commands.bumpSourceGeneration(data.meta.id, source.id);
       draft.delete(id);
-      const removedAttachments = await removeAttachment(project, data, source);
-      const removedAttachmentPath = removedAttachments.length
-        ? source.attachment?.path
-        : undefined;
+      const removedAttachments = await unreferencedAttachmentFiles(
+        project,
+        data,
+        source,
+      );
       await this.commands.commit(project, draft, removedAttachments, {
         mutations: [
           {
             type: 'source:deleted',
             sourceId: id,
-            removedAttachmentPath,
           },
         ],
       });

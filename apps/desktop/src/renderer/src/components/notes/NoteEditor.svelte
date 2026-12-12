@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sourceAttachments, attachmentView } from '@ziegel/shared';
   import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
   import { projectViewKey, readViewState } from '../../lib/view-state';
   import { acceptCompletion, completionKeymap } from '@codemirror/autocomplete';
@@ -73,7 +74,7 @@
       sourceId: string,
       page: number | undefined,
       highlightId?: string,
-      inCurrentPane?: boolean,
+      inCurrentPane?: boolean, attachmentSha256?:string,
     ) => void;
     onOpenSourceReader: (sourceId: string, inCurrentPane?: boolean) => void;
     onAddSource?: () => void;
@@ -180,10 +181,10 @@
 
   let pageLabels = $derived.by((): NotePageLabels => {
     const labels = new Map<string, readonly string[] | null>();
-    for (const source of sources) {
-      if (source.attachment?.kind !== 'pdf') continue;
-      const sha = source.attachment.sha256;
-      const embedded = workbench.semantic.pageLabels(source);
+    for (const source of sources) for (const file of sourceAttachments(source)) {
+      if (file.kind !== 'pdf') continue;
+      const sha = file.sha256;
+      const embedded = workbench.semantic.pageLabels(attachmentView(source,sha));
       if (embedded) labels.set(sha, embedded);
     }
     const previous = pageLabelCache.current;
@@ -825,7 +826,7 @@
           link.sourceId,
           link.page,
           link.highlightId,
-          inCurrentPane,
+          inCurrentPane, link.attachmentSha256,
         );
     } else if (target.dataset.source) {
       const page = target.dataset.page ? Number(target.dataset.page) : undefined;

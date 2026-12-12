@@ -66,6 +66,7 @@ export interface HighlightRect {
 export type AttachmentKind = 'pdf' | 'epub' | 'snapshot';
 
 export interface SourceAttachment {
+  name?: string;
   kind: AttachmentKind;
   /** Relative to the project root, e.g. sources/foo.pdf, sources/book.epub, sources/page.html. */
   path: string;
@@ -169,7 +170,9 @@ export interface SourceItem extends BibliographicFields {
   readBy?: string[];
   /** Stable source identities assigned by library importers. */
   importOrigins?: string[];
+  /** Default file for source links and citations. File identity is its immutable content hash. */
   attachment?: SourceAttachment;
+  additionalAttachments?: SourceAttachment[];
   highlights: SourceHighlight[];
   createdAt: string;
   updatedAt: string;

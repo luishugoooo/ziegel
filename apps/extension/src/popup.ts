@@ -232,7 +232,8 @@ function showPage(detection: PageDetection): void {
   sourceMeta.textContent = (detectedAcademic && details) || hostname;
   sourceMeta.title = sourceMeta.textContent;
   pdfOption.hidden = !pdfUrl;
-  snapshotOption.hidden = Boolean(pdfUrl || detection.isDirectPdf);
+  snapshotOption.hidden = Boolean(detection.isDirectPdf);
+  attachSnapshot.checked = !pdfUrl;
   updateSaveState();
 }
 
@@ -424,8 +425,17 @@ function updateSaveState(): void {
     locked || !project.value || collection.options.length < 2;
   editTitle.disabled = locked;
   titleInput.disabled = locked || Boolean(titleInput.hidden);
-  attachPdf.disabled = locked || existingWithAttachment;
-  attachSnapshot.disabled = locked || existingWithAttachment;
+  const files = match?.source
+    ? [match.source.attachment, ...(match.source.additionalAttachments ?? [])]
+    : [];
+  const hasPdfFile = files.some((file) => file?.kind === 'pdf');
+  const hasSnapshotFile = files.some((file) => file?.kind === 'snapshot');
+  attachPdf.disabled = locked || hasPdfFile;
+  attachSnapshot.disabled =
+    locked || hasSnapshotFile || Boolean(match?.pendingJob);
+  const hasPdf = !hasPdfFile && !pdfOption.hidden && attachPdf.checked;
+  const hasSnapshot =
+    !hasSnapshotFile && !snapshotOption.hidden && attachSnapshot.checked;
   settingsToggle.disabled = busy || fallbackBusy;
   snapshotFallback.hidden = !fallbackPayload;
   snapshotFallback.disabled = fallbackBusy;
@@ -437,27 +447,27 @@ function updateSaveState(): void {
     locked ||
     matching ||
     !project.value ||
-    (existingWithAttachment && !addingNewCollection);
+    (existingWithAttachment && !addingNewCollection && !hasPdf && !hasSnapshot);
   save.setAttribute('aria-busy', String(busy));
   save.hidden = saveState === 'saved';
   saved.hidden = saveState !== 'saved';
   saveSpinner.hidden = !busy;
-  const hasPdf = !pdfOption.hidden && attachPdf.checked;
-  const hasSnapshot = !snapshotOption.hidden && attachSnapshot.checked;
   saveLabel.textContent = busy
     ? existingWithoutAttachment
       ? 'Attaching…'
       : 'Saving…'
-    : existingWithAttachment
+    : existingWithAttachment && !hasPdf && !hasSnapshot
       ? addingNewCollection
         ? 'Add to collection'
         : 'Already in project'
-      : existingWithoutAttachment
-        ? hasPdf
-          ? 'Attach PDF'
-          : hasSnapshot
-            ? 'Attach snapshot'
-            : 'Update source'
+      : existingWithoutAttachment || existingWithAttachment
+        ? hasPdf && hasSnapshot
+          ? 'Attach both'
+          : hasPdf
+            ? 'Attach PDF'
+            : hasSnapshot
+              ? 'Attach snapshot'
+              : 'Update source'
         : page?.detectedAcademic
           ? 'Save to Ziegel'
           : 'Save webpage';
@@ -479,10 +489,7 @@ sourceForm.addEventListener('submit', async (event) => {
     !attachSnapshot.disabled &&
     !snapshotOption.hidden &&
     attachSnapshot.checked;
-  const targetSourceId =
-    match?.status === 'exists_without_attachment' && match.source
-      ? match.source.id
-      : undefined;
+  const targetSourceId = match?.source?.id;
   const pendingJobId = match?.pendingJob?.jobId;
   const payload: ConnectorImportPayload = {
     projectId: project.value,
@@ -502,16 +509,37 @@ sourceForm.addEventListener('submit', async (event) => {
     type: 'ZIEGEL_IMPORT_SOURCE',
     payload,
     tabId: activeTabId,
-    captureSnapshot: wantsSnapshot,
+    captureSnapshot: wantsSnapshot && !wantsPdf,
   }).catch(() => undefined);
   if (result?.ok) {
     saveState = 'saved';
     saved.href = buildSourceLink(result.source.id, {
       projectId: result.projectId,
     });
-    const pdfUnavailable = wantsPdf && result.attachedKind === null;
-    const snapshotUnavailable = wantsSnapshot && result.attachedKind === null;
-    if (pdfUnavailable && !page.isDirectPdf) {
+    const pdfUnavailable = wantsPdf && result.attachedKind !== 'pdf';
+    const snapshot =
+      wantsSnapshot && wantsPdf
+        ? await sendPopupMessage({
+            type: 'ZIEGEL_IMPORT_SOURCE',
+            payload: {
+              ...payload,
+              targetSourceId: result.source.id,
+              projectId: result.projectId,
+              pendingJobId: undefined,
+              pdfUrl: undefined,
+              pdfFallbackUrls: undefined,
+              isDirectPdf: false,
+            },
+            tabId: activeTabId,
+            captureSnapshot: true,
+          }).catch(() => undefined)
+        : result;
+    const snapshotUnavailable =
+      wantsSnapshot && (!snapshot?.ok || snapshot.attachedKind !== 'snapshot');
+    if (
+      (snapshotUnavailable || (pdfUnavailable && !wantsSnapshot)) &&
+      !page.isDirectPdf
+    ) {
       fallbackPayload = {
         ...payload,
         targetSourceId: result.source.id,
@@ -523,21 +551,25 @@ sourceForm.addEventListener('submit', async (event) => {
     }
     const label = saved.querySelector('span');
     if (label) {
-      label.textContent =
-        result.status === 'duplicate'
-          ? 'Already in project · Open in Ziegel'
-          : result.attachedKind === 'snapshot' && wantsSnapshot
-            ? 'Snapshot saved · Open in Ziegel'
-            : result.status === 'upgraded' && result.attachedKind === 'pdf'
-              ? 'PDF attached · Open in Ziegel'
-              : pdfUnavailable
-                ? 'Saved · PDF unavailable'
-                : snapshotUnavailable
-                  ? 'Saved · Snapshot unavailable'
-                  : 'Saved · Open in Ziegel';
+      if (snapshotUnavailable)
+        label.textContent = 'Saved · Snapshot unavailable';
+      else if (wantsSnapshot && wantsPdf)
+        label.textContent = pdfUnavailable
+          ? 'Snapshot saved · PDF unavailable'
+          : 'PDF and snapshot saved · Open in Ziegel';
+      else if (pdfUnavailable) label.textContent = 'Saved · PDF unavailable';
+      else if (result.status === 'duplicate')
+        label.textContent = 'Already in project · Open in Ziegel';
+      else if (wantsSnapshot)
+        label.textContent = 'Snapshot saved · Open in Ziegel';
+      else if (result.status === 'upgraded' && wantsPdf)
+        label.textContent = 'PDF attached · Open in Ziegel';
+      else label.textContent = 'Saved · Open in Ziegel';
     }
-    saved.title =
-      pdfUnavailable || snapshotUnavailable
+    saved.title = snapshotUnavailable
+      ? ((snapshot?.ok ? snapshot.attachmentError : snapshot?.error) ??
+        'Could not save snapshot.')
+      : pdfUnavailable
         ? (result.attachmentError ?? '')
         : '';
     setTitleEditing(false);

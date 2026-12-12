@@ -32,6 +32,18 @@ async function flushMicrotasks() {
 
 describe('parseZiegelDeepLink', () => {
   test('parses bare focus links and external source/highlight links', () => {
+    const hash = 'c'.repeat(64);
+    expect(
+      parseZiegelDeepLink(`ziegel://source/paper?file=${hash}&page=7`),
+    ).toEqual({
+      kind: 'source',
+      sourceId: 'paper',
+      page: 7,
+      attachmentSha256: hash,
+    });
+    expect(
+      parseZiegelDeepLink('ziegel://source/paper?file=unknown'),
+    ).toBeNull();
     expect(parseZiegelDeepLink('ziegel://')).toEqual({ kind: 'focus' });
     expect(parseZiegelDeepLink('ziegel:///')).toEqual({ kind: 'focus' });
     expect(parseZiegelDeepLink('ZIEGEL://')).toEqual({ kind: 'focus' });

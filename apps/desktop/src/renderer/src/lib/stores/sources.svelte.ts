@@ -5,6 +5,7 @@ import {
   type NoscoBibItem,
   noscoBibItemToSourceFields,
   type SourceItem,
+  sourceAttachments,
   WorkMatcherIndex,
 } from '@ziegel/shared';
 import type {
@@ -129,7 +130,11 @@ export class SourcesStore {
         window.ziegel.sources.importFilePaths(
           [conflict.path],
           action === 'upgrade'
-            ? { replaceSourceId: conflict.existingSource.id }
+            ? {
+                replaceSourceId: conflict.existingSource.id,
+                keepMetadata: conflict.match.kind !== 'preprint-upgrade',
+                collectionId: conflict.collectionId,
+              }
             : { collectionId: conflict.collectionId, forceDuplicate: true },
         ),
       );
@@ -265,9 +270,9 @@ export class SourcesStore {
     const groups = new Map<string, Set<SourceItem>>();
     for (const source of this.project.citationSources) {
       const exact = index.exact(source).flatMap(({ matches }) => matches);
-      const shaMatches = source.attachment?.sha256
-        ? (byAttachmentSha.get(source.attachment.sha256) ?? [])
-        : [];
+      const shaMatches = sourceAttachments(source).flatMap(
+        (file) => byAttachmentSha.get(file.sha256) ?? [],
+      );
       const matches = new Set([
         ...(exact.length ? exact : index.fuzzy(source)),
         ...shaMatches,
@@ -278,10 +283,10 @@ export class SourcesStore {
       }
       for (const entry of group) groups.set(entry.id, group);
       index.add(source.id, source);
-      if (source.attachment?.sha256) {
-        const list = byAttachmentSha.get(source.attachment.sha256) ?? [];
+      for (const file of sourceAttachments(source)) {
+        const list = byAttachmentSha.get(file.sha256) ?? [];
         list.push(source.id);
-        byAttachmentSha.set(source.attachment.sha256, list);
+        byAttachmentSha.set(file.sha256, list);
       }
     }
     return [...new Set(groups.values())]

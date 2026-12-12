@@ -126,7 +126,7 @@
     try {
       const png = Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0));
       if (clip) {
-        modals.noteDestination = {kind:'figure', sourceId:source.id, png, page:bbox.page, label:visualLabel(visual), caption:visual.item.caption ?? undefined};
+        modals.noteDestination = {kind:'figure', sourceId:source.id, attachmentSha256:source.attachment?.sha256, png, page:bbox.page, label:visualLabel(visual), caption:visual.item.caption ?? undefined};
         close();
         return;
       }

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
-  import { attachmentLabel } from '@ziegel/shared';
+  import { attachmentDrop } from '../../lib/source-actions';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import { buildSourceLink, attachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
-  import { BookOpen, Copy, ExternalLink, FileUp, FolderOpen, Globe, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
+  import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
@@ -161,6 +163,39 @@
     if (!result?.upgraded) workbench.project.notify('Metadata already up to date');
     else workbench.project.notify(result.provider ? `Upgraded via ${result.provider}` : 'Metadata upgraded', 'success');
   }
+
+  const files = $derived(sourceAttachments(source));
+
+  function fileActions(file: SourceAttachment) {
+    const id = source.id;
+    const hash = file.sha256;
+    const name = attachmentName(file);
+    const api = window.ziegel.sources;
+    return [
+      { label: 'Open in split pane', action: () => workbench.layout.openTab({ kind: 'reader', sourceId: id, attachmentSha256: hash }, { target: 'sibling' }) },
+      { label: 'Copy attachment link', action: () => void copy(buildSourceLink(id, { projectId: workbench.project.snapshot?.project.meta.id, attachmentSha256: hash }), 'Attachment link copied') },
+      { label: 'Open externally', action: () => void workbench.project.run(() => api.openAttachmentExternal(id, hash)) },
+      { label: 'Reveal in folder', action: () => void workbench.project.run(() => api.revealAttachment(id, hash)) },
+      { label: 'Set as primary', disabled: hash === source.attachment?.sha256, action: () => void workbench.project.run(() => api.changeAttachment(id, hash, 'primary')) },
+      { label: 'Rename…', action: () => modals.prompt({
+        title: 'Rename attachment', label: 'Display name', initial: name, actionLabel: 'Rename',
+        async action(value) {
+          await api.changeAttachment(id, hash, 'rename', value);
+          return true;
+        },
+      }) },
+      { label: 'Detach…', destructive: true, action: () => modals.prompt({
+        title: 'Detach attachment?', actionLabel: 'Detach', destructive: true,
+        message: () => `Remove “${name}” from this source? The project copy will be deleted unless another source uses it.`,
+        warning: () => source.highlights.some(item => item.attachmentSha256 === hash)
+          ? 'Highlights will be kept. Reattach this exact file to open their locations again.' : undefined,
+        async action() {
+          await api.detachAttachment(id, hash);
+          return true;
+        },
+      }) },
+    ];
+  }
 </script>
 
 {#snippet citationRow(paper: SourceItem, pages: number[])}
@@ -176,7 +211,7 @@
 {/snippet}
 
 <div class="h-full overflow-auto">
-  <form class="mx-auto grid max-w-[42rem] gap-4 p-4" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
+  <form use:attachmentDrop={source.id} class="mx-auto grid max-w-[42rem] grid-cols-1 gap-4 p-4 [&>*]:min-w-0" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
     <div class="flex flex-wrap items-center gap-1">
       <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
         <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
@@ -196,13 +231,27 @@
         {/each}
       </fieldset>
     {/if}
-    <div class="flex flex-wrap gap-1 border-t pt-2">
-      {#if source.attachment}
-        <Button onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id })}>{#if source.attachment.kind === 'snapshot'}<Globe size={14} strokeWidth={1.75} />{:else}<BookOpen size={14} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.openAttachmentExternal(source.id); })}><ExternalLink size={14} strokeWidth={1.75} /> Open externally</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.revealAttachment(source.id); })}><FolderOpen size={14} strokeWidth={1.75} /> Reveal in folder</Button>
-        <Button disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.detachAttachment(source.id); })}>Detach</Button>
-      {:else}
+    <section aria-label="Attachments" class="grid grid-cols-1 gap-1 border-t pt-2">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xs font-medium">Attachments</h2>
+        <Button size="sm" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} /> Attach files…</Button>
+      </div>
+      {#each files as file (file.sha256)}
+        <div class="flex min-w-0 items-center gap-1 rounded-sm hover:bg-accent/60">
+          <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={file.path}
+            onclick={(event) => workbench.layout.openTab({ kind: 'reader', sourceId: source.id, attachmentSha256: file.sha256 }, { target: event.altKey ? 'sibling' : 'focused' })}>
+            <span class="w-14 shrink-0 text-muted-foreground">{attachmentLabel(file.kind)}</span>
+            <span class="truncate">{attachmentName(file)}</span>
+            {#if files.length > 1 && file === source.attachment}<Star aria-label="Primary attachment" class="shrink-0 text-primary" size={12} fill="currentColor" />{/if}
+          </button>
+          <DropdownMenu label={`Actions for ${attachmentName(file)}`} items={fileActions(file)} align="end">
+            {#snippet trigger()}<Ellipsis size={14} />{/snippet}
+          </DropdownMenu>
+        </div>
+      {/each}
+    </section>
+    <div class="flex flex-wrap gap-1">
+      {#if !files.some(file => file.kind === 'pdf')}
         {@const fetchState = workbench.sources.pdfFetchStatus[source.id]}
         {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
         <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.sources.findPdf(source.id)}>
@@ -217,12 +266,11 @@
             <ExternalLink size={14} strokeWidth={1.75} /> Open in browser
           </Button>
         {/if}
-        <Button title="PDF, EPUB, or HTML" disabled={busy} onclick={() => void perform(async () => { await window.ziegel.sources.attachFile(source.id); })}><FileUp size={14} strokeWidth={1.75} /> Attach file…</Button>
       {/if}
       <Button disabled={busy} onclick={() => modals.createNoteFromSource(source.id)}><BookPlus size={14} strokeWidth={1.75} /> Create note from source…</Button>
     </div>
     {#if citedBy.length}
-      <section aria-label="Cited by in this project" class="grid gap-1 border-t pt-2">
+      <section aria-label="Cited by in this project" class="grid grid-cols-1 gap-1 border-t pt-2">
         <h2 class="text-xs font-medium">Cited by in this project</h2>
         {#each citedBy as { paper, pages } (paper.id)}
           {@render citationRow(paper, pages)}
@@ -230,7 +278,7 @@
       </section>
     {/if}
     {#if cites.length}
-      <section aria-label="Cites in this project" class="grid gap-1 border-t pt-2">
+      <section aria-label="Cites in this project" class="grid grid-cols-1 gap-1 border-t pt-2">
         <h2 class="text-xs font-medium">Cites in this project</h2>
         {#each cites as paper (paper.id)}
           {@render citationRow(paper, [])}

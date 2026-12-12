@@ -373,7 +373,7 @@ export interface BalancedPdfSearchResult<
 }
 
 function pdfPassageKey(hit: SemanticSearchHit): string {
-  return `${hit.sourceId ?? ''}:${hit.page ?? ''}:${hit.snippet.trim().toLowerCase()}`;
+  return `${hit.sourceId ?? ''}:${hit.attachmentSha256 ?? ''}:${hit.page ?? ''}:${hit.snippet.trim().toLowerCase()}`;
 }
 
 function dedupePassages<T extends VectorSearchHitLike>(

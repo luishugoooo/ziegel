@@ -10,6 +10,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
 import type { ProjectData } from '@ziegel/shared';
+import { setSourceAttachments, sourceAttachments } from '@ziegel/shared';
 import {
   attachmentKindForPath,
   foldedName,
@@ -368,15 +369,17 @@ export class ProjectProjector {
         }
         try {
           if (!isSyncSource(source)) throw new Error('Invalid source metadata');
-          if (source.attachment) {
-            const path = source.attachment.path;
-            if (syncFileKind(path) !== 'blob') delete source.attachment;
-            else if (selected(path))
-              await syncPath(root, path).catch((error) => {
-                quarantine('source', source.id, error);
-                delete source.attachment;
-              });
+          const valid = [];
+          for (const file of sourceAttachments(source)) {
+            if (syncFileKind(file.path) !== 'blob') continue;
+            try {
+              if (selected(file.path)) await syncPath(root, file.path);
+              valid.push(file);
+            } catch (error) {
+              quarantine('source', source.id, error);
+            }
           }
+          setSourceAttachments(source, valid);
           await write(path, () => syncPath(root, path), canonicalJson(source), {
             kind: 'source',
             docId: source.id,

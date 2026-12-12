@@ -475,3 +475,49 @@ test('quarantines non-LoroMap source entries instead of projecting plain values'
     reason: 'Invalid or colliding source path',
   });
 });
+
+test('concurrent additions to one source converge without replacing its primary', () => {
+  const path = 'sources/paper.pdf';
+  const sha256 = 'a'.repeat(64);
+  const left = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [source('a', { attachment: { path, kind: 'pdf', sha256 } })],
+    },
+    [
+      { path: 'sources', kind: 'folder', docId: 'root' },
+      { path, kind: 'blob', docId: 'main', blobId: sha256 },
+    ],
+  );
+  const right = new MetaCrdtDoc();
+  right.import(left.exportSnapshot());
+  const common = left.versionVector();
+  for (const [doc, key] of [
+    [left, 'b'],
+    [right, 'c'],
+  ] as const) {
+    const root = doc.manifest
+      .nodes()
+      .find((node) => node.data.get('docId') === 'root');
+    if (!root) throw new Error('Missing root');
+    doc.createManifestEntry(
+      { docId: key, kind: 'blob', name: 'paper-2.pdf', blobId: key.repeat(64) },
+      root.id,
+    );
+    doc.setAttachment('a', key, { name: key });
+  }
+  const update = left.exportUpdates(common);
+  left.import(right.exportUpdates(common));
+  right.import(update);
+  const projected = projectMetadata(left);
+  expect(projectMetadata(right)).toEqual(projected);
+  const paper = projected.project.sources[0];
+  expect(paper.attachment?.sha256).toBe(sha256);
+  expect(paper.additionalAttachments?.map((file) => file.name)).toEqual([
+    'b',
+    'c',
+  ]);
+  expect(
+    new Set(paper.additionalAttachments?.map((file) => file.path)).size,
+  ).toBe(2);
+});

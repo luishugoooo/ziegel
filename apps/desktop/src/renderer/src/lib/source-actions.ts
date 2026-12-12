@@ -1,11 +1,18 @@
-import { attachmentLabel, type SourceItem } from '@ziegel/shared';
+import {
+  attachmentLabel,
+  attachmentName,
+  type SourceItem,
+  sourceAttachments,
+} from '@ziegel/shared';
 import { startNativeFileDrag } from './native-drag';
+import { extractAttachmentPaths, hasAttachmentFiles } from './pdf-drop';
 import { deleteSource, mergeSource, modals } from './stores/modals.svelte';
 import { errorMessage, workbench } from './stores/workbench.svelte';
 
 interface SourceAction {
   label: string;
   action: () => void;
+  children?: SourceAction[];
   disabled?: boolean;
   destructive?: boolean;
 }
@@ -18,9 +25,22 @@ export function sourceContextActions(
   const attachment = source.attachment;
   const actions: SourceAction[] = [
     {
-      label: attachment
-        ? `Open ${attachmentLabel(attachment.kind)}`
-        : 'Open attachment',
+      label: source.additionalAttachments?.length
+        ? 'Open attachment'
+        : attachment
+          ? `Open ${attachmentLabel(attachment.kind)}`
+          : 'Open attachment',
+      children: source.additionalAttachments?.length
+        ? sourceAttachments(source).map((file) => ({
+            label: attachmentName(file),
+            action: () =>
+              layout.openTab({
+                kind: 'reader',
+                sourceId: source.id,
+                attachmentSha256: file.sha256,
+              }),
+          }))
+        : undefined,
       disabled: !attachment?.path,
       action: () => layout.openTab({ kind: 'reader', sourceId: source.id }),
     },
@@ -88,4 +108,41 @@ export function startSourceDrag(event: DragEvent, source: SourceItem) {
       },
     );
   }
+}
+
+export function attachmentDrop(node: HTMLElement, sourceId: string) {
+  function drag(event: DragEvent) {
+    if (!hasAttachmentFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    node.classList.add('bg-[var(--ziegel-drop)]');
+  }
+  function leave() {
+    node.classList.remove('bg-[var(--ziegel-drop)]');
+  }
+  function drop(event: DragEvent) {
+    leave();
+    if (!hasAttachmentFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const paths = extractAttachmentPaths(event.dataTransfer);
+    if (paths.length)
+      void workbench.project.run(() =>
+        window.ziegel.sources.attachPaths(paths, sourceId),
+      );
+  }
+  node.addEventListener('dragover', drag);
+  node.addEventListener('dragleave', leave);
+  node.addEventListener('drop', drop);
+  return {
+    update(id: string) {
+      sourceId = id;
+    },
+    destroy() {
+      node.removeEventListener('dragover', drag);
+      node.removeEventListener('dragleave', leave);
+      node.removeEventListener('drop', drop);
+    },
+  };
 }

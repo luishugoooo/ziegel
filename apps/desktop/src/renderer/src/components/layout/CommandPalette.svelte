@@ -385,6 +385,7 @@
         workbench.jumpToLocation(
           source.id,
           {
+            attachmentSha256:hit.attachmentSha256,
             page: hit.page ?? 1,
             y: hit.y,
             bboxes: hit.bboxes,

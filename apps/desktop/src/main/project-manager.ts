@@ -33,6 +33,8 @@ import {
   type ProjectRegistryEntry,
   resolveIdentifierOrUrl,
   type SourceItem,
+  sourceAttachment,
+  sourceAttachments,
   sourceIdentifiers,
   sourceOpenUrl,
 } from '@ziegel/shared';
@@ -553,8 +555,9 @@ export class ProjectManager {
             if (
               (affected.has(source.id) &&
                 !isDeepStrictEqual(before.get(source.id), source)) ||
-              (source.attachment?.sha256 &&
-                update.updatedPdfHashes?.has(source.attachment.sha256))
+              sourceAttachments(source).some((file) =>
+                update.updatedPdfHashes?.has(file.sha256),
+              )
             ) {
               upsertedSources.push(source);
             }
@@ -952,8 +955,9 @@ export class ProjectManager {
     if (changes?.updatedPdfHashes?.size) {
       for (const source of project.data.sources) {
         if (
-          source.attachment?.sha256 &&
-          changes.updatedPdfHashes.has(source.attachment.sha256)
+          sourceAttachments(source).some((file) =>
+            changes.updatedPdfHashes?.has(file.sha256),
+          )
         )
           upsertedSources.set(source.id, source);
       }
@@ -1713,21 +1717,23 @@ export class ProjectManager {
                 ? candidate.authors
                 : source.authors,
             };
-            applySourceFields(source, changes);
+            if (options.keepMetadata)
+              mergeMissingMetadata(source, changes, options.collectionId);
+            else applySourceFields(source, changes);
             const stagedToCommit = staged;
             staged = undefined;
             await this.attachments.saveSourceWithAttachment(
               project,
               draft,
               source,
-              {},
+              { localFilePath },
               stagedToCommit,
             );
             return { status: 'upgraded', source: structuredClone(source) };
           }
           if (!options.forceDuplicate) {
             const exact = project.data.sources.find(
-              (source) => source.attachment?.sha256 === attachmentSha256,
+              (source) => !!sourceAttachment(source, attachmentSha256),
             );
             const match = exact
               ? {
@@ -1936,7 +1942,7 @@ export class ProjectManager {
         source: structuredClone(source),
       };
     });
-    if (target.source.attachment) {
+    if (sourceAttachments(target.source).some((file) => file.kind === 'pdf')) {
       return {
         projectId: target.project.data.meta.id,
         sourceId: target.source.id,
@@ -2013,7 +2019,11 @@ export class ProjectManager {
 
           const expectedFingerprint = sourceIdentityFingerprint(working);
           const isStillValid = (current: SourceItem | undefined): boolean => {
-            if (!current || current.attachment) return false;
+            if (
+              !current ||
+              sourceAttachments(current).some((file) => file.kind === 'pdf')
+            )
+              return false;
             if (this.getSourceGeneration(projectId, initial.id) !== generation)
               return false;
             const fp = sourceIdentityFingerprint(current);
@@ -2401,7 +2411,9 @@ export class ProjectManager {
         );
         if (
           pendingSource &&
-          !pendingSource.attachment &&
+          !sourceAttachments(pendingSource).some(
+            (file) => file.kind === 'pdf',
+          ) &&
           this.pendingBrowserJobs.get(pendingJob.jobId)?.fingerprint ===
             sourceIdentityFingerprint(pendingSource)
         ) {
@@ -2596,11 +2608,11 @@ export class ProjectManager {
             if (
               stagedSha256 &&
               job.fulfilledSha256 === stagedSha256 &&
-              existing.attachment?.sha256 === stagedSha256
+              sourceAttachment(existing, stagedSha256)
             )
               return { source: structuredClone(existing), status: 'upgraded' };
             if (
-              existing.attachment ||
+              sourceAttachments(existing).some((file) => file.kind === 'pdf') ||
               job.generation !==
                 this.getSourceGeneration(data.meta.id, existing.id) ||
               job.fingerprint !== sourceIdentityFingerprint(existing)
@@ -2636,11 +2648,7 @@ export class ProjectManager {
               !candidateTarget ||
               (existing && existing.id !== payload.targetSourceId) ||
               (match?.existingSourceId !== payload.targetSourceId &&
-                !(
-                  isSnapshot &&
-                  !candidateTarget.attachment &&
-                  (sameUrl || sameTitle)
-                ))
+                !(isSnapshot && (sameUrl || sameTitle)))
             ) {
               throw new Error(
                 'The matched source changed. Reopen the connector.',
@@ -2650,7 +2658,7 @@ export class ProjectManager {
           }
           if (!existing && stagedSha256) {
             existing = data.sources.find(
-              (candidate) => candidate.attachment?.sha256 === stagedSha256,
+              (candidate) => !!sourceAttachment(candidate, stagedSha256),
             );
           }
           if (!existing) {
@@ -2664,7 +2672,10 @@ export class ProjectManager {
 
           if (existing) {
             existing = draft.update(existing);
-            if (existing.attachment) {
+            if (
+              existing.attachment &&
+              (!staged || sourceAttachment(existing, staged.sha256))
+            ) {
               if (
                 payload.collectionId &&
                 !existing.collectionIds.includes(payload.collectionId)
@@ -2744,7 +2755,7 @@ export class ProjectManager {
       return {
         projectId: project.data.meta.id,
         source,
-        attachedKind: source.attachment?.kind ?? null,
+        attachedKind: sourceAttachment(source, stagedSha256)?.kind ?? null,
         status,
         ...(attachmentError ? { attachmentError } : {}),
       };
@@ -2807,7 +2818,9 @@ export class ProjectManager {
   deleteSource = this.sources.deleteSource.bind(this.sources);
 
   attachFile = this.attachments.attachFile.bind(this.attachments);
+  attachFiles = this.attachments.attachFiles.bind(this.attachments);
 
+  changeAttachment = this.attachments.changeAttachment.bind(this.attachments);
   detachAttachment = this.attachments.detachAttachment.bind(this.attachments);
 
   storePdfPageLabels = this.attachments.storePdfPageLabels.bind(

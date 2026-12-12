@@ -4,6 +4,7 @@ import type {
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
+import { sourceAttachments } from '@ziegel/shared';
 import type { ZoteroImportMode } from '../../../../shared/ipc';
 import type { AddMode } from '../../components/sources/AddSourceDialog.svelte';
 import { normalizeTypstFilePath } from '../../components/typst/typst-template';
@@ -42,6 +43,7 @@ export type NoteDestination =
   | { kind: 'highlight'; sourceId: string; highlightId: string }
   | {
       kind: 'figure';
+      attachmentSha256?: string;
       sourceId: string;
       page: number;
       label: string;
@@ -166,13 +168,18 @@ export function deleteSource(source: SourceItem) {
       const sources = workbench.project.snapshot?.project.sources ?? [];
       const current = sources.find(({ id }) => id === source.id) ?? source;
       const others = sources.filter(({ id }) => id !== current.id);
-      const attachment =
-        current.attachment?.path &&
-        !others.some(
-          (item) => item.attachment?.path === current.attachment?.path,
-        );
+      const used = new Set(
+        others.flatMap((source) =>
+          sourceAttachments(source).map((file) => file.path),
+        ),
+      );
+      const count = sourceAttachments(current).filter(
+        (file) => !used.has(file.path),
+      ).length;
       const detail =
-        (attachment ? ' Its attached file will also be deleted.' : '') +
+        (count
+          ? ` Its ${count === 1 ? 'attached file' : `${count} attached files`} will also be deleted.`
+          : '') +
         (current.highlights.length
           ? ' Notes will keep their links, but these highlights will no longer be available.'
           : '');

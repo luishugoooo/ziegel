@@ -1,3 +1,4 @@
+import { sourceAttachment } from '@ziegel/shared';
 import { LayoutStore } from './layout.svelte';
 import { errorMessage, ProjectStore } from './project.svelte';
 import { SemanticStore, sameCitationFields } from './semantic.svelte';
@@ -28,6 +29,7 @@ import {
 export type { OpenTab, OpenTabOptions, OpenTabTarget, Pane, PaneId, Tab };
 
 export interface ReaderJumpLocation {
+  attachmentSha256?: string;
   page?: number;
   sectionIndex?: number;
   fragment?: string;
@@ -503,6 +505,7 @@ class Workbench {
     projectId?: string;
     page?: number;
     highlightId?: string;
+    attachmentSha256?: string;
   }): Promise<boolean> {
     const run = this.deepLinkSourceQueue.then(async () => {
       await this.waitForProjectTransition();
@@ -541,12 +544,15 @@ class Workbench {
         return false;
       }
       if (
-        (target.page !== undefined || target.highlightId) &&
+        (target.page !== undefined ||
+          target.highlightId ||
+          target.attachmentSha256) &&
         source.attachment
       ) {
         this.jumpToLocation(source.id, {
           page: target.page,
           highlightId: target.highlightId,
+          attachmentSha256: target.attachmentSha256,
         });
       } else {
         this.sources.openSource(source);
@@ -571,21 +577,26 @@ class Workbench {
     location: ReaderJumpLocation,
     options: OpenTabOptions = {},
   ) {
-    const id = this.layout.openTab({ kind: 'reader', sourceId }, options);
     const source = this.project.sourcesById.get(sourceId);
     const highlight = source?.highlights.find(
       ({ id }) => id === location.highlightId,
     );
+    const attachmentSha256 =
+      highlight?.attachmentSha256 ?? location.attachmentSha256;
     if (
-      highlight &&
-      highlight.attachmentSha256 !== source?.attachment?.sha256
+      attachmentSha256 &&
+      (!source || !sourceAttachment(source, attachmentSha256))
     ) {
       this.project.notify(
-        'Original attachment changed; highlight location unavailable',
+        'Original attachment unavailable. Reattach the file to open this location.',
         'info',
       );
       return;
     }
+    const id = this.layout.openTab(
+      { kind: 'reader', sourceId, attachmentSha256 },
+      options,
+    );
     const tab = this.layout.findTabLocation(id)?.tab;
     if (tab)
       this.layout.handles.dispatch(tab.instanceId, 'jump', {

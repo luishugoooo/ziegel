@@ -1,10 +1,12 @@
 import {
+  attachmentName,
   authorSortKey,
   formatAuthorName,
   type NoteLinkReference,
   parseZiegelUrl,
   type SourceHighlight,
   type SourceItem,
+  sourceAttachment,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
 import {
@@ -139,7 +141,13 @@ export function pageLabel(
   const highlight = source?.highlights.find(
     ({ id }) => id === link.highlightId,
   );
-  return sourcePageLabel(link.page, pageLabels, source, highlight);
+  return sourcePageLabel(
+    link.page,
+    pageLabels,
+    source,
+    highlight,
+    link.attachmentSha256,
+  );
 }
 
 export function sourcePageLabel(
@@ -147,19 +155,26 @@ export function sourcePageLabel(
   pageLabels: NotePageLabels | undefined,
   source: SourceItem | undefined,
   highlight: SourceHighlight | undefined,
+  hash?: string,
 ) {
   const page =
     requestedPage ??
     (highlight?.anchor.kind === 'pdf' ? highlight.anchor.page : undefined);
-  const attachment = source?.attachment;
+  const attachment =
+    source && sourceAttachment(source, highlight?.attachmentSha256 ?? hash);
   const labels =
     attachment?.kind === 'pdf' &&
     (!highlight || highlight.attachmentSha256 === attachment.sha256)
       ? pageLabels?.get(attachment.sha256)
       : undefined;
+  const fileLabel =
+    attachment && source?.additionalAttachments?.length
+      ? attachmentName(attachment)
+      : undefined;
   const location =
     page === undefined
-      ? highlight?.section ||
+      ? (!highlight && fileLabel) ||
+        highlight?.section ||
         (highlight?.anchor.kind === 'epub'
           ? `Chapter ${highlight.anchor.sectionIndex + 1}`
           : 'Highlight')
@@ -171,7 +186,9 @@ export function sourcePageLabel(
   const reference = [authorSortKey(name) || source.title, source.year]
     .filter(Boolean)
     .join(' ');
-  return reference ? `${reference}, ${location}` : location;
+  return [reference, fileLabel !== location ? fileLabel : undefined, location]
+    .filter(Boolean)
+    .join(', ');
 }
 
 const escapeHtml = (value: string) =>

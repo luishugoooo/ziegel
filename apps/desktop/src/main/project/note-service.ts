@@ -426,6 +426,7 @@ function rewriteMergedSourceLinks(
     return buildSourceLink(target.id, {
       projectId: parsed.projectId,
       page: parsed.page,
+      attachmentSha256: parsed.attachmentSha256,
       highlightId: parsed.highlightId
         ? (highlightIds.get(parsed.highlightId) ?? parsed.highlightId)
         : undefined,

@@ -336,6 +336,7 @@ function typstContent(text: string): string {
 }
 
 export interface SemanticSearchHit {
+  attachmentSha256?: string;
   id: string;
   sourceId?: string;
   notePath?: string;

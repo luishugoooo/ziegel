@@ -110,6 +110,7 @@ export type SourceFields = Omit<
   | 'updatedAt'
   | 'readBy'
   | 'attachment'
+  | 'additionalAttachments'
   | 'highlights'
 >;
 export type SourceUpdateFields = Partial<SourceFields> & { citekey?: string };
@@ -398,6 +399,7 @@ export interface PdfFetchStatusEvent {
 }
 
 export interface ImportAttachmentOptions {
+  keepMetadata?: boolean;
   collectionId?: string;
   forceDuplicate?: boolean;
   replaceSourceId?: string;
@@ -507,6 +509,7 @@ export type SyncDeepLinkEvent =
       projectId?: string;
       page?: number;
       highlightId?: string;
+      attachmentSha256?: string;
     };
 
 export interface SyncNotificationEvent {
@@ -641,9 +644,19 @@ export interface ZiegelApi {
     ): Promise<AttachmentImportResult[]>;
     consolidate(id: string): Promise<MetadataConsolidationResult | null>;
     attachFile(id: string): Promise<SourceItem | null>;
-    detachAttachment(id: string): Promise<SourceItem>;
-    readPdf(id: string): Promise<Uint8Array | null>;
-    getReaderManifest(id: string): Promise<ReaderManifest | null>;
+    changeAttachment(
+      id: string,
+      hash: string,
+      action: 'primary' | 'rename',
+      name?: string,
+    ): Promise<SourceItem>;
+    attachPaths(paths: string[], id: string): Promise<SourceItem | null>;
+    detachAttachment(id: string, hash?: string): Promise<SourceItem>;
+    readPdf(id: string, hash?: string): Promise<Uint8Array | null>;
+    getReaderManifest(
+      id: string,
+      hash?: string,
+    ): Promise<ReaderManifest | null>;
     readReaderSection(
       id: string,
       sectionIndex: number,
@@ -654,8 +667,8 @@ export interface ZiegelApi {
       query: string,
       expectedSha256?: string,
     ): Promise<ReaderSearchHit[]>;
-    openAttachmentExternal(id: string): Promise<void>;
-    revealAttachment(id: string): Promise<void>;
+    openAttachmentExternal(id: string, hash?: string): Promise<void>;
+    revealAttachment(id: string, hash?: string): Promise<void>;
   };
   semantic: {
     checkAvailability(): Promise<NoscoAvailability>;
@@ -663,7 +676,7 @@ export interface ZiegelApi {
     configure(settings: NoscoSettings): Promise<NoscoAvailability>;
     pickBinary(): Promise<string | null>;
     pickModelsDir(): Promise<string | null>;
-    getIndex(sourceId: string): Promise<SemanticPdfIndex | null>;
+    getIndex(sourceId: string, hash?: string): Promise<SemanticPdfIndex | null>;
     reindex(sourceId: string): Promise<SemanticPdfIndex | null>;
     getCitationGraph(): Promise<ProjectCitationGraph>;
     getVisualCitationGraph(): Promise<VisualCitationGraph | null>;

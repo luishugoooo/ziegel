@@ -282,6 +282,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 - **Filtering** uses `/` to focus the current filter from within the sidebar. `Esc` clears the query and returns focus to the selected tab. Sources match title, author, year and citekey in a flat list with collection paths. Notes match standalone note titles. Typst matches file, asset and folder names, showing ancestors of matches and the contents of matching folders.
 - **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 12px)`):
   - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
+  - **Attachments:** Keep one sidebar row per source. Open its primary file by default. When several files are attached, offer *Open attachment* in the context menu and a compact file switcher in the reader toolbar. The inspector lists all files with a star on the primary and a menu on each row. Highlight links retain their original file.
   - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021". Hide the author and year when the sidebar is narrower than 232px. Unfiled sources are listed at root level after collections.
   - **Note** — All Markdown files appear in Notes, organized by note collections. Show `notebook-text` followed by the title. A note can belong to a collection regardless of how it was created.
   - **Typst file:** `file-code-2` (`.typ`) or `image`. The main file is listed first, in `font-medium`, with the tooltip "Main file". No badge.
@@ -461,7 +462,7 @@ The popup bundles the shared palette from `@ziegel/ui`. It follows `prefers-colo
 - **Item:** `p-3 space-y-1`. Type icon 14px muted, inline-start. Title `text-base font-semibold line-clamp-3`. The pencil button toggles an inline title input. The edited title is used when saving. Meta `text-xs text-muted-foreground truncate`.
 - **Options:** `px-3 pb-3 grid grid-cols-[72px_1fr] items-center gap-x-2 gap-y-2`.
   - Labels `text-xs text-muted-foreground`. Selects `h-7`; the collection select includes "None".
-  - Attachment row: checkbox and "Attach PDF", with the size in `text-muted-foreground`. Webpages without a PDF get "Save snapshot" instead.
+  - Attachment row: checkbox and "Attach PDF", with the size in `text-muted-foreground`. Regular webpages offer "Save snapshot". Select it by default only when no PDF is available.
 - **Footer:** `p-3 border-t`. Primary button `h-8 w-full`, "Save to Ziegel". `Enter` submits.
 - **States:**
   - Saving: button disabled, with a spinner and "Saving…".

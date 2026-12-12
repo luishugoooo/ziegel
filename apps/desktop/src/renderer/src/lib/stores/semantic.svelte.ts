@@ -26,6 +26,13 @@ export function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.pmcid === after.pmcid &&
     before.isbn === after.isbn &&
     before.openAlexId === after.openAlexId &&
+    (before.additionalAttachments?.length ?? 0) ===
+      (after.additionalAttachments?.length ?? 0) &&
+    (before.additionalAttachments ?? []).every(
+      (file, index) =>
+        file.sha256 === after.additionalAttachments?.[index]?.sha256 &&
+        file.name === after.additionalAttachments[index].name,
+    ) &&
     before.attachment?.path === after.attachment?.path &&
     before.attachment?.sha256 === after.attachment?.sha256 &&
     before.collectionIds.length === after.collectionIds.length &&
@@ -69,34 +76,31 @@ export class SemanticStore {
   pageLabels(source: SourceItem) {
     const { attachment } = source;
     if (attachment?.kind !== 'pdf') return;
-    const index = this.semanticIndices[source.id];
+    const index = this.semanticIndices[attachment.sha256];
     return (
       attachment.pageLabels ??
       (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined)
     );
   }
 
-  ensureSemanticIndex(sourceId: string) {
-    if (Object.hasOwn(this.semanticIndices, sourceId)) return;
-    if (this.indexRequests.has(sourceId))
-      return this.indexRequests.get(sourceId);
+  ensureSemanticIndex(
+    sourceId: string,
+    hash = this.project.sourcesById.get(sourceId)?.attachment?.sha256,
+  ) {
+    if (!hash || Object.hasOwn(this.semanticIndices, hash)) return;
+    if (this.indexRequests.has(hash)) return this.indexRequests.get(hash);
     const request = window.ziegel.semantic
-      .getIndex(sourceId)
+      .getIndex(sourceId, hash)
       .then((index) => {
-        if (this.indexRequests.get(sourceId) === request)
-          this.semanticIndices = {
-            ...this.semanticIndices,
-            [sourceId]: index,
-          };
+        if (this.indexRequests.get(hash) === request)
+          this.semanticIndices = { ...this.semanticIndices, [hash]: index };
       })
-      .catch(() => {
-        // Reading the PDF remains available while the index is unavailable.
-      })
+      .catch(() => {})
       .finally(() => {
-        if (this.indexRequests.get(sourceId) === request)
-          this.indexRequests.delete(sourceId);
+        if (this.indexRequests.get(hash) === request)
+          this.indexRequests.delete(hash);
       });
-    this.indexRequests.set(sourceId, request);
+    this.indexRequests.set(hash, request);
     return request;
   }
 
@@ -237,16 +241,22 @@ export class SemanticStore {
   }
 
   indexUpdated(sourceId: string, index: SemanticPdfIndex | null) {
-    this.indexRequests.delete(sourceId);
+    const key =
+      index?.sha256 ??
+      this.project.sourcesById.get(sourceId)?.attachment?.sha256;
+    if (!key) return;
+    this.indexRequests.delete(key);
     this.semanticIndices = {
       ...this.semanticIndices,
-      [sourceId]: index,
+      [key]: index,
     };
     void this.refreshCitationGraph();
     if (this.shouldRefreshVisualGraph()) void this.refreshVisualCitationGraph();
   }
 
-  invalidateIndex(id: string) {
+  invalidateIndex(sourceId: string) {
+    const id = this.project.sourcesById.get(sourceId)?.attachment?.sha256;
+    if (!id) return;
     if (Object.hasOwn(this.semanticIndices, id)) {
       const next = { ...this.semanticIndices };
       delete next[id];

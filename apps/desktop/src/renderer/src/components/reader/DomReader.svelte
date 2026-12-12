@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {readerId} from '../../lib/workspace-layout';
   import type { SourceHighlight, SourceItem } from '@ziegel/shared';
   import { ChevronLeft, ChevronRight, Globe, Minus, Plus } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
@@ -87,7 +88,7 @@
     void retry;
     let current = true;
     manifestError = false;
-    window.ziegel.sources.getReaderManifest(id).then((result) => {
+    window.ziegel.sources.getReaderManifest(id,expected).then((result) => {
       if (!current) return;
       if (result?.attachmentSha256 === expected) {
         manifest = result;
@@ -650,7 +651,7 @@
   }
 
   function focusPane() {
-    const pane = workbench.layout.panes.find((item) => item.activeId === `reader:${sourceId}`);
+    const pane = workbench.layout.panes.find((item) => item.activeId === readerId(sourceId,sha));
     if (pane) workbench.layout.focusPane(pane.id);
   }
 

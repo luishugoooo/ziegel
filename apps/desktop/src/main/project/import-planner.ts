@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
   type AttachmentKind,
+  appendAttachment,
   attachmentExtensionForKind,
   authorSortKey,
   type Collection,
@@ -14,6 +15,8 @@ import {
   type ProjectData,
   type SourceHighlight,
   type SourceItem,
+  sourceAttachment,
+  sourceAttachments,
   sourceIdentifiers,
 } from '@ziegel/shared';
 import type { BulkImportDuplicatePolicy } from '../../shared/ipc';
@@ -142,8 +145,8 @@ function indexSourceForDuplicates(
   } else if (!index.authorless.includes(source)) {
     index.authorless.push(source);
   }
-  if (source.attachment?.sha256) {
-    pushToIndex(index.bySha256, source.attachment.sha256, source);
+  for (const file of sourceAttachments(source)) {
+    pushToIndex(index.bySha256, file.sha256, source);
   }
 }
 
@@ -291,7 +294,12 @@ export interface BulkImportSourceInput {
   collectionKeys?: string[];
   /** Existing Ziegel collection IDs to assign directly (e.g. from AddSourceDialog). */
   existingCollectionIds?: string[];
+  additionalFiles?: Pick<
+    BulkImportSourceInput,
+    'attachment' | 'resolveHighlights' | 'primaryAnnotationFallbacks'
+  >[];
   attachment?: {
+    name?: string;
     kind: AttachmentKind;
     localFilePath: string;
     sourceUrl?: string;
@@ -364,6 +372,9 @@ export interface BulkImportResult {
 }
 
 function highlightOverlapKey(highlight: SourceHighlight): string {
+  return `${highlight.attachmentSha256}:${anchorKey(highlight)}`;
+}
+function anchorKey(highlight: SourceHighlight) {
   const anchor = highlight.anchor;
   if (anchor.kind === 'pdf') {
     if (anchor.strokes?.length) {
@@ -484,11 +495,16 @@ export async function bulkImportIntoProject(
   let completedSteps = 0;
 
   interface PreparedSource {
+    files: PreparedFile[];
     item: BulkImportSourceInput;
     fields: Partial<SourceItem> & { title: string };
+    preparedSourceId: string;
+  }
+  interface PreparedFile {
+    name?: string;
+    fallbacks?: FallbackQuote[];
     stagedAtt?: StagedAttachment;
     failedAttachment: boolean;
-    preparedSourceId: string;
     resolvedHighlights?: {
       highlights: SourceHighlight[];
       fallbackNoteQuotes: FallbackQuote[];
@@ -502,7 +518,7 @@ export async function bulkImportIntoProject(
   ): Promise<{
     stagedAtt?: StagedAttachment;
     failedAttachment: boolean;
-    resolvedHighlights?: PreparedSource['resolvedHighlights'];
+    resolvedHighlights?: PreparedFile['resolvedHighlights'];
   }> => {
     if (!item.attachment) return { failedAttachment: false };
     let stagedAtt: StagedAttachment;
@@ -514,7 +530,7 @@ export async function bulkImportIntoProject(
           title,
           sourceUrl: item.attachment.sourceUrl ?? item.fields.url,
         },
-        preparedSourceId,
+        randomUUID(),
         options?.signal,
       );
     } catch {
@@ -548,7 +564,20 @@ export async function bulkImportIntoProject(
 
       const title = item.fields.title?.trim() || 'Untitled';
       const preparedSourceId = randomUUID();
-      const staged = await stageAndResolve(item, title, preparedSourceId);
+      const files: PreparedFile[] = [];
+      for (const input of [item, ...(item.additionalFiles ?? [])]) {
+        checkCancelled();
+        const staged = await stageAndResolve(
+          { ...input, fields: item.fields, createdAt: item.createdAt },
+          title,
+          preparedSourceId,
+        );
+        files.push({
+          ...staged,
+          name: input.attachment?.name,
+          fallbacks: input.primaryAnnotationFallbacks,
+        });
+      }
       preparedSources.push({
         item,
         fields: {
@@ -559,7 +588,7 @@ export async function bulkImportIntoProject(
           tags: [...new Set(item.fields.tags ?? [])],
         },
         preparedSourceId,
-        ...staged,
+        files,
       });
     }
 
@@ -579,12 +608,9 @@ export async function bulkImportIntoProject(
       const files: FileChange[] = [];
       const usedPathsLower = new Set<string>();
       for (const existing of data.sources) {
-        if (existing.attachment?.path) {
+        for (const file of sourceAttachments(existing)) {
           usedPathsLower.add(
-            join(
-              target.path,
-              ...existing.attachment.path.split('/'),
-            ).toLowerCase(),
+            join(target.path, ...file.path.split('/')).toLowerCase(),
           );
         }
       }
@@ -683,6 +709,7 @@ export async function bulkImportIntoProject(
       const attachStagedFile = async (
         source: SourceItem,
         stagedAtt: StagedAttachment,
+        name?: string,
       ) => {
         const ext = attachmentExtensionForKind(stagedAtt.kind);
         const stem = safeFilenameStem(source.citekey, source.id.slice(0, 8));
@@ -693,11 +720,12 @@ export async function bulkImportIntoProject(
           usedPathsLower,
           source.id.slice(0, 8),
         );
-        source.attachment = {
+        appendAttachment(source, {
+          ...(name && { name }),
           kind: stagedAtt.kind,
           path: attDest.path,
           sha256: stagedAtt.sha256,
-        };
+        });
         files.push({ path: attDest.absolute, staged: stagedAtt.path });
         attachmentsImported++;
         if (stagedAtt.kind === 'pdf') pdfSourcesToIndex.push(source.id);
@@ -734,8 +762,12 @@ export async function bulkImportIntoProject(
         checkCancelled();
         const { item, fields, preparedSourceId } = prepared;
         const { title } = fields;
-        const { stagedAtt, resolvedHighlights } = prepared;
-        if (prepared.failedAttachment) failedAttachments++;
+        const stagedAtt = prepared.files.find(
+          (file) => file.stagedAtt,
+        )?.stagedAtt;
+        failedAttachments += prepared.files.filter(
+          (file) => file.failedAttachment,
+        ).length;
 
         const mappedCollections = resolveCollectionIds(
           item.collectionKeys,
@@ -772,10 +804,31 @@ export async function bulkImportIntoProject(
 
         const fallbackQuotes: FallbackQuote[] = [
           ...(item.fallbackNoteQuotes ?? []),
-          ...(!resolvedHighlights && item.primaryAnnotationFallbacks
-            ? item.primaryAnnotationFallbacks
-            : []),
         ];
+        const importFiles = async (source: SourceItem) => {
+          const keys = new Set(source.highlights.map(highlightOverlapKey));
+          for (const {
+            stagedAtt,
+            resolvedHighlights,
+            fallbacks,
+            name,
+          } of prepared.files) {
+            if (stagedAtt && !sourceAttachment(source, stagedAtt.sha256))
+              await attachStagedFile(source, stagedAtt, name);
+            fallbackQuotes.push(
+              ...(resolvedHighlights?.fallbackNoteQuotes ?? fallbacks ?? []),
+            );
+            for (const highlight of resolvedHighlights?.highlights ?? []) {
+              const remapped = { ...highlight, sourceId: source.id };
+              const key = highlightOverlapKey(remapped);
+              if (keys.has(key)) continue;
+              validateHighlight(remapped, source);
+              source.highlights.push(remapped);
+              keys.add(key);
+              highlightsImported++;
+            }
+          }
+        };
 
         if (existingMatch && policy === 'merge') {
           existingMatch = draft.update(existingMatch);
@@ -809,47 +862,7 @@ export async function bulkImportIntoProject(
             existingMatch.collectionIds,
           );
 
-          if (!existingMatch.attachment && stagedAtt) {
-            await attachStagedFile(existingMatch, stagedAtt);
-            pushToIndex(dupIndex.bySha256, stagedAtt.sha256, existingMatch);
-            changed = true;
-          }
-
-          const attachmentMatches = Boolean(
-            stagedAtt && existingMatch.attachment?.sha256 === stagedAtt.sha256,
-          );
-          if (resolvedHighlights) {
-            fallbackQuotes.push(...resolvedHighlights.fallbackNoteQuotes);
-            if (attachmentMatches) {
-              const existingKeys = new Set(
-                existingMatch.highlights.map(highlightOverlapKey),
-              );
-              for (const hl of resolvedHighlights.highlights) {
-                const remapped: SourceHighlight = {
-                  ...hl,
-                  sourceId: existingMatch.id,
-                };
-                const key = highlightOverlapKey(remapped);
-                if (existingKeys.has(key)) continue;
-                validateHighlight(remapped, existingMatch);
-                existingMatch.highlights.push(remapped);
-                existingKeys.add(key);
-                highlightsImported++;
-                changed = true;
-              }
-            } else {
-              for (const hl of resolvedHighlights.highlights) {
-                if (hl.text.trim() || hl.annotation?.trim()) {
-                  fallbackQuotes.push({
-                    text: hl.text.trim() || undefined,
-                    comment: hl.annotation?.trim() || undefined,
-                    page: hl.anchor.kind === 'pdf' ? hl.anchor.page : undefined,
-                  });
-                }
-              }
-            }
-          }
-
+          await importFiles(existingMatch);
           collectNotes(existingMatch, fallbackQuotes, item);
           if (changed || canonicalJson(existingMatch) !== beforeJson) {
             existingMatch.updatedAt = now();
@@ -884,17 +897,7 @@ export async function bulkImportIntoProject(
           usedCitekeys,
         );
 
-        if (stagedAtt) await attachStagedFile(source, stagedAtt);
-
-        if (resolvedHighlights && source.attachment) {
-          fallbackQuotes.push(...resolvedHighlights.fallbackNoteQuotes);
-          for (const hl of resolvedHighlights.highlights) {
-            validateHighlight(hl, source);
-            source.highlights.push(hl);
-            highlightsImported++;
-          }
-        }
-
+        await importFiles(source);
         collectNotes(source, fallbackQuotes, item);
         validateSource(data, source);
         if (item.originKey) {

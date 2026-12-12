@@ -58,12 +58,12 @@
 
 </script>
 
-<div class="grid gap-2">
+<div class="grid grid-cols-1 gap-2 [&_label]:min-w-0">
   <label class="grid gap-1">
     <span class="text-xs text-muted-foreground">Title</span>
     <Input aria-label="Title" bind:value={draft.title} required />
   </label>
-  <div class="grid grid-cols-[minmax(8rem,1fr)_minmax(0,2fr)] gap-2">
+  <div class="grid grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)] gap-2">
     <div class="grid gap-1">
       <span class="text-xs text-muted-foreground">Type</span>
       <Select label="Source type" bind:value={() => draft.type, (value) => { draft.type = value as SourceDraft['type']; }} options={sourceTypes} />

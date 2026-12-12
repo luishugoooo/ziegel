@@ -94,7 +94,7 @@
         if (project.projectKey !== key) return;
         const text = escapeMarkdownInline(label);
         const description = caption ? text + ': ' + escapeMarkdownInline(caption.replace(/\s+/g, ' ')) : text;
-        block = `![${text}](${relativeDocumentPath(path, asset)})\n*${description}* ([p. ${page}](${buildSourceLink(source.id, { page })}))`;
+        block = `![${text}](${relativeDocumentPath(path, asset)})\n*${description}* ([p. ${page}](${buildSourceLink(source.id, { page, attachmentSha256: request.attachmentSha256 })}))`;
       }
       const { layout } = workbench;
       const id = layout.openTab({ kind: 'note', notePath: path }, { target: 'sibling' });

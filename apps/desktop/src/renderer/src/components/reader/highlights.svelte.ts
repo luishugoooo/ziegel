@@ -61,7 +61,9 @@ export function createHighlightController(options: {
       if (highlight?.sourceId === source.id) merged.set(id, highlight);
       else if (highlight === null) merged.delete(id);
     }
-    return [...merged.values()];
+    return [...merged.values()].filter(
+      (item) => item.attachmentSha256 === attachmentSha,
+    );
   });
 
   function reconcile(current: Map<string, SourceHighlight>, sourceId: string) {
@@ -162,7 +164,11 @@ export function createHighlightController(options: {
   }
 
   function pin(id: string) {
-    workbench.layout.pinOpenTab({ kind: 'reader', sourceId: id });
+    workbench.layout.pinOpenTab({
+      kind: 'reader',
+      sourceId: id,
+      attachmentSha256: attachmentSha,
+    });
   }
 
   async function save(selected: HighlightColor, comment?: string) {

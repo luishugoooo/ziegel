@@ -6,7 +6,7 @@ function encodeLinkPart(part: string): string {
 
 export function buildSourceLink(
   sourceId: string,
-  options?: { projectId?: string; page?: number; highlightId?: string },
+  options?: Omit<SourceLink, 'sourceId'>,
 ): string {
   const params: string[] = [];
   if (options?.projectId) {
@@ -19,6 +19,8 @@ export function buildSourceLink(
   ) {
     params.push(`page=${options.page}`);
   }
+  if (options?.attachmentSha256)
+    params.push(`file=${encodeLinkPart(options.attachmentSha256)}`);
   if (options?.highlightId) {
     params.push(`hl=${encodeLinkPart(options.highlightId)}`);
   }
@@ -31,6 +33,7 @@ export interface SourceLink {
   projectId?: string;
   page?: number;
   highlightId?: string;
+  attachmentSha256?: string;
 }
 
 const MAX_IDENTIFIER_LENGTH = 256;
@@ -129,6 +132,12 @@ export function parseZiegelUrl(raw: string): SourceLink | null {
     page = parsed;
   }
 
+  const attachmentSha256 = query.get('file');
+  if (
+    attachmentSha256 !== undefined &&
+    !/^[a-f0-9]{64}$/.test(attachmentSha256)
+  )
+    return null;
   let highlightId: string | undefined;
   if (query.has('hl')) {
     const rawHighlight = query.get('hl')?.trim() ?? '';
@@ -141,5 +150,6 @@ export function parseZiegelUrl(raw: string): SourceLink | null {
     ...(projectId ? { projectId } : {}),
     ...(page !== undefined ? { page } : {}),
     ...(highlightId ? { highlightId } : {}),
+    ...(attachmentSha256 ? { attachmentSha256 } : {}),
   };
 }

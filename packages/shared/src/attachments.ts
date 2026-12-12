@@ -7,6 +7,7 @@ import type {
   HighlightRect,
   SourceAttachment,
   SourceHighlight,
+  SourceItem,
   TextQuoteAnchor,
 } from './types.js';
 
@@ -128,6 +129,8 @@ export function isValidSourceAttachment(
   return (
     kind !== undefined &&
     value.kind === kind &&
+    (value.name === undefined ||
+      (typeof value.name === 'string' && !!value.name.trim())) &&
     isValidSha256(value.sha256) &&
     (value.pageLabels === undefined ||
       (kind === 'pdf' &&
@@ -314,4 +317,61 @@ export function highlightPage(
   highlight: Pick<SourceHighlight, 'anchor'>,
 ): number | undefined {
   return highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined;
+}
+
+type AttachmentSet = Pick<SourceItem, 'attachment' | 'additionalAttachments'>;
+
+export function sourceAttachments(source: AttachmentSet): SourceAttachment[] {
+  return source.attachment
+    ? [source.attachment, ...(source.additionalAttachments ?? [])]
+    : [];
+}
+
+export function sourceAttachment(source: AttachmentSet, hash?: string) {
+  if (hash === undefined || source.attachment?.sha256 === hash)
+    return source.attachment;
+  return source.additionalAttachments?.find((file) => file.sha256 === hash);
+}
+
+export function attachmentName(file: SourceAttachment) {
+  return file.name ?? file.path.slice('sources/'.length);
+}
+
+export function setSourceAttachments(
+  source: AttachmentSet,
+  files: SourceAttachment[],
+) {
+  const unique = [
+    ...new Map(files.map((file) => [file.sha256, file])).values(),
+  ];
+  if (unique.length) source.attachment = unique[0];
+  else delete source.attachment;
+  if (unique.length > 1) source.additionalAttachments = unique.slice(1);
+  else delete source.additionalAttachments;
+}
+
+export function appendAttachment(
+  source: AttachmentSet,
+  file: SourceAttachment,
+) {
+  if (sourceAttachment(source, file.sha256)) return false;
+  if (!source.attachment) source.attachment = file;
+  else {
+    source.additionalAttachments ??= [];
+    source.additionalAttachments.push(file);
+  }
+  return true;
+}
+
+/** Present one file to a reader without changing the project's default file. */
+export function attachmentView(source: SourceItem, hash?: string): SourceItem {
+  const attachment = sourceAttachment(source, hash);
+  if (attachment === source.attachment) return source;
+  return {
+    ...source,
+    attachment,
+    additionalAttachments: sourceAttachments(source).filter(
+      (file) => file !== attachment,
+    ),
+  };
 }

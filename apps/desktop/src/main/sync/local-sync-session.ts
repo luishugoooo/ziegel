@@ -8,6 +8,7 @@ import {
   LOCAL_READ_KEY,
   type ProjectData,
   type SourceItem,
+  sourceAttachments,
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
@@ -1122,11 +1123,16 @@ export class LocalSyncSession {
         diffSource(this.meta, manifest, old.get(sourceId), undefined);
       for (const source of command.upsertedSources) {
         const previous = old.get(source.id);
-        const attachment = source.attachment;
-        if (
-          attachment &&
-          !isDeepStrictEqual(previous?.attachment, attachment)
-        ) {
+        for (const attachment of sourceAttachments(source)) {
+          if (
+            previous &&
+            sourceAttachments(previous).some(
+              (old) =>
+                old.path === attachment.path &&
+                old.sha256 === attachment.sha256,
+            )
+          )
+            continue;
           const absolute = await syncPath(this.storage.root, attachment.path);
           if (
             files.get(absolute)?.staged ||

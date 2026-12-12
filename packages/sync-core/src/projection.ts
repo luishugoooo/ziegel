@@ -2,6 +2,7 @@ import type {
   Collection,
   ProjectData,
   ProjectMeta,
+  SourceAttachment,
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
@@ -263,6 +264,8 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         readBy: _readBy,
         attachment: _attachment,
         attachmentDocId,
+        attachmentDocs,
+        additionalAttachments: _additionalAttachments,
         ...fields
       } = data.toJSON();
       if (
@@ -285,21 +288,48 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
         delete fields.openAlexId;
       }
-      const entry =
-        typeof attachmentDocId === 'string'
-          ? entriesByDocument.get(attachmentDocId)
-          : undefined;
-      const kind = attachmentKindForPath(entry?.path);
-      const attachment =
-        entry?.kind === 'blob' && kind
-          ? { kind, path: entry.path, sha256: entry.blobId }
-          : undefined;
-      if (attachmentDocId !== undefined && !attachment)
-        warnings.push({
-          kind: 'source',
-          id,
-          reason: 'Invalid attachment document',
-        });
+      const files: SourceAttachment[] = [];
+      const docs =
+        attachmentDocs && typeof attachmentDocs === 'object'
+          ? Object.entries(attachmentDocs)
+          : [];
+      // Promote the same remaining file on every replica if the primary was removed concurrently.
+      docs.sort(([a], [b]) =>
+        a === attachmentDocId
+          ? -1
+          : b === attachmentDocId
+            ? 1
+            : compareId(a, b),
+      );
+      for (const [docId, raw] of docs) {
+        const entry = entriesByDocument.get(docId);
+        const kind = attachmentKindForPath(entry?.path);
+        if (!kind || entry?.kind !== 'blob') {
+          warnings.push({
+            kind: 'source',
+            id,
+            reason: 'Invalid attachment document',
+          });
+          continue;
+        }
+        if (files.some((file) => file.sha256 === entry.blobId)) continue;
+        const meta = raw as Partial<SourceAttachment> | null;
+        const file: SourceAttachment = {
+          kind,
+          path: entry.path,
+          sha256: entry.blobId,
+        };
+        if (typeof meta?.name === 'string' && meta.name.trim())
+          file.name = meta.name;
+        if (
+          kind === 'pdf' &&
+          Array.isArray(meta?.pageLabels) &&
+          meta.pageLabels.every((label) => typeof label === 'string')
+        )
+          file.pageLabels = meta.pageLabels;
+        files.push(file);
+      }
+      const [attachment, ...additionalAttachments] = files;
       const readBy = readByKeys.has(id)
         ? readMemberships(doc.sourceReadBy, id)
         : [];
@@ -310,6 +340,7 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
           ...fields,
           id,
           ...(attachment && { attachment }),
+          ...(additionalAttachments.length && { additionalAttachments }),
           ...(readBy.length && { readBy }),
           collectionIds: readMemberships(data, 'collectionIds').filter((cid) =>
             sourceCollectionIds.has(cid),

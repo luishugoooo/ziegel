@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {attachmentName,sourceAttachment} from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
   import {
     BookOpen,
@@ -69,6 +70,9 @@
 
   function labelParts(tab: OpenTab): { dir: string; text: string } {
     if ('sourceId' in tab) {
+      const source = workbench.project.sourcesById.get(tab.sourceId);
+      const file = source && sourceAttachment(source, tab.attachmentSha256);
+      if (tab.kind === 'reader' && file && source?.additionalAttachments?.length) return { dir: '', text: attachmentName(file) };
       return {
         dir: '',
         text:
@@ -207,7 +211,7 @@
       const source = workbench.project.sourcesById.get(tab.sourceId);
       if (!source?.attachment?.path) return null;
       return () =>
-        void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId));
+        void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId, tab.attachmentSha256));
     }
     if ('filePath' in tab) {
       return () =>
@@ -260,7 +264,7 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {@const active = tab.id === pane.activeId}
-        {@const Icon = tab.kind === 'reader' && workbench.project.sourcesById.get(tab.sourceId)?.attachment?.kind === 'snapshot' ? Globe : icons[tab.kind]}
+        {@const Icon = tab.kind === 'reader' && sourceAttachment(workbench.project.sourcesById.get(tab.sourceId) ?? {}, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind]}
         {@const parts = labelParts(tab)}
         {@const revealAction = revealActionFor(tab)}
         <ContextMenu.Root>

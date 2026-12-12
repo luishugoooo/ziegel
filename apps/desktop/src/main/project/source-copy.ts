@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { posix } from 'node:path';
 import {
+  appendAttachment,
   attachmentExtensionForKind,
   detectDuplicateOrPreprint,
   type SourceItem,
+  sourceAttachments,
 } from '@ziegel/shared';
 import { rewriteAnnotation } from '../../shared/annotation-references';
 import type {
@@ -74,47 +76,27 @@ export function copySourcesFromProject(
     const skipped: SkippedCopySource[] = [];
     const usedPaths = new Set<string>();
     for (const existing of data.sources) {
-      if (existing.attachment?.path) {
+      for (const file of sourceAttachments(existing)) {
         usedPaths.add(
-          await projectPath(
-            destination.path,
-            existing.attachment.path,
-            'sources',
-          ),
+          await projectPath(destination.path, file.path, 'sources'),
         );
       }
     }
     const sourceByHash = new Map<string, SourceItem>();
     for (const existing of data.sources) {
-      if (
-        existing.attachment?.sha256 &&
-        !sourceByHash.has(existing.attachment.sha256)
-      ) {
-        sourceByHash.set(existing.attachment.sha256, existing);
-      }
+      for (const file of sourceAttachments(existing))
+        if (!sourceByHash.has(file.sha256))
+          sourceByHash.set(file.sha256, existing);
     }
     const updatedPdfHashes = new Set<string>();
 
     try {
       for (const sourceId of new Set(input.sourceIds)) {
         const original = findById(fromProject.data.sources, sourceId, 'Source');
-        const originalAttachment = original.attachment;
-        const originalFilePath =
-          originalAttachment &&
-          (await projectPath(
-            fromProject.path,
-            originalAttachment.path,
-            'sources',
-          ));
-        const attachmentFile =
-          originalFilePath && (await fileInfo(originalFilePath))
-            ? originalFilePath
-            : undefined;
-        const originalHash = originalAttachment?.sha256;
         if (!forceDuplicate) {
-          const exact = originalHash
-            ? sourceByHash.get(originalHash)
-            : undefined;
+          const exact = sourceAttachments(original)
+            .map((file) => sourceByHash.get(file.sha256))
+            .find(Boolean);
           const match = exact
             ? {
                 reason: 'Identical attachment content',
@@ -156,7 +138,15 @@ export function copySourcesFromProject(
           updatedAt: timestamp,
         };
         source.citekey = availableCitekey(source, data.sources);
-        if (attachmentFile && originalAttachment) {
+        const remappedHashes = new Map<string, string>();
+        for (const originalAttachment of sourceAttachments(original)) {
+          const originalHash = originalAttachment.sha256;
+          const attachmentFile = await projectPath(
+            fromProject.path,
+            originalAttachment.path,
+            'sources',
+          );
+          if (!(await fileInfo(attachmentFile))) continue;
           const ext = attachmentExtensionForKind(originalAttachment.kind);
           const target = await availableCopyPath(
             destination.path,
@@ -181,11 +171,12 @@ export function copySourcesFromProject(
             staged.sha256 !== originalHash
           )
             throw new Error('The source attachment changed during copying.');
-          source.attachment = {
+          appendAttachment(source, {
             ...originalAttachment,
             path: target.path,
             sha256: staged.sha256,
-          };
+          });
+          remappedHashes.set(originalHash, staged.sha256);
           files.push({ path: target.absolute, staged: staged.path });
           if (originalAttachment.kind === 'pdf') {
             const relative = `.ziegel/cache/${staged.sha256}.json`;
@@ -234,34 +225,23 @@ export function copySourcesFromProject(
           source.id,
         ).catch(() => false);
         if (includeHighlights) {
-          const remappedSnapshotHash =
-            originalAttachment?.kind === 'snapshot' &&
-            originalHash &&
-            source.attachment?.kind === 'snapshot' &&
-            source.attachment.sha256 !== originalHash
-              ? source.attachment.sha256
-              : undefined;
           source.highlights = original.highlights.map((highlight) => {
             const id = randomUUID();
             return {
               ...structuredClone(highlight),
               id,
               sourceId: source.id,
-              ...(remappedSnapshotHash &&
-              highlight.attachmentSha256 === originalHash
-                ? { attachmentSha256: remappedSnapshotHash }
-                : {}),
+              attachmentSha256:
+                remappedHashes.get(highlight.attachmentSha256) ??
+                highlight.attachmentSha256,
             };
           });
         }
 
         draft.insert(source);
-        if (
-          source.attachment?.sha256 &&
-          !sourceByHash.has(source.attachment.sha256)
-        ) {
-          sourceByHash.set(source.attachment.sha256, source);
-        }
+        for (const file of sourceAttachments(source))
+          if (!sourceByHash.has(file.sha256))
+            sourceByHash.set(file.sha256, source);
         keys.set(original.citekey, source.citekey);
         copied.push(source);
       }

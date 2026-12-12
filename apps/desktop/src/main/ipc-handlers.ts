@@ -452,10 +452,10 @@ export function createAppHandlers({
     (
       await dialog.showOpenDialog({
         title: 'Choose a file',
-        properties: ['openFile'],
+        properties: ['openFile', 'multiSelections'],
         filters: attachmentFilters,
       })
-    ).filePaths[0];
+    ).filePaths;
 
   let pickedBinary: string | undefined;
   const authorizedZoteroDirs = new Map<
@@ -812,23 +812,27 @@ export function createAppHandlers({
       },
       consolidate: (id) => projects.consolidateSource(id),
       async attachFile(id) {
-        const path = await selectAttachment();
-        return path ? projects.attachFile(id, path) : null;
+        const projectId = await requireProjectId();
+        const paths = await selectAttachment();
+        return paths.length ? projects.attachFiles(id, paths, projectId) : null;
       },
-      detachAttachment: (id) => projects.detachAttachment(id),
-      readPdf: (id) => projects.readPdf(id),
-      getReaderManifest: (id) => projects.getReaderManifest(id),
+      attachPaths: (paths, id) => projects.attachFiles(id, paths),
+      changeAttachment: (id, hash, action, name) =>
+        projects.changeAttachment(id, hash, action, name),
+      detachAttachment: (id, hash) => projects.detachAttachment(id, hash),
+      readPdf: (id, hash) => projects.readPdf(id, hash),
+      getReaderManifest: (id, hash) => projects.getReaderManifest(id, hash),
       readReaderSection: (id, sectionIndex, expectedSha256) =>
         projects.readReaderSection(id, sectionIndex, expectedSha256),
       searchReaderDocument: (id, query, expectedSha256) =>
         projects.searchReaderDocument(id, query, expectedSha256),
-      async openAttachmentExternal(id) {
-        const filePath = await projects.prepareExternalAttachmentPath(id);
+      async openAttachmentExternal(id, hash) {
+        const filePath = await projects.prepareExternalAttachmentPath(id, hash);
         const error = await shell.openPath(filePath);
         if (error) throw new Error(error);
       },
-      async revealAttachment(id) {
-        shell.showItemInFolder(await projects.resolveAttachmentPath(id));
+      async revealAttachment(id, hash) {
+        shell.showItemInFolder(await projects.resolveAttachmentPath(id, hash));
       },
     },
     files: {
@@ -893,7 +897,7 @@ export function createAppHandlers({
         });
         return filePaths[0] ?? null;
       },
-      getIndex: (sourceId) => semanticIndex.getIndex(sourceId),
+      getIndex: (sourceId, hash) => semanticIndex.getIndex(sourceId, hash),
       reindex: (sourceId) => semanticIndex.reindex(sourceId),
       getCitationGraph: () => semanticIndex.getCitationGraph(),
       async getVisualCitationGraph() {

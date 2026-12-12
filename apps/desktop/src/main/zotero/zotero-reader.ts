@@ -75,10 +75,11 @@ export interface ZoteroReadItem {
   createdAt?: string;
   collectionIds: number[];
   attachment?: ZoteroRawAttachment;
-  missingAttachment: boolean;
+  missingAttachmentCount: number;
   annotations: ZoteroRawAnnotation[];
   /** Annotations on non-primary attachments of this item (preserved as note quotes if desired). */
   secondaryAnnotations: ZoteroRawAnnotation[];
+  additionalAttachments?: ZoteroRawAttachment[];
   notes: ZoteroRawNote[];
 }
 
@@ -1011,14 +1012,11 @@ export async function inspectZoteroLibrary(
           totalItems++;
           if (item.collectionIds.length === 0) unfiledCount++;
           const allAtts = data.attachmentsByParent.get(item.itemId) ?? [];
-          const primary = choosePrimaryAttachment(allAtts);
-          if (primary) {
-            if (primary.missing) missingAttachmentCount++;
-            else counts[primary.kind]++;
-            for (const att of allAtts) {
-              highlightCount +=
-                data.annotationsByAttachment.get(att.itemId)?.length ?? 0;
-            }
+          for (const att of allAtts) {
+            if (att.missing) missingAttachmentCount++;
+            else counts[att.kind]++;
+            highlightCount +=
+              data.annotationsByAttachment.get(att.itemId)?.length ?? 0;
           }
           noteCount += data.childNotesByParent.get(item.itemId)?.length ?? 0;
         }
@@ -1520,9 +1518,19 @@ export async function readZoteroSelection(
             createdAt: item.dateAdded,
             collectionIds: item.collectionIds,
             attachment,
-            missingAttachment: Boolean(primary?.missing),
+            missingAttachmentCount: includeAttachments
+              ? allAtts.filter((file) => file.missing).length
+              : 0,
             annotations,
             secondaryAnnotations,
+            additionalAttachments: includeAttachments
+              ? allAtts.filter(
+                  (att) =>
+                    att.itemId !== attachment?.itemId &&
+                    !att.missing &&
+                    att.localPath,
+                )
+              : [],
             notes: includeNotes
               ? (data.childNotesByParent.get(item.itemId) ?? [])
               : [],
@@ -1561,7 +1569,7 @@ export async function readZoteroSelection(
               plan.selectedCollectionIds.has(id),
             ),
             attachment: sa.attachment,
-            missingAttachment: false,
+            missingAttachmentCount: 0,
             annotations: includeHighlights
               ? (data.annotationsByAttachment.get(sa.attachment.itemId) ?? [])
               : [],

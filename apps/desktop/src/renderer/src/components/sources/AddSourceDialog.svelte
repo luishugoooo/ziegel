@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import {
-    attachmentLabel,
+    attachmentLabel, sourceAttachments,
     detectDuplicateOrPreprint,
     type SourceItem,
   } from '@ziegel/shared';
@@ -119,11 +119,11 @@
   let selectedIds = $state.raw(new Set<string>());
   let includeHighlights = $state(true);
   let includeDuplicates = $state(false);
-  let destinationHashes = $derived(new Set(destinationSources.map(({ attachment }) => attachment?.sha256).filter(Boolean)));
+  let destinationHashes = $derived(new Set(destinationSources.flatMap(sourceAttachments).map(file => file.sha256)));
   let sourceRows = $derived(
     (loadedProject && loadedProject.id === selectedProjectId ? loadedProject.sources : []).map((source) => ({
       source,
-      duplicate: (!!source.attachment?.sha256 && destinationHashes.has(source.attachment?.sha256)) ||
+      duplicate: (sourceAttachments(source).some(file => destinationHashes.has(file.sha256))) ||
         detectDuplicateOrPreprint(source, destinationSources) !== null,
     })),
   );

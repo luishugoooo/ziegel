@@ -306,6 +306,7 @@ async function createWorkspace(
       if (channel === channels.projects.setProjectsDir && args[0])
         await assertWorkspacePath(args[0], false);
       const importPaths =
+        channel === channels.sources.attachPaths ||
         channel === channels.sources.importFilePaths ||
         channel === channels.typst.importPaths;
       let staging: string | undefined;

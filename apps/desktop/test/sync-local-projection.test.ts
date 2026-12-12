@@ -1433,3 +1433,36 @@ test('external deletion of a materialized note is ingested instead of resurrecte
   );
   expect(active().findTextDocId(note.path)).toBeUndefined();
 });
+
+test('sync tracks each attachment across primary changes, rename, and removal', async () => {
+  await enable();
+  const file = join(scratch, 'first.pdf');
+  const supplement = join(scratch, 'second.pdf');
+  await writeFile(file, '%PDF-1.7\nA');
+  await writeFile(supplement, '%PDF-1.7\nB');
+  const source = await manager.addSource({
+    title: 'Multiple',
+    localFilePath: file,
+  });
+  const added = await manager.attachFile(source.id, supplement);
+  const extra = added.additionalAttachments?.[0];
+  if (!extra) throw new Error('Missing attachment');
+  const projected = () =>
+    projectMetadata(active().meta).project.sources.find(
+      (entry) => entry.id === source.id,
+    );
+  expect(projected()?.additionalAttachments).toEqual([extra]);
+  await manager.changeAttachment(source.id, extra.sha256, 'primary');
+  await manager.changeAttachment(
+    source.id,
+    extra.sha256,
+    'rename',
+    'Supplement',
+  );
+  expect(projected()?.attachment).toEqual({ ...extra, name: 'Supplement' });
+  expect(projected()?.additionalAttachments).toEqual([source.attachment]);
+  await manager.detachAttachment(source.id, source.attachment?.sha256);
+  expect(projected()?.additionalAttachments).toBeUndefined();
+  expect(projected()?.attachment?.sha256).toBe(extra.sha256);
+  expect(projectMetadata(active().meta).warnings).toEqual([]);
+});

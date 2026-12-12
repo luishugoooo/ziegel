@@ -5,14 +5,15 @@
   import { untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
   import { ArrowDown, ArrowUp, BookOpen, Globe, Pencil } from 'lucide-svelte';
-  import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
+  import { attachmentDrop, startSourceDrag } from '../../lib/source-actions';
   import { formatAuthorName } from '@ziegel/shared';
   import { collectionOptions, matchesSource, naturalCollator } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import Button from '../ui/Button.svelte';
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import SourceMenuItems from './SourceMenuItems.svelte';
+  import { menuSurface } from '../ui/utils';
   import SourceIcon from './SourceIcon.svelte';
 
 
@@ -108,7 +109,7 @@
               {#snippet child({ props })}
                 <tr
                   {...props}
-                  draggable="true"
+                  use:attachmentDrop={row.source.id} draggable="true"
                   class="h-6.5 border-b hover:bg-accent/60"
                   ondragstart={(event) => startSourceDrag(event, row.source)}
                   ondblclick={(event) => {
@@ -151,9 +152,7 @@
             <ContextMenu.Portal>
               <ContextMenu.Content class={menuSurface}>
                 {#if openMenuSourceId === row.source.id}
-                  {#each sourceContextActions(row.source) as item}
-                    <ContextMenu.Item class={cn(menuItem, item.destructive && 'text-destructive')} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
-                  {/each}
+                  <SourceMenuItems source={row.source} />
                 {/if}
               </ContextMenu.Content>
             </ContextMenu.Portal>

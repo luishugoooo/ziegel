@@ -1,3 +1,4 @@
+import { sourceAttachment } from '@ziegel/shared';
 import { tick } from 'svelte';
 import type {
   ProjectChangeEvent,
@@ -279,11 +280,19 @@ export class LayoutStore {
   ) {
     const hasOpenTabs = this.panes.some((pane) => pane.tabs.length > 0);
     if (!hasOpenTabs) return;
+    const staleReaders = this.allTabs.filter((tab) => {
+      if (tab.kind !== 'reader' || !tab.attachmentSha256) return false;
+      const source = next.project.sources.find(
+        (item) => item.id === tab.sourceId,
+      );
+      return !source || !sourceAttachment(source, tab.attachmentSha256);
+    });
     let removedIds: Set<string>;
     if (delta) {
       const deletedSources = delta.deletedSourceIds;
       const deletedNotes = delta.deletedNotePaths;
       if (
+        !staleReaders.length &&
         !deletedSources?.length &&
         !deletedNotes?.length &&
         !delta.typstChanged
@@ -317,7 +326,7 @@ export class LayoutStore {
           }
         }
       }
-      if (removedIds.size === 0) return;
+      if (removedIds.size === 0 && !staleReaders.length) return;
     } else {
       const knownTabs = (snapshot: ProjectSnapshot) =>
         new Set([
@@ -340,8 +349,9 @@ export class LayoutStore {
       for (const id of before) {
         if (!after.has(id)) removedIds.add(id);
       }
-      if (removedIds.size === 0) return;
+      if (removedIds.size === 0 && !staleReaders.length) return;
     }
+    for (const tab of staleReaders) removedIds.add(tab.id);
     let removed = false;
     for (const pane of [...this.panes]) {
       let emptied = false;
@@ -562,6 +572,11 @@ export class LayoutStore {
   }
 
   openTab(tab: Tab, options: OpenTabOptions = {}) {
+    if (tab.kind === 'reader' && !tab.attachmentSha256) {
+      const hash = this.project.sourcesById.get(tab.sourceId)?.attachment
+        ?.sha256;
+      if (hash) tab = { ...tab, attachmentSha256: hash };
+    }
     const id = tabId(tab);
     const existing = this.findTabLocation(id);
     const anchorPaneId =

@@ -5,6 +5,7 @@ import type {
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
+import { type SourceAttachment, sourceAttachments } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
 import { SyncDocument } from './document.js';
@@ -185,11 +186,34 @@ export class MetaCrdtDoc extends SyncDocument {
     attachmentDocId?: string,
   ): void {
     if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
-    const { id, attachment: _, ...fields } = source;
+    const {
+      id,
+      attachment: _,
+      additionalAttachments: _extra,
+      ...fields
+    } = source;
     setFields(this.sources.ensureMergeableMap(id), {
       ...fields,
       attachmentDocId,
     });
+    if (attachmentDocId)
+      this.setAttachment(id, attachmentDocId, source.attachment ?? {});
+  }
+
+  setAttachment(
+    id: string,
+    docId: string,
+    file?: Pick<SourceAttachment, 'name' | 'pageLabels'>,
+  ) {
+    const files = this.sources
+      .ensureMergeableMap(id)
+      .ensureMergeableMap('attachmentDocs');
+    if (!file) files.delete(docId);
+    else
+      files.set(docId, {
+        ...(file.name && { name: file.name }),
+        ...(file.pageLabels && { pageLabels: file.pageLabels }),
+      });
   }
 
   setSourceCitekey(id: string, citekey: string): void {
@@ -361,6 +385,11 @@ export class MetaCrdtDoc extends SyncDocument {
         source,
         attachment?.kind === 'blob' ? attachment.docId : undefined,
       );
+      for (const file of sourceAttachments(source)) {
+        const node = nodes.get(file.path);
+        if (node?.kind === 'blob')
+          doc.setAttachment(source.id, node.docId, file);
+      }
       for (const id of collectionIds)
         doc.setSourceMembership(source.id, id, true);
       for (const userId of readBy ?? [])

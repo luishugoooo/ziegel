@@ -301,7 +301,7 @@
     let task: PDFDocumentLoadingTask | undefined;
     async function load() {
       try {
-        const bytes = await window.ziegel.sources.readPdf(id);
+        const bytes = await window.ziegel.sources.readPdf(id, pdfSha);
         if (stopped) return;
         if (!bytes) throw new Error('The attached PDF could not be read.');
         task = openPdfDocument(bytes);
@@ -481,7 +481,7 @@
     const resolvedBoxes = target.bboxes?.length
       ? target.bboxes
       : target.chunkIds?.length && index?.document
-        ? resolveSearchChunkBBoxes(index.document, source.id, target.chunkIds)
+        ? resolveSearchChunkBBoxes(index.document, target.attachmentSha256 ? source.id+':'+target.attachmentSha256 : source.id, target.chunkIds)
         : [];
     if (resolvedBoxes.length) {
       const rectsByPage = new Map<number, HighlightRect[]>();

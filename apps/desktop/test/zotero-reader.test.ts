@@ -340,7 +340,7 @@ describe('Zotero discovery, reader, and annotation anchoring', () => {
         expect(personal.totalItems).toBe(3); // excludes deleted item 102
         expect(personal.pdfCount).toBe(1);
         expect(personal.snapshotCount).toBe(1); // available snapshot beats missing PDF on item 101!
-        expect(personal.missingAttachmentCount).toBe(1); // item 104 symlink escape rejected as missing
+        expect(personal.missingAttachmentCount).toBe(2); // unavailable PDF on 101 and rejected symlink on 104
         expect(personal.noteCount).toBe(2); // child note 400 + embedded attachment note 200
         expect(personal.standaloneNoteCount).toBe(1); // only 401!
 
@@ -378,7 +378,7 @@ describe('Zotero discovery, reader, and annotation anchoring', () => {
           (i) => i.key === 'ITEM0104',
         );
         expect(symlinkItem?.attachment).toBeUndefined();
-        expect(symlinkItem?.missingAttachment).toBe(true);
+        expect(symlinkItem?.missingAttachmentCount).toBe(1);
 
         // Group item 103 has only an `interviewer` creator -> must NOT become primary author
         const groupItem = read.libraries[1].items[0];

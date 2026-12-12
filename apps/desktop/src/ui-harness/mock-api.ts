@@ -318,7 +318,8 @@ export async function createZiegelHarness(
     }
     const drops: HarnessDrop[] = [];
     if (
-      (channel === ipcDescriptor.requests.sources.importFilePaths ||
+      (channel === ipcDescriptor.requests.sources.attachPaths ||
+        channel === ipcDescriptor.requests.sources.importFilePaths ||
         channel === ipcDescriptor.requests.typst.importPaths) &&
       Array.isArray(args[0])
     ) {

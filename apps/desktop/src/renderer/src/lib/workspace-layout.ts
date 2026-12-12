@@ -1,3 +1,4 @@
+import { sourceAttachments } from '@ziegel/shared';
 import type { ProjectSnapshot } from '../../../shared/ipc';
 import { isTypstImageAsset } from './typst-tree';
 
@@ -8,7 +9,7 @@ export const TAB_DRAG_MIME = 'application/x-ziegel-tab';
 export type PaneId = string;
 
 export type Tab =
-  | { kind: 'reader' | 'source'; sourceId: string }
+  | { kind: 'reader' | 'source'; sourceId: string; attachmentSha256?: string }
   | { kind: 'note'; notePath: string }
   | { kind: 'typst' | 'typst-preview' | 'typst-asset'; filePath: string }
   | { kind: 'library' }
@@ -28,7 +29,13 @@ export interface Pane {
   weight: number;
 }
 
+export function readerId(id: string, hash?: string) {
+  return hash ? `reader:${id}:${hash}` : `reader:${id}`;
+}
+
 export function tabId(tab: Tab) {
+  if (tab.kind === 'reader' && tab.attachmentSha256)
+    return readerId(tab.sourceId, tab.attachmentSha256);
   if ('sourceId' in tab) return `${tab.kind}:${tab.sourceId}`;
   if ('notePath' in tab) return `note:${tab.notePath}`;
   if ('filePath' in tab) return `${tab.kind}:${tab.filePath}`;
@@ -414,9 +421,14 @@ export function loadWorkspaceLayout(
     const available: Tab[] = [
       { kind: 'library' },
       ...(options?.includeGraph === false ? [] : [{ kind: 'graph' as const }]),
-      ...snapshot.project.sources.flatMap<Tab>(({ id }) => [
-        { kind: 'reader', sourceId: id },
-        { kind: 'source', sourceId: id },
+      ...snapshot.project.sources.flatMap<Tab>((source) => [
+        ...sourceAttachments(source).map<Tab>((file) => ({
+          kind: 'reader',
+          sourceId: source.id,
+          attachmentSha256: file.sha256,
+        })),
+        { kind: 'reader', sourceId: source.id },
+        { kind: 'source', sourceId: source.id },
       ]),
       ...snapshot.notes.map<Tab>(({ path }) => ({
         kind: 'note',

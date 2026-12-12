@@ -6,7 +6,8 @@
 
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
-  import { canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
+  import {readerId} from '../../lib/workspace-layout';
+  import { sourceAttachments, attachmentName,canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, BookPlus, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
   import { type Snippet, tick, untrack } from 'svelte';
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
@@ -116,7 +117,7 @@
       isActive: () =>
         document.visibilityState === 'visible' &&
         (document.hasFocus() || Boolean(frame?.hasFocus())) &&
-        workbench.layout.focusedPane.activeId === `reader:${id}` &&
+        workbench.layout.focusedPane.activeId === readerId(id,attachmentSha) &&
         !element.closest('[hidden]') && element.offsetParent !== null,
       sample: () => untrack(options.sample),
       onMarkRead: () => workbench.sources.setSourceRead(id, true, { manual: false }),
@@ -150,7 +151,7 @@
 
   export function handleKey(event: KeyboardEvent, inFrame = false) {
     if (event.defaultPrevented || event.isComposing || root?.closest('[hidden]')) return;
-    if (!inFrame && workbench.layout.focusedPane.activeId !== `reader:${source.id}`) return;
+    if (!inFrame && workbench.layout.focusedPane.activeId !== readerId(source.id,attachmentSha)) return;
     const target = event.target as HTMLElement | null;
     if (!inFrame && target && target !== document.body && !root?.contains(target)) return;
     const key = event.key.toLowerCase();
@@ -198,6 +199,19 @@
   bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
   <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
     <button type="button" class={readerIcon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
+    {#if source.additionalAttachments?.length && source.attachment}
+      {@const currentFile = source.attachment}
+      <DropdownMenu label="Switch attachment" class="h-6 w-auto max-w-32 px-1 text-xs"
+        items={sourceAttachments(workbench.project.sourcesById.get(sourceId) ?? source).map(file => ({
+          label: attachmentName(file),
+          icon: file.sha256 === attachmentSha ? Check : undefined,
+          action: () => workbench.layout.openTab({ kind: 'reader', sourceId, attachmentSha256: file.sha256 }),
+        }))}>
+        {#snippet trigger()}
+          <span class="truncate">{attachmentName(currentFile)}</span><ChevronDown class="shrink-0" size={12} />
+        {/snippet}
+      </DropdownMenu>
+    {/if}
     {@render navigation()}
     <div class="flex items-center gap-0.5">
       {@render tools?.()}
@@ -229,8 +243,8 @@
         })),
         { separator: true },
         ...options,
-        { label: 'Open externally', action: () => void workbench.project.run(() => window.ziegel.sources.openAttachmentExternal(source.id)) },
-        { label: 'Reveal in folder', action: () => void workbench.project.run(() => window.ziegel.sources.revealAttachment(source.id)) },
+        { label: 'Open externally', action: () => void workbench.project.run(() => window.ziegel.sources.openAttachmentExternal(source.id,attachmentSha)) },
+        { label: 'Reveal in folder', action: () => void workbench.project.run(() => window.ziegel.sources.revealAttachment(source.id,attachmentSha)) },
         { label: 'Edit metadata', action: () => onOpenSourceInspector(source.id) },
       ]}>
         {#snippet trigger()}<Ellipsis size={14} strokeWidth={1.75} />{/snippet}

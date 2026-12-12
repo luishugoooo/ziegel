@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { attachmentName, sourceAttachment, attachmentView } from '@ziegel/shared';
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
@@ -310,9 +311,10 @@
 
   function pageLabels(row: Row) {
     if (!row.source) return;
-    const { attachment } = row.source;
+    const view = attachmentView(row.source,row.highlight?.attachmentSha256);
+    const { attachment } = view;
     if (attachment?.kind !== 'pdf' || row.highlight?.attachmentSha256 !== attachment.sha256) return;
-    return workbench.semantic.pageLabels(row.source);
+    return workbench.semantic.pageLabels(view);
   }
 
   function choose(row = selected, action: HighlightAction = defaultAction) {
@@ -406,7 +408,8 @@
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
       {@const pageRange = highlightPageRange(row)}
-      {@const detail = [row.detail, row.highlight?.section].filter(Boolean).join(' · ')}
+      {@const file = row.source && row.highlight && sourceAttachment(row.source, row.highlight.attachmentSha256)}
+      {@const detail = [row.detail, file && row.source?.additionalAttachments?.length ? attachmentName(file) : undefined, row.highlight?.section].filter(Boolean).join(' · ')}
       <button
         type="button"
         class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent"

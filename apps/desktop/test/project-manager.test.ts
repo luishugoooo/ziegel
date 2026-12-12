@@ -1346,7 +1346,7 @@ test('listener failures cannot reject or hide a committed plain note edit', asyn
   }
 });
 
-test('sources.merge rejects stranding highlights on a different attachment, rewrites links in standalone notes, and finds SHA-identical duplicates', async () => {
+test('sources.merge preserves highlights on a different attachment, rewrites links in standalone notes, and finds SHA-identical duplicates', async () => {
   await manager.createProject(root, 'Merge integrity');
   const pdfA = join(scratch, 'edition-a.pdf');
   const pdfB = join(scratch, 'edition-b.pdf');
@@ -1372,11 +1372,15 @@ test('sources.merge rejects stranding highlights on a different attachment, rewr
     color: 'amber',
   });
 
-  // Merging different attachments when duplicate has highlights must be rejected.
-  await expect(manager.mergeSources(sourceA.id, sourceB.id)).rejects.toThrow(
-    'different attached files',
+  const merged = await manager.mergeSources(sourceA.id, sourceB.id);
+  expect(merged.attachment).toEqual(sourceA.attachment);
+  expect(merged.additionalAttachments).toEqual([sourceB.attachment]);
+  expect(merged.highlights[0].attachmentSha256).toBe(
+    sourceB.attachment?.sha256,
   );
-  expect((await manager.getActiveProject())?.project.sources).toHaveLength(2);
+  expect(await manager.readPdf(merged.id, sourceB.attachment?.sha256)).toEqual(
+    new Uint8Array(await readFile(pdfB)),
+  );
 
   // SHA-identical duplicate with unrelated metadata is detected by findDuplicates.
   const sourceA2 = await manager.addSource({

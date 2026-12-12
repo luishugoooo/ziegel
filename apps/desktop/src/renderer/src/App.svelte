@@ -1,4 +1,6 @@
 <script lang="ts">
+  import {attachmentView,sourceAttachment} from '@ziegel/shared';
+  import {readerId as attachmentTabId} from './lib/workspace-layout';
   import { savePreferences } from './lib/storage';
   import { modals, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
   import NoteDestinationDialog from './components/notes/NoteDestinationDialog.svelte';
@@ -266,9 +268,9 @@
       const tab = pane.tabs.find(({ id }) => id === pane.activeId);
       if (
         tab?.kind === 'reader' &&
-        sourcesById.get(tab.sourceId)?.attachment?.kind === 'pdf'
+        sourceAttachment(sourcesById.get(tab.sourceId)??{},tab.attachmentSha256)?.kind === 'pdf'
       )
-        void workbench.semantic.ensureSemanticIndex(tab.sourceId);
+        void workbench.semantic.ensureSemanticIndex(tab.sourceId,tab.attachmentSha256);
     }
   });
 
@@ -452,9 +454,9 @@
     if (!event.repeat) action();
   }
 
-  function handleReaderShortcut(sourceId: string, event: KeyboardEvent) {
+  function handleReaderShortcut(readerId: string, event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
-    const readerId = `reader:${sourceId}`;
+
     const readerPane = workbench.layout.panes.find((pane) => pane.activeId === readerId);
     if (!readerPane) return;
     workbench.layout.focusPane(readerPane.id);
@@ -511,20 +513,21 @@
             <Sidebar />
           {/if}
           <SplitWorkbench>
-            {#snippet renderReader(sourceId, instanceId)}
-              {@const source = workbench.project.sourcesById.get(sourceId)}
-              {#if source}
+            {#snippet renderReader(sourceId, instanceId,hash)}
+              {@const original = workbench.project.sourcesById.get(sourceId)}
+              {#if original}
+                {@const source = attachmentView(original,hash)}
                 <SourceReader
                   {instanceId}
                   {source}
                   sources={workbench.project.sources}
-                  semanticIndex={workbench.semantic.semanticIndices[sourceId]}
+                  semanticIndex={workbench.semantic.semanticIndices[source.attachment?.sha256 ?? ""]}
                   citationGraph={workbench.semantic.citationGraph}
                   onOpenSourceInspector={(id) => workbench.layout.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourceReader={(id) => workbench.layout.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}
                   onAddReferenceSource={(bib) => workbench.sources.addReferenceSource(bib)}
                   onNotify={(message, kind) => workbench.project.notify(message, kind)}
-                  onShortcut={(event) => handleReaderShortcut(sourceId, event)}
+                  onShortcut={(event) => handleReaderShortcut(attachmentTabId(sourceId,hash), event)}
                 />
               {/if}
             {/snippet}
@@ -534,7 +537,7 @@
                 {notePath}
                 sources={workbench.project.sources}
                 citationSources={workbench.project.citationSources}
-                onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane) => workbench.jumpToHighlight(sourceId, page, highlightId, inCurrentPane ? 'focused' : 'sibling')}
+                onJumpToHighlight={(sourceId, page, highlightId, inCurrentPane, attachmentSha256) => workbench.jumpToLocation(sourceId, { page, highlightId, attachmentSha256 }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onOpenSourceReader={(sourceId, inCurrentPane) => workbench.layout.openTab({ kind: 'reader', sourceId }, { target: inCurrentPane ? 'focused' : 'sibling' })}
                 onAddSource={() => openAddSource('identifier')}
                 onDirtyChange={(dirty) => workbench.layout.setTabDirty(`note:${notePath}`, dirty)}

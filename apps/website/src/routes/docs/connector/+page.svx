@@ -10,4 +10,4 @@ With Ziegel open, go to *Settings → Connector* and click *Copy pairing token*.
 
 Open the article or PDF in your browser and click the extension. Check the title, choose a project and collection, then click *Save to Ziegel*.
 
-For a web article, leave *Save snapshot* on to keep a readable copy. You can [highlight passages](/docs/highlights) in the saved page just as you would in a PDF.
+For a web article, select *Save snapshot* to keep a readable copy. If the page offers a PDF, you can save both files under one reference. You can [highlight passages](/docs/highlights) in the saved page just as you would in a PDF.

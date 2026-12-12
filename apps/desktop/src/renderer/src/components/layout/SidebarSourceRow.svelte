@@ -1,11 +1,12 @@
 <script lang="ts">
   import type { SourceItem } from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
-  import { sourceContextActions, startSourceDrag } from '../../lib/source-actions';
+  import { attachmentDrop, startSourceDrag } from '../../lib/source-actions';
   import { authorYear } from '../../lib/sources';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import SourceIcon from '../sources/SourceIcon.svelte';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import SourceMenuItems from '../sources/SourceMenuItems.svelte';
+  import { cn, menuSurface } from '../ui/utils';
 
   let { source, level, collectionId, trail }: {
     source: SourceItem;
@@ -23,10 +24,6 @@
   );
   let isRead = $derived(workbench.sources.isSourceRead(source));
   let menuOpen = $state(false);
-  const actions = $derived(
-    menuOpen ? sourceContextActions(source, collectionId) : [],
-  );
-
 </script>
 
 <ContextMenu.Root bind:open={menuOpen}>
@@ -39,7 +36,7 @@
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
         style:--sidebar-depth={level}
-        draggable="true"
+        use:attachmentDrop={source.id} draggable="true"
         ondragstart={(event) => startSourceDrag(event, source)}
       >
         <button
@@ -68,9 +65,7 @@
   </ContextMenu.Trigger>
   <ContextMenu.Portal>
     <ContextMenu.Content class={menuSurface}>
-      {#each actions as item}
-        <ContextMenu.Item class={cn(menuItem, item.destructive && 'text-destructive')} disabled={item.disabled} onSelect={item.action}>{item.label}</ContextMenu.Item>
-      {/each}
+      {#if menuOpen}<SourceMenuItems {source} {collectionId} />{/if}
     </ContextMenu.Content>
   </ContextMenu.Portal>
 </ContextMenu.Root>

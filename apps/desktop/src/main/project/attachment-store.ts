@@ -10,17 +10,21 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
   type AttachmentKind,
+  appendAttachment,
   attachmentExtensionForKind,
   attachmentKindForFilePath,
   type NoscoInspectResult,
   noscoInspectToSourceFields,
   type ProjectData,
   type SourceItem,
+  setSourceAttachments,
+  sourceAttachment,
+  sourceAttachments,
 } from '@ziegel/shared';
 import type {
   ReaderManifest,
@@ -198,21 +202,24 @@ export function validateImportedImage(png: Uint8Array) {
   }
 }
 
-export async function removeAttachment(
+export async function unreferencedAttachmentFiles(
   project: OpenProject,
   data: ProjectData,
   source: SourceItem,
 ): Promise<FileChange[]> {
-  const currentPath = source.attachment?.path;
-  if (
-    !currentPath ||
-    data.sources.some(
-      (entry) =>
-        entry.id !== source.id && entry.attachment?.path === currentPath,
-    )
-  )
-    return [];
-  return [{ path: await projectPath(project.path, currentPath, 'sources') }];
+  const used = new Set(
+    data.sources.flatMap((entry) =>
+      sourceAttachments(entry).map((file) => file.path),
+    ),
+  );
+  const unused = sourceAttachments(source).filter(
+    (file) => !used.has(file.path),
+  );
+  return Promise.all(
+    unused.map(async (file) => ({
+      path: await projectPath(project.path, file.path, 'sources'),
+    })),
+  );
 }
 
 interface AttachmentOptions {
@@ -269,6 +276,59 @@ export class AttachmentStore {
     };
   }
 
+  private async installFiles(
+    project: OpenProject,
+    draft: ProjectDraft,
+    source: SourceItem,
+    stagedFiles: Array<{ staged: StagedAttachment; name?: string }>,
+  ) {
+    const referenced = new Set(
+      stagedFiles.length
+        ? draft.data.sources.flatMap((entry) =>
+            sourceAttachments(entry).map((file) => file.path.toLowerCase()),
+          )
+        : [],
+    );
+    const files: FileChange[] = [];
+    let addedPdf = false;
+    for (const { staged, name } of stagedFiles) {
+      if (sourceAttachment(source, staged.sha256)) continue;
+      const ext = attachmentExtensionForKind(staged.kind);
+      for (let attempt = 1; ; attempt++) {
+        const suffix = attempt === 1 ? '' : `-${attempt}`;
+        const relative = `sources/${source.citekey}${suffix}${ext}`;
+        if (referenced.has(relative.toLowerCase())) continue;
+        const path = await projectPath(project.path, relative, 'sources');
+        if (await fileInfo(path)) continue;
+        referenced.add(relative.toLowerCase());
+        const pageLabels =
+          staged.kind === 'pdf'
+            ? (await this.inspectStagedPdf(staged))?.page_labels
+            : undefined;
+        appendAttachment(source, {
+          kind: staged.kind,
+          path: relative,
+          sha256: staged.sha256,
+          ...(name && { name }),
+          ...(pageLabels && { pageLabels }),
+        });
+        files.push({ path, staged: staged.path });
+        if (staged.kind === 'pdf') addedPdf = true;
+        break;
+      }
+    }
+    await this.commands.commit(project, draft, files, {
+      mutations: [
+        {
+          type: 'source:upserted',
+          source: structuredClone(source),
+          ...(files.length > 0 && { attachmentChanged: true }),
+        },
+      ],
+    });
+    if (addedPdf) this.options.pdfAttached(draft.data.meta.id, source.id);
+  }
+
   async saveSourceWithAttachment(
     project: OpenProject,
     draft: ProjectDraft,
@@ -276,179 +336,152 @@ export class AttachmentStore {
     input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'>,
     stagedAttachment?: StagedAttachment,
   ) {
-    const { data } = draft;
     let staged = stagedAttachment;
-    const previousAttachment = source.attachment;
     try {
       this.commands.assertWritable(project);
-      if (!staged && !input.localFilePath && !input.pdfUrl) {
-        await this.commands.commit(project, draft, [], {
-          mutations: [
-            {
-              type: 'source:upserted',
-              source: structuredClone(source),
-            },
-          ],
-        });
-        return;
-      }
-      const kind =
-        staged?.kind ??
-        (input.localFilePath
+      if (!staged && (input.localFilePath || input.pdfUrl)) {
+        const kind = input.localFilePath
           ? attachmentKindForFilePath(input.localFilePath)
-          : 'pdf');
-      if (!kind) throw new Error('Choose a local PDF, EPUB, or HTML file.');
-      const previous = await removeAttachment(project, data, source);
-      const ext = attachmentExtensionForKind(kind);
-      const referencedByOther = new Set(
-        data.sources
-          .filter((entry) => entry.id !== source.id && entry.attachment?.path)
-          .map((entry) => entry.attachment?.path as string),
-      );
-      let relative = `sources/${source.citekey}${ext}`;
-      let path = await projectPath(project.path, relative, 'sources');
-      for (let attempt = 0; ; attempt++) {
-        const occupiedOnDisk =
-          Boolean(await fileInfo(path)) && previous[0]?.path !== path;
-        if (!referencedByOther.has(relative) && !occupiedOnDisk) break;
-        relative =
-          attempt === 0
-            ? `sources/${source.citekey}-${source.id}${ext}`
-            : `sources/${source.citekey}-${source.id}-${attempt + 1}${ext}`;
-        path = await projectPath(project.path, relative, 'sources');
+          : 'pdf';
+        if (!kind) throw new Error('Choose a local PDF, EPUB, or HTML file.');
+        const pdf = this.options.pdfOptions();
+        const path = await projectPath(
+          project.path,
+          `sources/${randomUUID()}${attachmentExtensionForKind(kind)}`,
+          'sources',
+        );
+        staged = await stageAttachment(
+          path,
+          kind,
+          { ...input, title: source.title, sourceUrl: source.url },
+          pdf.fetchImpl,
+          pdf,
+        );
       }
-      const pdf = this.options.pdfOptions();
-      staged ??= await stageAttachment(
-        path,
-        kind,
-        {
-          ...input,
-          title: source.title,
-          sourceUrl: source.url,
-        },
-        pdf.fetchImpl,
-        pdf,
-      );
-      const pageLabels =
-        staged.kind === 'pdf'
-          ? (await this.inspectStagedPdf(staged))?.page_labels
-          : undefined;
-      source.attachment = {
-        kind: staged.kind,
-        path: relative,
-        sha256: staged.sha256,
-        ...(pageLabels && { pageLabels }),
-      };
-      await this.commands.commit(
+      const name = input.localFilePath
+        ? basename(input.localFilePath)
+        : undefined;
+      await this.installFiles(
         project,
         draft,
-        [
-          ...previous.filter((change) => change.path !== path),
-          { path, staged: staged.path },
-        ],
-        {
-          mutations: [
-            {
-              type: 'source:upserted',
-              source: structuredClone(source),
-              attachmentChanged: true,
-            },
-          ],
-        },
+        source,
+        staged ? [{ staged, name }] : [],
       );
     } finally {
       if (staged) await rm(staged.path, { force: true }).catch(console.warn);
     }
-    if (
-      previousAttachment &&
-      previousAttachment.sha256 !== source.attachment?.sha256
-    ) {
-      this.publications.clearCache(previousAttachment.sha256);
-    }
-    if (source.attachment?.kind === 'pdf') {
-      this.options.pdfAttached(data.meta.id, source.id);
-    }
   }
 
-  async attachFile(id: string, localFilePath: string): Promise<SourceItem> {
-    const kind = isAbsolute(localFilePath)
-      ? attachmentKindForFilePath(localFilePath)
-      : undefined;
-    if (!kind || !(await fileInfo(localFilePath))?.isFile()) {
-      throw new Error('Choose a local PDF, EPUB, or HTML file.');
-    }
-    const project = await this.commands.run(() => {
-      const active = this.commands.active();
-      this.commands.assertWritable(active);
-      findById(active.data.sources, id, 'Source');
-      return active;
+  attachFile(id: string, path: string) {
+    return this.attachFiles(id, [path]);
+  }
+
+  async attachFiles(
+    id: string,
+    paths: string[],
+    projectId?: string,
+  ): Promise<SourceItem> {
+    const { project, title, url } = await this.commands.run(() => {
+      const project = this.commands.active();
+      if (projectId && project.data.meta.id !== projectId)
+        throw new Error('The active project has changed.');
+      this.commands.assertWritable(project);
+      const { title, url } = findById(project.data.sources, id, 'Source');
+      return { project, title, url };
     });
-    const ext = attachmentExtensionForKind(kind);
-    const stagingDest = await projectPath(
-      project.path,
-      `sources/${randomUUID()}${ext}`,
-      'sources',
-    );
-    const staged = await stageAttachment(stagingDest, kind, {
-      localFilePath,
-      title: project.data.sources.find((s) => s.id === id)?.title,
-      sourceUrl: project.data.sources.find((s) => s.id === id)?.url,
-    });
-    let stagedToCommit: StagedAttachment | undefined = staged;
+    const staging = await AttachmentImportStage.create(project.path);
     try {
+      const files: Array<{ staged: StagedAttachment; name: string }> = [];
+      for (const localFilePath of new Set(paths)) {
+        const kind = isAbsolute(localFilePath)
+          ? attachmentKindForFilePath(localFilePath)
+          : undefined;
+        if (!kind || !(await fileInfo(localFilePath))?.isFile())
+          throw new Error('Choose a local PDF, EPUB, or HTML file.');
+        const staged = await staging.stage(
+          kind,
+          { localFilePath, title, sourceUrl: url },
+          randomUUID(),
+        );
+        if (kind === 'pdf') await this.inspectStagedPdf(staged);
+        files.push({ staged, name: basename(localFilePath) });
+      }
       return await this.commands.run(async () => {
         if (this.commands.current() !== project)
           throw new Error('The active project has changed.');
         this.commands.assertWritable(project);
+        const previous = findById(project.data.sources, id, 'Source');
+        if (
+          files.every(({ staged }) => sourceAttachment(previous, staged.sha256))
+        )
+          return structuredClone(previous);
         const draft = new ProjectDraft(project);
-        const { data } = draft;
-        const source = draft.update(findById(data.sources, id, 'Source'));
+        const source = draft.update(previous);
         source.updatedAt = now();
-        this.commands.bumpSourceGeneration(data.meta.id, source.id);
-        const commit = stagedToCommit;
-        stagedToCommit = undefined;
-        await this.saveSourceWithAttachment(project, draft, source, {}, commit);
+        this.commands.bumpSourceGeneration(project.data.meta.id, id);
+        await this.installFiles(project, draft, source, files);
         return structuredClone(source);
       });
     } finally {
-      if (stagedToCommit)
-        await rm(stagedToCommit.path, { force: true }).catch(() => undefined);
+      await staging.dispose();
     }
   }
 
-  detachAttachment(id: string): Promise<SourceItem> {
+  detachAttachment(id: string, hash?: string) {
+    return this.changeAttachment(id, hash, 'detach');
+  }
+
+  changeAttachment(
+    id: string,
+    hash: string | undefined,
+    action: 'primary' | 'rename' | 'detach',
+    name?: string,
+  ): Promise<SourceItem> {
     return this.commands.run(async () => {
       const project = this.commands.active();
       this.commands.assertWritable(project);
       const draft = new ProjectDraft(project);
-      const { data } = draft;
-      const source = draft.update(findById(data.sources, id, 'Source'));
-      const previous = source.attachment;
-      const files = await removeAttachment(project, data, source);
-      delete source.attachment;
+      const previous = findById(project.data.sources, id, 'Source');
+      const source = draft.update(previous);
+      const file = sourceAttachment(source, hash);
+      if (!file) throw new Error('Attachment unavailable.');
+      const others = sourceAttachments(source).filter(
+        (other) => other !== file,
+      );
+      if (action === 'rename') {
+        if (typeof name !== 'string' || !name.trim() || name.length > 255)
+          throw new Error('Enter an attachment name of up to 255 characters.');
+        file.name = name.trim();
+      } else if (action === 'primary')
+        setSourceAttachments(source, [file, ...others]);
+      else if (action === 'detach') setSourceAttachments(source, others);
+      else throw new Error('Unknown attachment operation.');
       source.updatedAt = now();
-      this.commands.bumpSourceGeneration(data.meta.id, source.id);
+      this.commands.bumpSourceGeneration(project.data.meta.id, id);
+      const files =
+        action === 'detach'
+          ? await unreferencedAttachmentFiles(project, draft.data, previous)
+          : [];
       await this.commands.commit(project, draft, files, {
         mutations: [
           {
             type: 'source:upserted',
             source: structuredClone(source),
-            attachmentChanged: true,
+            attachmentChanged: action !== 'rename',
           },
         ],
       });
-      if (previous) this.publications.clearCache(previous.sha256);
+      if (action === 'detach') this.publications.clearCache(file.sha256);
       return structuredClone(source);
     });
   }
 
-  private async ensureAttachmentReady(id: string) {
+  private async ensureAttachmentReady(id: string, hash?: string) {
     const target = await this.commands.run(() => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
-      return source.attachment
-        ? { path: project.path, attachmentPath: source.attachment.path }
-        : null;
+      const file = sourceAttachment(source, hash);
+      return file ? { path: project.path, attachmentPath: file.path } : null;
     });
     if (!target) return;
     await this.options.ensureAvailable(target.path, target.attachmentPath);
@@ -463,10 +496,13 @@ export class AttachmentStore {
         !this.commands.isWritable(project)
       )
         return;
-      const needsLabels = ({ attachment }: SourceItem) =>
-        attachment?.kind === 'pdf' &&
-        attachment.sha256 === sha256 &&
-        !isDeepStrictEqual(attachment.pageLabels, pageLabels);
+      const needsLabels = (source: SourceItem) =>
+        sourceAttachments(source).some(
+          (attachment) =>
+            attachment?.kind === 'pdf' &&
+            attachment.sha256 === sha256 &&
+            !isDeepStrictEqual(attachment.pageLabels, pageLabels),
+        );
       if (!project.data.sources.some(needsLabels)) return;
       const draft = new ProjectDraft(project);
       const { data } = draft;
@@ -474,21 +510,26 @@ export class AttachmentStore {
         .filter(needsLabels)
         .map((source) => draft.update(source));
       for (const source of updated) {
-        if (source.attachment) source.attachment.pageLabels = pageLabels;
+        const file = sourceAttachment(source, sha256);
+        if (file) file.pageLabels = pageLabels;
       }
       await this.commands.commit(project, draft);
     });
   }
 
-  async readPdf(id: string): Promise<Uint8Array | null> {
-    await this.ensureAttachmentReady(id);
+  async readPdf(
+    id: string,
+    expectedSha256?: string,
+  ): Promise<Uint8Array | null> {
+    await this.ensureAttachmentReady(id, expectedSha256);
     return this.commands.run(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
-      if (source.attachment?.kind !== 'pdf') return null;
+      const file = sourceAttachment(source, expectedSha256);
+      if (file?.kind !== 'pdf') return null;
       return new Uint8Array(
         await readFile(
-          await projectPath(project.path, source.attachment.path, 'pdfSources'),
+          await projectPath(project.path, file.path, 'pdfSources'),
         ),
       );
     });
@@ -502,7 +543,7 @@ export class AttachmentStore {
     const project = this.commands.current();
     if (!project || project.data.meta.id !== projectId) return false;
     const source = project.data.sources.find((entry) => entry.id === sourceId);
-    return source?.attachment?.sha256 === sha256;
+    return !!source && !!sourceAttachment(source, sha256);
   }
 
   private async resolveDomAttachment(
@@ -514,11 +555,11 @@ export class AttachmentStore {
     kind: 'epub' | 'snapshot';
     sha256: string;
   } | null> {
-    await this.ensureAttachmentReady(id);
+    await this.ensureAttachmentReady(id, expectedSha256);
     return this.commands.run(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
-      const attachment = source.attachment;
+      const attachment = sourceAttachment(source, expectedSha256);
       if (
         !attachment ||
         (attachment.kind !== 'epub' && attachment.kind !== 'snapshot')
@@ -543,8 +584,11 @@ export class AttachmentStore {
     });
   }
 
-  async getReaderManifest(id: string): Promise<ReaderManifest | null> {
-    const resolved = await this.resolveDomAttachment(id);
+  async getReaderManifest(
+    id: string,
+    hash?: string,
+  ): Promise<ReaderManifest | null> {
+    const resolved = await this.resolveDomAttachment(id, hash);
     if (!resolved) return null;
     try {
       const manifest = await this.publications.getManifest(
@@ -591,9 +635,10 @@ export class AttachmentStore {
     query: string,
     expectedSha256?: string,
   ): Promise<ReaderSearchHit[]> {
-    this.activeSearches.get(id)?.abort();
+    const key = `${id}:${expectedSha256 ?? ''}`;
+    this.activeSearches.get(key)?.abort();
     const controller = new AbortController();
-    this.activeSearches.set(id, controller);
+    this.activeSearches.set(key, controller);
     try {
       const resolved = await this.resolveDomAttachment(id, expectedSha256);
       if (!resolved || controller.signal.aborted) return [];
@@ -612,54 +657,54 @@ export class AttachmentStore {
       }
       return hits;
     } finally {
-      if (this.activeSearches.get(id) === controller) {
-        this.activeSearches.delete(id);
+      if (this.activeSearches.get(key) === controller) {
+        this.activeSearches.delete(key);
       }
     }
   }
 
-  async resolveAttachmentPath(sourceId: string): Promise<string> {
-    await this.ensureAttachmentReady(sourceId);
+  async resolveAttachmentPath(
+    sourceId: string,
+    hash?: string,
+  ): Promise<string> {
+    await this.ensureAttachmentReady(sourceId, hash);
     return this.commands.run(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, sourceId, 'Source');
-      if (!source.attachment)
-        throw new Error('No file attached to this source.');
-      const absolute = await projectPath(
-        project.path,
-        source.attachment.path,
-        'sources',
-      );
+      const file = sourceAttachment(source, hash);
+      if (!file) throw new Error('No file attached to this source.');
+      const absolute = await projectPath(project.path, file.path, 'sources');
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error('The attached file could not be found.');
       return absolute;
     });
   }
 
-  async prepareExternalAttachmentPath(sourceId: string): Promise<string> {
-    await this.ensureAttachmentReady(sourceId);
+  async prepareExternalAttachmentPath(
+    sourceId: string,
+    hash?: string,
+  ): Promise<string> {
+    await this.ensureAttachmentReady(sourceId, hash);
     const target = await this.commands.run(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, sourceId, 'Source');
-      if (!source.attachment)
-        throw new Error('No file attached to this source.');
-      const absolute = await projectPath(
-        project.path,
-        source.attachment.path,
-        'sources',
-      );
+      const file = sourceAttachment(source, hash);
+      if (!file) throw new Error('No file attached to this source.');
+      const absolute = await projectPath(project.path, file.path, 'sources');
       if (!(await fileInfo(absolute))?.isFile())
         throw new Error('The attached file could not be found.');
-      return { absolute, kind: source.attachment.kind };
+      return { absolute, kind: file.kind };
     });
     if (target.kind !== 'snapshot') return target.absolute;
     // Always open a freshly sanitized copy externally so synced/modified HTML cannot run scripts.
     const raw = await readBoundedSnapshotBytes(target.absolute);
     const sanitized = validateAndSanitizeSnapshotBytes(raw);
-    const hash = createHash('sha256').update(sanitized.bytes).digest('hex');
+    const snapshotHash = createHash('sha256')
+      .update(sanitized.bytes)
+      .digest('hex');
     const dir = join(this.options.registryDir(), 'external-snapshots');
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const safePath = join(dir, `${hash}.html`);
+    const safePath = join(dir, `${snapshotHash}.html`);
     const temporary = sibling(safePath, '.html');
     try {
       await writeFile(temporary, sanitized.bytes, { flag: 'wx', mode: 0o600 });

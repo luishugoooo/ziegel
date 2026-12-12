@@ -6,6 +6,7 @@ import {
   isValidSourceHighlight,
   type ProjectData,
   type SourceItem,
+  sourceAttachments,
 } from '@ziegel/shared';
 import {
   isLogicalName,
@@ -50,6 +51,10 @@ export function isSyncSource(source: SourceItem) {
       ) &&
       (source.attachment === undefined ||
         isValidSourceAttachment(source.attachment)) &&
+      (source.additionalAttachments === undefined ||
+        (!!source.attachment &&
+          Array.isArray(source.additionalAttachments) &&
+          source.additionalAttachments.every(isValidSourceAttachment))) &&
       [
         'year',
         'venue',
@@ -212,6 +217,21 @@ export class ManifestEditor {
 
   sourceAttachment(source: SourceItem, previous?: SourceItem) {
     const data = this.meta.sources.ensureMergeableMap(source.id);
+    const oldFiles = previous ? sourceAttachments(previous) : [];
+    const newFiles = sourceAttachments(source);
+    for (const file of oldFiles) {
+      if (newFiles.some((next) => next.path === file.path)) continue;
+      const node = this.get(file.path);
+      if (node?.kind === 'blob') this.meta.setAttachment(source.id, node.docId);
+    }
+    for (const file of newFiles) {
+      const node = this.get(file.path);
+      if (
+        node?.kind === 'blob' &&
+        !oldFiles.some((old) => isDeepStrictEqual(old, file))
+      )
+        this.meta.setAttachment(source.id, node.docId, file);
+    }
     const path = source.attachment?.path;
     const entry = path ? this.get(path) : undefined;
     const docId = entry?.kind === 'blob' ? entry.docId : undefined;
@@ -334,7 +354,15 @@ export function diffSource(
     ...before
   } = previous ?? {};
   for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
-    if (key === 'attachmentDocId' || key === 'attachment') continue;
+    if (
+      [
+        'attachmentDocId',
+        'attachmentDocs',
+        'attachment',
+        'additionalAttachments',
+      ].includes(key)
+    )
+      continue;
     const old = Object.hasOwn(before, key)
       ? Reflect.get(before, key)
       : undefined;

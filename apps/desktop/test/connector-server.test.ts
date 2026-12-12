@@ -280,6 +280,55 @@ test('validates binary uploads and consumes each verified upload exactly once', 
   expect(rejected.error).toContain('already used');
 });
 
+test('saves a PDF and its page snapshot to one source and deduplicates retries', async () => {
+  await manager.createProject(root, 'Research');
+  const pageUrl = 'https://example.org/article';
+  const source = {
+    title: 'Paper and appendix',
+    url: pageUrl,
+    type: 'webpage' as const,
+  };
+  const pdf = await (await upload(blankPdfBytes())).json();
+  const first = await (
+    await importFromConnector({
+      source,
+      pageUrl,
+      attachmentKind: 'pdf',
+      attachmentUploadId: pdf.uploadId,
+    })
+  ).json();
+  expect(first.attachedKind).toBe('pdf');
+  for (const status of ['upgraded', 'duplicate']) {
+    const snapshot = await (
+      await upload(
+        '<html><body>Supplementary material</body></html>',
+        'text/html',
+        'snapshot',
+      )
+    ).json();
+    const saved = await (
+      await importFromConnector({
+        source,
+        pageUrl,
+        targetSourceId: first.source.id,
+        attachmentKind: 'snapshot',
+        attachmentUploadId: snapshot.uploadId,
+      })
+    ).json();
+    expect(saved).toMatchObject({
+      status,
+      attachedKind: 'snapshot',
+      source: {
+        id: first.source.id,
+        attachment: first.source.attachment,
+        additionalAttachments: [{ kind: 'snapshot' }],
+      },
+    });
+    expect(saved.source.additionalAttachments).toHaveLength(1);
+  }
+  expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+});
+
 test('uploads, sanitizes, and attaches webpage snapshots via connector without PDF discovery', async () => {
   await manager.createProject(root, 'Research');
   const html =

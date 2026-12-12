@@ -94,6 +94,7 @@ export class PageLinkWidget extends WidgetType {
           link.page,
           link.highlightId,
           event.metaKey || event.ctrlKey,
+          link.attachmentSha256,
         );
     });
     return button;
@@ -421,7 +422,13 @@ export const noteLinksAndCitations = [
         const link = parseZiegelUrl(ziegelEl.dataset.ziegel);
         if (link) {
           event.preventDefault();
-          context.jump(link.sourceId, link.page, link.highlightId, false);
+          context.jump(
+            link.sourceId,
+            link.page,
+            link.highlightId,
+            false,
+            link.attachmentSha256,
+          );
           return true;
         }
       }

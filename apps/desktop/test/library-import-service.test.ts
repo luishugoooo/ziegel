@@ -26,6 +26,11 @@ async function createZoteroFixture(root: string): Promise<{
   const zoteroDir = join(root, 'Zotero');
   const linkedDir = join(root, 'LinkedPdfs');
   await mkdir(join(zoteroDir, 'storage/ATT100'), { recursive: true });
+  await mkdir(join(zoteroDir, 'storage/ATT103'), { recursive: true });
+  await writeFile(
+    join(zoteroDir, 'storage/ATT103/appendix.html'),
+    '<html><body><main><p>Appendix notes about the machine.</p></main></body></html>',
+  );
   await mkdir(join(zoteroDir, 'storage/ATT101'), { recursive: true });
   await mkdir(join(linkedDir, 'lab'), { recursive: true });
 
@@ -77,6 +82,8 @@ async function createZoteroFixture(root: string): Promise<{
       (200, 3, '2024-01-10 08:00:00', '2024-01-10 08:00:00', 1, 'ATT100'),
       (201, 3, '2024-01-11 08:00:00', '2024-01-11 08:00:00', 1, 'ATT101'),
       (202, 3, '2024-01-12 08:00:00', '2024-01-12 08:00:00', 2, 'ATT102'),
+      (203, 3, '2024-01-11 08:00:00', '2024-01-11 08:00:00', 1, 'ATT103'),
+      (303, 5, '2024-01-11 09:00:00', '2024-01-11 09:00:00', 1, 'AN303'),
       (300, 5, '2024-01-10 09:00:00', '2024-01-10 09:00:00', 1, 'AN300'),
       (301, 5, '2024-01-10 09:05:00', '2024-01-10 09:05:00', 1, 'AN301'),
       (302, 5, '2024-01-11 09:00:00', '2024-01-11 09:00:00', 1, 'AN302'),
@@ -106,6 +113,7 @@ async function createZoteroFixture(root: string): Promise<{
 
     INSERT INTO itemAttachments VALUES
       (200, 100, 0, 'application/pdf', 'storage:paper1.pdf'),
+      (203, 100, 1, 'text/html','storage:appendix.html'),
       (201, 101, 1, 'text/html', 'storage:snap.html'),
       (202, 102, 2, 'application/pdf', 'attachments:lab/group.pdf');
 
@@ -114,6 +122,7 @@ async function createZoteroFixture(root: string): Promise<{
        '{"pageIndex":0,"rects":[[60,600,300,700]]}'),
       (301, 200, 4, NULL, '', '', '#ff6666', '1', '00001|00002',
        '{"pageIndex":0,"paths":[[60,400,180,500]],"width":3}'),
+      (303, 203, 1, NULL,'Appendix notes about the machine.', 'Supplementary comment','#5fb236',NULL,'00001|00001','{}'),
       (302, 201, 1, NULL, 'key sentence inside the webpage snapshot', 'Worth revisiting', '#5fb236', NULL, '00001|00001',
        '{}');
 
@@ -151,8 +160,8 @@ describe('LibraryImportService', () => {
       expect(perLib.projects).toHaveLength(2);
       expect(perLib.totals.projectsCreated).toBe(2);
       expect(perLib.totals.importedSources).toBe(3);
-      expect(perLib.totals.attachmentsImported).toBe(3);
-      expect(perLib.totals.highlightsImported).toBe(3); // PDF rect + PDF ink + snapshot highlight
+      expect(perLib.totals.attachmentsImported).toBe(4);
+      expect(perLib.totals.highlightsImported).toBe(4); // PDF rect + ink + two snapshot highlights
       expect(perLib.totals.notesImported).toBe(2);
       expect(events.some((e) => e.stage === 'done')).toBe(true);
 
@@ -169,7 +178,12 @@ describe('LibraryImportService', () => {
       );
       expect(engine).toBeDefined();
       expect(engine?.attachment?.path).toBe('sources/lovelace_1843.pdf');
-      expect(engine?.highlights).toHaveLength(2);
+      expect(engine?.highlights).toHaveLength(3);
+      expect(engine?.additionalAttachments).toHaveLength(1);
+      expect(
+        engine?.highlights.find((hl) => hl.anchor.kind === 'snapshot')
+          ?.attachmentSha256,
+      ).toBe(engine?.additionalAttachments?.[0].sha256);
       const imported = active?.notes.find((note) =>
         note.path.toLowerCase().includes('bernoulli'),
       );
@@ -216,7 +230,8 @@ describe('LibraryImportService', () => {
         (s) => s.citekey === 'lovelace:1843',
       );
       expect(mergedEngine?.tags).toContain('auto-noise');
-      expect(mergedEngine?.highlights).toHaveLength(2); // no duplicate highlights!
+      expect(mergedEngine?.additionalAttachments).toHaveLength(1);
+      expect(mergedEngine?.highlights).toHaveLength(3); // no duplicate highlights!
       expect(await pm.readNote(imported.path)).toBe(userEditedNote);
       expect(afterMerge?.notes).toHaveLength(2);
 

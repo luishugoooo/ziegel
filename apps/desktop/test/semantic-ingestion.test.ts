@@ -971,3 +971,45 @@ test.each([
     ).toEqual(['ii']);
   },
 );
+
+test('supplemental PDFs have independent search hits and leave the citation graph on the primary', async () => {
+  const { projects, semantic, nosco } = await setup();
+  const source = await projects.addSource({
+    title: 'Paper',
+    localFilePath: pdf,
+  });
+  await Promise.all(attached);
+  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
+  const file = join(dir, 'extra.pdf');
+  await writeFile(file, '%PDF-1.7\nAdditional content');
+  nosco.fulltext = noscoDocument(1, {
+    body: [
+      {
+        title: 'Appendix',
+        elements: [
+          { Paragraph: { text: 'Photosynthesis experiment details' } },
+        ],
+      },
+    ],
+  });
+  const result = await projects.attachFile(source.id, file);
+  await Promise.all(attached);
+  const extra = result.additionalAttachments?.[0];
+  if (!extra) throw new Error('Missing supplement');
+  expect(await semantic.search('Photosynthesis', ['body'])).toMatchObject([
+    {
+      sourceId: source.id,
+      attachmentSha256: extra.sha256,
+      title: 'Paper · extra.pdf',
+    },
+  ]);
+  expect((await semantic.getIndex(source.id, extra.sha256))?.sha256).toBe(
+    extra.sha256,
+  );
+  expect(await semantic.search('Ziegel', ['body'])).toHaveLength(1);
+  expect(
+    (await semantic.getCitationGraph()).referencesBySource[source.id],
+  ).toHaveLength(1);
+  await projects.detachAttachment(source.id, extra.sha256);
+  expect(await semantic.search('Photosynthesis', ['body'])).toEqual([]);
+});

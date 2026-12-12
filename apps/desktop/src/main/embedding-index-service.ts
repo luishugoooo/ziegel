@@ -19,6 +19,7 @@ import type {
   SemanticVectorSearchHit,
   SemanticVectorSearchRequest,
 } from '../shared/ipc';
+import { searchDocuments, searchLocation } from './attachment-search';
 import {
   commitSourceEmbedding,
   computeEmbeddingFingerprint,
@@ -523,10 +524,13 @@ export class EmbeddingIndexService {
   onPdfIndexUpdated(projectId: string, sourceId: string): void {
     const session = this.session;
     const project = session.project;
-    if (project?.projectId !== projectId || !project.sources.has(sourceId))
-      return;
-    this.invalidateSource(session, project, sourceId);
-    session.queue.set(sourceId, null);
+    if (project?.projectId !== projectId) return;
+    const owner = project.sources.get(sourceId);
+    if (!owner) return;
+    for (const doc of searchDocuments(owner)) {
+      this.invalidateSource(session, project, doc.id);
+      session.queue.set(doc.id, null);
+    }
     this.kickDrain(session);
   }
 
@@ -599,7 +603,9 @@ export class EmbeddingIndexService {
     return {
       projectId,
       path,
-      sources: new Map(sources.map((source) => [source.id, source])),
+      sources: new Map(
+        sources.flatMap(searchDocuments).map((source) => [source.id, source]),
+      ),
       sourceRevisions: new Map(),
       passageCounts: new Map(),
     };
@@ -651,7 +657,20 @@ export class EmbeddingIndexService {
       return;
     }
     if (!project || project.projectId !== event.projectId) return;
+    const removed = new Set(event.deletedSourceIds ?? []);
     for (const id of event.deletedSourceIds ?? []) {
+      const previous = project.sources.get(id);
+      if (previous)
+        for (const doc of searchDocuments(previous)) removed.add(doc.id);
+    }
+    for (const source of event.upsertedSources ?? []) {
+      const previous = project.sources.get(source.id);
+      if (!previous) continue;
+      const next = new Set(searchDocuments(source).map((file) => file.id));
+      for (const doc of searchDocuments(previous))
+        if (!next.has(doc.id)) removed.add(doc.id);
+    }
+    for (const id of removed) {
       project.sources.delete(id);
       this.invalidateSource(session, project, id);
       session.queue.delete(id);
@@ -661,7 +680,7 @@ export class EmbeddingIndexService {
       session.pruneAfterDrain = true;
     }
     if (!event.upsertedSources?.length) return;
-    for (const source of event.upsertedSources) {
+    for (const source of event.upsertedSources.flatMap(searchDocuments)) {
       const before = project.sources.get(source.id);
       project.sources.set(source.id, source);
       const beforePdf =
@@ -1079,7 +1098,8 @@ export class EmbeddingIndexService {
           snippet: hit.snippet,
           score: hit.score,
           lexicalIds: hit.lexicalIds,
-        }));
+        }))
+        .map(searchLocation);
     } catch {
       // Graceful degradation: aborted, superseded, or crashed runtime never throws out.
       return [];

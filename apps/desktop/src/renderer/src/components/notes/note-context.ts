@@ -22,6 +22,7 @@ export interface NoteContext {
     page: number | undefined,
     highlightId?: string,
     inCurrentPane?: boolean,
+    attachmentSha256?: string,
   ) => void;
   openReader: (sourceId: string, inCurrentPane?: boolean) => void;
   openExternal: (url: string) => void;

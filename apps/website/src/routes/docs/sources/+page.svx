@@ -8,7 +8,15 @@ Choose *Import files…* for PDFs, EPUBs or saved web pages. Ziegel can read bib
 
 ## A reference
 
-Choose *Add by identifier…*. Paste a DOI, arXiv ID, ISBN, URL or even a formatted citation. Click *Look up*, check the match and choose *Add source*. If you get the PDF later, open the source details and choose *Attach file…*.
+Choose *Add by identifier…*. Paste a DOI, arXiv ID, ISBN, URL or even a formatted citation. Click *Look up*, check the match and choose *Add source*. If you get the PDF later, open the source details and choose *Attach files…*.
+
+## Several files for one reference
+
+To keep a paper and its appendix together, drop both files onto the same source or choose *Attach files…* in its details. They share one citation key. The first file is primary and opens when you follow a citation.
+
+Use the menu beside a file to choose *Set as primary*, *Open in split pane* or *Copy attachment link*. You can also switch files from the reader toolbar. Each file keeps its own reading position and highlights.
+
+A highlight link opens the original file even after you change the primary. If you detach that file, you can restore those links by attaching the exact same file again.
 
 ## A whole reading list
 

@@ -146,8 +146,43 @@ function toBulkSourceInput(
         comment: ann.comment?.trim() || undefined,
       }))
       .filter((q) => Boolean(q.text || q.comment));
+  const additionalFiles: BulkImportSourceInput['additionalFiles'] = (
+    item.additionalAttachments ?? []
+  ).map((file) => {
+    if (!file.localPath) throw new Error('Zotero attachment has no file path.');
+    const annotations = item.secondaryAnnotations.filter(
+      (ann) => ann.attachmentItemId === file.itemId,
+    );
+    return {
+      attachment: {
+        kind: file.kind,
+        localFilePath: file.localPath,
+        sourceUrl: file.sourceUrl,
+        name: file.title,
+      },
+      primaryAnnotationFallbacks: includeHighlights
+        ? toFallbackQuotes(annotations)
+        : [],
+      resolveHighlights:
+        includeHighlights && annotations.length
+          ? (ctx) =>
+              convertZoteroAnnotations({
+                ...ctx,
+                attachmentPath: ctx.stagedPath,
+                annotations,
+              })
+          : undefined,
+    };
+  });
   const secondaryQuotes = includeHighlights
-    ? toFallbackQuotes(item.secondaryAnnotations)
+    ? toFallbackQuotes(
+        item.secondaryAnnotations.filter(
+          (ann) =>
+            !item.additionalAttachments?.some(
+              (file) => file.itemId === ann.attachmentItemId,
+            ),
+        ),
+      )
     : [];
   const primaryFallbacks = includeHighlights
     ? toFallbackQuotes(item.annotations)
@@ -155,6 +190,7 @@ function toBulkSourceInput(
 
   return {
     fields: item.source,
+    additionalFiles,
     originKey: `zotero-item:${item.libraryId}:${item.key}`,
     citekey: item.source.citekey,
     createdAt: item.createdAt,
@@ -163,6 +199,7 @@ function toBulkSourceInput(
       ? {
           attachment: {
             kind: item.attachment.kind,
+            name: item.attachment.title,
             localFilePath: item.attachment.localPath,
             sourceUrl: item.attachment.sourceUrl ?? item.source.url,
           },
@@ -876,9 +913,10 @@ export class LibraryImportService {
         }
 
         if (createdProject) totals.projectsCreated++;
-        totals.missingAttachments += batch.items.filter(
-          (i) => i.missingAttachment,
-        ).length;
+        totals.missingAttachments += batch.items.reduce(
+          (total, item) => total + item.missingAttachmentCount,
+          0,
+        );
         completed += batch.items.length + batch.standaloneNotes.length;
         committedProjects.push({
           id: result.projectId,

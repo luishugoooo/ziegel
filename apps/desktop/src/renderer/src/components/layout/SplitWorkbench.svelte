@@ -27,7 +27,7 @@
     renderLibrary,
     renderGraph,
   }: {
-    renderReader: Snippet<[string, string]>;
+    renderReader: Snippet<[string, string,string|undefined]>;
     renderNote: Snippet<[string, string]>;
     renderTypst: Snippet<[string, string]>;
     renderTypstPreview: Snippet<[string]>;
@@ -281,7 +281,7 @@
       >
         {#if tab.kind === 'reader'}
           {@const sourceId = tab.sourceId}
-          {@render renderReader(sourceId, tab.instanceId)}
+          {@render renderReader(sourceId, tab.instanceId,tab.attachmentSha256)}
         {:else if tab.kind === 'note'}
           {@const notePath = tab.notePath}
           {@render renderNote(notePath, tab.instanceId)}

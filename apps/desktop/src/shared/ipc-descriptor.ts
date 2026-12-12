@@ -94,6 +94,8 @@ export const ipcDescriptor = {
       importFilePaths: 'ziegel:sources:importFilePaths',
       consolidate: 'ziegel:sources:consolidate',
       attachFile: 'ziegel:sources:attachFile',
+      changeAttachment: 'ziegel:sources:changeAttachment',
+      attachPaths: 'ziegel:sources:attachPaths',
       detachAttachment: 'ziegel:sources:detachAttachment',
       readPdf: 'ziegel:sources:readPdf',
       getReaderManifest: 'ziegel:sources:getReaderManifest',
