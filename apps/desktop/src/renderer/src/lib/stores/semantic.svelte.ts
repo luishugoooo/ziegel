@@ -66,6 +66,16 @@ export class SemanticStore {
     return this.noscoFullStatus === 'available';
   }
 
+  pageLabels(source: SourceItem) {
+    const { attachment } = source;
+    if (attachment?.kind !== 'pdf') return;
+    const index = this.semanticIndices[source.id];
+    return (
+      attachment.pageLabels ??
+      (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined)
+    );
+  }
+
   ensureSemanticIndex(sourceId: string) {
     if (Object.hasOwn(this.semanticIndices, sourceId)) return;
     if (this.indexRequests.has(sourceId))

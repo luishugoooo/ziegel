@@ -1,8 +1,8 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import { canEmbedHighlight } from '@ziegel/shared';
-  import { BookPlus, Copy, MessageSquare, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
-  import type { Snippet } from 'svelte';
+  import { BookPlus, Copy, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
+  import { type Snippet, tick } from 'svelte';
   import { annotationParts } from '../notes/comment-references';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { dragHighlight } from '../notes/highlight-transfer';
@@ -28,10 +28,23 @@
 
   const uses = $derived(highlight && workbench.project.highlightUses.get(highlight.id));
 
+  let editOffset: number | undefined;
+
+  function editAt(event: MouseEvent) {
+    if (controller.busy || (event.target instanceof Element && event.target.closest('button'))) return;
+    const caret = document.caretPositionFromPoint(event.clientX, event.clientY);
+    const span = caret?.offsetNode.parentElement?.closest<HTMLElement>('[data-comment-offset]');
+    if (caret && span) editOffset = Number(span.dataset.commentOffset) + caret.offset;
+    controller.editComment();
+  }
+
   function focusComment(node: HTMLTextAreaElement) {
     const completion = commentLinkCompletion(node, () => workbench.project.noteLinkOptions, () => workbench.project.citationSources);
     node.after(completion.list);
     node.focus();
+    const offset = editOffset;
+    editOffset = undefined;
+    if (offset !== undefined) void tick().then(() => node.setSelectionRange(offset, offset));
     return { destroy: () => completion.list.remove() };
   }
 </script>
@@ -85,13 +98,13 @@
           </button>
         {/each}
         <span class="mx-0.5 h-4 w-px bg-border"></span>
+        {#if !highlight?.annotation?.trim()}
+          <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
+        {/if}
         {#if highlight?.author?.name}
           <span class="max-w-28 truncate px-1 text-2xs text-muted-foreground" title={highlight.author.name}>{highlight.author.name}</span>
         {/if}
         {@render actions?.()}
-        {#if !highlight}
-          <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
-        {/if}
         {#if highlight && embeddable}
           <button type="button" class={icon} title="Copy highlight or drag to a note" aria-label="Copy highlight" draggable="true"
             ondragstart={(event) => dragHighlight(event, highlight)}
@@ -99,17 +112,28 @@
         {:else if !highlight}
           <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(popup?.selection?.text ?? '')}><Copy size={14} /></button>
         {/if}
-        <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
+        <button type="button" class={icon} title="Copy APA citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
         {#if highlight}
-          <button type="button" class={icon} title="Edit comment" aria-label="Edit comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquare size={14} /></button>
           {#if embeddable}
             <button type="button" class={icon} title="Add to note…" aria-label="Add to note…" onclick={() => { modals.addHighlightToNote(highlight); controller.dismiss(); }}><BookPlus size={14} /></button>
           {/if}
           <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={controller.busy} onclick={() => void controller.remove()}><Trash2 size={14} /></button>
         {/if}
       </div>
-      {#if highlight?.annotation}
-        <div class="mt-1 max-h-32 max-w-72 overflow-auto border-t px-1 pt-1 text-xs whitespace-pre-wrap text-muted-foreground">
+      {#if highlight?.annotation?.trim()}
+        <div
+          role="textbox"
+          aria-label="Edit comment"
+          aria-readonly="true"
+          tabindex="0"
+          class="mt-1 max-h-32 max-w-72 cursor-text overflow-auto border-t px-1 pt-1 text-xs whitespace-pre-wrap text-muted-foreground hover:text-foreground"
+          onclick={editAt}
+          onkeydown={(event) => {
+            if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            controller.editComment();
+          }}
+        >
           {#each annotationParts(highlight.annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey) as part, index (index)}{#if part.note?.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
             if (part.note?.path) workbench.layout.openTab({kind: 'note', notePath: part.note.path}, {target: 'sibling'});
             controller.dismiss();
@@ -117,7 +141,7 @@
             const source = part.source && workbench.project.sourcesById.get(part.source.id);
             if (source) workbench.sources.openSource(source, {target: event.metaKey || event.ctrlKey ? 'focused' : 'sibling'});
             controller.dismiss();
-          }}>{part.text}</button>{:else}{part.text}{/if}{/each}
+          }}>{part.text}</button>{:else}<span data-comment-offset={part.from}>{part.text}</span>{/if}{/each}
         </div>
       {/if}
       {#if highlight && uses?.size}

@@ -213,8 +213,11 @@ export function highlightUses(notes: readonly NoteSummary[]) {
   return uses;
 }
 
-export function annotationLinks(text: string) {
-  return findNoteLinks(text).filter(({ from }) => text[from - 1] !== '!');
+export function annotationLinks(
+  text: string,
+  tree?: ReturnType<typeof noteMarkdown.language.parser.parse>,
+) {
+  return findNoteLinks(text, tree).filter(({ from }) => text[from - 1] !== '!');
 }
 
 export function annotationBacklinks(

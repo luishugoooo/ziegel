@@ -1,4 +1,4 @@
-import type { CitationForm } from '../citations/apa';
+import { type CitationForm, pageLocator } from '../citations/apa';
 
 export function escapeTypst(text: string) {
   return text
@@ -10,13 +10,10 @@ export function escapeTypst(text: string) {
 }
 
 function formatTypstLocator(page?: string, endPage?: string) {
-  const start = page?.trim();
-  if (!start) return undefined;
-  const end = endPage?.trim();
-  if (end && end !== start) {
-    return `pp. ${escapeTypst(start)}–${escapeTypst(end)}`;
-  }
-  return `p. ${escapeTypst(start)}`;
+  return pageLocator(
+    page && escapeTypst(page.trim()),
+    endPage && escapeTypst(endPage.trim()),
+  );
 }
 
 export function formatTypstCitation(
@@ -45,8 +42,4 @@ export function formatTypstCodeCitation(
   if (form === 'intext') args.push('form: "prose"');
   if (locator) args.push(`supplement: [${locator}]`);
   return `cite(${args.join(', ')})`;
-}
-
-export function formatPageCitation(citekey: string, page?: string) {
-  return formatTypstCitation(citekey, 'parenthetical', page);
 }

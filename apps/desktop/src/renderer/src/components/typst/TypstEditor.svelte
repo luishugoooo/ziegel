@@ -55,6 +55,7 @@
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
   import CitationMenu from '../citations/CitationMenu.svelte';
+  import { resolveLocatorPage } from '../citations/apa';
   import CiteFromNote from '../citations/CiteFromNote.svelte';
   import type { CitationForm } from '../citations/apa';
   import {
@@ -244,23 +245,31 @@
       });
     }
 
-    function onDefinition(result: TypstDefinitionTarget, citationClick?: { page?: number }) {
+    function citationSource(key: string) {
+      return workbench.project.sourcesByCitekey.get(key) ?? sources.find((entry) => entry.citekey === key);
+    }
+
+    async function openCitation(key: string, locator: string) {
+      const source = citationSource(key);
+      if (source?.attachment?.kind !== 'pdf' || !source.attachment.path) return false;
+      if (!source.attachment.pageLabels) await workbench.semantic.ensureSemanticIndex(source.id);
+      if (!active || !isCurrentProject() || citationSource(key)?.attachment?.sha256 !== source.attachment.sha256) return false;
+      const page = resolveLocatorPage(locator, workbench.semantic.pageLabels(source));
+      if (page === undefined) return false;
+      workbench.jumpToLocation(source.id, { page }, { target: 'focused' });
+      return true;
+    }
+
+    function onDefinition(result: TypstDefinitionTarget, clicked: boolean) {
       if (!active || !isCurrentProject()) return;
       if (result.kind === 'typst' && result.path) {
         if (result.path === path) jump(result.line, result.column);
         else workbench.typst.jumpToTypst(result.path, result.line, result.column);
       } else if (result.kind === 'bib') {
-        const source = result.citekey
-          ? (workbench.project.sourcesByCitekey.get(result.citekey) ??
-            sources.find((entry) => entry.citekey === result.citekey))
-          : undefined;
+        const source = result.citekey ? citationSource(result.citekey) : undefined;
         if (!source) return;
-        if (citationClick && source.attachment?.path) {
-          if (citationClick.page !== undefined) {
-            workbench.jumpToLocation(source.id, { page: citationClick.page }, { target: 'focused' });
-          } else {
-            workbench.sources.openSource(source);
-          }
+        if (clicked && source.attachment?.path) {
+          workbench.sources.openSource(source);
         } else {
           workbench.layout.openTab({ kind: 'source', sourceId: source.id });
         }
@@ -365,7 +374,7 @@
           writingExtensions('typst'),
           preventEditorTabEscape,
           collabCompartment.of([]),
-          typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), onDefinition }),
+          typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
             position?.save();

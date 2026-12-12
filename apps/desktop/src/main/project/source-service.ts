@@ -16,6 +16,7 @@ import {
   type SourceItem,
   WorkMatcherIndex,
 } from '@ziegel/shared';
+import { rewriteAnnotation } from '../../shared/annotation-references';
 import type {
   HighlightIdentity,
   HighlightInput,
@@ -549,6 +550,25 @@ export class SourceService {
         target.citekey,
       );
       draft.delete(duplicateId);
+      const sources = new Map(
+        project.data.sources.map((source) => [source.citekey, source]),
+      );
+      for (const source of draft.data.sources) {
+        for (const [index, highlight] of source.highlights.entries()) {
+          if (!highlight.annotation?.includes(`@${duplicate.citekey}`))
+            continue;
+          const annotation = rewriteAnnotation(highlight.annotation, sources, {
+            kind: 'merge',
+            from: duplicate.citekey,
+            to: target.citekey,
+          });
+          if (annotation === highlight.annotation) continue;
+          const edited = draft.update(source);
+          edited.updatedAt = now();
+          edited.highlights[index].annotation = annotation;
+          edited.highlights[index].updatedAt = edited.updatedAt;
+        }
+      }
       const noteFileChanges = await Promise.all(
         notes.map(async (note) => ({
           path: await projectPath(project.path, note.path, 'notes'),

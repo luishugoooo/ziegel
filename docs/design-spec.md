@@ -315,8 +315,8 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
   - Layout: `h-8 p-1 flex items-center gap-0.5 rounded-lg`.
   - Contents: `[● ● ● ●] │ [message-square-plus] [copy] [quote]`. That is: 4 swatch buttons `size-6` (dot 14px), a separator `w-px h-4 bg-border mx-0.5`, then *Comment*, *Copy*, and *Copy citation*.
   - Keys: `1`–`4` highlight, `C` comment, `Esc` dismiss. If *Highlight on select* is on, the highlight is created immediately in the current color and the popover opens in the "existing highlight" state.
-  - **Comment composer:** the popover grows to `w-72`. It contains a borderless `textarea` (`text-sm`, 2–8 rows auto-grow, placeholder "Add a comment…") and a single footer line `text-2xs text-muted-foreground`: "↵ save · ⇧↵ newline · esc". It saves on blur too. Typing `[[` offers the same note suggestions as a highlight in a note. Enter accepts an open suggestion before saving the comment.
-  - **Existing highlight** (on click): `[● ● ● ●] │ [message-square] [book-plus "Add to note…"] [trash-2]`. The current color is outlined. The comment appears below the actions with clickable note links. **Used in N notes** lists each live embed, grouping repeated uses by note and jumping to the selected occurrence in the sibling pane.
+  - **Comment composer** grows to `w-72`. A borderless textarea offers flat note links with `[[` and source citations with `@`. Enter accepts an open suggestion before saving. Shift+Enter adds a line, Esc cancels and leaving the field saves.
+  - **Existing highlight** outlines the selected color. Show **Comment** first after the swatches only when the comment is empty. Click existing comment text to edit it in place. Note and source links remain clickable. **Copy citation** copies plain APA in-text citations such as `Smith (2021, pp. 12–14)` using the PDF page labels when available. **Used in N notes** lists each live embed, grouping repeated uses by note and jumping to the selected occurrence in the sibling pane.
   - **Add to note…** searches all notes by title, collection, or path. Pick a note to append a live embed or create a new note. Figure capture uses the same picker to insert the image, caption, and page link.
   - Drag an annotation row or the popover's **Copy highlight** button to a note to embed it. Copying an existing highlight puts a live reference and a portable Markdown block on the clipboard. Copying an ordinary reader selection still copies text.
 - **Jump-to pulse:** see §2.2.
@@ -340,7 +340,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   ┃ Comment from the PDF annotation (editable, syncs back).
   ```
 
-  - In any project note the quote uses the body typeface, a 2px highlight-colored rule and a light tint. The page link includes author and year, falling back to the title for an unnamed author. Show the comment below it in muted sans text. Show options and Add/Edit comment on hover or keyboard focus. Changes to color or comment sync to the reader and every embed. Prose outside the block belongs to that note.
+  - Set embedded highlights slightly smaller than body prose in the same typeface, with a 2px highlight-colored rule. The inline page link includes author and year, falling back to the title for an unnamed author. Show comments below in muted sans text. Click to write or edit a comment directly. Reveal options and the empty comment placeholder on hover or keyboard focus. Changes to color or comment sync to the reader and every embed. Prose outside the block belongs to that note.
   - Copying live blocks preserves references when pasted into another note with those highlights available. Other applications receive ordinary Markdown. A pasted or dropped embed occupies its own line.
   - A note's **Backlinks** includes annotations linking to it, once per highlight. Show a short passage, source and location, and the comment. Click the passage to jump to the reader or use **Embed** to insert it in the note.
   - The options menu contains color swatches, **Copy highlight**, **Unlink highlight** (convert to ordinary Markdown), **Remove embed**, and **Delete highlight everywhere**.
@@ -397,6 +397,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   | `// comments` | `--syn-comment` | italic |
   | punctuation | `--syn-punct` | |
 
+- `Ctrl/Cmd+click` on a citation key or its page supplement opens the attached PDF at the first cited page. Resolve printed page labels before using physical page numbers.
 - **Diagnostics bar** (bottom of the editor pane): `h-6 px-2 border-t flex items-center gap-3 text-2xs text-muted-foreground tabular-nums chrome`.
   - Left side, one of three states:
     - OK: `check` 12px `text-ziegel-success` and "Compiled · 84 ms".
@@ -424,7 +425,7 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   - Footer: clickable action buttons with keycap hints — **Cite** (`Enter`), **In-text** (`Shift+Enter`), and **Highlights** in Markdown or **From note** in Typst (`Tab`). In Typst, **Cite** inserts `@smith2021` and **In-text** inserts `#cite(<smith2021>, form: "prose")`; in Markdown notes, **Cite** inserts `[@smith2021]` (`(Smith, 2021)`) and **In-text** inserts `@smith2021` (`Smith (2021)`).
 - **Insert highlight** in Markdown and **Cite from note** in Typst open from the toolbar, `Ctrl Shift H` (`⌘ Shift H` on macOS), or `Tab` on a citation autocomplete row.
   - Use a popover up to 420 px wide. The single-line header shows the menu title or current source or note. Only Typst shows the Highlights / Notes control. Show a back button when viewing a single source or an open note. Dismiss with `Esc` or a click outside.
-  - Focus the filter on open. Use the placeholder "Filter highlights…", "Filter notes…", or "Filter excerpts…" for the current view. Highlight search also matches section names.
+  - Focus the filter on open. Use the placeholder "Filter highlights…", "Filter notes…", or "Filter excerpts…" for the current view. Rank fuzzy matches before limiting the list to 100 results. Terms can match across the passage, comment, section, and source metadata. Use the same matching for notes and excerpts.
   - Rows: `px-2.5 py-1.5 flex gap-2 hover:bg-accent/60`.
     - Highlights get a 3px dot-color bar; notes get `notebook-text` 12px.
     - Clamp highlight text to three lines. Put the page number at the top right and any annotation, source, or section below the excerpt.

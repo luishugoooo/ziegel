@@ -6,6 +6,7 @@ import {
   detectDuplicateOrPreprint,
   type SourceItem,
 } from '@ziegel/shared';
+import { rewriteAnnotation } from '../../shared/annotation-references';
 import type {
   CopySourcesFromProjectInput,
   CopySourcesFromProjectResult,
@@ -69,6 +70,7 @@ export function copySourcesFromProject(
     const stagedPaths: string[] = [];
     const copiedPdfSourceIdsWithoutCache: string[] = [];
     const copied: SourceItem[] = [];
+    const keys = new Map<string, string>();
     const skipped: SkippedCopySource[] = [];
     const usedPaths = new Set<string>();
     for (const existing of data.sources) {
@@ -116,10 +118,18 @@ export function copySourcesFromProject(
           const match = exact
             ? {
                 reason: 'Identical attachment content',
+                confidence: 'exact' as const,
                 existingSourceId: exact.id,
               }
             : detectDuplicateOrPreprint(original, data.sources);
           if (match) {
+            if (match.confidence === 'exact') {
+              keys.set(
+                original.citekey,
+                findById(data.sources, match.existingSourceId, 'Source')
+                  .citekey,
+              );
+            }
             skipped.push({
               sourceId,
               title: original.title,
@@ -252,9 +262,27 @@ export function copySourcesFromProject(
         ) {
           sourceByHash.set(source.attachment.sha256, source);
         }
-        copied.push(structuredClone(source));
+        keys.set(original.citekey, source.citekey);
+        copied.push(source);
       }
       if (copied.length) {
+        // Resolve forward references only after all destination keys have been allocated.
+        const sources = new Map(
+          fromProject.data.sources.map((source) => [source.citekey, source]),
+        );
+        const destinationKeys = new Set(
+          data.sources.map((source) => source.citekey),
+        );
+        for (const source of copied) {
+          for (const highlight of source.highlights) {
+            if (highlight.annotation)
+              highlight.annotation = rewriteAnnotation(
+                highlight.annotation,
+                sources,
+                { kind: 'copy', keys, destinationKeys },
+              );
+          }
+        }
         await commands.commit(destination, draft, files, {
           updatedPdfHashes,
           mutations: copied.map((source) => ({
@@ -266,7 +294,7 @@ export function copySourcesFromProject(
         for (const sourceId of copiedPdfSourceIdsWithoutCache)
           options.pdfAttached(destination.data.meta.id, sourceId);
       }
-      return { copied, skipped };
+      return { copied: structuredClone(copied), skipped };
     } finally {
       await Promise.allSettled(
         stagedPaths.map((path) => rm(path, { force: true })),

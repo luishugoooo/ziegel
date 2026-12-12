@@ -25,6 +25,7 @@ import {
   typstLanguage,
   wordCharacter,
 } from '../../../../shared/typst-syntax';
+import { fuzzy } from '../../lib/fuzzy-search';
 import type { CitationForm } from '../citations/apa';
 import { isSafeExternalUrl } from '../notes/note-links-citations';
 import { formatTypstCitation } from './typst-markup';
@@ -888,34 +889,67 @@ export function unresolvedReference(
     : { key, from: node.from, to: node.to, addSource };
 }
 
-export function citationPageAt(state: EditorState, pos: number) {
-  const line = state.doc.lineAt(pos);
-  const pattern =
-    /(@[\p{L}\p{N}_:.+/-]+)\[([^[\]]*)\]|\bcite\(\s*(<[\p{L}\p{N}_:.+/-]+>)(?:\s*,\s*[^()]*?)?\s*,\s*supplement:\s*(?:\[([^[\]]*)\]|"([^"]*)")/gu;
-  for (const match of line.text.matchAll(pattern)) {
-    const from = line.from + match.index;
-    if (pos < from || pos > from + match[0].length) continue;
-    const key = match[1] ?? match[3];
-    const keyFrom = from + match[0].indexOf(key);
-    const node = (
-      ensureSyntaxTree(state, keyFrom + key.length, 10) ?? syntaxTree(state)
-    ).resolveInner(keyFrom, 1);
+export function citationLocatorAt(state: EditorState, pos: number) {
+  const end = Math.min(state.doc.length, pos + MAX_TYPST_CALL_SCAN);
+  const tree = ensureSyntaxTree(state, end, 10) ?? syntaxTree(state);
+  // StreamLanguage exposes flat tokens. Start at a real reference or call,
+  // then use the completion scanner for balanced, possibly multiline arguments.
+  for (
+    let token = tree.topNode.childBefore(pos + 1);
+    token && token.from >= pos - MAX_TYPST_CALL_SCAN;
+    token = token.prevSibling
+  ) {
+    if (token.name === 'labelName') {
+      const tail = state.sliceDoc(
+        token.to,
+        Math.min(end, token.to + MAX_TYPST_SUPPLEMENT_SCAN),
+      );
+      const close = findTypstBracketClose(tail);
+      if (close < 0 || pos > token.to + close + 1) continue;
+      const citekey = state.sliceDoc(token.from + 1, token.to);
+      if (knownReferences(state, new Set()).has(citekey)) return null;
+      return {
+        position: token.from + 1,
+        citekey,
+        locator: unescapeLocator(tail.slice(1, close)),
+      };
+    }
     if (
-      node.from !== keyFrom ||
-      node.to !== keyFrom + key.length ||
-      node.name !== (match[1] ? 'labelName' : 'tagName_atom')
+      token.name !== 'variableName.function' ||
+      !/^#?cite$/.test(state.sliceDoc(token.from, token.to))
     )
       continue;
-    const locator = match[2] ?? match[4] ?? match[5];
-    const page = Number(
-      /^\s*(?:(?:pp?\.?|pages?)\s*)?(\d+)(?:\s*[-–—]\s*\d+)?\s*$/i.exec(
-        locator,
-      )?.[1],
+    const tail = state.sliceDoc(
+      token.to,
+      Math.min(end, token.to + MAX_TYPST_CALL_SCAN),
     );
-    if (Number.isSafeInteger(page) && page > 0)
-      return { position: keyFrom + 1, page };
+    if (tail[0] !== '(') continue;
+    const start = skipTypstSpaceAndComments(tail, 1);
+    const key = /^<([\p{L}\p{N}_:.+/-]+)>/u.exec(tail.slice(start));
+    if (!key) continue;
+    const afterKey = start + key[0].length;
+    const close = findTypstCallClose(tail, afterKey);
+    if (close < 0 || pos > token.to + close + 1) continue;
+    const args = tail.slice(afterKey, close);
+    const arg = findTopLevelArg(args, 'supplement');
+    if (!arg) continue;
+    const value = args.slice(arg.valueStart, arg.to).trim();
+    if (
+      !(value.startsWith('[') && value.endsWith(']')) &&
+      !(value.startsWith('"') && value.endsWith('"'))
+    )
+      continue;
+    return {
+      position: token.to + start + 1,
+      citekey: key[1],
+      locator: unescapeLocator(value.slice(1, -1)),
+    };
   }
   return null;
+}
+
+function unescapeLocator(value: string) {
+  return value.replace(/\\(.)/g, '$1').trim();
 }
 
 export function diagnosticRange(
@@ -1137,21 +1171,20 @@ export function citationContext(state: EditorState) {
   };
 }
 
-function findTopLevelFormArg(
-  args: string,
-): { from: number; to: number } | null {
+function findTopLevelArg(args: string, name: 'form' | 'supplement') {
   return (
     scanTypstCode(args, 0, (ch, i) => {
       if (ch !== ',') return undefined;
       const nameStart = skipTypstSpaceAndComments(args, i + 1);
-      const header = /^form\s*:/.exec(args.slice(nameStart));
-      if (!header) return undefined;
-      const valueStart = nameStart + header[0].length;
+      if (!args.startsWith(name, nameStart)) return undefined;
+      const colon = skipTypstSpaceAndComments(args, nameStart + name.length);
+      if (args[colon] !== ':') return undefined;
+      const valueStart = skipTypstSpaceAndComments(args, colon + 1);
       const end =
         scanTypstCode(args, valueStart, (v, pos) =>
           v === ',' ? pos : undefined,
         ) ?? args.length;
-      return { from: i, to: end };
+      return { from: i, valueStart, to: end };
     }) ?? null
   );
 }
@@ -1200,7 +1233,7 @@ export function applyTypstCitationChoice(
   if (form === 'parenthetical') {
     if (callClose >= 0) {
       const restArgs = afterLabel.slice(0, callClose);
-      const existingForm = findTopLevelFormArg(restArgs);
+      const existingForm = findTopLevelArg(restArgs, 'form');
       if (existingForm) {
         const updated =
           restArgs.slice(0, existingForm.from) +
@@ -1221,7 +1254,7 @@ export function applyTypstCitationChoice(
 
   if (callClose >= 0) {
     const restArgs = afterLabel.slice(0, callClose);
-    const existingForm = findTopLevelFormArg(restArgs);
+    const existingForm = findTopLevelArg(restArgs, 'form');
     if (existingForm) {
       const updated =
         restArgs.slice(0, existingForm.from) +
@@ -1271,20 +1304,6 @@ export function matchRanges(term: string, text: string) {
     else matches.push({ from: at, to: offset });
   }
   return matches;
-}
-
-function fuzzy(query: string, field: string) {
-  if (field === query) return 100;
-  const start = field.indexOf(query);
-  if (start >= 0) return 75 - Math.min(start, 40);
-  let at = -1;
-  let first = -1;
-  for (const char of query) {
-    at = field.indexOf(char, at + 1);
-    if (at < 0) return -1;
-    if (first < 0) first = at;
-  }
-  return 25 - Math.min(25, at - first - query.length + 1);
 }
 
 export function referenceAuthors(source: SourceItem) {

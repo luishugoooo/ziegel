@@ -10,7 +10,7 @@
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { syncStore } from '../../lib/stores/sync.svelte';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
-  import { formatPageCitation } from '../typst/typst-markup';
+  import { formatApaCitation, pageLocator } from '../citations/apa';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
@@ -620,7 +620,7 @@
     const anchor = (controller.popup?.highlight ?? controller.popup?.selection)?.anchor;
     const first = labelForPage(anchor?.kind === 'pdf' ? anchor.page : pageNumber);
     const last = anchor?.kind === 'pdf' ? anchor.continuations?.at(-1)?.page : undefined;
-    return formatPageCitation(source.citekey, last === undefined ? first : `${first}–${labelForPage(last)}`);
+    return formatApaCitation(source, 'intext', pageLocator(first, last === undefined ? undefined : labelForPage(last)));
   }
 
   function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>, retried = false) {

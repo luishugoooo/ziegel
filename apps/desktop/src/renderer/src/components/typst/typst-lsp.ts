@@ -33,7 +33,7 @@ import type {
 import { isMac } from '../../lib/platform';
 import {
   citationContext,
-  citationPageAt,
+  citationLocatorAt,
   isTypstOpaque,
   matchRanges,
   unresolvedReference,
@@ -313,13 +313,16 @@ const signature = StateField.define<Tooltip | null>({
 interface LspOptions {
   path: string;
   synced: () => Promise<boolean>;
-  onDefinition: (
-    result: TypstDefinitionTarget,
-    citationClick?: { page?: number },
-  ) => void;
+  openCitation: (citekey: string, locator: string) => Promise<boolean>;
+  onDefinition: (result: TypstDefinitionTarget, clicked: boolean) => void;
 }
 
-export function typstLsp({ path, synced, onDefinition }: LspOptions) {
+export function typstLsp({
+  path,
+  synced,
+  openCitation,
+  onDefinition,
+}: LspOptions) {
   const api = window.ziegel.typst;
 
   async function goToDefinition(
@@ -328,15 +331,17 @@ export function typstLsp({ path, synced, onDefinition }: LspOptions) {
     clicked = false,
   ) {
     const { doc } = view.state;
-    const citation = clicked ? citationPageAt(view.state, pos) : null;
+    const citation = clicked ? citationLocatorAt(view.state, pos) : null;
     try {
+      if (citation && (await openCitation(citation.citekey, citation.locator)))
+        return;
       if (!(await synced()) || view.state.doc !== doc) return;
       const result = await api.lspDefinition(
         path,
         lspPosition(view.state, citation?.position ?? pos),
       );
       if (result && view.dom.isConnected && view.state.doc === doc)
-        onDefinition(result, clicked ? { page: citation?.page } : undefined);
+        onDefinition(result, clicked);
     } catch (error) {
       console.error(error);
     }

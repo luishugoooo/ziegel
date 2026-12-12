@@ -15,6 +15,7 @@ import {
 } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+import { resolveLocatorPage } from '../src/renderer/src/components/citations/apa';
 import {
   escapeTypst,
   formatHighlightCitation,
@@ -24,7 +25,7 @@ import {
 import {
   applyTypstCitationChoice,
   citationContext,
-  citationPageAt,
+  citationLocatorAt,
   formatTypstSelection,
   insertTypstLink,
   insertTypstLinkSpec,
@@ -76,22 +77,61 @@ describe('Typst syntax and citations', () => {
       ['#cite(<paper>, form: "prose", supplement: [p. 12])', 'paper', '12', 12],
       ['#cite(<paper>, supplement: "page 7")', 'paper', '7', 7],
       ['@paper[12]', 'paper', '12', 12],
+      ['@paper[p.2]', 'paper', '2', 2],
+      [
+        '#cite(\n  <paper>,\n  form: "prose",\n  supplement: [p. 7],\n)',
+        'paper',
+        '7',
+        7,
+      ],
+      [
+        '#let c = cite(\n  /* key */ <paper>,\n  supplement: "p. 8",\n)',
+        'paper',
+        '8',
+        8,
+      ],
+      ['@paper[pp. 10–12]', 'paper', '10', 10],
+      [
+        '#cite(<paper>, // supplement: [p. 11]\n supplement: [p. 9])',
+        'paper',
+        '9',
+        9,
+      ],
     ] as const) {
       const position = doc.indexOf(key);
-      expect(citationPageAt(editor(doc), position)).toEqual({ position, page });
-      expect(citationPageAt(editor(doc), doc.indexOf(locator))).toEqual({
-        position,
-        page,
-      });
+      for (const pos of [position, doc.indexOf(locator)]) {
+        const match = citationLocatorAt(editor(doc), pos);
+        expect(match?.position).toBe(position);
+        expect(match?.citekey).toBe(key);
+        expect(resolveLocatorPage(match?.locator)).toBe(page);
+      }
+    }
+    const labels = ['i', 'ii', '1', '2', 'S-[1]'];
+    for (const [locator, page] of [
+      ['p. 2', 4],
+      ['pp. ii–2', 2],
+      ['p. S-\\[1\\]', 5],
+      ['chapter 12', undefined],
+      ['p. 0', undefined],
+    ] as const) {
+      const doc = `@davenportStateStateRepression2012[${locator}]`;
+      const match = citationLocatorAt(editor(doc), 8);
+      expect(match?.citekey).toBe('davenportStateStateRepression2012');
+      expect(resolveLocatorPage(match?.locator, labels)).toBe(page);
     }
     for (const doc of [
-      '@paper[chapter 12]',
-      '@paper[p. 0]',
+      '= Local <paper>\n@paper[p. 12]',
       '// @paper[p. 12]',
+      '`#cite(<paper>, supplement: [p. 12])`',
+      '#other(<paper>, supplement: [p. 12])',
+      '#cite(<paper>, form: nested(supplement: [p. 12]))',
+      '#cite(<paper>)\n#cite(<other>, supplement: [p. 12])',
       '\\@paper[p. 12]',
       'See <paper>[p. 12]',
     ]) {
-      expect(citationPageAt(editor(doc), doc.indexOf('paper'))).toBeNull();
+      expect(
+        citationLocatorAt(editor(doc), doc.lastIndexOf('paper')),
+      ).toBeNull();
     }
   });
 

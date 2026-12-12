@@ -3,6 +3,7 @@
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { annotationText } from '../notes/comment-references';
+  import { rankFuzzy } from '../../lib/fuzzy-search';
   import { isMac } from '../../lib/platform';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { highlightIndex } from '../notes/note-highlights';
@@ -10,15 +11,13 @@
   import { pdfPageLabel } from '../pdf/pdf-model';
   import { formatHighlightCitation, formatQuote, noteExcerpts } from '../typst/quote-note';
   import { formatTypstCodeCitation } from '../typst/typst-markup';
-  import { rankSources } from '../typst/typst-language';
+  import { referenceAuthors } from '../typst/typst-language';
   import Input from '../ui/Input.svelte';
-  import { formatApaCitation, formatApaGroupItem } from './apa';
+  import { formatApaCitation, formatApaGroupItem, pageLocator } from './apa';
   import {
     formatMarkdownGroupItem,
     formatMarkdownHighlightCitation,
     formatMarkdownInlineQuote,
-    formatPageLocator,
-    unescapeMarkdownLocator,
   } from './markdown-citations';
 
   interface Props {
@@ -98,58 +97,52 @@
   let input = $state<HTMLInputElement | null>(null);
   let list = $state<HTMLDivElement>();
   let canEmbed = $derived(mode === 'markdown' && !inGroup && !!onEmbed);
-  let options = $derived.by((): Row[] => {
-    const query = filter.trim().toLowerCase();
-    const results: Row[] = [];
+
+  function* candidates(): Generator<Row> {
     if (reader) {
-      for (let index = 0; index < excerpts.length; index++) {
-        const excerpt = excerpts[index];
-        if (query && !excerpt.text.toLowerCase().includes(query)) continue;
-        results.push({ key: String(index), ...excerpt });
-        if (results.length >= MAX_CITE_OPTIONS) break;
-      }
-      return results;
-    }
-    if (tab === 'Notes') {
+      for (const [index, excerpt] of excerpts.entries()) yield { key: String(index), ...excerpt };
+    } else if (tab === 'Notes') {
       for (const note of notes) {
-        if (query && !`${note.title} ${note.name}`.toLowerCase().includes(query))
-          continue;
-        results.push({
-          key: note.path,
-          text: note.title || note.name,
-          detail: note.path,
-          note,
-        });
-        if (results.length >= MAX_CITE_OPTIONS) break;
+        yield { key: note.path, text: note.title || note.name, detail: note.path, note };
       }
-      return results;
+    } else {
+      for (const candidate of pool) {
+        for (const highlight of candidate.highlights) {
+          if (!highlight.text.trim() && !(canEmbed && highlight.annotation?.trim())) continue;
+          yield {
+            key: highlight.id,
+            text: highlight.text,
+            detail: scoped ? undefined : candidate.title,
+            source: candidate,
+            highlight,
+          };
+        }
+      }
     }
-    const sourceMatches = query
-      ? new Set(rankSources(pool, query).map(({ id }) => id))
-      : null;
+  }
+
+  // Parse linked comments once per project update, not on each keystroke.
+  const renderedComments = $derived.by(() => {
+    const comments = new Map<string, string>();
     for (const candidate of pool) {
-      const matchWholeSource = !query || sourceMatches!.has(candidate.id);
-      for (const highlight of candidate.highlights) {
-        if (!highlight.text.trim() && !(canEmbed && highlight.annotation?.trim())) continue;
-        if (
-          !matchWholeSource &&
-          !`${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`
-            .toLowerCase()
-            .includes(query)
-        )
-          continue;
-        results.push({
-          key: highlight.id,
-          text: highlight.text,
-          detail: scoped ? undefined : candidate.title,
-          source: candidate,
-          highlight,
-        });
-        if (results.length >= MAX_CITE_OPTIONS) return results;
+      for (const { id, annotation } of candidate.highlights) {
+        if (!annotation || !(annotation.includes('@') || annotation.includes('[['))) continue;
+        comments.set(id, annotationText(annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey));
       }
     }
-    return results;
+    return comments;
   });
+
+  function searchFields({ text, note, source, highlight }: Row) {
+    if (!source) return [text, note?.name, note?.path];
+    return [
+      text, highlight?.section, highlight?.annotation,
+      highlight && renderedComments.get(highlight.id),
+      source.title, source.citekey, referenceAuthors(source), source.year,
+    ];
+  }
+
+  let options = $derived(rankFuzzy(candidates(), filter, searchFields, MAX_CITE_OPTIONS));
   let selected = $derived(options[active]);
   let selectedPage = $derived(selected?.highlight && highlightPage(selected.highlight));
 
@@ -248,8 +241,7 @@
   ) {
     if (action === 'embed') return `Linked highlight · ${byline(targetSource) || targetSource.title}`;
     if (mode === 'markdown' && livePreview) {
-      const rawLocator = formatPageLocator(startLabel, endLabel);
-      const locator = rawLocator ? unescapeMarkdownLocator(rawLocator) : undefined;
+      const locator = pageLocator(startLabel, endLabel);
       if (markdownGroupMode) {
         return formatApaGroupItem(targetSource, locator);
       }
@@ -320,8 +312,7 @@
     if (!row.source) return;
     const { attachment } = row.source;
     if (attachment?.kind !== 'pdf' || row.highlight?.attachmentSha256 !== attachment.sha256) return;
-    const index = workbench.semantic.semanticIndices[row.source.id];
-    return attachment.pageLabels ?? (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined);
+    return workbench.semantic.pageLabels(row.source);
   }
 
   function choose(row = selected, action: HighlightAction = defaultAction) {

@@ -117,6 +117,31 @@ function rememberCardHeight(id: string, height: number) {
   }
 }
 
+// A note edit rebuilds block decorations. Reuse resolved references until the
+// source or note index changes and the editor receives a new context.
+const commentPreviews = new WeakMap<
+  NoteContext,
+  WeakMap<SourceHighlight, CommentPart[]>
+>();
+
+function highlightPreview(
+  highlight: SourceHighlight | undefined,
+  context: NoteContext,
+) {
+  if (!highlight?.annotation) return [];
+  let cache = commentPreviews.get(context);
+  if (!cache) {
+    cache = new WeakMap();
+    commentPreviews.set(context, cache);
+  }
+  let parts = cache.get(highlight);
+  if (!parts) {
+    parts = commentPreview(highlight.annotation, context);
+    cache.set(highlight, parts);
+  }
+  return parts;
+}
+
 function commentPreview(text: string, context: NoteContext) {
   if (!text.includes('[[') && !text.includes('@')) return [];
   const parts = annotationParts(
@@ -153,7 +178,7 @@ export class HighlightCardWidget extends WidgetType {
     context: NoteContext,
   ) {
     super();
-    this.parts = commentPreview(highlight?.annotation ?? '', context);
+    this.parts = highlightPreview(highlight, context);
   }
 
   override get estimatedHeight(): number {

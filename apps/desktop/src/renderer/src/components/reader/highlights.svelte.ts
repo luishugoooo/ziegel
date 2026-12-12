@@ -14,7 +14,11 @@ type Popup = { anchor: ReaderAnchor } & (
   | { selection: Selection; highlight?: undefined }
   | { highlight: SourceHighlight; selection?: undefined }
 );
-type Change = { before?: SourceHighlight; after?: SourceHighlight };
+type Change = {
+  before?: SourceHighlight;
+  after?: SourceHighlight;
+  field?: 'color' | 'annotation';
+};
 type Direction = 'undo' | 'redo';
 
 export function clampOverlay(
@@ -102,10 +106,11 @@ export function createHighlightController(options: {
   });
 
   $effect(() => {
+    if (composer) return;
     const latest = highlights;
     untrack(() => {
       const previous = popup?.highlight;
-      if (!popup || !previous || composer) return;
+      if (!popup || !previous) return;
       const updated = latest.find((entry) => entry.id === previous.id);
       if (!updated || !options.isCurrent(updated)) dismiss();
       else if (updated !== previous)
@@ -176,19 +181,27 @@ export function createHighlightController(options: {
     const generation = sourceGeneration;
     const id = source.id;
     const sha = source.attachment?.sha256;
-    const changes = {
-      color: selected,
-      ...(comment !== undefined ? { annotation: comment } : {}),
-    };
+    // Comments and colors can be edited independently from any live embed.
+    const field = comment === undefined ? 'color' : 'annotation';
     busy = true;
     pin(id);
     try {
       const after = selection
-        ? await window.ziegel.highlights.add(id, { ...selection, ...changes })
-        : await window.ziegel.highlights.update(id, before.id, changes);
+        ? await window.ziegel.highlights.add(id, {
+            ...selection,
+            color: selected,
+            ...(comment !== undefined ? { annotation: comment } : {}),
+          })
+        : await window.ziegel.highlights.update(
+            id,
+            before.id,
+            comment === undefined
+              ? { color: selected }
+              : { annotation: comment },
+          );
       if (!stillCurrent(generation, id, sha)) return;
       applyEdit(after.id, after);
-      record({ before, after });
+      record({ before, after, field });
       if (popup === current && options.isCurrent(after)) {
         const focused = document.activeElement;
         if (
@@ -286,10 +299,13 @@ export function createHighlightController(options: {
           author,
         } = to;
         const restored = from
-          ? await window.ziegel.highlights.update(id, highlightId, {
-              color,
-              annotation: annotation ?? '',
-            })
+          ? await window.ziegel.highlights.update(
+              id,
+              highlightId,
+              change.field === 'color'
+                ? { color }
+                : { annotation: annotation ?? '' },
+            )
           : await window.ziegel.highlights.add(
               id,
               {

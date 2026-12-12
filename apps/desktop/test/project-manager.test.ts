@@ -243,6 +243,104 @@ test('copying a source remaps highlights without bringing notes along', async ()
   expect(await manager.listNotes()).toEqual([]);
 });
 
+function addComment(
+  source: { id: string; attachment?: { sha256: string } },
+  annotation: string,
+) {
+  return manager.addHighlight(source.id, {
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+    },
+    text: 'Observation',
+    annotation,
+    color: 'amber',
+  });
+}
+
+test('source copies remap comment citations in either order and detach project-local note links', async () => {
+  const project = await manager.createProject(root, 'Research');
+  const localFilePath = join(scratch, 'passage.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const owner = await manager.addSource({
+    title: 'Field notes',
+    localFilePath,
+  });
+  const cited = await manager.addSource({ title: 'Original study' });
+  const omitted = await manager.addSource({
+    title: 'Outside',
+    authors: [{ kind: 'person', first: 'Anna', last: 'Lee' }],
+    year: '2022',
+  });
+  const target = await manager.createNote(
+    'notes/method.md',
+    '# Original methods',
+  );
+  await addComment(
+    owner,
+    `Compare [@${cited.citekey}] and @${cited.citekey} with [@${omitted.citekey}] in ${formatNoteLink(target)}. Ask @team.`,
+  );
+  for (const order of [
+    [owner.id, cited.id],
+    [cited.id, owner.id],
+  ]) {
+    await manager.createProject(join(scratch, order[0]), 'Destination');
+    const unrelated = await manager.addSource({ title: 'Another topic' });
+    await manager.updateSource(unrelated.id, { citekey: cited.citekey });
+    await manager.createNote('notes/method.md', '# Unrelated note');
+    const { copied } = await manager.copySourcesFromProject({
+      fromProjectId: project.project.meta.id,
+      sourceIds: order,
+      includeHighlights: true,
+    });
+    const key = copied.find((s) => s.title === cited.title)?.citekey;
+    expect(key).toBeDefined();
+    expect(key).not.toBe(cited.citekey);
+    const expected = `Compare [@${key}] and @${key} with (Lee, 2022) in Original methods. Ask @team.`;
+    expect(
+      copied.find((s) => s.title === owner.title)?.highlights[0].annotation,
+    ).toBe(expected);
+    const saved = await manager.getActiveProject();
+    expect(
+      saved?.project.sources.find((s) => s.title === owner.title)?.highlights[0]
+        .annotation,
+    ).toBe(expected);
+  }
+});
+
+test('merging a duplicate rewrites citations on moved highlights and unrelated sources, preserving literals', async () => {
+  const project = await manager.createProject(root, 'Research');
+  const localFilePath = join(scratch, 'paper.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const target = await manager.addSource({ title: 'Target' });
+  const duplicate = await manager.addSource({
+    title: 'Duplicate',
+    localFilePath,
+  });
+  const third = await manager.addSource({
+    title: 'Other paper',
+    localFilePath,
+  });
+  const literal = `\`@${duplicate.citekey}\` and [[@${duplicate.citekey}]]`;
+  for (const source of [duplicate, third]) {
+    await addComment(
+      source,
+      `See [@${duplicate.citekey}] and @${duplicate.citekey}. ${literal}`,
+    );
+  }
+  await manager.mergeSources(target.id, duplicate.id);
+  const reopened = await new ProjectManager({ registryDir }).openRecent(
+    project.project.meta.id,
+  );
+  expect(reopened.project.sources).toHaveLength(2);
+  for (const source of reopened.project.sources)
+    expect(source.highlights[0]?.annotation).toBe(
+      `See [@${target.citekey}] and @${target.citekey}. ${literal}`,
+    );
+});
+
 test('freehand highlights with and without comments stay on the source', async () => {
   await manager.createProject(root, 'Research');
   const localFilePath = join(scratch, 'sketch.pdf');

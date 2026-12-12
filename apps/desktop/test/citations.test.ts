@@ -5,6 +5,7 @@ import {
   formatApaAuthors,
   formatApaCitation,
   formatApaGroupItem,
+  pageLocator,
   resolveLocatorPage,
 } from '../src/renderer/src/components/citations/apa';
 import { mapCitationRange } from '../src/renderer/src/components/citations/citation-popover';
@@ -139,6 +140,17 @@ function createState(
     }),
   }).state;
 }
+
+test('reader citations use plain APA page labels and ranges', () => {
+  expect(formatApaCitation(singleAuthor, 'intext', pageLocator('S-[1]'))).toBe(
+    'Smith (2021, p. S-[1])',
+  );
+  expect(
+    formatApaCitation(singleAuthor, 'intext', pageLocator('iv', 'vi')),
+  ).toBe('Smith (2021, pp. iv–vi)');
+  expect(pageLocator('2', '2')).toBe('p. 2');
+  expect(pageLocator()).toBeUndefined();
+});
 
 describe('APA citation formatting', () => {
   test('formats parenthetical and in-text citations for 0, 1, 2, 3+ authors and orgs', () => {

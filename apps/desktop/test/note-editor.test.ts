@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
   getSearchQuery,
@@ -2138,6 +2138,44 @@ describe('cross-note highlights', () => {
     ])
       expect(suggest(text)).toBeUndefined();
     expect(commentSuggestions('[[Situ', 6, [], [source])?.options).toEqual([]);
+  });
+
+  it('parses a mixed comment once across repeated embeds and unrelated typing, and refreshes the links on rename', () => {
+    const source = sampleSources[0];
+    const annotation = `See ${formatNoteLink(target)} and [@smith2021]`;
+    const sources = [
+      { ...source, highlights: [{ ...source.highlights[0], annotation }] },
+    ];
+    const initial = createNoteState(`${token}\n\n${token}\n\nParagraph`);
+    const context = {
+      ...initial.field(noteContext),
+      sources,
+      noteLinks: createNoteLinkIndex([target]),
+    };
+    const parser = spyOn(noteMarkdown.language.parser, 'parse');
+    try {
+      const shown = initial.update({
+        effects: configureNote.of(context),
+      }).state;
+      const edited = shown.update({
+        changes: { from: shown.doc.length, insert: '!' },
+      }).state;
+      const parses = () =>
+        parser.mock.calls.filter(([input]) => input === annotation).length;
+      expect(parses()).toBe(1);
+      const refreshed = edited.update({
+        effects: configureNote.of({
+          ...context,
+          noteLinks: createNoteLinkIndex([{ ...target, title: 'Approach' }]),
+        }),
+      }).state;
+      expect(parses()).toBe(2);
+      const widget = refreshed.field(noteBlocks).decorations.iter().value
+        ?.spec.widget;
+      expect(widget.parts[1].text).toBe('Approach');
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   it('renders comment citations and note links as flat references', () => {

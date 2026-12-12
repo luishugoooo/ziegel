@@ -183,10 +183,7 @@
     for (const source of sources) {
       if (source.attachment?.kind !== 'pdf') continue;
       const sha = source.attachment.sha256;
-      const index = workbench.semantic.semanticIndices[source.id];
-      const embedded =
-        source.attachment?.pageLabels ??
-        (index?.sha256 === sha ? index.pageLabels : undefined);
+      const embedded = workbench.semantic.pageLabels(source);
       if (embedded) labels.set(sha, embedded);
     }
     const previous = pageLabelCache.current;
@@ -217,6 +214,7 @@
       fontSize: '15px',
       lineHeight: '1.65',
       overflow: 'auto',
+      scrollbarGutter: 'stable both-edges',
     },
     '.cm-content': {
       width: '100%',

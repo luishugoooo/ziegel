@@ -8,6 +8,7 @@
   import type { ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
+  import { formatApaCitation } from '../citations/apa';
   import { colors } from '../pdf/pdf-model';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from './ReaderShell.svelte';
   import { createHighlightController, type ReaderAnchor } from './highlights.svelte';
@@ -748,7 +749,7 @@
   onAnnotation={(highlight) => {
     if (highlight.anchor.kind !== 'pdf') navigate({ sectionIndex: highlight.anchor.sectionIndex, highlightId: highlight.id });
   }}
-  citation={() => `@${source.citekey}`}
+  citation={() => formatApaCitation(source, 'intext')}
 >
   {#snippet navigation()}
     <div class="flex min-w-0 items-center gap-0.5 text-xs tabular-nums">
