@@ -18,7 +18,7 @@ Ziegel runs Typst on your computer. Edits show up in the PDF preview as you type
 
 You can track the project folder with Git and [import a Zotero library](/docs/zotero) for free. Overleaf Cloud reserves its [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) integrations for premium plans.
 
-Ziegel exports a PDF. If your journal requires LaTeX source files, Typst won’t meet that requirement.
+Ziegel exports a PDF. If your journal requires LaTeX source files, Typst doesn't meet that requirement yet (we are working on LaTeX support!).
 
 ## Zotero + Word or Google Docs
 
