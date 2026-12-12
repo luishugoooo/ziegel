@@ -1,0 +1,17 @@
+# Writing in Typst
+
+Typst turns a plain-text draft into a typeset PDF. Ziegel includes the editor, preview and bibliography, so you can start writing without setting up a separate compiler.
+
+## Start with a template
+
+In *Typst*, choose *+ → From template…*. Pick a preset, enter your title and choose a citation style. Leave *Bibliography* checked to include the sources you cite.
+
+## Write with the page in view
+
+Click *Preview* to open the PDF beside your draft. Try typing `= Introduction` on a line of its own. Add another equals sign for a subsection.
+
+Type `@` to cite a paper or use [Cite from note](/docs/citations) to quote a passage. Ziegel keeps the project bibliography up to date from *Sources*. If an author’s name is wrong, correct it there.
+
+## Export the paper
+
+Click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in the project as a `.typ` file.

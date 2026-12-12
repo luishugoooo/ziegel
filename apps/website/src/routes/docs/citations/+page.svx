@@ -1,0 +1,19 @@
+# Citations & quotes
+
+Type `@` in a note or Typst draft and search by author or title. Pick a source to cite the whole work.
+
+## Cite a particular page
+
+In Typst, choose *Cite from note* or press *Ctrl+Shift+H* (⌘⇧H on Mac). Search for a few words from your highlight or comment.
+
+Press *Enter* for a page citation. In our [night train example](/docs), Ziegel inserts `@weber2025[p. 1]` and Typst formats it in the style you chose.
+
+[![A Typst draft with the Weber page citation after the sentence about passengers and the bibliography set to APA.](/docs/cite.png)](/docs/cite.png)
+
+Ctrl-click the citation (⌘-click on Mac) to open the cited page in the PDF.
+
+## Quote the exact words
+
+With the passage selected in the picker, choose *Inline quote* to insert the wording and its citation together. To reuse your own writing instead, switch to *Notes* and choose an excerpt.
+
+Writing elsewhere? Click a highlight in the reader and choose *Copy APA citation* to put an in-text citation like _Weber (2025, p. 1)_ on the clipboard.

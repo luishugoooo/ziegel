@@ -1,0 +1,13 @@
+# Browser connector
+
+When you find a paper in your browser, save it straight to the project where you’ll use it.
+
+## Connect once
+
+With Ziegel open, go to *Settings → Connector* and click *Copy pairing token*. Open Ziegel Connector in Chromium or Firefox, paste the token and click *Connect*.
+
+## Save a paper
+
+Open the article or PDF in your browser and click the extension. Check the title, choose a project and collection, then click *Save to Ziegel*.
+
+For a web article, leave *Save snapshot* on to keep a readable copy. You can [highlight passages](/docs/highlights) in the saved page just as you would in a PDF.

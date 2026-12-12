@@ -1,0 +1,31 @@
+# Getting started
+
+Open a project or choose *New project* from the project menu. Pick a PDF you want to cite. We’ll use a fictional study of night trains to show how one finding makes its way into a paper.
+
+## 1. Find a passage worth keeping
+
+In *Sources*, choose *+ → Import files…* and pick your PDF. You can already cite it by typing `@` in a note or draft.
+
+For a page citation, open the paper, select a sentence and pick a highlight color. We’ve marked the survey result that tells us how many passengers would have flown instead.
+
+[![The PDF reader with the result highlighted. Of 240 passengers, 72 said they would otherwise have flown.](/docs/passage.png)](/docs/passage.png)
+
+## 2. Make a note
+
+Click the highlight, choose *Add to note…* and select *New note…*. We’ll call ours _Can trains replace flights?_ so we can add evidence from other studies.
+
+In *Notes*, click below the quote to add a comment. Write your own paragraph underneath. The page link takes you back to the sentence in the PDF.
+
+[![The note “Can trains replace flights?” with the passage, a page link, a comment about airline bookings and the writer’s interpretation.](/docs/notes.png)](/docs/notes.png)
+
+## 3. Cite the passage
+
+In *Typst*, choose *+ → From template…* and keep *Bibliography* checked. Write a sentence in the new file. Before the period, type a space and choose *Cite from note*.
+
+Search for a word you remember from the highlight. Press *Enter* to insert the citation with its page number.
+
+[![Searching for “passengers” in Cite from note finds the highlight and previews the citation with page 1.](/docs/citation-picker.png)](/docs/citation-picker.png)
+
+Click *Preview*. Typst formats the citation and adds the paper to your bibliography. Ctrl-click the citation in the editor (⌘-click on Mac) to go straight back to the highlighted page.
+
+[![The draft and PDF preview side by side. The page reference appears in the paragraph and Weber’s paper appears in the bibliography.](/docs/cite.png)](/docs/cite.png)

@@ -1,0 +1,19 @@
+# Citation graph
+
+Which paper should you read next? Look for a study that several authors cite, then check what each author actually says about it.
+
+In *Sources*, choose *+ → Open citation graph*. Solid circles are papers in your project. Dashed circles are papers you haven’t added. An arrow points to the work being cited.
+
+[![Fischer and Weber both point to Martens. The selected paper shows the two passages under Cited by and an Add to project button.](/docs/shared-reference.png)](/docs/shared-reference.png)
+
+## Follow a shared reference
+
+In this example, Fischer cites Martens for a finding about ticket prices. Weber cites the same survey for its choice of routes.
+
+Click a shared reference like *Martens 2019* to see both passages under *Cited by*. When Ziegel finds the citing paragraph, click it to read the surrounding page. Choose *Add to project* to keep the reference.
+
+## Look for newer work
+
+Select a paper in your project and choose *Expand online*. Ziegel checks OpenAlex for connections beyond your library. Use *Citing works* to focus on papers that cite yours, or *Prior works* for references from your library’s papers.
+
+If the graph is missing from the menu, install *Nosco* under *Settings → General → PDF engine*.

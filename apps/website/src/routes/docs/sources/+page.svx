@@ -1,0 +1,17 @@
+# Adding sources
+
+Open *Sources* and click *+*. What you choose next depends on what you have.
+
+## A file
+
+Choose *Import files…* for PDFs, EPUBs or saved web pages. Ziegel can read bibliographic details from a PDF on your computer. Check the authors, title and year before you cite it.
+
+## A reference
+
+Choose *Add by identifier…*. Paste a DOI, arXiv ID, ISBN, URL or even a formatted citation. Click *Look up*, check the match and choose *Add source*. If you get the PDF later, open the source details and choose *Attach file…*.
+
+## A whole reading list
+
+Choose *Import BibTeX / RIS / JSON…* to bring in a bibliography. If the papers are already in [Zotero](/docs/zotero), you can bring their files and annotations along too.
+
+Use *New collection…* to group papers by topic. The same paper can sit in several collections. Choose *Open library table* to see all your sources at once.

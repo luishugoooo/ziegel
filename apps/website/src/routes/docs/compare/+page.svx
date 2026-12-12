@@ -1,0 +1,29 @@
+# How Ziegel compares
+
+Drop a PDF into Ziegel. Type `@` in a note or draft and the paper is already there. Highlight a sentence and you can quote it with the page number attached. As you write, Ziegel builds the bibliography from the papers you cite.
+
+The desktop app is free. You can read, write and typeset offline without an account. [Ziegel Sync](/pricing) adds live collaboration and file history.
+
+## Overleaf
+
+Ziegel runs Typst on your computer. Edits show up in the PDF preview as you type, with no server queue or network delay. Even during an outage you can keep writing and export the PDF.
+
+You can track the project folder with Git and [import a Zotero library](/docs/zotero) for free. Overleaf Cloud reserves its [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) integrations for premium plans.
+
+Ziegel exports a PDF. If your journal requires LaTeX source files, Typst won’t meet that requirement.
+
+## Zotero + Word or Google Docs
+
+In a Typst draft, citations are plain text, like `@weber2025[p. 1]`. You can copy a paragraph between drafts in the same project and the reference still works. Ctrl-click it to open the PDF at the cited page.
+
+There’s no word processor plugin to install or refresh. Ziegel’s editor works with Typst files, so it won’t preserve tracked changes in a Word document.
+
+## Zotero + Obsidian
+
+If you like Obsidian’s Markdown files and backlinks, you’ll find both in Ziegel. The difference is what happens to a PDF highlight.
+
+Drag a passage from the reader into a note. Add a comment there and it’s visible back in the PDF. When you start drafting, [search for that comment](/docs/citations) and insert the quote with its citation. You never have to reimport your annotations.
+
+## Typst in VS Code
+
+The [citation syntax](https://typst.app/docs/reference/model/bibliography/) is the same. In Ziegel, the library is part of the editor. Follow a reference in the [citation graph](/docs/citation-graph), add the paper to your project and cite it in the next sentence. Ziegel keeps the bibliography file up to date for you.

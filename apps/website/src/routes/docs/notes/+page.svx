@@ -1,0 +1,19 @@
+# Linked notes
+
+One note can hold the evidence for a whole argument. Give it a question for a title, then collect passages from as many papers as you need.
+
+## Bring in another paper
+
+On a blank line in a Markdown note, choose *Insert highlight*. Search by author, title, passage or comment. Press *Enter* to bring in the passage with a link to its page.
+
+Try the same thing halfway through a sentence. This time *Enter* inserts just the page citation.
+
+## Connect two ideas
+
+Type `[[` and choose another note. Follow the link to that note and look in its backlinks to get back to where you started. Links from [highlight comments](/docs/highlights) show up here too.
+
+## Make a reading summary
+
+For a paper you want to cover on its own, choose *Create note from source…* in the reader. You can include the citation and all current highlights.
+
+The comments stay in sync as you edit them. You decide which later highlights to add.

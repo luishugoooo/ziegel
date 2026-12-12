@@ -1,0 +1,13 @@
+# Sync & collaboration
+
+A Ziegel project lives in a folder on your computer. You can work offline, back up the folder or track it with Git. The Markdown notes and Typst drafts are ordinary text files.
+
+## Work with a coauthor
+
+With [Ziegel Sync](/pricing), open the project menu and choose *Share / Sync project… → Share project*. Choose *Editor* if your coauthor will write with you, or *Viewer* for read-only access.
+
+Choose *Copy link* or *Short code*. Your coauthor can paste either into *Join synced project…* in their project menu. Guests don’t need a paid subscription.
+
+## Recover an earlier draft
+
+Open a synced note or Typst file. In [project search](/docs/search), run *File history…*. Select an earlier version to read it before restoring anything.
