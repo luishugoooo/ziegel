@@ -6,6 +6,7 @@ import type {
 import { untrack } from 'svelte';
 import type { HighlightInput } from '../../../../shared/ipc';
 import { workbench } from '../../lib/stores/workbench.svelte';
+import { copyHighlight } from '../notes/highlight-transfer';
 
 export type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
 type Selection = Omit<HighlightInput, 'color'>;
@@ -327,10 +328,11 @@ export function createHighlightController(options: {
     }
   }
 
-  async function copy(value: string) {
+  async function copy(value: string | SourceHighlight) {
     const current = popup;
     try {
-      await navigator.clipboard.writeText(value);
+      if (typeof value === 'string') await navigator.clipboard.writeText(value);
+      else if (!copyHighlight(value)) throw new Error('Clipboard unavailable');
       if (popup === current) {
         options.clearSelection();
         dismiss();

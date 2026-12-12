@@ -331,12 +331,16 @@
   --hl: var(--hl-amber);
   border-block: 4px solid var(--background);
   padding: 6px 30px 6px 10px;
-  border-inline-start: 3px solid var(--hl);
+  border-inline-start: 2px solid var(--hl);
   background: color-mix(
     in oklab,
-    var(--hl) var(--hl-tint-mix),
+    var(--hl) calc(var(--hl-tint-mix) * 0.45),
     var(--background)
   );
+}
+.note-highlight-card:not(:hover, :focus-within)
+  :is(.note-highlight-options:not([open]), .note-highlight-edit) {
+  opacity: 0;
 }
 .note-highlight-options {
   position: absolute;
@@ -382,14 +386,16 @@
 }
 .note-highlight-comment {
   padding-block: 3px;
+  color: var(--muted-foreground);
+  font: 0.9em / 1.5 var(--font-sans);
 }
-.note-highlight-comment > button {
+.note-highlight-edit {
   margin-inline-start: 0.75em;
   color: var(--muted-foreground);
   font: 12px / 1.4 var(--font-sans);
   cursor: pointer;
 }
-.note-highlight-comment > button:hover {
+.note-highlight-edit:hover {
   text-decoration: underline;
 }
 .note-highlight-comment-edit {
@@ -427,6 +433,7 @@
   color: var(--muted-foreground);
 }
 .note-highlight-card textarea {
+  font: 0.9em / 1.5 var(--font-sans);
   @apply outline-hidden;
   display: block;
   width: 100%;

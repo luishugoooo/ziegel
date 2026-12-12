@@ -3,6 +3,7 @@
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick, untrack } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
+  import { dragHighlight } from '../notes/highlight-transfer';
   import {
     type FindHit,
     FREEHAND_STROKE_WIDTHS,
@@ -488,6 +489,8 @@
             <button
               type="button"
               class="hl-rect"
+              draggable="true"
+              ondragstart={(event) => dragHighlight(event, highlight)}
               data-highlight={highlight.id}
               data-color={highlight.color}
               data-pulse={pulse?.id === highlight.id ? '' : undefined}

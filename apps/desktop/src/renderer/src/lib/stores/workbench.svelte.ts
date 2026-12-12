@@ -630,8 +630,18 @@ class Workbench {
       window.ziegel.sources.ensureLinkedNote(sourceId),
     );
     if (!note || generation !== this.project.generation) return;
+    this.openNoteAtHighlight(note.path, highlightId, 0, target, originPaneId);
+  }
+
+  openNoteAtHighlight(
+    notePath: string,
+    highlightId?: string,
+    occurrence = 0,
+    target?: OpenTabTarget,
+    originPaneId = this.layout.focusedPaneId,
+  ) {
     const id = this.layout.openTab(
-      { kind: 'note', notePath: note.path },
+      { kind: 'note', notePath },
       target ? { target, fromPaneId: originPaneId } : {},
     );
     const tab = this.layout.findTabLocation(id)?.tab;
@@ -639,6 +649,7 @@ class Workbench {
       this.layout.handles.dispatch(tab.instanceId, 'jump', {
         kind: 'note',
         highlightId,
+        occurrence,
       });
   }
 }

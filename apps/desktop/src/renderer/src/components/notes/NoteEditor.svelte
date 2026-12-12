@@ -55,11 +55,12 @@
     markdownCitationContext,
   } from '../citations/markdown-citations';
   import { rankSources } from '../typst/typst-language';
+  import { emptyBlock, insertHighlight } from './highlight-transfer';
   import { refreshNotes, remoteNote } from './note-context';
   import { canInsertNoteImage, noteLivePreview } from './note-live-preview';
   import { noteFormattingKeymap } from './note-formatting';
   import { createNoteImageLoader } from './note-images';
-  import { byline, type NotePageLabels } from './note-markdown';
+  import { byline, type NotePageLabels, sourcePageLabel } from './note-markdown';
   import { insertSimpleTable } from './note-table-widget';
 
   interface Props {
@@ -145,7 +146,26 @@
   let revision = $state(0);
   let rebindPath: ((path: string) => void) | undefined;
 
+  let annotationBacklinks = $derived(workbench.project.annotationBacklinks.get(notePath) ?? []);
   let backlinks = $derived(workbench.project.noteLinks.backlinks.get(notePath) ?? []);
+
+  let preferEmbed = $derived(citeFromNote && editor && emptyBlock(editor.state, citeFromNote.from, citeFromNote.to));
+
+  function embedFromNote(id: string) {
+    if (!editor || !citeFromNote) return;
+    const range = citeFromNote;
+    closeCiteFromNote(false);
+    insertHighlight(editor, id, range);
+  }
+
+  function embedBacklink(id: string) {
+    if (!editor) return;
+    const { doc, selection } = editor.state;
+    const head = selection.main.head;
+    // A freshly opened note starts at the title. Keep its heading first.
+    const pos = head === 0 && doc.line(1).text.startsWith('# ') ? doc.length : head;
+    insertHighlight(editor, id, { from: pos, to: pos });
+  }
 
   function samePageLabelList(
     a: readonly string[] | null | undefined,
@@ -513,11 +533,18 @@
         discard: controller.discard,
         jump: (target) => {
           if (target.kind !== 'note') return;
-          const embed = scanHighlightEmbeds(view.state.doc.toString()).find(({ id }) => id === target.highlightId);
+          const embed = scanHighlightEmbeds(view.state.doc.toString()).filter(({ id }) => id === target.highlightId)[target.occurrence ?? 0];
           if (!embed) return;
           jumped = true;
           void tick().then(() => {
-            if (active) view.dispatch({ effects: EditorView.scrollIntoView(embed.start, { y: 'center' }) });
+            if (!active) return;
+            view.dispatch({ effects: EditorView.scrollIntoView(embed.start, { y: 'center' }) });
+            requestAnimationFrame(() => {
+              if (!active || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+              const card = Array.from(view.dom.querySelectorAll<HTMLElement>('.note-highlight-card'))
+                .find(node => view.posAtDOM(node) === embed.start);
+              card?.animate([{backgroundColor: 'var(--accent)'}, {backgroundColor: getComputedStyle(card).backgroundColor}], {duration: 700, iterations: 2});
+            });
           });
         },
         updateNote: (next) => {
@@ -938,15 +965,34 @@
       </div>
     {/if}
   </div>
-  {#if ready && backlinks.length > 0}
+  {#if ready && (backlinks.length || annotationBacklinks.length)}
     {#key notePath}
       <details class="shrink-0 border-t font-sans text-xs">
         <summary
           class="cursor-pointer px-3 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
-          Backlinks <span class="ml-1 tabular-nums">{backlinks.length}</span>
+          Backlinks <span class="ml-1 tabular-nums">{backlinks.length + annotationBacklinks.length}</span>
         </summary>
         <div class="max-h-[25vh] overflow-y-auto px-2 pb-2">
+          {#each annotationBacklinks as { source, highlight, excerpt } (highlight.id)}
+            {@const label = sourcePageLabel(undefined, undefined, pageLabels, source, highlight)}
+            <div class="flex items-center gap-1 rounded-sm hover:bg-accent">
+              <button type="button" class="flex min-w-0 flex-1 gap-2 px-2 py-1.5 text-left"
+                title={source.title}
+                onclick={() => onJumpToHighlight(source.id, highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined, highlight.id)}>
+                <span class="w-0.5 shrink-0" style:background={`var(--hl-${highlight.color})`}></span>
+                <span class="grid min-w-0 gap-0.5">
+                  <span class="truncate text-ziegel-link">{label}</span>
+                  {#if highlight.text}<span class="line-clamp-2">{highlight.text}</span>{/if}
+                  <span class="truncate text-muted-foreground">{excerpt}</span>
+                </span>
+              </button>
+              {#if editor && !editor.state.readOnly}
+                <button type="button" class={tool} title="Embed highlight at cursor"
+                  onclick={() => embedBacklink(highlight.id)}>Embed</button>
+              {/if}
+            </div>
+          {/each}
           {#each backlinks as { note, excerpt } (note.path)}
             <button
               type="button"
@@ -987,6 +1033,8 @@
           {sources}
           {notes}
           source={noteSource}
+          {preferEmbed}
+          onEmbed={embedFromNote}
           onInsert={insertFromNote}
           onClose={() => closeCiteFromNote()}
         />

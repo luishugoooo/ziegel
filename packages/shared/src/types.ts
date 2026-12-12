@@ -207,6 +207,8 @@ export interface NoteSummary {
   /** Persisted link identity when it differs from the current path. */
   linkId?: string;
   links?: NoteLinkReference[];
+  /** One entry per live embed in document order, including repeated uses. */
+  highlightIds?: string[];
 }
 
 export interface TypstFileSummary {

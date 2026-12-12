@@ -11,6 +11,8 @@
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
   import { formatShortcut } from '../../lib/platform';
   import { workbench } from '../../lib/stores/workbench.svelte';
+  import { annotationText } from '../../../../shared/note-links';
+  import { dragHighlight } from '../notes/highlight-transfer';
   import { colors } from '../pdf/pdf-model';
   import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
   import HighlightPopover from './HighlightPopover.svelte';
@@ -272,12 +274,16 @@
             {#each entries as highlight (highlight.id)}
               {@const current = controller.isCurrent(highlight)}
               {@const label = annotationLocation?.(highlight)}
+              {@const comment = annotationText(highlight.annotation ?? '', workbench.project.noteLinks)}
+              {@const draggable = current && !highlight.id.startsWith('__freehand_') && Boolean(highlight.text || comment)}
               <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
+                {draggable} ondragstart={(event) => dragHighlight(event, highlight)}
+                title={draggable ? 'Drag to embed in a note' : undefined}
                 disabled={!current || highlight.id.startsWith('__freehand_')} onclick={() => onAnnotation(highlight)}>
                 <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${highlight.color})`}></span>
                 <span class="min-w-0 flex-1">
-                  <span class="line-clamp-2 text-xs">{highlight.text || highlight.annotation || annotationFallback(highlight)}</span>
-                  {#if highlight.annotation && highlight.text}<span class="line-clamp-2 text-xs text-muted-foreground">{highlight.annotation}</span>{/if}
+                  <span class="line-clamp-2 text-xs">{highlight.text || comment || annotationFallback(highlight)}</span>
+                  {#if highlight.annotation && highlight.text}<span class="line-clamp-2 text-xs text-muted-foreground">{comment}</span>{/if}
                   {#if !current}<span class="block text-2xs text-muted-foreground">Original attachment changed</span>{/if}
                 </span>
                 {#if label}<span class="max-w-[45%] shrink-0 truncate text-2xs tabular-nums text-muted-foreground" title={label}>{label}</span>{/if}

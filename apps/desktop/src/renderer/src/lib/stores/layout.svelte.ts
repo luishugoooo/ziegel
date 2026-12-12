@@ -36,7 +36,7 @@ import type { ReaderJumpLocation } from './workbench.svelte';
 
 export type TabJump =
   | { kind: 'reader'; location: ReaderJumpLocation }
-  | { kind: 'note'; highlightId: string }
+  | { kind: 'note'; highlightId: string; occurrence?: number }
   | { kind: 'typst'; line: number; column?: number };
 
 export interface TabHandle {

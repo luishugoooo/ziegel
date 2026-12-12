@@ -316,8 +316,9 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
   - Layout: `h-8 p-1 flex items-center gap-0.5 rounded-lg`.
   - Contents: `[● ● ● ●] │ [message-square-plus] [copy] [quote]`. That is: 4 swatch buttons `size-6` (dot 14px), a separator `w-px h-4 bg-border mx-0.5`, then *Comment*, *Copy*, and *Copy citation*.
   - Keys: `1`–`4` highlight, `C` comment, `Esc` dismiss. If *Highlight on select* is on, the highlight is created immediately in the current color and the popover opens in the "existing highlight" state.
-  - **Comment composer:** the popover grows to `w-72`. It contains a borderless `textarea` (`text-sm`, 2–8 rows auto-grow, placeholder "Add a comment…") and a single footer line `text-2xs text-muted-foreground`: "↵ save · ⇧↵ newline · esc". It saves on blur too.
-  - **Existing highlight** (on click): `[● ● ● ●] │ [message-square] [arrow-up-right "Show in note"] [trash-2]`. The current color is outlined.
+  - **Comment composer:** the popover grows to `w-72`. It contains a borderless `textarea` (`text-sm`, 2–8 rows auto-grow, placeholder "Add a comment…") and a single footer line `text-2xs text-muted-foreground`: "↵ save · ⇧↵ newline · esc". It saves on blur too. Typing `[[` offers the same note suggestions as a highlight in a note. Enter accepts an open suggestion before saving the comment.
+  - **Existing highlight** (on click): `[● ● ● ●] │ [message-square] [arrow-up-right "Show in note"] [trash-2]`. The current color is outlined. The comment appears below the actions with clickable note links. **Used in N notes** lists each live embed, grouping repeated uses by note and jumping to the selected occurrence in the sibling pane. The linked source note counts when it contains the highlight.
+  - Drag an annotation row or the popover's **Copy highlight** button to a note to embed it. Copying an existing highlight puts a live reference and a portable Markdown block on the clipboard. Copying an ordinary reader selection still copies text.
 - **Jump-to pulse:** see §2.2.
 
 ### 4.6 Markdown note editor
@@ -339,8 +340,10 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   ┃ Comment from the PDF annotation (editable, syncs back).
   ```
 
-  - The card uses the highlight color for its left border and tint. The quote mirrors the reader selection. Edits to the annotation sync back to the highlight.
-  - The options menu contains color swatches, **Unlink highlight** (convert to ordinary Markdown), **Remove embed**, and **Delete highlight**.
+  - In any project note the quote uses the body typeface, a 2px highlight-colored rule and a light tint. The page link includes author and year outside the source note. Show the comment below it in muted sans text. Show options and Add/Edit comment on hover or keyboard focus. Changes to color or comment sync to the reader and every embed. Prose outside the block belongs to that note.
+  - Copying live blocks preserves references when pasted into another note with those highlights available. Other applications receive ordinary Markdown. A pasted or dropped embed occupies its own line.
+  - A note's **Backlinks** includes annotations linking to it, once per highlight. Show a short passage, source and location, and the comment. Click the passage to jump to the reader or use **Embed** to insert it in the note.
+  - The options menu contains color swatches, **Copy highlight**, **Unlink highlight** (convert to ordinary Markdown), **Remove embed**, and **Delete highlight everywhere**.
   - An unresolved embed displays "Highlight unavailable" and retains the option to remove the embed.
 
 - **Page-jump link** (inline or in a block):
@@ -425,8 +428,9 @@ Notes use CodeMirror 6 in two modes. **Edit** is Live Preview with editable Mark
   - Rows: `px-2.5 py-1.5 flex gap-2 hover:bg-accent/60`.
     - Highlights get a 3px dot-color bar; notes get `notebook-text` 12px.
     - Clamp highlight text to three lines. Put the page number at the top right and any annotation, source, or section below the excerpt.
-  - Click a highlight or use the arrow keys to select it. Show the selected citation preview in the footer under three clickable actions once the page label is known. Use the PDF's embedded page label when available and the physical page number otherwise.
-    - **Cite page** (`Enter`) inserts `@smith2021[p. 12]` in Typst or `[@smith2021, p. 12]` in Markdown (`(Smith, 2021, p. 12)`). For a highlight without a page number, **Cite source** inserts `@smith2021` or `[@smith2021]`.
+  - Click a highlight or use the arrow keys to select it. Show the selected citation preview in the footer under the insertion actions once the page label is known. Use the PDF's embedded page label when available and the physical page number otherwise.
+    - In Markdown outside citation groups, **Embed** inserts a synced block. `Enter` embeds on a blank line and cites in prose. `Ctrl/Cmd+Enter` invokes the other action. Double-click follows the Enter default. Annotation-only highlights offer embedding.
+    - **Cite page** (`Enter` in Typst and within prose) inserts `@smith2021[p. 12]` in Typst or `[@smith2021, p. 12]` in Markdown (`(Smith, 2021, p. 12)`). For a highlight without a page number, **Cite source** inserts `@smith2021` or `[@smith2021]`.
     - **In-text** (`Shift+Enter`) inserts `#cite(<smith2021>, form: "prose", supplement: [p. 12])` in Typst (or `#cite(<smith2021>, form: "prose")` without a page) and `@smith2021 [p. 12]` in Markdown (`Smith (2021, p. 12)`).
     - **Inline quote** (`Alt+Enter`, `⌥ Enter` on macOS) inserts `#quote[Quoted text] @smith2021[p. 12]` in Typst or `"Quoted text" [@smith2021, p. 12]` in Markdown.
   - In Notes, `Enter` opens the selected note or inserts the selected excerpt (converted to Typst markup in Typst, or as Markdown in notes). `Esc` goes back or closes the popover.

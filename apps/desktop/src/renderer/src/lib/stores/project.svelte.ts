@@ -12,7 +12,9 @@ import type {
   ProjectSnapshot,
 } from '../../../../shared/ipc';
 import {
+  annotationBacklinks,
   createNoteLinkIndex,
+  highlightUses,
   noteTitleKey,
 } from '../../../../shared/note-links';
 
@@ -226,6 +228,10 @@ export class ProjectStore {
   notesByPath = $derived(new Map(this.notes.map((note) => [note.path, note])));
 
   noteLinks = $derived(createNoteLinkIndex(this.linkNotes));
+  highlightUses = $derived(highlightUses(this.notes));
+  annotationBacklinks = $derived(
+    annotationBacklinks(this.sources, this.noteLinks),
+  );
   noteLinkOptions = $derived.by(() => {
     const notes = this.linkNotes;
     if (!notes.length) return [];

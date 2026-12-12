@@ -26,6 +26,7 @@ import type {
 } from '../../shared/ipc';
 import { renameLeadingNoteHeading } from '../../shared/note-heading';
 import {
+  annotationLinks,
   noteIdentityHeader,
   noteLinkSummary,
   withNoteIdentity,
@@ -44,16 +45,6 @@ import {
   safeFilenameStem,
 } from './project-store';
 import { validateHighlight } from './source-service';
-
-function withoutHighlightEmbeds(markdown: string) {
-  const segments: string[] = [];
-  let from = 0;
-  for (const { start, end } of scanHighlightEmbeds(markdown)) {
-    segments.push(markdown.slice(from, start), ' '.repeat(end - start));
-    from = end;
-  }
-  return segments.join('') + markdown.slice(from);
-}
 
 export async function listFiles(
   root: string,
@@ -106,7 +97,7 @@ export class NoteService {
       mtimeMs: number;
       title: string;
       updatedAt: string;
-    } & Pick<NoteSummary, 'linkId' | 'links'>
+    } & Pick<NoteSummary, 'linkId' | 'links' | 'highlightIds'>
   >();
   private readonly summaries = new Map<string, NoteSummary>();
 
@@ -159,7 +150,7 @@ export class NoteService {
       const text = content ?? (await readFile(absolute, 'utf8'));
       cached = {
         mtimeMs: info?.mtimeMs ?? Date.now(),
-        ...noteLinkSummary(withoutHighlightEmbeds(text)),
+        ...noteLinkSummary(text),
         title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
         updatedAt: (info?.mtime ?? new Date()).toISOString(),
       };
@@ -184,6 +175,9 @@ export class NoteService {
       title: cached.title,
       ...(cached.linkId ? { linkId: cached.linkId } : {}),
       ...(cached.links?.length ? { links: cached.links } : {}),
+      ...(cached.highlightIds?.length
+        ? { highlightIds: cached.highlightIds }
+        : {}),
       updatedAt: cached.updatedAt,
       sourceId: linkedSource?.id,
       collectionIds,
@@ -615,10 +609,18 @@ export class NoteService {
     content: string,
   ) {
     const notes = this.current(project) ?? (await this.list(project));
-    const reserved = notes.some(
-      (note) =>
-        note.linkId === path || note.links?.some((link) => link.id === path),
-    );
+    const reserved =
+      notes.some(
+        (note) =>
+          note.linkId === path || note.links?.some((link) => link.id === path),
+      ) ||
+      project.data.sources.some((source) =>
+        source.highlights.some(
+          ({ annotation }) =>
+            annotation?.includes('#note:') &&
+            annotationLinks(annotation).some(({ link }) => link.id === path),
+        ),
+      );
     // Avoid reusing an identity that belongs to a moved or deleted note.
     return reserved ? withNoteIdentity(content, randomUUID()) : content;
   }

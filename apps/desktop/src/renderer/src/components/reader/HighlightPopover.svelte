@@ -2,6 +2,10 @@
   import { isFreehandHighlight } from '@ziegel/shared';
   import { ArrowUpRight, Copy, MessageSquare, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
   import type { Snippet } from 'svelte';
+  import { annotationParts } from '../../../../shared/note-links';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { dragHighlight } from '../notes/highlight-transfer';
+  import { commentLinkCompletion } from '../notes/note-comment-completion';
   import { colors } from '../pdf/pdf-model';
   import { clampOverlay, type HighlightController } from './highlights.svelte';
 
@@ -22,8 +26,13 @@
   const freehand = $derived(highlight ? isFreehandHighlight(highlight) : false);
   const icon = 'grid size-6 shrink-0 place-items-center rounded-sm hover:bg-accent disabled:opacity-40';
 
+  const uses = $derived(highlight && workbench.project.highlightUses.get(highlight.id));
+
   function focusComment(node: HTMLTextAreaElement) {
+    const completion = commentLinkCompletion(node, () => workbench.project.noteLinkOptions);
+    node.after(completion.list);
     node.focus();
+    return { destroy: () => completion.list.remove() };
   }
 </script>
 
@@ -54,6 +63,7 @@
           if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-highlight-popup]'))) controller.saveComment();
         }}
         onkeydown={(event) => {
+          if (event.defaultPrevented) return;
           if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
             event.preventDefault();
             controller.saveComment();
@@ -82,8 +92,12 @@
         {#if !highlight}
           <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>
         {/if}
-        {#if !freehand}
-          <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(highlight?.text ?? popup?.selection?.text ?? '')}><Copy size={14} /></button>
+        {#if highlight && (!freehand || highlight.annotation?.trim())}
+          <button type="button" class={icon} title="Copy highlight or drag to a note" aria-label="Copy highlight" draggable="true"
+            ondragstart={(event) => dragHighlight(event, highlight)}
+            onclick={() => void controller.copy(highlight)}><Copy size={14} /></button>
+        {:else if !freehand}
+          <button type="button" class={icon} title="Copy" aria-label="Copy" onclick={() => void controller.copy(popup?.selection?.text ?? '')}><Copy size={14} /></button>
         {/if}
         <button type="button" class={icon} title="Copy citation" aria-label="Copy citation" onclick={() => void controller.copy(citation())}><Quote size={14} /></button>
         {#if highlight}
@@ -94,7 +108,45 @@
           <button type="button" class="{icon} text-destructive" title="Delete highlight" aria-label="Delete highlight" disabled={controller.busy} onclick={() => void controller.remove()}><Trash2 size={14} /></button>
         {/if}
       </div>
+      {#if highlight?.annotation}
+        <div class="mt-1 max-h-32 max-w-72 overflow-auto border-t px-1 pt-1 text-xs whitespace-pre-wrap text-muted-foreground">
+          {#each annotationParts(highlight.annotation, workbench.project.noteLinks) as part, index (index)}{#if part.path}<button type="button" class="text-ziegel-link hover:underline" onclick={() => {
+            if (part.path) workbench.layout.openTab({kind: 'note', notePath: part.path}, {target: 'sibling'});
+            controller.dismiss();
+          }}>{part.text}</button>{:else}{part.text}{/if}{/each}
+        </div>
+      {/if}
+      {#if highlight && uses?.size}
+        {#key highlight.id}
+          <details class="mt-1 max-w-72 border-t text-xs">
+            <summary class="cursor-pointer px-1 pt-1 text-muted-foreground hover:text-foreground">Used in {uses.size} {uses.size === 1 ? 'note' : 'notes'}</summary>
+            <div class="mt-1 max-h-36 overflow-auto">
+              {#each uses as [note, count] (note.path)}
+                {#each Array(count) as _, occurrence (occurrence)}
+                  <button type="button" class="flex w-full gap-1 rounded-sm px-1 py-1 text-left hover:bg-accent" title={note.path}
+                    onclick={() => {
+                      workbench.openNoteAtHighlight(note.path, highlight.id, occurrence, 'sibling');
+                      controller.dismiss();
+                    }}>
+                    <span class="min-w-0 flex-1 truncate">{note.title}</span>
+                    {#if count > 1}<span class="text-muted-foreground">{occurrence + 1}/{count}</span>{/if}
+                  </button>
+                {/each}
+              {/each}
+            </div>
+          </details>
+        {/key}
+      {/if}
       {@render details?.()}
     {/if}
   </div>
 {/if}
+
+<style>
+  [data-highlight-popup] :global(.note-comment-completions) {
+    position: static;
+    width: 100%;
+    max-height: 9rem;
+    box-shadow: none;
+  }
+</style>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import {
   getSearchQuery,
   SearchQuery,
@@ -18,6 +18,11 @@ import {
   type SourceItem,
 } from '@ziegel/shared';
 import {
+  emptyBlock,
+  highlightInsertion,
+  transferredMarkdown,
+} from '../src/renderer/src/components/notes/highlight-transfer';
+import {
   configureNote,
   noteContext,
 } from '../src/renderer/src/components/notes/note-context';
@@ -32,6 +37,7 @@ import {
 import {
   copyHighlightEmbeds,
   createHighlightCommentSession,
+  highlightIndex,
 } from '../src/renderer/src/components/notes/note-highlights';
 import {
   decorateVisible,
@@ -49,8 +55,11 @@ import {
   mergeDocumentText,
 } from '../src/renderer/src/lib/document-save';
 import {
+  annotationBacklinks,
+  annotationText,
   createNoteLinkIndex,
   formatNoteLink,
+  highlightUses,
   noteLinkSummary,
   withNoteIdentity,
 } from '../src/shared/note-links';
@@ -90,8 +99,9 @@ function createNoteState(doc: string, cursor = 0, livePreview = true) {
     selection: EditorSelection.cursor(cursor),
     extensions: [noteMarkdown, noteLivePreview],
   });
-  // Force full synchronous parse so syntaxTree is complete in tests
-  syntaxTree(state);
+  // There is no EditorView to finish an interrupted background parse here.
+  if (!ensureSyntaxTree(state, state.doc.length, 1000))
+    throw new Error('Could not parse the note fixture');
   state = state.update({
     effects: configureNote.of({
       sources: sampleSources,
@@ -2038,5 +2048,120 @@ describe('markdown layout stability and highlight comment sync', () => {
     expect(writes.filter((w) => w.value === 'retry me')).toHaveLength(2);
     writes.at(-1)?.deferred.resolve();
     await Promise.resolve();
+  });
+});
+
+describe('cross-note highlights', () => {
+  const token = formatHighlightEmbed('hl-1');
+  const target = {
+    title: 'Methods',
+    path: 'notes/methods.md',
+    name: 'methods',
+    collectionIds: [],
+    updatedAt: '',
+  };
+
+  it('counts each live occurrence per note and excludes literals from both indexes', () => {
+    const summary = noteLinkSummary(
+      [token, '~~~', token, '~~~', token].join('\n'),
+    );
+    expect(summary.links).toEqual([]);
+    expect(summary.highlightIds).toEqual(['hl-1', 'hl-1']);
+    const first = { ...target, ...summary };
+    const second = {
+      ...target,
+      path: 'notes/other.md',
+      ...noteLinkSummary(token),
+    };
+    expect([...(highlightUses([first, second]).get('hl-1') ?? [])]).toEqual([
+      [first, 2],
+      [second, 1],
+    ]);
+  });
+
+  it('resolves annotation links after a rename, once per highlight, without indexing examples', () => {
+    const renamed = {
+      ...target,
+      title: 'Approach',
+      path: 'notes/approach.md',
+      linkId: target.path,
+    };
+    const index = createNoteLinkIndex([renamed]);
+    const annotation = `See ${formatNoteLink(target)} and [[Approach]].`;
+    const source = sampleSources[0];
+    const highlight = { ...source.highlights[0], annotation };
+    const incoming = annotationBacklinks(
+      [
+        {
+          ...source,
+          highlights: [
+            highlight,
+            {
+              ...highlight,
+              id: 'other',
+              annotation: '`[[Approach]]` ![[Approach]] \\[[Approach]]',
+            },
+          ],
+        },
+      ],
+      index,
+    );
+    expect(incoming.get(renamed.path)?.map((row) => row.highlight.id)).toEqual([
+      'hl-1',
+    ]);
+    expect(annotationText(annotation, index)).toBe(
+      'See Approach and Approach.',
+    );
+    expect(
+      annotationBacklinks(
+        [{ ...source, highlights: [{ ...highlight, annotation: '' }] }],
+        index,
+      ).size,
+    ).toBe(0);
+  });
+
+  it('copies selected prose and live embeds together with a portable Markdown fallback', () => {
+    const text = ['Start', token, 'End'].join('\n');
+    const state = createNoteState(text).update({
+      selection: { anchor: 0, head: text.length },
+    }).state;
+    const values = new Map<string, string>();
+    const clipboard = {
+      setData: (type: string, value: string) => values.set(type, value),
+      getData: (type: string) => values.get(type),
+    } as unknown as DataTransfer;
+    const plain = copyHighlightEmbeds(
+      state,
+      state.field(noteBlocks).embeds,
+      sampleSources,
+      clipboard,
+    );
+    expect(plain).toContain('Start\n> Knowledge is situated in activity.');
+    expect(plain).toContain('Key thesis\nEnd');
+    expect(plain).not.toContain(token);
+    expect(transferredMarkdown(clipboard, highlightIndex(sampleSources))).toBe(
+      text,
+    );
+    expect(transferredMarkdown(clipboard, new Map())).toBeUndefined();
+  });
+
+  it('keeps embeds on their own lines and leaves the cursor in ordinary prose', () => {
+    for (const [doc, from, to, result, blank] of [
+      ['BeforeAfter', 6, 6, `Before\n${token}\nAfter`, false],
+      ['    @smith    \nNext', 4, 10, `${token}\nNext`, true],
+      ['Before\n', 7, 7, `Before\n${token}\n`, true],
+      ['Before @smith', 7, 13, `Before \n${token}\n`, false],
+    ] as const) {
+      const state = createNoteState(doc);
+      expect(emptyBlock(state, from, to)).toBe(blank);
+      const next = state.update(
+        highlightInsertion(state, from, to, token),
+      ).state;
+      expect(next.doc.toString()).toBe(result);
+      expect(next.field(noteBlocks).embeds).toHaveLength(1);
+      expect(next.selection.main.head).toBe(
+        result.indexOf(token) + token.length + 1,
+      );
+    }
   });
 });

@@ -144,6 +144,7 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
   const original = await manager.readNote(relative);
   expect(original).toContain(`![[hl:${highlight.id}]]`);
   expect(original).not.toContain('A result worth keeping');
+  expect((await manager.listNotes())[0].highlightIds).toEqual([highlight.id]);
   expect((await manager.listNotes())[0]).toMatchObject({
     path: relative,
     sourceId: source.id,
@@ -196,6 +197,43 @@ test('creates a linked note and syncs highlight edits while preserving prose', a
     annotation: undefined,
   });
   expect(await manager.readNote(relative)).toBe(restoredNote);
+});
+
+test('reusing a deleted note path does not redirect an annotation link', async () => {
+  await manager.createProject(root, 'Research');
+  const target = await manager.createNote('notes/Methods.md', '# Methods');
+  const localFilePath = join(scratch, 'study.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const source = await manager.addSource({ title: 'Study', localFilePath });
+  const highlight = await manager.addHighlight(source.id, {
+    attachmentSha256: source.attachment?.sha256 ?? '',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.4, height: 0.05 }],
+    },
+    text: 'Passage',
+    annotation: formatNoteLink(target),
+    color: 'sage',
+  });
+  await manager.deleteNote(target.path);
+  const replacement = await manager.createNote(target.path, '# Methods');
+  expect(replacement.linkId).toBeTruthy();
+  const index = createNoteLinkIndex(await manager.listNotes());
+  expect(
+    index.resolve({ id: target.path, title: target.title }),
+  ).toBeUndefined();
+  const token = `![[hl:${highlight.id}]]`;
+  await manager.writeNote(target.path, `# Methods\n\n${token}\n${token}`);
+  const summary = (await manager.listNotes()).find(
+    (note) => note.path === target.path,
+  );
+  expect(summary?.highlightIds).toEqual([highlight.id, highlight.id]);
+  await manager.writeNote(target.path, '# Methods');
+  expect(
+    (await manager.listNotes()).find((note) => note.path === target.path)
+      ?.highlightIds,
+  ).toBeUndefined();
 });
 
 test('copies highlight embeds to the new source identity and keeps fenced examples literal', async () => {

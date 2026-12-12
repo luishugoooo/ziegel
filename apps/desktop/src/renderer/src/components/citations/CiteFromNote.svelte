@@ -2,6 +2,7 @@
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
+  import { annotationText } from '../../../../shared/note-links';
   import { isMac } from '../../lib/platform';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { highlightIndex } from '../notes/note-highlights';
@@ -29,6 +30,8 @@
     source?: SourceItem;
     sources: SourceItem[];
     notes: NoteSummary[];
+    preferEmbed?: boolean;
+    onEmbed?: (id: string) => void;
     onInsert: (text: string) => void;
     onClose: () => void;
   }
@@ -40,6 +43,8 @@
     source,
     sources,
     notes,
+    preferEmbed = false,
+    onEmbed,
     onInsert,
     onClose,
   }: Props = $props();
@@ -54,13 +59,7 @@
     note?: NoteSummary;
   };
 
-  type HighlightAction = 'cite' | 'intext' | 'inline';
-
-  const highlightActions = [
-    { action: 'cite', label: 'Cite page', keys: 'Enter', shortcut: '↵' },
-    { action: 'intext', label: 'In-text', keys: 'Shift+Enter', shortcut: '⇧↵' },
-    { action: 'inline', label: 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt ↵' },
-  ] as const;
+  type HighlightAction = 'cite' | 'intext' | 'inline' | 'embed';
 
   const MAX_CITE_OPTIONS = 100;
   let scoped = $state<string | undefined>();
@@ -100,6 +99,7 @@
   let failed = $state(false);
   let input = $state<HTMLInputElement | null>(null);
   let list = $state<HTMLDivElement>();
+  let canEmbed = $derived(mode === 'markdown' && !inGroup && !!onEmbed);
   let options = $derived.by((): Row[] => {
     const query = filter.trim().toLowerCase();
     const results: Row[] = [];
@@ -138,7 +138,7 @@
     for (const candidate of pool) {
       const matchWholeSource = !query || sourceMatches!.has(candidate.id);
       for (const highlight of candidate.highlights) {
-        if (highlight.text.trim().length === 0) continue;
+        if (!highlight.text.trim() && !(canEmbed && highlight.annotation?.trim())) continue;
         if (
           !matchWholeSource &&
           !`${highlight.text} ${highlight.annotation ?? ''} ${highlight.section ?? ''}`
@@ -179,11 +179,27 @@
     return { startLabel, endLabel };
   }
 
+  let defaultAction: 'embed' | 'cite' = $derived(
+    canEmbed && (preferEmbed || (selected?.highlight && !selected.highlight.text.trim()))
+      ? 'embed'
+      : 'cite',
+  );
+  let alternateAction: 'embed' | 'cite' = $derived(defaultAction === 'embed' ? 'cite' : 'embed');
+  const secondary = { keys: isMac ? 'Meta+Enter' : 'Control+Enter', shortcut: isMac ? '⌘↵' : 'Ctrl ↵' };
+  const primary = { keys: 'Enter', shortcut: '↵' };
+  const highlightActions = $derived([
+    { action: defaultAction, label: defaultAction === 'embed' ? 'Embed' : 'Cite page', ...primary },
+    ...(canEmbed ? [{ action: alternateAction, label: alternateAction === 'embed' ? 'Embed' : 'Cite page', ...secondary }] : []),
+    { action: 'intext', label: 'In-text', keys: 'Shift+Enter', shortcut: '⇧↵' },
+    { action: 'inline', label: canEmbed ? 'Quote' : 'Inline quote', keys: 'Alt+Enter', shortcut: isMac ? '⌥↵' : 'Alt ↵' },
+  ] as const);
   let markdownGroupMode = $derived(mode === 'markdown' && inGroup);
   let codeMode = $derived(mode === 'typst' && typstCodeMode);
   let allowNotesTab = $derived(!markdownGroupMode && !codeMode);
 
   function actionAllowed(action: HighlightAction) {
+    if (action === 'embed') return canEmbed;
+    if (selected?.highlight && !selected.highlight.text.trim()) return false;
     if (markdownGroupMode) return action === 'cite';
     if (codeMode) return action !== 'inline';
     return true;
@@ -238,6 +254,7 @@
     startLabel?: string,
     endLabel?: string,
   ) {
+    if (action === 'embed') return `Linked highlight · ${byline(targetSource) || targetSource.title}`;
     if (mode === 'markdown' && livePreview) {
       const rawLocator = formatPageLocator(startLabel, endLabel);
       const locator = rawLocator ? unescapeMarkdownLocator(rawLocator) : undefined;
@@ -263,7 +280,7 @@
     return formatActionPreview(
       selected.source,
       selected.highlight,
-      hoveredAction ?? 'cite',
+      hoveredAction ?? defaultAction,
       range?.startLabel,
       range?.endLabel,
     );
@@ -277,7 +294,7 @@
       return;
     }
     if (source) {
-      const hasHighlights = source.highlights.some((h) => h.text.trim().length > 0);
+      const hasHighlights = source.highlights.some((h) => h.text.trim() || (canEmbed && h.annotation?.trim()));
       const hasNote = notes.some(
         (note) => note.sourceId === source.id || note.path === source.notePath,
       );
@@ -325,11 +342,15 @@
     return attachment.pageLabels ?? (index?.sha256 === attachment.sha256 ? index.pageLabels : undefined);
   }
 
-  function choose(row = selected, action: HighlightAction = 'cite') {
+  function choose(row = selected, action: HighlightAction = defaultAction) {
     if (!row) return;
     if (row.insertion) onInsert(row.insertion);
     else if (row.highlight && row.source) {
       if (!actionAllowed(action)) return;
+      if (action === 'embed') {
+        onEmbed?.(row.highlight.id);
+        return;
+      }
       const range = highlightPageRange(row);
       onInsert(
         formatHighlightInsertion(
@@ -355,9 +376,16 @@
       back();
       return;
     }
-    if (event.ctrlKey || event.metaKey || !options.length) return;
+    if (!options.length) return;
     const rowFocused = event.target instanceof HTMLButtonElement && event.target.hasAttribute('data-note-row');
     if (event.target !== input && !rowFocused) return;
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key === 'Enter' && canEmbed && selected?.highlight) {
+        event.preventDefault();
+        choose(selected, alternateAction);
+      }
+      return;
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       active = (active + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length;
@@ -368,7 +396,7 @@
       });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      void choose(selected, event.shiftKey ? 'intext' : event.altKey ? 'inline' : 'cite');
+      void choose(selected, event.shiftKey ? 'intext' : event.altKey ? 'inline' : defaultAction);
     }
   }
 </script>
@@ -419,7 +447,7 @@
           if (row.note) choose(row);
           else input?.focus({ preventScroll: true });
         }}
-        ondblclick={() => { if (!row.note) choose(row, 'cite'); }}
+        ondblclick={() => { if (!row.note) choose(row); }}
       >
         {#if row.highlight}
           <span class="w-[3px] shrink-0 rounded-full" style:background={`var(--hl-${row.highlight.color})`}></span>
@@ -428,7 +456,7 @@
         {/if}
         <span class="min-w-0 flex-1">
           <span class="line-clamp-3 text-xs">{row.text}</span>
-          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{row.highlight.annotation}</span>{/if}
+          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{annotationText(row.highlight.annotation, workbench.project.noteLinks)}</span>{/if}
           {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
         </span>
         {#if pageRange}
@@ -451,7 +479,8 @@
           <button
             type="button"
             class="insert-action"
-            class:primary={action === 'cite'}
+            class:primary={action === defaultAction}
+            title={action === 'embed' ? 'Embed highlight with synced comment' : undefined}
             aria-keyshortcuts={keys}
             disabled={!selected || !actionAllowed(action)}
             onpointerenter={() => { if (actionAllowed(action)) hoveredAction = action; }}

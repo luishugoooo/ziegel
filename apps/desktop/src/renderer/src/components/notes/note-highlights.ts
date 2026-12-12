@@ -5,9 +5,10 @@ import {
   type SourceHighlight,
   scanHighlightEmbeds,
 } from '@ziegel/shared';
-import { findNoteLinks } from '../../../../shared/note-links';
+import { annotationLinks } from '../../../../shared/note-links';
 import { isPlainTabEvent } from '../../lib/codemirror/editor-tab';
 import { colors } from '../pdf/pdf-model';
+import { copyHighlight, highlightMime } from './highlight-transfer';
 import { commentLinkCompletion } from './note-comment-completion';
 import { type NoteContext, noteContext } from './note-context';
 import { NoteLinkWidget } from './note-links-citations';
@@ -120,9 +121,7 @@ function resolvedAnnotationLinksKey(
   noteLinks: NoteContext['noteLinks'],
 ): string {
   if (!annotation?.includes('[[')) return '';
-  const links = findNoteLinks(annotation).filter(
-    ({ from }) => annotation[from - 1] !== '!',
-  );
+  const links = annotationLinks(annotation);
   if (!links.length) return '';
   return links
     .map(({ link }) => {
@@ -213,8 +212,8 @@ export class HighlightCardWidget extends WidgetType {
     const annotationText = document.createElement('span');
     const editAnnotation = document.createElement('button');
     editAnnotation.type = 'button';
-    editAnnotation.textContent = 'Edit comment';
-    annotationPreview.append(annotationText, editAnnotation);
+    editAnnotation.className = 'note-highlight-edit';
+    annotationPreview.append(annotationText);
     const missing = document.createElement('span');
     missing.textContent = 'Highlight unavailable';
     const options = document.createElement('details');
@@ -241,6 +240,7 @@ export class HighlightCardWidget extends WidgetType {
       missing,
       quote,
       link,
+      editAnnotation,
       annotationPreview,
       annotationEdit,
     );
@@ -262,15 +262,14 @@ export class HighlightCardWidget extends WidgetType {
 
     function renderAnnotation(editing = annotation === document.activeElement) {
       const text = annotation.value;
-      const links = editing
-        ? []
-        : findNoteLinks(text).filter(({ from }) => text[from - 1] !== '!');
-      const showPreview = Boolean(widget.highlight && links.length);
+      const links = editing ? [] : annotationLinks(text);
+      const showPreview = Boolean(widget.highlight && text && !editing);
+
       const toggled = annotationPreview.hidden !== !showPreview;
       annotationPreview.hidden = !showPreview;
-      annotation.hidden =
-        showPreview || !widget.highlight || (widget.readOnly && !text);
-      editAnnotation.hidden = widget.readOnly;
+      annotation.hidden = !editing || !widget.highlight || widget.readOnly;
+      editAnnotation.hidden = !widget.highlight || widget.readOnly || editing;
+      editAnnotation.textContent = text ? 'Edit comment' : 'Add comment';
       if (!showPreview) {
         lastPreviewKey = '';
         if (toggled) {
@@ -385,7 +384,7 @@ export class HighlightCardWidget extends WidgetType {
         );
     });
     const remove = action('Remove embed', () => removeEmbed());
-    const deleteHighlight = action('Delete highlight', () => {
+    const deleteHighlight = action('Delete highlight everywhere', () => {
       const highlight = getLatestHighlight();
       if (!highlight) return;
       void (async () => {
@@ -396,7 +395,12 @@ export class HighlightCardWidget extends WidgetType {
         getContext().onNotify?.('Could not delete the highlight.', 'error'),
       );
     });
-    menu.append(swatches, unlink, remove, deleteHighlight);
+    const copy = action('Copy highlight', () => {
+      const highlight = getLatestHighlight();
+      if (highlight && !copyHighlight(highlight))
+        getContext().onNotify?.('Could not copy the highlight.', 'error');
+    });
+    menu.append(swatches, copy, unlink, remove, deleteHighlight);
 
     const card: HighlightCard = {
       destroy: () => session.destroy(),
@@ -412,7 +416,11 @@ export class HighlightCardWidget extends WidgetType {
           dom.style.setProperty('--hl', nextColor);
         }
         options.hidden = next.readOnly;
-        swatches.hidden = unlink.hidden = deleteHighlight.hidden = !highlight;
+        copy.hidden =
+          swatches.hidden =
+          unlink.hidden =
+          deleteHighlight.hidden =
+            !highlight;
         colorButtons.forEach((button, index) => {
           const active = colors[index] === highlight?.color;
           button.toggleAttribute('data-active', active);
@@ -501,6 +509,7 @@ export function copyHighlightEmbeds(
   state: EditorState,
   embeds: readonly { start: number; end: number; id: string }[],
   sources: NoteContext['sources'],
+  clipboard?: DataTransfer,
 ) {
   if (!embeds.length) return;
   const selections = state.selection.ranges.filter((range) => !range.empty);
@@ -534,5 +543,8 @@ export function copyHighlightEmbeds(
     }
     return parts.join('') + slices[index].slice(start);
   });
-  if (expanded) return partsByRange.join(state.lineBreak);
+  if (expanded) {
+    clipboard?.setData(highlightMime, slices.join(state.lineBreak));
+    return partsByRange.join(state.lineBreak);
+  }
 }

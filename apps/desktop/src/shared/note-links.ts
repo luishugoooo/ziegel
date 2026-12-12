@@ -1,4 +1,10 @@
-import type { NoteLinkReference, NoteSummary } from '@ziegel/shared';
+import {
+  type NoteLinkReference,
+  type NoteSummary,
+  type SourceHighlight,
+  type SourceItem,
+  scanHighlightEmbeds,
+} from '@ziegel/shared';
 
 import {
   displayMathNode,
@@ -133,9 +139,24 @@ function excerpt(markdown: string, from: number, to: number, title: string) {
 
 export function noteLinkSummary(
   markdown: string,
-): Pick<NoteSummary, 'linkId' | 'links'> {
+): Pick<NoteSummary, 'linkId' | 'links' | 'highlightIds'> {
+  const embeds = scanHighlightEmbeds(markdown);
+  if (embeds.length) {
+    // Preserve offsets and keep highlight identifiers out of note backlinks.
+    const segments: string[] = [];
+    let start = 0;
+    for (const embed of embeds) {
+      segments.push(
+        markdown.slice(start, embed.start),
+        ' '.repeat(embed.end - embed.start),
+      );
+      start = embed.end;
+    }
+    markdown = segments.join('') + markdown.slice(start);
+  }
   const header = identityHeader.exec(markdown);
   return {
+    ...(embeds.length ? { highlightIds: embeds.map(({ id }) => id) } : {}),
     linkId: header ? decodeIdentity(header[1]) : undefined,
     links: findNoteLinks(markdown).map(({ from, to, link }) => ({
       ...link,
@@ -175,4 +196,81 @@ export function createNoteLinkIndex(notes: NoteSummary[]) {
     }
   }
   return { resolve, backlinks };
+}
+
+export function highlightUses(notes: readonly NoteSummary[]) {
+  const uses = new Map<string, Map<NoteSummary, number>>();
+  for (const note of notes) {
+    for (const id of note.highlightIds ?? []) {
+      let counts = uses.get(id);
+      if (!counts) {
+        counts = new Map();
+        uses.set(id, counts);
+      }
+      counts.set(note, (counts.get(note) ?? 0) + 1);
+    }
+  }
+  return uses;
+}
+
+export function annotationLinks(text: string) {
+  return findNoteLinks(text).filter(({ from }) => text[from - 1] !== '!');
+}
+
+export function annotationBacklinks(
+  sources: readonly SourceItem[],
+  index: ReturnType<typeof createNoteLinkIndex>,
+) {
+  const incoming = new Map<
+    string,
+    { source: SourceItem; highlight: SourceHighlight; excerpt: string }[]
+  >();
+  for (const source of sources) {
+    for (const highlight of source.highlights) {
+      const text = highlight.annotation;
+      if (!text?.includes('[[')) continue;
+      const seen = new Set<string>();
+      for (const { from, to, link } of annotationLinks(text)) {
+        const target = index.resolve(link);
+        if (!target || seen.has(target.path)) continue;
+        seen.add(target.path);
+        const row = {
+          source,
+          highlight,
+          excerpt: excerpt(text, from, to, target.title),
+        };
+        const rows = incoming.get(target.path);
+        if (rows) rows.push(row);
+        else incoming.set(target.path, [row]);
+      }
+    }
+  }
+  return incoming;
+}
+
+export function annotationParts(
+  text: string,
+  index: ReturnType<typeof createNoteLinkIndex>,
+) {
+  const parts: { text: string; path?: string }[] = [];
+  let start = 0;
+  for (const { from, to, link } of annotationLinks(text)) {
+    const target = index.resolve(link);
+    if (start < from) parts.push({ text: text.slice(start, from) });
+    parts.push({ text: target?.title ?? link.title, path: target?.path });
+    start = to;
+  }
+  if (start < text.length) parts.push({ text: text.slice(start) });
+  return parts;
+}
+
+export function annotationText(
+  text: string,
+  index: ReturnType<typeof createNoteLinkIndex>,
+) {
+  return text.includes('[[')
+    ? annotationParts(text, index)
+        .map((part) => part.text)
+        .join('')
+    : text;
 }
