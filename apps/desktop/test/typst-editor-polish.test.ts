@@ -33,6 +33,7 @@ import {
   matchRanges,
   type TypstFormatKind,
   toggleTypstFormat,
+  toggleTypstLines,
   tokenizeTypst,
   typstExtensions,
   typstFormattingKeymap,
@@ -49,6 +50,7 @@ import {
   signatureParameterRange,
 } from '../src/renderer/src/components/typst/typst-lsp';
 import { formatTypstCodeCitation } from '../src/renderer/src/components/typst/typst-markup';
+import { insertTypstBlock } from '../src/renderer/src/components/typst/typst-snippets';
 
 function editor(doc: string, anchor = doc.length) {
   return EditorState.create({
@@ -68,6 +70,131 @@ function tokens(doc: string) {
   });
   return result;
 }
+
+describe('Typst toolbar commands', () => {
+  function viewFor(state: EditorState) {
+    const view = {
+      state,
+      dispatch(update: Transaction | Parameters<EditorState['update']>[0]) {
+        view.state =
+          'state' in update ? update.state : view.state.update(update).state;
+      },
+    };
+    return view as EditorView;
+  }
+
+  test('changes and toggles line markers without altering indentation, blank lines, or the next line', () => {
+    const doc = 'One\n\n  - Two\nNext';
+    const view = viewFor(
+      EditorState.create({
+        doc,
+        selection: { anchor: doc.indexOf('Next'), head: 0 },
+      }),
+    );
+    expect(toggleTypstLines('-')(view)).toBe(true);
+    expect(view.state.sliceDoc()).toBe('- One\n\n  - Two\nNext');
+    expect(toggleTypstLines('+')(view)).toBe(true);
+    expect(view.state.sliceDoc()).toBe('+ One\n\n  + Two\nNext');
+    expect(toggleTypstLines('+')(view)).toBe(true);
+    expect(view.state.sliceDoc()).toBe('One\n\n  Two\nNext');
+    expect(view.state.selection.main).toMatchObject({ anchor: 11, head: 0 });
+  });
+
+  test('adds a heading at the caret and changes levels once per selected line', () => {
+    const view = viewFor(editor(''));
+    toggleTypstLines('=')(view);
+    expect(view.state.sliceDoc()).toBe('= ');
+    expect(view.state.selection.main.head).toBe(2);
+    toggleTypstLines('==')(view);
+    expect(view.state.sliceDoc()).toBe('== ');
+    expect(view.state.selection.main.head).toBe(3);
+    const multi = viewFor(
+      EditorState.create({
+        doc: 'Title',
+        extensions: EditorState.allowMultipleSelections.of(true),
+        selection: EditorSelection.create([
+          EditorSelection.cursor(1),
+          EditorSelection.cursor(4),
+        ]),
+      }),
+    );
+    toggleTypstLines('===')(multi);
+    expect(multi.state.sliceDoc()).toBe('=== Title');
+    expect(multi.state.selection.ranges.map((r) => r.head)).toEqual([5, 8]);
+  });
+
+  test('skips comments, raw blocks, equations and code across lines', () => {
+    const protectedText = [
+      '// note',
+      '/*',
+      'comment',
+      '*/',
+      '```',
+      'raw',
+      '```',
+      '$',
+      'x',
+      '$',
+      '#let x = (',
+      '  1,',
+      ')',
+    ].join('\n');
+    const doc = `Before\n${protectedText}\nAfter`;
+    const view = viewFor(
+      EditorState.create({ doc, selection: { anchor: 0, head: doc.length } }),
+    );
+    toggleTypstLines('-')(view);
+    expect(view.state.sliceDoc()).toBe(`- Before\n${protectedText}\n- After`);
+  });
+
+  test('inserts a footnote at a caret without moving the preceding word into it', () => {
+    const view = viewFor(editor('Result'));
+    toggleTypstFormat('footnote')(view);
+    expect(view.state.sliceDoc()).toBe('Result#footnote[]');
+    expect(view.state.selection.main.head).toBe(view.state.doc.length - 1);
+  });
+
+  test('inserts blocks on their own lines with editable snippet fields', () => {
+    const view = viewFor(editor('BeforeAfter', 6));
+    expect(insertTypstBlock('table')(view)).toBe(true);
+    expect(view.state.sliceDoc()).toBe(
+      'Before\n#table(\n  columns: (1fr, 1fr),\n  table.header([Column A], [Column B]),\n  [First value], [Second value],\n)\nAfter',
+    );
+    for (const field of [
+      'Column A',
+      'Column B',
+      'First value',
+      'Second value',
+    ]) {
+      const { from, to } = view.state.selection.main;
+      expect(view.state.sliceDoc(from, to)).toBe(field);
+      expect(nextSnippetField(view)).toBe(true);
+    }
+    expect(view.state.selection.main.head).toBe(
+      view.state.sliceDoc().indexOf('\nAfter'),
+    );
+    for (const [label, field] of [
+      ['figure', 'image.png'],
+      ['outline', '2'],
+    ] as const) {
+      const block = viewFor(editor(''));
+      insertTypstBlock(label)(block);
+      const { from, to } = block.state.selection.main;
+      expect(block.state.sliceDoc(from, to)).toBe(field);
+    }
+  });
+
+  test('respects read-only state and skips block insertion inside code', () => {
+    const locked = viewFor(
+      EditorState.create({ extensions: EditorState.readOnly.of(true) }),
+    );
+    expect(toggleTypstLines('-')(locked)).toBe(false);
+    expect(insertTypstBlock('table')(locked)).toBe(false);
+    expect(insertTypstBlock('table')(viewFor(editor('#let x = 1')))).toBe(
+      false,
+    );
+  });
+});
 
 describe('Typst syntax and citations', () => {
   test('resolves page locators to their citation keys', () => {
@@ -771,6 +898,8 @@ describe('Typst syntax and citations', () => {
       ['hello world', 'world', 'code', 'hello `world`'],
       ['hello world', 'world', 'strike', 'hello #strike[world]'],
       ['hello world', 'world', 'underline', 'hello #underline[world]'],
+      ['hello world', 'world', 'footnote', 'hello #footnote[world]'],
+      ['value x', 'x', 'math', 'value $x$'],
       ['foobar', 'bar', 'bold', 'foo#strong[bar]'],
       ['foobar', 'bar', 'italic', 'foo#emph[bar]'],
     ] as const) {

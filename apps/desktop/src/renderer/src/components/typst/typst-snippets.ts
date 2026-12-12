@@ -1,27 +1,57 @@
 import {
   type CompletionSource,
+  snippet,
   snippetCompletion,
 } from '@codemirror/autocomplete';
+import type { EditorView } from '@codemirror/view';
+import { isTypstMarkupRange } from '../../../../shared/typst-syntax';
 import { isTypstOpaque } from './typst-language';
 
 const section = { name: 'Snippets' };
-const snippets = [
-  snippetCompletion(
-    `table(
+const blocks = {
+  table: `table(
 \tcolumns: (1fr, 1fr),
 \ttable.header([\${1:Column A}], [\${2:Column B}]),
 \t[\${3:First value}], [\${4:Second value}],
 )\${0}`,
-    { label: 'table', detail: 'Two-column table', section },
-  ),
-  snippetCompletion(
-    `figure(
+  figure: `figure(
 \timage("\${1:image.png}", width: \${2:80%}),
 \tcaption: [\${3:Caption}],
 ) <\${4:fig-example}>\${0}`,
-    { label: 'figure', detail: 'Image with caption and label', section },
-  ),
-  snippetCompletion(`outline(depth: \${1:2})\${0}`, {
+  outline: `outline(depth: \${1:2})\${0}`,
+};
+
+export function insertTypstBlock(label: keyof typeof blocks) {
+  return (view: EditorView): boolean => {
+    const { state } = view;
+    const { from, to } = state.selection.main;
+    if (state.readOnly || !isTypstMarkupRange(state.doc, from, to))
+      return false;
+
+    const before = state.sliceDoc(state.doc.lineAt(from).from, from);
+    const after = state.sliceDoc(to, state.doc.lineAt(to).to);
+    const template =
+      (before.trim() ? '\n' : '') +
+      '#' +
+      blocks[label] +
+      (after.trim() ? '\n' : '');
+    snippet(template)(view, { label }, from, to);
+    return true;
+  };
+}
+
+const snippets = [
+  snippetCompletion(blocks.table, {
+    label: 'table',
+    detail: 'Two-column table',
+    section,
+  }),
+  snippetCompletion(blocks.figure, {
+    label: 'figure',
+    detail: 'Image with caption and label',
+    section,
+  }),
+  snippetCompletion(blocks.outline, {
     label: 'outline',
     detail: 'Table of contents',
     section,

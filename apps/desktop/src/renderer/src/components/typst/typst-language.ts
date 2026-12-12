@@ -23,6 +23,7 @@ import {
   isTypstUnclosedRawSelection,
   referenceKey,
   typstLanguage,
+  typstMarkupLines,
   wordCharacter,
 } from '../../../../shared/typst-syntax';
 import { fuzzy } from '../../lib/fuzzy-search';
@@ -213,12 +214,13 @@ export type TypstFormatKind =
   | 'italic'
   | 'code'
   | 'strike'
-  | 'underline';
+  | 'underline'
+  | 'math'
+  | 'footnote';
 
-type TypstInternalFormatKind = TypstFormatKind | 'math';
 type TypstWrapSymbol = '*' | '_' | '`' | '$';
 
-const wrapSymbolToKind: Record<TypstWrapSymbol, TypstInternalFormatKind> = {
+const wrapSymbolToKind: Record<TypstWrapSymbol, TypstFormatKind> = {
   '*': 'bold',
   _: 'italic',
   '`': 'code',
@@ -400,9 +402,7 @@ function typstWordAt(
   return word;
 }
 
-function typstWrapperPairs(
-  kind: TypstInternalFormatKind,
-): readonly [string, string][] {
+function typstWrapperPairs(kind: TypstFormatKind): readonly [string, string][] {
   switch (kind) {
     case 'bold':
       return [
@@ -418,6 +418,8 @@ function typstWrapperPairs(
       return [['`', '`']];
     case 'math':
       return [['$', '$']];
+    case 'footnote':
+      return [['#footnote[', ']']];
     case 'strike':
       return [['#strike[', ']']];
     case 'underline':
@@ -435,7 +437,7 @@ function hasDoubledBacktick(state: EditorState, from: number, to: number) {
 function matchEmptyTypstSurrounding(
   state: EditorState,
   pos: number,
-  kind: TypstInternalFormatKind,
+  kind: TypstFormatKind,
   wrapperPairs: readonly [string, string][],
 ): readonly [string, string] | null {
   for (const pair of wrapperPairs) {
@@ -456,7 +458,7 @@ function matchEmptyTypstSurrounding(
 
 function applyTypstFormat(
   state: EditorState,
-  kind: TypstInternalFormatKind,
+  kind: TypstFormatKind,
   typedSymbol?: TypstWrapSymbol,
 ): TransactionSpec | null {
   if (state.readOnly) return null;
@@ -489,7 +491,7 @@ function applyTypstFormat(
 
     if (range.empty && !typedSymbol) {
       emptyPair = matchEmptyTypstSurrounding(state, from, kind, wrapperPairs);
-      if (!emptyPair) {
+      if (!emptyPair && kind !== 'footnote') {
         const word = typstWordAt(state, from, kind === 'italic');
         if (
           word &&
@@ -823,6 +825,65 @@ export function insertTypstLinkSpec(
     ...spec,
     scrollIntoView: true,
     userEvent: 'input',
+  };
+}
+
+export function toggleTypstLines(marker: '=' | '==' | '===' | '-' | '+') {
+  return (view: EditorView): boolean => {
+    const { state } = view;
+    if (state.readOnly) return false;
+
+    let through = 0;
+    const selected = new Set<number>();
+    const cursors = new Set<number>();
+    for (const range of state.selection.ranges) {
+      const first = state.doc.lineAt(range.from).number;
+      const last = state.doc.lineAt(
+        range.empty ? range.to : range.to - 1,
+      ).number;
+      through = last;
+      if (range.empty) cursors.add(first);
+      for (let number = first; number <= last; number++) selected.add(number);
+    }
+
+    const lines = [];
+    for (const line of typstMarkupLines(state.doc, through)) {
+      if (!selected.has(line.number)) continue;
+      const text = line.text.trimStart();
+      if (
+        (!text && !cursors.has(line.number)) ||
+        /^(?:\/\/|\/\*|```|\$(?:\s|$)|#(?:let|set|show|import|include)\b)/.test(
+          text,
+        )
+      )
+        continue;
+      const prefix = /^(=+|[-+])[ \t]+/.exec(text);
+      const from = line.to - text.length;
+      lines.push({
+        from,
+        to: from + (prefix?.[0].length ?? 0),
+        current: prefix?.[1],
+      });
+    }
+    if (!lines.length) return false;
+
+    const remove = lines.every(({ current }) => current === marker);
+    const changes = state.changes(
+      lines
+        .filter(({ current }) => remove || current !== marker)
+        .map(({ from, to }) => ({
+          from,
+          to,
+          insert: remove ? '' : `${marker} `,
+        })),
+    );
+    view.dispatch({
+      changes,
+      selection: state.selection.map(changes, 1),
+      userEvent: 'input',
+      scrollIntoView: true,
+    });
+    return true;
   };
 }
 

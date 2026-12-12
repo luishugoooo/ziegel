@@ -12,6 +12,12 @@ Click *Preview* to open the PDF beside your draft. Try typing `= Introduction` o
 
 Type `@` to cite a paper or use [Cite from note](/docs/citations) to quote a passage. Ziegel keeps the project bibliography up to date from *Sources*. If an author’s name is wrong, correct it there.
 
+## Format text and insert a table
+
+Select text and click *Bold* or *Italic*. Click the same button again to remove the formatting. To make a list, select several lines and choose *Bulleted list* or *Numbered list*. In narrow panes, look under *More formatting and inserts* (…).
+
+Click *Insert table* to start a two-column table. Type the first column heading, then press `Tab` to move through the remaining fields. Use `Shift+Tab` to go back.
+
 ## Export the paper
 
 Click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in the project as a `.typ` file.

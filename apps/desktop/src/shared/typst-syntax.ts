@@ -77,15 +77,7 @@ const typstParser: StreamParser<TypstParserState> = {
   token(stream, state) {
     const plainState =
       !state.string && !state.raw && !state.math && !state.commentDepth;
-    if (stream.sol()) {
-      state.emphasis = [];
-      if (
-        plainState &&
-        state.modes.at(-1)?.kind === 'code' &&
-        !state.modes.at(-1)?.close
-      )
-        state.modes.pop();
-    }
+    if (stream.sol()) startTypstLine(state);
     const next = stream.peek() ?? '';
     const current = state.modes.at(-1);
     if (
@@ -284,6 +276,39 @@ const typstParser: StreamParser<TypstParserState> = {
 
 export const typstLanguage = StreamLanguage.define(typstParser);
 
+function startTypstLine(state: TypstParserState) {
+  const plainState =
+    !state.string && !state.raw && !state.math && !state.commentDepth;
+  state.emphasis = [];
+  if (
+    plainState &&
+    state.modes.at(-1)?.kind === 'code' &&
+    !state.modes.at(-1)?.close
+  ) {
+    state.modes.pop();
+  }
+}
+
+function scanTypstLine(lineText: string, state: TypstParserState) {
+  const stream = new StringStream(lineText, 2, 2);
+  while (!stream.eol()) {
+    stream.start = stream.pos;
+    typstParser.token(stream, state);
+    if (stream.pos === stream.start) stream.next();
+  }
+}
+
+// Scan once even when a selection covers many lines of a document.
+export function* typstMarkupLines(doc: Text, through: number) {
+  const state = createTypstParserState();
+  for (let number = 1; number <= through; number++) {
+    const line = doc.line(number);
+    startTypstLine(state);
+    if (isPlainTypstMarkup(state)) yield line;
+    scanTypstLine(line.text, state);
+  }
+}
+
 /**
  * Returns true when both `from` and `to` lie at plain Typst markup boundaries
  * (not in code mode and not inside comments, strings, raw spans, math, URLs, or escapes).
@@ -297,16 +322,7 @@ export function isTypstMarkupRange(doc: Text, from: number, to: number) {
 
   for (let lineNumber = 1; lineNumber <= endLine; lineNumber++) {
     const line = doc.line(lineNumber);
-    const plainState =
-      !state.string && !state.raw && !state.math && !state.commentDepth;
-    state.emphasis = [];
-    if (
-      plainState &&
-      state.modes.at(-1)?.kind === 'code' &&
-      !state.modes.at(-1)?.close
-    ) {
-      state.modes.pop();
-    }
+    startTypstLine(state);
 
     const fromCol = lineNumber === startLine ? from - line.from : -1;
     const toCol = lineNumber === endLine ? to - line.from : -1;
@@ -353,22 +369,8 @@ export function isTypstUnclosedRawSelection(
   if (!selected.includes('`')) return false;
   const state = createTypstParserState();
   for (const lineText of selected.split('\n')) {
-    const plainState =
-      !state.string && !state.raw && !state.math && !state.commentDepth;
-    state.emphasis = [];
-    if (
-      plainState &&
-      state.modes.at(-1)?.kind === 'code' &&
-      !state.modes.at(-1)?.close
-    ) {
-      state.modes.pop();
-    }
-    const stream = new StringStream(lineText, 2, 2);
-    while (!stream.eol()) {
-      stream.start = stream.pos;
-      typstParser.token(stream, state);
-      if (stream.pos === stream.start) stream.next();
-    }
+    startTypstLine(state);
+    scanTypstLine(lineText, state);
   }
   return (
     state.raw > 0 &&

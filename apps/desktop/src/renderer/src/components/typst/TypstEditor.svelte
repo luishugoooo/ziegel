@@ -14,7 +14,6 @@
 <script lang="ts">
   import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
   import { projectViewKey, readViewState } from '../../lib/view-state';
-  import { formatShortcut } from '../../lib/platform';
   import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import {
     crosshairCursor, drawSelection, dropCursor, EditorView, highlightActiveLine,
@@ -25,7 +24,7 @@
   import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
   import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
-  import { AtSign, Check, CircleX, Columns2, History, LoaderCircle, Quote, TriangleAlert } from 'lucide-svelte';
+  import { Check, CircleX, LoaderCircle, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import { collabRemoteAnnotation } from '../../lib/collab-codemirror';
@@ -63,6 +62,7 @@
     mapCitationRange,
     syncCitationAria,
   } from '../citations/citation-popover';
+  import TypstToolbar from './TypstToolbar.svelte';
   import { escapeTypstString } from './typst-template';
   import { applyTypstCitationChoice, citationContext, inCurrentFile, linePosition, rankSources, setTypstContext, typstExtensions, typstFormattingKeymap } from './typst-language';
 
@@ -79,7 +79,6 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
   let { filePath, sources, notes, diagnostics = [], instanceId, onOpenPreview, onAddSource, onDirtyChange, onOpenHistory, onNotify }: Props = $props();
-  const tool = 'flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-xs hover:bg-accent';
   const theme = EditorView.theme({
     '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
     '&.cm-focused': { outline: 'none' },
@@ -881,25 +880,13 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="typst-editor relative flex h-full min-h-0 min-w-0 flex-col bg-background" bind:this={root} onkeydown={paneKeys}>
-  <div class="chrome flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-    <button type="button" class={tool} title={`Cite from note (${formatShortcut('Shift', 'H')})`} disabled={!ready} onclick={() => openCiteFromNote()}><Quote size={14} strokeWidth={1.75} /><span>Cite from note</span></button>
-    <button type="button" class={tool} title="Insert citation" aria-label="Insert citation" disabled={!ready} onclick={startCitation}><AtSign size={14} strokeWidth={1.75} /><span class="hidden sm:inline">Citation</span></button>
-    <div class="ml-auto flex shrink-0 items-center gap-1">
-      {#if workbench.syncRemoteProjectId && onOpenHistory}
-        <button
-          type="button"
-          class="grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-          title="File history"
-          aria-label="File history"
-          disabled={!ready}
-          onclick={() => onOpenHistory?.(filePath)}
-        >
-          <History size={14} strokeWidth={1.75} />
-        </button>
-      {/if}
-      <button type="button" class={tool} title={`Open preview (${formatShortcut('Shift', 'V')})`} onclick={() => onOpenPreview(filePath)}><Columns2 size={14} strokeWidth={1.75} />Preview</button>
-    </div>
-  </div>
+  <TypstToolbar
+    editor={ready ? editor : undefined}
+    onCiteFromNote={() => openCiteFromNote()}
+    onCitation={startCitation}
+    onHistory={workbench.syncRemoteProjectId && onOpenHistory ? () => onOpenHistory?.(filePath) : undefined}
+    onPreview={() => onOpenPreview(filePath)}
+  />
 
   <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>
   {#if !ready}
