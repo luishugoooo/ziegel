@@ -22,7 +22,7 @@ import { isMissing } from './project-files';
 
 const exec = promisify(execFile);
 
-export const NOSCO_VERSION = 'v0.4.0';
+export const NOSCO_VERSION = 'v0.4.1';
 export const NOSCO_MODELS_VERSION = 'grobid-0.9.1';
 
 const MARKER_FILE = '.ziegel-toolchain.json';
@@ -135,65 +135,65 @@ export const DEFAULT_TOOLCHAIN_MANIFEST: ToolchainManifest = {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-aarch64-apple-darwin.tar.gz',
-        'b625ad1003c3a010152e9586fa45ea333b82babc7a25d72266ed7329148dd127',
+        'e805c234350cfbcbf6f1488be59a900fb9e48e6a09027638fb32d25883010922',
         'tar.gz',
       ),
-      sizeBytes: 2530821,
+      sizeBytes: 2538879,
     },
     'darwin/x64': {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-x86_64-apple-darwin.tar.gz',
-        'd0b25539c88680aaa929c67d8f660a6382e206e1eacbef83373cecfba5da52d2',
+        '30e993d2899fc21a8841decd1d39722cb030d4d7d7905fe7633d3cb9d7fd7366',
         'tar.gz',
       ),
-      sizeBytes: 2814001,
+      sizeBytes: 2821472,
     },
     'linux/x64': {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-x86_64-unknown-linux-musl.tar.gz',
-        'c5921cecdcba495f18d54e3f5b3abfebc13cae2394b4b54f4b9bfc8164e4d348',
+        '79ebe22f0f78c79ef8a31d630df361b0715d16635042bfcfd5c0e54bba5c3f70',
         'tar.gz',
       ),
-      sizeBytes: 2940764,
+      sizeBytes: 2948631,
     },
     'linux/arm64': {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-aarch64-unknown-linux-musl.tar.gz',
-        '1485b8bb9d2f93b228fddf3e5baead8f4f655c524832c52f5680182ff155a22f',
+        '00b517684c4d8ef68056ff806a3af64a74e3345c46d6def331a2d46b765f656b',
         'tar.gz',
       ),
-      sizeBytes: 2732065,
+      sizeBytes: 2737438,
     },
     'win32/x64': {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-x86_64-pc-windows-msvc.zip',
-        'eec3fd50f609c55c1ee111acbe654c97b0959aaacc9d64ed374494d53fb19f17',
+        '82a7ed75aee22468ef0fa0ff0ed9e9cb2946fa49b8466c968c4bf263a60df1fc',
         'zip',
       ),
-      sizeBytes: 2776979,
+      sizeBytes: 2787231,
     },
     'win32/arm64': {
       ...asset(
         NOSCO_BASE_URL,
         'nosco-aarch64-pc-windows-msvc.zip',
-        'cb5362cb6caede2d098d44e9e1a92ee182efe24683f21537f387d23e5b5fe792',
+        '8440561ea26d9fad209cad9d7c4dfba27b072161af6bd4131b16c22457f9bb1e',
         'zip',
       ),
-      sizeBytes: 2575431,
+      sizeBytes: 2583125,
     },
   },
   noscoModels: {
     ...asset(
       NOSCO_BASE_URL,
       'nosco-models-grobid-0.9.1.tar.gz',
-      '802e8e79df6fce9f2a271683c7fb167939023aa034836ca2c73edd886c67e6ca',
+      '94bb63d23e40dc56637195a10c2528018219b67dd99734e23bcc4dfaf2d34317',
       'tar.gz',
     ),
-    sizeBytes: 9818661,
+    sizeBytes: 9818738,
   },
 };
 

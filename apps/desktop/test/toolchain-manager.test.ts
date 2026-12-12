@@ -124,7 +124,7 @@ describe('ToolchainManager', () => {
       'win32/x64',
       'win32/arm64',
     ];
-    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.4.0');
+    expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoVersion).toBe('v0.4.1');
     expect(DEFAULT_TOOLCHAIN_MANIFEST.noscoModelsVersion).toBe('grobid-0.9.1');
     for (const key of platforms) {
       const noscoAsset = DEFAULT_TOOLCHAIN_MANIFEST.nosco[key];
@@ -146,8 +146,8 @@ describe('ToolchainManager', () => {
       platform: 'linux',
       arch: 'x64',
     });
-    expect(manager.getNoscoDownloadBytes()).toBe(2940764 + 9818661);
-    expect(manager.getNoscoDownloadBytes({ modelsOnly: true })).toBe(9818661);
+    expect(manager.getNoscoDownloadBytes()).toBe(2948631 + 9818738);
+    expect(manager.getNoscoDownloadBytes({ modelsOnly: true })).toBe(9818738);
   });
 
   test('rejects SHA-256 mismatch and removes temporary staging files', async () => {
