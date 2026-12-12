@@ -4,7 +4,7 @@ Typst turns a plain-text draft into a typeset PDF. Ziegel includes the editor, p
 
 ## Start with a template
 
-In *Typst*, choose *+ → From template…*. Pick a preset, enter your title and choose a citation style. Leave *Bibliography* checked to include the sources you cite.
+In *Typst*, choose *+ → From template…*. Pick a preset, enter your title and click *Create template*. For a guided example, [start your first essay with a Typst template](/docs/templates).
 
 ## Write with the page in view
 

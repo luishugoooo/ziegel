@@ -28,6 +28,7 @@
         { href: '/docs/highlights', title: 'Highlights & annotations' },
         { href: '/docs/notes', title: 'Linked notes' },
         { href: '/docs/typst', title: 'Writing in Typst' },
+        { href: '/docs/templates', title: 'Typst templates' },
         { href: '/docs/citations', title: 'Citations & quotes' },
       ],
     },

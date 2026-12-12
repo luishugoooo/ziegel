@@ -1,0 +1,56 @@
+# Typst templates
+
+You can write your first paragraph in plain text. Ziegel sets up the page, headings and bibliography for you, and Typst is built in. All you need is an open project.
+
+## Start your first essay
+
+1. Open *Typst* in the sidebar and choose *+ → From template…*.
+2. Pick *Essay* and enter a title, such as *Can night trains replace flights?* Leave the other settings as they are and click *Create template*.
+3. In the file that opens, find `= Introduction` and type a sentence on the blank line below it. Try “What would passengers have done if the night train hadn’t been available?”
+4. Click *Preview* to see your title, headings and first paragraph on the page. Keep writing in the editor and watch the PDF update beside it.
+
+[![The Essay preset with the night train title entered, Bibliography checked and the generated Typst file on the right.](/docs/template-essay.png)](/docs/template-essay.png)
+
+The `=` marks a heading. To add a subsection, type `== Passenger survey` on its own line. Typst handles the spacing and type size.
+
+## Add your first citation
+
+If you have a paper in *Sources*, type `@` and select it. Typst formats the citation and adds the paper to your bibliography. If you’ve already highlighted a passage, use [Cite from note](/docs/citations) to include the page number.
+
+[![A night train survey cited in the draft, with the formatted citation and bibliography in the PDF preview.](/docs/cite.png)](/docs/cite.png)
+
+## Choose a preset for your next paper
+
+- *Essay* puts the title on the first page and gives you an introduction, body and conclusion.
+- *Term paper* adds a separate title page, a table of contents and numbered headings.
+- *Research paper* starts with an abstract and sections for introduction, methods, results and discussion.
+- *APA 7* uses a title page, double spacing and one-inch margins on US Letter paper.
+
+## Start page numbering at the introduction
+
+Say your title page and table of contents take up two pages. Should the introduction show **1** or **3**? You can choose either in the template dialog before you click *Create template*.
+
+Pick *Term paper* and scroll to *Page numbers*. Set *Start showing numbers* to *Introduction*, then choose the *First number shown*.
+
+- *Start at 1* makes the introduction page 1, even if the table of contents grows.
+- *Count earlier pages* makes it page 3 in this example. If the contents grow by a page, the introduction automatically becomes page 4.
+
+To give the contents Roman numerals (i, ii, …) and start the introduction at 1, choose *Start at 1* and check *Roman numerals before main text*. The title page stays unnumbered. The line below the checkbox shows what each section will use.
+
+[![Page numbers set to hide the title page number, use Roman numerals for the front matter and start the introduction at 1.](/docs/template-numbers.png)](/docs/template-numbers.png)
+
+### Continue from another document
+
+If the previous file ends on page 6, choose *Enter a number* under *First number shown* and type `7` in *Starting number*. The introduction will show 7.
+
+[![The custom starting number is 7, with numbers hidden on the title page and front matter.](/docs/template-custom.png)](/docs/template-custom.png)
+
+## Match your course requirements
+
+You can adjust any preset under *Formatting & citations*. Ziegel remembers your settings for next time.
+
+- **Number sections automatically.** Choose *Numeric (1.1)* under *Heading numbering*. Typst renumbers headings and updates the table of contents when you move a section.
+- **Set margins and spacing once.** For a double-spaced paper in 12-point type, set *Line spacing* to *Double* and *Font size* to *12 pt*. Check *Margins* and *Paper size* in the same panel.
+- **Keep the layout and change the citations.** If your course uses Chicago author-date, choose *Chicago (Author-Date)* under *Citation style*. Leave *Bibliography* checked under *Structure* so the reference list uses the same style.
+
+[![Formatting and citation controls for a term paper with numbered headings, A4 paper, 2.5 cm margins and 1.5 line spacing.](/docs/template-format.png)](/docs/template-format.png)
