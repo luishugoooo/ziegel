@@ -1,8 +1,16 @@
+<script>
+  import FeatureComparison from './FeatureComparison.svelte';
+</script>
+
 # How Ziegel compares
 
 Drop a PDF into Ziegel. Type `@` in a note or draft and the paper is already there. Highlight a sentence and you can quote it with the page number attached. As you write, Ziegel builds the bibliography from the papers you cite.
 
 The desktop app is free. You can read, write and typeset offline without an account. [Ziegel Sync](/pricing) adds live collaboration and file history.
+
+## At a glance
+
+<FeatureComparison />
 
 ## Overleaf
 
