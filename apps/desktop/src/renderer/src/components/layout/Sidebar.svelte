@@ -405,9 +405,9 @@
           }}
           ondrop={(event) => isSource ? dropSource(event, collection.id) : dropNote(event, collection.id)}
         >
-          <ChevronRight size={12} strokeWidth={1.75} class={cn('shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
           <Icon size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
           <span class="truncate">{collection.name}</span>
+          <ChevronRight size={12} strokeWidth={1.75} class={cn('ml-auto shrink-0 transition-transform duration-200 ease-snappy motion-reduce:transition-none', open && 'rotate-90')} />
         </button>
       {/snippet}
     </ContextMenu.Trigger>
@@ -715,7 +715,7 @@
               {:else}
                 {#each workbench.sources.smartCollections as saved (saved.id)}
                   <button class="ziegel-sidebar-row" title={saved.name} onclick={() => { workbench.sources.libraryRequest = { id: saved.id }; openLibrary(); }}>
-                    <FolderSearch size={14} strokeWidth={1.75} class="ml-4 shrink-0 text-muted-foreground" />
+                    <FolderSearch size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                     <span class="truncate">{saved.name}</span>
                   </button>
                 {/each}
