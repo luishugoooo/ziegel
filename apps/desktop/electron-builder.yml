@@ -8,11 +8,20 @@ directories:
   buildResources: build
   output: release
 files:
-  - out/**/*
+  - out/{main,preload,renderer}/**/*
   - package.json
   - '!resources/**'
+  - '!**/node_modules/**/*.map'
+  # Vite bundles the renderer's Loro and PDF.js builds, worker and decoders.
+  # Main uses Loro's nodejs build and the legacy PDF.js module and its worker
+  # for Zotero page geometry. Preserve the licenses alongside the assets.
+  - '!**/node_modules/loro-crdt/{base64,browser,bundler,web}/**/*'
+  - '!**/node_modules/pdfjs-dist/{build,image_decoders,types,web}/**/*'
+  - '!**/node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts,wasm}/!(*LICENSE*)'
+  - '!**/node_modules/pdfjs-dist/legacy/{image_decoders,web}/**/*'
+  - '!**/node_modules/pdfjs-dist/legacy/build/!(pdf.mjs|pdf.worker.mjs)'
 asar: true
-# Ziegel has no native Node dependencies to rebuild per Electron target.
+# PDF.js uses a prebuilt Node-API canvas binary.
 npmRebuild: false
 extraResources:
   - from: resources/tinymist
@@ -26,6 +35,11 @@ extraResources:
 concurrency:
   jobs: 1
 beforePack: ./build/before-pack.cjs
+# The static AppImage runtime supports Zstandard for fast reads at launch.
+toolsets:
+  appimage: '1.0.3'
+appImage:
+  compression: zstd
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
@@ -43,6 +57,7 @@ mac:
     - target: zip
       arch: [arm64, x64]
 linux:
+  executableName: ziegel
   icon: build/icon.png
   category: Office;Education;Science
   target:

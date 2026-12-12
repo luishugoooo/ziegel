@@ -9,15 +9,14 @@ const protocolSource = fileURLToPath(
   new URL('../../packages/sync-protocol/src/index.ts', import.meta.url),
 );
 const resolve = { alias: { '@ziegel-app/sync-protocol': protocolSource } };
-const externalizeDeps = {
-  exclude: ['@ziegel/shared', '@ziegel/sync-core', '@ziegel-app/sync-protocol'],
-};
 
+// electron-vite bundles devDependencies. Keep css-tree, Loro and PDF.js in
+// dependencies so their relative data, WASM and worker paths resolve on disk.
 export default defineConfig({
   main: {
     resolve,
     build: {
-      externalizeDeps,
+      license: { fileName: 'licenses.md' },
       rollupOptions: {
         input: {
           index: 'src/main/index.ts',
@@ -30,7 +29,6 @@ export default defineConfig({
   preload: {
     resolve,
     build: {
-      externalizeDeps,
       rollupOptions: {
         output: { format: 'cjs', entryFileNames: '[name].cjs' },
       },
@@ -40,6 +38,7 @@ export default defineConfig({
     resolve,
     plugins: [katexWoff2OnlyPlugin(), tailwindcss(), svelte()],
     build: {
+      license: { fileName: 'licenses.md' },
       // Timing advisories depend on the machine's load during the build.
       rolldownOptions: { checks: { bundlerTimings: false } },
     },
