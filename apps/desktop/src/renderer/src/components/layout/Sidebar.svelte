@@ -2,7 +2,7 @@
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
   import { ContextMenu, DropdownMenu as SortMenu, Tabs } from 'bits-ui';
-  import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
+  import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, FolderSearch, Image, Plus, Search } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import {
     clearInternalFileDrag,
@@ -713,6 +713,12 @@
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
               {:else}
+                {#each workbench.sources.smartCollections as saved (saved.id)}
+                  <button class="ziegel-sidebar-row" title={saved.name} onclick={() => { workbench.sources.libraryRequest = { id: saved.id }; openLibrary(); }}>
+                    <FolderSearch size={14} strokeWidth={1.75} class="ml-4 shrink-0 text-muted-foreground" />
+                    <span class="truncate">{saved.name}</span>
+                  </button>
+                {/each}
                 {#each rootSourceCollections as collection (collection.id)}
                   {@render collectionTree(collection, 0, [], 'sources')}
                 {/each}

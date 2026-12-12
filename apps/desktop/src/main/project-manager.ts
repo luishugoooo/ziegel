@@ -2805,6 +2805,7 @@ export class ProjectManager {
     }
   }
 
+  bulkSources = this.sources.bulk.bind(this.sources);
   updateSource = this.sources.updateSource.bind(this.sources);
 
   setSourceRead = this.sources.setSourceRead.bind(this.sources);

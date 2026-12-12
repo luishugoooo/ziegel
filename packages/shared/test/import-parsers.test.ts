@@ -123,6 +123,8 @@ test('parseRis handles continuations, L1/L2/L4 attachments, PM: prefix, in-press
       { kind: 'person', first: 'Jane', last: 'Smith, Jr.' },
     ],
     year: '2017',
+    date: '2017-06-12',
+    issn: '1049-5258',
     venue: 'Advances in Neural Information Processing Systems',
     volume: '30',
     issue: '1',

@@ -52,6 +52,7 @@
     "@ziegel/ui": "workspace:*",
     "bits-ui": "^2",
     "chokidar": "^4.0.3",
+    "citeproc": "^2.5.0",
     "clsx": "^2",
     "codemirror": "^6",
     "d3-force": "^3.0.1",

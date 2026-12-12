@@ -47,10 +47,15 @@ function collisionSuffix(index: number): string {
 }
 
 export function generateCitekey(
-  source: { authors?: SourceAuthor[]; year?: string; title?: string },
+  source: {
+    authors?: SourceAuthor[];
+    editors?: SourceAuthor[];
+    year?: string;
+    title?: string;
+  },
   existingKeys?: Iterable<string>,
 ): string {
-  const author = source.authors?.[0];
+  const author = source.authors?.[0] ?? source.editors?.[0];
   const surname = sanitizeCitekey(authorSortKey(author)) || 'anon';
   const year = source.year?.match(/\b\d{4}\b/)?.[0] ?? '';
   const words = fold(source.title ?? '').match(/[a-z0-9]+/g) ?? [];

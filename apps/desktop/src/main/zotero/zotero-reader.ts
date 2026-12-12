@@ -1157,7 +1157,7 @@ const primaryCreatorRoleByItemType = new Map<string, string[]>([
 function loadItemCreators(
   db: DatabaseSync,
   itemTypesById: ReadonlyMap<number, string>,
-): Map<number, SourceAuthor[]> {
+): Map<number, Pick<SourceItem, 'authors' | 'editors' | 'translators'>> {
   if (itemTypesById.size === 0) return new Map();
   const byItemAndRole = new Map<number, Map<string, SourceAuthor[]>>();
   const rows = queryInChunks<{
@@ -1196,10 +1196,19 @@ function loadItemCreators(
     pushMap(roles, row.creatorType, author);
   }
 
-  const merged = new Map<number, SourceAuthor[]>();
+  const merged = new Map<
+    number,
+    Pick<SourceItem, 'authors' | 'editors' | 'translators'>
+  >();
   for (const [id, typeName] of itemTypesById) {
     const roles = byItemAndRole.get(id);
     if (!roles) continue;
+    const creators = {
+      authors: [] as SourceAuthor[],
+      editors: roles.get('editor'),
+      translators: roles.get('translator'),
+    };
+    merged.set(id, creators);
     for (const role of [
       'author',
       ...(primaryCreatorRoleByItemType.get(typeName) ?? []),
@@ -1207,7 +1216,7 @@ function loadItemCreators(
     ]) {
       const list = roles.get(role);
       if (list?.length) {
-        merged.set(id, list);
+        if (role !== 'editor') creators.authors = list;
         break;
       }
     }
@@ -1251,7 +1260,7 @@ const firstField = (fields: Map<string, string>, ...names: string[]) => {
 function buildSourceFromZotero(
   item: { typeName: string },
   fields: Map<string, string>,
-  authors: SourceAuthor[],
+  creators: Pick<SourceItem, 'authors' | 'editors' | 'translators'>,
   tags: string[],
   bbtKey?: string,
 ): Partial<SourceItem> & { title: string } {
@@ -1309,7 +1318,18 @@ function buildSourceFromZotero(
     ...(citekey ? { citekey } : {}),
     type,
     title,
-    authors,
+    ...creators,
+    date: firstField(fields, 'date', 'issueDate', 'filingDate')?.match(
+      /^\d{4}-\d{2}(?:-\d{2})?/,
+    )?.[0],
+    accessed: fields.get('accessDate')?.split(' ')[0],
+    edition: fields.get('edition'),
+    place: fields.get('place'),
+    series: firstField(fields, 'series', 'seriesTitle'),
+    language: fields.get('language'),
+    issn: fields.get('ISSN'),
+    version: firstField(fields, 'versionNumber', 'version'),
+    number: firstField(fields, 'patentNumber', 'reportNumber', 'number'),
     ...(year ? { year } : {}),
     ...(venue ? { venue } : {}),
     ...(fields.get('volume') ? { volume: fields.get('volume') } : {}),
@@ -1489,7 +1509,7 @@ export async function readZoteroSelection(
           const source = buildSourceFromZotero(
             item,
             fieldsByItem.get(item.itemId) ?? new Map<string, string>(),
-            creatorsByItem.get(item.itemId) ?? [],
+            creatorsByItem.get(item.itemId) ?? { authors: [] },
             tagsByItem.get(item.itemId) ?? [],
             resolveBbtCitekey(bbtKeys, item.libraryId, item.key),
           );

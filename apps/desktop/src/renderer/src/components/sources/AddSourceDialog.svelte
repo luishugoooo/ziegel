@@ -452,7 +452,7 @@
         {/if}
       </Tabs.Content>
       <Tabs.Content value="manual" class="outline-none">
-        {#if mode === 'manual'}<SourceFields bind:draft />{/if}
+        {#if mode === 'manual'}<SourceFields bind:draft details />{/if}
       </Tabs.Content>
       <Tabs.Content value="project" class="grid gap-2 outline-none">
         {#if mode === 'project'}

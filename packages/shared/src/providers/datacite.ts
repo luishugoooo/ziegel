@@ -21,6 +21,9 @@ const dataCiteTypes: Record<string, SourceType> = {
   dissertation: 'phdthesis',
   preprint: 'preprint',
   report: 'techreport',
+  dataset: 'dataset',
+  software: 'software',
+  standard: 'standard',
 };
 
 export async function resolveDataCite(
@@ -85,6 +88,13 @@ export async function resolveDataCite(
       authors: authors.length ? authors : undefined,
       tags: tags.length ? tags : undefined,
       year: yearFrom(work.publicationYear),
+      date: clean(
+        list(work.dates)
+          .map(record)
+          .find((entry) => entry.dateType === 'Issued')?.date,
+      ),
+      language: clean(work.language),
+      version: clean(work.version),
       publisher: clean(work.publisher) ?? clean(record(work.publisher).name),
       abstract: clean(abstract?.description),
       venue: clean(container.title),

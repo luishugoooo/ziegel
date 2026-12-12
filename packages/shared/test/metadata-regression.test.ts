@@ -178,7 +178,7 @@ test('retries a throttled Crossref request and uses the print year and clean edi
     title: 'Music & Sound: Collected essays',
     year: '2021',
     type: 'book',
-    authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
+    editors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
     venue: 'Ziegel & Oak',
     abstract: 'A & B. C.',
   });

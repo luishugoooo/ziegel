@@ -21,6 +21,7 @@
   import WelcomeScreen from './components/layout/WelcomeScreen.svelte';
   import NoteEditor from './components/notes/NoteEditor.svelte';
   import SourceReader from './components/reader/SourceReader.svelte';
+  import BibliographyDialog from './components/sources/BibliographyDialog.svelte';
   import AddSourceDialog from './components/sources/AddSourceDialog.svelte';
   import DuplicateSourceDialog from './components/sources/DuplicateSourceDialog.svelte';
   import LibraryTable from './components/sources/LibraryTable.svelte';
@@ -584,6 +585,9 @@
   </div>
 
   <CommandPalette bind:open={() => modals.surface === 'palette', (open) => modals.setOpen('palette', open)} {quickOpen} {commands} />
+  {#if workbench.sources.bibliography}
+    <BibliographyDialog request={workbench.sources.bibliography} />
+  {/if}
   <AddSourceDialog
     bind:open={() => modals.surface === 'source', (open) => modals.setOpen('source', open)}
     initialMode={modals.addMode}

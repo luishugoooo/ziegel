@@ -216,6 +216,7 @@
       <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
         <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
       </Button>
+      <Button size="sm" disabled={dirty} onclick={() => { workbench.sources.bibliography = { selection: [source.id] }; }}>Cite or export…</Button>
       <Button size="sm" onclick={() => void copy(generateBibtex([source]), 'BibTeX copied')}>Copy BibTeX</Button>
       <Button size="sm" disabled={busy || dirty} onclick={() => void perform(consolidate)}>Look up metadata</Button>
     </div>

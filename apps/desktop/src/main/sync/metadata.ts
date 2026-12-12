@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
+  extendedTextFields,
   isSourceAuthor,
   isValidSourceAttachment,
   isValidSourceHighlight,
   type ProjectData,
   type SourceItem,
   sourceAttachments,
+  sourceTypeLabels,
 } from '@ziegel/shared';
 import {
   isLogicalName,
@@ -16,18 +18,7 @@ import {
   sourceFilePath,
 } from '@ziegel/sync-core';
 
-const sourceTypes = new Set([
-  'article',
-  'inproceedings',
-  'book',
-  'incollection',
-  'phdthesis',
-  'mastersthesis',
-  'techreport',
-  'preprint',
-  'webpage',
-  'misc',
-]);
+const sourceTypes = new Set(Object.keys(sourceTypeLabels));
 
 export function isSyncSource(source: SourceItem) {
   return Boolean(
@@ -38,6 +29,11 @@ export function isSyncSource(source: SourceItem) {
       sourceTypes.has(source.type) &&
       Array.isArray(source.authors) &&
       source.authors.every(isSourceAuthor) &&
+      [source.editors, source.translators].every(
+        (list) =>
+          list === undefined ||
+          (Array.isArray(list) && list.every(isSourceAuthor)),
+      ) &&
       Array.isArray(source.tags) &&
       source.tags.every((tag) => typeof tag === 'string') &&
       Array.isArray(source.collectionIds) &&
@@ -56,6 +52,7 @@ export function isSyncSource(source: SourceItem) {
           Array.isArray(source.additionalAttachments) &&
           source.additionalAttachments.every(isValidSourceAttachment))) &&
       [
+        ...extendedTextFields,
         'year',
         'venue',
         'volume',
@@ -313,6 +310,15 @@ export function diffProject(
     if (previous.meta[key] !== next.meta[key])
       meta.setProjectMeta({ [key]: next.meta[key] });
   }
+  const oldSmart = new Map(
+    previous.smartCollections?.map((item) => [item.id, item]),
+  );
+  for (const entry of next.smartCollections ?? []) {
+    if (!isDeepStrictEqual(oldSmart.get(entry.id), entry))
+      meta.smartCollections.set(entry.id, entry);
+    oldSmart.delete(entry.id);
+  }
+  for (const id of oldSmart.keys()) meta.smartCollections.delete(id);
   for (const tree of ['collections', 'noteCollections'] as const) {
     if (!isDeepStrictEqual(previous[tree], next[tree]))
       diffCollections(meta, tree, previous[tree], next[tree]);

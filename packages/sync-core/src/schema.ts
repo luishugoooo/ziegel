@@ -72,6 +72,7 @@ export class MetaCrdtDoc extends SyncDocument {
   readonly collections = this.loro.getTree('collections');
   readonly noteCollections = this.loro.getTree('noteCollections');
   readonly manifest = this.loro.getTree('manifest');
+  readonly smartCollections = this.loro.getMap('smartCollections');
   readonly sources = this.loro.getMap('sources');
   readonly sourceReadBy = this.loro.getMap('sourceReadBy');
   readonly highlights = this.loro.getMap('highlights');
@@ -88,6 +89,7 @@ export class MetaCrdtDoc extends SyncDocument {
       this.noteCollections,
       this.manifest,
       this.sources,
+      this.smartCollections,
       this.sourceReadBy,
       this.highlights,
       this.peers,
@@ -307,6 +309,8 @@ export class MetaCrdtDoc extends SyncDocument {
   ): MetaCrdtDoc {
     const doc = new MetaCrdtDoc();
     doc.setProjectMeta(project.meta);
+    for (const entry of project.smartCollections ?? [])
+      doc.smartCollections.set(entry.id, entry);
     doc.meta.set('appSchemaVersion', APP_SCHEMA_VERSION);
     for (const tree of ['collections', 'noteCollections'] as const) {
       const pending = new Map(

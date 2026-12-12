@@ -205,16 +205,20 @@ export function validateImportedImage(png: Uint8Array) {
 export async function unreferencedAttachmentFiles(
   project: OpenProject,
   data: ProjectData,
-  source: SourceItem,
+  source: SourceItem | SourceItem[],
 ): Promise<FileChange[]> {
   const used = new Set(
     data.sources.flatMap((entry) =>
       sourceAttachments(entry).map((file) => file.path),
     ),
   );
-  const unused = sourceAttachments(source).filter(
-    (file) => !used.has(file.path),
-  );
+  const unused = (Array.isArray(source) ? source : [source])
+    .flatMap(sourceAttachments)
+    .filter((file) => {
+      if (used.has(file.path)) return false;
+      used.add(file.path);
+      return true;
+    });
   return Promise.all(
     unused.map(async (file) => ({
       path: await projectPath(project.path, file.path, 'sources'),

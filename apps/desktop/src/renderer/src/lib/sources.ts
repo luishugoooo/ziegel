@@ -1,23 +1,18 @@
 import type { Collection, SourceItem, SourceType } from '@ziegel/shared';
-import { authorSortKey, formatAuthorName } from '@ziegel/shared';
+import {
+  authorSortKey,
+  formatAuthorName,
+  sourceTypeLabels,
+} from '@ziegel/shared';
 
 export const naturalCollator = new Intl.Collator(undefined, {
   numeric: true,
   sensitivity: 'base',
 });
 
-export const sourceTypes: { value: SourceType; label: string }[] = [
-  { value: 'article', label: 'Journal article' },
-  { value: 'inproceedings', label: 'Conference paper' },
-  { value: 'book', label: 'Book' },
-  { value: 'incollection', label: 'Book chapter' },
-  { value: 'phdthesis', label: 'Doctoral thesis' },
-  { value: 'mastersthesis', label: 'Master’s thesis' },
-  { value: 'techreport', label: 'Technical report' },
-  { value: 'preprint', label: 'Preprint' },
-  { value: 'webpage', label: 'Webpage' },
-  { value: 'misc', label: 'Other' },
-];
+export const sourceTypes = Object.entries(sourceTypeLabels).map(
+  ([value, label]) => ({ value: value as SourceType, label }),
+);
 
 export function collectionPath(collections: Collection[], id: string) {
   const names: string[] = [];
@@ -57,6 +52,15 @@ export function matchesSource(source: SourceItem, query: string) {
     source.title,
     source.citekey,
     source.year,
+    source.venue,
+    source.doi,
+    source.isbn,
+    source.issn,
+    source.publisher,
+    sourceTypeLabels[source.type],
+    ...source.tags,
+    ...(source.editors ?? []).map(formatAuthorName),
+    ...(source.translators ?? []).map(formatAuthorName),
     ...source.authors.map(formatAuthorName),
   ]
     .join(' ')

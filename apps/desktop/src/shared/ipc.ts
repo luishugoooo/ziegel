@@ -12,6 +12,7 @@ import type {
   ProjectRegistryEntry,
   SemanticPdfIndex,
   SemanticSearchHit,
+  SmartCollection,
   SourceHighlight,
   SourceItem,
   TypstAssetSummary,
@@ -101,6 +102,20 @@ export interface NoteUpdatedEvent {
   content: string | null;
   origin?: ProjectMutationOrigin;
 }
+
+export type LibraryAction =
+  | {
+      kind: 'tag' | 'collection';
+      ids: string[];
+      value: string;
+      remove: boolean;
+    }
+  | { kind: 'read'; ids: string[]; read: boolean }
+  | { kind: 'delete'; ids: string[] }
+  | { kind: 'renameTag'; tag: string; replacement: string | null }
+  | { kind: 'saveFilter'; filter: SmartCollection }
+  | { kind: 'deleteFilter'; id: string };
+export type BibliographyFormat = 'bib' | 'ris' | 'json';
 
 export type SourceFields = Omit<
   SourceItem,
@@ -619,6 +634,12 @@ export interface ZiegelApi {
     delete(id: string): Promise<void>;
   };
   sources: {
+    bulk(projectId: string, action: LibraryAction): Promise<number>;
+    exportBibliography(
+      projectId: string,
+      ids: string[],
+      format: BibliographyFormat,
+    ): Promise<boolean>;
     merge(targetId: string, duplicateId: string): Promise<SourceItem>;
     findDuplicates(): Promise<Array<[string, string]>>;
     copyFromProject(

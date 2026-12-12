@@ -9,6 +9,7 @@ import {
   type ProjectData,
   type SourceItem,
   sourceAttachments,
+  validSmartCollections,
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
@@ -154,6 +155,7 @@ function parseProject(
     typeof meta.updatedAt !== 'string' ||
     !Number.isSafeInteger(meta.version) ||
     !isCollectionList(data.collections) ||
+    !validSmartCollections(data.smartCollections) ||
     !isCollectionList(data.noteCollections) ||
     !data.noteCollectionIds ||
     typeof data.noteCollectionIds !== 'object' ||

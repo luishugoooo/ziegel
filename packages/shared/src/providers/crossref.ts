@@ -29,9 +29,9 @@ const crossrefTypes: Record<string, SourceType> = {
   'reference-book': 'book',
   'report-component': 'techreport',
   'report-series': 'techreport',
-  standard: 'techreport',
+  standard: 'standard',
   proceedings: 'book',
-  dataset: 'misc',
+  dataset: 'dataset',
   'book-part': 'incollection',
   book: 'book',
   monograph: 'book',
@@ -83,32 +83,33 @@ function crossrefMetadata(
   const url =
     httpUrl(clean(message.URL))?.href ??
     (doiValue ? `https://doi.org/${doiValue}` : undefined);
-  const published = [
+  const publishedParts = [
     'published-print',
     'published',
     'issued',
     'published-online',
     'created',
   ]
-    .map((field) => list(list(record(message[field])['date-parts'])[0])[0])
-    .map(yearFrom)
-    .find(Boolean);
-  const authors = (
-    list(message.author).length ? list(message.author) : list(message.editor)
-  )
-    .map((value): SourceAuthor | undefined => {
-      const author = record(value);
-      const last = clean(author.family);
-      const first = clean(author.given);
-      const literal = clean(author.name);
-      if (last)
-        return first
-          ? { kind: 'person' as const, last, first }
-          : { kind: 'person' as const, last };
-      if (literal) return { kind: 'org' as const, name: literal };
-      return first ? { kind: 'person' as const, last: first } : undefined;
-    })
-    .filter(isAuthor);
+    .map((field) => list(list(record(message[field])['date-parts'])[0]))
+    .find((parts) => yearFrom(parts[0]));
+  const people = (values: unknown) =>
+    list(values)
+      .map((value): SourceAuthor | undefined => {
+        const author = record(value);
+        const last = clean(author.family);
+        const first = clean(author.given);
+        const literal = clean(author.name);
+        if (last)
+          return first
+            ? { kind: 'person' as const, last, first }
+            : { kind: 'person' as const, last };
+        if (literal) return { kind: 'org' as const, name: literal };
+        return first ? { kind: 'person' as const, last: first } : undefined;
+      })
+      .filter(isAuthor);
+  const editors = people(message.editor);
+  const authors = people(message.author);
+  const translators = people(message.translator);
   const pdf = list(message.link)
     .map(record)
     .find(
@@ -125,7 +126,20 @@ function crossrefMetadata(
       doi: doiValue,
       url,
       authors: authors.length ? authors : undefined,
-      year: published,
+      editors: editors.length ? editors : undefined,
+      translators: translators.length ? translators : undefined,
+      issn: clean(list(message.ISSN)[0]),
+      language: clean(message.language),
+      edition: clean(message['edition-number']),
+      place: clean(message['publisher-location']),
+      year: yearFrom(publishedParts?.[0]),
+      date:
+        publishedParts && publishedParts.length > 1
+          ? publishedParts
+              .slice(0, 3)
+              .map((v) => String(v).padStart(2, '0'))
+              .join('-')
+          : undefined,
       venue: markupText(list(message['container-title'])[0]),
       volume: clean(message.volume),
       issue: clean(message.issue),

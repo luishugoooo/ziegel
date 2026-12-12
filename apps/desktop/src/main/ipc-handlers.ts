@@ -1,6 +1,7 @@
-import { mkdir, realpath } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
+import { generateBibtex, generateRis, toCslItem } from '@ziegel/shared';
 import type { BrowserWindow, Dialog, Shell } from 'electron';
 import type {
   AppInfo,
@@ -774,6 +775,44 @@ export function createAppHandlers({
       delete: (id) => projects.deleteNoteCollection(id),
     },
     sources: {
+      async bulk(projectId, action) {
+        return projects.bulkSources(
+          projectId,
+          action,
+          action.kind === 'read' ? await sync.getReadActor() : undefined,
+        );
+      },
+      async exportBibliography(projectId, ids, format) {
+        const active = await projects.getActiveProjectReadonly();
+        if (!active || active.projectId !== projectId)
+          throw new Error('The active project changed.');
+        const formats = { bib: 'BibTeX', ris: 'RIS', json: 'CSL-JSON' };
+        if (!Object.hasOwn(formats, format))
+          throw new Error('Unknown export format.');
+        const index = new Map(
+          active.sources.map((source) => [source.id, source]),
+        );
+        const sources = [...new Set(ids)].map((id) => {
+          const item = index.get(id);
+          if (!item) throw new Error('A selected source no longer exists.');
+          return item;
+        });
+        if (!sources.length) throw new Error('Select sources to export.');
+        const target = await dialog.showSaveDialog({
+          title: 'Export bibliography',
+          defaultPath: `bibliography.${format}`,
+          filters: [{ name: formats[format], extensions: [format] }],
+        });
+        if (target.canceled || !target.filePath) return false;
+        const text =
+          format === 'bib'
+            ? generateBibtex(sources)
+            : format === 'ris'
+              ? generateRis(sources)
+              : `${JSON.stringify(sources.map(toCslItem), null, 2)}\n`;
+        await writeFile(target.filePath, text);
+        return true;
+      },
       merge: (targetId, duplicateId) =>
         projects.mergeSources(targetId, duplicateId),
       findDuplicates: () => projects.findDuplicates(),

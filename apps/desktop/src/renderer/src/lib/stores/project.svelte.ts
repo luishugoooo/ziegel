@@ -321,7 +321,9 @@ export class ProjectStore {
       revision: event.revision,
       project: {
         ...current.project,
-        ...event.metadata,
+        ...(event.metadata
+          ? { smartCollections: undefined, ...event.metadata }
+          : {}),
         sources: upsert(
           current.project.sources,
           event.upsertedSources,

@@ -9,6 +9,7 @@ import {
   WorkMatcherIndex,
 } from '@ziegel/shared';
 import type {
+  LibraryAction,
   PdfFetchStatusEvent,
   SyncAccount,
   SyncStatus,
@@ -36,6 +37,47 @@ export class SourcesStore {
     private readonly sync: () => SyncStatus,
     private readonly account: () => SyncAccount | null,
   ) {}
+  libraryRequest = $state.raw<{ id: string }>();
+  bibliography = $state.raw<{ selection: string[]; filtered?: string[] }>();
+  tags = $derived.by(() =>
+    [...new Set(this.project.sources.flatMap((source) => source.tags))].sort(
+      (a, b) => a.localeCompare(b),
+    ),
+  );
+  smartCollections = $derived.by(() =>
+    [...(this.project.snapshot?.project.smartCollections ?? [])].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    ),
+  );
+  async bulk(action: LibraryAction) {
+    const id = this.project.snapshot?.project.meta.id;
+    if (!id) return false;
+    const generation = this.project.generation;
+    const changed = await this.project.run(() =>
+      window.ziegel.sources.bulk(id, action),
+    );
+    if (changed === undefined || generation !== this.project.generation)
+      return false;
+    if (action.kind === 'read') {
+      for (const sourceId of action.ids) {
+        const source = this.project.sourcesById.get(sourceId);
+        if (source && this.readUserKey)
+          this.recordReadOverride(id, this.readUserKey, source, action.read);
+      }
+    }
+    return true;
+  }
+  private recordReadOverride(
+    projectId: string,
+    key: string,
+    source: SourceItem,
+    read: boolean,
+  ) {
+    const sha = source.attachment?.sha256;
+    setAutoReadSuppressed(projectId, key, source.id, sha, !read);
+    this.readOverrides[source.id] = { reader: key, sha, suppressed: !read };
+  }
+
   pendingConflicts = $state.raw<AttachmentConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
@@ -227,20 +269,8 @@ export class SourcesStore {
     const key = this.readUserKey;
     if (!snapshot || !source || !key || !this.canMarkSourceRead) return false;
     const manual = options.manual !== false;
-    if (manual) {
-      setAutoReadSuppressed(
-        snapshot.project.meta.id,
-        key,
-        sourceId,
-        source.attachment?.sha256,
-        !read,
-      );
-      this.readOverrides[sourceId] = {
-        reader: key,
-        sha: source.attachment?.sha256,
-        suppressed: !read,
-      };
-    }
+    if (manual)
+      this.recordReadOverride(snapshot.project.meta.id, key, source, read);
     if (this.isSourceRead(source) === read) return true;
     if (manual) {
       const updated = await this.project.run(() =>
@@ -258,6 +288,8 @@ export class SourcesStore {
   }
 
   reset() {
+    this.libraryRequest = undefined;
+    this.bibliography = undefined;
     this.pendingConflicts = [];
     this.resolvingConflict = false;
     this.pdfFetchStatus = {};

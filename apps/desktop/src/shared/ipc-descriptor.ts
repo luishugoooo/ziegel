@@ -79,6 +79,8 @@ export const ipcDescriptor = {
       delete: 'ziegel:noteCollections:delete',
     },
     sources: {
+      bulk: 'ziegel:sources:bulk',
+      exportBibliography: 'ziegel:sources:exportBibliography',
       merge: 'ziegel:sources:merge',
       findDuplicates: 'ziegel:sources:findDuplicates',
       copyFromProject: 'ziegel:sources:copyFromProject',

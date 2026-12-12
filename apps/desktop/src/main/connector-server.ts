@@ -17,9 +17,11 @@ import type {
   ConnectorStatusResponse,
 } from '@ziegel/shared';
 import {
+  extendedTextFields,
   isSourceAuthor,
   parseZiegelUrl,
   type SourceLink,
+  sourceTypeLabels,
 } from '@ziegel/shared';
 import { createPdfStreamValidator, maxPdfBytes } from './pdf-header';
 import type { ProjectManager } from './project-manager';
@@ -29,19 +31,9 @@ const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
 const allowedOrigin =
   /^(?:(?:chrome|moz)-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
-const validTypes = new Set([
-  'article',
-  'inproceedings',
-  'book',
-  'incollection',
-  'phdthesis',
-  'mastersthesis',
-  'techreport',
-  'preprint',
-  'webpage',
-  'misc',
-]);
+const validTypes = new Set(Object.keys(sourceTypeLabels));
 const sourceStrings = [
+  ...extendedTextFields,
   'year',
   'venue',
   'volume',
@@ -126,9 +118,9 @@ function isValidConnectorSource(source: Record<string, unknown>): boolean {
     )
       return false;
   }
-  return (
-    source.authors === undefined ||
-    (Array.isArray(source.authors) && source.authors.every(isSourceAuthor))
+  return [source.authors, source.editors, source.translators].every(
+    (list) =>
+      list === undefined || (Array.isArray(list) && list.every(isSourceAuthor)),
   );
 }
 

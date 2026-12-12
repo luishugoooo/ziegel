@@ -24,6 +24,12 @@ const exportTypes: Record<SourceType, string> = {
   preprint: 'unpublished',
   webpage: 'online',
   misc: 'misc',
+  dataset: 'dataset',
+  software: 'software',
+  standard: 'standard',
+  patent: 'patent',
+  newspaper: 'article',
+  magazine: 'article',
 };
 
 const importAliases = new Map<string, SourceType>([
@@ -36,10 +42,9 @@ const importAliases = new Map<string, SourceType>([
   ['www', 'webpage'],
   ['preprint', 'preprint'],
   ['webpage', 'webpage'],
-  ...Object.entries(exportTypes).map(([type, entry]): [string, SourceType] => [
-    entry,
-    type as SourceType,
-  ]),
+  ...Object.entries(exportTypes)
+    .filter(([type]) => type !== 'newspaper' && type !== 'magazine')
+    .map(([type, entry]): [string, SourceType] => [entry, type as SourceType]),
 ]);
 
 const escapes: Record<string, string> = {
@@ -86,6 +91,8 @@ export function generateBibtex(sources: SourceItem[]): string {
       inproceedings: 'booktitle',
       incollection: 'booktitle',
       article: 'journal',
+      magazine: 'journal',
+      newspaper: 'journal',
       techreport: 'institution',
       phdthesis: 'school',
       mastersthesis: 'school',
@@ -94,16 +101,35 @@ export function generateBibtex(sources: SourceItem[]): string {
     const fields: Array<[string, string | undefined]> = [
       ['title', `{${escapeField(source.title)}}`],
       ['author', source.authors.map(formatAuthor).join(' and ')],
+      ['editor', source.editors?.map(formatAuthor).join(' and ')],
+      ['translator', source.translators?.map(formatAuthor).join(' and ')],
+      [
+        'entrysubtype',
+        ['newspaper', 'magazine'].includes(source.type)
+          ? source.type
+          : undefined,
+      ],
+      ['date', source.date],
+      ['urldate', source.accessed],
+      ['edition', source.edition],
+      ['address', source.place],
+      ['series', source.series],
+      ['language', source.language],
+      ['issn', source.issn],
+      ['version', source.version],
       ['year', source.year],
       [venue ?? 'howpublished', source.venue],
       ['volume', source.volume],
-      ['number', source.issue],
+      ['number', source.number ?? source.issue],
+      ['issue', source.number ? source.issue : undefined],
       ['pages', source.pages],
       ['publisher', source.publisher],
       // BibLaTeX identifier/URL fields are verbatim, including underscores and percent escapes.
       ['doi', source.doi],
       ['url', source.url],
       ['isbn', source.isbn],
+      ['pmid', source.pmid],
+      ['pmcid', source.pmcid],
       ['eprint', source.arxivId],
       ['eprinttype', source.arxivId ? 'arXiv' : undefined],
       ['abstract', source.abstract],
@@ -111,7 +137,9 @@ export function generateBibtex(sources: SourceItem[]): string {
     ];
     const body = fields.flatMap(([name, value]) => {
       if (!value?.trim()) return [];
-      const formatted = ['title', 'author'].includes(name)
+      const formatted = ['title', 'author', 'editor', 'translator'].includes(
+        name,
+      )
         ? value
         : ['doi', 'url', 'isbn', 'eprint'].includes(name)
           ? escapeVerbatim(value)
@@ -628,6 +656,10 @@ function toSource(
     noteExtra.pmcid ??
     (noteText ? (extractPmcid(noteText) ?? undefined) : undefined);
   const thesisType = text('type')?.toLowerCase();
+  const subtype = text('entrysubtype');
+  const numbered = ['standard', 'patent', 'techreport', 'report'].includes(
+    type,
+  );
   const source: Partial<SourceItem> = {
     citekey,
     type:
@@ -635,9 +667,26 @@ function toSource(
         ? 'preprint'
         : type === 'thesis' && masterThesisPattern.test(thesisType ?? '')
           ? 'mastersthesis'
-          : (importAliases.get(type) ?? 'misc'),
+          : type === 'article' &&
+              (subtype === 'magazine' || subtype === 'newspaper')
+            ? subtype
+            : (importAliases.get(type) ?? 'misc'),
     title: text('title'),
     authors: parseAuthors(fields.get('author') ?? ''),
+    editors: fields.has('editor')
+      ? parseAuthors(fields.get('editor') ?? '')
+      : undefined,
+    translators: fields.has('translator')
+      ? parseAuthors(fields.get('translator') ?? '')
+      : undefined,
+    date: text('date'),
+    accessed: text('urldate'),
+    edition: text('edition'),
+    place: text('address', 'location'),
+    series: text('series'),
+    language: text('language', 'langid'),
+    issn: text('issn'),
+    version: text('version'),
     year: text('year') ?? text('date')?.match(/^\d{4}/)?.[0],
     venue: text(
       'journal',
@@ -648,7 +697,8 @@ function toSource(
       'howpublished',
     ),
     volume: text('volume'),
-    issue: text('number', 'issue'),
+    issue: numbered ? text('issue') : text('issue', 'number'),
+    number: numbered ? text('number') : undefined,
     pages: text('pages'),
     publisher: text('publisher'),
     doi: verbatim('doi') ?? noteExtra.doi,

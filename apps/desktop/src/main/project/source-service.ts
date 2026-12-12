@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   appendAttachment,
+  extendedTextFields,
   extractArxivId,
   extractDoi,
   extractIsbn,
@@ -9,6 +10,8 @@ import {
   extractPmid,
   firstAuthorKey,
   generateCitekey,
+  isSmartCollection,
+  isSourceAuthor,
   isValidSourceHighlight,
   LOCAL_READ_KEY,
   normalizeTitle,
@@ -17,6 +20,7 @@ import {
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
+  sourceTypeLabels,
   WorkMatcherIndex,
 } from '@ziegel/shared';
 import { rewriteAnnotation } from '../../shared/annotation-references';
@@ -24,6 +28,7 @@ import type {
   HighlightIdentity,
   HighlightInput,
   HighlightUpdateFields,
+  LibraryAction,
   SourceFields,
   SourceUpdateFields,
 } from '../../shared/ipc';
@@ -46,6 +51,9 @@ export const editableSourceKeys = [
   'type',
   'title',
   'authors',
+  'editors',
+  'translators',
+  ...extendedTextFields,
   'year',
   'venue',
   'volume',
@@ -91,6 +99,18 @@ export function validateSource(project: ProjectData, source: SourceItem) {
   ) {
     throw new Error('Authors, tags, and collections must be arrays.');
   }
+  if (
+    !Object.hasOwn(sourceTypeLabels, source.type) ||
+    ![source.authors, source.editors, source.translators].every(
+      (list) =>
+        list === undefined ||
+        (Array.isArray(list) && list.every(isSourceAuthor)),
+    ) ||
+    extendedTextFields.some(
+      (key) => source[key] !== undefined && typeof source[key] !== 'string',
+    )
+  )
+    throw new Error('Invalid bibliographic metadata.');
   if (source.readBy !== undefined) {
     if (
       !Array.isArray(source.readBy) ||
@@ -147,6 +167,7 @@ export function mergeMissingMetadata(
   collectionId?: string,
 ) {
   const fillKeys = [
+    ...extendedTextFields,
     'year',
     'venue',
     'volume',
@@ -166,6 +187,9 @@ export function mergeMissingMetadata(
   for (const key of fillKeys) {
     if (!target[key] && incoming[key]) changes[key] = incoming[key];
   }
+  for (const key of ['editors', 'translators'] as const)
+    if (!target[key]?.length && incoming[key]?.length)
+      changes[key] = incoming[key];
   if (!target.authors.length && incoming.authors?.length) {
     changes.authors = incoming.authors;
   }
@@ -603,6 +627,117 @@ export class SourceService {
         );
       }
       return structuredClone(target);
+    });
+  }
+
+  bulk(
+    projectId: string,
+    action: LibraryAction,
+    reader?: string,
+  ): Promise<number> {
+    return this.commands.run(async () => {
+      const project = this.commands.active();
+      this.commands.assertWritable(project);
+      if (project.data.meta.id !== projectId)
+        throw new Error('The active project changed.');
+      const draft = new ProjectDraft(project);
+      const { data } = draft;
+      if (action.kind === 'saveFilter' || action.kind === 'deleteFilter') {
+        const id = action.kind === 'saveFilter' ? action.filter.id : action.id;
+        const saved = (data.smartCollections ?? []).filter(
+          (item) => item.id !== id,
+        );
+        if (action.kind === 'saveFilter') {
+          if (!isSmartCollection(action.filter))
+            throw new Error('Complete all filter rules.');
+          saved.push(action.filter);
+        }
+        data.smartCollections = saved.sort((a, b) =>
+          a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        );
+        await this.commands.commit(project, draft);
+        return 1;
+      }
+      const ids = action.kind === 'renameTag' ? null : new Set(action.ids);
+      const selected = data.sources.filter((source) =>
+        action.kind === 'renameTag'
+          ? source.tags.includes(action.tag)
+          : ids?.has(source.id),
+      );
+      if (ids && selected.length !== ids.size)
+        throw new Error('The selection changed. Select the sources again.');
+      if (action.kind === 'delete') {
+        draft.deleteMany(selected);
+        const files = await unreferencedAttachmentFiles(
+          project,
+          data,
+          selected,
+        );
+        for (const { id } of selected)
+          this.commands.bumpSourceGeneration(projectId, id);
+        await this.commands.commit(project, draft, files, {
+          mutations: selected.map(({ id }) => ({
+            type: 'source:deleted',
+            sourceId: id,
+          })),
+        });
+        return selected.length;
+      }
+      if (
+        action.kind === 'read' &&
+        (!reader?.trim() || typeof action.read !== 'boolean')
+      )
+        throw new Error('Invalid read state or reader.');
+      if (action.kind === 'collection')
+        findById(data.collections, action.value, 'Collection');
+      if (action.kind === 'renameTag' && action.replacement !== null) {
+        const replacement = requiredName(action.replacement);
+        for (const filter of data.smartCollections ?? [])
+          for (const rule of filter.rules) {
+            if (rule.field === 'tag' && rule.value === action.tag)
+              rule.value = replacement;
+          }
+      }
+      for (const source of selected) {
+        const key =
+          action.kind === 'read'
+            ? 'readBy'
+            : action.kind === 'collection'
+              ? 'collectionIds'
+              : 'tags';
+        const current = source[key] ?? [];
+        const next = new Set(current);
+        if (action.kind === 'renameTag') {
+          next.delete(action.tag);
+          if (action.replacement !== null)
+            next.add(requiredName(action.replacement));
+        } else {
+          const value =
+            action.kind === 'read'
+              ? requiredName(reader ?? '')
+              : requiredName(action.value);
+          if (action.kind === 'read' ? !action.read : action.remove)
+            next.delete(value);
+          else next.add(value);
+        }
+        if (
+          next.size === current.length &&
+          current.every((value) => next.has(value))
+        )
+          continue;
+        const edited = draft.update(source);
+        if (key === 'readBy' && !next.size) delete edited.readBy;
+        else edited[key] = [...next];
+        edited.updatedAt = now();
+        validateSource(data, edited);
+      }
+      await this.commands.commit(project, draft, [], {
+        mutations: [...draft.upserts.values()].map((source) => ({
+          type: 'source:upserted',
+          source,
+        })),
+      });
+      return draft.upserts.size;
     });
   }
 

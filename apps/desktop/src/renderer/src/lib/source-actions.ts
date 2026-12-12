@@ -49,6 +49,12 @@ export function sourceContextActions(
       action: () => layout.openTab({ kind: 'source', sourceId: source.id }),
     },
     {
+      label: 'Cite or export…',
+      action: () => {
+        sources.bibliography = { selection: [source.id] };
+      },
+    },
+    {
       label: 'Create note from source…',
       action: () => modals.createNoteFromSource(source.id),
     },

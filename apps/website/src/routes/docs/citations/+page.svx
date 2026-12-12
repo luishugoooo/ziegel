@@ -17,3 +17,11 @@ Ctrl-click the citation (⌘-click on Mac) to open the cited page in the PDF.
 With the passage selected in the picker, choose *Inline quote* to insert the wording and its citation together. To reuse your own writing instead, switch to *Notes* and choose an excerpt.
 
 Writing elsewhere? Click a highlight in the reader and choose *Copy APA citation* to put an in-text citation like _Weber (2025, p. 1)_ on the clipboard.
+
+## Copy a citation or export a bibliography
+
+Choose *Cite or export* in the library toolbar. You can use the selection, the filtered results or the whole project. For a single source, you can also right-click it in the Sources sidebar.
+
+Pick APA 7, MLA 9, Chicago 18 author-date or IEEE. All four styles work offline. *Copy citation* combines the selected sources into one in-text citation. *Copy bibliography* formats a list of references. The clipboard includes rich text and plain text by default. Choose *Plain text only* to omit formatting.
+
+To move references to another app, choose BibTeX, RIS or CSL-JSON and click *Export file…*. This saves the bibliographic records without attachments or highlights.

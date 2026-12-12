@@ -66,6 +66,10 @@ export function plainMetadataText(value: unknown): string | undefined {
 
 const schemaTypes: Record<string, SourceType> = {
   scholarlyarticle: 'article',
+  dataset: 'dataset',
+  softwareapplication: 'software',
+  softwaresourcecode: 'software',
+  newsarticle: 'newspaper',
   medicalscholarlyarticle: 'article',
   bookchapter: 'incollection',
   preprint: 'preprint',
@@ -89,9 +93,14 @@ function declaredType(value?: string): SourceType | undefined {
 function schemaType(value: Data): SourceType | undefined {
   return list(value['@type'])
     .map((type) => clean(type)?.split(/[/#]/).at(-1)?.toLowerCase())
-    .map((type) =>
-      type && Object.hasOwn(schemaTypes, type) ? schemaTypes[type] : undefined,
-    )
+    .map((type) => {
+      // Generic pages also embed headline-only NewsArticle cards.
+      if (type === 'newsarticle' && !value.publisher && !value.isPartOf)
+        return undefined;
+      return type && Object.hasOwn(schemaTypes, type)
+        ? schemaTypes[type]
+        : undefined;
+    })
     .find(Boolean);
 }
 
@@ -239,13 +248,21 @@ export function extractPageMetadata(
           },
         ]
       : [],
-    meta.get('citation_editor')?.map(parseSourceAuthor),
-    list(schema.editor).map(schemaAuthor),
+
     meta.get('dc.contributor')?.map(parseSourceAuthor),
     [parseSourceAuthor(first('author', 'article:author'))],
   ]
     .map((names) => names?.filter(isAuthor))
     .find((names) => names?.length);
+  const editors = [
+    meta.get('citation_editor')?.map(parseSourceAuthor),
+    list(schema.editor).map(schemaAuthor),
+  ]
+    .map((list) => list?.filter(isAuthor))
+    .find((list) => list?.length);
+  const translators = list(schema.translator)
+    .map(schemaAuthor)
+    .filter(isAuthor);
   const identifiers = [
     'dc.identifier.doi',
     'dc.identifier',
@@ -492,6 +509,23 @@ export function extractPageMetadata(
       pmcid,
       venue,
       authors,
+      editors,
+      translators: translators.length ? translators : undefined,
+      date: (
+        first(
+          'citation_publication_date',
+          'citation_date',
+          'dc.date.issued',
+          'article:published_time',
+        ) ?? clean(schema.datePublished)
+      )
+        ?.match(/^\d{4}[-/]\d{2}(?:[-/]\d{2})?/)?.[0]
+        .replaceAll('/', '-'),
+      language:
+        first('citation_language', 'dc.language') ?? clean(schema.inLanguage),
+      issn: first('citation_issn', 'prism.issn') ?? clean(schema.issn),
+      edition: first('citation_edition') ?? clean(schema.bookEdition),
+      number: first('citation_technical_report_number'),
       tags: tags.length ? [...new Set(tags)] : undefined,
       year: yearFrom(
         first(

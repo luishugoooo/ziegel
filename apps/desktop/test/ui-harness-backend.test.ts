@@ -121,6 +121,27 @@ test('runs real project commands across HTTP and delivers revisioned events over
       id: target.id,
     });
 
+    for (const format of ['bib', 'ris', 'json'] as const) {
+      expect(
+        await api.sources.exportBibliography(
+          opened.project.meta.id,
+          [target.id],
+          format,
+        ),
+      ).toBe(true);
+      const exported = await readFile(
+        join(root, 'samples', `bibliography.${format}`),
+        'utf8',
+      );
+      expect(exported).toContain(title);
+      if (format === 'json')
+        expect(JSON.parse(exported)).toMatchObject([
+          { id: target.citekey, title },
+        ]);
+      if (format === 'ris') expect(exported).toStartWith('TY  - JOUR');
+      if (format === 'bib') expect(exported).toStartWith('@article{');
+    }
+
     const note = await api.notes.create(
       'notes/integration.md',
       '# Integration\n',

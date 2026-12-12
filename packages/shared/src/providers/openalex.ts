@@ -53,6 +53,10 @@ const openAlexTypes: Record<string, SourceType> = {
   'book-chapter': 'incollection',
   dissertation: 'phdthesis',
   report: 'techreport',
+  dataset: 'dataset',
+  software: 'software',
+  standard: 'standard',
+  patent: 'patent',
 };
 
 function openAlexAbstract(value: unknown): string | undefined {
@@ -149,6 +153,9 @@ export function parseOpenAlexWork(raw: unknown): OpenAlexWork | undefined {
     title,
     authors,
     ...(year ? { year } : {}),
+    date: clean(work.publication_date),
+    language: clean(work.language),
+    issn: clean(venue.issn_l) ?? clean(list(venue.issn)[0]),
     ...(clean(venue.display_name) ? { venue: clean(venue.display_name) } : {}),
     ...(Object.hasOwn(openAlexTypes, rawType)
       ? { type: openAlexTypes[rawType] }

@@ -23,3 +23,23 @@ A highlight link opens the original file even after you change the primary. If y
 Choose *Import BibTeX / RIS / JSON…* to bring in a bibliography. If the papers are already in [Zotero](/docs/zotero), you can bring their files and annotations along too.
 
 Use *New collection…* to group papers by topic. The same paper can sit in several collections. Choose *Open library table* to see all your sources at once.
+
+## Organize several sources at once
+
+In the library table, click a row to select it or double-click to open it. Shift-click selects a range. Ctrl-click (⌘-click on Mac) adds or removes individual rows. With the table focused, Ctrl+A (⌘A on Mac) selects all matching sources, including rows below the fold. Escape clears the selection.
+
+Open the selection count to add or remove tags, change collection membership, mark sources as read or unread, [cite or export](/docs/citations), or delete the selection. Removing sources from a collection leaves them in the project. Deleting them also removes their highlights and any files used only by those sources.
+
+Use *Choose columns* to show fields such as tags, venue and citation key. Click a heading to sort, or drag its right edge to resize. Ziegel remembers these settings for this project on this device.
+
+## Save a smart collection
+
+Open *Filters*, choose *Add rule* and pick a field. For a reading queue, choose *Match all* and add rules for *Read status* set to *Unread* and *Attachment* set to *PDF*. Choose *Match any* when one matching rule is enough. Search terms and the collection selector narrow the results in either mode.
+
+Enter a name and choose *Save smart collection*. Open it from the Sources sidebar to see the current matches. Read status follows each collaborator individually. To change the rules or rename the collection, click its name in the library toolbar. Deleting a smart collection keeps all its sources.
+
+## Edit tags and metadata
+
+Use *Manage tags* in the library toolbar to rename a tag across the project. Enter an existing name to merge the two tags. *Remove everywhere* removes the tag from every source.
+
+Choose *Edit metadata* on a row to change the source type. The form shows relevant fields first, such as a software version or patent number. *More fields* reveals the remaining details. Separate contributors with semicolons and tags with commas. Enter full dates as `YYYY-MM-DD`.

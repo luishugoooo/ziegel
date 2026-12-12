@@ -6,7 +6,7 @@ import type {
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
-import { isValidSourceHighlight } from '@ziegel/shared';
+import { isSmartCollection, isValidSourceHighlight } from '@ziegel/shared';
 import { parseSourceAuthor } from '@ziegel/shared/core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type LoroTreeNode } from 'loro-crdt';
@@ -352,9 +352,15 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
       if (data instanceof LoroMap) data.free();
     }
   }
+  const smartCollections = Object.entries(doc.smartCollections.toJSON())
+    .flatMap(([id, entry]) =>
+      isSmartCollection(entry) && entry.id === id ? [entry] : [],
+    )
+    .sort((a, b) => compareId(a.id, b.id));
   return {
     project: {
       meta,
+      ...(smartCollections.length ? { smartCollections } : {}),
       collections,
       noteCollections,
       noteCollectionIds,

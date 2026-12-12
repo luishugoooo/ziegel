@@ -13,6 +13,7 @@ export {
   normalizeImportedReference,
   parseExtraKeyValues,
 } from './import-normalize.js';
+export * from './library.js';
 export * from './metadata.js';
 export * from './nosco-contract.js';
 export {
@@ -40,6 +41,10 @@ export {
   subtitleAwareTitleSimilarity,
 } from './title-matching.js';
 export type * from './types.js';
-export { LOCAL_READ_KEY } from './types.js';
+export {
+  extendedTextFields,
+  LOCAL_READ_KEY,
+  sourceTypeLabels,
+} from './types.js';
 export { WorkMatcherIndex } from './work-matching.js';
 export * from './zotero.js';

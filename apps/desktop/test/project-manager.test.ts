@@ -1468,3 +1468,81 @@ test('deriveBibliography does not reuse cache across close and reopen after exte
   expect(secondBib).toContain('Externally Edited Title');
   expect(secondBib).not.toContain('Original Title');
 });
+
+test('bulk edits preserve other readers, track tag merges in saved rules and reject stale selections atomically', async () => {
+  const { project } = await manager.createProject(root, 'Library');
+  const projectId = project.meta.id;
+  const first = await manager.addSource({
+    title: 'One',
+    type: 'dataset',
+    tags: ['existing'],
+    version: '1',
+  });
+  const second = await manager.addSource({ title: 'Two', type: 'patent' });
+  const other = await manager.addSource({ title: 'Other' });
+  const ids = [first.id, second.id];
+  const group = await manager.addCollection({ name: 'Folder' });
+  await manager.bulkSources(projectId, {
+    kind: 'collection',
+    ids,
+    value: group.id,
+    remove: false,
+  });
+  await manager.bulkSources(projectId, {
+    kind: 'tag',
+    ids,
+    value: 'recent',
+    remove: false,
+  });
+  await manager.setSourceRead(first.id, true, 'peer');
+  await manager.bulkSources(projectId, { kind: 'read', ids, read: true }, 'me');
+  await manager.bulkSources(
+    projectId,
+    { kind: 'read', ids, read: false },
+    'me',
+  );
+  await manager.bulkSources(projectId, {
+    kind: 'saveFilter',
+    filter: {
+      name: 'Recent',
+      id: 'recent',
+      match: 'any',
+      query: '',
+      collection: '',
+      rules: [{ field: 'tag', operator: 'is', value: 'recent' }],
+    },
+  });
+  await manager.bulkSources(projectId, {
+    kind: 'renameTag',
+    tag: 'recent',
+    replacement: 'existing',
+  });
+  expect(await manager.deriveBibliography()).toContain('version = {1}');
+  await manager.updateSource(first.id, { version: '2' });
+  expect(await manager.deriveBibliography()).toContain('version = {2}');
+  await manager.closeProject();
+  const reopened = await manager.openProject(root);
+  expect(reopened.project.smartCollections?.[0].rules[0].value).toBe(
+    'existing',
+  );
+  expect(
+    reopened.project.sources.find((s) => s.id === first.id)?.readBy,
+  ).toEqual(['peer']);
+  for (const id of ids)
+    expect(reopened.project.sources.find((s) => s.id === id)).toMatchObject({
+      tags: ['existing'],
+      collectionIds: [group.id],
+    });
+  await expect(
+    manager.bulkSources(projectId, {
+      kind: 'delete',
+      ids: [first.id, 'missing'],
+    }),
+  ).rejects.toThrow('selection changed');
+  expect(await manager.bulkSources(projectId, { kind: 'delete', ids })).toBe(2);
+  expect((await manager.getActiveProject())?.project.sources).toEqual([other]);
+  await manager.bulkSources(projectId, { kind: 'deleteFilter', id: 'recent' });
+  expect(
+    (await manager.getActiveProject())?.project.smartCollections ?? [],
+  ).toEqual([]);
+});

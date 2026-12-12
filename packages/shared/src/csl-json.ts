@@ -27,8 +27,11 @@ import type {
 const cslTypes = new Map<string, SourceType>([
   ['article', 'article'],
   ['article-journal', 'article'],
-  ['article-magazine', 'article'],
-  ['article-newspaper', 'article'],
+  ['article-magazine', 'magazine'],
+  ['article-newspaper', 'newspaper'],
+  ['dataset', 'dataset'],
+  ['software', 'software'],
+  ['patent', 'patent'],
   ['review', 'article'],
   ['review-book', 'article'],
   ['paper-conference', 'inproceedings'],
@@ -42,7 +45,7 @@ const cslTypes = new Map<string, SourceType>([
   ['entry-encyclopedia', 'incollection'],
   ['thesis', 'phdthesis'],
   ['report', 'techreport'],
-  ['standard', 'techreport'],
+  ['standard', 'standard'],
   ['legislation', 'techreport'],
   ['bill', 'techreport'],
   ['treaty', 'techreport'],
@@ -165,14 +168,15 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
   const rawType = cleanVerbatim(item.type)?.toLowerCase() ?? '';
   const genre = cleanText(item.genre);
   let type: SourceType = cslTypes.get(rawType) ?? 'misc';
-  if (rawType === 'thesis' && genre && masterThesisPattern.test(genre))
+  if (rawType === 'article' && genre === 'Preprint') type = 'preprint';
+  if (
+    rawType === 'thesis' &&
+    genre &&
+    masterThesisPattern.test(genre.replaceAll('’', "'"))
+  )
     type = 'mastersthesis';
 
-  const rawAuthors = Array.isArray(item.author)
-    ? item.author
-    : Array.isArray(item.editor)
-      ? item.editor
-      : [];
+  const rawAuthors = Array.isArray(item.author) ? item.author : [];
   const authors = rawAuthors
     .map(parseCslAuthor)
     .filter((author): author is SourceAuthor => author !== undefined);
@@ -189,7 +193,6 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
   const venue =
     cleanText(item['container-title']) ??
     cleanText(item['container-title-short']) ??
-    cleanText(item['collection-title']) ??
     cleanText(item['event-title']) ??
     cleanText(item.event);
   const volume = cleanText(item.volume);
@@ -248,6 +251,21 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
     type,
     title,
     authors,
+    editors: Array.isArray(item.editor)
+      ? item.editor.map(parseCslAuthor).filter((a) => a !== undefined)
+      : undefined,
+    translators: Array.isArray(item.translator)
+      ? item.translator.map(parseCslAuthor).filter((a) => a !== undefined)
+      : undefined,
+    date: cslDateString(item.issued, false),
+    accessed: cslDateString(item.accessed, true),
+    edition: cleanText(item.edition),
+    place: cleanText(item['publisher-place']),
+    series: cleanText(item['collection-title']),
+    language: cleanText(item.language),
+    issn: cleanText(item.ISSN),
+    version: cleanText(item.version),
+    number: cleanText(item.number),
     ...(year ? { year } : {}),
     ...(venue ? { venue } : {}),
     ...(volume ? { volume } : {}),
@@ -289,4 +307,102 @@ export function parseCslJson(input: string): ImportedReferenceEntry[] {
   return items
     .map(cslItemToEntry)
     .filter((entry): entry is ImportedReferenceEntry => entry !== undefined);
+}
+
+function cslDateString(value: unknown, includeYear: boolean) {
+  const record = asRecord(value);
+  const raw = cleanText(record?.raw ?? record?.literal ?? value);
+  if (
+    raw &&
+    /^\d{4}(-\d{2}){0,2}$/.test(raw) &&
+    (includeYear || raw.length > 4)
+  )
+    return raw;
+  const parts = record?.['date-parts'];
+  if (
+    !Array.isArray(parts) ||
+    !Array.isArray(parts[0]) ||
+    (!includeYear && parts[0].length < 2)
+  )
+    return;
+  return parts[0]
+    .slice(0, 3)
+    .map((v) => String(v).padStart(2, '0'))
+    .join('-');
+}
+
+function cslDate(value?: string) {
+  if (!value) return;
+  return /^\d{4}(-\d{1,2}){0,2}$/.test(value)
+    ? { 'date-parts': [value.split('-').map(Number)] }
+    : { literal: value };
+}
+function cslPeople(people?: SourceAuthor[]) {
+  return people?.length
+    ? people.map((person) =>
+        person.kind === 'org'
+          ? { literal: person.name }
+          : { family: person.last, given: person.first },
+      )
+    : undefined;
+}
+const exportTypes: Record<SourceType, string> = {
+  article: 'article-journal',
+  magazine: 'article-magazine',
+  newspaper: 'article-newspaper',
+  book: 'book',
+  incollection: 'chapter',
+  inproceedings: 'paper-conference',
+  phdthesis: 'thesis',
+  mastersthesis: 'thesis',
+  techreport: 'report',
+  preprint: 'article',
+  webpage: 'webpage',
+  dataset: 'dataset',
+  software: 'software',
+  patent: 'patent',
+  standard: 'standard',
+  misc: 'document',
+};
+
+export function toCslItem(source: SourceItem) {
+  const thesis =
+    source.type === 'mastersthesis'
+      ? 'Master’s thesis'
+      : source.type === 'phdthesis'
+        ? 'Doctoral dissertation'
+        : undefined;
+  return {
+    id: source.citekey,
+    type: exportTypes[source.type],
+    title: source.title,
+    author: cslPeople(source.authors),
+    editor: cslPeople(source.editors),
+    translator: cslPeople(source.translators),
+    issued: cslDate(source.date || source.year),
+    accessed: cslDate(source.accessed),
+    genre: thesis ?? (source.type === 'preprint' ? 'Preprint' : undefined),
+    'container-title': source.venue,
+    'collection-title': source.series,
+    'publisher-place': source.place,
+    publisher:
+      source.publisher ??
+      (thesis || source.type === 'techreport' ? source.venue : undefined),
+    volume: source.volume,
+    issue: source.issue,
+    page: source.pages?.replaceAll('--', '-'),
+    number: source.number,
+    edition: source.edition,
+    version: source.version,
+    language: source.language,
+    DOI: source.doi,
+    URL: source.url,
+    ISBN: source.isbn,
+    ISSN: source.issn,
+    PMID: source.pmid,
+    PMCID: source.pmcid,
+    abstract: source.abstract,
+    keyword: source.tags.join(', ') || undefined,
+    note: source.arxivId ? `arXiv: ${source.arxivId}` : undefined,
+  };
 }

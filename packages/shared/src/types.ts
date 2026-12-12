@@ -25,17 +25,36 @@ export type SourceAuthor =
   | { kind: 'person'; last: string; first?: string }
   | { kind: 'org'; name: string };
 
-export type SourceType =
-  | 'article'
-  | 'inproceedings'
-  | 'book'
-  | 'incollection'
-  | 'phdthesis'
-  | 'mastersthesis'
-  | 'techreport'
-  | 'preprint'
-  | 'webpage'
-  | 'misc';
+export const sourceTypeLabels = {
+  article: 'Journal article',
+  inproceedings: 'Conference paper',
+  book: 'Book',
+  incollection: 'Book chapter',
+  phdthesis: 'Doctoral thesis',
+  mastersthesis: 'Master’s thesis',
+  techreport: 'Technical report',
+  preprint: 'Preprint',
+  webpage: 'Webpage',
+  dataset: 'Dataset',
+  software: 'Software',
+  standard: 'Standard',
+  patent: 'Patent',
+  newspaper: 'Newspaper article',
+  magazine: 'Magazine article',
+  misc: 'Other',
+} as const;
+export type SourceType = keyof typeof sourceTypeLabels;
+export const extendedTextFields = [
+  'date',
+  'accessed',
+  'edition',
+  'place',
+  'series',
+  'language',
+  'issn',
+  'number',
+  'version',
+] as const;
 
 export type HighlightColor = 'amber' | 'ziegel' | 'sage' | 'slate';
 
@@ -139,7 +158,10 @@ export interface SourceHighlight {
 
 export const LOCAL_READ_KEY = 'local';
 
-export interface BibliographicFields {
+export interface BibliographicFields
+  extends Partial<Record<(typeof extendedTextFields)[number], string>> {
+  editors?: SourceAuthor[];
+  translators?: SourceAuthor[];
   title: string;
   type?: SourceType;
   authors?: SourceAuthor[];
@@ -179,6 +201,7 @@ export interface SourceItem extends BibliographicFields {
 }
 
 export interface ProjectFileData {
+  smartCollections?: import('./library.js').SmartCollection[];
   meta: ProjectMeta;
   collections: Collection[];
   noteCollections: Collection[];

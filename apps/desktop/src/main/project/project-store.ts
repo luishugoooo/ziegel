@@ -13,12 +13,14 @@ import {
 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  extendedTextFields,
   generateBibtex,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
   parseSourceAuthor,
   type SourceItem,
+  validSmartCollections,
 } from '@ziegel/shared';
 import type { ProjectMutationPayload } from '../project-events';
 import {
@@ -44,6 +46,9 @@ const BIBTEX_SOURCE_FIELDS: readonly (keyof SourceItem)[] = [
   'type',
   'title',
   'authors',
+  'editors',
+  'translators',
+  ...extendedTextFields,
   'year',
   'venue',
   'publisher',
@@ -54,6 +59,8 @@ const BIBTEX_SOURCE_FIELDS: readonly (keyof SourceItem)[] = [
   'url',
   'isbn',
   'arxivId',
+  'pmid',
+  'pmcid',
   'abstract',
   'tags',
 ];
@@ -94,6 +101,9 @@ export function projectFileData(data: ProjectData): ProjectFileData {
   return {
     meta: data.meta,
     collections: data.collections,
+    ...(data.smartCollections?.length
+      ? { smartCollections: data.smartCollections }
+      : {}),
     noteCollections: data.noteCollections,
     noteCollectionIds: data.noteCollectionIds,
   };
@@ -141,6 +151,18 @@ export class ProjectDraft {
     this.prepareSourceEdits().set(source.id, this.data.sources.length);
     this.data.sources.push(source);
     this.upserts.set(source.id, source);
+  }
+
+  deleteMany(sources: SourceItem[]) {
+    for (const source of sources) {
+      this.previousSources.set(source.id, source);
+      this.deletions.add(source.id);
+      this.upserts.delete(source.id);
+    }
+    this.data.sources = this.data.sources.filter(
+      (source) => !this.deletions.has(source.id),
+    );
+    this.positions = undefined;
   }
 
   delete(id: string) {
@@ -431,6 +453,7 @@ export class ProjectStore {
       typeof file.meta.name !== 'string' ||
       typeof file.meta.createdAt !== 'string' ||
       !Array.isArray(file.collections) ||
+      !validSmartCollections(file.smartCollections) ||
       !Array.isArray(file.noteCollections) ||
       !file.noteCollectionIds ||
       typeof file.noteCollectionIds !== 'object' ||
@@ -508,6 +531,9 @@ export class ProjectStore {
       data: {
         meta: file.meta,
         collections: file.collections,
+        ...(file.smartCollections?.length
+          ? { smartCollections: file.smartCollections }
+          : {}),
         noteCollections: file.noteCollections,
         noteCollectionIds: normalizeNoteCollectionIds({
           noteCollections: file.noteCollections,

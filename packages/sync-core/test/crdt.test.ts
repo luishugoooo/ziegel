@@ -521,3 +521,29 @@ test('concurrent additions to one source converge without replacing its primary'
     new Set(paper.additionalAttachments?.map((file) => file.path)).size,
   ).toBe(2);
 });
+
+test('smart collections survive sync and concurrent changes to separate filters', () => {
+  const entry = {
+    id: 'a',
+    query: '',
+    name: 'Tests',
+    match: 'all' as const,
+    collection: '',
+    rules: [{ field: 'tag' as const, operator: 'is' as const, value: 'test' }],
+  };
+  const left = MetaCrdtDoc.bootstrap(
+    { ...project, smartCollections: [entry] },
+    [],
+  );
+  const right = new MetaCrdtDoc();
+  right.import(left.exportSnapshot());
+  expect(projectMetadata(right).project.smartCollections).toEqual([entry]);
+  left.smartCollections.set('a', { ...entry, name: 'Renamed' });
+  right.smartCollections.set('b', { ...entry, id: 'b' });
+  left.import(right.exportSnapshot());
+  expect(
+    projectMetadata(left).project.smartCollections?.map((f) => f.name),
+  ).toEqual(['Renamed', 'Tests']);
+  left.free();
+  right.free();
+});
