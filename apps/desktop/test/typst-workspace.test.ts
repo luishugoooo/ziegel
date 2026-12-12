@@ -3,6 +3,7 @@ import {
   buildTypstTree,
   canDropTypstEntry,
   disambiguateTabPaths,
+  filterTypstTree,
   formatAssetSize,
   isTypstImageAsset,
   isTypstPathInside,
@@ -15,6 +16,24 @@ import {
 const TS = '2026-11-22T12:00:00.000Z';
 
 describe('typst workspace tree helpers', () => {
+  test('filters by name, keeping ancestors and the contents of matching folders', () => {
+    const tree = buildTypstTree([
+      { path: 'typst/chapters/intro.typ', name: 'intro', updatedAt: TS },
+      { path: 'typst/chapters/methods.typ', name: 'methods', updatedAt: TS },
+      { path: 'typst/main.typ', name: 'main', updatedAt: TS },
+    ]);
+
+    expect(filterTypstTree(tree, '  INTRO ')).toMatchObject([
+      { name: 'chapters', children: [{ name: 'intro.typ' }] },
+    ]);
+    expect(filterTypstTree(tree, 'chap')).toEqual([tree[0]]);
+    expect(filterTypstTree(tree, 'missing')).toEqual([]);
+    expect(filterTypstTree(tree, ' ')).toBe(tree);
+    expect(tree[0]).toMatchObject({
+      children: [{ name: 'intro.typ' }, { name: 'methods.typ' }],
+    });
+  });
+
   test('places folders before files and assets and includes empty folders', () => {
     const tree = buildTypstTree(
       [

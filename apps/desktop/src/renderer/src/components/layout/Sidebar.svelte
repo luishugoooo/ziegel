@@ -1,10 +1,9 @@
 <script lang="ts">
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import type { Collection, NoteSummary, SourceItem } from '@ziegel/shared';
-  import { ContextMenu, DropdownMenu as SortMenu } from 'bits-ui';
+  import { ContextMenu, DropdownMenu as SortMenu, Tabs } from 'bits-ui';
   import { ArrowDownUp, Check, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Image, Plus, Search } from 'lucide-svelte';
-  import { tick, untrack } from 'svelte';
-  import { slide } from 'svelte/transition';
+  import { untrack } from 'svelte';
   import {
     clearInternalFileDrag,
     getActiveInternalDrag,
@@ -26,11 +25,11 @@
   import {
     buildTypstTree,
     canDropTypstEntry,
+    filterTypstTree,
     isTypstImageAsset,
     type TypstTreeNode,
     typstMoveDestination,
   } from '../../lib/typst-tree';
-  import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Input from '../ui/Input.svelte';
   import { cn, menuItem, menuSurface } from '../ui/utils';
@@ -65,7 +64,7 @@
 
   const treeKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'sidebar-tree'));
   const tree = readViewState(treeKey);
-  const expanded = $state({ sources: tree.sources !== false, notes: tree.notes !== false, typst: tree.typst !== false });
+  let activeTab = $state(sections.find(({ id }) => id === tree.activeTab)?.id ?? 'sources');
   const collapsed = $state<Record<string, boolean>>(Object.fromEntries(
     Array.isArray(tree.collapsed)
       ? tree.collapsed.filter((key): key is string => typeof key === 'string').map((key) => [key, true])
@@ -74,7 +73,7 @@
 
   $effect(() => {
     saveViewState(treeKey, {
-      ...expanded,
+      activeTab,
       collapsed: Object.keys(collapsed).filter((key) => collapsed[key]),
     });
   });
@@ -84,9 +83,8 @@
   let draggedNoteOver = $state<string | null>(null);
   let draggedTypstPath = $state<string | null>(null);
   let typstDropTarget = $state<string | null>(null);
-  let filterOpen = $state(false);
-  let query = $state('');
-  let filterInput = $state<HTMLInputElement | null>(null);
+  const queries = $state({ sources: '', notes: '', typst: '' });
+  let filteredFolders = $state<Record<string, boolean>>({});
   let container: HTMLElement;
   let resizing = $state(false);
   let startWidth = 0;
@@ -185,28 +183,20 @@
       sort.typst,
     ),
   );
-  let queryResults = $derived(
-    query.trim() ? sources.filter((source) => matchesSource(source, query)) : [],
-  );
-  const sectionControl = 'flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-xs font-semibold text-sidebar-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60';
-  const actions = 'flex items-center gap-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100';
+  let sourceResults = $derived(sources.filter((source) => matchesSource(source, queries.sources)));
+  let noteQuery = $derived(queries.notes.trim().toLowerCase());
+  let noteResults = $derived(notes.filter((note) => note.title.toLowerCase().includes(noteQuery)));
+  let typstResults = $derived(filterTypstTree(typstTree, queries.typst));
 
   function resize(width: number) {
     workbench.layout.sidebarWidth = Math.round(Math.max(200, Math.min(400, width)));
-  }
-
-  async function showFilter() {
-    expanded.sources = true;
-    filterOpen = true;
-    await tick();
-    filterInput?.focus();
   }
 
   function filterShortcut(event: KeyboardEvent) {
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && container?.contains(document.activeElement)
       && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable]'))) {
       event.preventDefault();
-      void showFilter();
+      container.querySelector<HTMLInputElement>('[role="tabpanel"]:not([hidden]) input')?.focus();
     }
   }
 
@@ -389,7 +379,6 @@
 
   function openLibrary() { workbench.layout.openTab({ kind: 'library' }); }
   function openGraph() { workbench.layout.openTab({ kind: 'graph' }); }
-  const collapseDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
 </script>
 
 <svelte:window onkeydown={filterShortcut} />
@@ -458,7 +447,8 @@
 {#snippet typstNodeRow(node: TypstTreeNode, level: number)}
   {#if node.kind === 'folder'}
     {@const key = `typst:${node.path}`}
-    {@const open = !collapsed[key]}
+    {@const folderState = queries.typst.trim() ? filteredFolders : collapsed}
+    {@const open = !folderState[key]}
     {@const Icon = open ? FolderOpen : Folder}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
@@ -471,7 +461,7 @@
             draggable="true"
             class={cn('ziegel-sidebar-row', typstDropTarget === node.path && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40')}
             style:--sidebar-depth={level}
-            onclick={() => { collapsed[key] = open; }}
+            onclick={() => { folderState[key] = open; }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
             ondragover={(event) => dragTypst(event, node.path)}
@@ -602,38 +592,88 @@
 {/snippet}
 
 <div class="relative min-h-0 shrink-0 border-r border-sidebar-border bg-sidebar" style:width={`${workbench.layout.sidebarWidth}px`}>
-  <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full overflow-auto pb-2 text-sidebar-foreground">
-    {#each sections as section (section.id)}
-      <section
-        aria-label={section.label}
-        class={cn(
-          section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass,
-          section.id === 'typst' && typstDropTarget === 'typst' && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40',
-        )}
-        ondragover={section.id === 'sources'
-          ? (event) => dragPdf(event, 'sources')
-          : section.id === 'typst'
-            ? (event) => dragTypst(event, 'typst')
-            : undefined}
-        ondragleave={section.id === 'sources'
-          ? (event) => leavePdf(event, 'sources')
-          : section.id === 'typst'
-            ? (event) => leaveTypst(event, 'typst')
-            : undefined}
-        ondrop={section.id === 'sources'
-          ? (event) => dropPdf(event)
-          : section.id === 'typst'
-            ? (event) => dropTypst(event, 'typst')
-            : undefined}
-      >
-        <div class="group sticky top-0 z-10 flex h-7 items-center gap-1 bg-sidebar px-2">
-          <button class={sectionControl} aria-expanded={expanded[section.id]} aria-controls={`sidebar-${section.id}`} onclick={() => { expanded[section.id] = !expanded[section.id]; }}>
-            <ChevronRight size={12} strokeWidth={1.75} class={cn('transition-transform duration-200 ease-snappy motion-reduce:transition-none', expanded[section.id] && 'rotate-90')} />
+  <aside bind:this={container} aria-label="Project sidebar" class="chrome h-full text-sidebar-foreground">
+    <Tabs.Root bind:value={activeTab} class="flex h-full flex-col">
+      <Tabs.List aria-label="Project navigation" class="grid h-8.5 shrink-0 grid-cols-3 border-b border-sidebar-border">
+        {#each sections as section (section.id)}
+          <Tabs.Trigger
+            value={section.id}
+            class="relative text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-sidebar-ring/60 data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:after:absolute data-[state=active]:after:inset-x-2 data-[state=active]:after:-bottom-px data-[state=active]:after:h-0.5 data-[state=active]:after:bg-ziegel-indicator"
+          >
             {section.label}
-          </button>
-          <div class={actions}>
+          </Tabs.Trigger>
+        {/each}
+      </Tabs.List>
+      {#each sections as section (section.id)}
+        {@const filterLabel = `Filter ${section.id === 'typst' ? 'Typst' : section.id}`}
+        <Tabs.Content
+          value={section.id}
+          tabindex={-1}
+          class={cn(
+            'flex min-h-0 flex-1 flex-col outline-none data-[state=inactive]:hidden',
+            section.id === 'sources' && pdfDropTarget === 'sources' && pdfDropClass,
+            section.id === 'typst' && typstDropTarget === 'typst' && 'bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40',
+          )}
+          ondragover={section.id === 'sources'
+            ? (event) => dragPdf(event, 'sources')
+            : section.id === 'typst'
+              ? (event) => dragTypst(event, 'typst')
+              : undefined}
+          ondragleave={section.id === 'sources'
+            ? (event) => leavePdf(event, 'sources')
+            : section.id === 'typst'
+              ? (event) => leaveTypst(event, 'typst')
+              : undefined}
+          ondrop={section.id === 'sources'
+            ? (event) => dropPdf(event)
+            : section.id === 'typst'
+              ? (event) => dropTypst(event, 'typst')
+              : undefined}
+        >
+          <div class="flex h-8 shrink-0 items-center gap-1 px-2 text-muted-foreground">
+            <div class="relative min-w-0 flex-1">
+              <Search size={12} strokeWidth={1.75} class="pointer-events-none absolute top-1/2 left-1.5 z-10 -translate-y-1/2" />
+              <Input
+                type="search"
+                bind:value={queries[section.id]}
+                aria-label={filterLabel}
+                title={`${filterLabel} (/)`}
+                placeholder={filterLabel}
+                class="h-6 rounded-sm border-0 bg-sidebar-accent/60 pr-1.5 pl-6 text-xs text-foreground"
+                oninput={() => { if (section.id === 'typst') filteredFolders = {}; }}
+                onkeydown={(event) => {
+                  if (event.key !== 'Escape') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  queries[section.id] = '';
+                  container.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+                }}
+              />
+            </div>
+            <SortMenu.Root>
+              <SortMenu.Trigger
+                aria-label={`Sort ${section.label}`}
+                title={`Sort ${section.label} · ${sidebarSortOptions[sort[section.id]]}`}
+                class="window-no-drag flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60"
+              >
+                <ArrowDownUp size={12} strokeWidth={1.75} />
+              </SortMenu.Trigger>
+              <SortMenu.Portal>
+                <SortMenu.Content align="end" sideOffset={4} loop class={menuSurface}>
+                  <SortMenu.RadioGroup value={sort[section.id]} onValueChange={(value) => setSort(section.id, value)}>
+                    {#each sortOptions as option (option)}
+                      <SortMenu.RadioItem value={option} class={menuItem}>
+                        <span class="size-3.5 shrink-0">
+                          {#if sort[section.id] === option}<Check size={14} strokeWidth={1.75} />{/if}
+                        </span>
+                        {sidebarSortOptions[option]}
+                      </SortMenu.RadioItem>
+                    {/each}
+                  </SortMenu.RadioGroup>
+                </SortMenu.Content>
+              </SortMenu.Portal>
+            </SortMenu.Root>
             {#if section.id === 'sources'}
-              <Button size="compact" title="Filter sources (/)" aria-label="Filter sources" onclick={() => void showFilter()}><Search size={12} strokeWidth={1.75} /></Button>
               <DropdownMenu label="Source actions" title="Add source" class="size-5" align="end" items={[
                 { label: 'Add by identifier…', action: () => addSource('identifier') },
                 { label: 'Import files…', action: () => void workbench.sources.importFilesDialog() },
@@ -664,49 +704,12 @@
                 {#snippet trigger()}<Plus size={12} strokeWidth={1.75} />{/snippet}
               </DropdownMenu>
             {/if}
-            <SortMenu.Root>
-              <SortMenu.Trigger
-                aria-label={`Sort ${section.label}`}
-                title={`Sort ${section.label} · ${sidebarSortOptions[sort[section.id]]}`}
-                class="window-no-drag flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:bg-accent/60"
-              >
-                <ArrowDownUp size={12} strokeWidth={1.75} />
-              </SortMenu.Trigger>
-              <SortMenu.Portal>
-                <SortMenu.Content align="end" sideOffset={4} loop class={menuSurface}>
-                  <SortMenu.RadioGroup value={sort[section.id]} onValueChange={(value) => setSort(section.id, value)}>
-                    {#each sortOptions as option (option)}
-                      <SortMenu.RadioItem value={option} class={menuItem}>
-                        <span class="size-3.5 shrink-0">
-                          {#if sort[section.id] === option}<Check size={14} strokeWidth={1.75} />{/if}
-                        </span>
-                        {sidebarSortOptions[option]}
-                      </SortMenu.RadioItem>
-                    {/each}
-                  </SortMenu.RadioGroup>
-                </SortMenu.Content>
-              </SortMenu.Portal>
-            </SortMenu.Root>
           </div>
-        </div>
-        {#if expanded[section.id]}
-          <div id={`sidebar-${section.id}`} transition:slide={{ duration: collapseDuration() }}>
+          <div class="min-h-0 flex-1 overflow-auto pb-2">
             {#if section.id === 'sources'}
-              {#if filterOpen}
-                <div class="mx-2 mb-1">
-                  <Input bind:ref={filterInput} bind:value={query} aria-label="Filter sources" placeholder="Filter sources" class="h-6 rounded-sm border-0 bg-sidebar-accent/60 text-xs" onkeydown={(event) => {
-                    if (event.key === 'Escape') {
-                      event.stopPropagation();
-                      query = '';
-                      filterOpen = false;
-                      container.querySelector<HTMLButtonElement>('button[aria-label="Filter sources"]')?.focus();
-                    }
-                  }} />
-                </div>
-              {/if}
-              {#if query.trim()}
-                {#each queryResults as source (source.id)}
-                  <SidebarSourceRow {source}  level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
+              {#if queries.sources.trim()}
+                {#each sourceResults as source (source.id)}
+                  <SidebarSourceRow {source} level={0} trail={source.collectionIds.map((id) => collectionPath(collections, id)).filter(Boolean).join(', ') || undefined} />
                 {:else}
                   <p class="px-3 py-1 text-xs text-muted-foreground">No matching sources</p>
                 {/each}
@@ -715,33 +718,45 @@
                   {@render collectionTree(collection, 0, [], 'sources')}
                 {/each}
                 {#each sourcesByCollection.unfiled as source (source.id)}
-                  <SidebarSourceRow {source}  level={0} />
+                  <SidebarSourceRow {source} level={0} />
                 {/each}
                 {#if !sources.length && !collections.length}{@render empty('No sources yet', 'Add source', () => addSource('identifier'))}{/if}
               {/if}
             {:else if section.id === 'notes'}
-              {#each rootNoteCollections as collection (collection.id)}
-                {@render collectionTree(collection, 0, [], 'notes')}
-              {/each}
-              {#each looseNotes as note (note.path)}
-                <SidebarNoteRow {note} level={0}  />
-              {/each}
-              {#if !notes.length && !noteCollections.length}
-                {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+              {#if noteQuery}
+                {#each noteResults as note (note.path)}
+                  <SidebarNoteRow {note} level={0} />
+                {:else}
+                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching notes</p>
+                {/each}
+              {:else}
+                {#each rootNoteCollections as collection (collection.id)}
+                  {@render collectionTree(collection, 0, [], 'notes')}
+                {/each}
+                {#each looseNotes as note (note.path)}
+                  <SidebarNoteRow {note} level={0} />
+                {/each}
+                {#if !notes.length && !noteCollections.length}
+                  {@render empty('No notes yet', 'New note', () => newDocument('notes'))}
+                {/if}
               {/if}
             {:else}
-              {#each typstTree as node (node.path)}
+              {#each typstResults as node (node.path)}
                 {@render typstNodeRow(node, 0)}
               {:else}
-                <p class="px-3 py-1 text-xs text-muted-foreground">
-                  No Typst files yet · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
-                </p>
+                {#if queries.typst.trim()}
+                  <p class="px-3 py-1 text-xs text-muted-foreground">No matching Typst files or folders</p>
+                {:else}
+                  <p class="px-3 py-1 text-xs text-muted-foreground">
+                    No files yet · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstFile('typst')}>Blank</button> · <button class="rounded-sm text-ziegel-link hover:underline focus-visible:ring-1" onclick={() => newTypstTemplate('typst')}>Template</button>
+                  </p>
+                {/if}
               {/each}
             {/if}
           </div>
-        {/if}
-      </section>
-    {/each}
+        </Tabs.Content>
+      {/each}
+    </Tabs.Root>
   </aside>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A focusable ARIA separator is the sidebar splitter control.) -->
   <div

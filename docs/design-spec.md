@@ -179,7 +179,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 | Tab bar / tab | 34px (`h-8.5`) |
 | Pane toolbar (PDF, preview) | 32px (`h-8`) |
 | Diagnostics bar | 24px (`h-6`) |
-| Sidebar section header | 28px (`h-7`) |
+| Sidebar tabs / toolbar | 34px (`h-8.5`) / 32px (`h-8`) |
 | Sidebar row | 26px (`h-6.5`), indent 12px/level, base padding-left 8px |
 | Menu / command item | 28px (`h-7`); command palette 32px (`h-8`) |
 | Button: default / sm / lg | 28 / 24 / 32px (`h-7` / `h-6` / `h-8`) |
@@ -228,15 +228,15 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 +--------------------------+-----------------------------------------------------------------+
 | * Thesis 2026 v      [|] |     [ Search or run a command...  Ctrl Shift P ]       - [] x  |  36 titlebar (bg-sidebar, drag)
 +--------------------------+--------------------------------+--------------------------------+
-| v Sources          / +   |=============                   |==============                  |  <- 2px ziegel indicator (focused)
-|   > Methods              | Smith 2021  x | Lee 2019   || ..| Smith 2021 notes  x         .. |  34 tab bars (one per pane)
-|   v Theory               +--------------------------------+--------------------------------+
-|     Situated co… Smith 21| [|]  12 / 34  - 110% +  oooo H / N|                                |  32 pane toolbar (PDF)
-|     Embodied mi…   Lee 19|                                |  Smith 2021 notes              |
-| v Notes              +   |      +------------------+      |  | "quoted passage..."  p.12 > |
-|     Smith 2021 notes     |      |                  |      |  | my comment                  |
-| v Typst              +   |      |     PDF page     |      |                                |
-|     main.typ             |      |                  |      |                                |
+|                          |=============                   |==============                  |  <- 2px ziegel indicator (focused)
+|  Sources   Notes   Typst | Smith 2021  x | Lee 2019   || ..| Smith 2021 notes  x         .. |  34 tab bars (one per pane)
+|--------------------------+--------------------------------+--------------------------------+
+|  Filter sources     ↕  + | [|]  12 / 34  - 110% +  oooo H / N|                                |  32 pane toolbar (PDF)
+|  > Methods               |                                |  Smith 2021 notes              |
+|  v Theory                |      +------------------+      |  | "quoted passage..."  p.12 > |
+|    Situated co… Smith 21 |      |                  |      |  | my comment                  |
+|    Embodied mi…   Lee 19 |      |     PDF page     |      |                                |
+|                          |      |                  |      |                                |
 +--------------------------+--------------------------------+--------------------------------+
   sidebar 248px               left pane (focused)              right pane (sibling)
 ```
@@ -272,15 +272,14 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 
 ### 4.4 Sidebar
 
-- `bg-sidebar text-sidebar-foreground border-r border-sidebar-border chrome`. One scroll container. Section headers are `sticky top-0 z-10 bg-sidebar`.
-- **Section header** (`h-7 px-2 gap-1 group`):
-  - `chevron-right` 12px, rotated 90° when open (200ms).
-  - Label `text-xs font-semibold text-sidebar-foreground/80`: "Sources", "Notes", "Typst".
-  - Right-side actions are `size-5` icon buttons (icon 12–14px) shown on `group-hover` / `focus-within`:
-    - **Sources:** `search` (inline filter) and `plus`, which opens a menu: *Add by identifier…* (DOI/ISBN/arXiv), *Import PDF…*, *Import BibTeX…*, separator, *New collection*, *Open library table*.
-    - **Notes:** `plus` (new note / new note collection).
-    - **Typst:** `plus` (new file).
-- **Inline filter (Sources):** `search` or `/` (while the sidebar is focused) inserts a row under the header: `h-6 mx-2 mb-1` borderless input, `bg-sidebar-accent/60 rounded-sm px-2 text-xs`, placeholder "Filter sources". It matches title, author, year, and citekey. While the filter is non-empty, the tree flattens to matching sources and shows each one's collection path as muted trailing text. `Esc` clears and closes it.
+- Use `bg-sidebar text-sidebar-foreground border-r border-sidebar-border chrome`. Keep the tabs and toolbar fixed above the scrolling list.
+- **Tabs** share the width equally and align with the pane tab bar. Use 12px muted labels for Sources, Notes and Typst. The active label uses medium weight, foreground text and a 2px terracotta underline. Left and right arrows switch tabs when the tab strip has focus.
+- Remember the selected tab per project, defaulting to Sources. Opening a document leaves the sidebar tab unchanged. Each tab keeps its own scroll position, filter, sort order and folder expansion when switching tabs.
+- **Toolbar** contains a 24px inline filter, a sort menu and a plus menu for the current tab. Sort by name in either direction or by most recent update.
+  - **Sources** offers source import, new collections, the library table and the citation graph when available.
+  - **Notes** offers new notes and note collections.
+  - **Typst** offers new files, templates, folders and imports.
+- **Filtering** uses `/` to focus the current filter from within the sidebar. `Esc` clears the query and returns focus to the selected tab. Sources match title, author, year and citekey in a flat list with collection paths. Notes match standalone note titles. Typst matches file, asset and folder names, showing ancestors of matches and the contents of matching folders.
 - **Rows** (`h-6.5 flex items-center gap-1.5 rounded-sm mx-1 pr-2 text-sm`, `padding-left: calc(8px + level * 12px)`):
   - **Collection:** `folder` / `folder-open` 14px muted, then the name. No counts. Source collections (`Sources`) and note collections (`Notes`) are strictly disjoint.
   - **Source:** type icon 14px muted (`book-open` has attachment · `globe` web/snapshot · `book` book · `file` metadata only), then title `truncate flex-1`, then trailing `text-2xs text-muted-foreground tabular-nums shrink-0` "Smith 2021", then an inline `notebook-text` (`size-5`, 12px) button whenever a linked note exists. The trailing author-year text is hidden when the sidebar is narrower than 232px while the linked-note icon stays visible. The row is also selected when its linked note tab is active (with the note icon emphasized). Unfiled sources are listed at root level after collections.
@@ -292,7 +291,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
     - open in focused tab: selected + `font-medium`
     - drag-over collection: `bg-[var(--ziegel-drop)] ring-1 ring-inset ring-primary/40`
     - transient work (fetching metadata, importing): a 12px spinner replaces the trailing text
-- **Empty section:** one line `px-3 py-1 text-xs text-muted-foreground`, e.g. "No notes yet ·" followed by an inline `text-ziegel-link` action "New note".
+- **Empty tab:** one line `px-3 py-1 text-xs text-muted-foreground`, e.g. "No notes yet ·" followed by an inline `text-ziegel-link` action "New note".
 - No footer, no counts, no badges, no item-type labels.
 
 ### 4.5 PDF reader

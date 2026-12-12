@@ -205,6 +205,29 @@ export function buildTypstTree(
   return rootChildren;
 }
 
+export function filterTypstTree(
+  nodes: TypstTreeNode[],
+  query: string,
+): TypstTreeNode[] {
+  const term = query.trim().toLowerCase();
+  if (!term) return nodes;
+
+  function filter(entries: TypstTreeNode[]): TypstTreeNode[] {
+    const matches: TypstTreeNode[] = [];
+    for (const entry of entries) {
+      if (entry.name.toLowerCase().includes(term)) {
+        matches.push(entry);
+      } else if (entry.kind === 'folder') {
+        const children = filter(entry.children);
+        if (children.length) matches.push({ ...entry, children });
+      }
+    }
+    return matches;
+  }
+
+  return filter(nodes);
+}
+
 export interface DisambiguatedTabLabel {
   /** Empty string when basename alone is unique across open tabs. */
   dir: string;
