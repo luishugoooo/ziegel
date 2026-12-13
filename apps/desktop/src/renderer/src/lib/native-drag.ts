@@ -1,5 +1,5 @@
+import { isMac, isWindows } from '@ziegel/editor/core';
 import type { NativeDragTarget } from '../../../shared/ipc';
-import { isMac, isWindows } from './platform';
 
 export const typstImageDragType = 'application/x-ziegel-typst-image';
 

@@ -11,10 +11,9 @@
   import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, BookPlus, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
   import { type Snippet, tick, untrack } from 'svelte';
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
-  import { formatShortcut } from '../../lib/platform';
+  import { formatShortcut } from '@ziegel/editor/core';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { annotationText } from '../notes/comment-references';
-  import { dragHighlight } from '../notes/highlight-transfer';
+  import { annotationText, dragHighlight } from '@ziegel/editor/markdown';
   import { colors } from '../pdf/pdf-model';
   import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
   import HighlightPopover from './HighlightPopover.svelte';

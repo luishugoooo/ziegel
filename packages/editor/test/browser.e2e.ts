@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright-core';
+
+declare const fixture: typeof import('./browser-fixture');
+
+const bundle = await build({
+  entryPoints: [resolve(import.meta.dir, 'browser-fixture.ts')],
+  bundle: true,
+  write: false,
+  outdir: 'out',
+  globalName: 'fixture',
+  target: ['safari17', 'chrome120'],
+});
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_PATH,
+});
+try {
+  const page = await browser.newPage({
+    hasTouch: true,
+    viewport: { width: 720, height: 900 },
+  });
+  page.setDefaultTimeout(4500);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  await page.setContent(
+    '<!doctype html><body style="height:850px"><style>:root{--hl-amber:rgb(200, 150, 100)}button,textarea{min-height:110px}textarea{field-sizing:fixed!important}</style></body>',
+  );
+  // Exercise the WebKit fallback even on versions of Chromium with field-sizing.
+  await page.evaluate(() => {
+    const supports = CSS.supports.bind(CSS);
+    CSS.supports = (property: string, value?: string) =>
+      property !== 'field-sizing' &&
+      (value === undefined ? supports(property) : supports(property, value));
+  });
+  for (const file of bundle.outputFiles) {
+    if (file.path.endsWith('.css'))
+      await page.addStyleTag({ content: file.text });
+    else await page.addScriptTag({ content: file.text });
+  }
+  const comment = page.getByLabel('Highlight comment');
+  assert.equal(await comment.isEditable(), false);
+  await page.waitForFunction(() => {
+    const input = document.querySelector('textarea');
+    return (
+      input &&
+      input.clientHeight > 0 &&
+      input.clientHeight >= input.scrollHeight
+    );
+  });
+  assert.equal(await page.locator('.cm-selectionLayer').count(), 0);
+  assert.equal(
+    await page.locator('.note-table-widget').getAttribute('data-readonly'),
+    'true',
+  );
+  assert.ok(
+    await page.locator('.wiki-link').evaluate((el) => el.clientHeight < 110),
+  );
+  await page.locator('.wiki-link').tap();
+  await page.locator('.page-link').tap();
+  await page.getByText('Link', { exact: true }).tap();
+  await page.getByText('Prose', { exact: true }).tap();
+  await page.locator('[data-href="https://example.com/auto"]').tap();
+  assert.deepEqual(await page.evaluate(() => fixture.readEvents()), [
+    'notes/Research.md',
+    'page 4',
+    'https://example.com/',
+    'https://example.com/prose',
+    'https://example.com/auto',
+  ]);
+  for (const marker of ['- ', '- [ ] ', '> ', '-> ']) {
+    const line = `${marker}Item`;
+    await page.evaluate((text) => fixture.setText(text), line);
+    await page.keyboard.press('Enter');
+    assert.equal(
+      await page.evaluate(() => fixture.readText()),
+      `${line}\n${marker}`,
+    );
+  }
+  await page.evaluate(() => fixture.setText('- '));
+  await page.keyboard.press('Backspace');
+  assert.equal(await page.evaluate(() => fixture.readText()), '');
+  await page.evaluate(() => fixture.setText(''));
+  await page.keyboard.type('/');
+  await page.getByRole('option', { name: /Heading 1/ }).waitFor();
+  assert.equal(
+    await page.getByRole('option', { name: 'Table', exact: false }).count(),
+    0,
+  );
+  await page.evaluate(() => fixture.mountDesktop());
+  assert.equal(await page.locator('.cm-editor').count(), 1);
+  assert.equal(
+    await page.locator('.ziegel-collab-label').textContent(),
+    'Alice',
+  );
+  assert.ok(await page.evaluate(() => fixture.runFormatting()));
+  const beforeClick = await page.evaluate(() => fixture.readEvents());
+  await page.getByText('Prose', { exact: true }).click();
+  assert.deepEqual(
+    await page.evaluate(() => fixture.readEvents()),
+    beforeClick,
+  );
+  await page
+    .getByText('Prose', { exact: true })
+    .click({ modifiers: ['Control'] });
+  assert.deepEqual(await page.evaluate(() => fixture.readEvents()), [
+    ...beforeClick,
+    'https://example.com/prose',
+  ]);
+  await page.getByLabel('Highlight options').click();
+  assert.equal(
+    await page
+      .getByLabel('Change color to amber')
+      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(200, 150, 100)',
+  );
+  await page.getByLabel('Change color to sage').click();
+  assert.ok(
+    await page.evaluate(() => fixture.readEvents().includes('passage sage')),
+  );
+  assert.equal(
+    await page.locator('.ziegel-markdown').evaluate((editor) => {
+      const button = document.createElement('button');
+      button.className = 'ziegel-writing-menu-item';
+      editor.append(button);
+      const padding = getComputedStyle(button).paddingInline;
+      button.remove();
+      return padding;
+    }),
+    '8px',
+  );
+  await comment.fill('Revised');
+  await comment.blur();
+  await page.waitForFunction(() =>
+    fixture.readEvents().includes('passage Revised'),
+  );
+  await page.locator('.note-table-wrap th').click();
+  await page.locator('.note-table-cell-input').fill('Revised title');
+  await page.locator('.note-table-cell-input').blur();
+  await page.evaluate(() => fixture.switchMode(false));
+  assert.match(
+    (await page.locator('.cm-content').textContent()) ?? '',
+    /Revised title/,
+  );
+  assert.equal(await page.locator('.note-highlight-card').count(), 0);
+  await page.evaluate(() => fixture.switchMode(true));
+  assert.equal(await page.locator('.note-highlight-card').count(), 1);
+  await page.evaluate(() => fixture.mountTypst());
+  assert.equal(await page.locator('.typst-syn-heading').count(), 1);
+  await page.evaluate(() => fixture.destroy());
+  assert.equal(await page.locator('.cm-editor').count(), 0);
+  assert.deepEqual(errors, []);
+  console.log('Standalone editor browser checks passed');
+} finally {
+  await browser.close();
+}

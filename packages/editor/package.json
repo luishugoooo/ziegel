@@ -1,0 +1,41 @@
+{
+  "name": "@ziegel/editor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./citations": "./src/citations/index.ts",
+    "./core": "./src/core/index.ts",
+    "./loro": "./src/loro/index.ts",
+    "./markdown": "./src/markdown/index.ts",
+    "./markdown/syntax": "./src/markdown/syntax/index.ts",
+    "./typst": "./src/typst/index.ts",
+    "./typst/syntax": "./src/typst/syntax/index.ts",
+    "./writing": "./src/writing/index.ts",
+    "./katex": "./src/katex.ts",
+    "./styles/*.css": "./src/styles/*.css"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "bun test",
+    "test:browser": "bun run test/browser.e2e.ts"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "catalog:",
+    "@codemirror/commands": "catalog:",
+    "@codemirror/lang-markdown": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
+    "@lezer/markdown": "catalog:",
+    "@ziegel/shared": "workspace:*",
+    "katex": "^0.19.1",
+    "marked": "^18"
+  },
+  "devDependencies": {
+    "loro-crdt": "catalog:",
+    "esbuild": "^0.28.1",
+    "playwright-core": "1.66.0"
+  }
+}

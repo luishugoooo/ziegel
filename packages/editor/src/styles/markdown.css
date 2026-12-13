@@ -1,0 +1,842 @@
+/* Isolate widgets from host form styles, including mobile minimum heights. */
+div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+.ziegel-markdown .note-task-checkbox {
+  min-height: var(--editor-touch-target, 14px);
+  min-width: var(--editor-touch-target, 14px);
+}
+.note-highlight-card {
+  position: relative;
+  --hl: var(--hl-amber);
+  padding-inline: 12px 22px;
+  border-inline-start: 2px solid var(--hl);
+  font-size: 0.925em;
+  line-height: 1.5;
+  white-space: normal;
+}
+@media (hover: hover) {
+  .note-highlight-card:not(:hover, :focus-within)
+    .note-highlight-options:not([open]) {
+    opacity: 0;
+  }
+}
+.note-highlight-card blockquote {
+  display: inline;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-highlight-options {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  font: 12px / 1.4 var(--font-sans);
+}
+.note-highlight-options summary {
+  list-style: none;
+  cursor: pointer;
+  padding-inline: 5px;
+  color: var(--muted-foreground);
+}
+.note-highlight-options > div {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 3;
+  display: grid;
+  min-width: max-content;
+  padding: 4px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--ziegel-shadow-popover);
+}
+.note-highlight-options > :where(div) > button {
+  text-align: start;
+  padding: 3px 6px;
+}
+.note-highlight-options button:not(.hl-dot):hover {
+  background: var(--accent);
+}
+.note-highlight-swatches {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+}
+.note-highlight-comment-edit {
+  position: relative;
+  color: var(--muted-foreground);
+  font: 0.875em / 1.45 var(--font-sans);
+  padding-block-start: 2px;
+}
+.note-highlight-comment,
+.note-highlight-card textarea {
+  display: block;
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  font: inherit;
+}
+.note-highlight-card textarea {
+  field-sizing: content;
+  resize: none;
+  background: transparent;
+  outline: none;
+  color: inherit;
+}
+.note-highlight-card textarea:focus {
+  color: var(--foreground);
+}
+@media (hover: hover) {
+  .note-highlight-card:not(:hover, :focus-within) textarea::placeholder {
+    color: transparent;
+  }
+}
+.note-highlight-comment-edit.has-preview textarea {
+  position: absolute;
+  inset: 0;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.note-comment-completions {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  z-index: 3;
+  width: max-content;
+  max-width: 100%;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--ziegel-shadow-popover);
+  font: 12px / 1.4 var(--font-sans);
+}
+.note-comment-completions > div {
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.note-comment-completions > div:is(:hover, [aria-selected="true"]) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.note-comment-completions span {
+  display: block;
+  color: var(--muted-foreground);
+}
+.note-highlight-card [hidden] {
+  display: none;
+}
+.note-highlight-missing {
+  --hl: var(--border);
+  color: var(--muted-foreground);
+}
+
+.page-link {
+  font: 500 0.8125em / 1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--ziegel-link);
+  padding: 1px 3px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--ziegel-link) 45%,
+    transparent
+  );
+}
+.page-link:hover {
+  background: var(--accent);
+  text-decoration-style: solid;
+}
+.page-link::after {
+  content: " ↗";
+  opacity: 0.55;
+  transition: opacity 100ms;
+}
+.page-link:hover::after {
+  opacity: 0.85;
+}
+.note-highlight-card .page-link {
+  margin-inline-start: 0.35em;
+  font-size: 0.84em;
+  line-height: inherit;
+  padding: 0;
+  text-decoration: none;
+}
+.note-highlight-card .page-link::after {
+  content: none;
+}
+.note-highlight-card .page-link:hover {
+  text-decoration: underline;
+}
+/* Visual Markdown table menus */
+.note-table-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--ziegel-shadow-popover);
+  font: 13px / 1.35 var(--font-sans);
+  user-select: none;
+}
+.note-table-align-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+}
+.note-table-align-btn {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  border-radius: 3px;
+  color: var(--muted-foreground);
+  transition:
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy);
+}
+.note-table-align-btn:hover {
+  color: var(--foreground);
+}
+.note-table-align-btn[data-active="true"] {
+  background: var(--background);
+  color: var(--foreground);
+}
+.note-table-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  text-align: left;
+  color: var(--popover-foreground);
+  white-space: nowrap;
+  transition:
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy);
+}
+.note-table-menu-item svg {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+}
+.note-table-menu-item:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.note-table-menu-item.is-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.note-table-menu-item.is-danger:hover:not(:disabled) svg {
+  color: var(--destructive);
+}
+.note-table-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.note-table-menu-sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+.cm-editor.ziegel-markdown .wiki-link {
+  color: var(--ziegel-link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--ziegel-link) 45%,
+    transparent
+  );
+  text-underline-offset: 3px;
+}
+.cm-editor.ziegel-markdown button.wiki-link {
+  cursor: pointer;
+}
+.cm-editor.ziegel-markdown button.wiki-link:hover {
+  text-decoration-color: var(--ziegel-link);
+}
+.cm-editor.ziegel-markdown .wiki-link-missing {
+  color: var(--muted-foreground);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* ───────────── Live Preview & Source (CodeMirror) ───────────── */
+.cm-editor.ziegel-markdown .cm-selectionLayer {
+  /* biome-ignore lint/complexity/noImportantStyles: Override the inline CodeMirror layer order so selections stay visible over highlights. */
+  z-index: 1 !important;
+  pointer-events: none;
+}
+
+.cm-editor.ziegel-markdown.note-source-mode .cm-scroller {
+  font-family: var(--font-mono, monospace);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+/* Headings (use padding on .cm-line — never vertical margin — so CM6 hit-testing stays exact) */
+.cm-editor.ziegel-markdown .cm-line.note-heading {
+  font-family: var(--font-sans, sans-serif);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+}
+.cm-editor.ziegel-markdown .cm-line.note-h1 {
+  font-size: 22px;
+  line-height: 1.3;
+  padding-top: 24px;
+  padding-bottom: 8px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-h2 {
+  font-size: 18px;
+  line-height: 1.35;
+  padding-top: 20px;
+  padding-bottom: 6px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-h3 {
+  font-size: 15.5px;
+  line-height: 1.4;
+  padding-top: 16px;
+  padding-bottom: 4px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-h4 {
+  font-size: 14.5px;
+  line-height: 1.45;
+  padding-top: 12px;
+  padding-bottom: 2px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-h5,
+.cm-editor.ziegel-markdown .cm-line.note-h6 {
+  font-size: 13.5px;
+  line-height: 1.45;
+  padding-top: 10px;
+  padding-bottom: 2px;
+  color: var(--muted-foreground);
+}
+.cm-editor.ziegel-markdown .cm-line.note-heading:first-child {
+  padding-top: 0;
+}
+.cm-editor.ziegel-markdown .note-heading-mark {
+  color: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+  font-weight: 400;
+}
+
+/* Inline syntax & live formatting */
+.cm-editor.ziegel-markdown .note-syntax {
+  color: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+  font-weight: 400;
+  font-style: normal;
+  text-decoration: none;
+}
+.cm-editor.ziegel-markdown .note-url {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+  font-weight: 400;
+  text-decoration: none;
+}
+.cm-editor.ziegel-markdown .note-strong {
+  font-weight: 700;
+}
+.cm-editor.ziegel-markdown .note-em {
+  font-style: italic;
+}
+.cm-editor.ziegel-markdown .note-strike {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+.cm-editor.ziegel-markdown .note-highlight {
+  background: color-mix(in oklab, var(--hl-amber) 35%, transparent);
+  border-radius: 2px;
+}
+.cm-editor.ziegel-markdown .note-arrow {
+  line-height: 1;
+}
+.cm-editor.ziegel-markdown .note-list-arrow {
+  display: inline-flex;
+  justify-content: center;
+  width: 0.85em;
+  color: var(--muted-foreground);
+  text-indent: 0;
+}
+.cm-editor.ziegel-markdown .note-list-arrow-long {
+  width: 1.5em;
+}
+.cm-editor.ziegel-markdown .note-inline-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+  font-variant-ligatures: none;
+  background: var(--muted);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.cm-editor.ziegel-markdown .note-inline-code-mark {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+}
+.cm-editor.ziegel-markdown .note-link {
+  color: var(--ziegel-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--ziegel-link) 45%,
+    transparent
+  );
+}
+.cm-editor.ziegel-markdown .note-link:hover {
+  text-decoration-color: var(--ziegel-link);
+}
+
+/* Lists, tabs & interactive task checkboxes */
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line {
+  tab-size: 1.75em;
+}
+.cm-editor.ziegel-markdown .cm-line.note-list-item {
+  padding-inline-start: calc(
+    var(--note-bq-indent, 0px) +
+    var(--note-list-pad, 0em)
+  );
+  text-indent: var(--note-list-hang, 0em);
+}
+.cm-editor.ziegel-markdown .note-bullet {
+  display: inline-block;
+  width: 0.85em;
+  color: var(--muted-foreground);
+  text-align: center;
+  text-indent: 0;
+  user-select: none;
+}
+.cm-editor.ziegel-markdown .note-list-mark {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.cm-editor.ziegel-markdown .note-list-mark-bullet {
+  display: inline-block;
+  width: 0.85em;
+  text-align: center;
+  text-indent: 0;
+}
+.cm-editor.ziegel-markdown .note-task-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -2px;
+  border: 1.25px solid var(--input);
+  border-radius: 3px;
+  background: var(--background);
+  cursor: pointer;
+  transition:
+    background-color 100ms,
+    border-color 100ms;
+}
+.cm-editor.ziegel-markdown .note-task-checkbox:hover {
+  border-color: var(--primary);
+}
+.cm-editor.ziegel-markdown .note-task-checkbox:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.cm-editor.ziegel-markdown .note-task-checkbox:checked::after {
+  content: "";
+  width: 8px;
+  height: 5px;
+  border-left: 1.75px solid var(--primary-foreground);
+  border-bottom: 1.75px solid var(--primary-foreground);
+  transform: rotate(-45deg) translate(0.5px, -1px);
+}
+.cm-editor.ziegel-markdown .note-task-done {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--muted-foreground) 65%,
+    transparent
+  );
+}
+
+/* Blockquotes */
+.cm-editor.ziegel-markdown .cm-line.note-blockquote {
+  --note-bq-indent: 14px;
+  border-left: 2px solid var(--border);
+  padding-inline-start: calc(var(--note-bq-indent) + var(--note-list-pad, 0em));
+  color: var(--muted-foreground);
+}
+.cm-editor.ziegel-markdown .cm-line.note-blockquote-nested {
+  --note-bq-indent: 20px;
+  border-left-width: 3px;
+}
+
+/* Horizontal rule */
+.cm-editor.ziegel-markdown .cm-line.note-hr-line {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.cm-editor.ziegel-markdown .note-hr-inline {
+  display: inline-block;
+  width: 100%;
+  height: 0;
+  vertical-align: middle;
+  border-top: 1px solid var(--border);
+}
+
+/* Fenced & indented code blocks */
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-line {
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-ligatures: none;
+  background: var(--muted);
+  padding-inline: 14px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-first {
+  border-radius: 6px 6px 0 0;
+  padding-top: 8px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-last {
+  border-radius: 0 0 6px 6px;
+  padding-bottom: 8px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-first.note-codeblock-last {
+  border-radius: 6px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-codeblock-fence-hidden {
+  line-height: 1.1;
+  font-size: 11px;
+  padding-top: 4px;
+  padding-bottom: 2px;
+}
+.cm-editor.ziegel-markdown .note-codeblock-fence-label {
+  display: inline-block;
+  width: 100%;
+  text-align: right;
+  font-family: var(--font-sans, sans-serif);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  user-select: none;
+}
+.cm-editor.ziegel-markdown .note-codeblock-fence-end {
+  display: inline-block;
+  height: 2px;
+}
+
+/* Images and external image references */
+.cm-editor.ziegel-markdown .note-image {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+.cm-editor.ziegel-markdown .note-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font: 12px / 1.4 var(--font-sans, sans-serif);
+  vertical-align: baseline;
+}
+
+/* Tables (Live Preview widget + raw source + Preview mode) */
+.cm-editor.ziegel-markdown .cm-line.note-table-source {
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  line-height: 1.55;
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  padding-inline: 8px;
+}
+.cm-editor.ziegel-markdown .cm-line.note-table-source-header {
+  font-weight: 600;
+}
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-codeblock-line,
+.cm-editor.ziegel-markdown:not(.note-source-mode) .cm-line.note-table-source {
+  tab-size: 4;
+}
+.cm-editor.ziegel-markdown .note-math-display {
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.cm-editor.ziegel-markdown .note-math-display > .katex-display {
+  min-width: max-content;
+  white-space: nowrap;
+}
+
+.cm-editor.ziegel-markdown .note-math-widget {
+  cursor: text;
+}
+
+.cm-editor.ziegel-markdown .note-table-wrap {
+  margin: 12px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.cm-editor.ziegel-markdown .note-table-widget {
+  padding: 14px 0 18px;
+  margin: 0;
+  cursor: default;
+}
+.cm-editor.ziegel-markdown .note-table-shell {
+  position: relative;
+}
+.cm-editor.ziegel-markdown .note-table-shell > .note-table-wrap {
+  margin: 0;
+}
+.cm-editor.ziegel-markdown .note-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 14px / 1.5 var(--font-sans, sans-serif);
+}
+.cm-editor.ziegel-markdown .note-table-wrap th,
+.cm-editor.ziegel-markdown .note-table-wrap td {
+  position: relative;
+  min-width: 72px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  cursor: text;
+  transition: background-color 100ms var(--ziegel-ease-snappy);
+}
+.cm-editor.ziegel-markdown .note-table-wrap th {
+  font-weight: 600;
+  font-size: 12.5px;
+  background: color-mix(in oklab, var(--muted) 70%, var(--background));
+  color: var(--foreground);
+}
+.cm-editor.ziegel-markdown .note-table-widget[data-readonly="true"] th,
+.cm-editor.ziegel-markdown .note-table-widget[data-readonly="true"] td {
+  cursor: default;
+}
+.cm-editor.ziegel-markdown .note-table-wrap th:last-child,
+.cm-editor.ziegel-markdown .note-table-wrap td:last-child {
+  border-right: 0;
+}
+.cm-editor.ziegel-markdown .note-table-wrap tbody tr:last-child td {
+  border-bottom: 0;
+}
+.cm-editor.ziegel-markdown .note-table-wrap th.is-menu-target,
+.cm-editor.ziegel-markdown .note-table-wrap td.is-menu-target {
+  background: color-mix(in oklab, var(--accent) 65%, var(--background));
+}
+.cm-editor.ziegel-markdown .note-table-wrap th.is-editing,
+.cm-editor.ziegel-markdown .note-table-wrap td.is-editing {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in oklab, var(--primary) 75%, transparent);
+  background: color-mix(in oklab, var(--primary) 4%, var(--background));
+}
+.cm-editor.ziegel-markdown .note-table-wrap th.is-editing {
+  background: color-mix(in oklab, var(--primary) 6%, var(--muted));
+}
+.cm-editor.ziegel-markdown .note-table-cell-view {
+  min-height: 1.5em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cm-editor.ziegel-markdown .note-table-cell-view[hidden] {
+  display: none;
+}
+.cm-editor.ziegel-markdown .note-table-cell-input {
+  display: block;
+  width: 100%;
+  min-height: 1.5em;
+  field-sizing: content;
+  resize: none;
+  overflow: hidden;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  line-height: inherit;
+  caret-color: var(--primary);
+}
+.cm-editor.ziegel-markdown .note-table-handle {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition:
+    opacity 100ms var(--ziegel-ease-snappy),
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy),
+    border-color 100ms var(--ziegel-ease-snappy);
+}
+.cm-editor.ziegel-markdown .note-table-handle[hidden] {
+  display: none;
+}
+.cm-editor.ziegel-markdown .note-table-col-handle {
+  top: -9px;
+  width: 24px;
+  height: 16px;
+  transform: translateX(-50%);
+}
+.cm-editor.ziegel-markdown .note-table-row-handle {
+  left: -9px;
+  width: 16px;
+  height: 24px;
+  transform: translateY(-50%);
+}
+.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-handle,
+.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-handle,
+.cm-editor.ziegel-markdown .note-table-handle.is-open,
+.cm-editor.ziegel-markdown .note-table-handle:focus-visible {
+  opacity: 1;
+}
+.cm-editor.ziegel-markdown .note-table-handle:hover,
+.cm-editor.ziegel-markdown .note-table-handle.is-open {
+  background: var(--accent);
+  color: var(--foreground);
+  border-color: color-mix(in oklab, var(--border) 70%, var(--foreground));
+}
+.cm-editor.ziegel-markdown .note-table-edge-add {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition:
+    opacity 100ms var(--ziegel-ease-snappy),
+    background-color 100ms var(--ziegel-ease-snappy),
+    color 100ms var(--ziegel-ease-snappy);
+}
+.cm-editor.ziegel-markdown .note-table-edge-add[hidden] {
+  display: none;
+}
+.cm-editor.ziegel-markdown .note-table-add-col {
+  top: 0;
+  bottom: 0;
+  right: -16px;
+  width: 12px;
+}
+.cm-editor.ziegel-markdown .note-table-add-row {
+  left: 0;
+  right: 0;
+  bottom: -16px;
+  height: 12px;
+}
+.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-edge-add,
+.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-edge-add,
+.cm-editor.ziegel-markdown .note-table-edge-add:focus-visible {
+  opacity: 0.7;
+}
+.cm-editor.ziegel-markdown .note-table-edge-add:hover,
+.cm-editor.ziegel-markdown .note-table-edge-add:focus-visible {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--foreground);
+}
+.cm-editor.ziegel-markdown .note-table-wrap td code,
+.cm-editor.ziegel-markdown .note-table-wrap th code {
+  background: var(--muted);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font: 0.85em var(--font-mono, monospace);
+}
+.cm-editor.ziegel-markdown .note-table-wrap a {
+  color: var(--ziegel-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cm-editor.ziegel-markdown .note-citation {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ziegel-link);
+  cursor: pointer;
+  text-align: inherit;
+  text-decoration: none;
+}
+.cm-editor.ziegel-markdown .note-citation:hover {
+  text-decoration: underline;
+  text-decoration-color: color-mix(
+    in oklab,
+    var(--ziegel-link) 50%,
+    transparent
+  );
+  text-underline-offset: 3px;
+}
+.cm-editor.ziegel-markdown .note-citation-group {
+  color: var(--ziegel-link);
+}
+.cm-editor.ziegel-markdown .note-hover-card {
+  display: grid;
+  gap: 4px;
+  width: min(320px, 65vw);
+  padding: 10px 12px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font: 13px / 1.4 var(--font-sans, sans-serif);
+  border-radius: 6px;
+}
+.cm-editor.ziegel-markdown .note-link-card-url {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-editor.ziegel-markdown .note-link-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+@media (hover: none) {
+  .cm-editor.ziegel-markdown .note-table-edge-add,
+  .cm-editor.ziegel-markdown .note-table-handle {
+    opacity: 1;
+  }
+}

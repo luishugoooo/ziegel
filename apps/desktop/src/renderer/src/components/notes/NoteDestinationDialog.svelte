@@ -6,7 +6,7 @@
   import { modals, type NoteDestination } from '../../lib/stores/modals.svelte';
   import { isReadOnly } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import { escapeMarkdownInline } from '../citations/markdown-citations';
+  import { escapeMarkdownInline } from '@ziegel/editor/citations';
   import Button from '../ui/Button.svelte';
   import Checkbox from '../ui/Checkbox.svelte';
   import Dialog from '../ui/Dialog.svelte';

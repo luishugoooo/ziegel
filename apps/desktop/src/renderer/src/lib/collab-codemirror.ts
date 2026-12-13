@@ -1,138 +1,22 @@
 import {
-  Annotation,
+  type Annotation,
   Compartment,
   EditorState,
   type Extension,
-  type Range,
-  StateEffect,
-  StateField,
   Transaction,
 } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  WidgetType,
-} from '@codemirror/view';
+  applyChangesToLoroText,
+  collaboratorColor,
+  collaboratorInitials,
+  collabRemoteAnnotation,
+  editorChange,
+  type RemoteCursorState,
+  refreshPresenceEffect,
+  remoteCursorDecorations,
+} from '@ziegel/editor/loro';
 import { EphemeralStore, LoroDoc, type VersionVector } from 'loro-crdt/base64';
-import { editorChange } from './document-save';
-
-export const COLLAB_COLORS = [
-  'var(--chart-1)',
-  'var(--chart-2)',
-  'var(--chart-3)',
-  'var(--chart-4)',
-  'var(--chart-5)',
-] as const;
-
-export function collaboratorColor(userId: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < userId.length; i++) {
-    hash ^= userId.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return COLLAB_COLORS[Math.abs(hash) % COLLAB_COLORS.length];
-}
-
-export function collaboratorInitials(name: string): string {
-  const cleaned = name.trim();
-  if (!cleaned) return '?';
-  const base = cleaned.includes('@') ? cleaned.split('@')[0] : cleaned;
-  const parts = base.split(/[\s._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return base.slice(0, 2).toUpperCase();
-}
-
-export const collabRemoteAnnotation = Annotation.define<boolean>();
-const refreshPresenceEffect = StateEffect.define<number>();
-
-export interface RemoteCursorState {
-  key: string;
-  userId: string;
-  name: string;
-  color: string;
-  anchor: number;
-  head: number;
-  updatedAt: number;
-}
-
-class CollabCaretWidget extends WidgetType {
-  constructor(
-    readonly name: string,
-    readonly color: string,
-    readonly showLabel: boolean,
-  ) {
-    super();
-  }
-
-  eq(other: CollabCaretWidget): boolean {
-    return (
-      this.name === other.name &&
-      this.color === other.color &&
-      this.showLabel === other.showLabel
-    );
-  }
-
-  toDOM(): HTMLElement {
-    const caret = document.createElement('span');
-    caret.className = 'ziegel-collab-caret';
-    caret.style.setProperty('--collab-color', this.color);
-    if (this.showLabel) caret.dataset.active = 'true';
-
-    const pill = document.createElement('span');
-    pill.className = 'ziegel-collab-label';
-    pill.textContent = this.name;
-    caret.appendChild(pill);
-    return caret;
-  }
-
-  ignoreEvent(): boolean {
-    return true;
-  }
-}
-
-const collabTheme = EditorView.baseTheme({
-  '.ziegel-collab-caret': {
-    position: 'relative',
-    display: 'inline-block',
-    width: '0',
-    height: '1.15em',
-    verticalAlign: 'text-bottom',
-    borderLeft: '2px solid var(--collab-color)',
-    marginLeft: '-1px',
-    marginRight: '-1px',
-    pointerEvents: 'auto',
-    zIndex: '5',
-  },
-  '.ziegel-collab-label': {
-    position: 'absolute',
-    left: '-1px',
-    bottom: '100%',
-    marginBottom: '2px',
-    padding: '1px 4px',
-    borderRadius: '4px',
-    backgroundColor: 'var(--collab-color)',
-    color: 'var(--background)',
-    fontFamily: 'var(--font-sans, sans-serif)',
-    fontSize: '11px',
-    lineHeight: '14px',
-    fontWeight: '500',
-    whiteSpace: 'nowrap',
-    pointerEvents: 'none',
-    opacity: '0',
-    transition: 'opacity 150ms ease',
-    userSelect: 'none',
-  },
-  '.ziegel-collab-caret[data-active="true"] .ziegel-collab-label, .ziegel-collab-caret:hover .ziegel-collab-label':
-    {
-      opacity: '1',
-    },
-  '.ziegel-collab-selection': {
-    borderRadius: '2px',
-  },
-});
 
 export interface CollabMirrorOptions {
   docId: string;
@@ -281,53 +165,6 @@ export function createCollabMirror(
     return cursors;
   }
 
-  function buildDecorations(docLength: number): DecorationSet {
-    const now = Date.now();
-    const cursors = getRemoteCursors();
-    if (!cursors.length) return Decoration.none;
-    const ranges: Range<Decoration>[] = [];
-    for (const cursor of cursors) {
-      const anchor = Math.max(0, Math.min(docLength, cursor.anchor));
-      const head = Math.max(0, Math.min(docLength, cursor.head));
-      const from = Math.min(anchor, head);
-      const to = Math.max(anchor, head);
-      if (to > from) {
-        ranges.push(
-          Decoration.mark({
-            class: 'ziegel-collab-selection',
-            attributes: {
-              style: `background: color-mix(in oklab, ${cursor.color} 22%, transparent)`,
-            },
-          }).range(from, to),
-        );
-      }
-      const showLabel = now - cursor.updatedAt < 2500;
-      ranges.push(
-        Decoration.widget({
-          widget: new CollabCaretWidget(cursor.name, cursor.color, showLabel),
-          side: 1,
-        }).range(head),
-      );
-    }
-    return Decoration.set(ranges, true);
-  }
-
-  const presenceField = StateField.define<DecorationSet>({
-    create(state) {
-      return buildDecorations(state.doc.length);
-    },
-    update(decorations, tr) {
-      if (
-        tr.docChanged ||
-        tr.effects.some((effect) => effect.is(refreshPresenceEffect))
-      ) {
-        return buildDecorations(tr.state.doc.length);
-      }
-      return decorations;
-    },
-    provide: (field) => EditorView.decorations.from(field),
-  });
-
   function refreshPresenceDecorations() {
     if (destroyed || !attachedView) return;
     attachedView.dispatch({
@@ -412,15 +249,7 @@ export function createCollabMirror(
       tr.annotation(collabRemoteAnnotation),
     );
     if (update.docChanged && !isRemote && !isReadOnly) {
-      let offset = 0;
-      update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        const pos = fromA + offset;
-        const delLen = toA - fromA;
-        const ins = inserted.toString();
-        if (delLen > 0) text.delete(pos, delLen);
-        if (ins.length > 0) text.insert(pos, ins);
-        offset += ins.length - delLen;
-      });
+      applyChangesToLoroText(update.changes, text);
       doc.commit();
       setDirty(true);
       scheduleDeltaFlush();
@@ -435,8 +264,7 @@ export function createCollabMirror(
 
   const extension: Extension = [
     readOnlyCompartment.of(EditorState.readOnly.of(options.readOnly)),
-    presenceField,
-    collabTheme,
+    remoteCursorDecorations(getRemoteCursors),
     listener,
   ];
 

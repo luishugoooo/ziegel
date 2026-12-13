@@ -36,7 +36,7 @@
   import type { PreviewToHostMessage } from '../../shared/typst-preview-bridge';
   import { extractAttachmentPaths, hasAttachmentFiles } from './lib/pdf-drop';
   import { installWindowSave } from './lib/window-save';
-  import { formatShortcut } from './lib/platform';
+  import { formatShortcut } from '@ziegel/editor/core';
   import { spellcheck } from './lib/stores/spellcheck.svelte';
   import { theme } from './lib/stores/theme.svelte';
   import { workbench } from './lib/stores/workbench.svelte';

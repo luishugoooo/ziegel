@@ -1,3 +1,9 @@
+import {
+  annotationBacklinks,
+  createNoteLinkIndex,
+  highlightUses,
+  noteTitleKey,
+} from '@ziegel/editor/markdown/syntax';
 import type {
   Collection,
   NoteSummary,
@@ -11,12 +17,6 @@ import type {
   ProjectChangeEvent,
   ProjectSnapshot,
 } from '../../../../shared/ipc';
-import {
-  annotationBacklinks,
-  createNoteLinkIndex,
-  highlightUses,
-  noteTitleKey,
-} from '../../../../shared/note-links';
 
 const noteLinkCollator = new Intl.Collator();
 

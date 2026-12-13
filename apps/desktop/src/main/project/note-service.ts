@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import {
+  annotationLinks,
+  noteIdentityHeader,
+  noteLinkSummary,
+  withNoteIdentity,
+} from '@ziegel/editor/markdown/syntax';
+import {
   buildSourceLink,
   formatHighlightEmbed,
   type NoteSummary,
@@ -12,12 +18,6 @@ import {
 } from '@ziegel/shared';
 import { rewriteMarkdownCitations } from '../../shared/citation-rewrite';
 import { renameLeadingNoteHeading } from '../../shared/note-heading';
-import {
-  annotationLinks,
-  noteIdentityHeader,
-  noteLinkSummary,
-  withNoteIdentity,
-} from '../../shared/note-links';
 import type { FileChange } from '../project-files';
 import { fileInfo, projectPath } from '../project-files';
 import { validateImportedImage } from './attachment-store';

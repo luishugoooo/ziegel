@@ -1,14 +1,16 @@
+import { pdfPageLabel } from '@ziegel/shared';
+
+export { highlightColors as colors, pdfPageLabel } from '@ziegel/shared';
+
 import type {
   FreehandPoint,
   FreehandStroke,
   FreehandTool,
-  HighlightColor,
   HighlightRect,
   PdfHighlightAnchor,
   SourceHighlight,
 } from '@ziegel/shared';
 
-export const colors: HighlightColor[] = ['amber', 'ziegel', 'sage', 'slate'];
 export const FREEHAND_STROKE_WIDTHS: Record<FreehandTool, number> = {
   highlighter: 0.026,
   pen: 0.0036,
@@ -18,13 +20,6 @@ export const MAX_ZOOM = 400;
 export const zoomSteps = [
   50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
 ];
-
-export function pdfPageLabel(
-  page: number,
-  labels: readonly string[] | null | undefined,
-): string {
-  return labels?.[page - 1]?.trim().replace(/\s+/g, ' ') || String(page);
-}
 
 export function resolvePdfPageInput(
   input: string,

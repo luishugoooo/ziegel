@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { collaboratorColor, collaboratorInitials } from '@ziegel/editor/loro';
 import { LoroDoc } from 'loro-crdt/base64';
 import {
   findDeepLinkInArgv,
@@ -8,8 +9,6 @@ import {
 } from '../src/main/sync/deep-link';
 import { DiskSyncStorage } from '../src/main/sync/storage';
 import {
-  collaboratorColor,
-  collaboratorInitials,
   createCollabMirror,
   createPdfPresenceClient,
 } from '../src/renderer/src/lib/collab-codemirror';

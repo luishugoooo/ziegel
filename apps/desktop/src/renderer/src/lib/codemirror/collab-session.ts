@@ -5,12 +5,9 @@ import {
   Transaction,
 } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
 import type { SyncStatus } from '../../../../shared/ipc';
-import {
-  collabRemoteAnnotation,
-  createCollabMirror,
-} from '../collab-codemirror';
-import { editorChange } from '../document-save';
+import { createCollabMirror } from '../collab-codemirror';
 import { isReadOnly } from '../stores/sync.svelte';
 
 interface SessionOptions {

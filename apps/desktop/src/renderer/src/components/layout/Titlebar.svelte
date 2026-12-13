@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Check, ChevronDown, Cloud, PanelLeft, Search } from 'lucide-svelte';
-  import { formatShortcut, isMac } from '../../lib/platform';
+  import { formatShortcut, isMac } from '@ziegel/editor/core';
   import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';

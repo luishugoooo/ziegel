@@ -11,7 +11,7 @@
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
-  import { formatLanguageLabel } from '../../lib/spellcheck';
+  import { formatLanguageLabel } from '@ziegel/editor/writing';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import {
     type NoteFont,

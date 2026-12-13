@@ -1,0 +1,237 @@
+import { syntaxTree } from '@codemirror/language';
+import { type EditorState, type Range, StateField } from '@codemirror/state';
+import { Decoration, EditorView, WidgetType } from '@codemirror/view';
+import { scanHighlightEmbeds } from '@ziegel/shared';
+import { noteContext, previewOptions } from './note-context';
+import { HighlightCardWidget, highlightIndex } from './note-highlights';
+import {
+  getSourceLookups,
+  parseMarkdownTable,
+  sourcePageLabel,
+} from './note-markdown';
+import { TableWidget } from './note-table-widget';
+import { type Interval, overlaps, selectionTouchesRange } from './ranges';
+import { noteIdentityHeader } from './syntax/note-links';
+import { displayMathAtStart, displayMathNode } from './syntax/note-math-syntax';
+
+const MAX_MEASURED_BLOCK_HEIGHTS = 256;
+const measuredBlockHeights = new Map<string, number>();
+
+function rememberBlockHeight(key: string, height: number) {
+  if (height <= 0) return;
+  measuredBlockHeights.delete(key);
+  measuredBlockHeights.set(key, height);
+  if (measuredBlockHeights.size > MAX_MEASURED_BLOCK_HEIGHTS) {
+    const oldest = measuredBlockHeights.keys().next();
+    if (!oldest.done) measuredBlockHeights.delete(oldest.value);
+  }
+}
+
+export class MathWidget extends WidgetType {
+  constructor(
+    readonly html: string,
+    readonly display: boolean,
+  ) {
+    super();
+  }
+
+  override get estimatedHeight(): number {
+    return this.display
+      ? (measuredBlockHeights.get(`math:${this.html}`) ?? -1)
+      : -1;
+  }
+
+  eq(widget: MathWidget) {
+    return widget.html === this.html && widget.display === this.display;
+  }
+
+  destroy(dom: HTMLElement) {
+    if (this.display) {
+      rememberBlockHeight(`math:${this.html}`, dom.offsetHeight);
+    }
+  }
+
+  toDOM(view: EditorView) {
+    const element: HTMLElement = document.createElement(
+      this.display ? 'div' : 'span',
+    );
+    element.className = this.display
+      ? 'note-math-widget note-math-display'
+      : 'note-math-widget';
+    element.innerHTML = this.html;
+    element.addEventListener('click', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const pos = view.posAtDOM(element);
+      const anchor = Math.min(
+        view.state.doc.length,
+        pos + (this.display ? 2 : 1),
+      );
+      view.dispatch({
+        selection: { anchor },
+        scrollIntoView: true,
+      });
+      view.focus();
+    });
+    return element;
+  }
+}
+
+function blockCandidates(state: EditorState) {
+  const markdown = state.doc.toString();
+  const identity = noteIdentityHeader(markdown);
+  const embeds = scanHighlightEmbeds(markdown);
+  const candidates: Array<Interval & { kind: 'table' | 'math' }> = [];
+  syntaxTree(state).iterate({
+    enter(node) {
+      if (node.name === displayMathNode || node.name === 'Table') {
+        candidates.push({
+          from: node.from,
+          to: node.to,
+          kind: node.name === 'Table' ? 'table' : 'math',
+        });
+        return false;
+      }
+    },
+  });
+  return { identity, embeds, candidates };
+}
+
+function activeBlockKey(
+  state: EditorState,
+  candidates: readonly (Interval & { kind: 'table' | 'math' })[],
+) {
+  let key = '';
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (candidate.kind === 'table') continue;
+    if (selectionTouchesRange(state, candidate.from, candidate.to)) {
+      key += `${i},`;
+    }
+  }
+  return key;
+}
+
+function decorateBlocks(
+  state: EditorState,
+  blocks: ReturnType<typeof blockCandidates>,
+) {
+  const context = state.field(noteContext);
+  const activeKey = activeBlockKey(state, blocks.candidates);
+  if (!context.livePreview)
+    return { decorations: Decoration.none, ranges: [], activeKey };
+  const ranged: Range<Decoration>[] = [];
+  const options = state.facet(previewOptions);
+  const { identity, candidates } = blocks;
+  const embeds = options.highlightEmbeds === false ? [] : blocks.embeds;
+  if (identity)
+    ranged.push(
+      Decoration.replace({ block: true }).range(0, identity.length - 1),
+    );
+  const index = embeds.length
+    ? highlightIndex(context.sources)
+    : new Map<string, never>();
+  const sourcesById = embeds.length
+    ? getSourceLookups(context.sources).byId
+    : undefined;
+  const embedRanges = embeds.map(({ start, end }) => ({
+    from: start,
+    to: end,
+  }));
+  for (const { id, start, end } of embeds) {
+    const highlight = index.get(id);
+    const label = highlight
+      ? sourcePageLabel(
+          undefined,
+          context.pageLabels,
+          sourcesById?.get(highlight.sourceId),
+          highlight,
+        )
+      : '';
+    ranged.push(
+      Decoration.replace({
+        block: true,
+        widget: new HighlightCardWidget(
+          id,
+          highlight,
+          label,
+          state.readOnly,
+          context,
+        ),
+      }).range(start, end),
+    );
+  }
+  for (const { kind, from, to } of candidates) {
+    if (from < identity.length || overlaps(embedRanges, from, to)) continue;
+    if (kind === 'table') {
+      if (options.tables === 'source') continue;
+      const source = state.sliceDoc(from, to);
+      if (!parseMarkdownTable(source, 0)) continue;
+      ranged.push(
+        Decoration.replace({
+          block: true,
+          widget: new TableWidget(
+            source,
+            context.sources,
+            context.noteLinks,
+            context.pageLabels,
+            state.readOnly || options.tables === 'rendered',
+            options.renderMath,
+          ),
+        }).range(from, to),
+      );
+    } else {
+      if (selectionTouchesRange(state, from, to)) continue;
+      const math = displayMathAtStart(
+        state.sliceDoc(from, to).replace(/^ {0,3}> ?/gm, ''),
+      );
+      const html = math && options.renderMath?.(math.tex, true);
+      if (html)
+        ranged.push(
+          Decoration.replace({
+            block: true,
+            widget: new MathWidget(html, true),
+          }).range(from, to),
+        );
+    }
+  }
+  ranged.sort((a, b) => a.from - b.from);
+  return { decorations: Decoration.set(ranged), ranges: ranged, activeKey };
+}
+
+export const noteBlocks = StateField.define<
+  ReturnType<typeof blockCandidates> & ReturnType<typeof decorateBlocks>
+>({
+  create(state) {
+    const blocks = blockCandidates(state);
+    return { ...blocks, ...decorateBlocks(state, blocks) };
+  },
+  update(value, transaction) {
+    const { state, startState } = transaction;
+    const parseChanged =
+      transaction.docChanged || syntaxTree(state) !== syntaxTree(startState);
+    const blocks = parseChanged ? blockCandidates(state) : value;
+    const contextChanged =
+      state.field(noteContext) !== startState.field(noteContext) ||
+      state.readOnly !== startState.readOnly ||
+      state.facet(previewOptions) !== startState.facet(previewOptions);
+    if (parseChanged || contextChanged) {
+      return { ...blocks, ...decorateBlocks(state, blocks) };
+    }
+    if (transaction.selection && blocks.candidates.length) {
+      if (activeBlockKey(state, blocks.candidates) !== value.activeKey) {
+        return { ...blocks, ...decorateBlocks(state, blocks) };
+      }
+    }
+    return value;
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field, (value) => value.decorations),
+    EditorView.atomicRanges.of((view) => view.state.field(field).decorations),
+  ],
+});
+
+export function canInsertNoteImage(state: EditorState, pos: number) {
+  const { identity, ranges } = state.field(noteBlocks);
+  return pos >= identity.length && !overlaps(ranges, pos, pos);
+}

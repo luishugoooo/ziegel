@@ -1,6 +1,6 @@
 <script lang="ts">
   import { type Snippet, tick } from 'svelte';
-  import { formatShortcut } from '../../lib/platform';
+  import { formatShortcut } from '@ziegel/editor/core';
   import {
     type Pane,
     type PaneId,

@@ -31,6 +31,7 @@ export {
 export * from './openalex-graph.js';
 export { extractPageMetadata, type PageMetadataBag } from './page-metadata.js';
 export * from './project-citation-graph.js';
+export { highlightColors, pdfPageLabel } from './reader.js';
 export * from './reader-semantics.js';
 export * from './ris.js';
 export * from './search-index.js';

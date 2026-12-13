@@ -1,3 +1,11 @@
+import type { CitationForm } from '@ziegel/editor/citations';
+import {
+  expandNoteHighlightEmbeds,
+  isSkippableExcerptToken,
+  markdownCitationMarkedExtension,
+} from '@ziegel/editor/citations';
+import { noteMathExtensions } from '@ziegel/editor/markdown';
+import { escapeTypst, formatTypstCitation } from '@ziegel/editor/typst';
 import {
   highlightPage,
   type SourceHighlight,
@@ -5,16 +13,8 @@ import {
 } from '@ziegel/shared';
 import { Marked } from 'marked';
 import { tex2typst } from 'tex2typst';
-import type { CitationForm } from '../citations/apa';
-import {
-  expandNoteHighlightEmbeds,
-  isSkippableExcerptToken,
-  markdownCitationMarkedExtension,
-} from '../citations/markdown-citations';
-import { noteMathExtensions } from '../notes/note-math';
-import { escapeTypst, formatTypstCitation } from './typst-markup';
 
-export { escapeTypst } from './typst-markup';
+export { escapeTypst } from '@ziegel/editor/typst';
 
 const entities: Record<string, string> = {
   amp: '&',

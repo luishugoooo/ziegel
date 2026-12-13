@@ -29,17 +29,17 @@
     "pdfjs-dist": "^6"
   },
   "devDependencies": {
-    "@codemirror/autocomplete": "^6",
-    "@codemirror/commands": "^6",
-    "@codemirror/lang-markdown": "^6",
-    "@codemirror/language": "^6",
-    "@codemirror/search": "^6",
-    "@codemirror/state": "^6",
-    "@codemirror/view": "^6",
+    "@codemirror/autocomplete": "catalog:",
+    "@codemirror/commands": "catalog:",
+    "@codemirror/lang-markdown": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/source-serif-4": "^5.3.1",
-    "@lezer/markdown": "1.8.1",
+    "@lezer/markdown": "catalog:",
     "@sveltejs/vite-plugin-svelte": "^7",
     "@tailwindcss/vite": "^4",
     "@types/css-tree": "^3.2.0",
@@ -70,7 +70,8 @@
     "tailwindcss": "^4",
     "tex2typst": "^0.6.2",
     "vite": "^8",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "@ziegel/editor": "workspace:*"
   },
   "trustedDependencies": [
     "electron"

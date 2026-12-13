@@ -2,8 +2,8 @@ import {
   displayMathNode,
   inlineMathNode,
   noteMarkdown,
-} from './note-math-syntax';
-import { typstLanguage } from './typst-syntax';
+} from '@ziegel/editor/markdown/syntax';
+import { typstLanguage } from '@ziegel/editor/typst/syntax';
 
 interface TextEdit {
   from: number;

@@ -5,12 +5,16 @@
     Image, Italic, Link, List, ListOrdered, ListTree, Quote, Sigma, Strikethrough,
     Superscript, Table2, Underline,
   } from 'lucide-svelte';
-  import { formatShortcut } from '../../lib/platform';
+  import { formatShortcut } from '@ziegel/editor/core';
   import Button from '../ui/Button.svelte';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
-  import { insertTypstLink, toggleTypstFormat, toggleTypstLines } from './typst-language';
-  import { insertTypstBlock } from './typst-snippets';
+  import {
+    insertTypstBlock,
+    insertTypstLink,
+    toggleTypstFormat,
+    toggleTypstLines,
+  } from '@ziegel/editor/typst';
 
   interface Props {
     editor?: EditorView;

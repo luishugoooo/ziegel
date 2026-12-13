@@ -3,10 +3,8 @@
   import { canEmbedHighlight } from '@ziegel/shared';
   import { BookPlus, Copy, MessageSquarePlus, Quote, Trash2 } from 'lucide-svelte';
   import { type Snippet, tick } from 'svelte';
-  import { annotationParts } from '../notes/comment-references';
+  import { annotationParts, commentLinkCompletion, dragHighlight } from '@ziegel/editor/markdown';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { dragHighlight } from '../notes/highlight-transfer';
-  import { commentLinkCompletion } from '../notes/note-comment-completion';
   import { colors } from '../pdf/pdf-model';
   import { clampOverlay, type HighlightController } from './highlights.svelte';
 

@@ -1,6 +1,5 @@
+import type { ProseMode, WritingContext } from '@ziegel/editor/writing';
 import type { SpellcheckState } from '../../../../shared/ipc';
-import type { ProseMode } from '../prose';
-import type { WritingContext } from '../writing-extension';
 
 const DEFAULT_STATE: SpellcheckState = {
   version: -1,

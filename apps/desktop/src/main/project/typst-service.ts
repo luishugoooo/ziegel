@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { analyzeTypstFile } from '@ziegel/editor/typst/syntax';
 import type { TypstEntryKind, TypstFolderSummary } from '@ziegel/shared';
 import {
   generateBibtex,
@@ -23,7 +24,6 @@ import type {
   TypstImportItem,
   TypstMoveResult,
 } from '../../shared/ipc';
-import { analyzeTypstFile } from '../../shared/typst-analysis';
 import {
   assertNoSymlinksInTree,
   atomicWrite,

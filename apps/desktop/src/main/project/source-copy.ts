@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { posix } from 'node:path';
+import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
   appendAttachment,
   attachmentExtensionForKind,
@@ -8,7 +9,6 @@ import {
   type SourceItem,
   sourceAttachments,
 } from '@ziegel/shared';
-import { rewriteAnnotation } from '../../shared/annotation-references';
 import type {
   CopySourcesFromProjectInput,
   CopySourcesFromProjectResult,

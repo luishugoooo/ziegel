@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
   appendAttachment,
   extendedTextFields,
@@ -23,7 +24,6 @@ import {
   sourceTypeLabels,
   WorkMatcherIndex,
 } from '@ziegel/shared';
-import { rewriteAnnotation } from '../../shared/annotation-references';
 import type {
   HighlightIdentity,
   HighlightInput,

@@ -5,7 +5,8 @@ import {
   diagnosticRange,
   linePosition,
   typstLanguage,
-} from '../src/renderer/src/components/typst/typst-language';
+  typstSnippetSource,
+} from '@ziegel/editor/typst';
 import {
   completionSnippet,
   lspChanges,
@@ -13,7 +14,6 @@ import {
   lspPosition,
   suppressLspCompletion,
 } from '../src/renderer/src/components/typst/typst-lsp';
-import { typstSnippetSource } from '../src/renderer/src/components/typst/typst-snippets';
 
 describe('Typst editor LSP helpers', () => {
   test('round trips UTF-16 offsets across lines, including surrogate pairs', () => {

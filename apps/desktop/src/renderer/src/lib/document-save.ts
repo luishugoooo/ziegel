@@ -136,18 +136,6 @@ export function documentSave(
   };
 }
 
-export function editorChange(previous: string, next: string) {
-  let from = 0;
-  let to = previous.length;
-  let end = next.length;
-  while (from < to && from < end && previous[from] === next[from]) from++;
-  while (to > from && end > from && previous[to - 1] === next[end - 1]) {
-    to--;
-    end--;
-  }
-  return { from, to, insert: next.slice(from, end) };
-}
-
 export function mergeDocumentText(
   base: string,
   draft: string,

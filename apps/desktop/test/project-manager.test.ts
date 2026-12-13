@@ -14,16 +14,16 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  createNoteLinkIndex,
+  formatNoteLink,
+  withNoteIdentity,
+} from '@ziegel/editor/markdown/syntax';
+import {
   ProjectManager,
   slugifyProjectName,
 } from '../src/main/project-manager';
 import { SettingsStore } from '../src/main/settings-store';
 import type { NoteUpdatedEvent, ProjectChangeEvent } from '../src/shared/ipc';
-import {
-  createNoteLinkIndex,
-  formatNoteLink,
-  withNoteIdentity,
-} from '../src/shared/note-links';
 
 let scratch: string;
 let root: string;

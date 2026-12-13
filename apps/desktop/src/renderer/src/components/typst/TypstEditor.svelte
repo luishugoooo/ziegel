@@ -1,8 +1,5 @@
 <script module lang="ts">
-  import {
-    analyzeTypstFile,
-    type TypstFileAnalysis,
-  } from '../../lib/prose';
+  import { analyzeTypstFile, type TypstFileAnalysis } from '@ziegel/editor/writing';
 
   let documentVersion = 0;
   const closingEditors = new Map<string, Promise<void>>();
@@ -12,59 +9,56 @@
 </script>
 
 <script lang="ts">
-  import { savedEditorSelection, trackEditorPosition } from '../../lib/editor-position';
-  import { projectViewKey, readViewState } from '../../lib/view-state';
+  import { savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
+  import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { Compartment, EditorState, Transaction } from '@codemirror/state';
-  import {
-    crosshairCursor, drawSelection, dropCursor, EditorView, highlightActiveLine,
-    highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection,
-  } from '@codemirror/view';
-  import { acceptCompletion, closeBrackets, closeBracketsKeymap, completionKeymap, hasNextSnippetField } from '@codemirror/autocomplete';
-  import { history, historyKeymap, indentLess, indentMore } from '@codemirror/commands';
-  import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
-  import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
+  import { EditorView, keymap } from '@codemirror/view';
+  import { openSearchPanel } from '@codemirror/search';
   import type { NoteSummary, SourceItem, TypstDiagnostic } from '@ziegel/shared';
   import { Check, CircleX, LoaderCircle, TriangleAlert } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { collabRemoteAnnotation } from '../../lib/collab-codemirror';
+  import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
   import { mountCollabMirror } from '../../lib/codemirror/collab-session';
-  import {
-    editorDefaultKeymap,
-    preventEditorTabEscape,
-  } from '../../lib/codemirror/editor-tab';
-  import { editorTheme } from '../../lib/codemirror/editor-theme';
   import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
   import {
+    buildAcademicAllowlist,
     computeTypstWordStats,
     countTypstSelectedWords,
     formatWordCountLabel,
     formatWordCountTooltip,
     resolveTypstDocumentGraph,
-  } from '../../lib/prose';
-  import { buildAcademicAllowlist } from '../../lib/spellcheck';
+    setWritingContext,
+    writingExtensions,
+  } from '@ziegel/editor/writing';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { isTypstImageAsset, typstParentFolder } from '../../lib/typst-tree';
-  import {
-    setWritingContext,
-    writingExtensions,
-  } from '../../lib/writing-extension';
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
-  import { documentSave, editorChange, mergeDocumentText } from '../../lib/document-save';
+  import { documentSave, mergeDocumentText } from '../../lib/document-save';
   import CitationMenu from '../citations/CitationMenu.svelte';
-  import { resolveLocatorPage } from '../citations/apa';
-  import CiteFromNote from '../citations/CiteFromNote.svelte';
-  import type { CitationForm } from '../citations/apa';
   import {
+    beginCitation,
+    type CitationForm,
     computePopoverAnchor,
+    insertCitationText,
     mapCitationRange,
+    rankSources,
+    resolveLocatorPage,
     syncCitationAria,
-  } from '../citations/citation-popover';
+  } from '@ziegel/editor/citations';
+  import CiteFromNote from '../citations/CiteFromNote.svelte';
   import TypstToolbar from './TypstToolbar.svelte';
-  import { escapeTypstString } from './typst-template';
-  import { applyTypstCitationChoice, citationContext, inCurrentFile, linePosition, rankSources, setTypstContext, typstExtensions, typstFormattingKeymap } from './typst-language';
+  import {
+    applyTypstCitationChoice,
+    citationContext,
+    createTypstEditor,
+    escapeTypstString,
+    inCurrentFile,
+    linePosition,
+    setTypstContext,
+  } from '@ziegel/editor/typst';
 
   interface Props {
     filePath: string;
@@ -79,23 +73,6 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
   let { filePath, sources, notes, diagnostics = [], instanceId, onOpenPreview, onAddSource, onDirtyChange, onOpenHistory, onNotify }: Props = $props();
-  const theme = EditorView.theme({
-    '&': { height: '100%', background: 'var(--background)', color: 'var(--foreground)' },
-    '&.cm-focused': { outline: 'none' },
-    '.cm-scroller': { fontFamily: 'var(--font-mono, monospace)', fontSize: '13px', fontVariantLigatures: 'none', lineHeight: '1.6' },
-    '.cm-content': { caretColor: 'var(--primary)', paddingBlock: '8px 24vh' },
-    '.cm-line': { paddingInline: '6px' },
-    '.cm-gutters': { background: 'var(--background)', border: 0, color: 'var(--muted-foreground)' },
-    '.cm-lineNumbers .cm-gutterElement': { minWidth: '32px', paddingRight: '12px', fontSize: '11px', fontVariantNumeric: 'tabular-nums' },
-    '.cm-activeLineGutter': { background: 'var(--ziegel-active-line)', color: 'var(--foreground)' },
-    '.cm-foldGutter .cm-gutterElement': { paddingInline: '2px', color: 'var(--muted-foreground)', cursor: 'pointer' },
-    '.cm-foldGutter .cm-gutterElement:hover': { color: 'var(--foreground)' },
-    '.cm-foldPlaceholder': {
-      background: 'var(--accent)', border: '1px solid var(--border)', borderRadius: '4px',
-      color: 'var(--muted-foreground)', paddingInline: '4px',
-    },
-    '.cm-activeLine': { background: 'var(--ziegel-active-line)' },
-  });
 
   let root: HTMLDivElement;
   let host = $state<HTMLDivElement>();
@@ -274,164 +251,124 @@
         }
       }
     }
-    const view = new EditorView({
+    const view = createTypstEditor({
       parent: node,
-      state: EditorState.create({
-        extensions: [
-          keymap.of([
-            { key: 'ArrowDown', run: () => selectCitation(1) },
-            { key: 'ArrowUp', run: () => selectCitation(-1) },
-            {
-              key: 'Enter',
-              run: () => insertCitation(undefined, 'parenthetical'),
-              shift: () => insertCitation(undefined, 'intext'),
-            },
-            {
-              key: 'Tab',
-              preventDefault: true,
-              run: () => {
-                if (!cite) return false;
-                const source = ranked[selected];
-                if (!source) return false;
-                openCiteFromNote(source);
-                return true;
-              },
-              shift: () => Boolean(cite),
-            },
-            { key: 'Escape', run: () => {
-              if (!cite) return false;
-              cite = null;
-              return true;
-            } },
-          ]),
-          lineNumbers(),
-          highlightActiveLineGutter(),
-          highlightSpecialChars(),
-          history(),
-          foldGutter(),
-          drawSelection(),
-          dropCursor(),
-          imageInput({
-            acceptsFile: isTypstImageAsset,
-            acceptsMime: (mime) => /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/.test(mime),
-            isActive: () => active && ready && filePath === path && isCurrentProject(),
-            canInsert: () => !workbench.project.loading,
-            async importImage(image) {
-              if (workbench.project.loading) return;
-              let assetPath: string;
-              if (image.kind === 'clipboard') {
-                const png = await imageAsPng(image.file);
-                if (!active || filePath !== path || !isCurrentProject() || workbench.project.loading) return;
-                assetPath = await api.importImage(path, png);
-              } else if (image.kind === 'file') {
-                const [asset] = await api.importPaths(
-                  [image.path],
-                  typstParentFolder(path),
-                );
-                if (!asset) throw new Error('The image file could not be copied.');
-                assetPath = asset.path;
-              } else {
-                assetPath = image.path;
-                if (!workbench.project.snapshot?.typstAssets.some(
-                  (asset) => asset.path === assetPath,
-                )) throw new Error('The image is no longer in the project.');
-              }
-              return `#image("${escapeTypstString(relativeDocumentPath(path, assetPath))}")`;
-            },
-            onError: (message) => onNotify?.(message, 'error'),
-          }),
-          EditorState.allowMultipleSelections.of(true),
-          indentOnInput(),
-          bracketMatching(),
-          closeBrackets(),
-          rectangularSelection(),
-          crosshairCursor(),
-          highlightActiveLine(),
-          highlightSelectionMatches(),
-          search(),
-          keymap.of([
-            ...closeBracketsKeymap,
-            { key: 'Tab', run: acceptCompletion },
-            {
-              key: 'Tab',
-              run: indentMore,
-              shift: (view) =>
-                hasNextSnippetField(view.state) || indentLess(view),
-              preventDefault: true,
-            },
-            ...typstFormattingKeymap,
-            ...editorDefaultKeymap,
-            ...searchKeymap.filter(({ key }) => key !== 'Mod-f'),
-            ...historyKeymap,
-            ...foldKeymap,
-            ...completionKeymap,
-          ]),
-          EditorView.lineWrapping,
-          theme,
-          editorTheme,
-          typstExtensions,
-          writingExtensions('typst'),
-          preventEditorTabEscape,
-          collabCompartment.of([]),
-          typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
-          EditorView.updateListener.of((update) => {
-            if (!update.docChanged && !update.selectionSet) return;
-            position?.save();
-            const { state } = update;
-            const { head } = state.selection.main;
-            const cursorLine = state.doc.lineAt(head);
-            line = cursorLine.number;
-            column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
+      shortcuts: keymap.of([
+        { key: 'ArrowDown', run: () => selectCitation(1) },
+        { key: 'ArrowUp', run: () => selectCitation(-1) },
+        {
+          key: 'Enter',
+          run: () => insertCitation(undefined, 'parenthetical'),
+          shift: () => insertCitation(undefined, 'intext'),
+        },
+        {
+          key: 'Tab',
+          preventDefault: true,
+          run: () => {
+            if (!cite) return false;
+            const source = ranked[selected];
+            if (!source) return false;
+            openCiteFromNote(source);
+            return true;
+          },
+          shift: () => Boolean(cite),
+        },
+        { key: 'Escape', run: () => {
+          if (!cite) return false;
+          cite = null;
+          return true;
+        } },
+      ]),
+      extensions: [
+        imageInput({
+          acceptsFile: isTypstImageAsset,
+          acceptsMime: (mime) => /^image\/(?:png|jpeg|gif|webp|svg\+xml)$/.test(mime),
+          isActive: () => active && ready && filePath === path && isCurrentProject(),
+          canInsert: () => !workbench.project.loading,
+          async importImage(image) {
+            if (workbench.project.loading) return;
+            let assetPath: string;
+            if (image.kind === 'clipboard') {
+              const png = await imageAsPng(image.file);
+              if (!active || filePath !== path || !isCurrentProject() || workbench.project.loading) return;
+              assetPath = await api.importImage(path, png);
+            } else if (image.kind === 'file') {
+              const [asset] = await api.importPaths(
+                [image.path],
+                typstParentFolder(path),
+              );
+              if (!asset) throw new Error('The image file could not be copied.');
+              assetPath = asset.path;
+            } else {
+              assetPath = image.path;
+              if (!workbench.project.snapshot?.typstAssets.some(
+                (asset) => asset.path === assetPath,
+              )) throw new Error('The image is no longer in the project.');
+            }
+            return `#image("${escapeTypstString(relativeDocumentPath(path, assetPath))}")`;
+          },
+          onError: (message) => onNotify?.(message, 'error'),
+        }),
+        writingExtensions('typst'),
+        collabCompartment.of([]),
+        typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged && !update.selectionSet) return;
+          position?.save();
+          const { state } = update;
+          const { head } = state.selection.main;
+          const cursorLine = state.doc.lineAt(head);
+          line = cursorLine.number;
+          column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
+          if (update.docChanged) {
+            clearTimeout(wordCountTimer);
+            if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) {
+              updateDocSnapshot(state);
+            } else {
+              wordCountTimer = setTimeout(() => {
+                if (active) updateDocSnapshot(view.state);
+              }, 120);
+            }
+          } else if (update.selectionSet) {
+            const sel = state.selection.main;
+            selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
+          }
+          if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
+          const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
+          if (update.docChanged && !isCollabRemote) {
+            const content = state.doc.toString();
+            if (!collaboration.mirror) controller.edit(content);
+            queueDocumentChange(content);
+          }
+          clearTimeout(scrollTimer);
+          if (workbench.typst.typstSyncScroll && workbench.typst.hasTypstPreview &&
+            !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
+            scrollTimer = setTimeout(async () => {
+              if (!(await pending) || !active || !isCurrentProject() ||
+                !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
+                view.state.selection.main.head !== head) return;
+              void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
+            }, 60);
+          }
+          if (citeFromNote) {
             if (update.docChanged) {
-              clearTimeout(wordCountTimer);
-              if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) {
-                updateDocSnapshot(state);
-              } else {
-                wordCountTimer = setTimeout(() => {
-                  if (active) updateDocSnapshot(view.state);
-                }, 120);
-              }
-            } else if (update.selectionSet) {
-              const sel = state.selection.main;
-              selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
+              citeFromNote = mapCitationRange(citeFromNote, update.changes);
             }
-            if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
-            const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
-            if (update.docChanged && !isCollabRemote) {
-              const content = state.doc.toString();
-              if (!collaboration.mirror) controller.edit(content);
-              queueDocumentChange(content);
-            }
-            clearTimeout(scrollTimer);
-            if (workbench.typst.typstSyncScroll && workbench.typst.hasTypstPreview &&
-              !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
-              scrollTimer = setTimeout(async () => {
-                if (!(await pending) || !active || !isCurrentProject() ||
-                  !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
-                  view.state.selection.main.head !== head) return;
-                void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
-              }, 60);
-            }
-            if (citeFromNote) {
-              if (update.docChanged) {
-                citeFromNote = mapCitationRange(citeFromNote, update.changes);
-              }
-              return;
-            }
-            if (
-              update.transactions.some((transaction) =>
-                transaction.isUserEvent('input.complete'),
-              )
-            ) {
-              cite = null;
-              return;
-            }
-            const next = citationContext(state);
-            if (next?.query !== cite?.query || next?.from !== cite?.from) selected = 0;
-            cite = next;
-          }),
-        ],
-      }),
+            return;
+          }
+          if (
+            update.transactions.some((transaction) =>
+              transaction.isUserEvent('input.complete'),
+            )
+          ) {
+            cite = null;
+            return;
+          }
+          const next = citationContext(state);
+          if (next?.query !== cite?.query || next?.from !== cite?.from) selected = 0;
+          cite = next;
+        }),
+      ],
     });
     editor = view;
     format = formatBuffer;
@@ -464,7 +401,7 @@
       path = next;
       position?.save();
       position?.destroy();
-      position = trackEditorPosition(view, projectViewKey(projectId, 'typst', next), {}, () => false);
+      position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'typst', next), value), {}, () => false);
       liveTypstAnalysis.delete(`${projectKey}:${previous}`);
       updateDocSnapshot(view.state);
       queue(async () => {
@@ -494,7 +431,7 @@
         await api.lspOpen(initialPath, initialContent, ++documentVersion);
         opened = true;
       });
-      position = trackEditorPosition(view, positionKey, saved, () => !jumped);
+      position = trackEditorPosition(view, (value) => saveViewState(positionKey, value), saved, () => !jumped);
       ready = true;
       unregister = workbench.layout.registerTabHandle(instanceId, {
         flush: async () => {
@@ -757,8 +694,7 @@
   }
 
   function insert(from: number, to: number, text: string) {
-    if (!editor) return;
-    editor.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.complete', scrollIntoView: true });
+    if (!editor || !insertCitationText(editor, from, to, text)) return;
     cite = null;
     editor.focus();
   }
@@ -784,12 +720,7 @@
   }
 
   function startCitation() {
-    if (!editor || !ready) return;
-    const { from, to } = editor.state.selection.main;
-    const previous = editor.state.sliceDoc(Math.max(0, from - 1), from);
-    const marker = /[\p{L}\p{N}_@\\]/u.test(previous) ? ' @' : '@';
-    editor.focus();
-    editor.dispatch({ changes: { from, to, insert: marker }, selection: { anchor: from + marker.length }, userEvent: 'input.type', scrollIntoView: true });
+    if (editor && ready && beginCitation(editor, 'typst')) editor.focus();
   }
 
   function closeCiteFromNote(focus = true) {
@@ -957,8 +888,6 @@
 </div>
 
 <style>
-  .typst-editor :global(.typst-diagnostic-error) { text-decoration: underline wavy var(--destructive); text-underline-offset: 3px; }
-  .typst-editor :global(.typst-diagnostic-warning) { text-decoration: underline wavy var(--ziegel-warning); text-underline-offset: 3px; }
   .typst-editor :global(.typst-lsp-tooltip) { max-width: min(420px, 80vw); max-height: 280px; overflow: auto; padding: 6px 8px; font: 12px/1.5 var(--font-sans, sans-serif); white-space: normal; overflow-wrap: anywhere; }
   .typst-editor :global(.typst-lsp-tooltip pre) { margin-block: 3px; padding: 4px 6px; border-radius: 4px; background: var(--accent); white-space: pre-wrap; }
   .typst-editor :global(.typst-lsp-tooltip code), .typst-editor :global(.typst-signature) { font-family: var(--font-mono, monospace); }

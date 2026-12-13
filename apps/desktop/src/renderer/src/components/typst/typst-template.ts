@@ -1,3 +1,4 @@
+import { escapeTypstString } from '@ziegel/editor/typst';
 import {
   preferencesKey,
   readStorageRecord,
@@ -664,13 +665,6 @@ export function bibliographyPathForTypstFile(relativePath: string): string {
   const segments = normalized.split('/').filter(Boolean);
   const depth = Math.max(1, segments.length - 1);
   return `${'../'.repeat(depth)}references.bib`;
-}
-
-export function escapeTypstString(value: string): string {
-  return value
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\r\n?|\n/g, '\\n');
 }
 
 export function escapeTypstContent(value: string): string {

@@ -10,7 +10,7 @@
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { syncStore } from '../../lib/stores/sync.svelte';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
-  import { formatApaCitation, pageLocator } from '../citations/apa';
+  import { formatApaCitation, pageLocator } from '@ziegel/editor/citations';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';

@@ -3,7 +3,7 @@
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist';
   import { tick, untrack } from 'svelte';
   import 'pdfjs-dist/web/pdf_viewer.css';
-  import { dragHighlight } from '../notes/highlight-transfer';
+  import { dragHighlight } from '@ziegel/editor/markdown';
   import {
     type FindHit,
     FREEHAND_STROKE_WIDTHS,

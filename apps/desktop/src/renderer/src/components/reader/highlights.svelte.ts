@@ -5,8 +5,8 @@ import type {
 } from '@ziegel/shared';
 import { untrack } from 'svelte';
 import type { HighlightInput } from '../../../../shared/ipc';
+import { copyHighlight } from '../../lib/copy-highlight';
 import { workbench } from '../../lib/stores/workbench.svelte';
-import { copyHighlight } from '../notes/highlight-transfer';
 
 export type ReaderAnchor = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
 type Selection = Omit<HighlightInput, 'color'>;

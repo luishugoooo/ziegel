@@ -1,0 +1,46 @@
+.typst-syn-keyword {
+  color: var(--syn-keyword);
+}
+.typst-syn-function {
+  color: var(--syn-function);
+}
+.typst-syn-string {
+  color: var(--syn-string);
+}
+.typst-syn-number {
+  color: var(--syn-number);
+}
+.typst-syn-math {
+  color: var(--syn-math);
+}
+.typst-syn-raw {
+  color: color-mix(in oklab, var(--syn-string) 70%, var(--foreground));
+}
+.typst-syn-ref {
+  color: var(--syn-ref);
+}
+.typst-syn-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.typst-syn-punct {
+  color: var(--syn-punct);
+}
+.typst-syn-heading {
+  font-weight: 600;
+}
+.typst-syn-strong {
+  font-weight: 700;
+}
+.typst-syn-emphasis {
+  font-style: italic;
+}
+
+.cm-editor.ziegel-typst .typst-diagnostic-error {
+  text-decoration: underline wavy var(--destructive);
+  text-underline-offset: 3px;
+}
+.cm-editor.ziegel-typst .typst-diagnostic-warning {
+  text-decoration: underline wavy var(--ziegel-warning);
+  text-underline-offset: 3px;
+}

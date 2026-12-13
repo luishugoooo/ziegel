@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { SourceItem } from '@ziegel/shared';
-  import { matchRanges, referenceAuthors } from '../typst/typst-language';
-  import type { CitationForm } from './apa';
+  import { type CitationForm, matchRanges, referenceAuthors } from '@ziegel/editor/citations';
 
   interface Props {
     mode?: 'typst' | 'markdown';

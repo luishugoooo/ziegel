@@ -7,7 +7,7 @@
   import Input from '../ui/Input.svelte';
   import Select from '../ui/Select.svelte';
   import { cn } from '../ui/utils';
-  import { tokenizeTypst } from './typst-language';
+  import { tokenizeTypst } from '@ziegel/editor/typst';
   import {
     applyTemplatePreset,
     CITATION_STYLE_OPTIONS,

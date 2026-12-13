@@ -1,4 +1,4 @@
-import { noteIdentityHeader } from './note-links';
+import { noteIdentityHeader } from '@ziegel/editor/markdown/syntax';
 
 export function renameLeadingNoteHeading(
   content: string,

@@ -3,23 +3,23 @@
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
-  import { annotationText } from '../notes/comment-references';
-  import { rankFuzzy } from '../../lib/fuzzy-search';
-  import { isMac } from '../../lib/platform';
-  import { workbench } from '../../lib/stores/workbench.svelte';
-  import { highlightIndex } from '../notes/note-highlights';
-  import { byline } from '../notes/note-markdown';
-  import { pdfPageLabel } from '../pdf/pdf-model';
-  import { formatHighlightCitation, formatQuote, noteExcerpts } from '../typst/quote-note';
-  import { formatTypstCodeCitation } from '../typst/typst-markup';
-  import { referenceAuthors } from '../typst/typst-language';
-  import Input from '../ui/Input.svelte';
-  import { formatApaCitation, formatApaGroupItem, pageLocator } from './apa';
+  import { annotationText, byline, highlightIndex } from '@ziegel/editor/markdown';
   import {
+    formatApaCitation,
+    formatApaGroupItem,
     formatMarkdownGroupItem,
     formatMarkdownHighlightCitation,
     formatMarkdownInlineQuote,
-  } from './markdown-citations';
+    pageLocator,
+    rankFuzzy,
+    referenceAuthors,
+  } from '@ziegel/editor/citations';
+  import { isMac } from '@ziegel/editor/core';
+  import { workbench } from '../../lib/stores/workbench.svelte';
+  import { pdfPageLabel } from '../pdf/pdf-model';
+  import { formatHighlightCitation, formatQuote, noteExcerpts } from '../typst/quote-note';
+  import { formatTypstCodeCitation } from '@ziegel/editor/typst';
+  import Input from '../ui/Input.svelte';
 
   interface Props {
     mode?: 'typst' | 'markdown';

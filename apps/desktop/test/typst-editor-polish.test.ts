@@ -14,23 +14,17 @@ import {
   type Transaction,
 } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import type { SourceHighlight, SourceItem } from '@ziegel/shared';
-import { resolveLocatorPage } from '../src/renderer/src/components/citations/apa';
-import {
-  escapeTypst,
-  formatHighlightCitation,
-  formatQuote,
-  noteExcerpts,
-} from '../src/renderer/src/components/typst/quote-note';
+import { matchRanges, resolveLocatorPage } from '@ziegel/editor/citations';
 import {
   applyTypstCitationChoice,
   citationContext,
   citationLocatorAt,
+  formatTypstCodeCitation,
   formatTypstSelection,
+  insertTypstBlock,
   insertTypstLink,
   insertTypstLinkSpec,
   knownReferences,
-  matchRanges,
   type TypstFormatKind,
   toggleTypstFormat,
   toggleTypstLines,
@@ -39,7 +33,14 @@ import {
   typstFormattingKeymap,
   unresolvedReference,
   wrapTypstSelection,
-} from '../src/renderer/src/components/typst/typst-language';
+} from '@ziegel/editor/typst';
+import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+import {
+  escapeTypst,
+  formatHighlightCitation,
+  formatQuote,
+  noteExcerpts,
+} from '../src/renderer/src/components/typst/quote-note';
 import {
   callContext,
   completionRange,
@@ -49,8 +50,6 @@ import {
   renderDocumentation,
   signatureParameterRange,
 } from '../src/renderer/src/components/typst/typst-lsp';
-import { formatTypstCodeCitation } from '../src/renderer/src/components/typst/typst-markup';
-import { insertTypstBlock } from '../src/renderer/src/components/typst/typst-snippets';
 
 function editor(doc: string, anchor = doc.length) {
   return EditorState.create({

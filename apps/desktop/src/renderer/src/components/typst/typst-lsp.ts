@@ -23,6 +23,15 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
+import { matchRanges } from '@ziegel/editor/citations';
+import { isMac } from '@ziegel/editor/core';
+import {
+  citationContext,
+  citationLocatorAt,
+  isTypstOpaque,
+  typstSnippetSource,
+  unresolvedReference,
+} from '@ziegel/editor/typst';
 import { Marked } from 'marked';
 import type {
   TypstCompletionItem,
@@ -30,15 +39,6 @@ import type {
   TypstPosition,
   TypstTextEdit,
 } from '../../../../shared/ipc';
-import { isMac } from '../../lib/platform';
-import {
-  citationContext,
-  citationLocatorAt,
-  isTypstOpaque,
-  matchRanges,
-  unresolvedReference,
-} from './typst-language';
-import { typstSnippetSource } from './typst-snippets';
 
 export function lspPosition(state: EditorState, offset: number): TypstPosition {
   const line = state.doc.lineAt(offset);

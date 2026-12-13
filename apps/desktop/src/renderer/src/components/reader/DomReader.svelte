@@ -9,7 +9,7 @@
   import type { ReaderManifest, ReaderSearchHit, ReaderSectionContent, ReaderTocItem } from '../../../../shared/ipc';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
-  import { formatApaCitation } from '../citations/apa';
+  import { formatApaCitation } from '@ziegel/editor/citations';
   import { colors } from '../pdf/pdf-model';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from './ReaderShell.svelte';
   import { createHighlightController, type ReaderAnchor } from './highlights.svelte';

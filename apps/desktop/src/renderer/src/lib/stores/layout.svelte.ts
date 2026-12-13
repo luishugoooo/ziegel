@@ -1,10 +1,10 @@
+import { isMac } from '@ziegel/editor/core';
 import { sourceAttachment } from '@ziegel/shared';
 import { tick } from 'svelte';
 import type {
   ProjectChangeEvent,
   ProjectSnapshot,
 } from '../../../../shared/ipc';
-import { isMac } from '../platform';
 import { isTypstImageAsset, remapTypstPath } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
 import {

@@ -15,7 +15,7 @@
     Share2,
     X,
   } from 'lucide-svelte';
-  import { formatShortcut } from '../../lib/platform';
+  import { formatShortcut } from '@ziegel/editor/core';
   import {
     type OpenTab,
     type Pane,

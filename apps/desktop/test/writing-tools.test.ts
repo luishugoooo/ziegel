@@ -3,14 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EditorState } from '@codemirror/state';
-import { SettingsStore } from '../src/main/settings-store';
 import {
-  resolveSpellcheckLanguage,
-  SpellcheckService,
-  type SpellcheckSession,
-} from '../src/main/spellcheck-service';
-import {
+  analyzeProse,
   analyzeTypstFile,
+  buildAcademicAllowlist,
   computeTypstWordStats,
   countTypstSelectedWords,
   countWordsInText,
@@ -20,16 +16,16 @@ import {
   formatWordCountLabel,
   formatWordCountTooltip,
   resolveTypstDocumentGraph,
-} from '../src/renderer/src/lib/prose';
-import {
-  analyzeProse,
-  buildAcademicAllowlist,
   type SpellcheckBackend,
-} from '../src/renderer/src/lib/spellcheck';
-import {
   setWritingContext,
   writingExtensions,
-} from '../src/renderer/src/lib/writing-extension';
+} from '@ziegel/editor/writing';
+import { SettingsStore } from '../src/main/settings-store';
+import {
+  resolveSpellcheckLanguage,
+  SpellcheckService,
+  type SpellcheckSession,
+} from '../src/main/spellcheck-service';
 import { makeSource } from './helpers/fixtures';
 
 const tempDirs: string[] = [];

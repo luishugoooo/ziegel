@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { escapeTypstString } from '@ziegel/editor/typst';
 import { TypstService } from '../src/main/typst-service';
 import {
   applyTemplatePreset,
@@ -10,7 +11,6 @@ import {
   CITATION_STYLE_OPTIONS,
   createDefaultTemplateOptions,
   escapeTypstContent,
-  escapeTypstString,
   generateTypstTemplate,
   generateTypstTemplateFiles,
   normalizeTypstFilePath,
