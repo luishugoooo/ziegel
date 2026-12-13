@@ -4,9 +4,11 @@
 
 # How Ziegel compares
 
-Drop a PDF into Ziegel. Type `@` in a note or draft and the paper is already there. Highlight a sentence and you can quote it with the page number attached. As you write, Ziegel builds the bibliography from the papers you cite.
+Most researchers stitch their workflow together from three or four apps: one for PDFs, another for notes, a third for writing and typesetting, plus plugins to keep them in sync. Ziegel brings your whole workspace into one fast desktop app.
 
-The desktop app is free. You can read, write and typeset offline without an account. [Ziegel Sync](/pricing) adds live collaboration and file history.
+Drop in a PDF and it’s ready to cite with `@`. Highlight a sentence and you can embed it into a note, comment on it or quote it in a draft with the page number attached. Your bibliography updates itself as you write, with no plugins to configure and no files to export back and forth.
+
+The desktop app is free forever and works completely offline, with no account required. When you want multi-device sync, live collaboration or file history, [Ziegel Sync](/pricing) is there, and your coauthors can join for free.
 
 ## At a glance
 
@@ -14,24 +16,26 @@ The desktop app is free. You can read, write and typeset offline without an acco
 
 ## Overleaf
 
-Ziegel runs Typst on your computer. Edits show up in the PDF preview as you type, with no server queue or network delay. Even during an outage you can keep writing and export the PDF.
+Overleaf puts your writing behind a browser tab, a remote compile queue and a paywall. Ziegel runs Typst natively on your computer, so the PDF preview updates as you type, completely offline.
 
-You can track the project folder with Git and [import a Zotero library](/docs/zotero) for free. Overleaf Cloud reserves its [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) integrations for premium plans.
+You also get a full reference manager, linked notes, [Zotero import](/docs/zotero) and Git-ready project folders out of the box, for free. On Overleaf Cloud, [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) sync require a paid plan, and you’re still managing your PDFs and notes somewhere else.
 
-Ziegel exports a PDF. If your journal requires LaTeX source files, Typst doesn't meet that requirement yet (we are working on LaTeX support!).
+Ziegel currently exports PDFs from Typst. If a journal requires LaTeX source files, we aren’t there yet (though we’re working on LaTeX support!).
 
 ## Zotero + Word or Google Docs
 
-In a Typst draft, citations are plain text, like `@weber2025[p. 1]`. You can copy a paragraph between drafts in the same project and the reference still works. Ctrl-click it to open the PDF at the cited page.
+Typical word processors introduce a range of issues for academic writing, such as unpredictable layout shifts, complicated page controls and fragile citation links from an external reference manager.
 
-There’s no word processor plugin to install or refresh. Ziegel’s editor works with Typst files, so it won’t preserve tracked changes in a Word document.
+In Ziegel, citations are plain text like `@weber2025[p. 1]`. Move paragraphs freely between drafts without breaking anything, and Ctrl-click any citation (⌘-click on Mac) to jump straight to that highlighted page in the PDF. Typst handles layout, headings and bibliographies automatically, with no word processor plugin to install, refresh or troubleshoot.
 
 ## Zotero + Obsidian
 
-If you like Obsidian’s Markdown files and backlinks, you’ll find both in Ziegel. The difference is what happens to a PDF highlight.
+Obsidian is great for plain Markdown and backlinks, and you get both in Ziegel. What you skip is wiring up Better BibTeX, Zotero plugins and Pandoc. Obsidian also has no way of keeping your annotations in sync once you change them in Zotero.
 
-Drag a passage from the reader into a note. Add a comment there and it’s visible back in the PDF. When you start drafting, [search for that comment](/docs/citations) and insert the quote with its citation. You never have to reimport your annotations.
+In Ziegel, highlights stay live everywhere you use them. Embed a passage from a PDF into a note, edit its comment in either place, and when you’re ready to write, [search for that thought](/docs/citations) and drop the quote straight into your Typst draft with its citation. No re-importing, no plugin upkeep and no leaving the app to typeset your paper.
 
 ## Typst in VS Code
 
-The [citation syntax](https://typst.app/docs/reference/model/bibliography/) is the same. In Ziegel, the library is part of the editor. Follow a reference in the [citation graph](/docs/citation-graph), add the paper to your project and cite it in the next sentence. Ziegel keeps the bibliography file up to date for you.
+VS Code is a great code editor, not a research workspace. Writing papers there still means using an external reference manager, maintaining `.bib` files and switching apps whenever you want to read or annotate a PDF.
+
+Ziegel gives you the same fast Typst experience and clean `.typ` files, connected directly to your library and notes. Follow a lead in the [citation graph](/docs/citation-graph), add the paper to your project and cite it in your next sentence, while Ziegel keeps your bibliography up to date.

@@ -1,23 +1,23 @@
 # Writing in Typst
 
-Typst turns a plain-text draft into a typeset PDF. Ziegel includes the editor, preview and bibliography, so you can start writing without setting up a separate compiler.
+Typst turns a plain-text draft into a typeset PDF. Because Ziegel bundles the editor, live preview and bibliography, you can start writing right away with nothing extra to install.
 
-## Start with a template
+## Start from a template
 
-In *Typst*, choose *+ → From template…*. Pick a preset, enter your title and click *Create template*. For a guided example, [start your first essay with a Typst template](/docs/templates).
+In *Typst*, choose *+ → From template…*, pick a preset, enter your title and click *Create template*. For a step-by-step walkthrough, see [starting your first essay with a Typst template](/docs/templates).
 
-## Write with the page in view
+## Write with the page beside you
 
-Click *Preview* to open the PDF beside your draft. Try typing `= Introduction` on a line of its own. Add another equals sign for a subsection.
+Click *Preview* to open the live PDF next to your draft. Type `= Introduction` on its own line for a heading, and add another `=` for a subsection. The preview updates as you write.
 
-Type `@` to cite a paper or use [Cite from note](/docs/citations) to quote a passage. Ziegel keeps the project bibliography up to date from *Sources*. If an author’s name is wrong, correct it there.
+Type `@` to cite any paper in your project, or use [Cite from note](/docs/citations) to quote a highlighted passage. Ziegel keeps your bibliography in sync with *Sources*, so if an author’s name needs fixing, correct it once there.
 
-## Format text and insert a table
+## Format text and add tables
 
-Select text and click *Bold* or *Italic*. Click the same button again to remove the formatting. To make a list, select several lines and choose *Bulleted list* or *Numbered list*. In narrow panes, look under *More formatting and inserts* (…).
+Select text and click *Bold* or *Italic* (click again to clear it). To make a list, select several lines and choose *Bulleted list* or *Numbered list*. In narrower panes, you’ll find these under *More formatting and inserts* (…).
 
-Click *Insert table* to start a two-column table. Type the first column heading, then press `Tab` to move through the remaining fields. Use `Shift+Tab` to go back.
+Click *Insert table* to start a two-column table. Type the first heading, press `Tab` to move through the remaining cells, and use `Shift+Tab` to move back.
 
-## Export the paper
+## Export your paper
 
-Click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in the project as a `.typ` file.
+When you’re ready to share or submit, click *Export PDF* in the preview toolbar and choose where to save it. Your editable draft stays in your project as a `.typ` file.

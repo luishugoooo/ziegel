@@ -1,17 +1,17 @@
 # Import from Zotero
 
-Start with the collection for your current paper. You can try Ziegel with the PDFs you’ve already marked up and leave your Zotero library in place.
+You don’t have to move your whole library at once. Start with the collection for your current paper: Ziegel copies it over with your PDFs and markup while leaving Zotero untouched.
 
-## Choose a collection
+## Pick a collection
 
-In *Sources*, choose *+ → Import from Zotero…*. Select your local Zotero profile and the collections you want to bring over.
+In *Sources*, choose *+ → Import from Zotero…*, then select your local Zotero profile and the collections you want to import.
 
-If Ziegel can’t find the library, click *Choose Zotero folder…* and select the folder containing `zotero.sqlite`.
+If Ziegel can’t find your library automatically, click *Choose Zotero folder…* and select the folder containing `zotero.sqlite`.
 
-## Bring your annotations
+## Keep your annotations
 
-Keep *Attachments* and *Highlights & ink* checked. Select *Notes* to bring your written notes into the project as well.
+Leave *Attachments* and *Highlights & ink* checked, and check *Notes* if you want your written notes in the project too.
 
-If you store linked files outside Zotero, use *Set linked files folder…* to point Ziegel to them. Check the import summary for any files it couldn’t copy.
+If you store linked files outside Zotero, use *Set linked files folder…* so Ziegel knows where to find them, and check the import summary afterward for any files that couldn’t be copied.
 
-The import is a one-time copy. Later edits in Zotero stay in Zotero.
+The import is a one-time copy, so later edits in Zotero stay in Zotero.

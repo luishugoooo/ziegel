@@ -1,17 +1,17 @@
 # Project search
 
-Press *Ctrl+Shift+P* (⌘⇧P on Mac) and type a few words. You can open a paper at the matching passage, jump into a note or run a command.
+Press *Ctrl+Shift+P* (⌘⇧P on Mac) and type a few words to jump to a passage in a paper, open a note or run a command from one place.
 
-## Find a table you remember
+## Find a table or section
 
-Suppose you remember a table of travel times, but you’ve forgotten the paper. Try `cap: travel time` to look in captions. Select a result to open the PDF there.
+If you remember a table of travel times but not which paper it came from, type `cap: travel time` to search only captions, then select a result to open the PDF at that spot.
 
-Use `abs:` for abstracts, `body:` for the main text, `ref:` for references and `note:` for notes. You can also click these filters at the bottom of the search window.
+You can also narrow results with `abs:` for abstracts, `body:` for main text, `ref:` for references and `note:` for notes, or click those filters along the bottom of the search window.
 
-## When the wording escapes you
+## Search by meaning
 
-On supported computers, open *Settings → General* and install *Semantic search*. The *Related in PDFs* results can turn up passages that use different words for the same idea.
+When you don’t remember the exact wording, open *Settings → General* on supported computers and install *Semantic search*. The *Related in PDFs* results find passages that describe the same idea using different words.
 
-## Jump straight to a file
+## Jump to a file or command
 
-Press *Ctrl+P* (⌘P on Mac) to search by name. For commands, open project search and start with `>`. Try `>Open citation graph`.
+Press *Ctrl+P* (⌘P on Mac) to open any file by name. To run a command from project search, start with `>`, such as `>Open citation graph`.

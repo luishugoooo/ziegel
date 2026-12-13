@@ -1,21 +1,21 @@
 # Highlights & annotations
 
-The passengers said they would have flown. Did airline bookings actually fall? Click the highlight and choose *Comment* to save that question beside the result. You can leave it there until you’re ready to write.
+The passengers said they would have flown, but did airline bookings actually drop? Click your highlight and choose *Comment* to save that question beside the result until you’re ready to write.
 
 [![A PDF highlight with the comment “Can we check this against airline bookings?” and a link to the note that uses it.](/docs/annotation.png)](/docs/annotation.png)
 
-## Put the passage in a note
+## Embed a passage in a note
 
-Choose *Add to note…* on the highlight, or drag the copy icon into a note in [split view](/docs/workspace). Change the comment or color in either place and you’ll see the change everywhere you’ve used the passage.
+Choose *Add to note…* on the highlight, or drag its copy icon into a note in [split view](/docs/workspace). Comments and highlight colors stay linked: edit them in the PDF or in any note and the change appears everywhere that passage is embedded.
 
-Write anything specific to your argument in the paragraph below the highlight. That text stays in this note.
+Anything you write in the paragraph below the highlight belongs only to that note, so you can build different arguments around the same quote.
 
 ## Leave yourself a lead
 
-Type `[[` in the comment to link a note. The passage appears in that note’s backlinks. Type `@` to cite a paper you want to check against this one.
+Type `[[` inside a comment to link another note, and the passage will appear in that note’s backlinks too. Type `@` to cite a paper you want to compare against this one later.
 
 ## Find it again
 
-Open *Side panel → Annotations* in the reader to search your highlights or filter by color. Click a highlight and expand *Used in* to jump to the spot where you quoted it in a note.
+Open *Side panel → Annotations* in the reader to search your highlights or filter by color. Click any highlight and expand *Used in* to jump to the notes where it’s embedded.
 
-For a figure or table that Ziegel recognizes, open its preview and choose *Add to note…*. You get the image, its caption and a page link.
+When Ziegel recognizes a figure or table, open its preview and choose *Add to note…* to embed the image, its caption and a page link.

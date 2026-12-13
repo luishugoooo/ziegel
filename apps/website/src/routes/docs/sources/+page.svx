@@ -1,45 +1,45 @@
 # Adding sources
 
-Open *Sources* and click *+*. What you choose next depends on what you have.
+Open *Sources* and click *+*. What you pick next depends on what you’re starting with.
 
-## A file
+## A file on your computer
 
-Choose *Import files…* for PDFs, EPUBs or saved web pages. Ziegel can read bibliographic details from a PDF on your computer. Check the authors, title and year before you cite it.
+Choose *Import files…* to add PDFs, EPUBs or saved web pages. Ziegel reads bibliographic details from a PDF offline, though it’s still worth checking the authors, title and year before you cite it.
 
-## A reference
+## A DOI, link or citation
 
-Choose *Add by identifier…*. Paste a DOI, arXiv ID, ISBN, URL or even a formatted citation. Click *Look up*, check the match and choose *Add source*. If you get the PDF later, open the source details and choose *Attach files…*.
+Choose *Add by identifier…* and paste a DOI, arXiv ID, ISBN, URL or formatted citation. Click *Look up*, confirm the match and choose *Add source*. If you get the PDF later, open the source details and use *Attach files…*.
 
-## Several files for one reference
+## Several files under one source
 
-To keep a paper and its appendix together, drop both files onto the same source or choose *Attach files…* in its details. They share one citation key. The first file is primary and opens when you follow a citation.
+To keep a paper and its appendix together, drop both files onto the same source (or use *Attach files…* in its details) so they share one citation key. The first file is primary and opens whenever you follow a citation.
 
-Use the menu beside a file to choose *Set as primary*, *Open in split pane* or *Copy attachment link*. You can also switch files from the reader toolbar. Each file keeps its own reading position and highlights.
+From the menu beside any file, you can choose *Set as primary*, *Open in split pane* or *Copy attachment link*, or switch files from the reader toolbar. Each file keeps its own reading position and highlights.
 
-A highlight link opens the original file even after you change the primary. If you detach that file, you can restore those links by attaching the exact same file again.
+Highlight links always open the original file, even if you later change which file is primary. If you detach a file by mistake, attaching the exact same file again restores those links.
 
-## A whole reading list
+## An existing reading list
 
-Choose *Import BibTeX / RIS / JSON…* to bring in a bibliography. If the papers are already in [Zotero](/docs/zotero), you can bring their files and annotations along too.
+Choose *Import BibTeX / RIS / JSON…* to import a bibliography, or [import from Zotero](/docs/zotero) to bring your files and annotations along too.
 
-Use *New collection…* to group papers by topic. The same paper can sit in several collections. Choose *Open library table* to see all your sources at once.
+To group papers by topic, click *New collection…*. A single paper can live in as many collections as you like. To see all your sources at once, choose *Open library table*.
 
-## Organize several sources at once
+## Work with several sources at once
 
-In the library table, click a row to select it or double-click to open it. Shift-click selects a range. Ctrl-click (⌘-click on Mac) adds or removes individual rows. With the table focused, Ctrl+A (⌘A on Mac) selects all matching sources, including rows below the fold. Escape clears the selection.
+In the library table, click a row to select it or double-click to open it. Shift-click selects a range, Ctrl-click (⌘-click on Mac) toggles individual rows, and Ctrl+A (⌘A on Mac) selects every matching source, including rows below the fold. Press Escape to clear the selection.
 
-Open the selection count to add or remove tags, change collection membership, mark sources as read or unread, [cite or export](/docs/citations), or delete the selection. Removing sources from a collection leaves them in the project. Deleting them also removes their highlights and any files used only by those sources.
+Click the selection count to add or remove tags, update collections, mark sources as read or unread, [cite or export](/docs/citations), or delete them. Removing a source from a collection keeps it in the project, while deleting it removes its highlights and any files only used by that source.
 
-Use *Choose columns* to show fields such as tags, venue and citation key. Click a heading to sort, or drag its right edge to resize. Ziegel remembers these settings for this project on this device.
+Use *Choose columns* to show fields like tags, venue or citation key. Click a column heading to sort, or drag its right edge to resize. Ziegel remembers your table layout per project on each device.
 
 ## Save a smart collection
 
-Open *Filters*, choose *Add rule* and pick a field. For a reading queue, choose *Match all* and add rules for *Read status* set to *Unread* and *Attachment* set to *PDF*. Choose *Match any* when one matching rule is enough. Search terms and the collection selector narrow the results in either mode.
+Open *Filters*, click *Add rule* and pick a field. To build a reading queue, for instance, choose *Match all* and add rules for *Read status* set to *Unread* and *Attachment* set to *PDF*. Switch to *Match any* when a single matching rule is enough; search terms and the collection selector narrow the list either way.
 
-Enter a name and choose *Save smart collection*. Open it from the Sources sidebar to see the current matches. Read status follows each collaborator individually. To change the rules or rename the collection, click its name in the library toolbar. Deleting a smart collection keeps all its sources.
+Give it a name and click *Save smart collection* to add it to the Sources sidebar, where it updates automatically. Read status stays personal to each collaborator. Click the smart collection’s name in the library toolbar to rename it or change its rules; deleting one leaves all its sources untouched.
 
 ## Edit tags and metadata
 
-Use *Manage tags* in the library toolbar to rename a tag across the project. Enter an existing name to merge the two tags. *Remove everywhere* removes the tag from every source.
+Click *Manage tags* in the library toolbar to rename a tag across the project, merge it into an existing tag by typing that name, or remove it with *Remove everywhere*.
 
-Choose *Edit metadata* on a row to change the source type. The form shows relevant fields first, such as a software version or patent number. *More fields* reveals the remaining details. Separate contributors with semicolons and tags with commas. Enter full dates as `YYYY-MM-DD`.
+To change a source’s type or edit its fields, choose *Edit metadata* on its row. Ziegel shows the most relevant fields first (such as a software version or patent number) and puts the rest under *More fields*. Separate contributors with semicolons, tags with commas, and enter full dates as `YYYY-MM-DD`.

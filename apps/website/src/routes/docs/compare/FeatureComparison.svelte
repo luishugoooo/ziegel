@@ -8,13 +8,15 @@
   ];
   const features = [
     ['Reference manager', 'Built-in', 'External', 'Zotero', 'Zotero', 'External'],
-    ['PDF annotations', 'Built-in', 'External', 'Zotero', 'Zotero', 'Extension'],
-    ['Linked Markdown notes', true, false, false, true, true],
-    ['Cite from highlights', true, false, 'Zotero', 'Plugin', 'Manual'],
+    ['PDF annotations', 'Built-in', false, 'Zotero', 'Zotero', 'Extension'],
+    ['Linked Markdown notes', true, false, false, true, 'Extension'],
+    ['Cite from highlights', true, false, 'Plugin', 'Plugin', 'Manual'],
+    ['Citation graph', 'Built-in', false, 'Plugin', 'Plugin', false],
     ['Typesetting', 'Typst', 'LaTeX', 'Word', 'Plugin', 'Typst'],
-    ['Offline writing', true, 'Local copy', 'Desktop', true, true],
+    ['Instant local preview', true, 'Cloud', true, 'Plugin', 'Extension'],
+    ['Offline writing', true, false, 'Desktop', true, true],
     ['Live collaboration', 'Sync', true, 'OneDrive', 'Plugin', 'Live Share'],
-    ['Git version control', 'Local files', 'Premium', false, 'Plugin', 'Built-in'],
+    ['Git version control', 'Local files', 'Paid', false, 'Plugin', 'Built-in'],
   ] as const;
 
   let availableWidth = $state(0);

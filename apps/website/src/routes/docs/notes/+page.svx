@@ -1,19 +1,19 @@
 # Linked notes
 
-One note can hold the evidence for a whole argument. Give it a question for a title, then collect passages from as many papers as you need.
+A single note can hold the evidence for a whole argument. Title it with a question you’re trying to answer, then collect passages from as many papers as you need.
 
-## Bring in another paper
+## Embed passages from your reading
 
-On a blank line in a Markdown note, choose *Insert highlight*. Search by author, title, passage or comment. Press *Enter* to bring in the passage with a link to its page.
+On a blank line in a Markdown note, choose *Insert highlight* and search by author, title, passage or comment. Press *Enter* to embed the passage with a link back to its page.
 
-Try the same thing halfway through a sentence. This time *Enter* inserts just the page citation.
+Do the same thing mid-sentence and *Enter* inserts only the page citation instead.
 
-## Connect two ideas
+## Connect your ideas
 
-Type `[[` and choose another note. Follow the link to that note and look in its backlinks to get back to where you started. Links from [highlight comments](/docs/highlights) show up here too.
+Type `[[` to link to another note. Open that note and check its backlinks whenever you want to retrace how two ideas connect. Links from [highlight comments](/docs/highlights) appear there too.
 
-## Make a reading summary
+## Summarize a single paper
 
-For a paper you want to cover on its own, choose *Create note from source…* in the reader. You can include the citation and all current highlights.
+When a paper deserves its own note, choose *Create note from source…* in the reader to start with its citation and all your current highlights in place.
 
-The comments stay in sync as you edit them. You decide which later highlights to add.
+Your comments stay in sync whenever you edit them, and you choose which new highlights to add later.

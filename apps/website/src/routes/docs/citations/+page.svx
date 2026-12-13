@@ -1,27 +1,27 @@
 # Citations & quotes
 
-Type `@` in a note or Typst draft and search by author or title. Pick a source to cite the whole work.
+Type `@` in any note or Typst draft, search by author or title, and pick a source to cite the whole work.
 
-## Cite a particular page
+## Cite a specific page
 
-In Typst, choose *Cite from note* or press *Ctrl+Shift+H* (⌘⇧H on Mac). Search for a few words from your highlight or comment.
+In a Typst draft, choose *Cite from note* or press *Ctrl+Shift+H* (⌘⇧H on Mac) and search for a few words from your highlight or comment.
 
-Press *Enter* for a page citation. In our [night train example](/docs), Ziegel inserts `@weber2025[p. 1]` and Typst formats it in the style you chose.
+Press *Enter* to insert a page citation. In our [night train example](/docs), Ziegel inserts `@weber2025[p. 1]` and lets Typst format it in your chosen style.
 
 [![A Typst draft with the Weber page citation after the sentence about passengers and the bibliography set to APA.](/docs/cite.png)](/docs/cite.png)
 
-Ctrl-click the citation (⌘-click on Mac) to open the cited page in the PDF.
+Ctrl-click any citation (⌘-click on Mac) to open the cited page in the PDF.
 
-## Quote the exact words
+## Quote the exact wording
 
-With the passage selected in the picker, choose *Inline quote* to insert the wording and its citation together. To reuse your own writing instead, switch to *Notes* and choose an excerpt.
+With a passage selected in the picker, choose *Inline quote* to insert the exact words alongside the citation. To reuse your own writing instead, switch to *Notes* and pick an excerpt.
 
-Writing elsewhere? Click a highlight in the reader and choose *Copy APA citation* to put an in-text citation like _Weber (2025, p. 1)_ on the clipboard.
+If you’re writing outside Ziegel, click any highlight in the reader and choose *Copy APA citation* to copy a formatted in-text citation like *Weber (2025, p. 1)* to your clipboard.
 
-## Copy a citation or export a bibliography
+## Copy citations or export a bibliography
 
-Choose *Cite or export* in the library toolbar. You can use the selection, the filtered results or the whole project. For a single source, you can also right-click it in the Sources sidebar.
+Click *Cite or export* in the library toolbar to work from your selection, your filtered view or the whole project. For a single source, you can also right-click it in the Sources sidebar.
 
-Pick APA 7, MLA 9, Chicago 18 author-date or IEEE. All four styles work offline. *Copy citation* combines the selected sources into one in-text citation. *Copy bibliography* formats a list of references. The clipboard includes rich text and plain text by default. Choose *Plain text only* to omit formatting.
+Choose APA 7, MLA 9, Chicago 18 author-date or IEEE; all four styles work offline. *Copy citation* combines your selected sources into one in-text citation, while *Copy bibliography* formats a reference list. Both copy rich text and plain text by default, or you can check *Plain text only* to omit formatting.
 
-To move references to another app, choose BibTeX, RIS or CSL-JSON and click *Export file…*. This saves the bibliographic records without attachments or highlights.
+To move references into another app, pick BibTeX, RIS or CSL-JSON and click *Export file…*. That exports the bibliographic records on their own, without attachments or highlights.
