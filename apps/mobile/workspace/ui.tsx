@@ -70,11 +70,16 @@ export function Dialog({
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const modal = ref.current;
-    modal?.showModal();
-    return () => modal?.close();
+    if (!modal) return;
+    modal.showModal();
+    const field = modal.querySelector<HTMLElement>(
+      'form input:not([type=hidden]):not([disabled]):not([readonly]), form textarea:not([disabled]):not([readonly])',
+    );
+    (field ?? modal).focus({ preventScroll: true });
+    return () => modal.close();
   }, []);
   return (
-    <dialog ref={ref} onCancel={close}>
+    <dialog ref={ref} tabIndex={-1} onCancel={close}>
       <header>
         <strong>{title}</strong>
         <Tool label="Close" icon={X} onClick={close} />

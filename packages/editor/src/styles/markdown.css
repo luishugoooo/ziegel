@@ -445,12 +445,13 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 .cm-editor.ziegel-markdown .note-task-checkbox {
   appearance: none;
   -webkit-appearance: none;
-  display: inline-grid;
-  place-content: center;
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
   width: 14px;
   height: 14px;
   margin-right: 4px;
-  vertical-align: -2px;
+  vertical-align: -0.2em;
   border: 1.25px solid var(--input);
   border-radius: 3px;
   background: var(--background);
@@ -468,6 +469,9 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 .cm-editor.ziegel-markdown .note-task-checkbox:checked::after {
   content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 8px;
   height: 5px;
   border-left: 1.75px solid var(--primary-foreground);
@@ -629,6 +633,8 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   border-right: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+  word-break: normal;
+  overflow-wrap: normal;
   cursor: text;
   transition: background-color 100ms var(--ziegel-ease-snappy);
 }
@@ -665,7 +671,8 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 .cm-editor.ziegel-markdown .note-table-cell-view {
   min-height: 1.5em;
   white-space: pre-wrap;
-  word-break: break-word;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 .cm-editor.ziegel-markdown .note-table-cell-view[hidden] {
   display: none;

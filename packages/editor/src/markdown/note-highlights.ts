@@ -256,6 +256,27 @@ export class HighlightCardWidget extends WidgetType {
     summary.setAttribute('aria-label', 'Highlight options');
     const menu = document.createElement('div');
     options.append(summary, menu);
+    const closeMenu = (event: Event) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape') return;
+      } else if (
+        event.target instanceof Node &&
+        options.contains(event.target)
+      ) {
+        return;
+      }
+      options.open = false;
+    };
+    const syncMenuDismiss = () => {
+      if (options.open) {
+        window.addEventListener('pointerdown', closeMenu, true);
+        window.addEventListener('keydown', closeMenu, true);
+      } else {
+        window.removeEventListener('pointerdown', closeMenu, true);
+        window.removeEventListener('keydown', closeMenu, true);
+      }
+    };
+    options.addEventListener('toggle', syncMenuDismiss);
 
     let widget: HighlightCardWidget = this;
     const getContext = () => view.state.field(noteContext);
@@ -476,6 +497,8 @@ export class HighlightCardWidget extends WidgetType {
     observer?.observe(dom);
     const card: HighlightCard = {
       destroy() {
+        options.open = false;
+        syncMenuDismiss();
         observer?.disconnect();
         session.destroy();
       },

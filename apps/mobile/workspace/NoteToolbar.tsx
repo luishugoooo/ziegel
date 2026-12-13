@@ -41,6 +41,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { device } from './bridge';
 import type { Project } from './project';
 import { Tool } from './ui';
@@ -79,7 +80,6 @@ export function NoteToolbar({
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!active) return;
-    if (panel) search.current?.focus({ preventScroll: true });
     function close() {
       dismiss();
       setPanel(undefined);
@@ -99,12 +99,16 @@ export function NoteToolbar({
       window.removeEventListener('keydown', back, true);
       window.removeEventListener('ziegel-back', back, true);
     };
-  }, [active, panel, view, dismiss]);
+  }, [active, view, dismiss]);
 
   function toggle(next?: Panel) {
+    const opening = next && next !== active ? next : undefined;
     dismiss();
-    setPanel(next === active ? undefined : next);
-    setQuery('');
+    flushSync(() => {
+      setPanel(opening);
+      setQuery('');
+    });
+    if (opening) search.current?.focus({ preventScroll: true });
   }
   function run(command: (view: EditorView) => boolean) {
     toggle();
@@ -186,7 +190,7 @@ export function NoteToolbar({
           >
             <span>
               {note.title}
-              <small>{detail}</small>
+              {detail && <small>{detail}</small>}
             </span>
           </button>
         ));

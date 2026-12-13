@@ -88,8 +88,8 @@ button {
   touch-action: manipulation;
   flex-shrink: 0;
 }
-button:active,
-button[aria-pressed="true"] {
+button:not(.hl-dot):active,
+button:not(.hl-dot)[aria-pressed="true"] {
   background: var(--accent);
   color: var(--primary);
 }
@@ -171,13 +171,13 @@ footer {
   overflow: auto;
 }
 dialog header {
-  padding-left: 20px;
+  padding: 6px 8px 6px 20px;
 }
-.home header {
+.home > header {
   padding: 0 0 6px;
   margin-top: 30px;
 }
-.home small {
+.home > small {
   padding: 10px;
 }
 h1 {
@@ -198,6 +198,9 @@ dialog {
   padding: 0;
   border-radius: 14px;
   box-shadow: var(--ziegel-shadow-dialog);
+}
+dialog:focus {
+  outline: none;
 }
 dialog::backdrop {
   background: #21150e55;
@@ -251,6 +254,10 @@ aside.side {
 .tabs button:not(.tool) {
   flex: 1;
   font-weight: 550;
+}
+.tool-spacer {
+  width: 44px;
+  flex-shrink: 0;
 }
 .library input,
 .library select {
@@ -474,8 +481,9 @@ aside.side {
 .note-editor .cm-editor.note-source-mode .cm-scroller {
   font-size: 16px;
 }
-.note-editor .note-task-checkbox {
+.note-editor .cm-editor.ziegel-markdown .note-task-checkbox {
   padding: 0;
+  vertical-align: -0.24em;
 }
 .note-editor .note-highlight-card {
   padding-inline-end: 36px;
@@ -502,6 +510,7 @@ aside.side {
 .note-editor .hl-dot {
   width: 26px;
   height: 26px;
+  background: var(--dot);
 }
 .note-picker {
   display: flex;
@@ -547,6 +556,7 @@ aside.side {
     position: absolute;
     inset: 0 0 0 auto;
     width: min(460px, 90%);
+    border-left: 1px solid var(--border);
     box-shadow: var(--ziegel-shadow-dialog);
     z-index: 2;
   }
@@ -559,7 +569,8 @@ aside.side {
   header {
     gap: 0;
   }
-  .tool {
+  .tool,
+  .tool-spacer {
     max-width: 42px;
   }
 }

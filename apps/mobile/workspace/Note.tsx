@@ -15,7 +15,10 @@ import {
   refreshNotes,
   revealNoteHighlight,
 } from '@ziegel/editor/markdown';
-import { createNoteLinkIndex } from '@ziegel/editor/markdown/syntax';
+import {
+  createNoteLinkIndex,
+  noteTitleKey,
+} from '@ziegel/editor/markdown/syntax';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import { Eye, FileCode2, X } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -69,14 +72,48 @@ export function Note({
   const projection = project.projection;
   const entry = project.noteEntries.find((e) => e.docId === id);
   const writable = project.writable && !!entry;
+  const noteCollections = projection?.project.noteCollections;
   const summaries = project.noteSummaries;
-  const links = useMemo(
-    () => ({
+  const links = useMemo(() => {
+    const collections = new Map(
+      (noteCollections ?? []).map(({ id, name }) => [id, name]),
+    );
+    const counts = new Map<string, number>();
+    for (const { title } of summaries) {
+      const key = noteTitleKey(title);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const collator = new Intl.Collator(undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    const generated =
+      /^notes\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.md$/i;
+    return {
       noteLinks: createNoteLinkIndex(summaries),
-      noteOptions: summaries.map((note) => ({ note, detail: note.path })),
-    }),
-    [summaries],
-  );
+      noteOptions: summaries
+        .map((note) => {
+          const grouping = note.collectionIds
+            .map((cid) => collections.get(cid))
+            .filter(Boolean)
+            .join(', ');
+          const duplicate = (counts.get(noteTitleKey(note.title)) ?? 0) > 1;
+          const readablePath = generated.test(note.path) ? '' : note.path;
+          const detail =
+            duplicate || (!grouping && readablePath)
+              ? [grouping, readablePath || note.path]
+                  .filter(Boolean)
+                  .join(' · ')
+              : grouping;
+          return { note, detail };
+        })
+        .sort(
+          (left, right) =>
+            collator.compare(left.note.title, right.note.title) ||
+            collator.compare(left.note.path, right.note.path),
+        ),
+    };
+  }, [summaries, noteCollections]);
   const images = project.noteImages;
   const loadImage = useMemo(() => {
     const abort = new AbortController();

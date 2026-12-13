@@ -480,7 +480,9 @@ export function Workspace({
               </button>
               {p.writable && data && (
                 <>
-                  {!notes && (
+                  {notes ? (
+                    <span className="tool-spacer" aria-hidden="true" />
+                  ) : (
                     <Tool
                       label="New collection"
                       icon={FolderPlus}
