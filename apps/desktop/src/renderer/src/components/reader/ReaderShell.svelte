@@ -7,7 +7,7 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import {readerId} from '../../lib/workspace-layout';
-  import { sourceAttachments, attachmentName,canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
+  import { sourceAttachments, attachmentMenuLabel,canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, BookPlus, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
   import { type Snippet, tick, untrack } from 'svelte';
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
@@ -201,14 +201,15 @@
     <button type="button" class={readerIcon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
     {#if source.additionalAttachments?.length && source.attachment}
       {@const currentFile = source.attachment}
+      {@const originalSource = workbench.project.sourcesById.get(sourceId) ?? source}
       <DropdownMenu label="Switch attachment" class="h-6 w-auto max-w-32 px-1 text-xs"
-        items={sourceAttachments(workbench.project.sourcesById.get(sourceId) ?? source).map(file => ({
-          label: attachmentName(file),
+        items={sourceAttachments(originalSource).map(file => ({
+          label: attachmentMenuLabel(originalSource, file),
           icon: file.sha256 === attachmentSha ? Check : undefined,
           action: () => workbench.layout.openTab({ kind: 'reader', sourceId, attachmentSha256: file.sha256 }),
         }))}>
         {#snippet trigger()}
-          <span class="truncate">{attachmentName(currentFile)}</span><ChevronDown class="shrink-0" size={12} />
+          <span class="truncate">{attachmentMenuLabel(originalSource, currentFile)}</span><ChevronDown class="shrink-0" size={12} />
         {/snippet}
       </DropdownMenu>
     {/if}

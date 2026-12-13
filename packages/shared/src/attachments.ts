@@ -337,6 +337,25 @@ export function attachmentName(file: SourceAttachment) {
   return file.name ?? file.path.slice('sources/'.length);
 }
 
+export function secondaryAttachmentName(
+  source: AttachmentSet,
+  file: SourceAttachment,
+) {
+  return source.attachment?.sha256 === file.sha256
+    ? undefined
+    : attachmentName(file);
+}
+
+export function attachmentMenuLabel(
+  source: AttachmentSet,
+  file: SourceAttachment,
+) {
+  return (
+    secondaryAttachmentName(source, file) ??
+    `Primary ${attachmentLabel(file.kind)}`
+  );
+}
+
 export function setSourceAttachments(
   source: AttachmentSet,
   files: SourceAttachment[],

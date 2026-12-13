@@ -53,6 +53,7 @@ import {
   parseMarkdownTable,
   renderInlineNote,
   replaceMarkdownArrows,
+  sourcePageLabel,
 } from '../src/renderer/src/components/notes/note-markdown';
 import { renderNoteMath } from '../src/renderer/src/components/notes/note-math';
 import {
@@ -96,6 +97,47 @@ const sampleSources: SourceItem[] = [
     updatedAt: '2026-01-01T00:00:00Z',
   },
 ];
+
+it('names only secondary attachments in page and highlight references', () => {
+  const item = sampleSources[0];
+  if (!item) throw new Error('Missing fixture source');
+  const highlight = item.highlights[0];
+  if (!highlight) throw new Error('Missing fixture highlight');
+  const primary = {
+    kind: 'pdf' as const,
+    sha256: highlight.attachmentSha256,
+    path: 'sources/main.pdf',
+    name: 'Paper.pdf',
+  };
+  const extra = {
+    kind: 'pdf' as const,
+    sha256: 'b'.repeat(64),
+    path: 'sources/appendix.pdf',
+  };
+  const source = {
+    ...item,
+    attachment: primary,
+    additionalAttachments: [extra],
+  };
+  const labels = new Map([[primary.sha256, ['ii']]]);
+  expect(sourcePageLabel(1, labels, source, highlight)).toBe(
+    'Smith 2021, p. ii',
+  );
+  expect(
+    sourcePageLabel(undefined, labels, source, undefined, primary.sha256),
+  ).toBe('Smith 2021');
+  expect(sourcePageLabel(3, labels, source, undefined, extra.sha256)).toBe(
+    'Smith 2021, appendix.pdf, PDF page 3',
+  );
+  const switched = {
+    ...item,
+    attachment: extra,
+    additionalAttachments: [primary],
+  };
+  expect(sourcePageLabel(1, labels, switched, highlight)).toBe(
+    'Smith 2021, Paper.pdf, p. ii',
+  );
+});
 
 function createNoteState(doc: string, cursor = 0, livePreview = true) {
   let state = EditorState.create({

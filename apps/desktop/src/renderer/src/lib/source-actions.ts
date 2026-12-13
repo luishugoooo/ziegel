@@ -1,6 +1,6 @@
 import {
   attachmentLabel,
-  attachmentName,
+  attachmentMenuLabel,
   type SourceItem,
   sourceAttachments,
 } from '@ziegel/shared';
@@ -32,7 +32,7 @@ export function sourceContextActions(
           : 'Open attachment',
       children: source.additionalAttachments?.length
         ? sourceAttachments(source).map((file) => ({
-            label: attachmentName(file),
+            label: attachmentMenuLabel(source, file),
             action: () =>
               layout.openTab({
                 kind: 'reader',

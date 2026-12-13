@@ -1,11 +1,11 @@
 import {
-  attachmentName,
   authorSortKey,
   formatAuthorName,
   type NoteLinkReference,
   parseZiegelUrl,
   type SourceHighlight,
   type SourceItem,
+  secondaryAttachmentName,
   sourceAttachment,
 } from '@ziegel/shared';
 import { Marked } from 'marked';
@@ -168,16 +168,17 @@ export function sourcePageLabel(
       ? pageLabels?.get(attachment.sha256)
       : undefined;
   const fileLabel =
-    attachment && source?.additionalAttachments?.length
-      ? attachmentName(attachment)
+    attachment && source
+      ? secondaryAttachmentName(source, attachment)
       : undefined;
   const location =
     page === undefined
-      ? (!highlight && fileLabel) ||
-        highlight?.section ||
-        (highlight?.anchor.kind === 'epub'
-          ? `Chapter ${highlight.anchor.sectionIndex + 1}`
-          : 'Highlight')
+      ? !highlight && attachment && hash
+        ? ''
+        : highlight?.section ||
+          (highlight?.anchor.kind === 'epub'
+            ? `Chapter ${highlight.anchor.sectionIndex + 1}`
+            : 'Highlight')
       : labels?.[page - 1]?.trim()
         ? `p. ${pdfPageLabel(page, labels)}`
         : `PDF page ${page}`;
@@ -186,9 +187,7 @@ export function sourcePageLabel(
   const reference = [authorSortKey(name) || source.title, source.year]
     .filter(Boolean)
     .join(' ');
-  return [reference, fileLabel !== location ? fileLabel : undefined, location]
-    .filter(Boolean)
-    .join(', ');
+  return [reference, fileLabel, location].filter(Boolean).join(', ');
 }
 
 const escapeHtml = (value: string) =>

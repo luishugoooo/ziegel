@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {attachmentName,sourceAttachment} from '@ziegel/shared';
+  import {secondaryAttachmentName,sourceAttachment} from '@ziegel/shared';
   import { ContextMenu } from 'bits-ui';
   import {
     BookOpen,
@@ -72,7 +72,8 @@
     if ('sourceId' in tab) {
       const source = workbench.project.sourcesById.get(tab.sourceId);
       const file = source && sourceAttachment(source, tab.attachmentSha256);
-      if (tab.kind === 'reader' && file && source?.additionalAttachments?.length) return { dir: '', text: attachmentName(file) };
+      const name = source && file && secondaryAttachmentName(source, file);
+      if (tab.kind === 'reader' && name) return { dir: '', text: name };
       return {
         dir: '',
         text:

@@ -1,5 +1,5 @@
 import {
-  attachmentName,
+  attachmentMenuLabel,
   attachmentView,
   canEmbedHighlight,
   formatAuthorName,
@@ -625,7 +625,7 @@ export function Workspace({
                   >
                     {files.map((file) => (
                       <option key={file.sha256} value={file.sha256}>
-                        {attachmentName(file)}
+                        {attachmentMenuLabel(source, file)}
                       </option>
                     ))}
                   </select>

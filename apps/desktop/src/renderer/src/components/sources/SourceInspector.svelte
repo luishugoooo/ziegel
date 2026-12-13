@@ -2,7 +2,7 @@
   import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentDrop } from '../../lib/source-actions';
   import DropdownMenu from '../ui/DropdownMenu.svelte';
-  import { buildSourceLink, attachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
+  import { buildSourceLink, attachmentMenuLabel, secondaryAttachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
@@ -169,7 +169,7 @@
   function fileActions(file: SourceAttachment) {
     const id = source.id;
     const hash = file.sha256;
-    const name = attachmentName(file);
+    const name = secondaryAttachmentName(source, file);
     const api = window.ziegel.sources;
     return [
       { label: 'Open in split pane', action: () => workbench.layout.openTab({ kind: 'reader', sourceId: id, attachmentSha256: hash }, { target: 'sibling' }) },
@@ -178,7 +178,7 @@
       { label: 'Reveal in folder', action: () => void workbench.project.run(() => api.revealAttachment(id, hash)) },
       { label: 'Set as primary', disabled: hash === source.attachment?.sha256, action: () => void workbench.project.run(() => api.changeAttachment(id, hash, 'primary')) },
       { label: 'Rename…', action: () => modals.prompt({
-        title: 'Rename attachment', label: 'Display name', initial: name, actionLabel: 'Rename',
+        title: 'Rename attachment', label: 'Display name', initial: name ?? '', actionLabel: 'Rename',
         async action(value) {
           await api.changeAttachment(id, hash, 'rename', value);
           return true;
@@ -186,7 +186,7 @@
       }) },
       { label: 'Detach…', destructive: true, action: () => modals.prompt({
         title: 'Detach attachment?', actionLabel: 'Detach', destructive: true,
-        message: () => `Remove “${name}” from this source? The project copy will be deleted unless another source uses it.`,
+        message: () => `Remove ${name ? `“${name}”` : 'the primary attachment'} from this source? The project copy will be deleted unless another source uses it.`,
         warning: () => source.highlights.some(item => item.attachmentSha256 === hash)
           ? 'Highlights will be kept. Reattach this exact file to open their locations again.' : undefined,
         async action() {
@@ -239,13 +239,13 @@
       </div>
       {#each files as file (file.sha256)}
         <div class="flex min-w-0 items-center gap-1 rounded-sm hover:bg-accent/60">
-          <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={file.path}
+          <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={file === source.attachment ? undefined : file.path}
             onclick={(event) => workbench.layout.openTab({ kind: 'reader', sourceId: source.id, attachmentSha256: file.sha256 }, { target: event.altKey ? 'sibling' : 'focused' })}>
             <span class="w-14 shrink-0 text-muted-foreground">{attachmentLabel(file.kind)}</span>
-            <span class="truncate">{attachmentName(file)}</span>
+            <span class="truncate">{secondaryAttachmentName(source, file) ?? 'Primary'}</span>
             {#if files.length > 1 && file === source.attachment}<Star aria-label="Primary attachment" class="shrink-0 text-primary" size={12} fill="currentColor" />{/if}
           </button>
-          <DropdownMenu label={`Actions for ${attachmentName(file)}`} items={fileActions(file)} align="end">
+          <DropdownMenu label={`Actions for ${attachmentMenuLabel(source, file)}`} items={fileActions(file)} align="end">
             {#snippet trigger()}<Ellipsis size={14} />{/snippet}
           </DropdownMenu>
         </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { attachmentName, sourceAttachment, attachmentView } from '@ziegel/shared';
+  import { secondaryAttachmentName, sourceAttachment, attachmentView } from '@ziegel/shared';
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
@@ -409,7 +409,7 @@
     {#each options as row, index (row.key)}
       {@const pageRange = highlightPageRange(row)}
       {@const file = row.source && row.highlight && sourceAttachment(row.source, row.highlight.attachmentSha256)}
-      {@const detail = [row.detail, file && row.source?.additionalAttachments?.length ? attachmentName(file) : undefined, row.highlight?.section].filter(Boolean).join(' · ')}
+      {@const detail = [row.detail, file && row.source && secondaryAttachmentName(row.source, file), row.highlight?.section].filter(Boolean).join(' · ')}
       <button
         type="button"
         class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent"
