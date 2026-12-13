@@ -3,6 +3,7 @@ import type { Account, HostedProject } from '@ziegel-app/sync-protocol';
 export type Session = { origin: string; user: Account };
 export type Row = [key: string, value: string | null];
 export type Imported = { name: string; hash: string; size: number };
+export type BlobKind = 'pdf' | 'png';
 export interface Device {
   read(scope: string, key: string): Promise<string | null>;
   rows(scope: string): Promise<Row[]>;
@@ -13,10 +14,11 @@ export interface Device {
   logout(): Promise<void>;
   projects(): Promise<HostedProject[]>;
   socket(project: string): Promise<string>;
-  pick(): Promise<Imported | null>;
+  openExternal(url: string): Promise<void>;
+  pick(kind?: BlobKind): Promise<Imported | null>;
   setPins(scope: string, hashes: string[]): Promise<void>;
-  ensure(project: string, hash: string): Promise<number>;
-  chunk(hash: string, offset: number): Promise<string>;
+  ensure(project: string, hash: string, kind?: BlobKind): Promise<number>;
+  chunk(hash: string, offset: number, kind?: BlobKind): Promise<string>;
   upload(project: string, hash: string): Promise<void>;
 }
 export type RequestMessage = {

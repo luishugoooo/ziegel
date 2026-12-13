@@ -22,6 +22,7 @@ export const previewOptions = Facet.define<
 >({ combine: (values) => values[0] ?? {} });
 
 export interface HighlightActions {
+  canEdit?: (highlight: SourceHighlight) => boolean;
   update(
     sourceId: string,
     id: string,

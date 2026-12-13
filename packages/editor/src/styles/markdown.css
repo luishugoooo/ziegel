@@ -28,6 +28,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 .note-highlight-card blockquote {
   display: inline;
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

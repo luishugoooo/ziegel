@@ -179,7 +179,11 @@ export class HighlightCardWidget extends WidgetType {
     context: NoteContext,
   ) {
     super();
-    this.canEdit = !readOnly && !!context.highlights;
+    this.canEdit =
+      !readOnly &&
+      !!highlight &&
+      !!context.highlights &&
+      (context.highlights.canEdit?.(highlight) ?? true);
     this.canCopy = !!context.copyHighlight;
     this.parts = highlightPreview(highlight, context);
   }

@@ -1,202 +1,295 @@
+import { Compartment, EditorState, Transaction } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import {
-  parseZiegelUrl,
-  type SourceHighlight,
-  type SourceItem,
-  scanHighlightEmbeds,
-} from '@ziegel/shared';
-import { Eye, PenLine, X } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
+  type MarkdownCitationContext,
+  markdownCitationContext,
+} from '@ziegel/editor/citations';
+import { renderNoteMath } from '@ziegel/editor/katex';
+import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
+import {
+  createMarkdownEditor,
+  createNoteImageLoader,
+  getSourceLookups,
+  markdownFormattingState,
+  type NoteContext,
+  refreshNotes,
+  revealNoteHighlight,
+} from '@ziegel/editor/markdown';
+import { createNoteLinkIndex } from '@ziegel/editor/markdown/syntax';
+import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+import { Eye, FileCode2, X } from 'lucide-react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { device, readBlob } from './bridge';
+import { NoteToolbar } from './NoteToolbar';
 import type { Project } from './project';
 import type { Jump } from './Reader';
-import { colors, Tool } from './ui';
+import { Tool } from './ui';
 
 interface Props {
   project: Project;
   reveal?: { id: string };
   id: string;
   open: (s: SourceItem, jump?: Jump, hash?: string) => void;
-  annotate: (h: SourceHighlight) => void;
+  show: (id: string) => void;
+  confirmDelete: (highlight: SourceHighlight) => void;
   close: () => void;
 }
-export function Note({ project, id, open, annotate, close, reveal }: Props) {
-  const [edit, setEdit] = useState(false),
-    [citing, setCiting] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const card = useRef<HTMLElement>(null);
+
+const access = new Compartment();
+function permissions(writable: boolean) {
+  return [EditorState.readOnly.of(!writable), EditorView.editable.of(writable)];
+}
+
+function currentHighlight(project: Project, sourceId: string, id: string) {
+  const source = project.projection?.project.sources.find(
+    (s) => s.id === sourceId,
+  );
+  const mark = source?.highlights.find((h) => h.id === id);
+  if (!source || !mark) throw new Error('Highlight unavailable.');
+  return { source, mark };
+}
+
+export function Note({
+  project,
+  id,
+  open,
+  show,
+  close,
+  reveal,
+  confirmDelete,
+}: Props) {
+  const parent = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView | null>(null);
+  const [live, setLive] = useState(true);
+  const [marks, setMarks] =
+    useState<ReturnType<typeof markdownFormattingState>>();
+  const [cite, setCite] = useState<MarkdownCitationContext | null>(null);
+  const dismiss = useCallback(() => setCite(null), []);
   const note = project.notes.get(id);
-  useEffect(() => {
-    if (!reveal || !note) return;
-    setEdit(false);
-    setCiting(false);
-    const frame = requestAnimationFrame(() => {
-      card.current?.scrollIntoView({ block: 'center' });
-      card.current?.animate(
-        [
-          { outline: '2px solid var(--primary)' },
-          { outline: '2px solid transparent' },
-        ],
-        { duration: 1400 },
+  const projection = project.projection;
+  const entry = project.noteEntries.find((e) => e.docId === id);
+  const writable = project.writable && !!entry;
+  const summaries = project.noteSummaries;
+  const links = useMemo(
+    () => ({
+      noteLinks: createNoteLinkIndex(summaries),
+      noteOptions: summaries.map((note) => ({ note, detail: note.path })),
+    }),
+    [summaries],
+  );
+  const images = project.noteImages;
+  const loadImage = useMemo(() => {
+    const abort = new AbortController();
+    return {
+      dispose: () => abort.abort(),
+      load: createNoteImageLoader(async (path) => {
+        const hash = images.get(path);
+        if (!hash) throw new Error('Image unavailable.');
+        return readBlob(project.ref.id, hash, abort.signal, 'png');
+      }),
+    };
+  }, [images, project]);
+  useLayoutEffect(() => loadImage.dispose, [loadImage]);
+
+  const context = useMemo<NoteContext>(() => {
+    const sources = projection?.project.sources ?? [];
+    const jump: NoteContext['jump'] = (
+      sourceId,
+      page,
+      highlightId,
+      _,
+      hash,
+    ) => {
+      const source = getSourceLookups(sources).byId.get(sourceId);
+      if (!source) return project.fail('Source unavailable.');
+      const h = source.highlights.find((item) => item.id === highlightId);
+      const target = h?.anchor.kind === 'pdf' ? h.anchor.page : page;
+      open(
+        source,
+        target ? { page: target, highlight: h?.id } : undefined,
+        h?.attachmentSha256 ?? hash,
       );
+    };
+    return {
+      ...links,
+      sources,
+      notePath: entry?.path,
+      livePreview: live,
+      activeCitationFrom: cite?.from,
+      loadImage: loadImage.load,
+      pageLabels: project.pageLabels,
+      jump,
+      openReader: (sourceId) => jump(sourceId, undefined),
+      openNote(path) {
+        const target = project.noteEntries.find((item) => item.path === path);
+        if (target) show(target.docId);
+      },
+      openExternal(url) {
+        void device.openExternal(url).catch((error) => project.fail(error));
+      },
+      onNotify: (message) => project.fail(message),
+      highlights: {
+        canEdit: (h) => h.anchor.kind === 'pdf',
+        async update(sourceId, id, changes) {
+          const { source, mark } = currentHighlight(project, sourceId, id);
+          project.highlight(source, {
+            ...mark,
+            ...changes,
+            updatedAt: new Date().toISOString(),
+          });
+        },
+        async delete(sourceId, id) {
+          confirmDelete(currentHighlight(project, sourceId, id).mark);
+        },
+      },
+    };
+  }, [
+    projection,
+    project,
+    project.pageLabels,
+    links,
+    entry?.path,
+    live,
+    cite?.from,
+    loadImage,
+    open,
+    show,
+    confirmDelete,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!parent.current || !note) return;
+    const view = createMarkdownEditor({
+      parent: parent.current,
+      doc: note.text.toString(),
+      selection: { anchor: note.text.length },
+      nativeSelection: true,
+      keyboardShortcuts: false,
+      dragAndDrop: false,
+      preview: {
+        tables: 'rendered',
+        hoverCards: false,
+        highlightTransfer: false,
+        renderMath: renderNoteMath,
+      },
+      extensions: [
+        EditorView.contentAttributes.of({ 'aria-label': 'Markdown' }),
+        access.of(permissions(project.writable)),
+        EditorState.changeFilter.of(
+          (tr) =>
+            !tr.docChanged || (project.writable && !tr.startState.readOnly),
+        ),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged && !update.selectionSet) return;
+          const remote = update.transactions.some((tr) =>
+            tr.annotation(collabRemoteAnnotation),
+          );
+          if (update.docChanged && !remote)
+            project.editNote(id, update.changes);
+          setMarks(markdownFormattingState(update.state));
+          const next = markdownCitationContext(update.state);
+          if (remote) setCite((previous) => previous && next);
+          else
+            setCite(
+              update.transactions.some((tr) => tr.isUserEvent('input.complete'))
+                ? null
+                : next,
+            );
+        }),
+      ],
+    });
+    editor.current = view;
+    setMarks(markdownFormattingState(view.state));
+    const unsubscribe = project.watchNote(id, (value) => {
+      const before = view.state.doc.toString();
+      if (before === value) return;
+      view.dispatch({
+        changes: editorChange(before, value),
+        annotations: [
+          collabRemoteAnnotation.of(true),
+          Transaction.addToHistory.of(false),
+        ],
+        // Preserve the exact CRDT text, including changes to a hidden note identity.
+        filter: false,
+      });
+    });
+    const viewport = window.visualViewport;
+    const resize = () => {
+      if (!viewport) return;
+      const bottom = Math.max(
+        0,
+        window.innerHeight - viewport.height - viewport.offsetTop,
+      );
+      view.dom
+        .closest<HTMLElement>('.note')
+        ?.style.setProperty('--keyboard', `${bottom}px`);
+    };
+    // WKWebView can overlay the keyboard while Android resizes the layout.
+    // The toolbar and open pickers also reduce the visible editing area.
+    const observer = new ResizeObserver(() => {
+      view.requestMeasure();
+      if (view.hasFocus) view.dispatch({ scrollIntoView: true });
+    });
+    observer.observe(parent.current);
+    resize();
+    viewport?.addEventListener('resize', resize);
+    viewport?.addEventListener('scroll', resize);
+    return () => {
+      unsubscribe();
+      observer.disconnect();
+      viewport?.removeEventListener('resize', resize);
+      viewport?.removeEventListener('scroll', resize);
+      editor.current = null;
+      view.destroy();
+    };
+  }, [note, project, id]);
+
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view || !note) return;
+    if (view.state.readOnly === writable) {
+      view.dispatch({ effects: access.reconfigure(permissions(writable)) });
+      setCite(null);
+    }
+    refreshNotes(view, context);
+  }, [context, writable, note]);
+
+  useLayoutEffect(() => {
+    if (!reveal || !note) return;
+    setLive(true);
+    setCite(null);
+    const frame = requestAnimationFrame(() => {
+      if (editor.current) revealNoteHighlight(editor.current, reveal.id);
     });
     return () => cancelAnimationFrame(frame);
   }, [reveal, note]);
-  const sources = project.projection?.project.sources ?? [];
-  const value = note?.text.toString() ?? '';
-  const byId = new Map(
-    sources.flatMap((s) => s.highlights.map((h) => [h.id, { s, h }] as const)),
-  );
-  function cite(source: SourceItem) {
-    const el = input.current;
-    if (!el) return;
-    const start = el.selectionStart,
-      insert = `[@${source.citekey}]`;
-    project.text(
-      id,
-      value.slice(0, start) + insert + value.slice(el.selectionEnd),
-    );
-    setCiting(false);
-    el.focus();
-    requestAnimationFrame(() =>
-      el.setSelectionRange(start + insert.length, start + insert.length),
-    );
-  }
-  function prose(text: string, key: number) {
-    return (
-      <Markdown
-        key={key}
-        skipHtml
-        urlTransform={(url) =>
-          parseZiegelUrl(url) || url.startsWith('cite:') ? url : ''
-        }
-        components={{
-          img: () => null,
-          a: ({ href, children }) => {
-            const link = parseZiegelUrl(href ?? '');
-            const source = sources.find((s) =>
-              link ? s.id === link.sourceId : href === `cite:${s.citekey}`,
-            );
-            const h = source?.highlights.find(
-              (item) => item.id === link?.highlightId,
-            );
-            const page = h?.anchor.kind === 'pdf' ? h.anchor.page : link?.page;
-            return source ? (
-              <button
-                type="button"
-                className="link"
-                onClick={() =>
-                  open(
-                    source,
-                    page ? { page, highlight: h?.id } : undefined,
-                    h?.attachmentSha256 ?? link?.attachmentSha256,
-                  )
-                }
-              >
-                {children}
-              </button>
-            ) : (
-              children
-            );
-          },
-        }}
-      >
-        {text.replace(
-          /(^|[\s[(])@([\w:-]+(?:\.[\w:-]+)*)/g,
-          (_, prefix, key) => `${prefix}[@${key}](cite:${key})`,
-        )}
-      </Markdown>
-    );
-  }
-  function preview() {
-    const blocks: ReactNode[] = [];
-    let start = 0;
-    for (const embed of scanHighlightEmbeds(value)) {
-      blocks.push(prose(value.slice(start, embed.start), start));
-      const item = byId.get(embed.id);
-      if (!item)
-        blocks.push(
-          <small key={`missing${embed.start}`}>Highlight unavailable</small>,
-        );
-      else {
-        const { s, h } = item;
-        const page = h.anchor.kind === 'pdf' ? h.anchor.page : 1;
-        blocks.push(
-          <article
-            ref={reveal?.id === embed.id ? card : undefined}
-            key={`card${embed.start}`}
-            style={{
-              borderColor: colors[h.color],
-              backgroundColor: `${colors[h.color]}14`,
-            }}
-          >
-            <button
-              type="button"
-              className="link"
-              onClick={() =>
-                open(s, { page, highlight: h.id }, h.attachmentSha256)
-              }
-            >
-              p. {page} ↗
-            </button>
-            <div>{h.text}</div>
-            <button
-              type="button"
-              className="comment"
-              onClick={() => annotate(h)}
-            >
-              {h.annotation ||
-                (project.writable ? 'Add comment' : 'View annotation')}
-            </button>
-          </article>,
-        );
-      }
-      start = embed.end;
-    }
-    blocks.push(prose(value.slice(start), start));
-    return blocks;
-  }
+
   return (
     <section className="note">
       <header>
         <strong>Note</strong>
-        {edit && (
-          <button type="button" onClick={() => setCiting(!citing)}>
-            Cite
-          </button>
-        )}
-        {project.writable && (
-          <Tool
-            icon={edit ? Eye : PenLine}
-            label={edit ? 'Preview' : 'Edit Markdown'}
-            onClick={() => {
-              setCiting(false);
-              setEdit(!edit);
-            }}
-          />
-        )}
+        {!writable && <small>Read only</small>}
+        <Tool
+          icon={live ? FileCode2 : Eye}
+          label={live ? 'Markdown source' : 'Live preview'}
+          onClick={() => {
+            setCite(null);
+            setLive(!live);
+          }}
+        />
         <Tool icon={X} label="Close note" onClick={close} />
       </header>
-      {citing && (
-        <div className="listing">
-          {sources.map((s) => (
-            <button type="button" key={s.id} onClick={() => cite(s)}>
-              @{s.citekey} · {s.title}
-            </button>
-          ))}
-        </div>
-      )}
-      {!note ? (
-        <p>Waiting for this note to sync…</p>
-      ) : edit ? (
-        <textarea
-          aria-label="Markdown"
-          ref={input}
-          value={value}
-          readOnly={!project.writable}
-          onChange={(e) => project.text(id, e.target.value)}
+      {!note && <p>Waiting for this note to sync…</p>}
+      <div className="note-editor" ref={parent} />
+      {writable && marks && editor.current && (
+        <NoteToolbar
+          view={editor.current}
+          project={project}
+          context={context}
+          marks={marks}
+          cite={cite}
+          dismiss={dismiss}
         />
-      ) : (
-        <div className="prose">{preview()}</div>
       )}
     </section>
   );

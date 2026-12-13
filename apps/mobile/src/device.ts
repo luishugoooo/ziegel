@@ -5,13 +5,14 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { File, FileMode, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { openDatabaseSync } from 'expo-sqlite';
+import { Linking } from 'react-native';
 import {
   type BearerSession,
   type ListProjectsResponse,
   routes,
   type WsTicketResponse,
 } from '../../../packages/sync-protocol/src/rest';
-import type { Device, Session } from './api';
+import type { BlobKind, Device, Session } from './api';
 
 const db = openDatabaseSync('ziegel.db');
 db.execSync(
@@ -70,13 +71,16 @@ async function request<T>(
     );
   return response.status === 204 ? (undefined as T) : await response.json();
 }
-function pdf(hash: string, pin: boolean) {
+function blobFile(hash: string, pin: boolean, kind: BlobKind = 'pdf') {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid attachment.');
-  return new File(pin ? Paths.document : Paths.cache, `${hash}.pdf`);
+  return new File(
+    pin ? Paths.document : Paths.cache,
+    `${hash}.${kind === 'png' ? 'png' : 'pdf'}`,
+  );
 }
-async function download(project: string, hash: string) {
-  const permanent = pdf(hash, true),
-    cache = pdf(hash, false);
+async function download(project: string, hash: string, kind: BlobKind) {
+  const permanent = blobFile(hash, true, kind),
+    cache = blobFile(hash, false, kind);
   if (permanent.exists) return permanent.size;
   if (cache.exists) {
     const size = cache.size;
@@ -97,7 +101,7 @@ async function download(project: string, hash: string) {
       response = await fetch(target.href, { redirect: 'error' });
     }
     if (!response.ok || !response.body)
-      throw new Error('PDF is unavailable. Check your connection.');
+      throw new Error('File is unavailable. Check your connection.');
     const reader = response.body.getReader();
     tmp.create();
     const output = tmp.open(FileMode.ReadWrite);
@@ -112,8 +116,8 @@ async function download(project: string, hash: string) {
       reader.releaseLock();
     }
     if ((await tmp.digest('SHA-256')) !== hash)
-      throw new Error('PDF checksum mismatch. Retry the download.');
-    const destination = pdf(hash, retained(hash));
+      throw new Error('File checksum mismatch. Retry the download.');
+    const destination = blobFile(hash, retained(hash), kind);
     if (!destination.exists) tmp.moveSync(destination);
     return destination.size;
   } finally {
@@ -192,16 +196,31 @@ export const device: Device = {
     url.searchParams.set('ticket', ticket);
     return url.href;
   },
-  async pick() {
+  async openExternal(url) {
+    if (!/^(?:https?:\/\/|mailto:)/i.test(url))
+      throw new Error('Unsupported link.');
+    await Linking.openURL(url);
+  },
+  async pick(kind = 'pdf') {
     const result = await getDocumentAsync({
-      type: 'application/pdf',
+      type: kind === 'png' ? 'image/png' : 'application/pdf',
       copyToCacheDirectory: true,
     });
     if (result.canceled) return null;
     const { uri, name } = result.assets[0];
     const file = new File(uri);
+    if (kind === 'png') {
+      const handle = file.open(FileMode.ReadOnly);
+      try {
+        const signature = await handle.readBytes(8);
+        if (fromByteArray(signature) !== 'iVBORw0KGgo=')
+          throw new Error('Provide a PNG image.');
+      } finally {
+        handle.close();
+      }
+    }
     const hash = await file.digest('SHA-256');
-    const dest = pdf(hash, true);
+    const dest = blobFile(hash, true, kind);
     db.runSync('INSERT OR IGNORE INTO retained VALUES (?,?)', hash, 'import');
     if (!dest.exists) file.moveSync(dest);
     return { name, hash, size: dest.size };
@@ -219,28 +238,29 @@ export const device: Device = {
     });
     for (const { hash } of previous) {
       if (next.has(hash) || retained(hash)) continue;
-      const permanent = pdf(hash, true),
-        cache = pdf(hash, false);
+      const permanent = blobFile(hash, true),
+        cache = blobFile(hash, false);
       if (permanent.exists && !cache.exists) permanent.moveSync(cache);
     }
   },
-  async ensure(project, hash) {
-    const running = pending.get(hash);
+  async ensure(project, hash, kind = 'pdf') {
+    const key = `${kind}:${hash}`;
+    const running = pending.get(key);
     if (running) {
       await running;
-      return device.ensure(project, hash);
+      return device.ensure(project, hash, kind);
     }
-    const job = download(project, hash);
-    pending.set(hash, job);
+    const job = download(project, hash, kind);
+    pending.set(key, job);
     try {
       return await job;
     } finally {
-      pending.delete(hash);
+      pending.delete(key);
     }
   },
-  async chunk(hash, offset) {
-    const local = pdf(hash, true);
-    const handle = (local.exists ? local : pdf(hash, false)).open(
+  async chunk(hash, offset, kind = 'pdf') {
+    const local = blobFile(hash, true, kind);
+    const handle = (local.exists ? local : blobFile(hash, false, kind)).open(
       FileMode.ReadOnly,
     );
     try {
@@ -252,16 +272,15 @@ export const device: Device = {
   },
   async upload(project, hash) {
     const { origin, token } = await auth();
-    const result = await pdf(hash, true).upload(
-      origin + routes.blob(project, hash),
-      {
-        httpMethod: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/pdf',
-        },
+    const image = blobFile(hash, true, 'png');
+    const file = image.exists ? image : blobFile(hash, true);
+    const result = await file.upload(origin + routes.blob(project, hash), {
+      httpMethod: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': file === image ? 'image/png' : 'application/pdf',
       },
-    );
+    });
     if (result.status < 200 || result.status >= 300)
       throw new Error(`Upload failed (${result.status}).`);
   },

@@ -1,3 +1,33 @@
+import type { EditorState } from '@codemirror/state';
+import { relativeDocumentPath } from '../core/document-path';
+
+export function formatNoteImage(path: string, asset: string, name: string) {
+  const alt =
+    name
+      .replace(/\.[^.]+$/, '')
+      .replace(/[\r\n]/g, ' ')
+      .replace(/[[\]\\]/g, '\\$&')
+      .trim() || 'Image';
+  return `![${alt}](${relativeDocumentPath(path, asset)})`;
+}
+
+export function formatNoteImageInsert(
+  state: EditorState,
+  pos: number,
+  images: string[],
+) {
+  const prefix = state.sliceDoc(Math.max(0, pos - 2), pos);
+  const suffix = state.sliceDoc(pos, pos + 1);
+  const before =
+    pos === 0 || prefix.endsWith('\n\n')
+      ? ''
+      : prefix.endsWith('\n')
+        ? '\n'
+        : '\n\n';
+  const after = suffix === '\n' ? '\n' : '\n\n';
+  return before + images.join('\n\n') + after;
+}
+
 export function resolveNoteImagePath(
   notePath: string | undefined,
   href: string,

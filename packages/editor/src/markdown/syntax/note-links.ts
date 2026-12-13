@@ -137,6 +137,15 @@ function excerpt(markdown: string, from: number, to: number, title: string) {
     .trim();
 }
 
+export function noteHeading(markdown: string) {
+  return /^#[ \t]+(.+)$/m.exec(markdown)?.[1].trim();
+}
+
+export function noteLinkId(markdown: string) {
+  const header = identityHeader.exec(markdown);
+  return header ? decodeIdentity(header[1]) : undefined;
+}
+
 export function noteLinkSummary(
   markdown: string,
 ): Pick<NoteSummary, 'linkId' | 'links' | 'highlightIds'> {
@@ -154,10 +163,9 @@ export function noteLinkSummary(
     }
     markdown = segments.join('') + markdown.slice(start);
   }
-  const header = identityHeader.exec(markdown);
   return {
     ...(embeds.length ? { highlightIds: embeds.map(({ id }) => id) } : {}),
-    linkId: header ? decodeIdentity(header[1]) : undefined,
+    linkId: noteLinkId(markdown),
     links: findNoteLinks(markdown).map(({ from, to, link }) => ({
       ...link,
       excerpt: excerpt(markdown, from, to, link.title),

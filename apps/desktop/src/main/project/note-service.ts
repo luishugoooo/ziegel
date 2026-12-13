@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import {
   annotationLinks,
+  noteHeading,
   noteIdentityHeader,
   noteLinkSummary,
   withNoteIdentity,
@@ -126,7 +127,7 @@ export class NoteService {
       cached = {
         mtimeMs: info?.mtimeMs ?? Date.now(),
         ...noteLinkSummary(text),
-        title: /^#[ \t]+(.+)$/m.exec(text)?.[1].trim() ?? name,
+        title: noteHeading(text) ?? name,
         updatedAt: (info?.mtime ?? new Date()).toISOString(),
       };
       if (this.root === project.path) this.content.set(path, cached);

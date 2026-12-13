@@ -38,7 +38,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { readPdf } from './bridge';
+import { readBlob } from './bridge';
 import { clamp, rotate, turnRect } from './geometry';
 import { type Mode, Page } from './Page';
 import type { Project } from './project';
@@ -157,7 +157,7 @@ export function Reader({ project, source, jump, annotate }: Props) {
     let task: ReturnType<typeof getDocument> | undefined;
     async function open() {
       if (attempt) setFailure('');
-      const data = await readPdf(project.ref.id, hash, abort.signal);
+      const data = await readBlob(project.ref.id, hash, abort.signal, 'pdf');
       abort.signal.throwIfAborted();
       task = getDocument({ data, useWasm: false, useSystemFonts: true });
       const doc = await task.promise;
@@ -165,6 +165,12 @@ export function Reader({ project, source, jump, annotate }: Props) {
       if (abort.signal.aborted) return;
       setPages(new Map([[1, page]]));
       setPdf(doc);
+      void doc
+        .getPageLabels()
+        .then((labels) => {
+          if (!abort.signal.aborted) project.setPageLabels(hash, labels);
+        })
+        .catch(() => {});
       const items = (await doc.getOutline()) ?? [];
       const result = [];
       for (const item of items) {
@@ -190,7 +196,7 @@ export function Reader({ project, source, jump, annotate }: Props) {
       abort.abort();
       void task?.destroy();
     };
-  }, [hash, project.ref.id, attempt]);
+  }, [hash, project, attempt]);
   useEffect(() => {
     const el = scroll.current;
     if (!el) return;
@@ -528,7 +534,11 @@ export function Reader({ project, source, jump, annotate }: Props) {
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).matches('input,textarea')) return;
+      if (
+        e.defaultPrevented ||
+        (e.target as HTMLElement).closest('input,textarea,.note')
+      )
+        return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
         e.preventDefault();
         setPanel('Search');

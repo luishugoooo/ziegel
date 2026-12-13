@@ -1,7 +1,11 @@
 export * from './comment-references';
 export * from './editor';
 export * from './highlight-transfer';
-export { canInsertNoteImage, noteBlocks } from './note-blocks';
+export {
+  canInsertNoteImage,
+  noteBlocks,
+  revealNoteHighlight,
+} from './note-blocks';
 export * from './note-comment-completion';
 export * from './note-context';
 export * from './note-formatting';

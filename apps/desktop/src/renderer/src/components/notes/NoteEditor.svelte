@@ -2,7 +2,7 @@
   import { copyHighlight } from '../../lib/copy-highlight';
   import { formatShortcut, savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
-  import { attachmentView, scanHighlightEmbeds, sourceAttachments, type SourceItem } from '@ziegel/shared';
+  import { attachmentView, sourceAttachments, type SourceItem } from '@ziegel/shared';
   import { AtSign, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
@@ -12,7 +12,7 @@
   import { renderNoteMath } from '@ziegel/editor/katex';
   import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
   import { mountCollabMirror } from '../../lib/codemirror/collab-session';
-  import { imageAsPng, imageInput, relativeDocumentPath } from '../../lib/image-input';
+  import { imageAsPng, imageInput } from '../../lib/image-input';
   import {
     buildAcademicAllowlist,
     setWritingContext,
@@ -42,6 +42,9 @@
     createMarkdownEditor,
     createNoteImageLoader,
     emptyBlock,
+    formatNoteImage,
+    formatNoteImageInsert,
+    revealNoteHighlight,
     insertHighlight,
     insertSimpleTable,
     type NotePageLabels,
@@ -347,22 +350,9 @@
             if (!isCurrentNote() || workbench.project.loading) return;
             const path = notePath;
             const asset = await window.ziegel.notes.importImage(path, name, png);
-            const alt = name
-              .replace(/\.[^.]+$/, '')
-              .replace(/[\r\n]/g, ' ')
-              .replace(/[[\]\\]/g, '\\$&')
-              .trim() || 'Image';
-            return `![${alt}](${relativeDocumentPath(path, asset)})`;
+            return formatNoteImage(path, asset, name);
           },
-          formatInsert(state, pos, images) {
-            const prefix = state.sliceDoc(Math.max(0, pos - 2), pos);
-            const suffix = state.sliceDoc(pos, pos + 1);
-            const before = pos === 0 || prefix.endsWith('\n\n')
-              ? ''
-              : prefix.endsWith('\n') ? '\n' : '\n\n';
-            const after = suffix === '\n' ? '\n' : '\n\n';
-            return before + images.join('\n\n') + after;
-          },
+          formatInsert: formatNoteImageInsert,
           onError: (message) => onNotify?.(message, 'error'),
         }),
         writingExtensions('markdown'),
@@ -464,18 +454,8 @@
         discard: controller.discard,
         jump: (target) => {
           if (target.kind !== 'note') return;
-          const embed = scanHighlightEmbeds(view.state.doc.toString()).filter(({ id }) => id === target.highlightId)[target.occurrence ?? 0];
-          if (!embed) return;
-          jumped = true;
           void tick().then(() => {
-            if (!active) return;
-            view.dispatch({ effects: EditorView.scrollIntoView(embed.start, { y: 'center' }) });
-            requestAnimationFrame(() => {
-              if (!active || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-              const card = Array.from(view.dom.querySelectorAll<HTMLElement>('.note-highlight-card'))
-                .find(node => view.posAtDOM(node) === embed.start);
-              card?.animate([{backgroundColor: 'var(--accent)'}, {backgroundColor: getComputedStyle(card).backgroundColor}], {duration: 700, iterations: 2});
-            });
+            if (active && revealNoteHighlight(view, target.highlightId, target.occurrence)) jumped = true;
           });
         },
         appendMarkdown: (block) => {

@@ -40,13 +40,7 @@ const imageAnchors = StateField.define<ReadonlyMap<object, number>>({
   },
 });
 
-export function relativeDocumentPath(document: string, asset: string) {
-  const base = document.split('/').slice(0, -1);
-  const target = asset.split('/');
-  let common = 0;
-  while (common < base.length && base[common] === target[common]) common++;
-  return '../'.repeat(base.length - common) + target.slice(common).join('/');
-}
+export { relativeDocumentPath } from '@ziegel/editor/core';
 
 export async function imageAsPng(blob: Blob): Promise<Uint8Array> {
   const url = URL.createObjectURL(blob);

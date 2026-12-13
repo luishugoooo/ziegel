@@ -24,7 +24,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { device } from './bridge';
 import { Note } from './Note';
 import {
@@ -157,18 +157,20 @@ function SourceNote({
 }
 function Annotation({
   h,
+  confirmDelete,
   project,
   close,
   show,
 }: {
   h: SourceHighlight;
+  confirmDelete?: boolean;
   project: Project;
   close: () => void;
   show: (id: string) => void;
 }) {
   const [color, setColor] = useState(h.color);
   const [comment, setComment] = useState(h.annotation ?? '');
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState(confirmDelete);
   const s = project.projection?.project.sources.find(
     (s) => s.id === h.sourceId,
   );
@@ -194,7 +196,7 @@ function Annotation({
     return [
       {
         id: entry.docId,
-        title: text.split('\n', 1)[0].replace(/^#\s*/, '') || entry.name,
+        title: project.noteTitle(entry),
         used,
       },
     ];
@@ -293,6 +295,8 @@ function Annotation({
     </Dialog>
   );
 }
+const compact = () =>
+  window.innerWidth < 900 || window.innerWidth < window.innerHeight;
 export function Workspace({
   project: p,
   exit,
@@ -308,7 +312,14 @@ export function Workspace({
   const [filter, setFilter] = useState(''),
     [collection, setCollection] = useState('');
   const [dialog, setDialog] = useState(''),
-    [mark, annotate] = useState<SourceHighlight>();
+    [annotation, setAnnotation] = useState<{
+      mark: SourceHighlight;
+      deleting?: boolean;
+    }>();
+  const confirmDelete = useCallback(
+    (mark: SourceHighlight) => setAnnotation({ mark, deleting: true }),
+    [],
+  );
   const [split, setSplit] = useState(40);
   const [reveal, setReveal] = useState<{ id: string }>();
   const container = useRef<HTMLDivElement>(null);
@@ -317,27 +328,32 @@ export function Workspace({
   const source = data?.sources.find((s) => s.id === sourceId);
   const files = source ? pdfFiles(source) : [];
   const activeFile = files.find((file) => file.sha256 === fileHash) ?? files[0];
-  const compact = () =>
-    window.innerWidth < 900 || window.innerWidth < window.innerHeight;
-  function open(s: SourceItem, j?: Jump, hash?: string) {
-    const file = pdfFiles(s).find((file) => !hash || file.sha256 === hash);
-    if (!file) {
-      p.fail('This PDF is unavailable.');
-      return;
-    }
-    setSource(s.id);
-    setFileHash(file.sha256);
-    setJump(j);
-    setLibrary(false);
-    if (compact() || (!j && s.id !== sourceId)) setNote('');
-  }
-  function show(id: string, highlight?: string) {
+  const open = useCallback(
+    (s: SourceItem, j?: Jump, hash?: string, fromNote = false) => {
+      const file = pdfFiles(s).find((file) => !hash || file.sha256 === hash);
+      if (!file) {
+        p.fail('This PDF is unavailable.');
+        return;
+      }
+      setSource(s.id);
+      setFileHash(file.sha256);
+      setJump(j);
+      setLibrary(false);
+      if (compact() || (!fromNote && !j && s.id !== sourceId)) setNote('');
+    },
+    [p, sourceId],
+  );
+  const openFromNote = useCallback(
+    (s: SourceItem, j?: Jump, hash?: string) => open(s, j, hash, true),
+    [open],
+  );
+  const show = useCallback((id: string, highlight?: string) => {
     setReveal(highlight ? { id: highlight } : undefined);
     setNote(id);
     setLibrary(false);
-  }
+  }, []);
   function back() {
-    if (mark) annotate(undefined);
+    if (annotation) setAnnotation(undefined);
     else if (dialog) setDialog('');
     else if (note) {
       setNote('');
@@ -350,7 +366,7 @@ export function Workspace({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (dialog || mark) return;
+      if (dialog || annotation || e.defaultPrevented) return;
       if (e.key === 'Escape') back();
       if (e.key === 'n' && (e.ctrlKey || e.metaKey) && source && p.writable) {
         e.preventDefault();
@@ -537,7 +553,7 @@ export function Workspace({
                       }}
                     >
                       <NotebookText size={18} />
-                      {text?.split('\n')[0].replace(/^#\s*/, '') || e.name}
+                      {p.noteTitle(e)}
                     </button>
                   );
                 })}
@@ -646,7 +662,7 @@ export function Workspace({
                 source={attachmentView(source, activeFile.sha256)}
                 project={p}
                 jump={jump}
-                annotate={annotate}
+                annotate={(mark) => setAnnotation({ mark })}
               />
             </div>
           )}
@@ -691,8 +707,9 @@ export function Workspace({
                 key={note}
                 id={note}
                 project={p}
-                open={open}
-                annotate={annotate}
+                confirmDelete={confirmDelete}
+                open={openFromNote}
+                show={show}
                 close={() => {
                   setNote('');
                   if (!source) setLibrary(true);
@@ -737,12 +754,13 @@ export function Workspace({
               close={() => setDialog('')}
             />
           ))}
-      {mark && (
+      {annotation && (
         <Annotation
-          h={mark}
+          h={annotation.mark}
+          confirmDelete={annotation.deleting}
           project={p}
-          close={() => annotate(undefined)}
-          show={(id) => show(id, mark.id)}
+          close={() => setAnnotation(undefined)}
+          show={(id) => show(id, annotation.mark.id)}
         />
       )}
     </main>

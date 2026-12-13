@@ -235,3 +235,35 @@ export function canInsertNoteImage(state: EditorState, pos: number) {
   const { identity, ranges } = state.field(noteBlocks);
   return pos >= identity.length && !overlaps(ranges, pos, pos);
 }
+
+export function revealNoteHighlight(
+  view: EditorView,
+  id: string,
+  occurrence = 0,
+) {
+  const embed = view.state
+    .field(noteBlocks)
+    .embeds.filter((item) => item.id === id)[occurrence];
+  if (!embed) return false;
+  view.dispatch({
+    effects: EditorView.scrollIntoView(embed.start, { y: 'center' }),
+  });
+  requestAnimationFrame(() => {
+    if (
+      !view.dom.isConnected ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return;
+    const card = Array.from(
+      view.dom.querySelectorAll<HTMLElement>('.note-highlight-card'),
+    ).find((node) => view.posAtDOM(node) === embed.start);
+    card?.animate(
+      [
+        { backgroundColor: 'var(--accent)' },
+        { backgroundColor: getComputedStyle(card).backgroundColor },
+      ],
+      { duration: 700, iterations: 2 },
+    );
+  });
+  return true;
+}

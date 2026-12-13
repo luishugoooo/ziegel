@@ -47,6 +47,12 @@ page.on('console', (m) => {
 page.setDefaultTimeout(5000);
 const storage = new Map<string, Map<string, string>>();
 const bytes = paper();
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+  'base64',
+);
+const external: string[] = [];
+let full = false;
 await page.exposeFunction('nativeMessage', (message: string) => {
   const { method, args } = JSON.parse(message) as RequestMessage;
   const [scope, key] = args as string[];
@@ -60,16 +66,22 @@ await page.exposeFunction('nativeMessage', (message: string) => {
     case 'read':
       return rows.get(key) ?? null;
     case 'write':
+      if (full && scope.endsWith('/docs')) throw new Error('Storage full');
       for (const [k, v] of args[1] as Row[])
         if (v === null) rows.delete(k);
         else rows.set(k, v);
       return null;
+    case 'openExternal':
+      external.push(scope);
+      return null;
     case 'pick':
+      if (scope === 'png')
+        return { name: 'Figure.png', hash: 'b'.repeat(64), size: png.length };
       return { name: 'Research.pdf', hash: 'a'.repeat(64), size: bytes.length };
     case 'ensure':
-      return bytes.length;
+      return key === 'b'.repeat(64) ? png.length : bytes.length;
     case 'chunk':
-      return bytes.toString('base64');
+      return (scope === 'b'.repeat(64) ? png : bytes).toString('base64');
     default:
       throw new Error(method);
   }
@@ -77,8 +89,13 @@ await page.exposeFunction('nativeMessage', (message: string) => {
 await page.addInitScript(() => {
   window.ReactNativeWebView = {
     async postMessage(message: string) {
-      const value = await Reflect.get(window, 'nativeMessage')(message);
-      window.ziegelReply({ id: JSON.parse(message).id, value });
+      const { id } = JSON.parse(message);
+      try {
+        const value = await Reflect.get(window, 'nativeMessage')(message);
+        window.ziegelReply({ id, value });
+      } catch (error) {
+        window.ziegelReply({ id, error: String(error) });
+      }
     },
   };
 });
@@ -104,18 +121,49 @@ try {
   await button('Highlight').click();
   await button('Create note from source').click();
   await button('Create').click();
-  await page.locator('article').getByText('Study design').waitFor();
-  await button('Add comment').click();
-  await page.getByLabel('Comment', { exact: true }).fill('Replicate this.');
-  await button('Save').click();
-  await button('Edit Markdown').click();
+  const card = page.locator('.note-highlight-card');
+  await card.getByText('Study design').waitFor();
+  const comment = page.getByLabel('Highlight comment');
+  await comment.fill('Replicate this.');
+  await comment.blur();
+  await page.getByLabel('Highlight options').tap();
+  await button('Change color to sage').tap();
+  await button('Markdown source').tap();
   const markdown = page.getByLabel('Markdown', { exact: true });
-  assert.match(await markdown.inputValue(), /!\[\[hl:/);
-  await markdown.fill(`${await markdown.inputValue()}\n## Methods\n`);
-  await button('Preview').click();
-  await page.getByRole('heading', { name: 'Methods' }).waitFor();
+  assert.match((await markdown.textContent()) ?? '', /!\[\[hl:/);
+  assert.equal(await page.locator('.cm-selectionLayer').count(), 0);
+  await markdown.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('## Methods\n\nData');
+  await page.keyboard.press('Shift+Home');
+  await button('Bold').tap();
+  assert.match((await markdown.textContent()) ?? '', /\*\*Data\*\*/);
+  await button('Undo note edit').tap();
+  assert.doesNotMatch((await markdown.textContent()) ?? '', /\*\*Data\*\*/);
+  await button('Redo note edit').tap();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(
+    '\n\n|A|B|\n|---|---|\n|a|b|\n\n$x^2$\n\n[Read](https://example.org/)\n\n',
+  );
+  await button('Live preview').tap();
+  const methods = page.locator('.note-h2').filter({ hasText: 'Methods' });
+  await methods.waitFor();
+  await page.locator('.note-strong').filter({ hasText: 'Data' }).waitFor();
+  await page.locator('.note-table-widget[data-readonly=true]').waitFor();
+  await page.locator('.note-math-widget .katex').waitFor();
+  await page.getByText('Read', { exact: true }).tap();
+  assert.deepEqual(external, ['https://example.org/']);
+  await markdown.focus();
+  await page.keyboard.press('Control+End');
+  await button('Insert PNG').tap();
+  const image = page.getByAltText('Figure');
+  await image.waitFor();
+  await image.evaluate((el) => (el as HTMLImageElement).decode());
   await button('Close note').click();
   await button('Pen').click();
+  await page
+    .getByRole('button', { name: 'Pen', exact: true, pressed: true })
+    .waitFor();
   const doubleTap = () =>
     page.evaluate(() =>
       window.dispatchEvent(
@@ -123,12 +171,13 @@ try {
       ),
     );
   await doubleTap();
-  assert.equal(
-    await button('Stroke eraser').getAttribute('aria-pressed'),
-    'true',
-  );
+  await page
+    .getByRole('button', { name: 'Stroke eraser', exact: true, pressed: true })
+    .waitFor();
   await doubleTap();
-  assert.equal(await button('Pen').getAttribute('aria-pressed'), 'true');
+  await page
+    .getByRole('button', { name: 'Pen', exact: true, pressed: true })
+    .waitFor();
   const box = await page.locator('.surface').first().boundingBox();
   assert(box);
   await page.mouse.move(box.x + 80, box.y + 240);
@@ -151,21 +200,26 @@ try {
   await page.getByText('p. 1 · Replicate this.').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await button('Show in Research').click();
-  await page.getByRole('heading', { name: 'Methods' }).waitFor();
-  await button('p. 1 ↗').click();
+  await methods.waitFor();
+  await image.waitFor();
+  assert.equal(await comment.inputValue(), 'Replicate this.');
+  await card.locator('.page-link').tap();
   assert.equal(await page.locator('.note').count(), 0);
   await button('Back to library').click();
   await button('Notes').click();
   await button('New note').click();
   await page.getByLabel('Name').fill('Synthesis');
   await button('Create').click();
-  await button('Edit Markdown').click();
-  await markdown.fill('# Synthesis\n\nRead ');
-  await button('Cite').click();
-  await page.locator('.listing button').first().click();
-  assert.match(await markdown.inputValue(), /\[@paper/);
-  await button('Preview').click();
-  await page.locator('.prose button.link').click();
+  await markdown.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('Read ');
+  await button('Cite').tap();
+  const firstResult = page.locator('.note-results .entry').first();
+  await firstResult.tap();
+  await button('Markdown source').tap();
+  assert.match((await markdown.textContent()) ?? '', /Read \[@paper/);
+  await button('Live preview').tap();
+  await page.locator('.note-citation').tap();
   await text.waitFor();
   await button('Outline and annotations').click();
   await page.getByText('p. 1 · Replicate this.').click();
@@ -173,8 +227,51 @@ try {
     .getByLabel('Destination note')
     .selectOption({ label: 'Synthesis' });
   await button('Add to note').click();
-  await page.getByRole('heading', { name: 'Synthesis' }).waitFor();
-  await page.locator('article').getByText('Study design').waitFor();
+  await page.locator('.note-h1').filter({ hasText: 'Synthesis' }).waitFor();
+  await card.getByText('Study design').waitFor();
+  await markdown.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('@paper');
+  await firstResult.tap();
+  assert.equal(await page.locator('.note-citation').count(), 2);
+  await button('Insert highlight').tap();
+  await firstResult.tap();
+  assert.equal(await card.count(), 2);
+  await button('Link note').tap();
+  await page.getByRole('searchbox', { name: 'Link note' }).fill('Research');
+  await firstResult.tap();
+  await page.locator('.wiki-link').tap();
+  await methods.waitFor();
+  // Storage failure fences the existing view. Retrying preserves its document and history.
+  full = true;
+  await markdown.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('Pending edit');
+  const retry = page.getByText(/Changes unsaved/);
+  await retry.waitFor();
+  await page.locator('.cm-content[contenteditable=false]').waitFor();
+  assert.equal(await comment.isEditable(), false);
+  assert.equal(await button('Bold').count(), 0);
+  full = false;
+  await retry.tap();
+  await page.locator('.cm-content[contenteditable=true]').waitFor();
+  assert.match((await markdown.textContent()) ?? '', /Pending edit/);
+  await button('Undo note edit').tap();
+  assert.doesNotMatch((await markdown.textContent()) ?? '', /Pending edit/);
+  // The reader can append to the currently mounted editor. This change
+  // should not echo back to Loro or become an undoable editor action.
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await button('Outline and annotations').tap();
+  await page.getByText('p. 1 · Replicate this.').tap();
+  await page.getByLabel('Destination note').selectOption({ label: 'Research' });
+  await button('Add to note').tap();
+  await card.nth(1).waitFor();
+  assert.equal(await card.count(), 2);
+  assert.equal(await button('Undo note edit').isDisabled(), true);
+  await card.first().getByLabel('Highlight options').tap();
+  await button('Delete highlight everywhere').tap();
+  await button('Delete annotation').tap();
+  await page.getByText('Highlight unavailable').nth(1).waitFor();
   assert.deepEqual(errors, []);
   console.log('Tablet and phone workspace passed.');
 } catch (e) {

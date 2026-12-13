@@ -5,16 +5,17 @@ const esbuild = require('esbuild');
 // Keep the DOM, PDF worker and Loro WASM together as one offline Expo asset.
 // Hermes never needs to resolve browser packages or execute WebAssembly.
 function bundle() {
-  const { outputFiles } = esbuild.buildSync({
+  const { outputFiles, metafile } = esbuild.buildSync({
     absWorkingDir: __dirname,
     entryPoints: ['workspace/main.tsx'],
     outdir: 'dist',
     write: false,
+    metafile: true,
     bundle: true,
     minify: true,
     format: 'iife',
     target: ['safari17', 'chrome120'],
-    loader: { '.woff2': 'dataurl' },
+    loader: { '.woff2': 'dataurl', '.woff': 'empty', '.ttf': 'empty' },
     alias: { 'loro-crdt': 'loro-crdt/base64' },
     define: {
       'process.env.NODE_ENV': '"production"',
@@ -27,6 +28,13 @@ function bundle() {
     },
     logOverride: { 'empty-import-meta': 'silent' },
   });
+  if (
+    Object.keys(metafile.inputs).some((path) =>
+      /editor\/src\/(?:typst|writing)\//.test(path),
+    )
+  ) {
+    throw new Error('The mobile editor must not include Typst.');
+  }
   const js = outputFiles.find((f) => f.path.endsWith('.js')).text;
   const css = outputFiles.find((f) => f.path.endsWith('.css')).text;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">

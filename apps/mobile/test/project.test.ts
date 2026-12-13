@@ -1,4 +1,9 @@
 import { expect, test } from 'bun:test';
+import { ChangeSet } from '@codemirror/state';
+import {
+  createNoteLinkIndex,
+  withNoteIdentity,
+} from '@ziegel/editor/markdown/syntax';
 import { MetaCrdtDoc, projectMetadata, TextCrdtDoc } from '@ziegel/sync-core';
 import {
   decodeFrame,
@@ -173,9 +178,29 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   const paper = replica.projection?.project.sources[0];
   if (!paper) throw new Error('Missing paper');
   replica.highlight(paper, highlight);
+  const received: string[] = [];
+  const stop = replica.watchNote('note', (value) => received.push(value));
   replica.embed('note', highlight);
+  const local = replica.notes.get('note');
+  if (!local) throw new Error('Missing local note');
+  expect(received).toEqual([local.text.toString()]);
+  const length = local.text.length;
+  replica.editNote(
+    'note',
+    ChangeSet.of(
+      [
+        { from: 2, to: 9, insert: 'Tablet 📚' },
+        { from: length, insert: 'After the highlight.' },
+      ],
+      length,
+    ),
+  );
+  expect(replica.notes.get('note')).toBe(local);
+  expect(replica.noteSummaries[0].title).toBe('Tablet 📚');
+  expect(received).toHaveLength(1);
+  stop();
   await until(() => !replica.saving);
-  expect(replica.storage.pending.size).toBe(2);
+  expect(replica.storage.pending.size).toBe(3);
   replica.close();
   // Desktop edits the other end of the note while the tablet is offline.
   const version = text.versionVector();
@@ -183,6 +208,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   const remote = text.exportUpdates(version);
   version.free();
   const seen = new Set<string>();
+  let noteSeq = 2;
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -222,18 +248,19 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
         }
         if (frame.type === 'update') {
           const { docId, clientOpId } = frame;
-          const seq = docId === 'note' ? 3 : 2;
+          const seq = docId === 'note' ? ++noteSeq : 2;
           (docId === 'note' ? text : desktop).import(frame.payload);
-          seen.add(docId);
+          seen.add(clientOpId);
           send({ ...frame, seq });
           send({ type: 'ack', seq, clientOpId, docId, duplicate: false });
-          if (seen.size === 2) send({ type: 'role_changed', role: 'viewer' });
+          if (seen.size === 3) send({ type: 'role_changed', role: 'viewer' });
         }
       },
     },
   });
   device.socket = async () => `ws://127.0.0.1:${server.port}`;
   const restored = new Project(ref, session, device, () => {});
+  const unwatch = restored.watchNote('note', (value) => received.push(value));
   try {
     await restored.open();
     await until(
@@ -247,13 +274,58 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
       text.text.toString(),
     );
     expect(text.text.toString()).toContain('Desktop edit');
-    expect(() => restored.text('note', 'viewer edit')).toThrow('read only');
+    expect(text.text.toString()).toContain('# Tablet 📚');
+    expect(text.text.toString()).toEndWith('After the highlight.');
+    expect(received.at(-1)).toBe(text.text.toString());
+    expect(seen.size).toBe(3);
+    expect(() =>
+      restored.editNote(
+        'note',
+        ChangeSet.of({ from: 0, insert: 'viewer edit' }, text.text.length),
+      ),
+    ).toThrow('read only');
   } finally {
+    unwatch();
     restored.close();
     await server.stop(true);
     desktop.free();
     text.free();
   }
+});
+test('desktop note identities, edited titles and image assets survive a restart', async () => {
+  const { device } = memory();
+  const p = new Project(ref, null, device, () => {});
+  await p.open(true);
+  const id = p.createNote('Old title');
+  const note = p.notes.get(id);
+  if (!note) throw new Error('No note');
+  const markdown = withNoteIdentity('# New title\n', 'stable-id');
+  p.editNote(
+    id,
+    ChangeSet.of(
+      { from: 0, to: note.text.length, insert: markdown },
+      note.text.length,
+    ),
+  );
+  const figure = { ...file, name: 'Figure.png' };
+  const path = p.importNoteImage(figure);
+  expect(p.importNoteImage(figure)).toBe(path);
+  const other = p.importNoteImage({ ...figure, hash: 'b'.repeat(64) });
+  expect(other).not.toBe(path);
+  await until(() => !p.saving);
+  p.close();
+  const restored = new Project(ref, null, device, () => {});
+  await restored.open();
+  await until(() => restored.notes.has(id));
+  const index = createNoteLinkIndex(restored.noteSummaries);
+  expect(index.resolve({ id: 'stable-id', title: 'Old title' })?.title).toBe(
+    'New title',
+  );
+  expect(index.resolve({ title: 'new title' })?.path).toBe(`notes/${id}.md`);
+  expect(restored.noteImages.get(path)).toBe(figure.hash);
+  expect(restored.noteImages.get(other)).toBe('b'.repeat(64));
+  expect(restored.noteImages.size).toBe(2);
+  restored.close();
 });
 test('rotation round trips and stroke hit testing respect page coordinates', () => {
   const rect = { x: 0.25, y: 0.125, width: 0.5, height: 0.125 };

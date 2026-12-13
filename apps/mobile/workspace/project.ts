@@ -1,7 +1,11 @@
+import type { ChangeSet } from '@codemirror/state';
+import { applyChangesToLoroText } from '@ziegel/editor/loro';
+import { noteHeading, noteLinkId } from '@ziegel/editor/markdown/syntax';
 import {
   canEmbedHighlight,
   formatHighlightEmbed,
   isValidSourceHighlight,
+  type NoteSummary,
   noteFromSourceMarkdown,
   type SourceHighlight,
   type SourceItem,
@@ -9,7 +13,6 @@ import {
   sourceAttachments,
 } from '@ziegel/shared';
 import {
-  applyTextDiffToLoroText,
   type ManifestEntry,
   MetaCrdtDoc,
   type ProjectProjection,
@@ -65,6 +68,21 @@ export class Project {
   readonly storage: Storage;
   readonly scope: string;
   readonly notes = new Map<string, TextCrdtDoc>();
+  noteImages = new Map<string, string>();
+  pageLabels = new Map<string, string[] | null>();
+  setPageLabels(hash: string, labels: string[] | null) {
+    if (!labels || this.pageLabels.has(hash) || this.closed) return;
+    this.pageLabels = new Map(this.pageLabels).set(hash, labels);
+    this.changed();
+  }
+  private readonly noteHeaders = new Map<
+    string,
+    { title?: string; linkId?: string }
+  >();
+  private summaries?: NoteSummary[];
+  private readonly noteListeners = new Set<
+    (id: string, value: string) => void
+  >();
   private meta = new MetaCrdtDoc();
   projection?: ProjectProjection;
   private client?: SyncClient;
@@ -195,7 +213,7 @@ export class Project {
           } else {
             const note = this.notes.get(key) ?? new TextCrdtDoc(key);
             note.import(snapshot);
-            this.notes.set(key, note);
+            this.receiveNote(note);
             this.changed();
           }
         },
@@ -217,6 +235,17 @@ export class Project {
   }
   private refresh() {
     this.projection = projectMetadata(this.meta);
+    const images = new Map<string, string>();
+    for (const entry of this.projection.entries) {
+      if (entry.kind === 'blob' && entry.path.startsWith('notes/assets/'))
+        images.set(entry.path, entry.blobId);
+    }
+    if (
+      images.size !== this.noteImages.size ||
+      [...images].some(([path, hash]) => this.noteImages.get(path) !== hash)
+    )
+      this.noteImages = images;
+    this.summaries = undefined;
     for (const entry of this.noteEntries) {
       if (this.notes.has(entry.docId) || this.loading.has(entry.docId))
         continue;
@@ -236,6 +265,45 @@ export class Project {
       ) ?? []
     );
   }
+  noteTitle({ docId, name }: ManifestEntry) {
+    return this.noteHeaders.get(docId)?.title || name.replace(/\.md$/, '');
+  }
+  get noteSummaries() {
+    this.summaries ??= this.noteEntries.map((entry) => {
+      const { docId, name, path } = entry;
+      return {
+        name: name.replace(/\.md$/, ''),
+        path,
+        title: this.noteTitle(entry),
+        linkId: this.noteHeaders.get(docId)?.linkId,
+        updatedAt: '',
+        collectionIds: this.projection?.project.noteCollectionIds[path] ?? [],
+      };
+    });
+    return this.summaries;
+  }
+  private indexNote(id: string, value: string) {
+    const title = noteHeading(value);
+    const linkId = noteLinkId(value);
+    const previous = this.noteHeaders.get(id);
+    if (previous?.title === title && previous?.linkId === linkId) return;
+    this.noteHeaders.set(id, { title, linkId });
+    this.summaries = undefined;
+  }
+  // Apply incoming changes before the next input event can use stale offsets.
+  private receiveNote(doc: TextCrdtDoc) {
+    this.notes.set(doc.docId, doc);
+    const value = doc.text.toString();
+    this.indexNote(doc.docId, value);
+    for (const listener of this.noteListeners) listener(doc.docId, value);
+  }
+  watchNote(id: string, update: (value: string) => void) {
+    const listener = (key: string, value: string) => {
+      if (key === id) update(value);
+    };
+    this.noteListeners.add(listener);
+    return () => this.noteListeners.delete(listener);
+  }
   private async loadNote(id: string) {
     try {
       const record = await this.storage.loadDocument(this.ref.id, id);
@@ -246,7 +314,7 @@ export class Project {
       ) {
         const doc = new TextCrdtDoc(id);
         this.restore(doc, record);
-        this.notes.set(id, doc);
+        this.receiveNote(doc);
         this.changed();
       }
       await this.client?.subscribe(id);
@@ -397,8 +465,12 @@ export class Project {
       for (const version of versions) version.free();
     }
   }
-  private addFile(root: 'notes' | 'sources', entry: ManifestEntry) {
-    const parent =
+  private addFile(
+    root: 'notes' | 'sources',
+    entry: ManifestEntry,
+    folder?: string,
+  ) {
+    let parent =
       this.meta.manifest.roots().find((node) => node.data.get('name') === root)
         ?.id ??
       this.meta.createManifestEntry({
@@ -406,7 +478,47 @@ export class Project {
         kind: 'folder',
         name: root,
       });
+    if (folder) {
+      const existing = this.projection?.entries.find(
+        (e) => e.path === `${root}/${folder}`,
+      );
+      if (existing && existing.kind !== 'folder')
+        throw new Error('Image folder unavailable.');
+      parent =
+        this.meta.manifest
+          .getNodeByID(parent)
+          ?.children()
+          ?.find((node) => node.data.get('docId') === existing?.docId)?.id ??
+        this.meta.createManifestEntry(
+          { docId: uid(), kind: 'folder', name: folder },
+          parent,
+        );
+    }
     this.meta.createManifestEntry(entry, parent);
+  }
+  importNoteImage(file: Imported) {
+    const existing = this.projection?.entries.find(
+      (entry) =>
+        entry.kind === 'blob' &&
+        entry.blobId === file.hash &&
+        /^notes\/assets\/[a-z0-9_-]+\.png$/i.test(entry.path),
+    );
+    if (existing) return existing.path;
+    const name = `${uid()}.png`;
+    this.edit([this.meta], () => {
+      this.addFile(
+        'notes',
+        {
+          kind: 'blob',
+          docId: uid(),
+          name,
+          blobId: file.hash,
+          sizeBytes: file.size,
+        },
+        'assets',
+      );
+    }, [file.hash]);
+    return `notes/assets/${name}`;
   }
   importPdf(file: Imported, collection?: string) {
     const existing = this.projection?.project.sources.find(
@@ -506,6 +618,7 @@ export class Project {
       doc.markInitialized();
       doc.text.insert(0, markdown);
       this.notes.set(doc.docId, doc);
+      this.indexNote(doc.docId, markdown);
       void this.client?.subscribe(doc.docId);
     });
     return doc.docId;
@@ -532,11 +645,16 @@ export class Project {
         `${gap}${formatHighlightEmbed(h.id)}\n\n`,
       );
     });
+    this.receiveNote(doc);
   }
-  text(id: string, value: string) {
+  editNote(id: string, changes: ChangeSet) {
     const doc = this.notes.get(id);
-    if (doc && doc.text.toString() !== value)
-      this.edit([doc], () => applyTextDiffToLoroText(doc.text, value));
+    if (!doc) throw new Error('Note unavailable.');
+    if (changes.empty) return;
+    this.edit([doc], () => {
+      applyChangesToLoroText(changes, doc.text);
+      this.indexNote(id, doc.text.toString());
+    });
   }
   highlight(source: SourceItem, h: SourceHighlight, remove = false) {
     if (

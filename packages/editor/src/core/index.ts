@@ -1,4 +1,5 @@
-export { redo, undo } from '@codemirror/commands';
+export { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+export * from './document-path';
 export type { EditorOptions } from './editor';
 export * from './editor-position';
 export {
