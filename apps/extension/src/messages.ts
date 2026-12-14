@@ -19,11 +19,9 @@ export interface PageDetection {
 
 export type StatusResponse = ConnectorStatusResponse | { connected: false };
 export type MatchResponse =
-  | ConnectorMatchResponse
-  | { ok: false; error: string };
+  ConnectorMatchResponse | { ok: false; error: string };
 export type ImportResponse =
-  | ConnectorImportResponse
-  | { ok: false; error: string };
+  ConnectorImportResponse | { ok: false; error: string };
 
 type PopupMessage =
   | { type: 'ZIEGEL_OPEN_SOURCE'; url: string }

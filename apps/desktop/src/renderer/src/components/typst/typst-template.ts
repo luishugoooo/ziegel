@@ -5,19 +5,12 @@ import {
   savePreferences,
 } from '../../lib/storage';
 export type TemplatePresetId =
-  | 'essay'
-  | 'term-paper'
-  | 'research-paper'
-  | 'apa';
+  'essay' | 'term-paper' | 'research-paper' | 'apa';
 
 export type TitleLayout = 'inline' | 'page';
 
 export type PageNumbering =
-  | 'none'
-  | 'bottom-center'
-  | 'bottom-right'
-  | 'top-right'
-  | 'x-of-y';
+  'none' | 'bottom-center' | 'bottom-right' | 'top-right' | 'x-of-y';
 
 export type PageNumberingStart = 'first-page' | 'after-title' | 'main-text';
 
@@ -40,17 +33,7 @@ export type DateMode = 'auto' | 'custom' | 'none';
 export type StarterSections = 'none' | 'minimal' | 'essay' | 'research';
 
 export type TypstLanguage =
-  | 'en'
-  | 'de'
-  | 'fr'
-  | 'es'
-  | 'it'
-  | 'nl'
-  | 'pt'
-  | 'sv'
-  | 'da'
-  | 'nb'
-  | 'pl';
+  'en' | 'de' | 'fr' | 'es' | 'it' | 'nl' | 'pt' | 'sv' | 'da' | 'nb' | 'pl';
 
 export type CitationStyle =
   | 'apa'

@@ -128,12 +128,6 @@ select:disabled {
   fill: var(--background);
 }
 
-.icon-button:enabled:hover,
-.outline-button:enabled:hover {
-  background: var(--accent);
-  color: var(--accent-foreground);
-}
-
 .icon-button[aria-expanded="true"] {
   background: var(--accent);
   color: var(--accent-foreground);
@@ -249,6 +243,12 @@ footer {
 .outline-button {
   height: 28px;
   padding: 0 12px;
+}
+
+.icon-button:enabled:hover,
+.outline-button:enabled:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 
 .primary-button,

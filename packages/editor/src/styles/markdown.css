@@ -243,6 +243,10 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   flex-shrink: 0;
   color: var(--muted-foreground);
 }
+.note-table-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 .note-table-menu-item:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-foreground);
@@ -253,10 +257,6 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 }
 .note-table-menu-item.is-danger:hover:not(:disabled) svg {
   color: var(--destructive);
-}
-.note-table-menu-item:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 .note-table-menu-sep {
   height: 1px;
@@ -727,17 +727,17 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   height: 24px;
   transform: translateY(-50%);
 }
-.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-handle,
-.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-handle,
-.cm-editor.ziegel-markdown .note-table-handle.is-open,
-.cm-editor.ziegel-markdown .note-table-handle:focus-visible {
-  opacity: 1;
-}
 .cm-editor.ziegel-markdown .note-table-handle:hover,
 .cm-editor.ziegel-markdown .note-table-handle.is-open {
   background: var(--accent);
   color: var(--foreground);
   border-color: color-mix(in oklab, var(--border) 70%, var(--foreground));
+}
+.cm-editor.ziegel-markdown .note-table-handle.is-open,
+.cm-editor.ziegel-markdown .note-table-handle:focus-visible,
+.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-handle,
+.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-handle {
+  opacity: 1;
 }
 .cm-editor.ziegel-markdown .note-table-edge-add {
   position: absolute;
@@ -769,16 +769,15 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   bottom: -16px;
   height: 12px;
 }
-.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-edge-add,
-.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-edge-add,
-.cm-editor.ziegel-markdown .note-table-edge-add:focus-visible {
-  opacity: 0.7;
-}
 .cm-editor.ziegel-markdown .note-table-edge-add:hover,
 .cm-editor.ziegel-markdown .note-table-edge-add:focus-visible {
   opacity: 1;
   background: var(--accent);
   color: var(--foreground);
+}
+.cm-editor.ziegel-markdown .note-table-shell:hover .note-table-edge-add,
+.cm-editor.ziegel-markdown .note-table-widget.is-active .note-table-edge-add {
+  opacity: 0.7;
 }
 .cm-editor.ziegel-markdown .note-table-wrap td code,
 .cm-editor.ziegel-markdown .note-table-wrap th code {

@@ -88,11 +88,6 @@ button {
   touch-action: manipulation;
   flex-shrink: 0;
 }
-button:not(.hl-dot):active,
-button:not(.hl-dot)[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--primary);
-}
 button:disabled {
   opacity: 0.42;
 }
@@ -124,9 +119,6 @@ input[type="checkbox"] {
   height: 20px;
   vertical-align: middle;
   accent-color: var(--primary);
-}
-label input:not([type="checkbox"]) {
-  margin-top: 5px;
 }
 textarea {
   min-height: 110px;
@@ -251,10 +243,6 @@ aside.side {
   overflow: auto;
   padding: 8px 12px 60px;
 }
-.tabs button:not(.tool) {
-  flex: 1;
-  font-weight: 550;
-}
 .tool-spacer {
   width: 44px;
   flex-shrink: 0;
@@ -337,6 +325,18 @@ aside.side {
   display: block;
   text-align: left;
   width: 100%;
+}
+.tabs button:not(.tool) {
+  flex: 1;
+  font-weight: 550;
+}
+label input:not([type="checkbox"]) {
+  margin-top: 5px;
+}
+button:not(.hl-dot):active,
+button:not(.hl-dot)[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--primary);
 }
 .listing h3 {
   margin: 8px;

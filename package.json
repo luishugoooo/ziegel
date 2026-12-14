@@ -1,7 +1,7 @@
 {
   "name": "ziegel",
   "private": true,
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -33,9 +33,9 @@
     "postinstall": "bun run --cwd apps/desktop install-electron"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.11",
     "typescript": "^6.0.3",
-    "@types/bun": "1.4.4"
+    "@types/bun": "1.4.5"
   },
   "trustedDependencies": [
     "electron",
@@ -43,16 +43,16 @@
     "esbuild"
   ],
   "catalog": {
-    "loro-crdt": "^1.19.1",
+    "loro-crdt": "^1.21.0",
     "parse5": "^8.1.1",
     "fast-xml-parser": "^5.12.1",
-    "@codemirror/autocomplete": "^6",
-    "@codemirror/commands": "^6",
-    "@codemirror/lang-markdown": "^6",
-    "@codemirror/language": "^6",
-    "@codemirror/search": "^6",
-    "@codemirror/state": "^6",
-    "@codemirror/view": "^6",
-    "@lezer/markdown": "1.8.1"
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/markdown": "1.8.3"
   }
 }

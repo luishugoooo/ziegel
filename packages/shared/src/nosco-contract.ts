@@ -62,18 +62,10 @@ export interface NoscoCallout {
 }
 
 export type NoscoCalloutKind =
-  | 'Bibr'
-  | 'Figure'
-  | 'Table'
-  | 'Formula'
-  | 'Footnote';
+  'Bibr' | 'Figure' | 'Table' | 'Formula' | 'Footnote';
 
 export type NoscoCalloutMatch =
-  | 'unmatched'
-  | 'single'
-  | 'multiple'
-  | 'ambiguous'
-  | 'partial';
+  'unmatched' | 'single' | 'multiple' | 'ambiguous' | 'partial';
 
 export interface NoscoCapabilities {
   models_home: string | null;
@@ -207,11 +199,7 @@ export interface NoscoIdentifierCandidate {
 export type NoscoIdentifierKind = 'doi' | 'isbn' | 'arxiv' | 'pmid' | 'pmcid';
 
 export type NoscoIdentifierOrigin =
-  | 'xmp'
-  | 'info'
-  | 'frontmatter'
-  | 'link'
-  | 'cover';
+  'xmp' | 'info' | 'frontmatter' | 'link' | 'cover';
 
 export interface NoscoInspectResult {
   extraction_status: NoscoExtractionStatus;
@@ -234,11 +222,7 @@ export interface NoscoListItem {
 }
 
 export type NoscoOperation =
-  | 'inspect'
-  | 'header'
-  | 'fulltext'
-  | 'references'
-  | 'parse-citation';
+  'inspect' | 'header' | 'fulltext' | 'references' | 'parse-citation';
 
 export interface NoscoOperationCapability {
   available: boolean;

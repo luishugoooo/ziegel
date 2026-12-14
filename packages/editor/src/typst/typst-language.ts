@@ -207,13 +207,7 @@ const decorations = ViewPlugin.fromClass(
 );
 
 export type TypstFormatKind =
-  | 'bold'
-  | 'italic'
-  | 'code'
-  | 'strike'
-  | 'underline'
-  | 'math'
-  | 'footnote';
+  'bold' | 'italic' | 'code' | 'strike' | 'underline' | 'math' | 'footnote';
 
 type TypstWrapSymbol = '*' | '_' | '`' | '$';
 

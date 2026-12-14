@@ -12,11 +12,11 @@
     "test:workspace": "node bundle.cjs && bun run test/workspace.e2e.ts"
   },
   "dependencies": {
-    "@babel/runtime": "^7.29.2",
+    "@babel/runtime": "^7.29.19",
     "@codemirror/state": "catalog:",
     "@codemirror/view": "catalog:",
-    "@fontsource-variable/inter": "^5.3.0",
-    "@fontsource-variable/source-serif-4": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/source-serif-4": "^5.3.2",
     "@ziegel-app/sync-protocol": "workspace:*",
     "@ziegel/editor": "workspace:*",
     "@ziegel/shared": "workspace:*",
@@ -31,7 +31,7 @@
     "expo-file-system": "~58.0.18",
     "expo-secure-store": "~58.0.4",
     "expo-sqlite": "~58.0.19",
-    "expo-system-ui": "~58.0.0",
+    "expo-system-ui": "~58.0.7",
     "katex": "^0.19.1",
     "loro-crdt": "catalog:",
     "lucide-react": "^1.91.0",
@@ -43,9 +43,9 @@
     "react-native-webview": "14.0.1"
   },
   "devDependencies": {
-    "esbuild": "^0.28.1",
+    "esbuild": "^0.28.2",
     "@types/react": "~19.3.3",
-    "@types/react-dom": "^19.2.0",
+    "@types/react-dom": "^19.3.0",
     "playwright-core": "1.66.0",
     "typescript": "^6.0.3"
   }

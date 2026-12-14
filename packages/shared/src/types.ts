@@ -132,9 +132,7 @@ export interface EpubHighlightAnchor {
 }
 
 export type HighlightAnchor =
-  | PdfHighlightAnchor
-  | SnapshotHighlightAnchor
-  | EpubHighlightAnchor;
+  PdfHighlightAnchor | SnapshotHighlightAnchor | EpubHighlightAnchor;
 
 export interface HighlightAuthor {
   id: string;

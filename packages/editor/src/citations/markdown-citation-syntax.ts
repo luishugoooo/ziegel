@@ -140,8 +140,7 @@ function skipInlineCodeSpan(text: string, start: number): number {
 }
 
 export type KnownCitekeyLookup =
-  | ReadonlyMap<string, unknown>
-  | ReadonlySet<string>;
+  ReadonlyMap<string, unknown> | ReadonlySet<string>;
 
 function resolveNarrativeCitekey(
   tail: string,

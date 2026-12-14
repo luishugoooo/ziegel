@@ -378,12 +378,7 @@ export interface NoscoAvailability {
 export type ToolchainId = 'nosco' | 'embeddings';
 
 export type ToolchainInstallStage =
-  | 'probing'
-  | 'downloading'
-  | 'verifying'
-  | 'extracting'
-  | 'done'
-  | 'error';
+  'probing' | 'downloading' | 'verifying' | 'extracting' | 'done' | 'error';
 
 export interface ToolchainProgressEvent {
   tool: ToolchainId;
@@ -1070,10 +1065,7 @@ export interface ZoteroDetectionResult {
 }
 
 export type ZoteroImportMode =
-  | 'per-library'
-  | 'per-collection'
-  | 'monoproject'
-  | 'current-project';
+  'per-library' | 'per-collection' | 'monoproject' | 'current-project';
 
 export type ZoteroCollectionGranularity = 'top-level' | 'every';
 
