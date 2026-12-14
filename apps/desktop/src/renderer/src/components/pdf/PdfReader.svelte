@@ -1,16 +1,19 @@
 <script lang="ts">
   import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
   import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
-  import { BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
+  import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { resolveEffectivePdfPageCount } from '../../lib/auto-read';
   import { createPdfPresenceClient, type PdfViewerPresence } from '../../lib/collab-codemirror';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
+  import { modals } from '../../lib/stores/modals.svelte';
   import { syncStore } from '../../lib/stores/sync.svelte';
   import { type ReaderJumpLocation, workbench } from '../../lib/stores/workbench.svelte';
+  import { readerId } from '../../lib/workspace-layout';
   import { formatApaCitation, pageLocator } from '@ziegel/editor/citations';
+  import { formatShortcut, isMac } from '@ziegel/editor/core';
   import Select from '../ui/Select.svelte';
   import Tooltip from '../ui/Tooltip.svelte';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
@@ -20,6 +23,7 @@
   import PdfReferencesPanel from './PdfReferencesPanel.svelte';
   import PdfSemanticPeek, { type Visual, visualLabel } from './PdfSemanticPeek.svelte';
   import { openPdfDocument } from './pdf-document';
+  import { type PdfJumpOrigin, type PdfReadingPosition, scrollForPdfJump } from './pdf-jump';
   import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, observeNear, pdfHighlightRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { createPdfReferences } from './pdf-references.svelte';
   import { pdfSelectionGeometry, pdfSelectionRange, selectPdfText } from './pdf-text-selection';
@@ -40,6 +44,16 @@
   let { source, sources = [], semanticIndex, citationGraph, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onNotify }: Props = $props();
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
+  type JumpOptions = {
+    highlightId?: string;
+    animate?: boolean;
+    y?: number;
+    rects?: HighlightRect[];
+    rectsByPage?: Map<number, HighlightRect[]>;
+    sequence?: number;
+    recordHistory?: boolean;
+    origin?: { position: PdfReadingPosition; hidden?: boolean };
+  };
   type Zoom = 'width' | 'page' | number;
   type ZoomAnchor = { x: number; y: number; page?: HTMLElement | null };
   let shell: ReturnType<typeof ReaderShell> | undefined;
@@ -63,6 +77,17 @@
   const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'pdf', source.id, pdfSha ?? ''));
   let savedPosition: Record<string, unknown> = {};
   let positionReady = false;
+  let jumpHistory = $state<PdfJumpOrigin[]>([]);
+  const jumpBackTarget = $derived(jumpHistory.at(-1));
+  const jumpBackShortcut = isMac ? formatShortcut('[') : 'Alt ←';
+  const jumpBackLabel = $derived(
+    jumpBackTarget ? `Jump back to p. ${labelForPage(jumpBackTarget.page)}` : 'Jump back',
+  );
+  const readingLine = 0.28;
+  let lastReadingPosition: PdfReadingPosition | undefined;
+  let findSequence: number | undefined;
+  let pendingJumpRecord: boolean | { position: PdfReadingPosition; hidden: boolean } = false;
+  let lastPendingJumpAllowedHistory = false;
   let pageNumber = $state(1);
   let pageInput = $state('1');
   let width = $state(0);
@@ -273,6 +298,11 @@
     resetFindMatch();
     loadError = '';
     positionReady = false;
+    jumpHistory = [];
+    lastReadingPosition = undefined;
+    findSequence = undefined;
+    pendingJumpRecord = false;
+    lastPendingJumpAllowedHistory = false;
     savedPosition = readViewState(positionKey);
     const savedZoom = savedPosition.zoom;
     zoom = savedZoom === 'width' || savedZoom === 'page'
@@ -444,9 +474,40 @@
 
   let pendingJump = $state.raw<ReaderJumpLocation>();
   let snippetSequence = 0;
-  export function jump(location: ReaderJumpLocation) {
-    pendingJump = { ...location };
+  function beginJump() {
+    pendingJump = undefined;
     pendingSnippet = undefined;
+    pendingFindHit = undefined;
+    pinnedJumpPage = undefined;
+    resolvingTarget = undefined;
+    findSequence = undefined;
+    return ++goToSequence;
+  }
+
+  export function jump(location: ReaderJumpLocation) {
+    const priorPending = pendingJump !== undefined;
+    beginJump();
+    if (!priorPending) {
+      if (!positionReady) {
+        pendingJumpRecord = false;
+      } else if (!scroll?.clientHeight) {
+        pendingJumpRecord = lastReadingPosition
+          ? { position: lastReadingPosition, hidden: true }
+          : false;
+      } else {
+        pendingJumpRecord = true;
+      }
+    }
+    pendingJump = { ...location };
+  }
+
+  function pendingJumpHistoryOptions(): Pick<JumpOptions, 'recordHistory' | 'origin'> {
+    const record = pendingJumpRecord;
+    pendingJumpRecord = false;
+    lastPendingJumpAllowedHistory = record !== false;
+    if (record === false) return { recordHistory: false };
+    if (record === true) return { recordHistory: true };
+    return { recordHistory: true, origin: record };
   }
 
   function finishJump(request: ReaderJumpLocation) {
@@ -458,6 +519,7 @@
     const loaded = pdf;
     const index = activeIndex;
     if (!target || !loaded) return;
+    const sequence = goToSequence;
     if (highlightedTarget === target || resolvingTarget === target) return;
 
     const requested = highlights.find(({ id }) => id === target.highlightId);
@@ -468,12 +530,15 @@
     }
     const targetPage = requested?.anchor.kind === 'pdf' ? requested.anchor.page : target.page ?? 1;
     if (target.highlightId) {
+      const historyOptions = pendingJumpHistoryOptions();
       jumpedTarget = target;
       highlightedTarget = target;
       pendingSnippet = undefined;
       finishJump(target);
       void tick().then(() => {
-        if (pdf === loaded && highlightedTarget === target) goTo(targetPage, target.highlightId, true, target.y);
+        if (pdf === loaded && highlightedTarget === target) {
+          goTo(targetPage, { sequence, highlightId: target.highlightId, animate: true, y: target.y, ...historyOptions });
+        }
       });
       return;
     }
@@ -508,13 +573,16 @@
           : rectsByPage.keys().next().value!;
         const jumpToResolved = (chosenPage: number) => {
           const rects = rectsByPage.get(chosenPage) ?? rectsByPage.get(defaultPage)!;
+          const historyOptions = pendingJumpHistoryOptions();
           jumpedTarget = target;
           highlightedTarget = target;
           pendingSnippet = undefined;
           finishJump(target);
           const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
           void tick().then(() => {
-            if (pdf === loaded && highlightedTarget === target) goTo(chosenPage, undefined, true, top, rects, rectsByPage);
+            if (pdf === loaded && highlightedTarget === target) {
+              goTo(chosenPage, { sequence, animate: true, y: top, rects, rectsByPage, ...historyOptions });
+            }
           });
         };
         if (rectsByPage.size > 1 && target.snippet) {
@@ -543,21 +611,27 @@
     }
 
     if (target.y !== undefined) {
+      const historyOptions = pendingJumpHistoryOptions();
       jumpedTarget = target;
       highlightedTarget = target;
       pendingSnippet = undefined;
       finishJump(target);
       void tick().then(() => {
-        if (pdf === loaded && highlightedTarget === target) goTo(targetPage, undefined, true, target.y);
+        if (pdf === loaded && highlightedTarget === target) {
+          goTo(targetPage, { sequence, animate: true, y: target.y, ...historyOptions });
+        }
       });
       return;
     }
 
     if (jumpedTarget !== target) {
+      const historyOptions = pendingJumpHistoryOptions();
       jumpedTarget = target;
       void tick().then(() => {
         if (pdf === loaded && jumpedTarget === target &&
-            (!pendingJump || pendingJump === target)) goTo(targetPage);
+            (!pendingJump || pendingJump === target)) {
+          goTo(targetPage, { sequence, ...historyOptions });
+        }
       });
     }
 
@@ -623,20 +697,20 @@
     return formatApaCitation(source, 'intext', pageLocator(first, last === undefined ? undefined : labelForPage(last)));
   }
 
-  function goTo(page: number, highlightId?: string, animate = false, y?: number, rects?: HighlightRect[], rectsByPage?: Map<number, HighlightRect[]>, retried = false) {
+  function goTo(page: number, options: JumpOptions = {}) {
     if (!scroll || !pageCount) return;
+    const { highlightId, animate, y, rects, rectsByPage, sequence = beginJump(), recordHistory, origin } = options;
+    if (sequence !== goToSequence) return;
     const number = Math.max(1, Math.min(pageCount, page));
-    const sequence = ++goToSequence;
-    if ((highlightId || y !== undefined || rects?.length) && !retried && pages.get(number) === undefined) {
+    if ((highlightId || y !== undefined || rects?.length) && pages.get(number) === undefined) {
       pinnedJumpPage = number;
       void loadPage(number).then(async () => {
         await tick();
-        if (sequence === goToSequence) goTo(number, highlightId, animate, y, rects, rectsByPage, true);
-        else if (pinnedJumpPage === number) pinnedJumpPage = undefined;
+        if (sequence === goToSequence) goTo(number, { ...options, sequence });
       });
       return;
     }
-    if (pinnedJumpPage === number) pinnedJumpPage = undefined;
+    pinnedJumpPage = undefined;
     const element = pageElement(number);
     if (!element) return;
     const highlight = highlightId && byPage.get(number)?.find((entry) => entry.id === highlightId);
@@ -649,7 +723,10 @@
           ? Math.max(0, Math.min(1, y))
           : 0;
     const hasTargetY = Boolean(highlight || rects?.length || y !== undefined);
-    const position = element.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
+    const elementRect = element.getBoundingClientRect();
+    const containerRect = scroll.getBoundingClientRect();
+    const elementTop = elementRect.top - containerRect.top + scroll.scrollTop;
+    const position = elementTop
       + (highlight
         ? top * element.offsetHeight - scroll.clientHeight * 0.3
         : rects?.length
@@ -663,7 +740,7 @@
       const rotatedBounds = targetBounds.map((rect) => rotateRect(rect, rotation));
       const minX = Math.min(...rotatedBounds.map((rect) => rect.x));
       const maxX = Math.max(...rotatedBounds.map((rect) => rect.x + rect.width));
-      const pageLeft = element.getBoundingClientRect().left - scroll.getBoundingClientRect().left + scroll.scrollLeft;
+      const pageLeft = elementRect.left - containerRect.left + scroll.scrollLeft;
       const targetLeft = pageLeft + minX * element.offsetWidth;
       const targetRight = pageLeft + maxX * element.offsetWidth;
       const margin = 24;
@@ -675,14 +752,20 @@
         leftPosition = Math.max(0, Math.min(scroll.scrollWidth - scroll.clientWidth, leftPosition));
       }
     }
-    const nearby = Math.abs(position - scroll.scrollTop) < scroll.clientHeight * 1.5;
-    scroll.scrollTo({
-      top: position,
-      ...(leftPosition !== undefined ? { left: leftPosition } : {}),
-      behavior: animate && nearby && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
-    });
+    const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+    const maxLeft = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+    const clampedTop = Math.max(0, Math.min(maxTop, position));
+    const clampedLeft = leftPosition !== undefined ? Math.max(0, Math.min(maxLeft, leftPosition)) : scroll.scrollLeft;
+    const destinationOffset = elementRect.height > 0 ? (clampedTop - elementTop) / elementRect.height : 0;
+    scrollForPdfJump(
+      scroll,
+      { sequence, page: number, top: position, left: leftPosition, animate, recordHistory, origin, destinationOffset },
+      jumpHistory,
+      readingPosition,
+    );
     pageNumber = number;
     pageInput = labelForPage(number);
+    lastReadingPosition = { page: number, offset: destinationOffset, left: clampedLeft };
     if (!hasTargetY) return;
     const nextRects = rects?.length
       ? rects
@@ -712,8 +795,7 @@
       pendingSnippet = undefined;
       highlightedTarget = request;
       finishJump(request);
-      const top = Math.min(...rects.map((rect) => rotateRect(rect, rotation).y));
-      goTo(page, undefined, true, top, rects);
+      goTo(page, { sequence: goToSequence, animate: true, rects, recordHistory: lastPendingJumpAllowedHistory });
       return;
     }
     if (!current.searchedCover && page === 1 && pageCount > 1) {
@@ -728,7 +810,7 @@
           if (pendingJump !== request || pdf !== loaded) return;
           if (matchesSnippetText(snippet, text)) {
             resolvingTarget = undefined;
-            goTo(candidate);
+            goTo(candidate, { sequence: goToSequence, recordHistory: lastPendingJumpAllowedHistory });
             pendingSnippet = { page: candidate, snippet, nonce, request, searchedCover: true };
             return;
           }
@@ -759,7 +841,7 @@
 
   function trackPage() {
     if (!scroll || !pageCount) return;
-    const number = pageAt(scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28);
+    const number = pageAt(scroll.getBoundingClientRect().top + scroll.clientHeight * readingLine);
     if (pageNumber !== number) {
       pageNumber = number;
       pageInput = labelForPage(number);
@@ -780,38 +862,68 @@
     if (pages.get(fitPage) === undefined) return;
     untrack(() => {
       if (restore !== undefined) {
-        const element = pageElement(restore);
-        if (element) {
-          const bounds = element.getBoundingClientRect();
-          const fraction = typeof offset === 'number' && Number.isFinite(offset) ? offset : 0;
-          container.scrollTop += bounds.top + bounds.height * fraction
-            - container.getBoundingClientRect().top - container.clientHeight * 0.28;
-          if (typeof left === 'number' && Number.isFinite(left)) container.scrollLeft = left;
-          lastScrollTop = container.scrollTop;
-          trackPage();
-        }
+        restorePosition({
+          page: restore,
+          offset: typeof offset === 'number' && Number.isFinite(offset) ? offset : 0,
+          left: typeof left === 'number' && Number.isFinite(left) ? left : 0,
+        }, readingLine);
       }
       positionReady = true;
+      lastReadingPosition = readingPosition() ?? lastReadingPosition;
     });
   });
 
-  function savePosition(knownPage?: number) {
+  // Back follows the top edge, just like pane resizing. Opening or closing
+  // Find changes the viewport height and must not shift the return point.
+  function readingPosition(viewportFraction = 0): PdfReadingPosition | undefined {
+    if (!positionReady || !scroll?.clientHeight || !pageCount) return;
+    const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * viewportFraction;
+    const page = pageAt(reference);
+    const bounds = pageElement(page)?.getBoundingClientRect();
+    if (!bounds?.height) return;
+    return { page, offset: (reference - bounds.top) / bounds.height, left: scroll.scrollLeft };
+  }
+
+  function restorePosition(position: PdfReadingPosition, viewportFraction = 0) {
+    const bounds = pageElement(position.page)?.getBoundingClientRect();
+    if (!scroll || !bounds) return;
+    scroll.scrollTo({
+      top: scroll.scrollTop + bounds.top + bounds.height * position.offset
+        - scroll.getBoundingClientRect().top - scroll.clientHeight * viewportFraction,
+      left: position.left,
+      behavior: 'instant',
+    });
+    lastScrollTop = scroll.scrollTop;
+    trackPage();
+    lastReadingPosition = readingPosition() ?? position;
+  }
+
+  function jumpBack() {
+    const position = jumpHistory.pop();
+    if (!position) return;
+    const sequence = beginJump();
+    clearTimeout(pulseTimer);
+    pulse = undefined;
+    targetPulse = undefined;
+    controller.saveComment();
+    dismiss();
+    closePeek();
+    restorePosition(position);
+    savePosition();
+    // Chromium can deliver one last smooth-scroll delta after the instant
+    // scroll cancels it. Reapply the anchor unless another jump superseded it.
+    requestAnimationFrame(() => {
+      if (sequence === goToSequence) restorePosition(position);
+    });
+  }
+
+  function savePosition() {
     if (savePositionTimer !== undefined) {
       clearTimeout(savePositionTimer);
       savePositionTimer = undefined;
     }
-    if (!positionReady || !scroll?.clientHeight || !pageCount) return;
-    const reference = scroll.getBoundingClientRect().top + scroll.clientHeight * 0.28;
-    const page = knownPage ?? pageAt(reference);
-    const bounds = pageElement(page)?.getBoundingClientRect();
-    if (!bounds?.height) return;
-    saveViewState(positionKey, {
-      page,
-      offset: (reference - bounds.top) / bounds.height,
-      left: scroll.scrollLeft,
-      zoom,
-      fitPage,
-    });
+    const position = readingPosition(readingLine);
+    if (position) saveViewState(positionKey, { ...position, zoom, fitPage });
   }
 
   function scheduleSavePosition() {
@@ -831,6 +943,7 @@
       if (scroll && scroll.offsetWidth === paneWidth && scroll.offsetHeight === paneHeight) {
         lastScrollTop = scroll.scrollTop;
         trackPage();
+        lastReadingPosition = readingPosition() ?? lastReadingPosition;
         scheduleSavePosition();
       }
     });
@@ -887,6 +1000,7 @@
       }
       lastScrollTop = container.scrollTop;
       trackPage();
+      lastReadingPosition = readingPosition() ?? lastReadingPosition;
     });
     observer.observe(container);
     return () => observer.disconnect();
@@ -913,6 +1027,7 @@
     if (!container) return;
     const scrollWheel = createPdfWheelScroll(container);
     function wheel(event: WheelEvent) {
+      if (!event.ctrlKey && (event.deltaX || event.deltaY)) findSequence = undefined;
       scrollWheel(event);
       if (!event.ctrlKey || !pageCount) return;
       event.preventDefault();
@@ -931,9 +1046,21 @@
       });
       changeZoom(next, anchor);
     }
+    function clearFindSequenceOnPointer() {
+      findSequence = undefined;
+    }
+    function clearFindSequenceOnKey(event: KeyboardEvent) {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+        findSequence = undefined;
+      }
+    }
     container.addEventListener('wheel', wheel, { passive: false });
+    container.addEventListener('pointerdown', clearFindSequenceOnPointer);
+    container.addEventListener('keydown', clearFindSequenceOnKey);
     return () => {
       container.removeEventListener('wheel', wheel);
+      container.removeEventListener('pointerdown', clearFindSequenceOnPointer);
+      container.removeEventListener('keydown', clearFindSequenceOnKey);
       clearPinch();
     };
   });
@@ -965,18 +1092,20 @@
     container.scrollTop += next.top + next.height * ratio.y - point.y;
     lastScrollTop = container.scrollTop;
     trackPage();
+    lastReadingPosition = readingPosition() ?? lastReadingPosition;
     savePosition();
   }
 
   async function goToOutline(destination: Outline[number]['dest']) {
     const loaded = pdf;
     if (!loaded || !destination) return;
+    const sequence = beginJump();
     try {
       const target = typeof destination === 'string' ? await loaded.getDestination(destination) : destination;
       const reference = target?.[0];
       if (reference == null) return;
       const index = typeof reference === 'number' ? reference : await loaded.getPageIndex(reference);
-      if (loaded === pdf) goTo(index + 1);
+      if (loaded === pdf) goTo(index + 1, { sequence });
     } catch {
       onNotify?.('Could not open the outline entry.', 'error');
     }
@@ -987,13 +1116,13 @@
     return noscoBBoxToNormalizedRect(bbox, [x0, y0, x1, y1], angle);
   }
 
-  async function jumpToBox(bbox: NoscoBBox) {
+  async function jumpToBox(bbox: NoscoBBox, sequence = beginJump()) {
     closePeek();
     const page = await loadPage(bbox.page);
     if (!page) return;
     const rect = boxRect(page, bbox);
     await tick();
-    goTo(bbox.page, undefined, true, rotateRect(rect, rotation).y, rect.width && rect.height ? [rect] : undefined);
+    goTo(bbox.page, { sequence, animate: true, y: rotateRect(rect, rotation).y, rects: rect.width && rect.height ? [rect] : undefined });
   }
 
   async function jumpToSection(item: SemanticOutlineItem) {
@@ -1002,8 +1131,9 @@
       goTo(item.page);
       return;
     }
+    const sequence = beginJump();
     const page = await loadPage(item.page);
-    if (page) void jumpToBox({ page: item.page, x: page.view[0], y: item.y, width: page.view[2] - page.view[0], height: 0 });
+    if (page) void jumpToBox({ page: item.page, x: page.view[0], y: item.y, width: page.view[2] - page.view[0], height: 0 }, sequence);
   }
 
   function rememberCallouts(page: number, targets: CalloutTarget[]) {
@@ -1140,18 +1270,22 @@
 
   function setFindOpen(open: boolean) {
     findOpen = open;
-    if (!open) pendingFindHit = undefined;
+    if (!open) {
+      pendingFindHit = undefined;
+      findSequence = undefined;
+    }
   }
 
   function findNext(direction: number) {
     if (!matches.length) return;
+    const sequence = findSequence ?? (findSequence = beginJump());
     const from = matchIndex < 0 && direction < 0 ? 0 : matchIndex;
     matchIndex = (from + direction + matches.length) % matches.length;
     const hit = matches[matchIndex];
     pendingFindHit = hit;
     void tick().then(() => {
       if (activeMatch !== hit || pendingFindHit !== hit) return;
-      if (!settleMatch(hit.page)) goTo(hit.page);
+      if (!settleMatch(hit.page)) goTo(hit.page, { sequence });
     });
   }
 
@@ -1162,8 +1296,34 @@
     const rect = pageElement(page)?.querySelector('.find-hit[data-current]')?.getBoundingClientRect();
     if (!rect) return false;
     pendingFindHit = undefined;
-    container.scrollTop += rect.top - container.getBoundingClientRect().top - container.clientHeight * 0.3;
+    const top = container.scrollTop + rect.top - container.getBoundingClientRect().top - container.clientHeight * 0.3;
+    scrollForPdfJump(container, { sequence: goToSequence, page, top }, jumpHistory, readingPosition);
     return true;
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || modals.isOpen() || root?.closest('[hidden]')) return;
+    if (workbench.layout.focusedPane.activeId !== readerId(source.id, pdfSha ?? '')) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target !== document.body && !root?.contains(target)) return;
+    if (controller.composer) return;
+    const editable = Boolean(target?.isContentEditable || target?.closest?.('input,textarea,select'));
+    const isAltLeft = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'ArrowLeft';
+    const isModBracketLeft = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.key === '[');
+    if ((isAltLeft && !editable) || isModBracketLeft) {
+      if (!jumpBackTarget) return;
+      event.preventDefault();
+      event.stopPropagation();
+      jumpBack();
+    }
+  }
+
+  function handleMouseUp(event: MouseEvent) {
+    if (event.button !== 3 || !jumpBackTarget || modals.isOpen() || root?.closest('[hidden]')) return;
+    const target = event.target;
+    if (!(target instanceof Node) || !root?.contains(target)) return;
+    event.preventDefault();
+    jumpBack();
   }
 
   function closeSemanticOverlay() {
@@ -1177,7 +1337,7 @@
   }
 </script>
 
-<svelte:window onpointerdown={closeOutside} onpointerup={inspectSelection} />
+<svelte:window onkeydown={handleKeydown} onpointerdown={closeOutside} onpointerup={inspectSelection} onmouseup={handleMouseUp} />
 <svelte:document onselectionchange={keepSelectedTextLayers} />
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
@@ -1199,7 +1359,7 @@
     highlight.section,
   ].filter(Boolean).join(' · ')}
   onAnnotation={(highlight) => {
-    if (highlight.anchor.kind === 'pdf') goTo(highlight.anchor.page, highlight.id, true);
+    if (highlight.anchor.kind === 'pdf') goTo(highlight.anchor.page, { highlightId: highlight.id, animate: true });
   }}
   citation={passageCitation}
   highlightDetails={showCitedRefs ? citationDetails : undefined}
@@ -1209,6 +1369,14 @@
 >
   {#snippet navigation()}
     <div class="flex items-center gap-0.5 text-xs tabular-nums">
+      <button
+        type="button"
+        class={icon}
+        title={`${jumpBackLabel} (${jumpBackShortcut})`}
+        aria-label={jumpBackLabel}
+        disabled={!jumpBackTarget}
+        onclick={jumpBack}
+      ><ArrowLeft size={14} /></button>
       <form class="flex items-center gap-1" onsubmit={submitPageInput}>
         <input aria-label="Page number" title={hasCustomPageLabels ? 'Enter a page label or # followed by the PDF page number' : 'Go to page'} inputmode={hasCustomPageLabels ? 'text' : 'numeric'} class="ziegel-field-focus page-input h-6 rounded-sm border border-input text-center" bind:value={pageInput} onblur={() => { pageInput = labelForPage(pageNumber); }} disabled={!pageCount} />
         {#if hasCustomPageLabels}
@@ -1397,7 +1565,7 @@
 
 {#snippet referencesPanel()}
   <PdfReferencesPanel {source} {sources} {citationGraph} index={activeIndex} {references} {pageCallouts}
-    {openSource} onGoTo={goTo} {labelForPage} />
+    {openSource} onGoTo={(page) => goTo(page)} {labelForPage} />
 {/snippet}
 
 {#snippet citationDetails()}

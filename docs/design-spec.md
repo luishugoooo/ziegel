@@ -299,6 +299,7 @@ The desktop uses Bits UI for headless interaction primitives and custom Svelte w
 
 - **Toolbar:** `h-8 px-1.5 flex items-center gap-2 bg-background border-b`. All buttons are ghost `size-6`. Groups are separated by spacing, not dividers.
   - Left: `panel-left` (side panel toggle).
+  - Immediately before the page input, `arrow-left` (*Jump back*, `⌘ [` / `Alt ←`) returns to the reading position before the last jump in this PDF. Repeated clicks retrace earlier jumps, consecutive Find steps coalesce, and ordinary scrolling leaves the history unchanged. Disable the button when history is empty.
   - Center: page input `w-10 h-6 text-center text-xs tabular-nums rounded-sm border-input`, followed by `/ 34` (`text-xs text-muted-foreground`). Then zoom: `minus` · `110%` button (`text-xs tabular-nums w-12`; its menu offers Fit width, Fit page, 50–400%) · `plus`.
   - Right:
     - 4 swatch buttons `size-5`, each with a `.hl-dot` 12px. The active one shows its outline.
