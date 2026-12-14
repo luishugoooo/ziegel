@@ -12,7 +12,10 @@ export function formatHighlightEmbed(id: string): string {
   return `![[hl:${id}]]`;
 }
 
-export function formatHighlightBlock(highlight: SourceHighlight): string {
+export function formatHighlightBlock(
+  highlight: SourceHighlight,
+  attribution?: string,
+): string {
   const { id, sourceId, anchor, text, annotation, section } = highlight;
   const trimmedText = text.trim();
   const href = buildHighlightLink(sourceId, id);
@@ -30,6 +33,7 @@ export function formatHighlightBlock(highlight: SourceHighlight): string {
     const label = trimmedSection ? inlineText(trimmedSection) : 'Webpage';
     meta = `[${label}](${href})`;
   }
+  if (attribution) meta = `${inlineText(attribution)}, ${meta}`;
   const lines: string[] = [];
   if (trimmedText) {
     const quote = trimmedText
@@ -142,6 +146,7 @@ export function scanHighlightEmbeds(markdown: string): HighlightEmbed[] {
 export function expandHighlightEmbedsForExport(
   markdown: string,
   highlightsById: ReadonlyMap<string, SourceHighlight>,
+  attribution?: (highlight: SourceHighlight) => string | undefined,
 ): string {
   const eol = markdown.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const parts: string[] = [];
@@ -151,7 +156,10 @@ export function expandHighlightEmbedsForExport(
     if (!highlight) continue;
     parts.push(
       markdown.slice(start, embed.start),
-      formatHighlightBlock(highlight).replace(/\n/g, eol),
+      formatHighlightBlock(highlight, attribution?.(highlight)).replace(
+        /\n/g,
+        eol,
+      ),
     );
     start = embed.end;
   }

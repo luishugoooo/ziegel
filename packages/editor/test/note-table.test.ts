@@ -6,6 +6,7 @@ import {
   type Transaction,
 } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import {
   applyCellInlineWrap,
   applyCellMarkdownLink,
@@ -35,6 +36,7 @@ import {
   setTableColumnAlignment,
   type TableFocusTarget,
   TableWidget,
+  tableCellChange,
   verticalTableCell,
 } from '@ziegel/editor/markdown';
 import {
@@ -43,6 +45,7 @@ import {
   withNoteIdentity,
 } from '@ziegel/editor/markdown/syntax';
 import { formatHighlightEmbed } from '@ziegel/shared';
+import { LoroDoc } from 'loro-crdt';
 
 function createFakeNoteView(
   doc: string,
@@ -477,4 +480,45 @@ describe('note-table inline rendering and CM6 commands', () => {
     expect(editable.eq(editableCopy)).toBe(true);
     expect(editable.eq(readOnly)).toBe(false);
   });
+});
+
+it('merges concurrent edits to distinct cells without replacing separators, padding or adjacent prose', () => {
+  const header = 'Intro 😀\n\n';
+  const table = 'Name | Value\n:---|--:\n left   | right ';
+  const state = EditorState.create({ doc: header + table });
+  const first = new LoroDoc();
+  first.getText('text').insert(0, state.doc.toString());
+  const second = first.fork();
+  try {
+    for (const [col, doc] of [first, second].entries()) {
+      const change = tableCellChange(
+        table,
+        header.length,
+        { row: 1, col },
+        col ? '2' : 'A|B',
+      );
+      if (!change) throw new Error('Missing cell edit');
+      applyChangesToLoroText(state.changes(change), doc.getText('text'));
+    }
+    const a = first.export({ mode: 'snapshot' }),
+      b = second.export({ mode: 'snapshot' });
+    first.import(b);
+    second.import(a);
+    for (const doc of [first, second])
+      expect(doc.getText('text').toString()).toBe(
+        `${header}Name | Value\n:---|--:\n A\\|B   | 2 `,
+      );
+  } finally {
+    first.free();
+    second.free();
+  }
+});
+
+it('materializes a short row only up to the edited cell', () => {
+  const source = '| a | b | c |\n| --- | --- | --- |\n| short |';
+  const change = tableCellChange(source, 0, { row: 1, col: 2 }, 'new');
+  const updated = EditorState.create({ doc: source })
+    .update({ changes: change })
+    .state.doc.toString();
+  expect(parseTableData(updated)?.rows).toEqual([['short', '', 'new']]);
 });

@@ -34,7 +34,7 @@ import type {
 } from '../../shared/ipc';
 import { projectPath } from '../project-files';
 import { unreferencedAttachmentFiles } from './attachment-store';
-import { planMergedNotes } from './note-service';
+import { planCitationNotes } from './note-service';
 import {
   findById,
   normalizeReadBy,
@@ -324,6 +324,17 @@ export class SourceService {
     source: SourceItem,
   ) {
     this.commands.assertWritable(project);
+    // Both manual edits and background PDF enrichment can change a key.
+    const previous = draft.previousSources.get(source.id);
+    if (previous && previous.citekey !== source.citekey) {
+      return this.commitCitationChange(
+        project,
+        draft,
+        source,
+        previous,
+        new Map(),
+      );
+    }
     await this.commands.commit(project, draft, [], {
       mutations: [
         {
@@ -439,8 +450,8 @@ export class SourceService {
       this.commands.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
-      const source = draft.update(findById(data.sources, id, 'Source'));
-      const before = structuredClone(source);
+      const before = findById(data.sources, id, 'Source');
+      const source = draft.update(before);
       applySourceFields(source, changes);
       if (changes.citekey !== undefined) {
         const citekey =
@@ -538,6 +549,96 @@ export class SourceService {
     );
   }
 
+  private async commitCitationChange(
+    project: OpenProject,
+    draft: ProjectDraft,
+    target: SourceItem,
+    duplicate: SourceItem,
+    highlightIds: Map<string, string>,
+  ) {
+    const sources = new Map(
+      project.data.sources.map((source) => [source.citekey, source]),
+    );
+    const notes = await planCitationNotes(
+      project,
+      target,
+      duplicate,
+      highlightIds,
+      sources,
+    );
+    const typstFiles = await planMergedTypstFiles(
+      project,
+      duplicate.citekey,
+      target.citekey,
+    );
+    const merging = target.id !== duplicate.id;
+    if (merging) draft.delete(duplicate.id);
+    for (const source of draft.data.sources) {
+      for (const [index, highlight] of source.highlights.entries()) {
+        if (!highlight.annotation?.includes(`@${duplicate.citekey}`)) continue;
+        const annotation = rewriteAnnotation(highlight.annotation, sources, {
+          kind: 'merge',
+          from: duplicate.citekey,
+          to: target.citekey,
+        });
+        if (annotation === highlight.annotation) continue;
+        const edited = draft.update(source);
+        edited.updatedAt = now();
+        edited.highlights[index].annotation = annotation;
+        edited.highlights[index].updatedAt = edited.updatedAt;
+      }
+    }
+    const noteFileChanges = await Promise.all(
+      notes.map(async (note) => ({
+        path: await projectPath(project.path, note.path, 'notes'),
+        content: note.content,
+      })),
+    );
+    const typstFileChanges = await Promise.all(
+      typstFiles.map(async (file) => ({
+        path: await projectPath(project.path, file.path, 'typst'),
+        content: file.content,
+      })),
+    );
+    await this.commands.commit(
+      project,
+      draft,
+      [
+        ...noteFileChanges,
+        ...typstFileChanges,
+        ...(merging
+          ? await unreferencedAttachmentFiles(project, draft.data, duplicate)
+          : []),
+      ],
+      {
+        mutations: [
+          {
+            ...(merging
+              ? {
+                  type: 'source:merged' as const,
+                  targetId: target.id,
+                  duplicateId: duplicate.id,
+                }
+              : {
+                  type: 'source:citekeyChanged' as const,
+                  sourceId: target.id,
+                }),
+            notes,
+            typstFiles,
+          },
+        ],
+      },
+    );
+    for (const note of notes)
+      this.commands.notifyNote(project, note.path, note.content);
+    if (typstFileChanges.length) {
+      this.commands.typstFilesCreated(
+        project,
+        typstFileChanges.map(({ path }) => path),
+      );
+    }
+  }
+
   mergeSources(targetId: string, duplicateId: string): Promise<SourceItem> {
     return this.commands.run(async () => {
       if (targetId === duplicateId)
@@ -549,83 +650,15 @@ export class SourceService {
       const target = draft.update(previous);
       const duplicate = findById(project.data.sources, duplicateId, 'Source');
       const highlightIds = mergeSourceRecords(target, duplicate);
-      const notes = await planMergedNotes(
+      await this.commitCitationChange(
         project,
+        draft,
         target,
         duplicate,
         highlightIds,
       );
-      const typstFiles = await planMergedTypstFiles(
-        project,
-        duplicate.citekey,
-        target.citekey,
-      );
-      draft.delete(duplicateId);
-      const sources = new Map(
-        project.data.sources.map((source) => [source.citekey, source]),
-      );
-      for (const source of draft.data.sources) {
-        for (const [index, highlight] of source.highlights.entries()) {
-          if (!highlight.annotation?.includes(`@${duplicate.citekey}`))
-            continue;
-          const annotation = rewriteAnnotation(highlight.annotation, sources, {
-            kind: 'merge',
-            from: duplicate.citekey,
-            to: target.citekey,
-          });
-          if (annotation === highlight.annotation) continue;
-          const edited = draft.update(source);
-          edited.updatedAt = now();
-          edited.highlights[index].annotation = annotation;
-          edited.highlights[index].updatedAt = edited.updatedAt;
-        }
-      }
-      const noteFileChanges = await Promise.all(
-        notes.map(async (note) => ({
-          path: await projectPath(project.path, note.path, 'notes'),
-          content: note.content,
-        })),
-      );
-      const typstFileChanges = await Promise.all(
-        typstFiles.map(async (file) => ({
-          path: await projectPath(project.path, file.path, 'typst'),
-          content: file.content,
-        })),
-      );
-      await this.commands.commit(
-        project,
-        draft,
-        [
-          ...noteFileChanges,
-          ...typstFileChanges,
-          ...(await unreferencedAttachmentFiles(
-            project,
-            draft.data,
-            duplicate,
-          )),
-        ],
-        {
-          mutations: [
-            {
-              type: 'source:merged',
-              targetId,
-              duplicateId,
-              notes,
-              typstFiles,
-            },
-          ],
-        },
-      );
       this.commands.bumpSourceGeneration(project.data.meta.id, targetId);
       this.commands.bumpSourceGeneration(project.data.meta.id, duplicateId);
-      for (const note of notes)
-        this.commands.notifyNote(project, note.path, note.content);
-      if (typstFileChanges.length) {
-        this.commands.typstFilesCreated(
-          project,
-          typstFileChanges.map(({ path }) => path),
-        );
-      }
       return structuredClone(target);
     });
   }

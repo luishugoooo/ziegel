@@ -191,12 +191,14 @@ function recordToEntry(
     date: risDate(firstValue(tags, 'DA', 'Y1', 'PY'), false),
     accessed: risDate(firstValue(tags, 'Y2'), true),
     edition: firstValue(tags, 'ET'),
-    place: firstValue(tags, 'CY', 'PP'),
+    place: firstValue(tags, 'CY', 'PP', 'C1'),
     series: firstValue(tags, 'T3'),
     language: firstValue(tags, 'LA'),
     issn: allValues(tags, 'SN').find((v) => /^\d{4}-?\d{3}[\dX]$/i.test(v)),
     number: firstValue(tags, 'M1'),
-    version: firstValue(tags, 'C1'),
+    version: notes
+      .map((note) => /^Version:\s*(.+)$/i.exec(note)?.[1])
+      .find(Boolean),
     ...(year ? { year } : {}),
     ...(venue ? { venue } : {}),
     ...(volume ? { volume } : {}),
@@ -330,14 +332,14 @@ export function generateRis(sources: readonly SourceItem[]) {
       add('T3', s.series);
       add('VL', s.volume);
       add('IS', s.issue);
-      const pages = s.pages?.split(/\s*(?:--?|–)\s*/);
+      const pages = s.pages?.split(/\s*(?:--|–|(?<=\d)-(?=\d))\s*/);
       add('SP', pages?.length === 2 ? pages[0] : s.pages);
       if (pages?.length === 2) add('EP', pages[1]);
       add('PB', s.publisher);
       add('CY', s.place);
       add('ET', s.edition);
       add('M1', s.number);
-      add('C1', s.version);
+      if (s.version) add('N1', `Version: ${s.version}`);
       add('LA', s.language);
       add('SN', s.isbn);
       add('SN', s.issn);

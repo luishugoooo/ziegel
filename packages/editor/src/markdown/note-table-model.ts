@@ -1,4 +1,5 @@
 import { isSafeExternalUrl } from '../core/url';
+import { editorChange } from '../loro';
 import {
   isInnerWrappedByMarkdownMarker,
   isWrappedByMarkdownMarker,
@@ -135,6 +136,62 @@ export function escapeTableCell(markdown: string): string {
   return singleLine.replace(/(\\*)\|/g, (match, slashes: string) =>
     slashes.length % 2 === 1 ? match : `${slashes}\\|`,
   );
+}
+
+// Work against the original cell offsets. Serializing the table also changes
+// unrelated padding and would delete concurrent edits in those cells.
+export function tableCellChange(
+  source: string,
+  offset: number,
+  coord: TableCellCoord,
+  markdown: string,
+) {
+  const table = parseMarkdownTable(source, offset);
+  const row = coord.row === 0 ? table?.headers : table?.rows[coord.row - 1];
+  const cell = row?.[coord.col];
+  if (!row || !cell) return;
+  let insert = escapeTableCell(markdown);
+  if (cell.missing) {
+    const prefix = source.slice(0, cell.from - offset);
+    const gaps = coord.col - row.findIndex((c) => c.missing);
+    insert =
+      (/\|\s*$/.test(prefix) ? ' ' : ' | ') +
+      ' | '.repeat(gaps) +
+      insert +
+      ' |';
+  }
+  return tableChange(
+    source.slice(cell.from - offset, cell.to - offset),
+    insert,
+    cell.from,
+  );
+}
+
+function tableChange(before: string, after: string, offset: number) {
+  const change = editorChange(before, after);
+  return {
+    from: offset + change.from,
+    to: offset + change.to,
+    insert: change.insert,
+  };
+}
+
+// Column operations and alignment changes affect individual lines. Keep
+// untouched cells outside the CRDT deletion ranges even on large tables.
+export function tableStructureChanges(
+  before: string,
+  after: string,
+  offset: number,
+) {
+  const lines = before.split('\n');
+  const next = after.split('\n');
+  if (lines.length !== next.length) return [tableChange(before, after, offset)];
+  const changes = [];
+  for (const [i, line] of lines.entries()) {
+    if (line !== next[i]) changes.push(tableChange(line, next[i], offset));
+    offset += line.length + 1;
+  }
+  return changes;
 }
 
 function formatAlignmentDelimiter(align: TableAlign): string {

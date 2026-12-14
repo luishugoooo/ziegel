@@ -1,5 +1,4 @@
 import { syntaxTree } from '@codemirror/language';
-import { SearchQuery, setSearchQuery } from '@codemirror/search';
 import { EditorState, type Line, type Range } from '@codemirror/state';
 import {
   Decoration,
@@ -43,6 +42,7 @@ import {
   pageLabel,
   pageLinks,
 } from './note-markdown';
+import { visibleNoteSearch, widgetSearch } from './note-search';
 import { noteTableExtensions } from './note-table-widget';
 import {
   firstEndingAfter,
@@ -1447,37 +1447,6 @@ function decorateInline(
   }
 }
 
-function visibleSearchMatch(
-  _match: string,
-  state: EditorState,
-  from: number,
-  to: number,
-) {
-  let visible = true;
-  state.field(noteBlocks).decorations.between(from, to, (start, end) => {
-    if (from < end && (from === to ? from >= start : to > start)) {
-      visible = false;
-      return false;
-    }
-  });
-  return visible;
-}
-
-// Keep CodeMirror's search panel and commands, but filter each new query
-// against the source ranges replaced by the current note decorations.
-const visibleNoteSearch = EditorState.transactionExtender.of((transaction) => {
-  let query: SearchQuery | undefined;
-  for (const effect of transaction.effects) {
-    if (effect.is(setSearchQuery)) query = effect.value;
-  }
-  if (!query || query.test === visibleSearchMatch) return null;
-  return {
-    effects: setSearchQuery.of(
-      new SearchQuery({ ...query, test: visibleSearchMatch }),
-    ),
-  };
-});
-
 const preserveNoteIdentity = EditorState.transactionFilter.of((transaction) => {
   if (!transaction.docChanged || transaction.annotation(remoteNote))
     return transaction;
@@ -1607,6 +1576,7 @@ export function markdownPreview(
       (view) => view.plugin(inlinePreview)?.rendered.atomic ?? Decoration.none,
     ),
     visibleNoteSearch,
+    widgetSearch,
     preserveNoteIdentity,
     options.arrows === false ? [] : contractBulletArrow,
     options.highlightTransfer === false ? [] : highlightTransfer,

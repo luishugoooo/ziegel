@@ -203,6 +203,7 @@ const escapeHtml = (value: string) =>
 export type TableAlign = 'left' | 'center' | 'right' | null;
 
 export interface ParsedTableCell {
+  missing?: boolean;
   text: string;
   from: number;
   to: number;
@@ -300,6 +301,7 @@ export function parseMarkdownTable(
     while (cells.length < headers.length) {
       cells.push({
         text: '',
+        missing: true,
         from: lineStart + raw.length,
         to: lineStart + raw.length,
       });

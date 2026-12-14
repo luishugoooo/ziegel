@@ -12,8 +12,6 @@ import {
 } from '@ziegel/editor/markdown';
 import { noteMarkdown } from '@ziegel/editor/markdown/syntax';
 
-import { TabFocusGuard } from '../src/core/editor-tab';
-
 function runNoteCommand(
   doc: string,
   selection: { anchor: number; head?: number },
@@ -58,32 +56,32 @@ describe('editor Tab containment', () => {
     expect(isPlainTabEvent({ ...base, key: 'Enter' })).toBe(false);
   });
 
-  it('removes toggleTabFocusMode from editorDefaultKeymap', () => {
+  it('keeps toggleTabFocusMode in editorDefaultKeymap', () => {
     expect(
       editorDefaultKeymap.some(({ run }) => run === toggleTabFocusMode),
-    ).toBe(false);
+    ).toBe(true);
     expect(editorDefaultKeymap.length).toBeGreaterThan(0);
   });
 
-  it('always prevents default on note Tab and Shift-Tab keybindings', () => {
+  it('permits focus movement on unhandled note Tab and Shift-Tab keybindings', () => {
     const tabBinding = noteFormattingKeymap.find(({ key }) => key === 'Tab');
     const shiftTabBinding = noteFormattingKeymap.find(
       ({ key }) => key === 'Shift-Tab',
     );
-    expect(tabBinding?.preventDefault).toBe(true);
-    expect(shiftTabBinding?.preventDefault).toBe(true);
+    expect(tabBinding?.preventDefault).toBeFalsy();
+    expect(shiftTabBinding?.preventDefault).toBeFalsy();
   });
 
-  it('indents paragraphs, empty lines, code blocks, lists, and quoted arrows with indentNote', () => {
+  it('leaves unselected prose alone and indents code blocks, lists, and quoted arrows with indentNote', () => {
     const empty = runNoteCommand('', { anchor: 0 }, indentNote);
-    expect(empty.handled).toBe(true);
-    expect(empty.state.doc.toString()).toBe('  ');
-    expect(empty.state.selection.main.head).toBe(2);
+    expect(empty.handled).toBe(false);
+    expect(empty.state.doc.toString()).toBe('');
+    expect(empty.state.selection.main.head).toBe(0);
 
     const paragraph = runNoteCommand('Hello world', { anchor: 0 }, indentNote);
-    expect(paragraph.handled).toBe(true);
-    expect(paragraph.state.doc.toString()).toBe('  Hello world');
-    expect(paragraph.state.selection.main.head).toBe(2);
+    expect(paragraph.handled).toBe(false);
+    expect(paragraph.state.doc.toString()).toBe('Hello world');
+    expect(paragraph.state.selection.main.head).toBe(0);
 
     const code = runNoteCommand(
       '```ts\nconst x = 1;\n```',
@@ -134,123 +132,5 @@ describe('editor Tab containment', () => {
     );
     expect(roOutdent.handled).toBe(false);
     expect(roOutdent.state.doc.toString()).toBe('  - item');
-  });
-
-  it('clears tabFocusMode on Tab and prevents default only for events inside contentDOM', () => {
-    class FakeNode {
-      children: FakeNode[] = [];
-      listeners = new Map<string, Set<(event: KeyboardEvent) => void>>();
-      addEventListener(
-        type: string,
-        listener: (event: KeyboardEvent) => void,
-        capture?: boolean,
-      ) {
-        const key = `${type}:${Boolean(capture)}`;
-        const set = this.listeners.get(key) ?? new Set();
-        set.add(listener);
-        this.listeners.set(key, set);
-      }
-      removeEventListener(
-        type: string,
-        listener: (event: KeyboardEvent) => void,
-        capture?: boolean,
-      ) {
-        this.listeners.get(`${type}:${Boolean(capture)}`)?.delete(listener);
-      }
-      contains(node: unknown): boolean {
-        return (
-          node === this || this.children.some((child) => child.contains(node))
-        );
-      }
-      emit(type: string, capture: boolean, event: KeyboardEvent) {
-        for (const listener of this.listeners.get(`${type}:${capture}`) ?? []) {
-          listener(event);
-        }
-      }
-    }
-
-    const prevNode = globalThis.Node;
-    // @ts-expect-error minimal Node stand-in for DOM containment check
-    globalThis.Node = FakeNode;
-    try {
-      const dom = new FakeNode();
-      const scrollDOM = new FakeNode();
-      const contentDOM = new FakeNode();
-      const insideContent = new FakeNode();
-      const searchInput = new FakeNode();
-      contentDOM.children.push(insideContent);
-      scrollDOM.children.push(contentDOM);
-      dom.children.push(scrollDOM, searchInput);
-
-      const tabFocusCalls: Array<boolean | number | undefined> = [];
-      const fakeView = {
-        dom,
-        scrollDOM,
-        contentDOM,
-        setTabFocusMode(to?: boolean | number) {
-          tabFocusCalls.push(to);
-        },
-      } as unknown as EditorView;
-
-      const plugin = new TabFocusGuard(fakeView);
-
-      const makeEvent = (
-        target: FakeNode,
-        overrides: Partial<KeyboardEvent> = {},
-      ) => {
-        let prevented = false;
-        const event = {
-          key: 'Tab',
-          ctrlKey: false,
-          metaKey: false,
-          altKey: false,
-          shiftKey: false,
-          isComposing: false,
-          target,
-          preventDefault() {
-            prevented = true;
-          },
-          get defaultPrevented() {
-            return prevented;
-          },
-        } as unknown as KeyboardEvent;
-        Object.assign(event, overrides);
-        return event;
-      };
-
-      // Plain Tab inside contentDOM clears tabFocusMode and prevents default
-      const tabInside = makeEvent(insideContent);
-      dom.emit('keydown', true, tabInside);
-      scrollDOM.emit('keydown', false, tabInside);
-      expect(tabFocusCalls).toEqual([false]);
-      expect(tabInside.defaultPrevented).toBe(true);
-
-      // Shift+Tab inside contentDOM also prevents default
-      const shiftTabInside = makeEvent(contentDOM, { shiftKey: true });
-      dom.emit('keydown', true, shiftTabInside);
-      scrollDOM.emit('keydown', false, shiftTabInside);
-      expect(tabFocusCalls).toEqual([false, false]);
-      expect(shiftTabInside.defaultPrevented).toBe(true);
-
-      // Ctrl+Tab is left alone for workbench tab cycling
-      const ctrlTab = makeEvent(contentDOM, { ctrlKey: true });
-      dom.emit('keydown', true, ctrlTab);
-      scrollDOM.emit('keydown', false, ctrlTab);
-      expect(tabFocusCalls).toEqual([false, false]);
-      expect(ctrlTab.defaultPrevented).toBe(false);
-
-      // Tab inside search panel (outside contentDOM) is NOT prevented
-      const searchTab = makeEvent(searchInput);
-      dom.emit('keydown', true, searchTab);
-      scrollDOM.emit('keydown', false, searchTab);
-      expect(searchTab.defaultPrevented).toBe(false);
-
-      // destroy() detaches listeners cleanly
-      plugin.destroy();
-      expect(dom.listeners.get('keydown:true')?.size).toBe(0);
-      expect(scrollDOM.listeners.get('keydown:false')?.size).toBe(0);
-    } finally {
-      globalThis.Node = prevNode;
-    }
   });
 });

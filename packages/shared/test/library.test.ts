@@ -75,3 +75,55 @@ test('filters match individual tags and creators, numeric years and current read
     ),
   ).toBe(false);
 });
+
+test('distinct numbers, issue fields and hyphenated page identifiers round trip', () => {
+  for (const type of ['article', 'techreport', 'patent'] as const) {
+    const item = { ...source, type, number: 'R-11', issue: '4', pages: 'A-1' };
+    for (const [result] of [
+      parseBibtex(generateBibtex([item])),
+      parseRis(generateRis([item])),
+      parseCslJson(JSON.stringify([toCslItem(item)])),
+    ]) {
+      expect(result.source).toMatchObject({
+        number: 'R-11',
+        issue: '4',
+        pages: 'A-1',
+      });
+    }
+    expect(generateRis([item])).not.toContain('EP  -');
+  }
+  expect(
+    parseBibtex(
+      generateBibtex([{ ...source, type: 'techreport', issue: 'special' }]),
+    )[0].source,
+  ).toMatchObject({ issue: 'special' });
+  const city = parseRis('TY  - BOOK\nTI  - Example\nC1  - Paris\nER  -\n')[0]
+    .source;
+  expect(city.place).toBe('Paris');
+  expect(city.version).toBeUndefined();
+});
+
+test('CSL exports an institution once and stops at missing date parts', () => {
+  const item = toCslItem({
+    ...source,
+    type: 'phdthesis',
+    venue: 'University of Berlin',
+  });
+  expect(item['container-title']).toBeUndefined();
+  expect(item.publisher).toBe('University of Berlin');
+  const [parsed] = parseCslJson(
+    JSON.stringify([
+      {
+        ...item,
+        issued: { 'date-parts': [[2023, null, 9]] },
+        accessed: { 'date-parts': [[2024, 5, null]] },
+      },
+    ]),
+  );
+  expect(parsed.source).toMatchObject({
+    venue: 'University of Berlin',
+    year: '2023',
+    accessed: '2024-05',
+  });
+  expect(parsed.source.date).toBeUndefined();
+});

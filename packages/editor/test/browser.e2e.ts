@@ -133,6 +133,27 @@ try {
     }),
     '8px',
   );
+  await comment.fill('Discard me');
+  await comment.press('Escape');
+  assert.equal(await comment.inputValue(), 'Original\nSecond\nThird\nFourth');
+  assert.ok(
+    !(await page.evaluate(() => fixture.readEvents())).includes(
+      'passage Discard me',
+    ),
+  );
+  await page.evaluate(() => fixture.find());
+  const find = page.locator('.cm-search input[name=search]');
+  for (const [needle, selector] of [
+    ['Quote', '.note-highlight-card'],
+    ['Third', '.note-highlight-card'],
+    ['Source', 'th'],
+  ]) {
+    await find.fill('');
+    await find.pressSequentially(needle);
+    await find.press('Enter');
+    await page.locator(`${selector}.cm-searchMatch-selected`).waitFor();
+  }
+  await find.press('Escape');
   await comment.fill('Revised');
   await comment.blur();
   await page.waitForFunction(() =>
@@ -140,6 +161,24 @@ try {
   );
   await page.locator('.note-table-wrap th').click();
   await page.locator('.note-table-cell-input').fill('Revised title');
+  await page.locator('.note-table-cell-input').press('Shift+F10');
+  const menu = page.getByRole('menu');
+  await menu.waitFor();
+  assert.equal(
+    await menu.locator(':focus').getAttribute('aria-label'),
+    'Align left',
+  );
+  await page.keyboard.press('ArrowDown');
+  assert.equal(
+    await menu.locator(':focus').getAttribute('aria-label'),
+    'Align center',
+  );
+  await page.keyboard.press('Escape');
+  assert.ok(
+    await page
+      .locator('.note-table-cell-input')
+      .evaluate((node) => node === document.activeElement),
+  );
   await page.locator('.note-table-cell-input').blur();
   await page.evaluate(() => fixture.switchMode(false));
   assert.match(
@@ -149,6 +188,15 @@ try {
   assert.equal(await page.locator('.note-highlight-card').count(), 0);
   await page.evaluate(() => fixture.switchMode(true));
   assert.equal(await page.locator('.note-highlight-card').count(), 1);
+  await page.evaluate(() => fixture.setText('- item'));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => fixture.readText()), '- item');
+  assert.ok(
+    await page
+      .locator('.cm-content')
+      .evaluate((node) => node !== document.activeElement),
+  );
   await page.evaluate(() => fixture.mountTypst());
   assert.equal(await page.locator('.typst-syn-heading').count(), 1);
   await page.evaluate(() => fixture.destroy());

@@ -4,6 +4,7 @@ import { extractDoi, extractIsbn, httpUrl } from '../identifiers.js';
 import {
   clean,
   type Data,
+  dateFromParts,
   isAuthor,
   list,
   record,
@@ -133,13 +134,7 @@ function crossrefMetadata(
       edition: clean(message['edition-number']),
       place: clean(message['publisher-location']),
       year: yearFrom(publishedParts?.[0]),
-      date:
-        publishedParts && publishedParts.length > 1
-          ? publishedParts
-              .slice(0, 3)
-              .map((v) => String(v).padStart(2, '0'))
-              .join('-')
-          : undefined,
+      date: publishedParts && dateFromParts(publishedParts),
       venue: markupText(list(message['container-title'])[0]),
       volume: clean(message.volume),
       issue: clean(message.issue),

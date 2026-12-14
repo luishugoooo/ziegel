@@ -741,6 +741,7 @@ export interface ZiegelApi {
   notes: {
     list(): Promise<NoteSummary[]>;
     read(path: string): Promise<string>;
+    exportMarkdown(projectId: string, path: string): Promise<boolean>;
     readImage(path: string): Promise<Uint8Array>;
     importImage(
       notePath: string,

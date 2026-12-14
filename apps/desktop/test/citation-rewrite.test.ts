@@ -142,3 +142,15 @@ describe('rewriteTypstCitations', () => {
     );
   });
 });
+
+test('only rewrites exact citation keys in groups and preserves literal Markdown contexts', () => {
+  const fixed =
+    '[@old-] [[@old]] [@old](https://a) ![@old](pic) [text][@old] [@old][ref]';
+  expect(
+    rewriteMarkdownCitations(
+      `${fixed} [@old, pp. 1–3; @other; @old]`,
+      'old',
+      'new',
+    ),
+  ).toBe(`${fixed} [@new, pp. 1–3; @other; @new]`);
+});

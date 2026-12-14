@@ -5,7 +5,6 @@ export * from './editor-position';
 export {
   editorDefaultKeymap,
   isPlainTabEvent,
-  preventEditorTabEscape,
 } from './editor-tab';
 export * from './editor-theme';
 export * from './platform';

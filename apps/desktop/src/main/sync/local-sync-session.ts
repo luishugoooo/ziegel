@@ -34,6 +34,10 @@ import {
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { decodeImportBlobMeta } from 'loro-crdt';
+import {
+  rewriteMarkdownCitations,
+  rewriteTypstCitations,
+} from '../../shared/citation-rewrite';
 import type {
   FileHistoryListResult,
   FileHistoryPreview,
@@ -1088,6 +1092,7 @@ export class LocalSyncSession {
             await text(note.path, note.content);
           }
           break;
+        case 'source:citekeyChanged':
         case 'source:merged':
           for (const note of event.notes) {
             await text(note.path, note.content);
@@ -1242,6 +1247,63 @@ export class LocalSyncSession {
     });
   }
 
+  // Only the pre-merge library can establish which source an existing
+  // @key meant. Never globally retarget an ambiguous incoming reference.
+  private async preserveCollisionReferences(
+    previous: ProjectProjection,
+    incoming: ProjectProjection,
+    renames: ReturnType<typeof resolveCitekeyCollisions>,
+    versions: Versions,
+  ) {
+    const known = renames.filter((rename) => {
+      const owners = previous.project.sources.filter(
+        (source) => source.citekey === rename.previous,
+      );
+      return owners.length === 1 && owners[0].id === rename.sourceId;
+    });
+    if (!known.length) return;
+    const sources = new Map(
+      previous.project.sources.map((source) => [source.citekey, source]),
+    );
+    const rewrite = (text: string, typst = false) =>
+      known.reduce(
+        (value, { previous, next }) =>
+          typst
+            ? rewriteTypstCitations(value, previous, next)
+            : rewriteMarkdownCitations(value, previous, next, sources),
+        text,
+      );
+    const oldComments = new Map(
+      previous.project.sources.flatMap((source) =>
+        source.highlights.map((h) => [h.id, h.annotation] as const),
+      ),
+    );
+    for (const source of incoming.project.sources) {
+      for (const h of source.highlights) {
+        if (!h.annotation || oldComments.get(h.id) !== h.annotation) continue;
+        const annotation = rewrite(h.annotation);
+        if (annotation !== h.annotation)
+          this.meta.setHighlight({ ...h, annotation });
+      }
+    }
+    const existing = new Set(previous.entries.map((entry) => entry.docId));
+    for (const entry of incoming.entries) {
+      if (
+        entry.kind !== 'text' ||
+        !existing.has(entry.docId) ||
+        !/\.(md|typ)$/i.test(entry.path)
+      )
+        continue;
+      const doc = await this.text(entry.docId);
+      if (!doc) continue;
+      const content = doc.text.toString();
+      const next = rewrite(content, /\.typ$/i.test(entry.path));
+      if (content === next) continue;
+      versions.set(doc, doc.versionVector());
+      applyTextDiffToLoroText(doc.text, next);
+    }
+  }
+
   async commitRemote(
     docId: string,
     payload?: Uint8Array,
@@ -1271,6 +1333,7 @@ export class LocalSyncSession {
     );
     let delta: Uint8Array | undefined;
     let deltaReset = false;
+    const correctedTexts = new Map<string, Uint8Array>();
     let renames: ReturnType<typeof resolveCitekeyCollisions> = [];
     const entries: OutboxEntry[] = [];
     try {
@@ -1330,7 +1393,11 @@ export class LocalSyncSession {
         if (doc instanceof MetaCrdtDoc) {
           if (doc.meta.get('id') !== this.projectId)
             throw new Error('Incoming metadata changes the project ID');
-          if (this.canPush && frame?.role !== 'viewer') {
+          if (
+            this.canPush &&
+            frame?.role !== 'viewer' &&
+            isSupportedAppSchema(doc.appSchemaVersion)
+          ) {
             const projection = this.getProjection();
             renames = resolveCitekeyCollisions(
               projection.project.sources.filter(isSyncSource),
@@ -1338,6 +1405,13 @@ export class LocalSyncSession {
             if (renames.length) {
               const from = doc.versionVector();
               try {
+                if (previous && !resetReplica)
+                  await this.preserveCollisionReferences(
+                    previous,
+                    projection,
+                    renames,
+                    versions,
+                  );
                 for (const { sourceId, next } of renames)
                   doc.setSourceCitekey(sourceId, next);
                 entries.push(this.outboxEntry(docId, doc.exportUpdates(from)));
@@ -1355,10 +1429,25 @@ export class LocalSyncSession {
       } else if (changed && doc instanceof TextCrdtDoc) {
         delta = doc.exportUpdates(before);
       }
+      const documents = new Map<string, DurableDocument>();
+      for (const [text, version] of versions) {
+        if (text === originalDoc) continue;
+        const update = text.exportUpdates(version);
+        correctedTexts.set(text.docId, update);
+        entries.push(this.outboxEntry(text.docId, update));
+        documents.set(text.docId, {
+          seq: 0,
+          ...this.cursors.get(text.docId),
+          snapshot: text.exportSnapshot(),
+        });
+      }
       const intents =
         changed &&
         (isSupportedAppSchema(this.meta.appSchemaVersion) || resetReplica)
-          ? this.projectionIntents(previous, new Set([docId])).values()
+          ? this.projectionIntents(
+              previous,
+              new Set([docId, ...documents.keys()]),
+            ).values()
           : [];
       if (
         changed ||
@@ -1375,11 +1464,8 @@ export class LocalSyncSession {
           !cursorOnly ||
           !(await this.storage.updateDocumentCursor(docId, cursor))
         ) {
-          await this.storage.commit(
-            new Map([[docId, { ...cursor, snapshot: doc.exportSnapshot() }]]),
-            entries,
-            intents,
-          );
+          documents.set(docId, { ...cursor, snapshot: doc.exportSnapshot() });
+          await this.storage.commit(documents, entries, intents);
         }
         this.cursors.set(docId, cursor);
       }
@@ -1394,8 +1480,15 @@ export class LocalSyncSession {
       }
       throw error;
     } finally {
-      before.free();
+      for (const version of versions.values()) version.free();
     }
+    for (const [textId, update] of correctedTexts)
+      this.emit({
+        type: 'text-delta',
+        projectId: this.projectId,
+        docId: textId,
+        delta: update,
+      });
     if (entries.length) {
       try {
         this.emit({ type: 'outbox-changed', projectId: this.projectId });

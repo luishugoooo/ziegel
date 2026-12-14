@@ -1817,6 +1817,48 @@ describe('markdown layout stability and highlight comment sync', () => {
     ).toBe(false);
   });
 
+  it('cancels a debounced comment even if an autosave is already in flight', async () => {
+    let draft = 'original';
+    const writes: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const session = createHighlightCommentSession({
+      initial: draft,
+      getDraft: () => draft,
+      setDraft: (value) => {
+        draft = value;
+      },
+      isFocused: () => true,
+      canSave: () => true,
+      persist: async (value) => {
+        writes.push(value);
+        await pending.promise;
+      },
+      onError: () => {
+        throw new Error('save failed');
+      },
+    });
+    session.begin();
+    draft = 'autosaved';
+    session.flush();
+    session.onExternalUpdate(draft);
+    draft = 'cancelled';
+    session.onInput();
+    session.cancel();
+    session.flush();
+    expect(draft).toBe('original');
+    pending.resolve();
+    await Bun.sleep(0);
+    expect(writes).toEqual(['autosaved', 'original']);
+    session.begin();
+    draft = 'unsaved';
+    session.onInput();
+    session.onExternalUpdate('remote');
+    session.cancel();
+    session.destroy();
+    expect(draft).toBe('remote');
+    expect(writes).toHaveLength(2);
+  });
+
   it('prevents stale in-flight highlight comment echoes from reverting deletions and serializes overlapping saves', async () => {
     let draft = 'foo';
     let focused = true;
@@ -2054,11 +2096,18 @@ describe('cross-note highlights', () => {
       '`[@smith2021]`',
       '\\@smith2021',
       '[@smith2021](https://example.com)',
-      '[@smith2021; @smith2021]',
-      '[@smith2021, p. 3]',
+
       '![[hl:hl-1]]',
     ])
       expect(annotationText(literal, index, sources)).toBe(literal);
+    expect(annotationText('[@smith2021, p. 3]', index, sources)).toBe(
+      '(Smith, 2021, p. 3)',
+    );
+    expect(
+      annotationParts('[@smith2021; @smith2021, p. 4]', index, sources)
+        .filter((part) => part.source)
+        .map((part) => part.text),
+    ).toEqual(['Smith, 2021', 'Smith, 2021, p. 4']);
   });
 
   it('copies selected prose and live embeds together with a portable Markdown fallback', () => {

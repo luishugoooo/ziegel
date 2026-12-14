@@ -34,6 +34,18 @@
       .sort((a, b) => a.label.localeCompare(b.label));
   });
 
+  function exportMarkdown() {
+    const projectId = workbench.project.snapshot?.project.meta.id;
+    const path = note.path;
+    if (!projectId) return;
+    void workbench.project.run(async () => {
+      const tabs = workbench.layout.allTabs.filter(tab => tab.kind === 'note' && tab.notePath === path);
+      if ((await workbench.layout.flushTabSaves(tabs))?.includes(false))
+        throw new Error('Save the note before exporting it.');
+      await window.ziegel.notes.exportMarkdown(projectId, path);
+    });
+  }
+
   function addToCollection(targetId: string) {
     if (note.collectionIds.includes(targetId)) return;
     void workbench.project.run(() =>
@@ -135,6 +147,9 @@
           Remove from collection
         </ContextMenu.Item>
       {/if}
+      <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
+        Export as Markdown…
+      </ContextMenu.Item>
       <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
         Rename…
       </ContextMenu.Item>

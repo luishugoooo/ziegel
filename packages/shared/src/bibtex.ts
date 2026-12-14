@@ -120,8 +120,17 @@ export function generateBibtex(sources: SourceItem[]): string {
       ['year', source.year],
       [venue ?? 'howpublished', source.venue],
       ['volume', source.volume],
-      ['number', source.number ?? source.issue],
-      ['issue', source.number ? source.issue : undefined],
+      [
+        'number',
+        source.number ??
+          (exportTypes[source.type] === 'article' ? source.issue : undefined),
+      ],
+      [
+        'issue',
+        source.number || exportTypes[source.type] !== 'article'
+          ? source.issue
+          : undefined,
+      ],
       ['pages', source.pages],
       ['publisher', source.publisher],
       // BibLaTeX identifier/URL fields are verbatim, including underscores and percent escapes.
@@ -657,9 +666,9 @@ function toSource(
     (noteText ? (extractPmcid(noteText) ?? undefined) : undefined);
   const thesisType = text('type')?.toLowerCase();
   const subtype = text('entrysubtype');
-  const numbered = ['standard', 'patent', 'techreport', 'report'].includes(
-    type,
-  );
+  // A journal's lone BibTeX number is its issue. Keep both when explicit.
+  const journalIssue =
+    ['article', 'conference', 'inproceedings'].includes(type) && !text('issue');
   const source: Partial<SourceItem> = {
     citekey,
     type:
@@ -697,8 +706,8 @@ function toSource(
       'howpublished',
     ),
     volume: text('volume'),
-    issue: numbered ? text('issue') : text('issue', 'number'),
-    number: numbered ? text('number') : undefined,
+    issue: journalIssue ? text('number') : text('issue'),
+    number: journalIssue ? undefined : text('number'),
     pages: text('pages'),
     publisher: text('publisher'),
     doi: verbatim('doi') ?? noteExtra.doi,

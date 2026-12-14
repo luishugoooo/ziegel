@@ -216,6 +216,22 @@ test('runs real project commands across HTTP and delivers revisioned events over
     );
     expect(vance?.attachment?.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(vance?.highlights.length).toBeGreaterThan(0);
+    const passage = vance?.highlights.find((h) => h.text);
+    if (!passage) throw new Error('Missing fixture passage');
+    const doc = `# Findings\n\n![[hl:${passage.id}]]\n\n![[hl:missing]]\n`;
+    await api.notes.write(movedNote.path, doc);
+    expect(
+      await api.notes.exportMarkdown(opened.project.meta.id, movedNote.path),
+    ).toBe(true);
+    const exportedNote = await readFile(
+      join(root, 'samples', 'moved.md'),
+      'utf8',
+    );
+    expect(exportedNote).toContain(`> ${passage.text.split('\n')[0]}`);
+    expect(exportedNote).toContain('Vance');
+    expect(exportedNote).toContain('ziegel://source/src-vance-2025?hl=');
+    expect(exportedNote).toContain('![[hl:missing]]');
+    expect(await api.notes.read(movedNote.path)).toBe(doc);
     for (const highlight of vance?.highlights ?? []) {
       expect(highlight.attachmentSha256).toBe(vance?.attachment?.sha256);
     }

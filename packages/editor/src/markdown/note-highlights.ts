@@ -6,7 +6,7 @@ import {
   type SourceHighlight,
   scanHighlightEmbeds,
 } from '@ziegel/shared';
-import { isPlainTabEvent } from '../core/editor-tab';
+
 import { fitTextarea } from '../core/textarea';
 import { annotationParts, type CommentPart } from './comment-references';
 import { highlightMime } from './highlight-transfer';
@@ -36,8 +36,9 @@ export function createHighlightCommentSession(
 ) {
   const debounceMs = options.debounceMs ?? 600;
   let persisted = options.initial;
+  let beforeEdit = options.initial;
   let lastSaved = options.initial;
-  let saving = false;
+  let saving: string | undefined;
   let resave = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -45,13 +46,13 @@ export function createHighlightCommentSession(
     clearTimeout(timer);
     timer = undefined;
     if (!options.canSave()) return;
-    if (saving) {
+    if (saving !== undefined) {
       resave = true;
       return;
     }
     const value = options.getDraft().trim();
     if (value === lastSaved) return;
-    saving = true;
+    saving = value;
     resave = false;
     void options
       .persist(value)
@@ -65,7 +66,7 @@ export function createHighlightCommentSession(
         },
       )
       .finally(() => {
-        saving = false;
+        saving = undefined;
         if (resave) {
           resave = false;
           flush();
@@ -74,6 +75,15 @@ export function createHighlightCommentSession(
   }
 
   return {
+    begin() {
+      beforeEdit = options.getDraft();
+    },
+    cancel() {
+      clearTimeout(timer);
+      timer = undefined;
+      options.setDraft(beforeEdit);
+      flush();
+    },
     onInput() {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -83,9 +93,13 @@ export function createHighlightCommentSession(
     },
     flush,
     onExternalUpdate(nextValue: string) {
-      if (saving || timer !== undefined || resave) {
+      // An incoming edit supersedes the original draft, but our own autosave
+      // echo must not move the point that Escape restores.
+      if (nextValue !== persisted && nextValue !== saving)
+        beforeEdit = nextValue;
+      if (saving !== undefined || timer !== undefined || resave) {
         persisted = nextValue;
-        if (!saving) lastSaved = nextValue;
+        if (saving === undefined) lastSaved = nextValue;
         return;
       }
       const draft = options.getDraft();
@@ -208,6 +222,7 @@ export class HighlightCardWidget extends WidgetType {
           part.text === b.text &&
           part.note?.path === b.note?.path &&
           part.source?.id === b.source?.id &&
+          part.source?.page === b.source?.page &&
           part.source?.title === b.source?.title
         );
       }) &&
@@ -328,6 +343,7 @@ export class HighlightCardWidget extends WidgetType {
                 {
                   label: part.text,
                   sourceId: part.source.id,
+                  page: part.source.page,
                   title: part.source.title,
                 },
                 context.jump,
@@ -552,7 +568,10 @@ export class HighlightCardWidget extends WidgetType {
         event.metaKey || event.ctrlKey,
       );
     });
-    annotation.addEventListener('focus', () => renderAnnotation(true));
+    annotation.addEventListener('focus', () => {
+      session.begin();
+      renderAnnotation(true);
+    });
     annotation.addEventListener('blur', () => {
       session.flush();
       renderAnnotation(false);
@@ -565,14 +584,14 @@ export class HighlightCardWidget extends WidgetType {
       ) {
         event.preventDefault();
         event.stopPropagation();
+        if (event.key === 'Escape') session.cancel();
         annotation.blur();
+        view.focus();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         session.flush();
-      } else if (isPlainTabEvent(event)) {
-        event.preventDefault();
       }
     });
     annotation.addEventListener('input', () => {

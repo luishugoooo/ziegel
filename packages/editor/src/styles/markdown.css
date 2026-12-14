@@ -217,7 +217,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
     background-color 100ms var(--ziegel-ease-snappy),
     color 100ms var(--ziegel-ease-snappy);
 }
-.note-table-align-btn:hover {
+.note-table-align-btn:is(:hover, :focus-visible) {
   color: var(--foreground);
 }
 .note-table-align-btn[data-active="true"] {
@@ -247,7 +247,7 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   opacity: 0.4;
   cursor: default;
 }
-.note-table-menu-item:hover:not(:disabled) {
+.note-table-menu-item:is(:hover, :focus-visible):not(:disabled) {
   background: var(--accent);
   color: var(--accent-foreground);
 }

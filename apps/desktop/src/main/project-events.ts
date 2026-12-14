@@ -50,6 +50,12 @@ export type ProjectMutationPayload =
       sourceId: string;
     }
   | {
+      type: 'source:citekeyChanged';
+      sourceId: string;
+      notes: Array<{ path: string; content: string }>;
+      typstFiles: Array<{ path: string; content: string }>;
+    }
+  | {
       type: 'source:merged';
       targetId: string;
       duplicateId: string;

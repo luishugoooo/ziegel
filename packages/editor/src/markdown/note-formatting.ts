@@ -390,6 +390,18 @@ export function indentNote(view: EditorView): boolean {
       });
       return;
     }
+    if (
+      state.selection.main.empty &&
+      !arrow &&
+      !listLinePattern.test(line.text)
+    ) {
+      const node = syntaxTree(state).resolveInner(line.from, 1);
+
+      let code = false;
+      for (let n: typeof node | null = node; n; n = n.parent)
+        if (n.name === 'FencedCode' || n.name === 'CodeBlock') code = true;
+      if (!code) return;
+    }
     changes.push({ from: line.from, insert: '  ' });
   });
   if (!spec) return false;
@@ -471,8 +483,8 @@ export const noteFormattingKeymap: KeyBinding[] = [
   { key: 'Mod-e', run: markdownFormatting.code },
   { key: 'Mod-`', run: markdownFormatting.code },
   { key: 'Mod-k', run: markdownFormatting.link },
-  { key: 'Tab', run: markdownFormatting.indent, preventDefault: true },
-  { key: 'Shift-Tab', run: markdownFormatting.outdent, preventDefault: true },
+  { key: 'Tab', run: markdownFormatting.indent },
+  { key: 'Shift-Tab', run: markdownFormatting.outdent },
 ];
 
 const wrapPairs: Record<string, [string, string]> = {

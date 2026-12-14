@@ -8,7 +8,7 @@ import {
   EditorView,
   type EditorViewConfig,
 } from '@codemirror/view';
-import { preventEditorTabEscape } from './editor-tab';
+
 import { editorTheme } from './editor-theme';
 
 export interface EditorOptions extends Omit<EditorViewConfig, 'state'> {
@@ -64,7 +64,7 @@ export function mountEditor(
       bottomInset
         ? EditorView.scrollMargins.of((view) => ({ bottom: bottomInset(view) }))
         : [],
-      keyboardShortcuts ? [preventEditorTabEscape, bindings] : [],
+      keyboardShortcuts ? bindings : [],
       extensions,
     ],
   });

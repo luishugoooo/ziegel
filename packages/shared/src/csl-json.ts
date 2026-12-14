@@ -17,6 +17,7 @@ import {
   normalizeImportedReference,
   parseExtraKeyValues,
 } from './import-normalize.js';
+import { dateFromParts } from './metadata-fields.js';
 import type {
   ImportedReferenceEntry,
   SourceAuthor,
@@ -194,7 +195,10 @@ function cslItemToEntry(value: unknown): ImportedReferenceEntry | undefined {
     cleanText(item['container-title']) ??
     cleanText(item['container-title-short']) ??
     cleanText(item['event-title']) ??
-    cleanText(item.event);
+    cleanText(item.event) ??
+    (type === 'phdthesis' || type === 'mastersthesis' || type === 'techreport'
+      ? cleanText(item.publisher)
+      : undefined);
   const volume = cleanText(item.volume);
   const issue = cleanText(item.issue);
   const pages = cleanText(item.page);
@@ -319,16 +323,8 @@ function cslDateString(value: unknown, includeYear: boolean) {
   )
     return raw;
   const parts = record?.['date-parts'];
-  if (
-    !Array.isArray(parts) ||
-    !Array.isArray(parts[0]) ||
-    (!includeYear && parts[0].length < 2)
-  )
-    return;
-  return parts[0]
-    .slice(0, 3)
-    .map((v) => String(v).padStart(2, '0'))
-    .join('-');
+  if (Array.isArray(parts) && Array.isArray(parts[0]))
+    return dateFromParts(parts[0], includeYear);
 }
 
 function cslDate(value?: string) {
@@ -382,7 +378,11 @@ export function toCslItem(source: SourceItem) {
     issued: cslDate(source.date || source.year),
     accessed: cslDate(source.accessed),
     genre: thesis ?? (source.type === 'preprint' ? 'Preprint' : undefined),
-    'container-title': source.venue,
+    'container-title':
+      (thesis || source.type === 'techreport') &&
+      (!source.publisher || source.publisher === source.venue)
+        ? undefined
+        : source.venue,
     'collection-title': source.series,
     'publisher-place': source.place,
     publisher:

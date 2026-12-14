@@ -372,7 +372,9 @@
   }
 
   function openHit(hit: SemanticSearchHit & { y?: number; lexicalIds?: string[] }) {
-    if (hit.notePath) {
+    if (hit.notePath && hit.highlightId) {
+      workbench.openNoteAtHighlight(hit.notePath,hit.highlightId);
+    } else if (hit.notePath) {
       workbench.layout.openTab(
         { kind: "note", notePath: hit.notePath },
         { preview: true },

@@ -1,3 +1,4 @@
+import { openSearchPanel } from '@codemirror/search';
 import { EditorState } from '@codemirror/state';
 import { undo } from '@ziegel/editor/core';
 import {
@@ -94,6 +95,9 @@ export function setText(text: string) {
     selection: { anchor: text.length },
   });
   view.focus();
+}
+export function find() {
+  openSearchPanel(view);
 }
 export function readText() {
   return view.state.doc.toString();

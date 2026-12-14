@@ -154,7 +154,7 @@ export class SyncService {
             this.status(link, 'paused');
           } else if (event.type === 'citekey-collision') {
             options.onNotification?.({
-              message: `Citekey @${event.previous} collided and was renamed to @${event.next}.`,
+              message: `Citekey @${event.previous} collided and was renamed to @${event.next}. Review references from other devices.`,
               kind: 'info',
             });
           } else if (event.type === 'warning') {

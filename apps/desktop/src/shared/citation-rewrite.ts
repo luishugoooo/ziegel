@@ -1,9 +1,6 @@
-import {
-  displayMathNode,
-  inlineMathNode,
-  noteMarkdown,
-} from '@ziegel/editor/markdown/syntax';
+import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import { typstLanguage } from '@ziegel/editor/typst/syntax';
+import type { SourceItem } from '@ziegel/shared';
 
 interface TextEdit {
   from: number;
@@ -11,45 +8,8 @@ interface TextEdit {
   insert: string;
 }
 
-const markdownPrecedingBlocked = /[\p{L}\p{N}_.@]/u;
-const markdownFollowingKey = /^(?:[\p{L}\p{N}_]|[:.+/-]+[\p{L}\p{N}_])/u;
-const markdownCitationSkipped =
-  /^(?:FencedCode|CodeBlock|InlineCode|CodeText|HTMLBlock|CommentBlock|Comment|HTMLTag|Autolink|URL)$/;
 const exactTypstReferenceKey =
   /^[\p{L}\p{N}_](?:[\p{L}\p{N}_:.+/-]*[\p{L}\p{N}_])?$/u;
-
-function inSkippedMarkdownContext(
-  tree: ReturnType<typeof noteMarkdown.language.parser.parse>,
-  position: number,
-): boolean {
-  for (
-    let node = tree.resolveInner(position, 1);
-    node.parent;
-    node = node.parent
-  ) {
-    if (
-      markdownCitationSkipped.test(node.name) ||
-      node.name === inlineMathNode ||
-      node.name === displayMathNode
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isEscaped(text: string, position: number): boolean {
-  let start = position;
-  while (start > 0 && text[start - 1] === '\\') start--;
-  return (position - start) % 2 !== 0;
-}
-
-function charBefore(text: string, position: number): string {
-  if (position <= 0) return '';
-  return (
-    Array.from(text.slice(Math.max(0, position - 2), position)).at(-1) ?? ''
-  );
-}
 
 function applyEdits(text: string, edits: readonly TextEdit[]): string {
   if (!edits.length) return text;
@@ -105,28 +65,15 @@ export function rewriteMarkdownCitations(
   markdown: string,
   fromKey: string,
   toKey: string,
+  sources: ReadonlyMap<string, SourceItem> = new Map(),
 ): string {
   if (!fromKey || !toKey || fromKey === toKey) return markdown;
-  const needle = `@${fromKey}`;
-  if (!markdown.includes(needle)) return markdown;
-
-  const syntax = noteMarkdown.language.parser.parse(markdown);
-  const edits: TextEdit[] = [];
-  let index = markdown.indexOf(needle);
-  while (index !== -1) {
-    const end = index + needle.length;
-    const prev = charBefore(markdown, index);
-    if (
-      !isEscaped(markdown, index) &&
-      (!prev || !markdownPrecedingBlocked.test(prev)) &&
-      !markdownFollowingKey.test(markdown.slice(end)) &&
-      !inSkippedMarkdownContext(syntax, index)
-    ) {
-      edits.push({ from: index, to: end, insert: `@${toKey}` });
-    }
-    index = markdown.indexOf(needle, index + 1);
-  }
-  return applyEdits(markdown, edits);
+  if (!markdown.includes(`@${fromKey}`)) return markdown;
+  return rewriteAnnotation(markdown, sources, {
+    kind: 'merge',
+    from: fromKey,
+    to: toKey,
+  });
 }
 
 interface TypstToken {

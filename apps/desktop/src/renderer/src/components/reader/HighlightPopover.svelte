@@ -137,7 +137,10 @@
             controller.dismiss();
           }}>{part.text}</button>{:else if part.source}<button type="button" title={part.source.title} class="text-ziegel-link hover:underline" onclick={(event) => {
             const source = part.source && workbench.project.sourcesById.get(part.source.id);
-            if (source) workbench.sources.openSource(source, {target: event.metaKey || event.ctrlKey ? 'focused' : 'sibling'});
+            const target = event.metaKey || event.ctrlKey ? 'focused' : 'sibling';
+            if (source?.attachment?.kind === 'pdf' && part.source?.page)
+              workbench.jumpToLocation(source.id, {page: part.source.page}, {target});
+            else if (source) workbench.sources.openSource(source, {target});
             controller.dismiss();
           }}>{part.text}</button>{:else}<span data-comment-offset={part.from}>{part.text}</span>{/if}{/each}
         </div>

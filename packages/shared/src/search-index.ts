@@ -1,3 +1,4 @@
+import { scanHighlightEmbeds } from './highlights-markdown.js';
 import type { SemanticPdfIndex } from './nosco-contract.js';
 import {
   abstractSearchChunk,
@@ -212,9 +213,21 @@ interface SourceChunks {
   highlights: number[];
 }
 
+interface NoteChunks {
+  order: number;
+  title: string;
+  chunk?: number;
+  embeds: Map<string, number | undefined>;
+}
+
 export class SemanticSearchIndex {
   private readonly sources = new Map<string, SourceChunks>();
-  private readonly notes = new Map<string, { order: number; chunk?: number }>();
+  private readonly notes = new Map<string, NoteChunks>();
+  private readonly uses = new Map<string, Set<string>>();
+  private readonly passages = new Map<
+    string,
+    { sourceId: string; text: string }
+  >();
   private readonly chunks = new Map<number, IndexedChunk>();
   private readonly postings = new Map<string, Set<number>>();
   private nextChunk = 0;
@@ -273,6 +286,50 @@ export class SemanticSearchIndex {
     );
   }
 
+  private indexEmbed(path: string, note: NoteChunks, id: string) {
+    this.removeChunk(note.embeds.get(id));
+    const hit = {
+      id: JSON.stringify(['embed', path, id]),
+      notePath: path,
+      title: note.title,
+      highlightId: id,
+      zone: 'note' as const,
+    };
+    note.embeds.set(
+      id,
+      this.addChunk(hit, this.passages.get(id)?.text, note.order, 1),
+    );
+  }
+
+  private updatePassage(id: string, sourceId: string, text?: string) {
+    const current = this.passages.get(id);
+    if (text === undefined) {
+      if (current?.sourceId !== sourceId) return;
+      this.passages.delete(id);
+    } else {
+      this.passages.set(id, { sourceId, text });
+      if (current?.text === text) return;
+    }
+    for (const path of this.uses.get(id) ?? []) {
+      const note = this.notes.get(path);
+      if (note) this.indexEmbed(path, note, id);
+    }
+  }
+
+  private clearHighlights(
+    chunks: SourceChunks,
+    sourceId: string,
+    retained?: Set<string>,
+  ) {
+    for (const id of chunks.highlights) {
+      const highlightId = this.chunks.get(id)?.hit.highlightId;
+      if (highlightId && !retained?.has(highlightId))
+        this.updatePassage(highlightId, sourceId);
+      this.removeChunk(id);
+    }
+    chunks.highlights = [];
+  }
+
   setSourceMetadata(source: SourceItem): void {
     const chunks = this.sourceChunks(source.id);
     this.replaceAbstract(source, chunks);
@@ -283,9 +340,14 @@ export class SemanticSearchIndex {
       }
       chunks.pdfTitle = source.title;
     }
-    for (const id of chunks.highlights) this.removeChunk(id);
-    chunks.highlights = [];
+    this.clearHighlights(
+      chunks,
+      source.id,
+      new Set(source.highlights.map((h) => h.id)),
+    );
     visitHighlightSearchChunks(source, (hit, content) => {
+      if (hit.highlightId)
+        this.updatePassage(hit.highlightId, source.id, content || undefined);
       const id = this.addChunk(hit, content, chunks.order, 2);
       if (id !== undefined) chunks.highlights.push(id);
     });
@@ -321,24 +383,50 @@ export class SemanticSearchIndex {
     if (!chunks) return;
     this.removeChunk(chunks.abstract);
     for (const id of chunks.pdf) this.removeChunk(id);
-    for (const id of chunks.highlights) this.removeChunk(id);
+    this.clearHighlights(chunks, sourceId);
     this.sources.delete(sourceId);
   }
 
   setNote(note: SemanticSearchNote): void {
-    const previous = this.notes.get(note.path);
-    this.removeChunk(previous?.chunk);
-    const order = previous?.order ?? this.nextUnit++;
-    const chunk = this.addChunk(noteSearchChunk(note), note.content, order, 0);
-    this.notes.set(note.path, { order, chunk });
+    const order = this.notes.get(note.path)?.order ?? this.nextUnit++;
+    this.removeNote(note.path);
+    const chunks: NoteChunks = { order, title: note.title, embeds: new Map() };
+    this.notes.set(note.path, chunks);
+    let start = 0;
+    let prose = '';
+    for (const embed of scanHighlightEmbeds(note.content)) {
+      prose += note.content.slice(start, embed.start);
+      start = embed.end;
+      if (chunks.embeds.has(embed.id)) continue;
+      const paths = this.uses.get(embed.id) ?? new Set<string>();
+      paths.add(note.path);
+      this.uses.set(embed.id, paths);
+      this.indexEmbed(note.path, chunks, embed.id);
+    }
+    chunks.chunk = this.addChunk(
+      noteSearchChunk(note),
+      prose + note.content.slice(start),
+      order,
+      0,
+    );
   }
 
   removeNote(path: string): void {
-    this.removeChunk(this.notes.get(path)?.chunk);
+    const note = this.notes.get(path);
+    if (!note) return;
+    for (const [id, chunk] of note.embeds) {
+      this.removeChunk(chunk);
+      const paths = this.uses.get(id);
+      paths?.delete(path);
+      if (!paths?.size) this.uses.delete(id);
+    }
+    this.removeChunk(note.chunk);
     this.notes.delete(path);
   }
 
   clear(): void {
+    this.uses.clear();
+    this.passages.clear();
     this.sources.clear();
     this.notes.clear();
     this.chunks.clear();

@@ -16,6 +16,7 @@ import { ProjectManager } from '../src/main/project-manager';
 import { SemanticIndexService } from '../src/main/semantic-index-service';
 import type {
   NoteUpdatedEvent,
+  ProjectChangeEvent,
   SemanticIndexUpdatedEvent,
   SourceUpgradedEvent,
 } from '../src/shared/ipc';
@@ -428,12 +429,40 @@ test('upgrades a fresh PDF import with a creation year later than publication', 
   });
 });
 
+const provisionalKey = 'anon2019facilitative';
+const enrichedKey = 'mcadam2018politicala';
 test.each([
-  { editedKey: undefined, expectedKey: 'mcadam2018politicala' },
-  { editedKey: 'chapter-manual', expectedKey: 'chapter-manual' },
+  { scenario: 'no edits', edit: undefined, expectedKey: enrichedKey },
+  {
+    scenario: 'a tag edit',
+    edit: { tags: ['reading'] },
+    expectedKey: enrichedKey,
+  },
+  {
+    scenario: 'a manual citekey',
+    edit: { citekey: 'chapter-manual' },
+    expectedKey: 'chapter-manual',
+  },
+  {
+    scenario: 'a title edit',
+    edit: { title: 'My chapter' },
+    expectedKey: provisionalKey,
+  },
+  {
+    scenario: 'a year edit',
+    edit: { year: '2021' },
+    expectedKey: provisionalKey,
+  },
+  {
+    scenario: 'an author edit',
+    edit: {
+      authors: [{ kind: 'person' as const, first: 'Ada', last: 'Smith' }],
+    },
+    expectedKey: provisionalKey,
+  },
 ])(
-  'saves $expectedKey when a PDF import resolves its chapter metadata',
-  async ({ editedKey, expectedKey }) => {
+  'keeps citations consistent when PDF metadata arrives after $scenario',
+  async ({ edit, expectedKey }) => {
     const doi = '10.1002/9781119168577.ch1';
     class PartCoverNosco extends TestNosco {
       async inspectPdf() {
@@ -457,14 +486,47 @@ test.each([
       onSourceUpgraded: upgraded.resolve,
     });
     await projects.createProject(root, 'Research');
-    const other = await projects.addSource({ title: 'Existing citation' });
+    const otherPdf = join(dir, 'Other.pdf');
+    await writeFile(otherPdf, '%PDF-1.7\n% Other paper\n');
+    const other = await projects.addSource({
+      title: 'Existing citation',
+      localFilePath: otherPdf,
+    });
     await projects.updateSource(other.id, { citekey: 'mcadam2018political' });
 
     const result = await projects.importAttachmentFromPath(pdf);
     if (result.status !== 'imported') throw new Error('Expected local import.');
     const { id, citekey, attachment } = result.source;
-    expect(citekey).toBe('anon2019facilitative');
-    if (editedKey) await projects.updateSource(id, { citekey: editedKey });
+    expect(citekey).toBe(provisionalKey);
+    // Cite the provisional key while the metadata request is still in flight.
+    const note = await projects.createNote(
+      'notes/chapter.md',
+      `See [@${citekey}, p. 1; @mcadam2018political].`,
+    );
+    const typst = await projects.createTypstFile(
+      'typst/chapter.typ',
+      `@${citekey} and #cite(<${citekey}>)`,
+    );
+    for (const owner of [result.source, other]) {
+      await projects.addHighlight(owner.id, {
+        attachmentSha256: owner.attachment?.sha256 ?? '',
+        anchor: {
+          kind: 'pdf',
+          page: 1,
+          rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+        },
+        text: 'Chapter introduction',
+        annotation: `Compare @${citekey}.`,
+        color: 'amber',
+      });
+    }
+    if (edit) await projects.updateSource(id, edit);
+    // Observe only the background commit, excluding any manual key change.
+    const updates: ProjectChangeEvent[] = [];
+    const unsubscribe = projects.addListener({
+      onProjectChange: (event) => updates.push(event),
+      onNoteUpdated: (event) => noteEvents.push(event),
+    });
     pending.resolve(
       Response.json({
         message: {
@@ -480,20 +542,52 @@ test.each([
       }),
     );
 
-    expect(await upgraded.promise).toMatchObject({
+    const upgrade = await upgraded.promise;
+    unsubscribe();
+    expect(upgrade).toMatchObject({
       source: {
+        ...edit,
         id,
         citekey: expectedKey,
-        authors: [
+        highlights: [{ annotation: `Compare @${expectedKey}.` }],
+        authors: edit?.authors ?? [
           { kind: 'person', first: 'Doug', last: 'McAdam' },
           { kind: 'person', first: 'Sidney', last: 'Tarrow' },
         ],
         attachment,
       },
     });
+    const markdown = `See [@${expectedKey}, p. 1; @mcadam2018political].`;
+    const typstText = `@${expectedKey} and #cite(<${expectedKey}>)`;
+    expect(await projects.readNote(note.path)).toBe(markdown);
+    expect(await projects.readTypstFile(typst.path)).toBe(typstText);
+    const owner = (await projects.getActiveProject())?.project.sources.find(
+      (source) => source.id === other.id,
+    );
+    expect(owner?.highlights[0].annotation).toBe(`Compare @${expectedKey}.`);
+    expect(updates).toHaveLength(1);
+    const [delta] = updates;
+    expect(delta.kind).toBe('delta');
+    expect(delta.upsertedSources).toContainEqual(upgrade.source);
+    if (expectedKey === enrichedKey) {
+      expect(delta.upsertedSources).toContainEqual(owner);
+      expect(delta.upsertedNotes).toMatchObject([{ path: note.path }]);
+      expect(delta.updatedTypstFiles).toEqual([
+        { path: typst.path, content: typstText },
+      ]);
+      expect(noteEvents).toMatchObject([
+        { path: note.path, content: markdown },
+      ]);
+    } else {
+      expect(delta.upsertedSources).toHaveLength(1);
+      expect(delta.upsertedNotes).toHaveLength(0);
+      expect(delta.updatedTypstFiles ?? []).toHaveLength(0);
+      expect(noteEvents).toHaveLength(0);
+    }
     const bibliography = await projects.deriveBibliography();
     expect(bibliography).toContain(`{${expectedKey},`);
-    expect(bibliography).not.toContain(`{${citekey},`);
+    if (expectedKey !== citekey)
+      expect(bibliography).not.toContain(`{${citekey},`);
   },
 );
 

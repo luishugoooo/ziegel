@@ -280,7 +280,7 @@ test('source copies remap comment citations in either order and detach project-l
   );
   await addComment(
     owner,
-    `Compare [@${cited.citekey}] and @${cited.citekey} with [@${omitted.citekey}] in ${formatNoteLink(target)}. Ask @team.`,
+    `Compare [@${cited.citekey}] and @${cited.citekey} with [@${omitted.citekey}] in ${formatNoteLink(target)}. Ask @team. [@${cited.citekey}, p. 1; @${omitted.citekey}, p. 3]`,
   );
   for (const order of [
     [owner.id, cited.id],
@@ -298,7 +298,7 @@ test('source copies remap comment citations in either order and detach project-l
     const key = copied.find((s) => s.title === cited.title)?.citekey;
     expect(key).toBeDefined();
     expect(key).not.toBe(cited.citekey);
-    const expected = `Compare [@${key}] and @${key} with (Lee, 2022) in Original methods. Ask @team.`;
+    const expected = `Compare [@${key}] and @${key} with (Lee, 2022) in Original methods. Ask @team. [@${key}, p. 1]; (Lee, 2022, p. 3)`;
     expect(
       copied.find((s) => s.title === owner.title)?.highlights[0].annotation,
     ).toBe(expected);
@@ -691,7 +691,7 @@ test('settings preserve independent updates', async () => {
   });
 });
 
-test('edits citation keys and tags with atomic updates to the bibliography without changing notes', async () => {
+test('edits citation keys and tags with atomic updates to the bibliography and note citations', async () => {
   await manager.createProject(root, 'Research');
   const source = await manager.addSource({
     title: 'Original title',
@@ -729,7 +729,9 @@ test('edits citation keys and tags with atomic updates to the bibliography witho
     citekey: 'ada:paper.v2',
     tags: ['methods', 'reading'],
   });
-  expect(await manager.readNote(path)).toBe(oldMarkdown);
+  expect(await manager.readNote(path)).toBe(
+    oldMarkdown.replaceAll(source.citekey, edited.citekey),
+  );
   const bib = await manager.deriveBibliography();
   expect(bib).toContain('{ada:paper.v2,');
   expect(bib).toContain('keywords = {methods, reading}');
@@ -1545,4 +1547,28 @@ test('bulk edits preserve other readers, track tag merges in saved rules and rej
   expect(
     (await manager.getActiveProject())?.project.smartCollections ?? [],
   ).toEqual([]);
+});
+
+test('editing a citekey rewrites note, Typst and source comments together', async () => {
+  await manager.createProject(root, 'Research');
+  const localFilePath = join(scratch, 'cite.pdf');
+  await writeFile(localFilePath, '%PDF-1.7\n');
+  const cited = await manager.addSource({ title: 'Original' });
+  const owner = await manager.addSource({ title: 'Other', localFilePath });
+  const old = cited.citekey;
+  const input = `[@${old}, p. 6; @other] and @${old}.`;
+  await addComment(owner, input);
+  const note = await manager.createNote('notes/test.md', input);
+  await manager.createTypstFile('typst/test.typ', `@${old} #cite(<${old}>)`);
+  await manager.updateSource(cited.id, { citekey: 'new-key' });
+  const expected = '[@new-key, p. 6; @other] and @new-key.';
+  expect(await manager.readNote(note.path)).toBe(expected);
+  expect(await manager.readTypstFile('typst/test.typ')).toBe(
+    '@new-key #cite(<new-key>)',
+  );
+  expect(
+    (await manager.getActiveProject())?.project.sources.find(
+      (s) => s.id === owner.id,
+    )?.highlights[0].annotation,
+  ).toBe(expected);
 });

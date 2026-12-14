@@ -1,44 +1,27 @@
 import type { SourceItem } from '@ziegel/shared';
-import {
-  type CitationForm,
-  formatApaCitation,
-} from '../../citations/apa-format';
+import { formatApaCitation } from '../../citations/apa-format';
 import {
   findMarkdownCitations,
   inNonCitationTree,
+  type KnownCitekeyLookup,
+  type ParsedMarkdownCitation,
 } from '../../citations/markdown-citation-syntax';
 import { annotationLinks } from './note-links';
 import { noteMarkdown } from './note-math-syntax';
 
 type AnnotationReference =
-  | ReturnType<typeof annotationLinks>[number]
-  | {
-      from: number;
-      to: number;
-      citekey: string;
-      form: CitationForm;
-      keyFrom: number;
-      keyTo: number;
-    };
+  ReturnType<typeof annotationLinks>[number] | ParsedMarkdownCitation;
 
-// Annotations support flat note links and single citations, never nested embeds.
 export function annotationReferences(
   text: string,
-  sources: ReadonlyMap<string, SourceItem>,
+  sources: KnownCitekeyLookup,
 ) {
   if (!text.includes('[[') && !text.includes('@')) return [];
   const tree = noteMarkdown.language.parser.parse(text);
   const refs: AnnotationReference[] = annotationLinks(text, tree);
   if (!text.includes('@')) return refs;
-  for (const { from, to, items, form } of findMarkdownCitations(
-    text,
-    0,
-    sources,
-  )) {
-    if (items.length !== 1 || items[0].locator || inNonCitationTree(tree, from))
-      continue;
-    const { citekey, keyFrom, keyTo } = items[0];
-    refs.push({ from, to, citekey, keyFrom, keyTo, form });
+  for (const citation of findMarkdownCitations(text, 0, sources)) {
+    if (!inNonCitationTree(tree, citation.from)) refs.push(citation);
   }
   return refs.sort((a, b) => a.from - b.from);
 }
@@ -58,7 +41,11 @@ export function rewriteAnnotation(
 ) {
   let result = '';
   let cursor = 0;
-  for (const ref of annotationReferences(text, sources)) {
+  const keys =
+    rewrite.kind === 'merge' && !sources.has(rewrite.from)
+      ? new Set([rewrite.from, ...sources.keys()])
+      : sources;
+  for (const ref of annotationReferences(text, keys)) {
     if (ref.from < cursor) continue;
     if ('link' in ref) {
       // Notes do not travel with copied sources. A path may identify another note there.
@@ -67,25 +54,44 @@ export function rewriteAnnotation(
       cursor = ref.to;
       continue;
     }
-    if (rewrite.kind === 'merge' && ref.citekey !== rewrite.from) continue;
-    const key =
-      rewrite.kind === 'merge' ? rewrite.to : rewrite.keys.get(ref.citekey);
-    if (key) {
-      result += text.slice(cursor, ref.keyFrom + 1) + key;
-      cursor = ref.keyTo;
-    } else {
-      const original = sources.get(ref.citekey);
-      // Keep unknown @mentions as prose unless the destination would turn them into a citation.
-      if (
-        !original &&
-        rewrite.kind === 'copy' &&
-        !rewrite.destinationKeys.has(ref.citekey)
+    if (
+      rewrite.kind === 'copy' &&
+      ref.items.some(
+        ({ citekey }) =>
+          !rewrite.keys.has(citekey) &&
+          (sources.has(citekey) || rewrite.destinationKeys.has(citekey)),
       )
-        continue;
+    ) {
+      // A mix of static attribution and live keys isn't a valid citation group.
+      // Split it so each remaining citation still resolves in the destination.
       result +=
         text.slice(cursor, ref.from) +
-        (original ? formatApaCitation(original, ref.form) : ref.citekey);
+        ref.items
+          .map((item) => {
+            const key = rewrite.keys.get(item.citekey);
+            if (key) return `[@${key}${text.slice(item.keyTo, item.to)}]`;
+            const source = sources.get(item.citekey);
+            if (source)
+              return formatApaCitation(source, ref.form, item.locator);
+            const mention = rewrite.destinationKeys.has(item.citekey)
+              ? item.citekey
+              : `@${item.citekey}`;
+            return item.locator ? `${mention}, ${item.locator}` : mention;
+          })
+          .join('; ');
       cursor = ref.to;
+      continue;
+    }
+    for (const item of ref.items) {
+      const key =
+        rewrite.kind === 'copy'
+          ? rewrite.keys.get(item.citekey)
+          : item.citekey === rewrite.from
+            ? rewrite.to
+            : undefined;
+      if (!key) continue;
+      result += text.slice(cursor, item.keyFrom + 1) + key;
+      cursor = item.keyTo;
     }
   }
   return result + text.slice(cursor);

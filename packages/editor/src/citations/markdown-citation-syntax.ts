@@ -192,7 +192,9 @@ function parseBracketedCitation(
     if (!keyMatch) return null;
     const citekey = keyMatch[1];
     const keyEnd = atPos + 1 + citekey.length;
-    const semi = inner.indexOf(';', keyEnd);
+    const separator = /;[ \t]*@/g;
+    separator.lastIndex = keyEnd;
+    const semi = separator.exec(inner)?.index ?? -1;
     const segmentEnd = semi < 0 ? inner.length : semi;
     const rawRest = inner.slice(keyEnd, segmentEnd);
     const rest = rawRest.trim();

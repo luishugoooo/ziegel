@@ -37,12 +37,13 @@ import {
   nextTableCell,
   parseTableData,
   serializeMarkdownTable,
-  setTableCell,
   setTableColumnAlignment,
   type TableAlign,
   type TableCellCoord,
   type TableData,
+  tableCellChange,
   tableRowCount,
+  tableStructureChanges,
   verticalTableCell,
 } from './note-table-model';
 import { noteIdentityHeader } from './syntax/note-links';
@@ -515,7 +516,6 @@ function createTableController(
   function applyTableUpdate(
     nextTable: TableData,
     options?: {
-      localInput?: boolean;
       isolate?: boolean;
       nextFocus?: { coord: TableCellCoord; caret: TableCaretPosition } | null;
       userEvent?: string;
@@ -525,7 +525,8 @@ function createTableController(
     if (!range || widget.readOnly) return false;
     const indent = currentIndent(range.from);
     const nextSource = serializeMarkdownTable(nextTable, indent);
-    if (nextSource === view.state.sliceDoc(range.from, range.to)) {
+    const currentSource = view.state.sliceDoc(range.from, range.to);
+    if (nextSource === currentSource) {
       if (options?.nextFocus) {
         startEditing(
           options.nextFocus.coord.row,
@@ -537,7 +538,7 @@ function createTableController(
     }
 
     const spec: TransactionSpec = {
-      changes: { from: range.from, to: range.to, insert: nextSource },
+      changes: tableStructureChanges(currentSource, nextSource, range.from),
       userEvent: options?.userEvent ?? 'input',
     };
     if (options?.isolate) {
@@ -548,12 +549,7 @@ function createTableController(
       pendingFocus = options.nextFocus;
     }
 
-    writingLocalInput = Boolean(options?.localInput);
-    try {
-      view.dispatch(spec);
-    } finally {
-      writingLocalInput = false;
-    }
+    view.dispatch(spec);
 
     // If pendingFocus wasn't consumed synchronously by updateDOM, apply it now.
     if (pendingFocus) {
@@ -599,16 +595,22 @@ function createTableController(
       activeCell.col,
     );
     if (nextMarkdown === currentMarkdown) return false;
-    const nextTable = setTableCell(
-      tableData,
-      activeCell.row,
-      activeCell.col,
+    const range = currentRange();
+    if (!range) return false;
+    const changes = tableCellChange(
+      view.state.sliceDoc(range.from, range.to),
+      range.from,
+      activeCell,
       nextMarkdown,
     );
-    return applyTableUpdate(nextTable, {
-      localInput: true,
-      userEvent: 'input.type',
-    });
+    if (!changes) return false;
+    writingLocalInput = true;
+    try {
+      view.dispatch({ changes, userEvent: 'input.type' });
+    } finally {
+      writingLocalInput = false;
+    }
+    return true;
   }
 
   function stopEditing(commit = true) {
@@ -781,6 +783,20 @@ function createTableController(
       return;
     }
 
+    if (
+      event.key === 'ContextMenu' ||
+      (event.shiftKey && event.key === 'F10')
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = activeTextarea.getBoundingClientRect();
+      hoveredCell = activeCell;
+      openCellContextMenu(activeCell.row, activeCell.col, {
+        x: rect.left,
+        y: rect.bottom,
+      });
+      return;
+    }
     if (isPlainTabEvent(event)) {
       event.preventDefault();
       event.stopPropagation();
@@ -1017,7 +1033,8 @@ function createTableController(
             (choice.value === 'left' && item.align === null);
           if (isActive) btn.dataset.active = 'true';
           btn.setAttribute('aria-label', choice.label);
-          btn.setAttribute('aria-pressed', String(isActive));
+          btn.setAttribute('role', 'menuitemradio');
+          btn.setAttribute('aria-checked', String(isActive));
           btn.title = choice.label;
           btn.append(svgIcon(choice.icon, 14));
           btn.addEventListener('click', (event) => {
@@ -1093,11 +1110,35 @@ function createTableController(
       }
       closeMenu();
     };
+    const buttons = Array.from(
+      menuDom.querySelectorAll<HTMLButtonElement>('button:enabled'),
+    );
+    for (const button of buttons) button.tabIndex = -1;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        event.stopPropagation();
         closeMenu();
+        if (kind === 'cell') startEditing(row, col, 'end');
+        else (kind === 'col' ? colHandle : rowHandle).focus();
+        return;
       }
+      const index =
+        document.activeElement instanceof HTMLButtonElement
+          ? buttons.indexOf(document.activeElement)
+          : -1;
+      const next = {
+        ArrowDown: index + 1,
+        ArrowRight: index + 1,
+        ArrowUp: index - 1,
+        ArrowLeft: index - 1,
+        Home: 0,
+        End: buttons.length - 1,
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      buttons[(next + buttons.length) % buttons.length]?.focus();
     };
     const onDismiss = () => closeMenu();
 
@@ -1120,6 +1161,7 @@ function createTableController(
         window.removeEventListener('blur', onDismiss);
       },
     };
+    buttons[0]?.focus({ preventScroll: true });
     updateHandlePositions();
   }
 

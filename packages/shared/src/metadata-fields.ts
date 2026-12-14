@@ -33,6 +33,21 @@ export function yearFrom(value: unknown): string | undefined {
   )?.[0];
 }
 
+/** Keep the available precision, stopping at the first missing date part. */
+export function dateFromParts(parts: unknown[], includeYear = false) {
+  const year = String(parts[0]);
+  if (!/^\d{4}$/.test(year)) return;
+  const valid = (value: unknown, max: number) =>
+    /^\d{1,2}$/.test(String(value)) &&
+    Number(value) >= 1 &&
+    Number(value) <= max;
+  if (!valid(parts[1], 12)) return includeYear ? year : undefined;
+  const month = `${year}-${String(parts[1]).padStart(2, '0')}`;
+  return valid(parts[2], 31)
+    ? `${month}-${String(parts[2]).padStart(2, '0')}`
+    : month;
+}
+
 export function isAuthor(
   author: SourceAuthor | undefined,
 ): author is SourceAuthor {

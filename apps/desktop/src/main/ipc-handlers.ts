@@ -1,7 +1,16 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
-import { generateBibtex, generateRis, toCslItem } from '@ziegel/shared';
+import {
+  formatApaCitation,
+  noteIdentityHeader,
+} from '@ziegel/editor/markdown/syntax';
+import {
+  expandHighlightEmbedsForExport,
+  generateBibtex,
+  generateRis,
+  toCslItem,
+} from '@ziegel/shared';
 import type { BrowserWindow, Dialog, Shell } from 'electron';
 import type {
   AppInfo,
@@ -32,6 +41,7 @@ import {
   resolveDragFilePath,
 } from './native-drag';
 import type { NoscoService } from './nosco-service';
+import { atomicWrite } from './project-files';
 import type { ProjectManager } from './project-manager';
 import type { SemanticIndexService } from './semantic-index-service';
 import type { SettingsStore } from './settings-store';
@@ -989,6 +999,44 @@ export function createAppHandlers({
     notes: {
       list: () => projects.listNotes(),
       read: (path) => projects.readNote(path),
+      async exportMarkdown(projectId, path) {
+        const active = await projects.getActiveProjectReadonly();
+        if (!active || active.projectId !== projectId)
+          throw new Error('The active project changed.');
+        const content = await projects.readNote(path);
+        const sources = new Map(
+          active.sources.map((source) => [source.id, source]),
+        );
+        const highlights = new Map(
+          active.sources.flatMap((source) =>
+            source.highlights.map((h) => [h.id, h] as const),
+          ),
+        );
+        const markdown = expandHighlightEmbedsForExport(
+          content.slice(noteIdentityHeader(content).length),
+          highlights,
+          (h) => {
+            const source = sources.get(h.sourceId);
+            return source && formatApaCitation(source, 'intext');
+          },
+        );
+        const target = await dialog.showSaveDialog({
+          title: 'Export as Markdown',
+          defaultPath: basename(path),
+          filters: [{ name: 'Markdown', extensions: ['md'] }],
+        });
+        if (target.canceled || !target.filePath) return false;
+        const { filePath } = target;
+        const destination = await realpath(filePath).catch(() =>
+          resolve(filePath),
+        );
+        if (destination === (await realpath(resolve(active.path, path))))
+          throw new Error(
+            'Choose a different file to keep live highlights in the original note.',
+          );
+        await atomicWrite(filePath, markdown);
+        return true;
+      },
       readImage: (path) => projects.readNoteImage(path),
       importImage: (notePath, name, png) =>
         projects.importNoteImage(notePath, name, png),

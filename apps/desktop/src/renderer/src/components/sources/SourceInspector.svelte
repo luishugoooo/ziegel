@@ -76,6 +76,11 @@
         changes.collectionIds = edit.collectionIds;
       }
       if (Object.keys(changes).length) {
+        if (changes.citekey) {
+          const documents = workbench.layout.allTabs.filter(tab => tab.kind === 'note' || tab.kind === 'typst');
+          if ((await workbench.layout.flushTabSaves(documents))?.includes(false))
+            throw new Error('Save open documents before renaming a citation key.');
+        }
         const updated = await window.ziegel.sources.update(initial.id, changes);
         // Leave unrelated fields for the snapshot effect to reconcile with the draft.
         for (const key of Object.keys(changes) as (keyof SourceUpdateFields)[]) {

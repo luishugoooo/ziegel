@@ -900,6 +900,7 @@ export class ProjectManager {
           for (const note of command.notes)
             noteWrites.set(note.path, note.content);
           break;
+        case 'source:citekeyChanged':
         case 'source:merged':
           for (const note of command.notes)
             noteWrites.set(note.path, note.content);

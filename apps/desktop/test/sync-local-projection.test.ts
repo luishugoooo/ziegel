@@ -1466,3 +1466,41 @@ test('sync tracks each attachment across primary changes, rename, and removal', 
   expect(projected()?.attachment?.sha256).toBe(extra.sha256);
   expect(projectMetadata(active().meta).warnings).toEqual([]);
 });
+
+test('a sync collision preserves local citations without hijacking incoming notes', async () => {
+  const original = await manager.addSource({ title: 'Original' });
+  const key = original.citekey;
+  await manager.createNote('notes/local.md', `[@${key}, p. 2]`);
+  await manager.createTypstFile('typst/local.typ', `@${key}`);
+  await enable();
+  const remote = replica();
+  remote.setSource({ ...original, id: '0-winner', title: 'Incoming' });
+  const notes = remote.manifest
+    .roots()
+    .find((node) => node.data.get('name') === 'notes');
+  if (!notes) throw new Error('Missing notes folder');
+  const incoming = new TextCrdtDoc('incoming-note');
+  incoming.text.insert(0, `@${key}`);
+  remote.createManifestEntry(
+    { name: 'remote.md', kind: 'text', docId: incoming.docId },
+    notes.id,
+  );
+  await active().applyRemoteTextUpdate(
+    manager,
+    incoming.docId,
+    incoming.exportUpdates(),
+  );
+  await active().applyRemoteMetaUpdate(manager, remote.exportUpdates());
+  expect(await manager.readNote('notes/local.md')).toBe(`[@${key}a, p. 2]`);
+  expect(await manager.readNote('notes/remote.md')).toBe(`@${key}`);
+  expect((await textReplica('typst/local.typ')).text.toString()).toBe(
+    `@${key}a`,
+  );
+  await manager.updateSource(original.id, { citekey: 'newKey' });
+  expect((await textReplica('notes/local.md')).text.toString()).toBe(
+    '[@newKey, p. 2]',
+  );
+  expect((await textReplica('typst/local.typ')).text.toString()).toBe(
+    '@newKey',
+  );
+});

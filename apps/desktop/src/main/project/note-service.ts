@@ -408,6 +408,7 @@ function rewriteMergedSourceLinks(
   target: Pick<SourceItem, 'id' | 'citekey'>,
   highlightIds: ReadonlyMap<string, string>,
 ): string {
+  if (duplicate.id === target.id) return text;
   let body = text;
   for (const embed of scanHighlightEmbeds(body).reverse()) {
     const replacement = highlightIds.get(embed.id);
@@ -433,14 +434,15 @@ function rewriteMergedSourceLinks(
         : undefined,
     });
   });
-  return rewriteMarkdownCitations(body, duplicate.citekey, target.citekey);
+  return body;
 }
 
-export async function planMergedNotes(
+export async function planCitationNotes(
   project: OpenProject,
   target: SourceItem,
   duplicate: SourceItem,
   highlightIds: Map<string, string>,
+  sources: ReadonlyMap<string, SourceItem>,
 ) {
   const projectId = project.data.meta.id;
   const planned: Array<{ path: string; content: string }> = [];
@@ -452,12 +454,17 @@ export async function planMergedNotes(
     const body = existing.slice(header.length);
     const rewritten =
       header +
-      rewriteMergedSourceLinks(
-        body,
-        projectId,
-        duplicate,
-        target,
-        highlightIds,
+      rewriteMarkdownCitations(
+        rewriteMergedSourceLinks(
+          body,
+          projectId,
+          duplicate,
+          target,
+          highlightIds,
+        ),
+        duplicate.citekey,
+        target.citekey,
+        sources,
       );
     if (rewritten !== existing) {
       planned.push({ path: notePath, content: rewritten });
