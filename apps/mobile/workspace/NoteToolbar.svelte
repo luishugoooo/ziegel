@@ -93,8 +93,19 @@
     // The cell owns its completion list. Moving focus to a separate picker
     // would commit the cell and redirect the insertion to the parent note.
     if (view !== parent && (next === 'Cite' || next === 'Link note')) {
-      const insert = next === 'Cite' ? '@' : '[[';
-      view.dispatch({ ...view.state.replaceSelection(insert), userEvent: 'input.type' });
+      const { from, to } = view.state.selection.main;
+      const before = view.state.sliceDoc(Math.max(0, from - 1), from);
+      const after = view.state.sliceDoc(to, to + 1);
+      // A word before @ suppresses completion. One after it becomes part of
+      // the key and would be deleted when the user picks a citation.
+      const prefix = next === 'Cite' && /[\p{L}\p{N}_.@]/u.test(before) ? ' ' : '';
+      const trigger = prefix + (next === 'Cite' ? '@' : '[[');
+      const suffix = next === 'Cite' && /[\p{L}\p{N}_]/u.test(after) ? ' ' : '';
+      view.dispatch({
+        changes: { from, to, insert: trigger + suffix },
+        selection: { anchor: from + trigger.length },
+        userEvent: 'input.type',
+      });
       view.focus();
       return;
     }

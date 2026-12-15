@@ -24,12 +24,25 @@
       close();
     }}
   >
-    <SourceFields compact bind:draft />
-    {#each $project.projection?.project.collections ?? [] as c (c.id)}
-      <label><input type="checkbox" bind:group={collections} value={c.id} /> {c.name}</label>
-    {/each}
+    <fieldset disabled={!$project.writable}>
+      <SourceFields compact bind:draft />
+      {#each $project.projection?.project.collections ?? [] as c (c.id)}
+        <label><input type="checkbox" bind:group={collections} value={c.id} /> {c.name}</label>
+      {/each}
+    </fieldset>
     {#if $project.writable}
       <button type="submit" class="primary">Save</button>
     {/if}
   </form>
 </Dialog>
+
+<style>
+  fieldset {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+</style>
