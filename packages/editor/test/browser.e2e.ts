@@ -189,6 +189,11 @@ try {
   await page.evaluate(() => fixture.switchMode(true));
   assert.equal(await page.locator('.note-highlight-card').count(), 1);
   for (const [typed, expected] of [
+    ['***', '***'],
+    ['___', '___'],
+    ['~~~js', '~~~js'],
+    ['===', '==='],
+    ['***word***', '***word***'],
     ['**word**!', '**word**!'],
     ['* item', '* item'],
     ['==> test', '==> test'],
@@ -210,6 +215,12 @@ try {
       typed,
     );
   }
+  await page.evaluate(() => fixture.setText('```js\nconst x = '));
+  await page.keyboard.type('*');
+  assert.equal(
+    await page.evaluate(() => fixture.readText()),
+    '```js\nconst x = *',
+  );
   await page.evaluate(() => fixture.setText(''));
   await page.keyboard.type('**');
   await page.keyboard.press('Backspace');
