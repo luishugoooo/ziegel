@@ -13,8 +13,8 @@
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
-  import Select from '../ui/Select.svelte';
+  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
 
   type HostMessagePayload = HostToPreviewMessage extends infer M
     ? M extends { source: typeof ZIEGEL_PREVIEW_SOURCE }

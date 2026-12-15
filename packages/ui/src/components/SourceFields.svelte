@@ -1,7 +1,8 @@
 <script lang="ts" module>
   import { parseSourceAuthor, type SourceItem } from '@ziegel/shared';
   import { formatAuthorName } from '@ziegel/shared';
-  import type { SourceInput } from '../../../../shared/ipc';
+  import { sourceTypeLabels } from '@ziegel/shared';
+  const sourceTypes = Object.entries(sourceTypeLabels).map(([value, label]) => ({ value, label }));
 
   const basic = [
     { key: 'year', label: 'Year' },
@@ -96,7 +97,7 @@
     ];
   }
 
-  export function sourceInput(draft: SourceDraft, original?: Partial<SourceItem>): SourceInput {
+  export function sourceInput(draft: SourceDraft, original?: Partial<SourceItem>) {
     const authors =
       original && draft.authorText === sourceDraft(original).authorText
         ? (original.authors ?? [])
@@ -137,17 +138,18 @@
 </script>
 
 <script lang="ts">
-  import { sourceTypes } from '../../lib/sources';
   import { ChevronRight } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import TagInput from './TagInput.svelte';
-  import Input from '../ui/Input.svelte';
-  import Select from '../ui/Select.svelte';
+  import Input from './Input.svelte';
+  import Select from './Select.svelte';
   let {
     draft = $bindable(),
+    compact = false,
+    tags = [],
     details = false,
     showCitekey = false,
-  }: { draft: SourceDraft; details?: boolean; showCitekey?: boolean } = $props();
+  }: { compact?: boolean; tags?: readonly string[]; draft: SourceDraft; details?: boolean; showCitekey?: boolean } = $props();
   let more = $state(false);
   const populated = untrack(
     () => new Set(Object.keys(draft).filter((key) => draft[key as keyof SourceDraft])),
@@ -200,6 +202,10 @@
     <span class="text-xs text-muted-foreground">Title</span>
     <Input aria-label="Title" bind:value={draft.title} required />
   </label>
+  {#if compact}
+    <label>Authors, separated by semicolons<Input bind:value={draft.authorText} /></label>
+    <label>Year<Input bind:value={draft.year} /></label>
+  {:else}
   <div class="grid grid-cols-[minmax(7rem,1fr)_minmax(0,2fr)] gap-2">
     <div class="grid gap-1">
       <span class="text-xs text-muted-foreground">Type</span>
@@ -277,7 +283,7 @@
   {#if details}
     <label class="grid gap-1">
       <span class="text-xs text-muted-foreground">Tags</span>
-      <TagInput bind:value={draft.tagsText} multiple />
+      <TagInput {tags} bind:value={draft.tagsText} multiple />
     </label>
     <label class="grid gap-1">
       <span class="text-xs text-muted-foreground">Abstract</span>
@@ -286,5 +292,6 @@
         bind:value={draft.abstract}
         class="w-full rounded-md border border-input bg-background px-2 py-1 ziegel-field-focus"></textarea>
     </label>
+  {/if}
   {/if}
 </div>

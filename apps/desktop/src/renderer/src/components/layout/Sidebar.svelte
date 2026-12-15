@@ -30,9 +30,9 @@
     type TypstTreeNode,
     typstMoveDestination,
   } from '../../lib/typst-tree';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
-  import Input from '../ui/Input.svelte';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
+  import { cn, menuItem, menuSurface } from '@ziegel/ui/utils';
   import SidebarNoteRow from './SidebarNoteRow.svelte';
   import SidebarSourceRow from './SidebarSourceRow.svelte';
 

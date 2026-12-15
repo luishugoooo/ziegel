@@ -1,7 +1,7 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentDrop } from '../../lib/source-actions';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
   import { buildSourceLink, attachmentMenuLabel, secondaryAttachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
@@ -9,9 +9,9 @@
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { documentSave } from '../../lib/document-save';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from './SourceFields.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from '@ziegel/ui/SourceFields.svelte';
   import type { SourceUpdateFields } from '../../../../shared/ipc';
 
   let { source, deleteSource }: { source: SourceItem; deleteSource: (source: SourceItem) => void } = $props();
@@ -225,7 +225,7 @@
       <Button size="sm" onclick={() => void copy(generateBibtex([source]), 'BibTeX copied')}>Copy BibTeX</Button>
       <Button size="sm" disabled={busy || dirty} onclick={() => void perform(consolidate)}>Look up metadata</Button>
     </div>
-    <SourceFields bind:draft details showCitekey />
+    <SourceFields tags={workbench.sources.tags} bind:draft details showCitekey />
     {#if collections.length}
       <fieldset class="grid gap-2 border-t pt-2">
         <legend class="pr-2 text-xs text-muted-foreground">Collections</legend>

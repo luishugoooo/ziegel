@@ -5,10 +5,10 @@
 <script lang="ts">
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { collectionOptions } from '../../lib/sources';
-  import Dialog from '../ui/Dialog.svelte';
-  import Button from '../ui/Button.svelte';
-  import Select from '../ui/Select.svelte';
-  import TagInput from './TagInput.svelte';
+  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
+  import TagInput from '@ziegel/ui/TagInput.svelte';
   let { kind, ids, close }: { kind: ActionDialog; ids: string[]; close: () => void } = $props();
   const titles = {
     tag: 'Add tag',
@@ -107,14 +107,14 @@
           Remove “{tag}” from {affected}
           {affected === 1 ? 'source' : 'sources'} across the project?
         </p>
-      {:else}<TagInput bind:value label="New or existing tag" />
+      {:else}<TagInput tags={workbench.sources.tags} bind:value label="New or existing tag" />
         <p class="text-xs text-muted-foreground">
           {affected}
           {affected === 1 ? 'source' : 'sources'} in this project
         </p>{/if}
     {/if}
   {:else}
-    <TagInput bind:value label="Tag" />
+    <TagInput tags={workbench.sources.tags} bind:value label="Tag" />
   {/if}
   <div class="flex justify-end gap-2">
     {#if kind === 'manage' && tag && !removing}<Button

@@ -4,10 +4,10 @@
   import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
-  import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
-  import ZiegelMark from '../ui/ZiegelMark.svelte';
-  import Tooltip from '../ui/Tooltip.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import DropdownMenu, { type MenuEntry } from '@ziegel/ui/DropdownMenu.svelte';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
+  import Tooltip from '@ziegel/ui/Tooltip.svelte';
 
   let {
     newProject,

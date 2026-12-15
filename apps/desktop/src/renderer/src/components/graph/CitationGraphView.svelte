@@ -25,10 +25,10 @@
   import { authorYear, collectionPath } from '../../lib/sources';
   import { theme } from '../../lib/stores/theme.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
-  import Input from '../ui/Input.svelte';
-  import Select from '../ui/Select.svelte';
-  import { cn } from '../ui/utils';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
+  import { cn } from '@ziegel/ui/utils';
   import {
     drawGraphCanvas,
     hitTestLayoutNode,

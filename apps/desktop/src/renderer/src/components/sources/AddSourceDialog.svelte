@@ -17,13 +17,13 @@
   import { extractAttachmentPaths, hasAttachmentFiles } from '../../lib/pdf-drop';
   import { authorYear, collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import Dialog from '../ui/Dialog.svelte';
-  import Input from '../ui/Input.svelte';
-  import SegmentedControl from '../ui/SegmentedControl.svelte';
-  import Select from '../ui/Select.svelte';
-  import SourceFields, { sourceDraft, sourceInput } from './SourceFields.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
+  import SegmentedControl from '@ziegel/ui/SegmentedControl.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
+  import SourceFields, { sourceDraft, sourceInput } from '@ziegel/ui/SourceFields.svelte';
 
   let {
     open = $bindable(false),
@@ -371,7 +371,7 @@
               <Button type={metadata ? 'button' : 'submit'} variant={metadata ? 'outline' : 'default'} disabled={busy || !identifier.trim()} onclick={metadata ? () => void perform(lookup) : undefined}>Look up</Button>
             </div>
           </div>
-          {#if metadata}<SourceFields bind:draft details />{/if}
+          {#if metadata}<SourceFields tags={workbench.sources.tags} bind:draft details />{/if}
           {#if pdfUrl}<Checkbox label="Download PDF" bind:checked={attach} disabled={busy} />{/if}
         {/if}
       </Tabs.Content>
@@ -452,7 +452,7 @@
         {/if}
       </Tabs.Content>
       <Tabs.Content value="manual" class="outline-none">
-        {#if mode === 'manual'}<SourceFields bind:draft details />{/if}
+        {#if mode === 'manual'}<SourceFields tags={workbench.sources.tags} bind:draft details />{/if}
       </Tabs.Content>
       <Tabs.Content value="project" class="grid gap-2 outline-none">
         {#if mode === 'project'}

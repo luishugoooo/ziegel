@@ -3,23 +3,25 @@
   import { type CitationForm, matchRanges, referenceAuthors } from '@ziegel/editor/citations';
 
   interface Props {
+    touch?: boolean;
     mode?: 'typst' | 'markdown';
     query: string;
     sources: SourceItem[];
-    selected: number;
+    selected?: number;
     listboxId?: string;
     allowInText?: boolean;
-    onSelect: (index: number) => void;
+    onSelect?: (index: number) => void;
     onCite: (source: SourceItem, form: CitationForm) => void;
-    onCiteFromNote: (source: SourceItem) => void;
+    onCiteFromNote?: (source: SourceItem) => void;
     onAddSource?: () => void;
   }
 
   let {
+    touch = false,
     mode = 'typst',
     query,
     sources,
-    selected,
+    selected = 0,
     listboxId,
     allowInText = true,
     onSelect,
@@ -36,6 +38,20 @@
   {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="font-medium text-foreground">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
 {/snippet}
 
+{#if touch}
+  {#each sources as source (source.id)}
+    <div class="row">
+      <button type="button" class="entry" onclick={() => onCite(source, 'parenthetical')}>
+        <span>{@render matched(source.title, query)}<small>{[`@${source.citekey}`, referenceAuthors(source), source.year].filter(Boolean).join(' · ')}</small></span>
+      </button>
+      {#if allowInText}
+        <button type="button" onclick={() => onCite(source, 'intext')}>In-text</button>
+      {/if}
+    </div>
+  {:else}
+    <p>No matching sources.</p>
+  {/each}
+{:else}
 <div class="overflow-hidden rounded-md border bg-popover shadow-popover">
   <div
     id={listboxId}
@@ -54,7 +70,7 @@
         class:bg-accent={selected === index}
         data-selected={selected === index ? '' : undefined}
         onmousedown={(event) => event.preventDefault()}
-        onpointerenter={() => onSelect(index)}
+        onpointerenter={() => onSelect?.(index)}
         onclick={(event) =>
           onCite(
             source,
@@ -106,13 +122,15 @@
         aria-keyshortcuts="Tab"
         disabled={!current}
         onmousedown={(event) => event.preventDefault()}
-        onclick={() => { if (current) onCiteFromNote(current); }}
+        onclick={() => { if (current) onCiteFromNote?.(current); }}
       >
         {mode === 'markdown' ? 'Highlights' : 'From note'} <kbd aria-hidden="true">⇥</kbd>
       </button>
     </div>
   </div>
 </div>
+
+{/if}
 
 <style>
   .cite-action {

@@ -23,7 +23,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { typstBasename, typstImageMimeType } from '../../lib/typst-tree';
   import { documentSave, mergeDocumentText } from '../../lib/document-save';
-  import CitationMenu from '../citations/CitationMenu.svelte';
+  import CitationMenu from '@ziegel/ui/CitationMenu.svelte';
   import CiteFromNote from '../citations/CiteFromNote.svelte';
   import {
     applyMarkdownCitationChoice,

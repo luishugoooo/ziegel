@@ -13,8 +13,8 @@
     SPLITTER_WIDTH,
     TAB_DRAG_MIME,
   } from '../../lib/workspace-layout';
-  import ZiegelMark from '../ui/ZiegelMark.svelte';
-  import { cn } from '../ui/utils';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
+  import { cn } from '@ziegel/ui/utils';
   import TabBar from './TabBar.svelte';
 
   let {

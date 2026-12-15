@@ -19,7 +19,7 @@
   import { pdfPageLabel } from '../pdf/pdf-model';
   import { formatHighlightCitation, formatQuote, noteExcerpts } from '../typst/quote-note';
   import { formatTypstCodeCitation } from '@ziegel/editor/typst';
-  import Input from '../ui/Input.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
 
   interface Props {
     mode?: 'typst' | 'markdown';

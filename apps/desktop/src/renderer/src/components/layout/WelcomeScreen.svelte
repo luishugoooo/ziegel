@@ -2,10 +2,10 @@
   import { BookDown, Cloud, FolderOpen, Loader2, Plus, Trash2, X } from 'lucide-svelte';
   import { tick } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import Input from '../ui/Input.svelte';
-  import ZiegelMark from '../ui/ZiegelMark.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
 
   let {
     openProject,

@@ -31,8 +31,8 @@
   import { authorYear } from "../../lib/sources";
   import { workbench } from "../../lib/stores/workbench.svelte";
   import SourceIcon from "../sources/SourceIcon.svelte";
-  import Dialog from "../ui/Dialog.svelte";
-  import { cn } from "../ui/utils";
+  import Dialog from "@ziegel/ui/Dialog.svelte";
+  import { cn } from "@ziegel/ui/utils";
 
   let {
     open = $bindable(false),

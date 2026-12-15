@@ -6,7 +6,7 @@
   import { renameNote, deleteNote } from '../../lib/stores/modals.svelte';
   import { collectionPath } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import { cn, menuItem, menuSurface } from '@ziegel/ui/utils';
 
   let {
     note,

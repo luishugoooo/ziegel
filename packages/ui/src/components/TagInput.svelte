@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { workbench } from '../../lib/stores/workbench.svelte';
-  import Input from '../ui/Input.svelte';
+  import Input from './Input.svelte';
   let {
     value = $bindable(''),
+    tags = [],
     multiple = false,
     label = 'Tags',
-  }: { value?: string; multiple?: boolean; label?: string } = $props();
+  }: { tags?: readonly string[]; value?: string; multiple?: boolean; label?: string } = $props();
   const uid = $props.id();
   let active = $state(false);
   let index = $state(-1);
@@ -15,7 +15,7 @@
     if (!active) return [];
     const existing = new Set(prefix.split(',').map((s) => s.trim()));
     const found: string[] = [];
-    for (const tag of workbench.sources.tags) {
+    for (const tag of tags) {
       if (tag.toLowerCase().includes(query) && !existing.has(tag) && tag !== value.trim()) found.push(tag);
       if (found.length === 8) break;
     }

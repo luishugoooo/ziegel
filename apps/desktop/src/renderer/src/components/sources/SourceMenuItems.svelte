@@ -3,7 +3,7 @@
   import { ContextMenu } from 'bits-ui';
   import { ChevronRight } from 'lucide-svelte';
   import { sourceContextActions } from '../../lib/source-actions';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import { cn, menuItem, menuSurface } from '@ziegel/ui/utils';
 
   let { source, collectionId }: { source: SourceItem; collectionId?: string } = $props();
   const actions = $derived(sourceContextActions(source, collectionId));
