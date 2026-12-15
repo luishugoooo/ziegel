@@ -400,141 +400,20 @@ describe('Obsidian-style Live Preview decorations', () => {
     ).toBe(true);
   });
 
-  it('bolds from an unclosed marker and reveals it while editing', () => {
-    const doc = 'Intro\n**A line with *italic* text\nPlain **another line\nEnd';
-    const state = createNoteState(doc);
-    const first = state.doc.line(2);
-    const second = state.doc.line(3);
-    const decos = collectDecorations(testDecorations(state));
-    expect(decos.filter((d) => d.className === 'note-strong')).toEqual([
-      expect.objectContaining({ from: first.from + 2, to: first.to }),
-      expect.objectContaining({
-        from: second.from + 'Plain **'.length,
-        to: second.to,
-      }),
-    ]);
-    expect(decos).toContainEqual(
-      expect.objectContaining({ kind: 'mark', className: 'note-em' }),
-    );
-
-    for (const [editorState, kind] of [
-      [state, 'replace'],
-      [state.update({ selection: { anchor: first.to } }).state, 'mark'],
-      [createNoteState(doc, 0, false), 'mark'],
-    ] as const) {
-      expect(collectDecorations(testDecorations(editorState))).toContainEqual(
-        expect.objectContaining({ kind, from: first.from, to: first.from + 2 }),
-      );
-      expect(editorState.doc.toString()).toBe(doc);
-    }
-  });
-
   it.each([
-    ['**', 'note-strong'],
-    ['*', 'note-em'],
-    ['_', 'note-em'],
-    ['__', 'note-strong'],
-    ['***', 'note-strong note-em'],
-    ['___', 'note-strong note-em'],
-    ['~~', 'note-strike'],
-    ['==', 'note-highlight'],
-    ['`', 'note-inline-code'],
-    ['``', 'note-inline-code'],
-  ])(
-    'formats to the end of the line after %s directly before text',
-    (marker, className) => {
-      const text = 'Formatted line';
-      const prefix = marker === '**' ? 'Prefix' : 'Prefix ';
-      const doc = `Intro\n${prefix}${marker}${text}\nPlain text`;
-      const state = createNoteState(doc);
-      const { from: lineStart, to } = state.doc.line(2);
-      const from = lineStart + prefix.length;
-      const markerEnd = from + marker.length;
-      const marks = collectDecorations(testDecorations(state));
-      expect(marks).toContainEqual(
-        expect.objectContaining({
-          kind: 'mark',
-          className,
-          from: markerEnd,
-          to,
-        }),
-      );
-      expect(marks).toContainEqual(
-        expect.objectContaining({ kind: 'replace', from, to: markerEnd }),
-      );
-
-      const closing = `${marker} and plain`;
-      const paired = state.update({
-        changes: { from: to, insert: closing },
-      }).state;
-      const pairedMarks = collectDecorations(testDecorations(paired));
-      for (const style of className.split(' ')) {
-        expect(pairedMarks).toContainEqual(
-          expect.objectContaining({ kind: 'mark', className: style }),
-        );
-      }
-      expect(pairedMarks.every((mark) => mark.to <= to + marker.length)).toBe(
-        true,
-      );
-
-      const spaced = state.update({
-        changes: { from: markerEnd, insert: ' ' },
-      }).state;
-      expect(collectDecorations(testDecorations(spaced))).toEqual([]);
-    },
-  );
-
-  it('finds shorthand after paired text and skips markers in literal spans', () => {
-    const doc = [
-      'A **paired** span, `**code`, $x**y$, and [link](https://example.com/x**y).',
-      'Then **bold and _also italic',
-      'Plain',
-    ].join('\n');
-    const decos = collectDecorations(testDecorations(createNoteState(doc)));
+    '2*x + 5',
+    '(*p < .05)',
+    '**bold',
+    '_word',
+    '==mark',
+    '~~strike',
+    '`code',
+    '``code',
+  ])('keeps unmatched markers literal in %s', (text) => {
+    const doc = `${text}\n\nEnd`;
     expect(
-      decos
-        .filter(
-          (d) => d.className === 'note-strong' || d.className === 'note-em',
-        )
-        .map(({ from, to }) => doc.slice(from, to)),
-    ).toEqual(['paired', 'bold and _also italic', 'also italic']);
-  });
-
-  it('keeps the contents of shorthand code literal', () => {
-    const code = '*literal* [[Missing]] @smith2021 -> $x$';
-    const prefix = 'Run ';
-    const line = `${prefix}\`${code}`;
-    const state = createNoteState(`${line}\nPlain`, line.length + 1);
-    const decos = collectDecorations(testDecorations(state));
-    expect(decos).toEqual([
-      expect.objectContaining({
-        kind: 'replace',
-        from: prefix.length,
-        to: prefix.length + 1,
-      }),
-      expect.objectContaining({
-        kind: 'mark',
-        className: 'note-inline-code',
-        from: prefix.length + 1,
-        to: line.length,
-      }),
-    ]);
-  });
-
-  it('keeps a lone closing star from extending formatting onto the next line', () => {
-    const doc = 'Text **Shorthand\nPlain*';
-    const state = createNoteState(doc, doc.length);
-    const decos = collectDecorations(testDecorations(state));
-    expect(
-      decos
-        .filter(
-          (d) => d.className === 'note-strong' || d.className === 'note-em',
-        )
-        .map(({ from, to }) => doc.slice(from, to)),
-    ).toEqual(['Shorthand']);
-    const secondLine = state.doc.line(2);
-    const visible = decorateVisible(state, [secondLine]).decorations;
-    expect(visible.size).toBe(0);
+      collectDecorations(testDecorations(createNoteState(doc, doc.length))),
+    ).toEqual([]);
   });
 
   it('preserves paired emphasis, literal markers, and thematic breaks', () => {
@@ -1300,9 +1179,7 @@ describe('markdown arrows', () => {
       ['<-', '←'], // em
       ['<=>', '⇔'], // strike
       ['->', '→'], // link label (NOT URL)
-      ['->', '→'], // after \\ (escaped backslash + arrow)
       ['->', '→'], // inner -> ok (NOT HTML attribute or comment)
-      ['->', '→'], // >-> quoted arrow
     ]);
 
     // Moving selection onto the table keeps the visual TableWidget mounted;
@@ -1324,6 +1201,9 @@ describe('markdown arrows', () => {
   });
 
   it('renders arrows inside table cells via renderInlineNote while preserving code, links, and escapes', () => {
+    expect(replaceMarkdownArrows('t<-2.1 A->B A ->B A-> B')).toBe(
+      't<-2.1 A->B A ->B A-> B',
+    );
     expect(replaceMarkdownArrows('A -> B <- C <-> D => E <=> F |-> G')).toBe(
       'A → B ← C ↔ D ⇒ E ⇔ F ↦ G',
     );
@@ -1590,8 +1470,15 @@ describe('markdown arrows', () => {
       ).toBe(true);
     }
 
-    // Non-empty bullets, ordered lists, code blocks, Source mode, and paste do NOT contract
-    expect(typeGt('- hello', 2).doc.toString()).toBe('- >hello');
+    expect(typeGt('- hello', 2).doc.toString()).toBe('-> hello');
+    const before = createNoteState('  -> existing', 5);
+    expect(
+      before
+        .update({ changes: { from: 5, insert: '-' }, userEvent: 'input.type' })
+        .state.doc.toString(),
+    ).toBe('  - existing');
+    // Ordered lists, code blocks, Source mode, and paste do NOT contract
+
     expect(typeGt('1. ').doc.toString()).toBe('1. >');
     expect(typeGt('```\n- \n```', 6).doc.toString()).toBe('```\n- >\n```');
     expect(typeGt('- ', 2, false).doc.toString()).toBe('- >');

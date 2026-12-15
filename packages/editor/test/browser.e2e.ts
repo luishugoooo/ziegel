@@ -188,6 +188,32 @@ try {
   assert.equal(await page.locator('.note-highlight-card').count(), 0);
   await page.evaluate(() => fixture.switchMode(true));
   assert.equal(await page.locator('.note-highlight-card').count(), 1);
+  for (const [typed, expected] of [
+    ['**word**!', '**word**!'],
+    ['* item', '* item'],
+    ['==> test', '==> test'],
+    ['~~word~~', '~~word~~'],
+    ['`code`', '`code`'],
+    ['2*x + 5', '2*x + 5'],
+    ['- >next', '-> next'],
+    ['-> -next', '- next'],
+    ['**bold', '**bold**'],
+    ['*word', '*word*'],
+    ['==mark', '==mark=='],
+    ['snake_case', 'snake_case'],
+  ] as const) {
+    await page.evaluate(() => fixture.setText(''));
+    await page.keyboard.type(typed);
+    assert.equal(
+      await page.evaluate(() => fixture.readText()),
+      expected,
+      typed,
+    );
+  }
+  await page.evaluate(() => fixture.setText(''));
+  await page.keyboard.type('**');
+  await page.keyboard.press('Backspace');
+  assert.equal(await page.evaluate(() => fixture.readText()), '');
   await page.evaluate(() => fixture.setText('- item'));
   await page.keyboard.press('Escape');
   await page.keyboard.press('Tab');
