@@ -163,6 +163,17 @@ try {
   await page.locator('.note-table-cell-input').fill('Revised title');
   const cell = page.locator('.note-table-cell-input');
   await cell.press('End');
+  await cell.evaluate((input) => {
+    for (const key of ['Home', 'ArrowRight'])
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+  });
+  assert.equal(
+    await cell.evaluate((input) => document.activeElement === input),
+    true,
+  );
+  await cell.press('End');
   await page.evaluate(() => fixture.addCitationSource());
   await page.keyboard.type(' @mil');
   await page.locator('.cm-tooltip-autocomplete').getByText('@miller').waitFor();
