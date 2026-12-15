@@ -45,7 +45,7 @@
         <span>{@render matched(source.title, query)}<small>{[`@${source.citekey}`, referenceAuthors(source), source.year].filter(Boolean).join(' · ')}</small></span>
       </button>
       {#if allowInText}
-        <button type="button" onclick={() => onCite(source, 'intext')}>In-text</button>
+        <button type="button" aria-label={`In-text citation for ${source.title} (@${source.citekey})`} onclick={() => onCite(source, 'intext')}>In-text</button>
       {/if}
     </div>
   {:else}
@@ -116,16 +116,18 @@
       >
         In-text <kbd aria-hidden="true">⇧↵</kbd>
       </button>
+      {#if onCiteFromNote}
       <button
         type="button"
         class="cite-action"
         aria-keyshortcuts="Tab"
         disabled={!current}
         onmousedown={(event) => event.preventDefault()}
-        onclick={() => { if (current) onCiteFromNote?.(current); }}
+        onclick={() => { if (current) onCiteFromNote(current); }}
       >
         {mode === 'markdown' ? 'Highlights' : 'From note'} <kbd aria-hidden="true">⇥</kbd>
       </button>
+      {/if}
     </div>
   </div>
 </div>
