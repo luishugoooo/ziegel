@@ -16,13 +16,22 @@ import {
 import { type SourceItem, scanHighlightEmbeds } from '@ziegel/shared';
 import { isPlainTabEvent } from '../core/editor-tab';
 import { isMac } from '../core/platform';
-import { fitTextarea } from '../core/textarea';
-import { type NoteContext, noteContext, previewOptions } from './note-context';
+import {
+  type NoteContext,
+  noteContext,
+  previewOptions,
+  refreshNotes,
+} from './note-context';
 import { type NotePageLabels, renderInlineNote } from './note-markdown';
 import type { MathRenderer } from './note-math';
+import { disposeTableCell, mountTableCell } from './note-table-cell';
 import {
-  applyCellInlineWrap,
-  applyCellMarkdownLink,
+  ICONS,
+  renderTableMenu,
+  svgIcon,
+  type TableMenuAction,
+} from './note-table-menu';
+import {
   buildTableInsertion,
   cellEditableToMarkdown,
   cellMarkdownToEditable,
@@ -38,7 +47,6 @@ import {
   parseTableData,
   serializeMarkdownTable,
   setTableColumnAlignment,
-  type TableAlign,
   type TableCellCoord,
   type TableData,
   tableCellChange,
@@ -196,59 +204,10 @@ export function insertSimpleTable(
   return true;
 }
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function svgIcon(paths: readonly string[], size = 14): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.75');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const d of paths) {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', d);
-    svg.append(path);
-  }
-  return svg;
-}
-
-const ICONS = {
-  dotsHorizontal: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
-  dotsVertical: ['M12 5h.01', 'M12 12h.01', 'M12 19h.01'],
-  plus: ['M5 12h14', 'M12 5v14'],
-  alignLeft: ['M21 6H3', 'M15 12H3', 'M17 18H3'],
-  alignCenter: ['M21 6H3', 'M17 12H7', 'M19 18H5'],
-  alignRight: ['M21 6H3', 'M21 12H9', 'M21 18H7'],
-  arrowUp: ['M12 19V5', 'm5 12 7-7 7 7'],
-  arrowDown: ['M12 5v14', 'm19 12-7 7-7-7'],
-  arrowLeft: ['M19 12H5', 'm12 19-7-7 7-7'],
-  arrowRight: ['M5 12h14', 'm12 5 7 7-7 7'],
-  trash: [
-    'M3 6h18',
-    'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6',
-    'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
-  ],
-} as const;
-
-interface TableMenuAction {
-  kind: 'item' | 'separator' | 'align';
-  label?: string;
-  icon?: readonly string[];
-  danger?: boolean;
-  disabled?: boolean;
-  align?: TableAlign;
-  onAlign?: (align: TableAlign) => void;
-  run?: () => void;
-}
-
 interface TableController {
   dom: HTMLElement;
   update(widget: TableWidget): void;
+  refreshContext(context: NoteContext): void;
   focusCell(row: number, col: number, caret?: TableCaretPosition): boolean;
   matchesPos(pos: number): boolean;
   destroy(): void;
@@ -270,14 +229,51 @@ function unregisterController(view: EditorView, controller: TableController) {
   controllersByView.get(view)?.delete(controller);
 }
 
-function isTextareaVisuallySingleLine(textarea: HTMLTextAreaElement): boolean {
-  const computed = window.getComputedStyle(textarea);
-  const lineHeight = Number.parseFloat(computed.lineHeight);
-  const fontSize = Number.parseFloat(computed.fontSize) || 14;
-  const effectiveLineHeight = Number.isFinite(lineHeight)
-    ? lineHeight
-    : fontSize * 1.5;
-  return textarea.clientHeight <= effectiveLineHeight * 1.75;
+function renderTable(
+  tableData: TableData,
+  renderCellContent: (cell: HTMLElement, text: string) => void,
+) {
+  const tableEl = document.createElement('table');
+  const thead = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  const nextCells: HTMLElement[][] = [];
+
+  const headerEls: HTMLElement[] = [];
+  tableData.headers.forEach((cellText, colIndex) => {
+    const th = document.createElement('th');
+    const align = tableData.alignments[colIndex];
+    if (align) th.style.textAlign = align;
+    th.dataset.row = '0';
+    th.dataset.col = String(colIndex);
+    renderCellContent(th, cellText);
+    headerRow.append(th);
+    headerEls.push(th);
+  });
+  nextCells.push(headerEls);
+  thead.append(headerRow);
+  tableEl.append(thead);
+
+  const tbody = document.createElement('tbody');
+  tableData.rows.forEach((row, bodyIndex) => {
+    const rowIndex = bodyIndex + 1;
+    const tr = document.createElement('tr');
+    const rowEls: HTMLElement[] = [];
+    row.forEach((cellText, colIndex) => {
+      const td = document.createElement('td');
+      const align = tableData.alignments[colIndex];
+      if (align) td.style.textAlign = align;
+      td.dataset.row = String(rowIndex);
+      td.dataset.col = String(colIndex);
+      renderCellContent(td, cellText);
+      tr.append(td);
+      rowEls.push(td);
+    });
+    nextCells.push(rowEls);
+    tbody.append(tr);
+  });
+  tableEl.append(tbody);
+
+  return { tableEl, nextCells };
 }
 
 function createTableController(
@@ -331,7 +327,7 @@ function createTableController(
   let cellElements: HTMLElement[][] = [];
   let activeCell: TableCellCoord | null = null;
   let hoveredCell: TableCellCoord | null = null;
-  let activeTextarea: HTMLTextAreaElement | null = null;
+  let cellEditor: EditorView | null = null;
   let writingLocalInput = false;
   let pendingFocus: {
     coord: TableCellCoord;
@@ -363,7 +359,6 @@ function createTableController(
   }
 
   function requestMeasureIfResized() {
-    if (activeTextarea) fitTextarea(activeTextarea);
     const nextHeight = outer.offsetHeight;
     if (nextHeight > 0 && nextHeight !== lastHeight) {
       lastHeight = nextHeight;
@@ -469,46 +464,7 @@ function createTableController(
       return;
     }
 
-    const tableEl = document.createElement('table');
-    const thead = document.createElement('thead');
-    const headerRow = document.createElement('tr');
-    const nextCells: HTMLElement[][] = [];
-
-    const headerEls: HTMLElement[] = [];
-    tableData.headers.forEach((cellText, colIndex) => {
-      const th = document.createElement('th');
-      const align = tableData?.alignments[colIndex];
-      if (align) th.style.textAlign = align;
-      th.dataset.row = '0';
-      th.dataset.col = String(colIndex);
-      renderCellContent(th, cellText);
-      headerRow.append(th);
-      headerEls.push(th);
-    });
-    nextCells.push(headerEls);
-    thead.append(headerRow);
-    tableEl.append(thead);
-
-    const tbody = document.createElement('tbody');
-    tableData.rows.forEach((row, bodyIndex) => {
-      const rowIndex = bodyIndex + 1;
-      const tr = document.createElement('tr');
-      const rowEls: HTMLElement[] = [];
-      row.forEach((cellText, colIndex) => {
-        const td = document.createElement('td');
-        const align = tableData?.alignments[colIndex];
-        if (align) td.style.textAlign = align;
-        td.dataset.row = String(rowIndex);
-        td.dataset.col = String(colIndex);
-        renderCellContent(td, cellText);
-        tr.append(td);
-        rowEls.push(td);
-      });
-      nextCells.push(rowEls);
-      tbody.append(tr);
-    });
-    tableEl.append(tbody);
-
+    const { tableEl, nextCells } = renderTable(tableData, renderCellContent);
     cellElements = nextCells;
     wrap.replaceChildren(tableEl);
   }
@@ -585,10 +541,12 @@ function createTableController(
   }
 
   function commitActiveCell(): boolean {
-    if (!activeCell || !activeTextarea || !tableData || widget.readOnly) {
+    if (!activeCell || !cellEditor || !tableData || widget.readOnly) {
       return false;
     }
-    const nextMarkdown = cellEditableToMarkdown(activeTextarea.value);
+    const nextMarkdown = cellEditableToMarkdown(
+      cellEditor.state.doc.toString(),
+    );
     const currentMarkdown = getTableCell(
       tableData,
       activeCell.row,
@@ -619,9 +577,9 @@ function createTableController(
     const { row, col } = activeCell;
     const cellEl = cellElements[row]?.[col];
     activeCell = null;
-    const textarea = activeTextarea;
-    activeTextarea = null;
-    if (textarea) textarea.remove();
+    const cell = cellEditor;
+    cellEditor = null;
+    if (cell) disposeTableCell(view, cell);
     if (cellEl) {
       cellEl.classList.remove('is-editing');
       const viewEl = cellEl.querySelector<HTMLElement>(
@@ -679,25 +637,14 @@ function createTableController(
     view.focus();
   }
 
-  function applyTextareaTransform(
-    textarea: HTMLTextAreaElement,
-    transform: (
-      value: string,
-      start: number,
-      end: number,
-    ) => { value: string; selectionStart: number; selectionEnd: number },
-  ) {
-    const start = textarea.selectionStart ?? 0;
-    const end = textarea.selectionEnd ?? start;
-    const next = transform(textarea.value, start, end);
-    textarea.value = next.value;
-    textarea.setSelectionRange(next.selectionStart, next.selectionEnd);
-    commitActiveCell();
-    requestMeasureIfResized();
-  }
-
   function handleCellKeyDown(event: KeyboardEvent) {
-    if (event.isComposing || !activeCell || !activeTextarea || !tableData) {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      !activeCell ||
+      !cellEditor ||
+      !tableData
+    ) {
       return;
     }
     const mod = isMac ? event.metaKey : event.ctrlKey;
@@ -720,45 +667,6 @@ function createTableController(
         redo(view);
         return;
       }
-      // Inline Markdown formatting shortcuts matching note-formatting.ts
-      if (key === 'b' && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextareaTransform(activeTextarea, (v, s, e) =>
-          applyCellInlineWrap(v, s, e, '**'),
-        );
-        return;
-      }
-      if (key === 'i' && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextareaTransform(activeTextarea, (v, s, e) =>
-          applyCellInlineWrap(v, s, e, '*'),
-        );
-        return;
-      }
-      if (key === 'x' && event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextareaTransform(activeTextarea, (v, s, e) =>
-          applyCellInlineWrap(v, s, e, '~~'),
-        );
-        return;
-      }
-      if ((key === 'e' || event.key === '`') && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextareaTransform(activeTextarea, (v, s, e) =>
-          applyCellInlineWrap(v, s, e, '`'),
-        );
-        return;
-      }
-      if (key === 'k' && !event.shiftKey) {
-        event.preventDefault();
-        event.stopPropagation();
-        applyTextareaTransform(activeTextarea, applyCellMarkdownLink);
-        return;
-      }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         event.stopPropagation();
@@ -776,7 +684,7 @@ function createTableController(
       event.stopPropagation();
       if (openMenu) {
         closeMenu();
-        activeTextarea.focus();
+        cellEditor.focus();
       } else {
         exitTable('after', false);
       }
@@ -789,7 +697,7 @@ function createTableController(
     ) {
       event.preventDefault();
       event.stopPropagation();
-      const rect = activeTextarea.getBoundingClientRect();
+      const rect = cellEditor.dom.getBoundingClientRect();
       hoveredCell = activeCell;
       openCellContextMenu(activeCell.row, activeCell.col, {
         x: rect.left,
@@ -842,8 +750,8 @@ function createTableController(
 
     if (event.shiftKey) return;
 
-    const selStart = activeTextarea.selectionStart ?? 0;
-    const selEnd = activeTextarea.selectionEnd ?? selStart;
+    const selStart = cellEditor.state.selection.main.from;
+    const selEnd = cellEditor.state.selection.main.to;
     const collapsed = selStart === selEnd;
 
     if (event.key === 'ArrowLeft' && collapsed && selStart === 0) {
@@ -862,7 +770,7 @@ function createTableController(
     if (
       event.key === 'ArrowRight' &&
       collapsed &&
-      selEnd === activeTextarea.value.length
+      selEnd === cellEditor.state.doc.length
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -880,8 +788,8 @@ function createTableController(
       event.key === 'ArrowUp' &&
       collapsed &&
       (selStart === 0 ||
-        (!activeTextarea.value.slice(0, selStart).includes('\n') &&
-          isTextareaVisuallySingleLine(activeTextarea)))
+        (!cellEditor.state.doc.toString().slice(0, selStart).includes('\n') &&
+          cellEditor.contentHeight < cellEditor.defaultLineHeight * 1.75))
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -898,9 +806,9 @@ function createTableController(
     if (
       event.key === 'ArrowDown' &&
       collapsed &&
-      (selEnd === activeTextarea.value.length ||
-        (!activeTextarea.value.slice(selEnd).includes('\n') &&
-          isTextareaVisuallySingleLine(activeTextarea)))
+      (selEnd === cellEditor.state.doc.length ||
+        (!cellEditor.state.doc.toString().slice(selEnd).includes('\n') &&
+          cellEditor.contentHeight < cellEditor.defaultLineHeight * 1.75))
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -914,6 +822,15 @@ function createTableController(
     }
   }
 
+  function placeCaret(cell: EditorView, caret: TableCaretPosition) {
+    const len = cell.state.doc.length;
+    cell.dispatch({
+      selection: {
+        anchor: caret === 'end' ? len : 0,
+        head: caret === 'start' ? 0 : len,
+      },
+    });
+  }
   function startEditing(
     row: number,
     col: number,
@@ -930,13 +847,10 @@ function createTableController(
       activeCell &&
       activeCell.row === clamped.row &&
       activeCell.col === clamped.col &&
-      activeTextarea
+      cellEditor
     ) {
-      activeTextarea.focus({ preventScroll: true });
-      const len = activeTextarea.value.length;
-      if (caret === 'start') activeTextarea.setSelectionRange(0, 0);
-      else if (caret === 'all') activeTextarea.setSelectionRange(0, len);
-      else activeTextarea.setSelectionRange(len, len);
+      cellEditor.focus();
+      placeCaret(cellEditor, caret);
       return true;
     }
 
@@ -951,36 +865,25 @@ function createTableController(
     );
     if (viewEl) viewEl.hidden = true;
 
-    const textarea = document.createElement('textarea');
-    textarea.className = 'note-table-cell-input';
-    textarea.rows = 1;
-    textarea.spellcheck = true;
-    textarea.setAttribute(
-      'aria-label',
+    const cell = mountTableCell(
+      view,
+      cellEl,
+      cellMarkdownToEditable(getTableCell(tableData, clamped.row, clamped.col)),
       clamped.row === 0
         ? `Header column ${clamped.col + 1}`
         : `Row ${clamped.row}, column ${clamped.col + 1}`,
+      () => {
+        commitActiveCell();
+        requestMeasureIfResized();
+      },
+      () => {
+        if (cellEditor === cell) stopEditing(true);
+      },
+      handleCellKeyDown,
     );
-    textarea.value = cellMarkdownToEditable(
-      getTableCell(tableData, clamped.row, clamped.col),
-    );
-    textarea.addEventListener('input', () => {
-      commitActiveCell();
-      requestMeasureIfResized();
-    });
-    textarea.addEventListener('keydown', handleCellKeyDown);
-    textarea.addEventListener('blur', () => {
-      if (activeTextarea !== textarea) return;
-      stopEditing(true);
-    });
-
-    activeTextarea = textarea;
-    cellEl.append(textarea);
-    textarea.focus({ preventScroll: true });
-    const len = textarea.value.length;
-    if (caret === 'start') textarea.setSelectionRange(0, 0);
-    else if (caret === 'all') textarea.setSelectionRange(0, len);
-    else textarea.setSelectionRange(len, len);
+    cellEditor = cell;
+    placeCaret(cell, caret);
+    cell.focus();
     cellEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     updateHandlePositions();
     requestMeasureIfResized();
@@ -997,95 +900,7 @@ function createTableController(
     closeMenu();
     if (widget.readOnly || !tableData) return;
 
-    const menuDom = document.createElement('div');
-    menuDom.className = 'note-table-menu ziegel-pop-in';
-    menuDom.setAttribute('role', 'menu');
-    menuDom.addEventListener('mousedown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-    });
-
-    for (const item of items) {
-      if (item.kind === 'separator') {
-        const sep = document.createElement('div');
-        sep.className = 'note-table-menu-sep';
-        menuDom.append(sep);
-        continue;
-      }
-      if (item.kind === 'align') {
-        const bar = document.createElement('div');
-        bar.className = 'note-table-align-row';
-        const choices: {
-          value: Exclude<TableAlign, null>;
-          label: string;
-          icon: readonly string[];
-        }[] = [
-          { value: 'left', label: 'Align left', icon: ICONS.alignLeft },
-          { value: 'center', label: 'Align center', icon: ICONS.alignCenter },
-          { value: 'right', label: 'Align right', icon: ICONS.alignRight },
-        ];
-        for (const choice of choices) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'note-table-align-btn';
-          const isActive =
-            item.align === choice.value ||
-            (choice.value === 'left' && item.align === null);
-          if (isActive) btn.dataset.active = 'true';
-          btn.setAttribute('aria-label', choice.label);
-          btn.setAttribute('role', 'menuitemradio');
-          btn.setAttribute('aria-checked', String(isActive));
-          btn.title = choice.label;
-          btn.append(svgIcon(choice.icon, 14));
-          btn.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const nextAlign: TableAlign =
-              item.align === choice.value ? null : choice.value;
-            closeMenu();
-            item.onAlign?.(nextAlign);
-          });
-          bar.append(btn);
-        }
-        menuDom.append(bar);
-        continue;
-      }
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('role', 'menuitem');
-      btn.className = item.danger
-        ? 'note-table-menu-item is-danger'
-        : 'note-table-menu-item';
-      if (item.disabled) btn.disabled = true;
-      if (item.icon) btn.append(svgIcon(item.icon, 14));
-      const label = document.createElement('span');
-      label.textContent = item.label ?? '';
-      btn.append(label);
-      btn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (item.disabled) return;
-        closeMenu();
-        item.run?.();
-      });
-      menuDom.append(btn);
-    }
-
-    document.body.append(menuDom);
-    const rect = menuDom.getBoundingClientRect();
-    const margin = 8;
-    const left = Math.max(
-      margin,
-      Math.min(window.innerWidth - rect.width - margin, anchor.x),
-    );
-    const top = Math.max(
-      margin,
-      Math.min(window.innerHeight - rect.height - margin, anchor.y),
-    );
-    menuDom.style.left = `${left}px`;
-    menuDom.style.top = `${top}px`;
-
+    const menuDom = renderTableMenu(items, anchor, closeMenu);
     // Highlight targeted column or row
     if (kind === 'col') {
       colHandle.classList.add('is-open');
@@ -1416,7 +1231,7 @@ function createTableController(
 
   function editCellAt(event: MouseEvent) {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
-    if (event.target.closest('.note-table-cell-input')) return;
+    if (event.target.closest('.note-table-editor')) return;
     if (
       event.target.closest(
         'a, button, [data-ziegel], [data-source], [data-external], [data-note-path]',
@@ -1433,7 +1248,14 @@ function createTableController(
     const row = Number(cell.dataset.row);
     const col = Number(cell.dataset.col);
     if (Number.isFinite(row) && Number.isFinite(col)) {
-      startEditing(row, col, 'end');
+      if (startEditing(row, col, 'end') && cellEditor && event.detail) {
+        const position = cellEditor.posAtCoords({
+          x: event.clientX,
+          y: event.clientY,
+        });
+        if (position !== null)
+          cellEditor.dispatch({ selection: { anchor: position } });
+      }
     }
   }
   wrap.addEventListener('mousedown', editCellAt);
@@ -1517,22 +1339,36 @@ function createTableController(
 
   const controller: TableController = {
     dom: outer,
+    refreshContext(context) {
+      if (cellEditor)
+        refreshNotes(cellEditor, { ...context, activeCitationFrom: undefined });
+    },
     update(nextWidget: TableWidget) {
+      const sameSource = widget.source === nextWidget.source;
       widget = nextWidget;
+      // Changing the library must not reset a pending pair, completion or IME session.
+      if (sameSource && cellEditor && !widget.readOnly && tableData) {
+        for (const [row, cells] of cellElements.entries())
+          for (const [col, el] of cells.entries())
+            if (row !== activeCell?.row || col !== activeCell.col)
+              renderCellContent(el, getTableCell(tableData, row, col));
+        requestMeasureIfResized();
+        return;
+      }
       const nextParsed = parseTableData(widget.source);
       tableData = nextParsed;
 
-      if (writingLocalInput && activeCell && activeTextarea && nextParsed) {
-        // Keep the active textarea DOM intact so local typing never drops focus or spaces
+      if (writingLocalInput && activeCell && cellEditor && nextParsed) {
+        // Keep the active editor DOM intact so local typing never drops focus or spaces
         requestMeasureIfResized();
         return;
       }
 
       const prevActive = activeCell;
-      const prevCaret = activeTextarea
+      const prevCaret = cellEditor
         ? {
-            start: activeTextarea.selectionStart ?? 0,
-            end: activeTextarea.selectionEnd ?? 0,
+            start: cellEditor.state.selection.main.from,
+            end: cellEditor.state.selection.main.to,
           }
         : null;
       const focusTarget = pendingFocus;
@@ -1540,8 +1376,8 @@ function createTableController(
 
       // Detach active editor cleanly before rebuilding cells
       activeCell = null;
-      activeTextarea?.remove();
-      activeTextarea = null;
+      if (cellEditor) disposeTableCell(view, cellEditor);
+      cellEditor = null;
       outer.classList.remove('is-active');
 
       buildTableDOM();
@@ -1559,14 +1395,16 @@ function createTableController(
         if (
           startEditing(clamped.row, clamped.col, 'end') &&
           prevCaret &&
-          activeTextarea
+          cellEditor
         ) {
-          const ta: HTMLTextAreaElement = activeTextarea;
-          const len = ta.value.length;
-          ta.setSelectionRange(
-            Math.min(len, prevCaret.start),
-            Math.min(len, prevCaret.end),
-          );
+          const cell: EditorView = cellEditor;
+          const len = cell.state.doc.length;
+          cell.dispatch({
+            selection: {
+              anchor: Math.min(len, prevCaret.start),
+              head: Math.min(len, prevCaret.end),
+            },
+          });
         }
       }
 
@@ -1581,11 +1419,10 @@ function createTableController(
       return Boolean(range && range.from <= pos && pos <= range.to);
     },
     destroy() {
-      const wasFocused = Boolean(
-        activeTextarea && document.activeElement === activeTextarea,
-      );
+      const wasFocused = Boolean(cellEditor?.hasFocus);
       closeMenu();
       rememberTableHeight(`table:${widget.source}`, outer.offsetHeight);
+      if (cellEditor) disposeTableCell(view, cellEditor);
       unregisterController(view, controller);
       if (wasFocused && view.dom.isConnected) {
         queueMicrotask(() => {
@@ -1672,6 +1509,10 @@ const tableFocusPlugin = ViewPlugin.fromClass(
     constructor(private readonly view: EditorView) {}
 
     update(update: ViewUpdate) {
+      const context = update.state.field(noteContext);
+      if (context !== update.startState.field(noteContext))
+        for (const controller of controllersByView.get(this.view) ?? [])
+          controller.refreshContext(context);
       let target: TableFocusTarget | undefined;
       for (const tr of update.transactions) {
         for (const effect of tr.effects) {

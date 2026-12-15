@@ -161,7 +161,41 @@ try {
   );
   await page.locator('.note-table-wrap th').click();
   await page.locator('.note-table-cell-input').fill('Revised title');
-  await page.locator('.note-table-cell-input').press('Shift+F10');
+  const cell = page.locator('.note-table-cell-input');
+  await cell.press('End');
+  await page.evaluate(() => fixture.addCitationSource());
+  await page.keyboard.type(' @mil');
+  await page.locator('.cm-tooltip-autocomplete').getByText('@miller').waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => fixture.readText().includes('[@miller]'));
+  await page.keyboard.type(' @sm');
+  await page.locator('.cm-tooltip-autocomplete').getByText('@smith').waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => fixture.readText().includes('[@smith]'));
+  await page.keyboard.type(' [[Res');
+  await page
+    .locator('.cm-tooltip-autocomplete')
+    .getByText('Research', { exact: true })
+    .waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => fixture.readText().includes('[@smith] [['));
+  await page.keyboard.type(' **bold**');
+  assert.match(await page.evaluate(() => fixture.readText()), /\*\*bold\*\*/);
+  const eventCount = (await page.evaluate(() => fixture.readEvents())).length;
+  await cell.locator('.wiki-link').click();
+  assert.deepEqual(
+    (await page.evaluate(() => fixture.readEvents())).slice(eventCount),
+    ['notes/Research.md'],
+  );
+  await cell.press('Control+a');
+  await page.keyboard.type('Revised title');
+  await cell.press('Control+b');
+  assert.match(
+    await page.evaluate(() => fixture.readText()),
+    /Revised \*\*title\*\*/,
+  );
+  await cell.press('Control+b');
+  await cell.press('Shift+F10');
   const menu = page.getByRole('menu');
   await menu.waitFor();
   assert.equal(

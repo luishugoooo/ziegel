@@ -19,12 +19,15 @@ import {
   resolveLocatorPage,
 } from '../citations/apa';
 import {
+  applyMarkdownCitationChoice,
   findMarkdownCitations,
   inNonCitationMarkdown,
+  markdownCitationContext,
 } from '../citations/markdown-citations';
+import { rankSources } from '../citations/ranking';
 import { isMac } from '../core/platform';
 import { isSafeExternalUrl } from '../core/url';
-import { type NoteContext, noteContext } from './note-context';
+import { type NoteContext, noteContext, previewOptions } from './note-context';
 import { byline, getSourceLookups } from './note-markdown';
 import { canInsertTable, insertSimpleTable } from './note-table-widget';
 import {
@@ -340,6 +343,36 @@ function complete(context: CompletionContext) {
       })),
     };
   }
+  if (context.state.facet(previewOptions).cell) {
+    const cite = markdownCitationContext(context.state);
+    if (!cite) return null;
+    return {
+      from: cite.from,
+      filter: false,
+      options: rankSources(context.state.field(noteContext).sources, cite.query)
+        .slice(0, 50)
+        .map((source) => ({
+          label: `@${source.citekey}`,
+          detail: source.title,
+          apply(view: EditorView, completion: Completion) {
+            const current = markdownCitationContext(view.state);
+            if (!current) return;
+            const changes = applyMarkdownCitationChoice(
+              current,
+              source.citekey,
+              'parenthetical',
+            );
+            if (changes)
+              view.dispatch({
+                changes,
+                selection: { anchor: changes.from + changes.insert.length },
+                annotations: pickedCompletion.of(completion),
+                userEvent: 'input.complete',
+              });
+          },
+        })),
+    };
+  }
   const slash = context.matchBefore(/(?:^|\s)\/[a-zA-Z0-9 ]*/);
   if (
     slash &&
@@ -438,8 +471,14 @@ function handleClick(event: MouseEvent, context: NoteContext) {
 // WidgetType.ignoreEvent deliberately keeps widget clicks out of CM's input
 // handlers. Delegate links at the editor root and detach on view teardown.
 const linkClicks = ViewPlugin.define((view) => {
-  const click = (event: MouseEvent) =>
-    handleClick(event, view.state.field(noteContext));
+  const click = (event: MouseEvent) => {
+    // An active table cell is a nested editor with its own link handler.
+    if (
+      event.target instanceof Element &&
+      event.target.closest('.cm-editor') === view.dom
+    )
+      handleClick(event, view.state.field(noteContext));
+  };
   view.dom.addEventListener('click', click);
   return {
     destroy() {

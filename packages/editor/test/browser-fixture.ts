@@ -66,6 +66,7 @@ const context: NoteContext = {
   ],
   livePreview: true,
   noteLinks: createNoteLinkIndex([target]),
+  noteOptions: [{ note: target, detail: target.path }],
   openNote: (path) => events.push(path),
   jump: (_id, page) => events.push(`page ${page}`),
   openReader: (id) => events.push(id),
@@ -131,6 +132,16 @@ export function mountDesktop() {
     ]),
   });
   view.dispatch({ effects: refreshPresenceEffect.of(1) });
+}
+export function addCitationSource() {
+  const current = view.state.field(noteContext);
+  refreshNotes(view, {
+    ...current,
+    sources: [
+      ...current.sources,
+      { ...current.sources[0], id: 'later', citekey: 'miller' },
+    ],
+  });
 }
 export function switchMode(livePreview: boolean) {
   refreshNotes(view, { ...view.state.field(noteContext), livePreview });

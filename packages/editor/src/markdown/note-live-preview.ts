@@ -1503,7 +1503,7 @@ export function markdownPreview(
     visibleNoteSearch,
     widgetSearch,
     preserveNoteIdentity,
-    options.arrows === false ? [] : contractBulletArrow,
+    options.cell || options.arrows === false ? [] : contractBulletArrow,
     options.highlightTransfer === false ? [] : highlightTransfer,
     noteLinksAndCitations(options.hoverCards !== false, keyboardShortcuts),
     (options.tables ?? 'interactive') === 'interactive'
