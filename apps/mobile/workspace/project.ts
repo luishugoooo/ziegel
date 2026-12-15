@@ -15,6 +15,7 @@ import {
 import {
   type ManifestEntry,
   MetaCrdtDoc,
+  type OutboxEntry,
   type ProjectProjection,
   projectMetadata,
   SyncClient,
@@ -88,7 +89,19 @@ export class Project {
   private client?: SyncClient;
   state: SyncState = { status: 'idle' };
   role: ProjectRole;
-  private loading = new Set<string>();
+  private loading = new Map<string, Promise<void>>();
+  private noteIds = new Set<string>();
+  private activeId?: string;
+  // A text index supports search, backlinks and note titles without keeping
+  // one live WASM replica per result. Populate it only for note workflows.
+  private catalog = new Map<string, string>();
+  private catalogRequested = false;
+  private catalogTask?: Promise<void>;
+  private queued = new Set<string>();
+  private catchingUp = new Set<string>();
+  private tails = new Map<string, Uint8Array[]>();
+  private pendingTails?: Map<string, Uint8Array[]>;
+  private pendingUpdates?: OutboxEntry[];
   private closed = false;
   private writes: (() => Promise<void>)[] = [];
   private writing = false;
@@ -204,6 +217,7 @@ export class Project {
             this.role = state.role;
             this.preference('role', this.role);
             void this.fetchPins();
+            if (this.catalogRequested) this.queueCatalogSync();
           } else if (state.status === 'revoked') {
             this.role = 'viewer';
             this.preference('role', 'viewer');
@@ -223,10 +237,25 @@ export class Project {
             this.meta.import(snapshot);
             this.refresh();
           } else {
-            const note = this.notes.get(key) ?? new TextCrdtDoc(key);
-            note.import(snapshot);
-            this.receiveNote(note);
-            this.changed();
+            this.catchingUp.delete(key);
+            if (this.noteIds.has(key)) {
+              const existing = this.notes.get(key);
+              const note = existing ?? new TextCrdtDoc(key);
+              try {
+                note.import(snapshot);
+                // Local operations may still be waiting for acknowledgement.
+                if (!existing)
+                  for (const entry of this.storage.pending.values())
+                    if (entry.docId === key) note.import(entry.payload);
+                if (key === this.activeId || existing) this.receiveNote(note);
+                else this.indexNote(key, note.text.toString());
+              } finally {
+                if (!this.notes.has(key)) note.free();
+              }
+              this.changed();
+            }
+            if (key !== this.activeId) void this.client?.unsubscribe(key);
+            this.pumpCatalog();
           }
         },
       });
@@ -258,11 +287,21 @@ export class Project {
     )
       this.noteImages = images;
     this.summaries = undefined;
-    for (const entry of this.noteEntries) {
-      if (this.notes.has(entry.docId) || this.loading.has(entry.docId))
-        continue;
-      this.loading.add(entry.docId);
-      void this.loadNote(entry.docId).catch((error) => this.fail(error));
+    const previous = this.noteIds;
+    this.noteIds = new Set(this.noteEntries.map((e) => e.docId));
+    for (const id of previous) {
+      if (this.noteIds.has(id)) continue;
+      this.queued.delete(id);
+      this.catchingUp.delete(id);
+      this.catalog.delete(id);
+      this.noteHeaders.delete(id);
+      if (this.activeId === id) this.activeId = undefined;
+      this.release(id);
+    }
+    if (this.catalogRequested) {
+      for (const id of this.noteIds) if (!previous.has(id)) this.queued.add(id);
+      this.pumpCatalog();
+      void this.ensureCatalog();
     }
     void this.fetchPins();
     this.changed();
@@ -295,6 +334,7 @@ export class Project {
     return this.summaries;
   }
   private indexNote(id: string, value: string) {
+    this.catalog.set(id, value);
     const title = noteHeading(value);
     const linkId = noteLinkId(value);
     const previous = this.noteHeaders.get(id);
@@ -316,22 +356,111 @@ export class Project {
     this.noteListeners.add(listener);
     return () => this.noteListeners.delete(listener);
   }
-  private async loadNote(id: string) {
-    try {
-      const record = await this.storage.loadDocument(this.ref.id, id);
+  noteText(id: string) {
+    return this.catalog.get(id);
+  }
+
+  private queueCatalogSync() {
+    for (const id of this.noteIds)
+      if (id !== this.activeId && !this.catchingUp.has(id)) this.queued.add(id);
+    this.pumpCatalog();
+  }
+  private pumpCatalog() {
+    if (!this.client || this.closed || this.state.status !== 'ready') return;
+    for (const id of this.queued) {
+      if (this.catchingUp.size >= 2) return;
+      this.queued.delete(id);
+      if (id === this.activeId || !this.noteIds.has(id)) continue;
+      this.catchingUp.add(id);
+      void this.client.subscribe(id);
+    }
+  }
+
+  prepareCatalog() {
+    if (this.closed) return Promise.resolve();
+    this.catalogRequested = true;
+    if (this.client) this.queueCatalogSync();
+    return this.ensureCatalog();
+  }
+  private ensureCatalog() {
+    if (!this.catalogTask)
+      this.catalogTask = this.scanCatalog()
+        .catch((error) => this.fail(error))
+        .finally(() => {
+          this.catalogTask = undefined;
+        });
+    return this.catalogTask;
+  }
+  private async scanCatalog() {
+    let count = 0;
+    for (const id of this.noteIds) {
       if (this.closed) return;
-      if (
-        record ||
-        [...this.storage.pending.values()].some((entry) => entry.docId === id)
-      ) {
-        const doc = new TextCrdtDoc(id);
-        this.restore(doc, record);
-        this.receiveNote(doc);
+      if (this.catalog.has(id)) continue;
+      await this.loadNote(id);
+      if (++count % 16 === 0) {
         this.changed();
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
-      await this.client?.subscribe(id);
+    }
+    if (count && !this.closed) this.changed();
+  }
+  async openNote(id: string) {
+    if (this.closed || !this.noteIds.has(id))
+      throw new Error('Note unavailable.');
+    if (this.activeId && this.activeId !== id) this.release(this.activeId);
+    this.activeId = id;
+    this.queued.delete(id);
+    this.catchingUp.delete(id);
+    this.pumpCatalog();
+    await this.loadNote(id);
+    if (this.closed || this.activeId !== id) return;
+    // A catalog read can finish just before the request to promote it.
+    if (!this.notes.has(id) && this.catalog.has(id)) await this.loadNote(id);
+    if (this.closed || this.activeId !== id) return;
+    await this.client?.subscribe(id, { priority: true });
+    this.changed();
+  }
+  closeNote(id: string) {
+    if (this.activeId !== id) return;
+    this.activeId = undefined;
+    this.release(id);
+  }
+  private release(id: string) {
+    if (!this.closed) void this.client?.unsubscribe(id);
+    if (this.saving && this.noteIds.has(id)) return;
+    this.notes.get(id)?.free();
+    this.notes.delete(id);
+    this.tails.delete(id);
+  }
+  private loadNote(id: string): Promise<void> {
+    if (this.notes.has(id)) return Promise.resolve();
+    const existing = this.loading.get(id);
+    if (existing) return existing;
+    const pending = this.restoreNote(id).finally(() => this.loading.delete(id));
+    this.loading.set(id, pending);
+    return pending;
+  }
+  private async restoreNote(id: string, retain = false) {
+    const [record, tail] = await Promise.all([
+      this.storage.loadDocument(this.ref.id, id),
+      this.session ? [] : this.storage.loadTail(id),
+    ]);
+    if (this.closed || !this.noteIds.has(id) || this.notes.has(id)) return;
+    if (
+      !record &&
+      ![...this.storage.pending.values()].some((e) => e.docId === id)
+    )
+      return;
+    const doc = new TextCrdtDoc(id);
+    try {
+      this.restore(doc, record);
+      for (const update of tail) doc.import(update);
+      if (retain || this.activeId === id) {
+        this.tails.set(id, tail);
+        this.receiveNote(doc);
+      } else if (!this.catalog.has(id)) this.indexNote(id, doc.text.toString());
     } finally {
-      this.loading.delete(id);
+      if (!this.notes.has(id)) doc.free();
     }
   }
   fail(error: unknown) {
@@ -342,8 +471,11 @@ export class Project {
     if (this.saving) throw new Error('Wait for local changes to save.');
     this.closed = true;
     this.client?.stop();
+    this.catalog.clear();
+    this.tails.clear();
     this.meta.free();
     for (const note of this.notes.values()) note.free();
+    this.notes.clear();
   }
   private preference(key: string, value: string) {
     void this.device
@@ -414,6 +546,9 @@ export class Project {
   private async flush() {
     if (this.writing) return;
     this.writing = true;
+    // Coalesce a burst in this turn, and edits arriving during a native write.
+    // Do not wait on a debounce timer before making changes durable.
+    await Promise.resolve();
     try {
       while (this.writes.length) {
         await this.writes[0]();
@@ -424,6 +559,9 @@ export class Project {
       this.writeError = `Changes unsaved. Tap to retry. ${String(error)}`;
     } finally {
       this.writing = false;
+      if (!this.saving)
+        for (const id of this.notes.keys())
+          if (id !== this.activeId) this.release(id);
       this.changed();
     }
   }
@@ -435,6 +573,7 @@ export class Project {
   private edit(docs: Doc[], apply: () => void, blobIds?: string[]) {
     if (!this.writable || this.closed)
       throw new Error('This project is read only.');
+    const alreadySaving = this.saving;
     const versions = docs.map((d) => d.versionVector());
     try {
       apply();
@@ -455,23 +594,59 @@ export class Project {
           validateOutboxEntry(entry);
           return [entry];
         });
-        this.writes.push(() =>
-          this.storage.appendOutboxBatch(this.ref.id, batch),
-        );
+        if (!this.pendingUpdates) {
+          const updates: OutboxEntry[] = [];
+          this.pendingUpdates = updates;
+          this.writes.push(() => {
+            if (this.pendingUpdates === updates)
+              this.pendingUpdates = undefined;
+            return this.storage.appendOutboxBatch(this.ref.id, updates);
+          });
+        }
+        this.pendingUpdates.push(...batch);
+      } else if (docs.length === 1 && docs[0] instanceof TextCrdtDoc) {
+        const doc = docs[0],
+          id = doc.docId;
+        const tail = [
+          ...(this.tails.get(id) ?? []),
+          doc.exportUpdates(versions[0]),
+        ];
+        // Bound both replay time and journal size, including a large paste.
+        if (
+          tail.length >= 64 ||
+          tail.reduce((bytes, update) => bytes + update.byteLength, 0) >
+            64 * 1024
+        ) {
+          const snapshot = doc.exportSnapshot();
+          this.tails.delete(id);
+          this.pendingTails = undefined;
+          this.writes.push(() =>
+            this.storage.saveLocal([{ seq: 0, snapshot }], [id], id),
+          );
+        } else {
+          this.tails.set(id, tail);
+          if (!this.pendingTails) {
+            const tails = new Map<string, Uint8Array[]>();
+            this.pendingTails = tails;
+            this.writes.push(() => {
+              if (this.pendingTails === tails) this.pendingTails = undefined;
+              return this.storage.saveTails(tails);
+            });
+          }
+          this.pendingTails.set(id, tail);
+        }
       } else {
+        // Manifest and newly created documents stay in one atomic write.
         const records = docs.map((doc) => ({
           seq: 0,
           snapshot: doc.exportSnapshot(),
         }));
-        this.writes.push(() =>
-          this.storage.saveLocal(
-            records,
-            docs.map((d) => d.docId),
-          ),
-        );
+        const ids = docs.map((doc) => doc.docId);
+        this.pendingTails = undefined;
+        this.writes.push(() => this.storage.saveLocal(records, ids));
       }
       if (docs.includes(this.meta)) this.refresh();
-      else this.changed();
+      else if (!alreadySaving) this.changed();
       void this.flush();
     } finally {
       for (const version of versions) version.free();
@@ -629,11 +804,22 @@ export class Project {
       });
       doc.markInitialized();
       doc.text.insert(0, markdown);
+      if (this.activeId) this.release(this.activeId);
+      this.activeId = doc.docId;
       this.notes.set(doc.docId, doc);
       this.indexNote(doc.docId, markdown);
       void this.client?.subscribe(doc.docId);
     });
     return doc.docId;
+  }
+  // A failed destination read must leave the note beside the PDF editable.
+  async embedInNote(id: string, h: SourceHighlight) {
+    if (!this.notes.has(id)) await this.restoreNote(id, true);
+    try {
+      this.embed(id, h);
+    } finally {
+      if (id !== this.activeId) this.release(id);
+    }
   }
   embed(id: string, h: SourceHighlight) {
     const doc = this.notes.get(id);

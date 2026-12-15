@@ -438,6 +438,13 @@ export class SyncClient {
       clearTimeout(timer);
     connection.abort.abort();
     connection.socket?.close();
+    // A receive callback may still be checkpointing the old subscription.
+    // Release owned WASM handles once the current serialized operation ends.
+    void this.serialize(async () => {
+      for (const subscription of connection.subscriptions.values())
+        subscription.document?.free();
+      connection.subscriptions.clear();
+    });
   }
 
   private reconnect(connection: Connection, error?: unknown): void {
@@ -526,6 +533,7 @@ export class SyncClient {
       recovery.import(record.snapshot);
       if (recoverySnapshot) recovery.import(recoverySnapshot);
       recoverySnapshot = recovery.exportSnapshot();
+      recovery.free();
     }
     const afterSeq = sameHistory ? (record?.seq ?? 0) : 0;
     connection.subscriptions.set(docId, {
@@ -916,6 +924,7 @@ export class SyncClient {
     for (const docId of connection.subscriptions.keys()) {
       if (seen.has(docId) || connection.inFlight.has(docId)) continue;
       this.send(connection, { type: 'unsubscribe', docId });
+      connection.subscriptions.get(docId)?.document?.free();
       connection.subscriptions.delete(docId);
     }
     let catchingUp = 0;

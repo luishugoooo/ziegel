@@ -74,3 +74,22 @@ export function hit(
     )
   );
 }
+
+// Keep corners and stroke endpoints while dropping sub-pixel jitter.
+export function appendInkPoint(
+  points: Point[],
+  point: Point,
+  width: number,
+  height: number,
+  final = false,
+) {
+  const last = points.at(-1);
+  if (last) {
+    const distance = Math.hypot(
+      (last.x - point.x) * width,
+      (last.y - point.y) * height,
+    );
+    if (distance === 0 || (!final && distance < 0.8)) return;
+  }
+  points.push(point);
+}

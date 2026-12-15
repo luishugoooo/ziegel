@@ -57,6 +57,12 @@
   let split = $state.raw(40);
   let reveal = $state.raw<{ id: string }>();
   let container = $state.raw<HTMLDivElement | null>(null);
+  const needsCatalog = $derived(
+    Boolean((library && notes) || annotation || (note && $p.noteText(note)?.includes('[['))),
+  );
+  $effect(() => {
+    if (needsCatalog) void p.prepareCatalog();
+  });
   const data = $derived($p.projection?.project);
   let fileHash = $state.raw<string>();
   const source = $derived(data?.sources.find((s) => s.id === sourceId));
@@ -241,7 +247,7 @@
             {#if !$p.noteEntries.length}
               <p>No notes yet</p>
             {/if}
-            {#each $p.noteEntries as e}{@const text = $p.notes.get(e.docId)?.text.toString()}
+            {#each $p.noteEntries as e}{@const text = $p.noteText(e.docId)}
               {#if (text ?? e.name).toLowerCase().includes(term)}
                 <button
                   type="button"

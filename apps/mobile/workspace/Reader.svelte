@@ -40,7 +40,7 @@
     type PDFDocumentProxy,
     type PDFPageProxy,
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
-  import { readBlob } from './bridge';
+  import { pdfSource } from './pdf-ranges';
   import { clamp, rotate, turnRect } from './geometry';
   import type { Project } from './project';
   import Tool from './Tool.svelte';
@@ -106,6 +106,8 @@
   const hash = $derived(source.attachment?.sha256 ?? '');
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
+  // Keep the layout stable when a mixed-size page leaves the render window.
+  let pageRatios = $state.raw(new Map<number, number>());
   let visible = $state.raw(new Set<number>());
   let failure = $state.raw('');
   let attempt = $state.raw(0);
@@ -144,16 +146,21 @@
   };
   const writable = $derived($project.writable);
   $effect(() => {
+    void attempt;
     const abort = new AbortController();
     let task: ReturnType<typeof getDocument> | undefined;
     async function open() {
-      if (attempt) failure = '';
-      const data = await readBlob(project.ref.id, hash, abort.signal, 'pdf');
+      failure = '';
+      const input = await pdfSource(project.ref.id, hash, abort.signal, (error) => {
+        failure = String(error);
+        void task?.destroy();
+      });
       abort.signal.throwIfAborted();
-      task = getDocument({ data, useWasm: false, useSystemFonts: true });
+      task = getDocument({ ...input, useWasm: false, useSystemFonts: true });
       const doc = await task.promise;
       const page = await doc.getPage(1);
       if (abort.signal.aborted) return;
+      pageRatios = new Map();
       pages = new Map([[1, page]]);
       pdf = doc;
       void doc
@@ -175,7 +182,7 @@
       outline = result;
     }
     void open().catch((error) => {
-      if (!abort.signal.aborted) failure = String(error);
+      if (!abort.signal.aborted && !failure) failure = String(error);
     });
     return () => {
       abort.abort();
@@ -202,7 +209,7 @@
         }
         visible = new Set(shown);
       },
-      { root: el, rootMargin: '500px 0px' },
+      { root: el, rootMargin: '200px 0px' },
     );
     for (const child of stack?.children ?? []) observer.observe(child);
     return () => observer.disconnect();
@@ -215,7 +222,13 @@
         void pdf
           .getPage(n)
           .then((p) => {
-            if (!cancelled) pages = new Map(pages).set(n, p);
+            if (!cancelled) {
+              const viewport = p.getViewport({ scale: 1 });
+              pageRatios = new Map(pageRatios).set(n, viewport.height / viewport.width);
+              const next = new Map(pages);
+              for (const key of next.keys()) if (key !== 1 && !visible.has(key)) next.delete(key);
+              pages = next.set(n, p);
+            }
           })
           .catch((e) => {
             if (!cancelled) failure = String(e);
@@ -397,7 +410,7 @@
         e.preventDefault();
         const [a, b] = fingers;
         const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        // Preview the pinch without rebuilding three canvases per visible page
+        // Preview the pinch without rebuilding the page and annotation canvases
         // on every move. Commit once and keep the same point under the fingers.
         if (!distance) {
           const rect = el.getBoundingClientRect();
@@ -672,8 +685,8 @@
     <div class="stack" bind:this={stack} style:width={width + 24 + 'px'}>
       {#if pdf && defaultSize}
         {#each Array.from({ length: pdf.numPages }) as _, i}{@const n = i + 1}{@const page =
-            pages.get(n)}{@const dims = page?.getViewport({ scale: 1 }) ?? defaultSize}
-          <div class="paper" data-page={n} style:height={(width * dims.height) / dims.width + 'px'}>
+            pages.get(n)}{@const ratio = pageRatios.get(n) ?? defaultSize.height / defaultSize.width}
+          <div class="paper" data-page={n} style:height={width * ratio + 'px'}>
             {#if visible.has(n) && page}
               <Page
                 {page}

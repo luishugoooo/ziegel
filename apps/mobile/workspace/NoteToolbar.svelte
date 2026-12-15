@@ -90,6 +90,7 @@
     };
   });
   function toggle(next?: Panel) {
+    if (next === 'Link note') void project.prepareCatalog();
     // The cell owns its completion list. Moving focus to a separate picker
     // would commit the cell and redirect the insertion to the parent note.
     if (view !== parent && (next === 'Cite' || next === 'Link note')) {

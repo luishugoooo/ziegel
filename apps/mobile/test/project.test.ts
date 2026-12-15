@@ -16,7 +16,7 @@ import {
   source,
 } from '../../../packages/sync-core/test/data';
 import type { Device, Row } from '../src/api';
-import { hit, rotate, turnRect } from '../workspace/geometry';
+import { appendInkPoint, hit, rotate, turnRect } from '../workspace/geometry';
 import { Project, pinnedSources } from '../workspace/project';
 
 async function until(check: () => boolean) {
@@ -101,7 +101,7 @@ test('local PDF, collection, annotation and note survive restart and a failed at
   p.close();
   const restored = new Project(ref, null, device, () => {});
   await restored.open();
-  await until(() => restored.notes.size === 1);
+  await restored.openNote(noteId);
   const saved = restored.projection?.project.sources[0];
   if (!saved) throw new Error('Missing PDF');
   expect(saved.highlights[0].text).toBe(highlight.text);
@@ -174,7 +174,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
       snapshot: doc.exportSnapshot(),
     });
   await replica.open();
-  await until(() => replica.notes.size === 1);
+  await replica.openNote('note');
   const paper = replica.projection?.project.sources[0];
   if (!paper) throw new Error('Missing paper');
   replica.highlight(paper, highlight);
@@ -263,6 +263,7 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
   const unwatch = restored.watchNote('note', (value) => received.push(value));
   try {
     await restored.open();
+    await restored.openNote('note');
     await until(
       () => restored.role === 'viewer' && restored.storage.pending.size === 0,
     );
@@ -316,7 +317,7 @@ test('desktop note identities, edited titles and image assets survive a restart'
   p.close();
   const restored = new Project(ref, null, device, () => {});
   await restored.open();
-  await until(() => restored.notes.has(id));
+  await restored.openNote(id);
   const index = createNoteLinkIndex(restored.noteSummaries);
   expect(index.resolve({ id: 'stable-id', title: 'Old title' })?.title).toBe(
     'New title',
@@ -443,4 +444,130 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
   expect(tries).toBe(3);
   replica.close();
   doc.free();
+});
+
+test('project open is lazy and catalog scans release inactive document handles', async () => {
+  const { device } = memory();
+  const seed = new Project(ref, null, device);
+  await seed.open(true);
+  const ids = Array.from({ length: 40 }, (_, i) =>
+    seed.createNote(`Paper ${i}`),
+  );
+  await until(() => !seed.saving);
+  seed.close();
+  const reads: string[] = [];
+  const restored = new Project(ref, null, {
+    ...device,
+    async read(scope, key) {
+      reads.push(key);
+      return device.read(scope, key);
+    },
+  });
+  await restored.open();
+  expect(restored.notes.size).toBe(0);
+  expect(reads.some((key) => ids.includes(key))).toBe(false);
+  await Promise.all([restored.openNote(ids[0]), restored.openNote(ids[0])]);
+  expect(reads.filter((key) => key === ids[0])).toHaveLength(1);
+  expect(restored.notes.size).toBe(1);
+  await restored.prepareCatalog();
+  expect(restored.notes.size).toBe(1);
+  expect(restored.noteSummaries.map((n) => n.title)).toContain('Paper 39');
+  expect(restored.noteText(ids[24])).toContain('Paper 24');
+  await restored.openNote(ids[1]);
+  expect([...restored.notes.keys()]).toEqual([ids[1]]);
+  restored.closeNote(ids[1]);
+  expect(restored.notes.size).toBe(0);
+  restored.close();
+});
+
+test('local edits coalesce, replay after interruption and checkpoint atomically after retry', async () => {
+  const { device, writes, capacity } = memory();
+  const p = new Project(ref, null, device);
+  await p.open(true);
+  const id = p.createNote('Log');
+  await until(() => !p.saving);
+  const baseline = writes.length;
+  function append(project: Project, count: number) {
+    const doc = project.notes.get(id);
+    if (!doc) throw new Error('No note');
+    for (let i = 0; i < count; i++) {
+      const at = doc.text.length;
+      project.editNote(id, ChangeSet.of({ from: at, insert: 'x' }, at));
+    }
+  }
+  append(p, 32);
+  await until(() => !p.saving);
+  expect(writes.length - baseline).toBe(1);
+  expect(writes.at(-1)?.[0][0]).toBe(`tail:${id}`);
+  // Simulate process loss after a durable journal write, without close().
+  const restored = new Project(ref, null, device);
+  await restored.open();
+  await restored.openNote(id);
+  expect(restored.noteText(id)).toBe(`# Log\n\n${'x'.repeat(32)}`);
+  capacity(false);
+  append(restored, 35);
+  await until(() => !!restored.writeError);
+  expect(() => restored.close()).toThrow();
+  capacity(true);
+  restored.retry();
+  await until(() => !restored.saving);
+  expect(
+    writes.some(
+      (rows) =>
+        rows.some(([key, val]) => key === `tail:${id}` && val === null) &&
+        rows.some(([key]) => key === id),
+    ),
+  ).toBe(true);
+  restored.close();
+  p.close();
+  const again = new Project(ref, null, device);
+  await again.open();
+  await again.openNote(id);
+  expect(again.noteText(id)).toBe(`# Log\n\n${'x'.repeat(67)}`);
+  again.close();
+});
+
+test('ink decimation retains endpoints and meaningful movement', () => {
+  const points = [{ x: 0, y: 0 }];
+  for (let i = 1; i <= 100; i++)
+    appendInkPoint(points, { x: i / 100000, y: 0 }, 1000, 1000);
+  expect(points.length).toBe(2);
+  appendInkPoint(points, { x: 0.001, y: 0 }, 1000, 1000, true);
+  expect(points.at(-1)).toEqual({ x: 0.001, y: 0 });
+});
+
+test('edits during a native write form a second durable batch even after leaving the note', async () => {
+  const { device, writes } = memory();
+  const p = new Project(ref, null, device);
+  await p.open(true);
+  const id = p.createNote('Draft');
+  await until(() => !p.saving);
+  const before = writes.length;
+  const write = device.write;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let blocked = false;
+  device.write = async (scope, rows) => {
+    blocked = true;
+    await gate;
+    return write(scope, rows);
+  };
+  function append(insert: string) {
+    const at = p.noteText(id)?.length ?? 0;
+    p.editNote(id, ChangeSet.of({ from: at, insert }, at));
+  }
+  append('A');
+  await until(() => blocked);
+  for (const letter of 'BCDEFG') append(letter);
+  p.closeNote(id);
+  expect(p.saving).toBe(true);
+  resume();
+  await until(() => !p.saving);
+  expect(writes.length - before).toBe(2);
+  expect(p.notes.size).toBe(0);
+  await p.openNote(id);
+  expect(p.noteText(id)).toBe('# Draft\n\nABCDEFG');
+  p.close();
 });

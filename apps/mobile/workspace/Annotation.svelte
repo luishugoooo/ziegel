@@ -37,9 +37,8 @@
   };
   const destinations = $derived(
     $project.noteEntries.flatMap((entry) => {
-      const doc = project.notes.get(entry.docId);
-      if (!doc) return [];
-      const text = doc.text.toString();
+      const text = project.noteText(entry.docId);
+      if (text === undefined) return [];
       const used = scanHighlightEmbeds(text).some((embed) => embed.id === h.id);
       return [
         {
@@ -119,10 +118,15 @@
           </select>
           <button
             type="button"
-            onclick={(event) => {
+            onclick={async (event) => {
               const id = String(new FormData(event.currentTarget.form ?? undefined).get('destination'));
               saveChanges();
-              project.embed(id, h);
+              try {
+                await project.embedInNote(id, h);
+              } catch (error) {
+                project.fail(error);
+                return;
+              }
               show(id);
               close();
             }}
