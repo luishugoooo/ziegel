@@ -190,10 +190,18 @@ try {
   await page.locator('td strong').filter({ hasText: 'result' }).waitFor();
   await page.locator('.note-table-widget td').last().tap();
   await cell.press('Control+a');
+  await page.keyboard.type('SeeReference');
+  await cell.press('Home');
+  for (let i = 0; i < 3; i++) await cell.press('ArrowRight');
   await button('Cite').tap();
   await page.locator('.cm-tooltip-autocomplete li').first().tap();
   await cell.blur();
   await page.locator('td [data-source]').waitFor();
+  const citationCell = await page
+    .locator('.note-table-widget td')
+    .last()
+    .textContent();
+  assert.match(citationCell ?? '', /^See .+ Reference$/);
   await page.locator('.note-math-widget .katex').waitFor();
   await page.getByText('Read', { exact: true }).tap();
   assert.deepEqual(external, ['https://example.org/']);
@@ -259,6 +267,9 @@ try {
   await page.keyboard.insertText('Read ');
   await button('Cite').tap();
   const firstResult = page.locator('.note-results .entry').first();
+  await page
+    .getByRole('button', { name: /In-text citation for Research/ })
+    .waitFor();
   await firstResult.tap();
   await button('Markdown source').tap();
   assert.match((await markdown.textContent()) ?? '', /Read \[@paper/);

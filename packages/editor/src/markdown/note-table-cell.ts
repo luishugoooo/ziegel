@@ -60,19 +60,23 @@ export function mountTableCell(
     'keydown',
     (event) => {
       if (
-        completionStatus(cell.state) &&
+        completionStatus(cell.state) === 'active' &&
         ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape'].includes(event.key)
       ) {
-        if (event.key === 'Tab' && acceptCompletion(cell))
+        if (event.key !== 'Tab') return;
+        if (acceptCompletion(cell)) {
           event.preventDefault();
-        return;
+          return;
+        }
       }
       navigate(event);
     },
     true,
   );
   cell.contentDOM.addEventListener('blur', leave);
-  cell.dom.addEventListener('keydown', (event) => event.stopPropagation());
+  cell.dom.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented) event.stopPropagation();
+  });
   options.onTableEditor?.(cell);
   return cell;
 }

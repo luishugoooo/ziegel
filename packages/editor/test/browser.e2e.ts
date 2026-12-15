@@ -163,6 +163,11 @@ try {
   await page.locator('.note-table-cell-input').fill('Revised title');
   const cell = page.locator('.note-table-cell-input');
   await cell.press('End');
+  await page.evaluate(() => fixture.addCitationSource());
+  await page.keyboard.type(' @mil');
+  await page.locator('.cm-tooltip-autocomplete').getByText('@miller').waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => fixture.readText().includes('[@miller]'));
   await page.keyboard.type(' @sm');
   await page.locator('.cm-tooltip-autocomplete').getByText('@smith').waitFor();
   await page.keyboard.press('Enter');
@@ -176,6 +181,12 @@ try {
   await page.waitForFunction(() => fixture.readText().includes('[@smith] [['));
   await page.keyboard.type(' **bold**');
   assert.match(await page.evaluate(() => fixture.readText()), /\*\*bold\*\*/);
+  const eventCount = (await page.evaluate(() => fixture.readEvents())).length;
+  await cell.locator('.wiki-link').click();
+  assert.deepEqual(
+    (await page.evaluate(() => fixture.readEvents())).slice(eventCount),
+    ['notes/Research.md'],
+  );
   await cell.press('Control+a');
   await page.keyboard.type('Revised title');
   await cell.press('Control+b');
@@ -212,6 +223,11 @@ try {
   await page.evaluate(() => fixture.switchMode(true));
   assert.equal(await page.locator('.note-highlight-card').count(), 1);
   for (const [typed, expected] of [
+    ['***', '***'],
+    ['___', '___'],
+    ['~~~js', '~~~js'],
+    ['===', '==='],
+    ['***word***', '***word***'],
     ['**word**!', '**word**!'],
     ['* item', '* item'],
     ['==> test', '==> test'],
@@ -233,6 +249,12 @@ try {
       typed,
     );
   }
+  await page.evaluate(() => fixture.setText('```js\nconst x = '));
+  await page.keyboard.type('*');
+  assert.equal(
+    await page.evaluate(() => fixture.readText()),
+    '```js\nconst x = *',
+  );
   await page.evaluate(() => fixture.setText(''));
   await page.keyboard.type('**');
   await page.keyboard.press('Backspace');
