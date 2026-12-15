@@ -13,11 +13,11 @@ Run `bun run dev:mobile` at the repository root to start Metro. Use `bun run ios
 
 ## Implementation
 
-Expo handles native document access, SHA-256 verification, SQLite, SecureStore and HTTP. Metro runs `bundle.cjs` to package a local React DOM workspace, fonts, PDF.js worker and Loro WebAssembly into one offline asset. Run `bun run prepare:workspace` and reload after editing the workspace while Metro is running.
+Expo handles native document access, SHA-256 verification, SQLite, SecureStore and HTTP. Metro runs `bundle.cjs` to package a local Svelte workspace, fonts, PDF.js worker and Loro WebAssembly into one offline asset. Run `bun run prepare:workspace` and reload after editing the workspace while Metro is running.
 
 The active project uses the shared sync client, project projection and Markdown highlight embeds. The native bridge provides a short-lived WebSocket ticket. The bearer token stays in native storage. Confirmed snapshots and pending updates live separately. Creating a note saves its manifest entry and Markdown in one SQLite transaction. Editing a highlight updates its live references without rewriting the notes. Deleting a highlight leaves the references unresolved. Sync runs while the project is open. Reopening it resumes pending work. Signing out clears the credential and retains account-scoped offline data.
 
-PDF is the only mobile reader. Existing EPUB, snapshot and Typst data stays in the shared project. The note editor mounts `@ziegel/editor/markdown` with native selection, live preview (including rendered-only tables, math, and PNG images), Markdown source mode, and a touch formatting toolbar. It does not provide a handwriting notebook.
+PDF is the only mobile reader. Existing EPUB, snapshot and Typst data stays in the shared project. The note editor mounts `@ziegel/editor/markdown` with native selection, live preview (including editable tables, math, and PNG images), Markdown source mode, and a touch formatting toolbar. It does not provide a handwriting notebook.
 
 ## Verification
 

@@ -4,10 +4,35 @@ const esbuild = require('esbuild');
 
 // Keep the DOM, PDF worker and Loro WASM together as one offline Expo asset.
 // Hermes never needs to resolve browser packages or execute WebAssembly.
-function bundle() {
-  const { outputFiles, metafile } = esbuild.buildSync({
+async function bundle() {
+  const { outputFiles, metafile } = await esbuild.build({
+    conditions: ['svelte', 'browser', 'production'],
+    plugins: [
+      {
+        name: 'svelte',
+        setup(build) {
+          const { compile, compileModule } = require('svelte/compiler');
+          build.onLoad({ filter: /\.svelte\.js$/ }, ({ path: filename }) => ({
+            contents: compileModule(fs.readFileSync(filename, 'utf8'), {
+              filename,
+              generate: 'client',
+              dev: false,
+            }).js.code,
+          }));
+          build.onLoad({ filter: /\.svelte$/ }, ({ path: filename }) => {
+            const result = compile(fs.readFileSync(filename, 'utf8'), {
+              filename,
+              generate: 'client',
+              css: 'injected',
+              dev: false,
+            });
+            return { contents: result.js.code };
+          });
+        },
+      },
+    ],
     absWorkingDir: __dirname,
-    entryPoints: ['workspace/main.tsx'],
+    entryPoints: ['workspace/main.ts'],
     outdir: 'dist',
     write: false,
     metafile: true,
@@ -44,5 +69,8 @@ function bundle() {
   fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(__dirname, 'dist/workspace.html'), html);
 }
-module.exports = bundle;
-if (require.main === module) bundle();
+
+bundle().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
