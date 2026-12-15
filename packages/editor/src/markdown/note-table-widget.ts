@@ -16,7 +16,12 @@ import {
 import { type SourceItem, scanHighlightEmbeds } from '@ziegel/shared';
 import { isPlainTabEvent } from '../core/editor-tab';
 import { isMac } from '../core/platform';
-import { type NoteContext, noteContext, previewOptions } from './note-context';
+import {
+  type NoteContext,
+  noteContext,
+  previewOptions,
+  refreshNotes,
+} from './note-context';
 import { type NotePageLabels, renderInlineNote } from './note-markdown';
 import type { MathRenderer } from './note-math';
 import { disposeTableCell, mountTableCell } from './note-table-cell';
@@ -202,6 +207,7 @@ export function insertSimpleTable(
 interface TableController {
   dom: HTMLElement;
   update(widget: TableWidget): void;
+  refreshContext(context: NoteContext): void;
   focusCell(row: number, col: number, caret?: TableCaretPosition): boolean;
   matchesPos(pos: number): boolean;
   destroy(): void;
@@ -1333,8 +1339,22 @@ function createTableController(
 
   const controller: TableController = {
     dom: outer,
+    refreshContext(context) {
+      if (cellEditor)
+        refreshNotes(cellEditor, { ...context, activeCitationFrom: undefined });
+    },
     update(nextWidget: TableWidget) {
+      const sameSource = widget.source === nextWidget.source;
       widget = nextWidget;
+      // Changing the library must not reset a pending pair, completion or IME session.
+      if (sameSource && cellEditor && !widget.readOnly && tableData) {
+        for (const [row, cells] of cellElements.entries())
+          for (const [col, el] of cells.entries())
+            if (row !== activeCell?.row || col !== activeCell.col)
+              renderCellContent(el, getTableCell(tableData, row, col));
+        requestMeasureIfResized();
+        return;
+      }
       const nextParsed = parseTableData(widget.source);
       tableData = nextParsed;
 
@@ -1489,6 +1509,10 @@ const tableFocusPlugin = ViewPlugin.fromClass(
     constructor(private readonly view: EditorView) {}
 
     update(update: ViewUpdate) {
+      const context = update.state.field(noteContext);
+      if (context !== update.startState.field(noteContext))
+        for (const controller of controllersByView.get(this.view) ?? [])
+          controller.refreshContext(context);
       let target: TableFocusTarget | undefined;
       for (const tr of update.transactions) {
         for (const effect of tr.effects) {
