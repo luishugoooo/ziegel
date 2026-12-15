@@ -84,9 +84,10 @@ export function noteLinkAtStart(text: string) {
 export function inLiteralMarkdown(
   tree: ReturnType<typeof noteMarkdown.language.parser.parse>,
   position: number,
+  side: 1 | -1 = 1,
 ) {
   for (
-    let node = tree.resolveInner(position, 1);
+    let node = tree.resolveInner(position, side);
     node.parent;
     node = node.parent
   ) {

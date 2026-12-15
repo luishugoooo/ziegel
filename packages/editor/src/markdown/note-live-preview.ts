@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { EditorState, type Line, type Range } from '@codemirror/state';
+import { EditorState, type Range } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -21,7 +21,7 @@ import {
   previewOptions,
   remoteNote,
 } from './note-context';
-import { autoWrapSelection } from './note-formatting';
+
 import { type NoteImageLoader, resolveNoteImagePath } from './note-images';
 import {
   CitationParenWidget,
@@ -42,6 +42,7 @@ import {
   pageLabel,
   pageLinks,
 } from './note-markdown';
+import { markdownPairs } from './note-pairs';
 import { visibleNoteSearch, widgetSearch } from './note-search';
 import { noteTableExtensions } from './note-table-widget';
 import {
@@ -50,14 +51,12 @@ import {
   overlaps,
   selectionTouchesRange,
 } from './ranges';
-
 import {
   displayMathAtStart,
   displayMathNode,
   inlineMathAtStart,
   inlineMathNode,
 } from './syntax/note-math-syntax';
-import { isHighlightDelimiter } from './syntax/note-text-syntax';
 
 const LIST_BASE_EM = 0.25;
 const LIST_STEP_EM = 1.75;
@@ -66,17 +65,6 @@ const LIST_BULLET_MARKER_EM = 1.1;
 const LIST_LONG_ARROW_MARKER_EM = 1.75;
 const LIST_MAX_LEVEL = 8;
 const BLOCKQUOTE_PREFIX = /^(?: {0,3}> ?)+/;
-
-const lineFormatClasses: Readonly<Record<string, string>> = {
-  '*': 'note-em',
-  _: 'note-em',
-  '**': 'note-strong',
-  __: 'note-strong',
-  '***': 'note-strong note-em',
-  ___: 'note-strong note-em',
-  '~~': 'note-strike',
-  '==': 'note-highlight',
-};
 
 const inlineFormats: Readonly<
   Record<string, { marker: string; className: string }>
@@ -434,47 +422,6 @@ class ImageChipWidget extends WidgetType {
   }
 }
 
-function unclosedLineFormats(tree: ReturnType<typeof syntaxTree>, line: Line) {
-  const formats: (Interval & { className: string })[] = [];
-  const text = line.text;
-  for (const { 0: marker, index } of text.matchAll(/\*+|_+|~+|=+/g)) {
-    const className = lineFormatClasses[marker];
-    const before = text.charAt(index - 1);
-    const after = text.charAt(index + marker.length);
-    if (!className || !/\S/.test(after)) continue;
-    if (marker === '==' && !isHighlightDelimiter(before, after)) continue;
-    if (marker.startsWith('_') && /[\p{L}\p{N}]/u.test(before)) continue;
-
-    const from = line.from + index;
-    const to = from + marker.length;
-    const start = tree.resolveInner(from, 1);
-    let container = start;
-    if (start.name === 'EmphasisMark' && start.parent && marker.length > 1) {
-      if (start.parent.from !== from || start.to === to) continue;
-      // Paired bold and italic are separate, nested nodes in the Markdown tree.
-      if (marker.length === 3) {
-        const inner = tree.resolveInner(start.to, 1);
-        if (
-          inner.name === 'EmphasisMark' &&
-          inner.to === to &&
-          inner.parent?.parent?.from === from
-        )
-          continue;
-      }
-      if (!start.parent.parent) continue;
-      container = start.parent.parent;
-    }
-    if (
-      container.name === 'Paragraph' ||
-      container.name === 'Task' ||
-      container.type.is('Heading') ||
-      (container.name !== 'InlineCode' && inlineFormats[container.name])
-    )
-      formats.push({ from, to, className });
-  }
-  return formats;
-}
-
 function selectionTouchesLines(
   state: EditorState,
   from: number,
@@ -573,31 +520,6 @@ function decorateInline(
     if (start >= end || insideReplaced(start, end)) return;
     decorations.push(Decoration.mark(spec).range(start, end));
   };
-
-  const shorthandByLine = new Map<
-    number,
-    ReturnType<typeof unclosedLineFormats>
-  >();
-  const shorthandOnLine = (line: Line) => {
-    let formats = shorthandByLine.get(line.number);
-    if (!formats) {
-      formats = unclosedLineFormats(tree, line);
-      shorthandByLine.set(line.number, formats);
-    }
-    return formats;
-  };
-
-  for (let number = firstLine; number <= lastLine; number++) {
-    const line = state.doc.line(number);
-    for (const { from, to, className } of shorthandOnLine(line)) {
-      addMark(to, line.to, { class: className });
-      if (!live || selectionTouchesRange(state, from, line.to)) {
-        addMark(from, to, { class: 'note-syntax' });
-      } else {
-        addReplace(from, to, {});
-      }
-    }
-  }
 
   const ziegelLinks: Interval[] = [];
   for (const match of text.matchAll(pageLinks)) {
@@ -835,11 +757,6 @@ function decorateInline(
         const marks = node.node.getChildren(format.marker);
         if (marks.length) {
           const open = marks[0];
-          if (format.marker === 'EmphasisMark') {
-            const shorthand = shorthandOnLine(state.doc.lineAt(open.from));
-            if (overlaps(shorthand, open.from, open.to)) return true;
-          }
-
           const active =
             !live || selectionTouchesRange(state, node.from, node.to);
           addMark(open.to, marks[1]?.from ?? node.to, {
@@ -1491,10 +1408,18 @@ const contractBulletArrow = EditorState.transactionFilter.of((transaction) => {
   const replacements: { from: number; to: number; insert: string }[] = [];
 
   transaction.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
-    if (fromA !== toA || inserted.toString() !== '>') return;
+    if (fromA !== toA || !['>', '-'].includes(inserted.toString())) return;
     const line = startState.doc.lineAt(fromA);
     if (fromA < line.from + 2) return;
-    if (line.text.slice(fromA - line.from).trim().length > 0) return;
+    if (inserted.toString() === '-') {
+      const prefix = startState.sliceDoc(line.from, fromA);
+      if (
+        /^(?: {0,3}> ?)*[ \t]*-> $/.test(prefix) &&
+        !inCodeOrMath(startState, fromA - 3)
+      )
+        replacements.push({ from: fromB - 3, to: toB, insert: '- ' });
+      return;
+    }
 
     const markFrom = fromA - 2;
     const markTo = fromA - 1;
@@ -1584,6 +1509,6 @@ export function markdownPreview(
     (options.tables ?? 'interactive') === 'interactive'
       ? noteTableExtensions(keyboardShortcuts)
       : [],
-    autoWrapSelection,
+    markdownPairs,
   ];
 }

@@ -1,6 +1,6 @@
 import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, type EditorState } from '@codemirror/state';
-import { EditorView, type KeyBinding } from '@codemirror/view';
+import type { EditorView, KeyBinding } from '@codemirror/view';
 import { isSafeExternalUrl } from '../core/url';
 import { matchArrowListLine } from './note-markdown';
 import { displayMathNode, inlineMathNode } from './syntax/note-math-syntax';
@@ -486,35 +486,3 @@ export const noteFormattingKeymap: KeyBinding[] = [
   { key: 'Tab', run: markdownFormatting.indent },
   { key: 'Shift-Tab', run: markdownFormatting.outdent },
 ];
-
-const wrapPairs: Record<string, [string, string]> = {
-  '*': ['*', '*'],
-  _: ['_', '_'],
-  '`': ['`', '`'],
-  '~': ['~', '~'],
-  '(': ['(', ')'],
-  '[': ['[', ']'],
-};
-
-export const autoWrapSelection = EditorView.inputHandler.of(
-  (view, from, to, text) => {
-    if (
-      view.composing ||
-      view.compositionStarted ||
-      view.state.readOnly ||
-      from >= to ||
-      text.length !== 1
-    )
-      return false;
-    const pair = wrapPairs[text];
-    if (!pair) return false;
-    const [open, close] = pair;
-    const selected = view.state.sliceDoc(from, to);
-    view.dispatch({
-      changes: { from, to, insert: open + selected + close },
-      selection: { anchor: from + open.length, head: to + open.length },
-      userEvent: 'input.type',
-    });
-    return true;
-  },
-);
