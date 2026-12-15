@@ -677,23 +677,24 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
 .cm-editor.ziegel-markdown .note-table-cell-view[hidden] {
   display: none;
 }
-.cm-editor.ziegel-markdown .note-table-cell-input {
-  display: block;
-  width: 100%;
-  min-height: 1.5em;
-  field-sizing: content;
-  resize: none;
-  overflow: hidden;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  outline: none;
+.cm-editor.ziegel-markdown .note-table-editor,
+.cm-editor.ziegel-markdown .note-table-editor .cm-scroller,
+.cm-editor.ziegel-markdown .note-table-editor .cm-content,
+.cm-editor.ziegel-markdown .note-table-editor .cm-line {
   background: transparent;
   font: inherit;
   color: inherit;
+  margin: 0;
+  padding: 0;
+  height: auto;
+  min-height: 0;
+  max-width: none;
+  outline: none;
   text-align: inherit;
-  line-height: inherit;
-  caret-color: var(--primary);
+  scrollbar-gutter: auto;
+}
+.cm-editor.ziegel-markdown .note-table-editor .cm-scroller {
+  overflow: visible;
 }
 .cm-editor.ziegel-markdown .note-table-handle {
   position: absolute;
@@ -841,6 +842,19 @@ div:where(.ziegel-markdown, .note-table-menu) :is(button, textarea) {
   margin-top: 2px;
 }
 
+@media (pointer: coarse) {
+  .note-table-menu button {
+    min-height: 40px;
+  }
+  .cm-editor.ziegel-markdown .note-table-shell {
+    padding: 28px;
+  }
+  .cm-editor.ziegel-markdown .note-table-handle,
+  .cm-editor.ziegel-markdown .note-table-edge-add {
+    min-width: 28px;
+    min-height: 28px;
+  }
+}
 @media (hover: none) {
   .cm-editor.ziegel-markdown .note-table-edge-add,
   .cm-editor.ziegel-markdown .note-table-handle {

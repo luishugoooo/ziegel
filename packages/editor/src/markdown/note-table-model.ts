@@ -1,10 +1,4 @@
-import { isSafeExternalUrl } from '../core/url';
 import { editorChange } from '../loro';
-import {
-  isInnerWrappedByMarkdownMarker,
-  isWrappedByMarkdownMarker,
-} from './note-formatting';
-
 import { parseMarkdownTable, type TableAlign } from './note-markdown';
 
 export type { TableAlign };
@@ -30,12 +24,6 @@ export type TableNavResult =
 export interface TableMutationResult {
   table: TableData;
   focus: TableCellCoord;
-}
-
-export interface CellEditTransform {
-  value: string;
-  selectionStart: number;
-  selectionEnd: number;
 }
 
 export interface TableInsertionPlan {
@@ -510,118 +498,6 @@ export function verticalTableCell(
     return { kind: 'cell', coord: { row: current.row - 1, col } };
   }
   return { kind: 'exit-before' };
-}
-
-function wordBoundsAt(
-  value: string,
-  pos: number,
-): { from: number; to: number } | null {
-  const wordChar = /[\p{L}\p{N}_]/u;
-  let from = pos;
-  let to = pos;
-  while (from > 0 && wordChar.test(value[from - 1])) from--;
-  while (to < value.length && wordChar.test(value[to])) to++;
-  return from < to ? { from, to } : null;
-}
-
-export function applyCellInlineWrap(
-  value: string,
-  selectionStart: number,
-  selectionEnd: number,
-  marker: string,
-): CellEditTransform {
-  const len = marker.length;
-  const isWrapped = (start: number, end: number) =>
-    isWrappedByMarkdownMarker(
-      value.length,
-      (a, b) => value.slice(a, b),
-      start,
-      end,
-      marker,
-    );
-  let from = Math.min(selectionStart, selectionEnd);
-  let to = Math.max(selectionStart, selectionEnd);
-  let expandedWord = false;
-  if (from === to && !isWrapped(from, to)) {
-    const word = wordBoundsAt(value, from);
-    if (word) {
-      from = word.from;
-      to = word.to;
-      expandedWord = true;
-    }
-  }
-  const selected = value.slice(from, to);
-
-  if (isWrapped(from, to)) {
-    const next = value.slice(0, from - len) + selected + value.slice(to + len);
-    if (expandedWord || from === to) {
-      const caret = Math.max(0, selectionStart - len);
-      return { value: next, selectionStart: caret, selectionEnd: caret };
-    }
-    return {
-      value: next,
-      selectionStart: from - len,
-      selectionEnd: to - len,
-    };
-  }
-  if (!expandedWord && isInnerWrappedByMarkdownMarker(selected, marker)) {
-    const inner = selected.slice(len, -len);
-    const next = value.slice(0, from) + inner + value.slice(to);
-    return {
-      value: next,
-      selectionStart: from,
-      selectionEnd: from + inner.length,
-    };
-  }
-  if (from === to) {
-    const next = value.slice(0, from) + marker + marker + value.slice(to);
-    const caret = from + len;
-    return { value: next, selectionStart: caret, selectionEnd: caret };
-  }
-  const next =
-    value.slice(0, from) + marker + selected + marker + value.slice(to);
-  if (expandedWord) {
-    const caret = selectionStart + len;
-    return { value: next, selectionStart: caret, selectionEnd: caret };
-  }
-  return {
-    value: next,
-    selectionStart: from + len,
-    selectionEnd: to + len,
-  };
-}
-
-export function applyCellMarkdownLink(
-  value: string,
-  selectionStart: number,
-  selectionEnd: number,
-): CellEditTransform {
-  const from = Math.min(selectionStart, selectionEnd);
-  const to = Math.max(selectionStart, selectionEnd);
-  const selected = value.slice(from, to);
-  if (selected && isSafeExternalUrl(selected)) {
-    const insert = `[](${selected})`;
-    return {
-      value: value.slice(0, from) + insert + value.slice(to),
-      selectionStart: from + 1,
-      selectionEnd: from + 1,
-    };
-  }
-  if (selected) {
-    const insert = `[${selected}](https://)`;
-    const urlStart = from + selected.length + 3;
-    return {
-      value: value.slice(0, from) + insert + value.slice(to),
-      selectionStart: urlStart,
-      selectionEnd: urlStart + 8,
-    };
-  }
-  const insert = '[](https://)';
-  return {
-    value: value.slice(0, from) + insert + value.slice(to),
-    selectionStart: from + 1,
-    selectionEnd: from + 1,
-  };
 }
 
 export function buildTableInsertion(

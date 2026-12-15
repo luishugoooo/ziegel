@@ -8,8 +8,6 @@ import {
 import type { EditorView } from '@codemirror/view';
 import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import {
-  applyCellInlineWrap,
-  applyCellMarkdownLink,
   buildTableInsertion,
   cellEditableToMarkdown,
   cellMarkdownToEditable,
@@ -260,74 +258,6 @@ describe('note-table-model', () => {
     });
     expect(verticalTableCell(table, { row: 0, col: 1 }, -1, false)).toEqual({
       kind: 'exit-before',
-    });
-  });
-
-  it('applies inline formatting wraps and Markdown links inside cell text', () => {
-    expect(applyCellInlineWrap('hello world', 2, 2, '**')).toEqual({
-      value: '**hello** world',
-      selectionStart: 4,
-      selectionEnd: 4,
-    });
-    expect(applyCellInlineWrap('**hello** world', 4, 4, '**')).toEqual({
-      value: 'hello world',
-      selectionStart: 2,
-      selectionEnd: 2,
-    });
-    expect(applyCellInlineWrap('hello world', 6, 11, '`')).toEqual({
-      value: 'hello `world`',
-      selectionStart: 7,
-      selectionEnd: 12,
-    });
-    expect(applyCellMarkdownLink('see docs', 4, 8)).toEqual({
-      value: 'see [docs](https://)',
-      selectionStart: 11,
-      selectionEnd: 19,
-    });
-    expect(applyCellMarkdownLink('https://example.com', 0, 19)).toEqual({
-      value: '[](https://example.com)',
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
-    // Empty wrapper toggles cleanly back to empty cell text.
-    const emptyWrapped = applyCellInlineWrap('', 0, 0, '**');
-    expect(emptyWrapped).toEqual({
-      value: '****',
-      selectionStart: 2,
-      selectionEnd: 2,
-    });
-    expect(
-      applyCellInlineWrap(
-        emptyWrapped.value,
-        emptyWrapped.selectionStart,
-        emptyWrapped.selectionEnd,
-        '**',
-      ),
-    ).toEqual({
-      value: '',
-      selectionStart: 0,
-      selectionEnd: 0,
-    });
-    // Nested emphasis preserves bold when toggling italic and vice versa.
-    expect(applyCellInlineWrap('**hello**', 4, 4, '*')).toEqual({
-      value: '***hello***',
-      selectionStart: 5,
-      selectionEnd: 5,
-    });
-    expect(applyCellInlineWrap('***hello***', 5, 5, '*')).toEqual({
-      value: '**hello**',
-      selectionStart: 4,
-      selectionEnd: 4,
-    });
-    expect(applyCellInlineWrap('***hello***', 5, 5, '**')).toEqual({
-      value: '*hello*',
-      selectionStart: 3,
-      selectionEnd: 3,
-    });
-    expect(applyCellInlineWrap('**hello**', 0, 9, '*')).toEqual({
-      value: '***hello***',
-      selectionStart: 1,
-      selectionEnd: 10,
     });
   });
 

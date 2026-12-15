@@ -66,6 +66,7 @@ const context: NoteContext = {
   ],
   livePreview: true,
   noteLinks: createNoteLinkIndex([target]),
+  noteOptions: [{ note: target, detail: target.path }],
   openNote: (path) => events.push(path),
   jump: (_id, page) => events.push(`page ${page}`),
   openReader: (id) => events.push(id),

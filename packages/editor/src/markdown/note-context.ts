@@ -7,6 +7,8 @@ import type { MathRenderer } from './note-math';
 import type { createNoteLinkIndex } from './syntax/note-links';
 
 export interface MarkdownPreviewOptions {
+  cell?: boolean;
+  onTableEditor?: (view: EditorView | null) => void;
   tables?: 'interactive' | 'rendered' | 'source';
   renderMath?: MathRenderer;
   images?: boolean;
