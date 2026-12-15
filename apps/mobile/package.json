@@ -7,7 +7,7 @@
     "dev": "expo start",
     "ios": "expo run:ios",
     "android": "expo run:android",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig tsconfig.workspace.json",
     "prepare:workspace": "node bundle.cjs",
     "test:workspace": "node bundle.cjs && bun run test/workspace.e2e.ts"
   },
@@ -34,10 +34,8 @@
     "expo-system-ui": "~58.0.7",
     "katex": "^0.19.1",
     "loro-crdt": "catalog:",
-    "lucide-react": "^1.91.0",
     "pdfjs-dist": "6.5.438",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
     "react-native": "0.88.2",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-webview": "14.0.1"
@@ -45,8 +43,10 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "@types/react": "~19.3.3",
-    "@types/react-dom": "^19.3.0",
     "playwright-core": "1.66.0",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "lucide-svelte": "^1.0.1",
+    "svelte": "^5.61.0",
+    "svelte-check": "^4.8.0"
   }
 }

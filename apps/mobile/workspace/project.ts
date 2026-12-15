@@ -122,14 +122,26 @@ export class Project {
       Device,
       'read' | 'rows' | 'write' | 'ensure' | 'setPins' | 'socket' | 'upload'
     >,
-    readonly changed: () => void,
+    private readonly notify: () => void = () => {},
   ) {
     this.scope = JSON.stringify([
       session ? accountKey(session) : 'local',
       ref.id,
     ]);
     this.role = ref.role ?? 'owner';
-    this.storage = new Storage(device, this.scope, changed);
+    this.storage = new Storage(device, this.scope, () => this.changed());
+  }
+  private observers = new Set<(project: Project) => void>();
+  subscribe(run: (project: Project) => void) {
+    this.observers.add(run);
+    run(this);
+    return () => {
+      this.observers.delete(run);
+    };
+  }
+  private changed() {
+    this.notify();
+    for (const run of this.observers) run(this);
   }
   async open(create = false) {
     const id = this.ref.id;

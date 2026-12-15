@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": ["svelte", "bun"] },
+  "include": ["workspace/**/*.ts", "workspace/**/*.svelte"]
+}
