@@ -471,8 +471,14 @@ function handleClick(event: MouseEvent, context: NoteContext) {
 // WidgetType.ignoreEvent deliberately keeps widget clicks out of CM's input
 // handlers. Delegate links at the editor root and detach on view teardown.
 const linkClicks = ViewPlugin.define((view) => {
-  const click = (event: MouseEvent) =>
-    handleClick(event, view.state.field(noteContext));
+  const click = (event: MouseEvent) => {
+    // An active table cell is a nested editor with its own link handler.
+    if (
+      event.target instanceof Element &&
+      event.target.closest('.cm-editor') === view.dom
+    )
+      handleClick(event, view.state.field(noteContext));
+  };
   view.dom.addEventListener('click', click);
   return {
     destroy() {

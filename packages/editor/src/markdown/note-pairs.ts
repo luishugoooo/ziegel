@@ -53,7 +53,7 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
   const pair = state.field(pending).at(-1);
   const close = wrappers[text];
   if (from !== to) {
-    if (!close) return false;
+    if (!close || inLiteralMarkdown(syntaxTree(state), from)) return false;
     const open = close.length === 2 ? close : text;
     const selected = state.sliceDoc(from, to);
     view.dispatch({
@@ -70,7 +70,9 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
     if (
       empty &&
       ((text === ' ' && pair.marker === '*') ||
-        (text === '>' && pair.marker === '=='))
+        (text === '>' && pair.marker === '==') ||
+        // A third marker can start a rule, heading underline or code fence.
+        pair.marker === text.repeat(2))
     ) {
       view.dispatch({
         changes: { from, to: from + pair.marker.length, insert: text },
@@ -105,7 +107,9 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
   if (
     !/(?:^|\s)$/.test(prefix) ||
     /[^\s)\]},.!?:;]/.test(state.sliceDoc(from, from + 1)) ||
-    inLiteralMarkdown(syntaxTree(state), start)
+    inLiteralMarkdown(syntaxTree(state), start) ||
+    // At the end of an unfinished code fence only the left side is literal.
+    inLiteralMarkdown(syntaxTree(state), start, -1)
   )
     return false;
   view.dispatch({
