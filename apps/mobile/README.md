@@ -17,6 +17,10 @@ Expo handles native document access, SHA-256 verification, SQLite, SecureStore a
 
 The active project uses the shared sync client, project projection and Markdown highlight embeds. The native bridge provides a short-lived WebSocket ticket. The bearer token stays in native storage. Confirmed snapshots and pending updates live separately. Creating a note saves its manifest entry and Markdown in one SQLite transaction. Editing a highlight updates its live references without rewriting the notes. Deleting a highlight leaves the references unresolved. Sync runs while the project is open. Reopening it resumes pending work. Signing out clears the credential and retains account-scoped offline data.
 
+Opening a project loads its manifest. Browsing notes, following links and looking up annotations build a text index on demand. The active note stays live while background indexing releases inactive documents. Local edits write a journal alongside the last snapshot. Every 64 updates or once the journal exceeds 64 KiB, a single transaction replaces the snapshot and clears the journal.
+
+The native cache still downloads and verifies the whole PDF. PDF.js asks for ranges over the bridge in chunks of up to 256 KiB. Only visible and nearby pages render, and blank pages need no ink canvas.
+
 PDF is the only mobile reader. Existing EPUB, snapshot and Typst data stays in the shared project. The note editor mounts `@ziegel/editor/markdown` with native selection, live preview (including editable tables, math, and PNG images), Markdown source mode, and a touch formatting toolbar. It does not provide a handwriting notebook.
 
 ## Verification

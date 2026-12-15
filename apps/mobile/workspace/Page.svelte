@@ -11,7 +11,7 @@
     SourceHighlight,
   } from '@ziegel/shared';
   import { type PDFPageProxy, TextLayer } from 'pdfjs-dist/legacy/build/pdf.mjs';
-  import { clamp, hit, pageRects, rotate, turnRect } from './geometry';
+  import { appendInkPoint, clamp, hit, pageRects, rotate, turnRect } from './geometry';
 
   interface Props {
     page: PDFPageProxy;
@@ -30,6 +30,7 @@
     s: FreehandStroke,
     color: HighlightColor,
     rotation: number,
+    start = 0,
   ) {
     const { width: w, height: h } = ctx.canvas;
     ctx.strokeStyle = colors[color];
@@ -38,7 +39,8 @@
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    for (const point of s.points) {
+    for (let i = start; i < s.points.length; i++) {
+      const point = s.points[i];
       const { x, y } = rotate(point, rotation);
       ctx.lineTo(x * w, y * h);
     }
@@ -64,12 +66,23 @@
     }
   });
   const n = $derived(page.pageNumber);
+  const annotated = $derived(
+    marks.some(
+      (mark) =>
+        pageRects(mark, n).length ||
+        (mark.anchor.kind === 'pdf' && mark.anchor.page === n && mark.anchor.strokes?.length),
+    ),
+  );
   const rotation = $derived(page.rotate);
   const base = $derived(page.getViewport({ scale: 1 }));
   const height = $derived((width * base.height) / base.width);
   const ratio = $derived(
     Math.min(devicePixelRatio, Math.sqrt(4_000_000 / (width * height)), 4096 / Math.max(width, height)),
   );
+  // Keep the text raster sharp. The translucent overlay can be smaller.
+  const overlayScale = $derived(Math.min(ratio, Math.sqrt(1_000_000 / (width * height))));
+  const inkWidth = $derived(Math.max(1, Math.round(width * overlayScale)));
+  const inkHeight = $derived(Math.max(1, Math.round(height * overlayScale)));
   const w = $derived(Math.round(width * ratio));
   const h = $derived(Math.round(height * ratio));
   $effect(() => {
@@ -109,7 +122,7 @@
   $effect(() => {
     const ctx = ink?.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, w, h);
+    ctx.clearRect(0, 0, inkWidth, inkHeight);
     for (const mark of marks) {
       const a = mark.anchor;
       if (a.kind !== 'pdf') continue;
@@ -117,7 +130,7 @@
       ctx.globalAlpha = focus === mark.id ? 0.72 : 0.37;
       for (const rect of pageRects(mark, n)) {
         const r = turnRect(rect, rotation);
-        ctx.fillRect(r.x * w, r.y * h, r.width * w, r.height * h);
+        ctx.fillRect(r.x * inkWidth, r.y * inkHeight, r.width * inkWidth, r.height * inkHeight);
       }
       if (a.page === n) for (const s of a.strokes ?? []) stroke(ctx, s, mark.color, rotation);
     }
@@ -146,19 +159,24 @@
   function move(e: PointerEvent) {
     const current = active;
     if (!current || current.id !== e.pointerId) return;
+    const start = current.stroke.points.length - 1;
     const events = e.getCoalescedEvents?.();
-    for (const event of events?.length ? events : [e]) current.stroke.points.push(point(event));
+    for (const event of events?.length ? events : [e])
+      appendInkPoint(
+        current.stroke.points,
+        point(event),
+        rotation % 180 ? height : width,
+        rotation % 180 ? width : height,
+      );
     const ctx = draft?.getContext('2d');
-    if (ctx) {
-      ctx.clearRect(0, 0, w, h);
-      stroke(ctx, current.stroke, color, rotation);
-    }
+    if (ctx && current.stroke.points.length > start + 1)
+      stroke(ctx, current.stroke, color, rotation, start);
   }
   function finish(e: PointerEvent, cancel = false) {
     const current = active;
     if (current?.id !== e.pointerId) return;
     active = null;
-    draft?.getContext('2d')?.clearRect(0, 0, w, h);
+    if (!cancel) appendInkPoint(current.stroke.points, point(e), width, height, true);
     if (!cancel) draw({ kind: 'pdf', page: n, rects: [], strokes: [current.stroke] });
   }
 </script>
@@ -196,8 +214,8 @@
 >
   <canvas bind:this={paper} width={w} height={h}></canvas>
   <div class="textLayer" bind:this={layer}></div>
-  <canvas class="ink" bind:this={ink} width={w} height={h}></canvas>
-  <canvas class="ink" bind:this={draft} width={w} height={h}></canvas>
+  {#if annotated}<canvas class="ink" bind:this={ink} width={inkWidth} height={inkHeight}></canvas>{/if}
+  {#if active}<canvas class="ink" bind:this={draft} width={inkWidth} height={inkHeight}></canvas>{/if}
   {#if error}
     <p class="error">{error}</p>
   {/if}

@@ -71,7 +71,11 @@ export interface SyncClientOptions {
   };
   /** A durable server snapshot for the local replica. Import into the local document
    * (including outbox edits) before projecting it to disk. */
-  onDocument?: (docId: string, snapshot: Uint8Array) => void;
+  onDocument?: (
+    docId: string,
+    snapshot: Uint8Array,
+    recoverySnapshot?: Uint8Array,
+  ) => void;
   onDocumentReady?: (docId: string) => void;
   onEphemeral?: (docId: string, payload: Uint8Array) => void;
   onError?: (error: unknown) => void;
@@ -163,6 +167,7 @@ interface Subscription {
   cursor?: ReplicaCursor;
   seq: number;
   caughtUp: boolean;
+  needsProjection?: boolean;
   snapshot?: SnapshotAssembly;
   recoverySnapshot?: Uint8Array;
   recoveryEntry?: OutboxEntry;
@@ -232,6 +237,11 @@ export class SyncClient {
   subscribe(docId: string, options?: { priority?: boolean }): Promise<void> {
     if (options?.priority === true) this.priority.add(docId);
     else if (options?.priority === false) this.priority.delete(docId);
+    // An outbox entry may already own a caught-up subscription. No new
+    // catchup_done will arrive when a reader starts watching that document.
+    const existing = this.connection?.subscriptions.get(docId);
+    if (!this.desired.has(docId) && existing?.caughtUp)
+      existing.needsProjection = true;
     this.desired.add(docId);
     return this.scheduleFlush();
   }
@@ -438,6 +448,13 @@ export class SyncClient {
       clearTimeout(timer);
     connection.abort.abort();
     connection.socket?.close();
+    // A receive callback may still be checkpointing the old subscription.
+    // Release owned WASM handles once the current serialized operation ends.
+    void this.serialize(async () => {
+      for (const subscription of connection.subscriptions.values())
+        subscription.document?.free();
+      connection.subscriptions.clear();
+    });
   }
 
   private reconnect(connection: Connection, error?: unknown): void {
@@ -526,6 +543,7 @@ export class SyncClient {
       recovery.import(record.snapshot);
       if (recoverySnapshot) recovery.import(recoverySnapshot);
       recoverySnapshot = recovery.exportSnapshot();
+      recovery.free();
     }
     const afterSeq = sameHistory ? (record?.seq ?? 0) : 0;
     connection.subscriptions.set(docId, {
@@ -852,6 +870,7 @@ export class SyncClient {
       this.desired.has(docId) &&
       (docId !== META_DOC_ID || subscription.seq > 0)
     ) {
+      subscription.needsProjection = false;
       if (this.options.replica) this.options.replica.onReady(docId);
       else {
         this.options.onDocumentReady?.(docId);
@@ -859,6 +878,7 @@ export class SyncClient {
           this.options.onDocument?.(
             docId,
             snapshot ?? subscription.document.exportSnapshot(),
+            subscription.recoverySnapshot,
           );
       }
     }
@@ -881,6 +901,9 @@ export class SyncClient {
       this.options.projectId,
     );
     if (this.connection !== connection || this.state.status !== 'ready') return;
+    for (const [id, subscription] of connection.subscriptions)
+      if (subscription.needsProjection)
+        this.project(connection, id, subscription);
     const writable =
       this.state.role !== 'viewer' &&
       !connection.quotaPaused &&
@@ -913,9 +936,20 @@ export class SyncClient {
         }
       }
     }
-    for (const docId of connection.subscriptions.keys()) {
+    for (const [docId, subscription] of connection.subscriptions) {
       if (seen.has(docId) || connection.inFlight.has(docId)) continue;
+      // A catalog read can unsubscribe inside onDocument. Finish publishing
+      // any recovered history even when there are no ordinary outbox edits.
+      if (
+        writable &&
+        subscription.caughtUp &&
+        subscription.recoverySnapshot &&
+        !connection.blockedDocs.has(docId) &&
+        connection.subscriptions.get(META_DOC_ID)?.seq
+      )
+        continue;
       this.send(connection, { type: 'unsubscribe', docId });
+      subscription.document?.free();
       connection.subscriptions.delete(docId);
     }
     let catchingUp = 0;
@@ -981,10 +1015,9 @@ export class SyncClient {
     if (connection.inFlight.has(docId) || connection.blockedDocs.has(docId))
       return;
     if (!subscription.recoveryEntry) {
-      const recovery = makeDocument(docId);
       const source = subscription.recoverySnapshot;
       if (!source) return;
-      recovery.import(source);
+      const recovery = makeDocument(docId);
       const version = subscription.document?.versionVector();
       const known = subscription.cursor
         ? new Map(subscription.cursor.serverVersion)
@@ -1005,6 +1038,7 @@ export class SyncClient {
           DEFAULT_MAX_FRAME_BYTES,
         ) - frameBytes;
       try {
+        recovery.import(source);
         const payload = recoveryUpdate(recovery, known, limit);
         if (payload) subscription.recoveryEntry = { ...entry, payload };
       } catch (error) {
@@ -1013,6 +1047,7 @@ export class SyncClient {
         return;
       } finally {
         version?.free();
+        recovery.free();
       }
       if (!subscription.recoveryEntry) {
         subscription.recoverySnapshot = undefined;
@@ -1035,6 +1070,7 @@ export class SyncClient {
             subscription.document.exportSnapshot(),
           );
         }
+        if (!this.desired.has(docId)) void this.scheduleFlush();
         return;
       }
     }

@@ -40,8 +40,21 @@ export class Storage implements SyncStorageAdapter {
   saveDocument(_: string, id: string, record: DurableDocument) {
     return this.device.write(`${this.scope}/docs`, [[id, encode(record)]]);
   }
-  saveLocal(records: DurableDocument[], ids: string[]) {
+  // Journal keys share the snapshot's SQLite transaction. A checkpoint
+  // replaces the snapshot and removes its old tail atomically.
+  async loadTail(id: string): Promise<Uint8Array[]> {
+    const raw = await this.device.read(`${this.scope}/docs`, `tail:${id}`);
+    return raw ? decode(raw) : [];
+  }
+  saveTails(tails: ReadonlyMap<string, Uint8Array[]>) {
+    return this.device.write(
+      `${this.scope}/docs`,
+      Array.from(tails, ([id, tail]) => [`tail:${id}`, encode(tail)]),
+    );
+  }
+  saveLocal(records: DurableDocument[], ids: string[], checkpoint?: string) {
     const rows: Row[] = records.map((record, i) => [ids[i], encode(record)]);
+    if (checkpoint) rows.push([`tail:${checkpoint}`, null]);
     return this.device.write(`${this.scope}/docs`, rows);
   }
   appendOutbox(project: string, entry: OutboxEntry) {

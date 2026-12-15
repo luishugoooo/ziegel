@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { canEmbedHighlight, type SourceHighlight, scanHighlightEmbeds } from '@ziegel/shared';
   import { Trash2 } from 'lucide-svelte';
 
@@ -21,6 +21,9 @@
     close: () => void;
     show: (id: string) => void;
   } = $props();
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  let adding = $state(false);
   let color = $state.raw(untrack(() => h.color));
   let comment = $state.raw(untrack(() => h.annotation ?? ''));
   let confirm = $state.raw(untrack(() => confirmDelete));
@@ -37,9 +40,8 @@
   };
   const destinations = $derived(
     $project.noteEntries.flatMap((entry) => {
-      const doc = project.notes.get(entry.docId);
-      if (!doc) return [];
-      const text = doc.text.toString();
+      const text = project.noteText(entry.docId);
+      if (text === undefined) return [];
       const used = scanHighlightEmbeds(text).some((embed) => embed.id === h.id);
       return [
         {
@@ -119,12 +121,22 @@
           </select>
           <button
             type="button"
-            onclick={(event) => {
+            disabled={adding}
+            onclick={async (event) => {
+              if (adding) return;
               const id = String(new FormData(event.currentTarget.form ?? undefined).get('destination'));
               saveChanges();
-              project.embed(id, h);
-              show(id);
-              close();
+              adding = true;
+              try {
+                await project.embedInNote(id, h, lifetime.signal);
+                if (lifetime.signal.aborted) return;
+                show(id);
+                close();
+              } catch (error) {
+                if (!lifetime.signal.aborted) project.fail(error);
+              } finally {
+                adding = false;
+              }
             }}
           >
             Add to note

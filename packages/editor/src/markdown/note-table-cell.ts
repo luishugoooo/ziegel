@@ -1,5 +1,5 @@
 import { acceptCompletion, completionStatus } from '@codemirror/autocomplete';
-import { insertNewline, selectAll } from '@codemirror/commands';
+import { insertNewline, selectAll, standardKeymap } from '@codemirror/commands';
 import { EditorView, keymap } from '@codemirror/view';
 import { noteContext, previewOptions } from './note-context';
 import { noteFormattingKeymap } from './note-formatting';
@@ -43,6 +43,12 @@ export function mountTableCell(
       }),
       keymap.of([
         { key: 'Mod-a', run: selectAll },
+        // Keep the cell selection current before the next key checks whether
+        // to cross a cell boundary, even before a native selectionchange.
+        ...standardKeymap.filter(
+          ({ key }) =>
+            key === 'Home' || key === 'End' || key?.startsWith('Arrow'),
+        ),
         ...noteFormattingKeymap.filter(
           (binding) => !binding.key?.includes('Tab'),
         ),

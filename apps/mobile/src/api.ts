@@ -18,7 +18,12 @@ export interface Device {
   pick(kind?: BlobKind): Promise<Imported | null>;
   setPins(scope: string, hashes: string[]): Promise<void>;
   ensure(project: string, hash: string, kind?: BlobKind): Promise<number>;
-  chunk(hash: string, offset: number, kind?: BlobKind): Promise<string>;
+  chunk(
+    hash: string,
+    offset: number,
+    kind?: BlobKind,
+    length?: number,
+  ): Promise<string>;
   upload(project: string, hash: string): Promise<void>;
 }
 export type RequestMessage = {

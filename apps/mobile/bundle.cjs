@@ -5,6 +5,18 @@ const esbuild = require('esbuild');
 // Keep the DOM, PDF worker and Loro WASM together as one offline Expo asset.
 // Hermes never needs to resolve browser packages or execute WebAssembly.
 async function bundle() {
+  // Opaque WebView origins can load classic blob workers but reject module workers.
+  const worker = await esbuild.transform(
+    fs.readFileSync(
+      require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs'),
+      'utf8',
+    ),
+    {
+      format: 'iife',
+      minify: true,
+      define: { 'import.meta.url': 'self.location.href' },
+    },
+  );
   const { outputFiles, metafile } = await esbuild.build({
     conditions: ['svelte', 'browser', 'production'],
     plugins: [
@@ -44,12 +56,7 @@ async function bundle() {
     alias: { 'loro-crdt': 'loro-crdt/base64' },
     define: {
       'process.env.NODE_ENV': '"production"',
-      PDF_WORKER: JSON.stringify(
-        fs.readFileSync(
-          require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs'),
-          'utf8',
-        ),
-      ),
+      PDF_WORKER: JSON.stringify(worker.code),
     },
     logOverride: { 'empty-import-meta': 'silent' },
   });

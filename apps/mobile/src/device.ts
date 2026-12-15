@@ -258,14 +258,16 @@ export const device: Device = {
       pending.delete(key);
     }
   },
-  async chunk(hash, offset, kind = 'pdf') {
+  async chunk(hash, offset, kind = 'pdf', length = 384 * 1024) {
+    if (!Number.isSafeInteger(length) || length < 1 || length > 384 * 1024)
+      throw new Error('Invalid read length');
     const local = blobFile(hash, true, kind);
     const handle = (local.exists ? local : blobFile(hash, false, kind)).open(
       FileMode.ReadOnly,
     );
     try {
       handle.offset = offset;
-      return fromByteArray(await handle.readBytes(384 * 1024));
+      return fromByteArray(await handle.readBytes(length));
     } finally {
       handle.close();
     }

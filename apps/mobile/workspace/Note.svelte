@@ -49,6 +49,11 @@
   let cite = $state.raw<MarkdownCitationContext | null>(null);
   let cell = $state.raw<EditorView | null>(null);
   const dismiss = () => (cite = null);
+  $effect(() => {
+    const key = id;
+    void project.openNote(key).catch((error) => project.fail(error));
+    return () => project.closeNote(key);
+  });
   const note = $derived($project.notes.get(id));
   const projection = $derived($project.projection);
   const entry = $derived($project.noteEntries.find((e) => e.docId === id));

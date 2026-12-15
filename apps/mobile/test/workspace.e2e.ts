@@ -19,7 +19,8 @@ function paper() {
     );
   }
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  let pdf = '%PDF-1.4\n';
+  // A large unused comment forces separated header and trailer reads.
+  let pdf = `%PDF-1.4\n%${'x'.repeat(2 * 1024 * 1024)}\n`;
   let table = 'xref\n0 8\n0000000000 65535 f \n';
   for (const [i, obj] of objects.entries()) {
     table += `${pdf.length.toString().padStart(10, '0')} 00000 n \n`;
@@ -35,24 +36,39 @@ const browser = await chromium.launch({
 const page = await browser.newPage({
   viewport: { width: 1180, height: 820 },
   hasTouch: true,
+  deviceScaleFactor: 2,
 });
 const errors: string[] = [];
+let interruptedWorker: string | undefined;
 page.on('pageerror', (e) => {
+  // Chromium reports PDF.js cancelling its unfinished cross-reference read
+  // as a worker rejection. Only expect it on the deliberately interrupted read.
+  if (
+    interruptedWorker &&
+    e.message === 'Worker was terminated' &&
+    e.stack?.includes(interruptedWorker)
+  ) {
+    interruptedWorker = undefined;
+    return;
+  }
   errors.push(e.message);
-  console.error(e.message);
+  console.error(e.stack);
 });
 page.on('console', (m) => {
+  if (m.text().includes('Setting up fake worker')) errors.push(m.text());
   if (m.type() === 'error') console.error(m.text().slice(0, 200));
 });
 page.setDefaultTimeout(5000);
 const storage = new Map<string, Map<string, string>>();
 const bytes = paper();
+const ranges: number[] = [];
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
   'base64',
 );
 const external: string[] = [];
 let full = false;
+let interruptRange = true;
 await page.exposeFunction('nativeMessage', (message: string) => {
   const { method, args } = JSON.parse(message) as RequestMessage;
   const [scope, key] = args as string[];
@@ -80,8 +96,18 @@ await page.exposeFunction('nativeMessage', (message: string) => {
       return { name: 'Research.pdf', hash: 'a'.repeat(64), size: bytes.length };
     case 'ensure':
       return key === 'b'.repeat(64) ? png.length : bytes.length;
-    case 'chunk':
-      return (scope === 'b'.repeat(64) ? png : bytes).toString('base64');
+    case 'chunk': {
+      if (scope === 'b'.repeat(64)) return png.toString('base64');
+      const offset = Number(key);
+      const length = Number(args[3]);
+      if (interruptRange && offset > 0) {
+        interruptRange = false;
+        interruptedWorker = page.workers()[0]?.url();
+        throw new Error('Range interrupted');
+      }
+      ranges.push(length);
+      return bytes.subarray(offset, offset + length).toString('base64');
+    }
     default:
       throw new Error(method);
   }
@@ -112,13 +138,47 @@ try {
   await page.getByLabel('Name').fill('Literature');
   await button('Create').click();
   await button('Import PDF').click();
+  const retryPdf = page.getByRole('button', {
+    name: /Range interrupted.*Retry/,
+  });
+  await retryPdf.waitFor();
+  ranges.length = 0;
+  const interrupted = page.workers()[0];
+  if (interrupted) await interrupted.waitForEvent('close', { timeout: 5000 });
+  interruptedWorker = undefined;
+  await retryPdf.click();
   const text = page
     .locator('.textLayer span')
     .filter({ hasText: 'Study design' })
     .first();
   await text.waitFor();
+  assert.equal(page.workers().length, 1);
+  assert.equal(await page.locator('.error').count(), 0);
+  assert.ok(
+    ranges.length >= 2 && ranges.every((n) => n > 0 && n <= 256 * 1024),
+  );
+  assert.ok(ranges.reduce((a, b) => a + b, 0) < bytes.length);
+  assert.equal(await page.locator('.surface canvas.ink').count(), 0);
   await text.evaluate((el) => window.getSelection()?.selectAllChildren(el));
   await button('Highlight').click();
+  await page.locator('.surface canvas.ink').first().waitFor();
+  // The ink overlay uses fewer pixels than the page on high-DPI screens.
+  // Its highlight must still land over the selected text.
+  assert.ok(
+    await text.evaluate((el) => {
+      const ink = el
+        .closest('.surface')
+        ?.querySelector<HTMLCanvasElement>('canvas.ink');
+      if (!ink) return false;
+      const rect = el.getBoundingClientRect();
+      const box = ink.getBoundingClientRect();
+      const x =
+        ((rect.left + rect.width / 2 - box.left) * ink.width) / box.width;
+      const y =
+        ((rect.top + rect.height / 2 - box.top) * ink.height) / box.height;
+      return !!ink.getContext('2d')?.getImageData(x, y, 1, 1).data[3];
+    }),
+  );
   await button('Create note from source').click();
   await button('Create').click();
   const card = page.locator('.note-highlight-card');

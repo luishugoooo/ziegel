@@ -1,9 +1,7 @@
 <script module lang="ts">
-  import { GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs';
+  import { PDFWorker } from 'pdfjs-dist/legacy/build/pdf.mjs';
   declare const PDF_WORKER: string;
-  GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-    new Blob([PDF_WORKER], { type: 'text/javascript' }),
-  );
+  const workerUrl = URL.createObjectURL(new Blob([PDF_WORKER], { type: 'text/javascript' }));
 
   export type Jump = { page: number; highlight?: string };
 </script>
@@ -40,7 +38,7 @@
     type PDFDocumentProxy,
     type PDFPageProxy,
   } from 'pdfjs-dist/legacy/build/pdf.mjs';
-  import { readBlob } from './bridge';
+  import { pdfSource } from './pdf-ranges';
   import { clamp, rotate, turnRect } from './geometry';
   import type { Project } from './project';
   import Tool from './Tool.svelte';
@@ -106,6 +104,8 @@
   const hash = $derived(source.attachment?.sha256 ?? '');
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
+  // Keep the layout stable when a mixed-size page leaves the render window.
+  let pageRatios = $state.raw(new Map<number, number>());
   let visible = $state.raw(new Set<number>());
   let failure = $state.raw('');
   let attempt = $state.raw(0);
@@ -144,16 +144,51 @@
   };
   const writable = $derived($project.writable);
   $effect(() => {
+    void attempt;
     const abort = new AbortController();
     let task: ReturnType<typeof getDocument> | undefined;
+    let port: Worker | undefined;
+    let worker: PDFWorker | undefined;
+    function dispose() {
+      if (abort.signal.aborted) return;
+      abort.abort();
+      const release = () => {
+        worker?.destroy();
+        port?.terminate();
+      };
+      if (task) void task.destroy().then(release, release);
+      else release();
+    }
+    function fail(error: unknown) {
+      if (abort.signal.aborted) return;
+      failure = String(error);
+      dispose();
+    }
     async function open() {
-      if (attempt) failure = '';
-      const data = await readBlob(project.ref.id, hash, abort.signal, 'pdf');
+      failure = '';
+      pdf = undefined;
+      pages = new Map();
+      visible = new Set();
+      outline = [];
+      const input = await pdfSource(project.ref.id, hash, abort.signal, fail);
       abort.signal.throwIfAborted();
-      task = getDocument({ data, useWasm: false, useSystemFonts: true });
+      // A WebView with an opaque origin cannot import the worker through
+      // PDF.js's cross-origin wrapper. Start the bundled worker directly.
+      port = new Worker(workerUrl);
+      port.addEventListener(
+        'error',
+        (event) => {
+          port?.terminate();
+          fail(event.message || 'PDF worker unavailable.');
+        },
+        { signal: abort.signal },
+      );
+      worker = PDFWorker.create({ port });
+      task = getDocument({ ...input, worker, useWasm: false, useSystemFonts: true });
       const doc = await task.promise;
       const page = await doc.getPage(1);
       if (abort.signal.aborted) return;
+      pageRatios = new Map();
       pages = new Map([[1, page]]);
       pdf = doc;
       void doc
@@ -162,9 +197,14 @@
           if (!abort.signal.aborted) project.setPageLabels(hash, labels);
         })
         .catch(() => {});
+      // Malformed bookmarks should not take down a readable document.
+      void readOutline(doc).catch(() => {});
+    }
+    async function readOutline(doc: PDFDocumentProxy) {
       const items = (await doc.getOutline()) ?? [];
       const result = [];
       for (const item of items) {
+        if (abort.signal.aborted) return;
         const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
         if (dest?.[0] != null)
           result.push({
@@ -172,15 +212,10 @@
             page: (typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0])) + 1,
           });
       }
-      outline = result;
+      if (!abort.signal.aborted) outline = result;
     }
-    void open().catch((error) => {
-      if (!abort.signal.aborted) failure = String(error);
-    });
-    return () => {
-      abort.abort();
-      void task?.destroy();
-    };
+    void open().catch(fail);
+    return dispose;
   });
   $effect(() => {
     const el = scroll;
@@ -202,7 +237,7 @@
         }
         visible = new Set(shown);
       },
-      { root: el, rootMargin: '500px 0px' },
+      { root: el, rootMargin: '200px 0px' },
     );
     for (const child of stack?.children ?? []) observer.observe(child);
     return () => observer.disconnect();
@@ -215,7 +250,13 @@
         void pdf
           .getPage(n)
           .then((p) => {
-            if (!cancelled) pages = new Map(pages).set(n, p);
+            if (!cancelled) {
+              const viewport = p.getViewport({ scale: 1 });
+              pageRatios = new Map(pageRatios).set(n, viewport.height / viewport.width);
+              const next = new Map(pages);
+              for (const key of next.keys()) if (key !== 1 && !visible.has(key)) next.delete(key);
+              pages = next.set(n, p);
+            }
           })
           .catch((e) => {
             if (!cancelled) failure = String(e);
@@ -397,7 +438,7 @@
         e.preventDefault();
         const [a, b] = fingers;
         const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        // Preview the pinch without rebuilding three canvases per visible page
+        // Preview the pinch without rebuilding the page and annotation canvases
         // on every move. Commit once and keep the same point under the fingers.
         if (!distance) {
           const rect = el.getBoundingClientRect();
@@ -672,8 +713,8 @@
     <div class="stack" bind:this={stack} style:width={width + 24 + 'px'}>
       {#if pdf && defaultSize}
         {#each Array.from({ length: pdf.numPages }) as _, i}{@const n = i + 1}{@const page =
-            pages.get(n)}{@const dims = page?.getViewport({ scale: 1 }) ?? defaultSize}
-          <div class="paper" data-page={n} style:height={(width * dims.height) / dims.width + 'px'}>
+            pages.get(n)}{@const ratio = pageRatios.get(n) ?? defaultSize.height / defaultSize.width}
+          <div class="paper" data-page={n} style:height={width * ratio + 'px'}>
             {#if visible.has(n) && page}
               <Page
                 {page}
