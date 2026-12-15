@@ -4,7 +4,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import type { ReaderJumpLocation } from '../../lib/stores/workbench.svelte';
   import PdfReader from '../pdf/PdfReader.svelte';
-  import Button from '../ui/Button.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
   import DomReader from './DomReader.svelte';
 
   let {

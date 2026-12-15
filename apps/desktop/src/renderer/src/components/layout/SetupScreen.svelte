@@ -14,8 +14,8 @@
     formatToolchainProgress,
     toolchainProgressPercent,
   } from '../../lib/toolchain-progress';
-  import Button from '../ui/Button.svelte';
-  import ZiegelMark from '../ui/ZiegelMark.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
 
   let {
     nosco,

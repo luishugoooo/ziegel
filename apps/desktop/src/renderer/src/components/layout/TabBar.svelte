@@ -23,10 +23,10 @@
   } from '../../lib/stores/workbench.svelte';
   import { disambiguateTabPaths } from '../../lib/typst-tree';
   import { TAB_DRAG_MIME } from '../../lib/workspace-layout';
-  import Button from '../ui/Button.svelte';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
-  import Tooltip from '../ui/Tooltip.svelte';
-  import { cn, menuItem, menuSurface } from '../ui/utils';
+  import Button from '@ziegel/ui/Button.svelte';
+  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
+  import Tooltip from '@ziegel/ui/Tooltip.svelte';
+  import { cn, menuItem, menuSurface } from '@ziegel/ui/utils';
 
   let {
     pane,

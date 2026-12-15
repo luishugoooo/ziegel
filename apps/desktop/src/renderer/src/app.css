@@ -4,6 +4,8 @@
 @import "@ziegel/editor/styles/markdown.css";
 @import "@ziegel/editor/styles/typst.css";
 
+@source "../../../../../packages/ui/src/components";
+
 @custom-variant dark (&:is(.dark *));
 
 :root,

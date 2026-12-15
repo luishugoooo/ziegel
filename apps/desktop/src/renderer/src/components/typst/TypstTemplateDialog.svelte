@@ -1,12 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import Dialog from '../ui/Dialog.svelte';
-  import Input from '../ui/Input.svelte';
-  import Select from '../ui/Select.svelte';
-  import { cn } from '../ui/utils';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
+  import { cn } from '@ziegel/ui/utils';
   import { tokenizeTypst } from '@ziegel/editor/typst';
   import {
     applyTemplatePreset,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { syncStore } from '../../lib/stores/sync.svelte';
-  import Button from '../ui/Button.svelte';
-  import Input from '../ui/Input.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
 
   let { busy, run }: {
     busy: boolean;

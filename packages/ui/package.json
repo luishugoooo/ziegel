@@ -5,6 +5,23 @@
   "type": "module",
   "exports": {
     "./brand-mark": "./src/brand-mark.ts",
-    "./styles/tokens.css": "./src/styles/tokens.css"
+    "./styles/tokens.css": "./src/styles/tokens.css",
+    "./*.svelte": "./src/components/*.svelte",
+    "./formatting": "./src/components/formatting.ts",
+    "./utils": "./src/components/utils.ts"
+  },
+  "dependencies": {
+    "@ziegel/shared": "workspace:*",
+    "@ziegel/editor": "workspace:*",
+    "bits-ui": "^2.24.1",
+    "lucide-svelte": "^1.0.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.3"
+  },
+  "peerDependencies": {
+    "svelte": "^5.61.0"
+  },
+  "devDependencies": {
+    "svelte": "^5.61.0"
   }
 }

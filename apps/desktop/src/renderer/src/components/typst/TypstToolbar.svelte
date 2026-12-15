@@ -1,14 +1,15 @@
 <script lang="ts">
+  import { inlineFormats } from '@ziegel/ui/formatting';
   import type { Command, EditorView } from '@codemirror/view';
   import {
-    AtSign, Bold, Code, Columns2, Ellipsis, Heading1, Heading2, Heading3, History,
-    Image, Italic, Link, List, ListOrdered, ListTree, Quote, Sigma, Strikethrough,
+    AtSign, Columns2, Ellipsis, Heading1, Heading2, Heading3, History,
+    Image, List, ListOrdered, ListTree, Quote, Sigma,
     Superscript, Table2, Underline,
   } from 'lucide-svelte';
   import { formatShortcut } from '@ziegel/editor/core';
-  import Button from '../ui/Button.svelte';
-  import DropdownMenu from '../ui/DropdownMenu.svelte';
-  import Tooltip from '../ui/Tooltip.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
+  import Tooltip from '@ziegel/ui/Tooltip.svelte';
   import {
     insertTypstBlock,
     insertTypstLink,
@@ -28,7 +29,7 @@
 
   interface Tool {
     label: string;
-    icon: typeof Bold;
+    icon: typeof inlineFormats.bold.icon;
     run: Command;
     shortcut?: string;
     minWidth?: number;
@@ -36,11 +37,11 @@
 
   const groups: Tool[][] = [
     [
-      { label: 'Bold', icon: Bold, run: toggleTypstFormat('bold'), shortcut: formatShortcut('B') },
-      { label: 'Italic', icon: Italic, run: toggleTypstFormat('italic'), shortcut: formatShortcut('I') },
+      { ...inlineFormats.bold, run: toggleTypstFormat('bold'), shortcut: formatShortcut('B') },
+      { ...inlineFormats.italic, run: toggleTypstFormat('italic'), shortcut: formatShortcut('I') },
       { label: 'Underline', icon: Underline, run: toggleTypstFormat('underline'), shortcut: formatShortcut('U'), minWidth: 300 },
-      { label: 'Strikethrough', icon: Strikethrough, run: toggleTypstFormat('strike'), shortcut: formatShortcut('Shift', 'X'), minWidth: 460 },
-      { label: 'Inline code', icon: Code, run: toggleTypstFormat('code'), shortcut: formatShortcut('E'), minWidth: 460 },
+      { ...inlineFormats.strike, run: toggleTypstFormat('strike'), shortcut: formatShortcut('Shift', 'X'), minWidth: 460 },
+      { ...inlineFormats.code, run: toggleTypstFormat('code'), shortcut: formatShortcut('E'), minWidth: 460 },
     ],
     [
       { label: 'Heading 1', icon: Heading1, run: toggleTypstLines('='), minWidth: 390 },
@@ -48,7 +49,7 @@
       { label: 'Numbered list', icon: ListOrdered, run: toggleTypstLines('+'), minWidth: 390 },
     ],
     [
-      { label: 'Insert link', icon: Link, run: insertTypstLink, shortcut: formatShortcut('K'), minWidth: 280 },
+      { ...inlineFormats.link, run: insertTypstLink, shortcut: formatShortcut('K'), minWidth: 280 },
       { label: 'Inline math', icon: Sigma, run: toggleTypstFormat('math'), minWidth: 460 },
       { label: 'Insert table', icon: Table2, run: insertTypstBlock('table') },
     ],
@@ -81,7 +82,7 @@
   }
 </script>
 
-{#snippet control(label: string, Icon: typeof Bold, action: () => void, shortcut?: string, text?: string, disabled = !editor)}
+{#snippet control(label: string, Icon: Tool["icon"], action: () => void, shortcut?: string, text?: string, disabled = !editor)}
   <Tooltip {label} {shortcut}>
     {#snippet trigger(props)}
       <Button

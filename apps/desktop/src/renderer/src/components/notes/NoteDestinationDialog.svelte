@@ -1,16 +1,17 @@
 <script lang="ts">
   import { buildSourceLink, canEmbedHighlight, formatHighlightEmbed, noteFromSourceMarkdown } from '@ziegel/shared';
-  import { NotebookText, Plus } from 'lucide-svelte';
+  import NoteOption from '@ziegel/ui/NoteOption.svelte';
+  import { Plus } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { relativeDocumentPath } from '../../lib/image-input';
   import { modals, type NoteDestination } from '../../lib/stores/modals.svelte';
   import { isReadOnly } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { escapeMarkdownInline } from '@ziegel/editor/citations';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import Dialog from '../ui/Dialog.svelte';
-  import Input from '../ui/Input.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
 
   let { request }: { request: NoteDestination } = $props();
   const project = workbench.project;
@@ -149,10 +150,7 @@
     <Input type="search" aria-label="Find a note" placeholder="Find a note or type a new name…" bind:value={query} oninput={() => {active = 0; list?.scrollTo(0, 0);}} onkeydown={navigate} disabled={busy}/>
     <div bind:this={list} class="-mx-1 -mt-2 max-h-72 overflow-auto">
       {#each matches as {note, detail}, i (note.path)}
-        <button type="button" class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent" class:bg-accent={selected === i} onpointermove={() => {active = i;}} disabled={busy} onclick={() => void choose(note.path)}>
-          <NotebookText size={14} class="shrink-0 text-muted-foreground" />
-          <span class="grid min-w-0"><span class="truncate">{note.title}</span><span class="truncate text-xs text-muted-foreground">{detail}</span></span>
-        </button>
+        <NoteOption {note} {detail} selected={selected === i} onSelect={() => {active = i;}} disabled={busy} choose={() => void choose(note.path)} />
       {/each}
       <button type="button" class="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left hover:bg-accent" class:bg-accent={selected === matches.length} onpointermove={() => {active = matches.length;}} disabled={busy} onclick={() => void choose()}>
         <Plus size={14} class="shrink-0" /><span class="truncate">New note{query.trim() ? ` “${query.trim()}”` : '…'}</span>

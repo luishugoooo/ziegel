@@ -14,8 +14,8 @@
   import { readerId } from '../../lib/workspace-layout';
   import { formatApaCitation, pageLocator } from '@ziegel/editor/citations';
   import { formatShortcut, isMac } from '@ziegel/editor/core';
-  import Select from '../ui/Select.svelte';
-  import Tooltip from '../ui/Tooltip.svelte';
+  import Select from '@ziegel/ui/Select.svelte';
+  import Tooltip from '@ziegel/ui/Tooltip.svelte';
   import ReaderShell, { type ReaderMode, readerButton as paneButton, readerIcon as icon } from '../reader/ReaderShell.svelte';
   import { createHighlightController, type ReaderAnchor } from '../reader/highlights.svelte';
   import PdfCitationCard from './PdfCitationCard.svelte';

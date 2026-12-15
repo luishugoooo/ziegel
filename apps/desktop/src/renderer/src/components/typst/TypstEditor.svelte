@@ -37,7 +37,7 @@
   import type { TypstDefinitionTarget } from '../../../../shared/ipc';
   import { lspChanges, lspPosition, typstLsp } from './typst-lsp';
   import { documentSave, mergeDocumentText } from '../../lib/document-save';
-  import CitationMenu from '../citations/CitationMenu.svelte';
+  import CitationMenu from '@ziegel/ui/CitationMenu.svelte';
   import {
     beginCitation,
     type CitationForm,

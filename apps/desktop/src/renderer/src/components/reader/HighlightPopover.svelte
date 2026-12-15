@@ -5,7 +5,7 @@
   import { type Snippet, tick } from 'svelte';
   import { annotationParts, commentLinkCompletion, dragHighlight } from '@ziegel/editor/markdown';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { colors } from '../pdf/pdf-model';
+  import Swatches from '@ziegel/ui/Swatches.svelte';
   import { clampOverlay, type HighlightController } from './highlights.svelte';
 
   let { controller, width, height, citation, actions, details }: {
@@ -90,11 +90,7 @@
       </div>
     {:else}
       <div class="flex h-6 items-center gap-0.5">
-        {#each colors as swatch (swatch)}
-          <button type="button" class={icon} title={swatch} aria-label={`Highlight in ${swatch}`} disabled={controller.busy} onclick={() => void controller.save(swatch)}>
-            <span class="hl-dot" data-active={highlight?.color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
-          </button>
-        {/each}
+        <Swatches color={highlight?.color} buttonClass={icon} disabled={controller.busy} choose={(color) => void controller.save(color)} />
         <span class="mx-0.5 h-4 w-px bg-border"></span>
         {#if !highlight?.annotation?.trim()}
           <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>

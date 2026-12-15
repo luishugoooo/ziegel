@@ -1,10 +1,10 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import { errorMessage } from '../../lib/stores/project.svelte';
-  import Button from '../ui/Button.svelte';
-  import Checkbox from '../ui/Checkbox.svelte';
-  import Dialog from '../ui/Dialog.svelte';
-  import Input from '../ui/Input.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
+  import Checkbox from '@ziegel/ui/Checkbox.svelte';
+  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
 
   let request = $derived(modals.request);
   let name = $state('');

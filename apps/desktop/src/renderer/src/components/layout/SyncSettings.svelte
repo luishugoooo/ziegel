@@ -3,11 +3,11 @@
   import type { SyncAccount } from '../../../../shared/ipc';
   import { statusLabel, syncStore } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '../ui/Button.svelte';
+  import Button from '@ziegel/ui/Button.svelte';
   import BillingActionBar from './BillingActionBar.svelte';
   import SyncAuthForm from './SyncAuthForm.svelte';
   import SyncStorageIndicator from './SyncStorageIndicator.svelte';
-  import Input from '../ui/Input.svelte';
+  import Input from '@ziegel/ui/Input.svelte';
 
   let { onOpenProject }: { onOpenProject: () => void } = $props();
   const api = window.ziegel.sync;

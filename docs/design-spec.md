@@ -207,7 +207,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 
 ### 3.5 UI primitives
 
-The desktop uses Bits UI for headless interaction primitives and custom Svelte wrappers in `components/ui` for Ziegel styling and behavior. Tailwind utilities use the palette from `@ziegel/ui`.
+The desktop uses Bits UI for headless interaction primitives and custom Svelte wrappers in `@ziegel/ui` for Ziegel styling and behavior. Tailwind utilities use the palette from `@ziegel/ui`.
 
 | Component | Styling |
 |---|---|
