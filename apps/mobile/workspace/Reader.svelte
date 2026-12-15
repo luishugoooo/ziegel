@@ -1,9 +1,7 @@
 <script module lang="ts">
-  import { GlobalWorkerOptions } from 'pdfjs-dist/legacy/build/pdf.mjs';
+  import { PDFWorker } from 'pdfjs-dist/legacy/build/pdf.mjs';
   declare const PDF_WORKER: string;
-  GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-    new Blob([PDF_WORKER], { type: 'text/javascript' }),
-  );
+  const workerUrl = URL.createObjectURL(new Blob([PDF_WORKER], { type: 'text/javascript' }));
 
   export type Jump = { page: number; highlight?: string };
 </script>
@@ -149,14 +147,44 @@
     void attempt;
     const abort = new AbortController();
     let task: ReturnType<typeof getDocument> | undefined;
+    let port: Worker | undefined;
+    let worker: PDFWorker | undefined;
+    function dispose() {
+      if (abort.signal.aborted) return;
+      abort.abort();
+      const release = () => {
+        worker?.destroy();
+        port?.terminate();
+      };
+      if (task) void task.destroy().then(release, release);
+      else release();
+    }
+    function fail(error: unknown) {
+      if (abort.signal.aborted) return;
+      failure = String(error);
+      dispose();
+    }
     async function open() {
       failure = '';
-      const input = await pdfSource(project.ref.id, hash, abort.signal, (error) => {
-        failure = String(error);
-        void task?.destroy();
-      });
+      pdf = undefined;
+      pages = new Map();
+      visible = new Set();
+      outline = [];
+      const input = await pdfSource(project.ref.id, hash, abort.signal, fail);
       abort.signal.throwIfAborted();
-      task = getDocument({ ...input, useWasm: false, useSystemFonts: true });
+      // A WebView with an opaque origin cannot import the worker through
+      // PDF.js's cross-origin wrapper. Start the bundled worker directly.
+      port = new Worker(workerUrl);
+      port.addEventListener(
+        'error',
+        (event) => {
+          port?.terminate();
+          fail(event.message || 'PDF worker unavailable.');
+        },
+        { signal: abort.signal },
+      );
+      worker = PDFWorker.create({ port });
+      task = getDocument({ ...input, worker, useWasm: false, useSystemFonts: true });
       const doc = await task.promise;
       const page = await doc.getPage(1);
       if (abort.signal.aborted) return;
@@ -169,9 +197,14 @@
           if (!abort.signal.aborted) project.setPageLabels(hash, labels);
         })
         .catch(() => {});
+      // Malformed bookmarks should not take down a readable document.
+      void readOutline(doc).catch(() => {});
+    }
+    async function readOutline(doc: PDFDocumentProxy) {
       const items = (await doc.getOutline()) ?? [];
       const result = [];
       for (const item of items) {
+        if (abort.signal.aborted) return;
         const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest;
         if (dest?.[0] != null)
           result.push({
@@ -179,15 +212,10 @@
             page: (typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0])) + 1,
           });
       }
-      outline = result;
+      if (!abort.signal.aborted) outline = result;
     }
-    void open().catch((error) => {
-      if (!abort.signal.aborted && !failure) failure = String(error);
-    });
-    return () => {
-      abort.abort();
-      void task?.destroy();
-    };
+    void open().catch(fail);
+    return dispose;
   });
   $effect(() => {
     const el = scroll;

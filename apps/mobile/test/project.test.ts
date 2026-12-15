@@ -571,3 +571,25 @@ test('edits during a native write form a second durable batch even after leaving
   expect(p.noteText(id)).toBe('# Draft\n\nABCDEFG');
   p.close();
 });
+
+test('dismissing a pending annotation does not modify or retain its destination', async () => {
+  const { device } = memory();
+  const p = new Project(ref, null, device);
+  await p.open(true);
+  const sourceId = p.importPdf(file);
+  const paper = p.projection?.project.sources[0];
+  if (!paper) throw new Error('No paper');
+  const mark = { ...highlight, sourceId };
+  p.highlight(paper, mark);
+  const target = p.createNote('Destination');
+  const active = p.createNote('Active');
+  await until(() => !p.saving);
+  const abort = new AbortController();
+  const pending = p.embedInNote(target, mark, abort.signal);
+  abort.abort();
+  await expect(pending).rejects.toThrow();
+  expect([...p.notes.keys()]).toEqual([active]);
+  await p.openNote(target);
+  expect(p.noteText(target)).toBe('# Destination\n\n');
+  p.close();
+});

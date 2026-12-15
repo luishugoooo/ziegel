@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { canEmbedHighlight, type SourceHighlight, scanHighlightEmbeds } from '@ziegel/shared';
   import { Trash2 } from 'lucide-svelte';
 
@@ -21,6 +21,9 @@
     close: () => void;
     show: (id: string) => void;
   } = $props();
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+  let adding = $state(false);
   let color = $state.raw(untrack(() => h.color));
   let comment = $state.raw(untrack(() => h.annotation ?? ''));
   let confirm = $state.raw(untrack(() => confirmDelete));
@@ -118,17 +121,22 @@
           </select>
           <button
             type="button"
+            disabled={adding}
             onclick={async (event) => {
+              if (adding) return;
               const id = String(new FormData(event.currentTarget.form ?? undefined).get('destination'));
               saveChanges();
+              adding = true;
               try {
-                await project.embedInNote(id, h);
+                await project.embedInNote(id, h, lifetime.signal);
+                if (lifetime.signal.aborted) return;
+                show(id);
+                close();
               } catch (error) {
-                project.fail(error);
-                return;
+                if (!lifetime.signal.aborted) project.fail(error);
+              } finally {
+                adding = false;
               }
-              show(id);
-              close();
             }}
           >
             Add to note

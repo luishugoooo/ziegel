@@ -231,7 +231,7 @@ export class Project {
             await this.device.upload(id, hash);
           }
         },
-        onDocument: (key, snapshot) => {
+        onDocument: (key, snapshot, recovery) => {
           if (this.closed) return;
           if (key === META_DOC_ID) {
             this.meta.import(snapshot);
@@ -243,6 +243,7 @@ export class Project {
               const note = existing ?? new TextCrdtDoc(key);
               try {
                 note.import(snapshot);
+                if (recovery) note.import(recovery);
                 // Local operations may still be waiting for acknowledgement.
                 if (!existing)
                   for (const entry of this.storage.pending.values())
@@ -813,9 +814,10 @@ export class Project {
     return doc.docId;
   }
   // A failed destination read must leave the note beside the PDF editable.
-  async embedInNote(id: string, h: SourceHighlight) {
+  async embedInNote(id: string, h: SourceHighlight, signal?: AbortSignal) {
     if (!this.notes.has(id)) await this.restoreNote(id, true);
     try {
+      signal?.throwIfAborted();
       this.embed(id, h);
     } finally {
       if (id !== this.activeId) this.release(id);

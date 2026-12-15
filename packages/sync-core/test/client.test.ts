@@ -765,3 +765,70 @@ test('restored generations keep the old replica and recover missing history befo
     restarted.client.stop();
   }
 });
+
+test('reopening a note held for an unacknowledged edit projects it without a new catch-up', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const local = new TextCrdtDoc(note);
+  local.text.insert(0, 'pending');
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => h.client.state.status === 'ready');
+    await h.client.enqueue(note, local.exportUpdates(), 'edit');
+    socket.receive(done(note, 0));
+    await until(() => socket.frames('update').length === 1);
+    expect(h.projected).toEqual([META_DOC_ID]);
+    await h.client.subscribe(note);
+    await h.client.subscribe(note, { priority: true });
+    expect(h.projected).toEqual([META_DOC_ID, note]);
+    expect(socket.frames('subscribe')).toHaveLength(2);
+  } finally {
+    h.client.stop();
+    meta.free();
+    local.free();
+  }
+});
+
+test('releasing a catalog note still finishes recovery after a history reset', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  const local = new TextCrdtDoc(note);
+  local.text.insert(0, 'previously confirmed');
+  await h.storage.saveDocument(welcome.projectId, note, {
+    historyGeneration: 'old',
+    seq: 1,
+    snapshot: local.exportSnapshot(),
+  });
+  try {
+    await h.client.subscribe(note);
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => socket.frames('subscribe').length === 2);
+    socket.receive(done(note, 0));
+    await h.client.drain();
+    const [frame] = socket.frames('update');
+    expect(frame.docId).toBe(note);
+    await h.client.unsubscribe(note);
+    socket.receive(
+      { ...frame, seq: 1 },
+      {
+        type: 'ack',
+        docId: note,
+        clientOpId: frame.clientOpId,
+        seq: 1,
+        duplicate: false,
+      },
+    );
+    await h.client.drain();
+    expect(
+      (await h.storage.loadDocument(welcome.projectId, note))?.recoverySnapshot,
+    ).toBeUndefined();
+    await until(() => socket.frames('unsubscribe').length === 1);
+    expect(h.errors).toEqual([]);
+  } finally {
+    h.client.stop();
+    meta.free();
+    local.free();
+  }
+});

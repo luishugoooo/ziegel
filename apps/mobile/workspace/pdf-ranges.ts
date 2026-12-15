@@ -40,7 +40,9 @@ export async function pdfSource(
           if (!stopped && !signal.aborted) this.onDataRange(begin, data);
         })
         .catch((error) => {
-          if (!stopped && !signal.aborted) fail(error);
+          if (stopped || signal.aborted) return;
+          stopped = true;
+          fail(error);
         });
     }
     override abort() {

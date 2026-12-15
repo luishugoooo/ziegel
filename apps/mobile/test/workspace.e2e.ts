@@ -39,11 +39,23 @@ const page = await browser.newPage({
   deviceScaleFactor: 2,
 });
 const errors: string[] = [];
+let interruptedWorker: string | undefined;
 page.on('pageerror', (e) => {
+  // Chromium reports PDF.js cancelling its unfinished cross-reference read
+  // as a worker rejection. Only expect it on the deliberately interrupted read.
+  if (
+    interruptedWorker &&
+    e.message === 'Worker was terminated' &&
+    e.stack?.includes(interruptedWorker)
+  ) {
+    interruptedWorker = undefined;
+    return;
+  }
   errors.push(e.message);
-  console.error(e.message);
+  console.error(e.stack);
 });
 page.on('console', (m) => {
+  if (m.text().includes('Setting up fake worker')) errors.push(m.text());
   if (m.type() === 'error') console.error(m.text().slice(0, 200));
 });
 page.setDefaultTimeout(5000);
@@ -56,6 +68,7 @@ const png = Buffer.from(
 );
 const external: string[] = [];
 let full = false;
+let interruptRange = true;
 await page.exposeFunction('nativeMessage', (message: string) => {
   const { method, args } = JSON.parse(message) as RequestMessage;
   const [scope, key] = args as string[];
@@ -87,6 +100,11 @@ await page.exposeFunction('nativeMessage', (message: string) => {
       if (scope === 'b'.repeat(64)) return png.toString('base64');
       const offset = Number(key);
       const length = Number(args[3]);
+      if (interruptRange && offset > 0) {
+        interruptRange = false;
+        interruptedWorker = page.workers()[0]?.url();
+        throw new Error('Range interrupted');
+      }
       ranges.push(length);
       return bytes.subarray(offset, offset + length).toString('base64');
     }
@@ -120,11 +138,22 @@ try {
   await page.getByLabel('Name').fill('Literature');
   await button('Create').click();
   await button('Import PDF').click();
+  const retryPdf = page.getByRole('button', {
+    name: /Range interrupted.*Retry/,
+  });
+  await retryPdf.waitFor();
+  ranges.length = 0;
+  const interrupted = page.workers()[0];
+  if (interrupted) await interrupted.waitForEvent('close', { timeout: 5000 });
+  interruptedWorker = undefined;
+  await retryPdf.click();
   const text = page
     .locator('.textLayer span')
     .filter({ hasText: 'Study design' })
     .first();
   await text.waitFor();
+  assert.equal(page.workers().length, 1);
+  assert.equal(await page.locator('.error').count(), 0);
   assert.ok(
     ranges.length >= 2 && ranges.every((n) => n > 0 && n <= 256 * 1024),
   );
