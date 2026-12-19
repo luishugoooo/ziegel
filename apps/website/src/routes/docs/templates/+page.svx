@@ -11,11 +11,19 @@ You don’t need to know Typst to write your first paper in Ziegel. Pick a templ
 
 [![The Essay preset with the night train title entered, Bibliography checked and the generated Typst file on the right.](/docs/template-essay.png)](/docs/template-essay.png)
 
-Each `=` marks a heading level, so `== Passenger survey` on its own line creates a subsection. Typst handles the spacing and typography.
+Leave a blank line between paragraphs. Type `== Passenger survey` on its own line to start a subsection. Typst handles the spacing above and below each heading.
+
+## Edit the title or layout
+
+By default, you can start writing just below the two setup lines in `main.typ`. If you chose an abstract, replace the whole comment line, including `//`, with your summary.
+
+Open the *components* folder to change your title or author details in `main-title.typ`. Page settings, paragraph spacing, heading styles and the bibliography live in `main-layout.typ`. If you named your draft `essay.typ`, look for `essay-title.typ` and `essay-layout.typ`.
+
+You can add your own Typst rules below the `#show` line in your draft. To start with everything in one file, clear *Keep title and layout in separate files* when creating the template.
 
 ## Add your first citation
 
-If you already have a paper in *Sources*, type `@` and select it. Typst formats the citation and builds your bibliography automatically. If you’ve highlighted a passage, use [Cite from note](/docs/citations) to include the page number too.
+If you already have a paper in *Sources*, type `@` and select it. Typst formats the citation and adds a bibliography page with your first citation. If you’ve highlighted a passage, use [Cite from note](/docs/citations) to include the page number too.
 
 [![A night train survey cited in the draft, with the formatted citation and bibliography in the PDF preview.](/docs/cite.png)](/docs/cite.png)
 

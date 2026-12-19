@@ -291,7 +291,7 @@
               <Checkbox label={check.label} bind:checked={options[check.key]} disabled={busy} />
             {/each}
           </div>
-          <Checkbox label="Split into component files" bind:checked={options.splitComponents} disabled={busy} />
+          <Checkbox label="Keep title and layout in separate files" bind:checked={options.splitComponents} disabled={busy} />
           <div class="grid gap-1">
             <span class={labelClass}>Starter sections</span>
             <Select label="Starter sections" bind:value={options.starterSections} options={STARTER_SECTION_OPTIONS} />

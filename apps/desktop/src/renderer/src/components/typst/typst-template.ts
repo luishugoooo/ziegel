@@ -283,7 +283,6 @@ interface LocaleStrings {
   untitled: string;
   abstract: string;
   abstractComment: string;
-  author: string;
   studentId: string;
   email: string;
   course: string;
@@ -305,7 +304,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Paper Title',
     abstract: 'Abstract',
     abstractComment: 'Write your abstract here.',
-    author: 'Author',
     studentId: 'Student ID',
     email: 'Email',
     course: 'Course',
@@ -325,7 +323,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titel der Arbeit',
     abstract: 'Zusammenfassung',
     abstractComment: 'Kurze Zusammenfassung der Arbeit.',
-    author: 'Verfasser/in',
     studentId: 'Matrikelnummer',
     email: 'E-Mail',
     course: 'Kurs',
@@ -345,7 +342,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titre du document',
     abstract: 'Résumé',
     abstractComment: 'Rédigez votre résumé ici.',
-    author: 'Auteur',
     studentId: 'Numéro étudiant',
     email: 'E-mail',
     course: 'Cours',
@@ -365,7 +361,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Título del trabajo',
     abstract: 'Resumen',
     abstractComment: 'Escriba su resumen aquí.',
-    author: 'Autor',
     studentId: 'Matrícula',
     email: 'Correo',
     course: 'Curso',
@@ -385,7 +380,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titolo',
     abstract: 'Sommario',
     abstractComment: 'Scrivi qui il sommario.',
-    author: 'Autore',
     studentId: 'Matricola',
     email: 'Email',
     course: 'Corso',
@@ -405,7 +399,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titel',
     abstract: 'Samenvatting',
     abstractComment: 'Schrijf hier uw samenvatting.',
-    author: 'Auteur',
     studentId: 'Studentnummer',
     email: 'E-mail',
     course: 'Vak',
@@ -425,7 +418,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Título',
     abstract: 'Resumo',
     abstractComment: 'Escreva seu resumo aqui.',
-    author: 'Autor',
     studentId: 'Matrícula',
     email: 'E-mail',
     course: 'Curso',
@@ -445,7 +437,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titel',
     abstract: 'Sammanfattning',
     abstractComment: 'Skriv din sammanfattning här.',
-    author: 'Författare',
     studentId: 'Student-ID',
     email: 'E-post',
     course: 'Kurs',
@@ -465,7 +456,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Titel',
     abstract: 'Resumé',
     abstractComment: 'Skriv dit resumé her.',
-    author: 'Forfatter',
     studentId: 'Studienummer',
     email: 'E-mail',
     course: 'Kursus',
@@ -485,7 +475,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Tittel',
     abstract: 'Sammendrag',
     abstractComment: 'Skriv sammendraget her.',
-    author: 'Forfatter',
     studentId: 'Studentnummer',
     email: 'E-post',
     course: 'Emne',
@@ -505,7 +494,6 @@ const LOCALES: Record<TypstLanguage, LocaleStrings> = {
     untitled: 'Tytuł pracy',
     abstract: 'Streszczenie',
     abstractComment: 'Napisz streszczenie tutaj.',
-    author: 'Autor',
     studentId: 'Nr indeksu',
     email: 'E-mail',
     course: 'Przedmiot',
@@ -753,6 +741,9 @@ function templateMetadata(
 
 type TemplateMetadata = ReturnType<typeof templateMetadata>;
 
+const TITLE_PARAGRAPH =
+  '#set par(justify: false, leading: 0.55em, spacing: 0.6em, first-line-indent: 0pt)';
+
 function formatTitlePage(
   options: TypstTemplateOptions,
   info: TemplateMetadata,
@@ -771,13 +762,23 @@ function formatTitlePage(
     : '#page[';
 
   const { institution, subtitle, date } = info;
-
+  const hasDetails =
+    info.course || info.lecturer || info['student-id'] || info.email;
   const centerLines = [
-    ...(institution ? [`    ${institution}`, ''] : []),
+    ...(institution ? [`    #text(size: 1.1em)[${institution}]`] : []),
     '    #v(1fr)',
     `    #text(size: 22pt, weight: "bold")[${info.title}]`,
     ...(subtitle
-      ? ['    #v(0.4em)', `    #text(size: 13pt, fill: luma(80))[${subtitle}]`]
+      ? [
+          '    #v(1.1em, weak: true)',
+          `    #text(size: 1.25em, fill: luma(70))[${subtitle}]`,
+        ]
+      : []),
+    ...(info.author
+      ? ['    #v(2em, weak: true)', `    #text(size: 1.15em)[${info.author}]`]
+      : []),
+    ...(!hasDetails && date
+      ? ['    #v(1em, weak: true)', `    #text(fill: luma(70))[${date}]`]
       : []),
     '    #v(1.5fr)',
   ];
@@ -786,20 +787,22 @@ function formatTitlePage(
     [
       [locale.course, info.course],
       [locale.lecturer, info.lecturer],
-      [locale.author, info.author],
       [locale.studentId, info['student-id']],
       [locale.email, info.email],
-      [locale.date, date],
+      [locale.date, hasDetails ? date : ''],
     ] as [string, string][]
   ).filter(([, value]) => Boolean(value));
 
-  const inner = [`  #align(center)[\n${centerLines.join('\n')}\n  ]`];
+  const inner = [
+    `  ${TITLE_PARAGRAPH}`,
+    `  #align(center)[\n${centerLines.join('\n')}\n  ]`,
+  ];
   if (metaRows.length) {
     const gridRows = metaRows
       .map(([label, value]) => `    [*${label}*], [${value}],`)
       .join('\n');
     inner.push(
-      `  #grid(\n    columns: (auto, 1fr),\n    row-gutter: 0.6em,\n    column-gutter: 1.5em,\n${gridRows}\n  )`,
+      `  #grid(\n    columns: (auto, 1fr),\n    row-gutter: 0.8em,\n    column-gutter: 1.5em,\n${gridRows}\n  )`,
     );
   }
 
@@ -832,14 +835,18 @@ function formatInlineTitle(
 
   const lines = [
     '#align(center)[',
-    `  #text(size: 18pt, weight: "bold")[${info.title}]`,
+    `  ${TITLE_PARAGRAPH}`,
+    `  #text(size: 1.7em, weight: "bold")[${info.title}]`,
     ...(subtitle
-      ? ['  #v(0.2em)', `  #text(size: 12pt, fill: luma(80))[${subtitle}]`]
+      ? [
+          '  #v(0.9em, weak: true)',
+          `  #text(size: 1.15em, fill: luma(70))[${subtitle}]`,
+        ]
       : []),
     ...(metaLines.length
       ? [
-          '',
-          '  #v(0.5em)',
+          '  #v(1.1em, weak: true)',
+          '  #set text(size: 0.95em, fill: luma(55))',
           ...metaLines.map(
             (line, index) =>
               `  ${line}${index < metaLines.length - 1 ? ' \\' : ''}`,
@@ -848,7 +855,7 @@ function formatInlineTitle(
       : []),
     ']',
     '',
-    '#v(1.5em)',
+    '#v(2em, weak: true)',
   ];
   return lines.join('\n');
 }
@@ -864,6 +871,29 @@ function documentRule(title: string, author: string): string {
 function typstString(value: string): string {
   return `"${escapeTypstString(value)}"`;
 }
+
+// Typst measures leading and paragraph spacing from the preceding baseline
+// to the next line's top edge. Indented paragraphs keep the line rhythm.
+const SPACING = {
+  single: {
+    leading: '0.65em',
+    paragraph: '1.15em',
+    above: '1.45em',
+    below: '0.7em',
+  },
+  '1.5': {
+    leading: '1em',
+    paragraph: '1.5em',
+    above: '1.65em',
+    below: '0.9em',
+  },
+  double: {
+    leading: '1.5em',
+    paragraph: '2em',
+    above: '1.9em',
+    below: '1.25em',
+  },
+};
 
 function templateParts(
   options: TypstTemplateOptions,
@@ -903,12 +933,11 @@ function templateParts(
     `lang: "${options.language}"`,
     `size: ${options.fontSize}`,
   ].filter(Boolean);
+  const { leading, paragraph, above, below } = SPACING[options.lineSpacing];
   const parArgs = [
     options.justify && 'justify: true',
-    options.lineSpacing === '1.5' && 'leading: 1em',
-    options.lineSpacing === 'double' && 'leading: 1.5em',
-    options.firstLineIndent &&
-      `first-line-indent: ${options.margin === '1in' ? '0.5in' : '1.2em'}`,
+    `leading: ${leading}`,
+    `spacing: ${options.firstLineIndent ? leading : paragraph}`,
   ].filter(Boolean);
 
   const layout = [
@@ -918,7 +947,9 @@ function templateParts(
       ...formatPageNumbering(options, info.title, initialStyle, initialAnchor),
     ]),
     `#set text(${textArgs.join(', ')})`,
-    parArgs.length ? `#set par(${parArgs.join(', ')})` : '',
+    `#set par(${parArgs.join(', ')})`,
+    `#show heading: set block(above: ${above}, below: ${below})`,
+    '#show heading: set par(leading: 0.5em)',
     options.headingNumbering !== 'none'
       ? `#set heading(numbering: "${options.headingNumbering}")`
       : '',
@@ -937,39 +968,32 @@ function templateParts(
       ? formatTitlePage(options, titleInfo, locale, coverNumbered)
       : formatInlineTitle(titleInfo, locale);
 
-  const blocks: string[] = [];
-
+  const frontMatter: string[] = [];
   if (afterTitleNumber !== undefined) {
-    blocks.push(formatPageReset(afterTitleNumber, initialAnchor));
+    frontMatter.push(formatPageReset(afterTitleNumber, initialAnchor));
   }
-
   if (options.toc) {
     const outline = ['#outline(indent: auto)'];
     if (!startsAtMain || options.abstract) {
-      if (options.titleLayout === 'page') {
-        outline.push('#pagebreak(weak: true)');
-      } else if (
-        options.abstract ||
-        options.starterSections !== 'none' ||
-        options.bibliography
-      ) {
-        outline.push('', '#v(1.5em)');
-      }
+      outline.push(
+        options.titleLayout === 'page'
+          ? '#pagebreak(weak: true)'
+          : '#v(2em, weak: true)',
+      );
     }
-    blocks.push(outline.join('\n'));
+    frontMatter.push(outline.join('\n'));
   }
 
+  const abstractPrompt = `// ${locale.abstractComment}`;
   if (options.abstract) {
-    const headingArgs =
-      options.headingNumbering !== 'none'
-        ? 'outlined: false, numbering: none'
-        : 'outlined: false';
-    blocks.push(
-      [
-        `#heading(${headingArgs})[${locale.abstract}]`,
-        `// ${locale.abstractComment}`,
-      ].join('\n'),
-    );
+    const abstract = [
+      `#heading(outlined: false, numbering: none)[${locale.abstract}]`,
+      options.splitComponents ? '#abstract' : abstractPrompt,
+    ];
+    if (options.titleLayout === 'page' && !startsAtMain) {
+      abstract.push('#pagebreak(weak: true)');
+    }
+    frontMatter.push(abstract.join('\n'));
   }
 
   if (startsAtMain) {
@@ -986,25 +1010,40 @@ function templateParts(
         ),
       );
     }
-    if (options.starterSections === 'none') {
-      mainNumbering.push('// Write your main text here.');
-    }
-    blocks.push(mainNumbering.join('\n'));
+    frontMatter.push(mainNumbering.join('\n'));
   }
 
-  const sections = STARTER_SECTION_KEYS[options.starterSections].map(
-    (key) => `= ${locale.sections[key]}`,
-  );
-  if (sections.length) blocks.push(sections.join('\n\n'));
-
-  if (options.bibliography) {
-    const bibPath = options.bibliographyPath ?? '../references.bib';
-    blocks.push(
-      `#pagebreak(weak: true)\n#bibliography("${escapeTypstString(bibPath)}", style: "${options.citationStyle}")`,
+  if (options.firstLineIndent) {
+    const amount = options.margin === '1in' ? '0.5in' : '1.2em';
+    frontMatter.push(
+      `#set par(first-line-indent: (amount: ${amount}, all: true))`,
     );
   }
 
-  return { layout, titleBlock, blocks };
+  const sections = STARTER_SECTION_KEYS[options.starterSections]
+    .map((key) => `= ${locale.sections[key]}`)
+    .join('\n\n');
+
+  // Keep the bibliography available for resolving @keys even before the
+  // first citation. Only its printed page depends on the citation query.
+  const bibliography = options.bibliography
+    ? [
+        '#show bibliography: it => context if it.full or query(cite).len() > 0 {',
+        '  pagebreak(weak: true)',
+        '  it',
+        '}',
+        `#bibliography(${typstString(options.bibliographyPath ?? '../references.bib')}, style: "${options.citationStyle}")`,
+      ].join('\n')
+    : '';
+
+  return {
+    layout,
+    titleBlock,
+    frontMatter,
+    abstractPrompt,
+    sections,
+    bibliography,
+  };
 }
 
 export function generateTypstTemplate(options: TypstTemplateOptions): string {
@@ -1014,26 +1053,29 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
   for (const key of Object.keys(info) as (keyof TemplateMetadata)[]) {
     info[key] = escapeTypstContent(info[key]);
   }
-  const { layout, titleBlock, blocks } = templateParts(options, locale, info);
+  const { layout, titleBlock, frontMatter, sections, bibliography } =
+    templateParts({ ...options, splitComponents: false }, locale, info);
   const document = documentRule(
     options.title.trim() && typstString(metadata.title),
     metadata.author && typstString(metadata.author),
   );
   const preamble = [document, ...layout].filter(Boolean).join('\n');
-  return `${[preamble, titleBlock, ...blocks].join('\n\n')}\n`;
+  const blocks = [preamble, titleBlock, ...frontMatter, sections];
+  if (bibliography) blocks.push(bibliography);
+  return `${blocks.join('\n\n')}\n`;
 }
 
 export function generateTypstTemplateFiles(
   path: string,
   options: TypstTemplateOptions,
 ) {
-  options = {
-    ...options,
-    bibliographyPath:
-      options.bibliographyPath ?? bibliographyPathForTypstFile(path),
-  };
+  const bibliographyPath =
+    options.bibliographyPath ?? bibliographyPathForTypstFile(path);
   if (!options.splitComponents) {
-    return { content: generateTypstTemplate(options), components: [] };
+    return {
+      content: generateTypstTemplate({ ...options, bibliographyPath }),
+      components: [],
+    };
   }
 
   const locale = LOCALES[options.language] ?? LOCALES.en;
@@ -1045,37 +1087,52 @@ export function generateTypstTemplateFiles(
     fields.push(`  ${key}: ${typstString(info[key])},`);
     info[key] = `#info.${key}`;
   }
-  const { layout, titleBlock, blocks } = templateParts(options, locale, info);
-  const document = documentRule(
-    options.title.trim() && 'info.title',
-    metadata.author && 'info.author',
-  );
-
   const directory = path.slice(0, path.lastIndexOf('/') + 1);
   const stem = path.slice(directory.length, -4);
   const layoutPath = `components/${stem}-layout.typ`;
-  const titlePath = `components/${stem}-title.typ`;
-  const content = [
-    [
-      `#import ${typstString(layoutPath)}: layout`,
-      `#import ${typstString(titlePath)}: title-block`,
-    ].join('\n'),
-    ['#let info = (', ...fields, ')', document].filter(Boolean).join('\n'),
-    options.runningHeader ? '#show: layout.with(info)' : '#show: layout',
-    '#title-block(info)',
-    ...blocks,
-  ].join('\n\n');
+  const titleFile = `${stem}-title.typ`;
+  // Relative bibliography paths now resolve from the layout component.
+  const {
+    layout,
+    titleBlock,
+    frontMatter,
+    abstractPrompt,
+    sections,
+    bibliography,
+  } = templateParts(
+    {
+      ...options,
+      bibliographyPath: bibliographyPath.startsWith('/')
+        ? bibliographyPath
+        : `../${bibliographyPath}`,
+    },
+    locale,
+    info,
+  );
+  const document = documentRule('info.title', metadata.author && 'info.author');
+  const body = [
+    [document, ...layout].join('\n'),
+    '#title-block()',
+    ...frontMatter,
+    '#body',
+    bibliography,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const show = options.abstract
+    ? `#show: paper.with(abstract: [\n  ${abstractPrompt}\n])`
+    : '#show: paper';
 
   return {
-    content: `${content}\n`,
+    content: `#import ${typstString(layoutPath)}: paper\n${show}\n\n${sections}${sections ? '\n\n' : ''}`,
     components: [
       {
         path: directory + layoutPath,
-        content: `#let layout(${options.runningHeader ? 'info, ' : ''}body) = [\n${layout.map(indentTypst).join('\n')}\n\n  #body\n]\n`,
+        content: `#import ${typstString(titleFile)}: info, title-block\n\n#let paper(${options.abstract ? 'abstract: [], ' : ''}body) = [\n${indentTypst(body)}\n]\n`,
       },
       {
-        path: directory + titlePath,
-        content: `#let title-block(info) = [\n${indentTypst(titleBlock)}\n]\n`,
+        path: `${directory}components/${titleFile}`,
+        content: `#let info = (\n${fields.join('\n')}\n)\n\n#let title-block() = [\n${indentTypst(titleBlock)}\n]\n`,
       },
     ],
   };

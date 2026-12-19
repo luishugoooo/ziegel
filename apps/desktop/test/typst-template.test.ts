@@ -37,10 +37,13 @@ describe('typst-template generator', () => {
       '#set page(paper: "a4", margin: 2.5cm, numbering: "1")',
     );
     expect(code).toContain('#set text(lang: "en", size: 11pt)');
-    expect(code).toContain('#set par(justify: true, leading: 1em)');
     expect(code).toContain(
-      '= Conclusion\n\n#pagebreak(weak: true)\n#bibliography("../references.bib", style: "apa")',
+      '#set par(justify: true, leading: 1em, spacing: 1.5em)',
     );
+    expect(code).toContain(
+      '#show heading: set block(above: 1.65em, below: 0.9em)',
+    );
+    expect(code).toContain('#bibliography("../references.bib", style: "apa")');
     // Minimal: omit unused rules when defaults/disabled
     expect(code).not.toContain('#set document(');
     expect(code).not.toContain('#set heading(');
@@ -60,12 +63,18 @@ describe('typst-template generator', () => {
       'typst/drafts/components/essay-layout.typ',
       'typst/drafts/components/essay-title.typ',
     ]);
-    expect(content).toContain('#import "components/essay-layout.typ": layout');
-    expect(content).toContain('  title: "My Essay",\n  author: "Ada",');
-    expect(content).toContain('= Introduction');
-    expect(content).toContain('#bibliography("../../references.bib"');
-    expect(content).not.toContain('#set page');
-    expect(content).not.toContain('#align(center)');
+    expect(content).toBe(
+      '#import "components/essay-layout.typ": paper\n#show: paper\n\n= Introduction\n\n= Main Body\n\n= Conclusion\n\n',
+    );
+    const [layout, title] = components;
+    expect(title.content).toContain('  title: "My Essay",\n  author: "Ada",');
+    expect(layout.content).toContain(
+      '#import "essay-title.typ": info, title-block',
+    );
+    expect(layout.content).toContain(
+      '#set document(title: info.title, author: info.author)',
+    );
+    expect(layout.content).toContain('#bibliography("../../../references.bib"');
     expect(
       generateTypstTemplateFiles(path, { ...options, splitComponents: false }),
     ).toEqual({
@@ -112,13 +121,13 @@ describe('typst-template generator', () => {
     expect(code).toContain('University of Zurich');
     expect(code).toContain('[*Kurs*], [CS-401],');
     expect(code).toContain('[*Dozent/in*], [Prof. Turing],');
-    expect(code).toContain('[*Verfasser/in*], [Ada Lovelace],');
+    expect(code).toContain('#text(size: 1.15em)[Ada Lovelace]');
     expect(code).toContain('[*Matrikelnummer*], [987654],');
     expect(code).toContain('[*E-Mail*], [ada\\@uni.edu],');
     expect(code).toContain('[*Datum*], [Fall 2026],');
     expect(code).toContain('#counter(page).update(1)');
     expect(code).toContain(
-      '#outline(indent: auto)\n#pagebreak(weak: true)\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n\n= Einleitung',
+      '#outline(indent: auto)\n#pagebreak(weak: true)\n\n#heading(outlined: false, numbering: none)[Zusammenfassung]\n// Kurze Zusammenfassung der Arbeit.\n#pagebreak(weak: true)\n\n= Einleitung',
     );
     expect(code).toContain(
       '#bibliography("../references.bib", style: "chicago-author-date")',
@@ -148,15 +157,51 @@ describe('typst-template generator', () => {
     expect(withoutBib).toContain('#set cite(style: "ieee")');
   });
 
-  test('omits #set par when all paragraph options match Typst defaults', () => {
-    const code = generateTypstTemplate(
-      createDefaultTemplateOptions({
-        justify: false,
-        lineSpacing: 'single',
-        firstLineIndent: false,
-      }),
+  test('keeps abstracts editable and page transitions out of the draft', () => {
+    const term = applyTemplatePreset(
+      createDefaultTemplateOptions({ language: 'de' }),
+      'term-paper',
     );
-    expect(code).not.toContain('#set par(');
+    const { content, components } = generateTypstTemplateFiles(
+      'typst/main.typ',
+      {
+        ...term,
+        abstract: true,
+        starterSections: 'none',
+        romanFrontMatter: true,
+        bibliographyPath: '/custom.bib',
+      },
+    );
+    expect(content).toBe(`#import "components/main-layout.typ": paper
+#show: paper.with(abstract: [
+  // Kurze Zusammenfassung der Arbeit.
+])
+
+`);
+    const layout = components[0].content;
+    expect(layout).toContain('#outline(indent: auto)');
+    expect(layout).toContain('#abstract');
+    expect(layout).toContain('#counter(page).update(1)');
+    expect(layout).toContain('#bibliography("/custom.bib"');
+  });
+
+  test('separates flush paragraphs and keeps indented paragraphs on the line grid', () => {
+    for (const [lineSpacing, leading, spacing] of [
+      ['single', '0.65em', '1.15em'],
+      ['1.5', '1em', '1.5em'],
+      ['double', '1.5em', '2em'],
+    ] as const) {
+      const options = createDefaultTemplateOptions({
+        lineSpacing,
+        justify: false,
+      });
+      expect(generateTypstTemplate(options)).toContain(
+        `#set par(leading: ${leading}, spacing: ${spacing})`,
+      );
+      expect(
+        generateTypstTemplate({ ...options, firstLineIndent: true }),
+      ).toContain(`#set par(leading: ${leading}, spacing: ${leading})`);
+    }
   });
 
   test('presets preserve user document and personal metadata', () => {
@@ -274,12 +319,13 @@ describe('typst-template compilation with bundled Tinymist', () => {
   async function templatePageText(
     options: TypstTemplateOptions,
     edit: (code: string) => string = (code) => code,
+    bib = '',
   ) {
     const path = 'typst/main.typ';
     const { content, components } = generateTypstTemplateFiles(path, options);
     const { result, pdfPath } = await exportTemplate(
       edit(content),
-      '',
+      bib,
       path,
       components,
     );
@@ -304,6 +350,35 @@ describe('typst-template compilation with bundled Tinymist', () => {
       await task.destroy();
     }
   }
+
+  test.skipIf(!existsSync(bundled))(
+    'prints references only after a citation and accepts local Typst overrides',
+    async () => {
+      const bib =
+        '@book{lee2026, author={Alex Lee}, title={Night trains}, year={2026}}';
+      const options = createDefaultTemplateOptions({
+        title: 'The journey',
+        starterSections: 'minimal',
+      });
+      const uncited = await templatePageText(options, undefined, bib);
+      expect(uncited).toHaveLength(1);
+      expect(uncited[0]).not.toContain('Bibliography');
+
+      const cited = await templatePageText(
+        options,
+        (code) =>
+          code.replace(
+            '= Introduction',
+            '#set heading(numbering: "I.")\n= Introduction\n\nSee @lee2026.',
+          ),
+        bib,
+      );
+      expect(cited).toHaveLength(2);
+      expect(cited[0].join(' ')).toContain('I. Introduction');
+      expect(cited[1]).toContain('Bibliography');
+      expect(cited[1].join(' ')).toContain('Night trains');
+    },
+  );
 
   test.skipIf(!existsSync(bundled))(
     'keeps the introduction at page 1 when the table of contents spans multiple pages',
