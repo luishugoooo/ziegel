@@ -196,6 +196,28 @@ describe('Typst toolbar commands', () => {
 });
 
 describe('Typst syntax and citations', () => {
+  test('follows citation keys without a page supplement, including the @ sign', () => {
+    for (const doc of [
+      'See @paper.',
+      '@paper @other[p. 9]',
+      '#cite(<paper>)\n#cite(<other>, supplement: [p. 12])',
+      '#cite(<paper>, form: "prose")',
+      '#cite(<paper>, form: nested(supplement: [p. 12]))',
+    ]) {
+      const position = doc.indexOf('paper');
+      const state = editor(doc);
+      for (const pos of [position - 1, position, position + 5]) {
+        expect(citationLocatorAt(state, pos)).toEqual({
+          citekey: 'paper',
+          locator: '',
+          position,
+        });
+      }
+    }
+    expect(citationLocatorAt(editor('@paper. More'), 8)).toBeNull();
+    expect(citationLocatorAt(editor('= Local <paper>\n@paper'), 18)).toBeNull();
+  });
+
   test('resolves page locators to their citation keys', () => {
     for (const [doc, key, locator, page] of [
       ['@first[p. 12] @second[pp. 34–36]', 'second', '34', 34],
@@ -250,8 +272,6 @@ describe('Typst syntax and citations', () => {
       '// @paper[p. 12]',
       '`#cite(<paper>, supplement: [p. 12])`',
       '#other(<paper>, supplement: [p. 12])',
-      '#cite(<paper>, form: nested(supplement: [p. 12]))',
-      '#cite(<paper>)\n#cite(<other>, supplement: [p. 12])',
       '\\@paper[p. 12]',
       'See <paper>[p. 12]',
     ]) {

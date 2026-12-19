@@ -1,4 +1,9 @@
 import { pdfPageLabel } from '@ziegel/shared';
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  wheelZoomFactor,
+} from '../../../../shared/document-wheel';
 
 export { highlightColors as colors, pdfPageLabel } from '@ziegel/shared';
 
@@ -15,8 +20,7 @@ export const FREEHAND_STROKE_WIDTHS: Record<FreehandTool, number> = {
   highlighter: 0.026,
   pen: 0.0036,
 };
-export const MIN_ZOOM = 50;
-export const MAX_ZOOM = 400;
+export { MAX_ZOOM, MIN_ZOOM };
 export const zoomSteps = [
   50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400,
 ];
@@ -57,10 +61,7 @@ export function stepZoom(percent: number, direction: number) {
 }
 
 export function zoomFromWheel(percent: number, deltaY: number, deltaMode = 0) {
-  const pixels =
-    deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 100 : deltaY;
-  const clampedDelta = Math.max(-25, Math.min(25, pixels));
-  return clampZoom(percent * Math.exp(-clampedDelta * 0.01));
+  return clampZoom(percent * wheelZoomFactor(deltaY, deltaMode));
 }
 
 export function normalizedRects(

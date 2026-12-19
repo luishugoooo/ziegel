@@ -402,18 +402,25 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   let viewportChanges = 0;
   let selectedText = '';
 
+  let pageReads = 0;
+  let gap = 16;
+  let onPatch: (records: { target: object }[]) => void = () => {};
   const main = {
     clientWidth: 848,
     clientHeight: 600,
+    scrollWidth: 1200,
+    scrollHeight: 1146000,
     scrollLeft: 0,
-    scrollTop: 0,
+    scrollTop: 900 * 1016,
+    scrollTo({
+      left = this.scrollLeft,
+      top = this.scrollTop,
+    }: ScrollToOptions) {
+      this.scrollLeft = left;
+      this.scrollTop = top;
+    },
     addEventListener() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 848, height: 600 }),
-  };
-  const page = {
-    firstElementChild: null,
-    getAttribute: (name: string) => (name === 'data-page-width' ? '600' : '0'),
-    getBoundingClientRect: () => ({ bottom: 800 }),
   };
   const impl = {
     currentScaleRatio: 1,
@@ -425,19 +432,30 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
       },
     },
   };
+  const style = { scale: '' };
   const svg = {
-    getBoundingClientRect: () => ({
-      left: 24 - main.scrollLeft,
-      top: 24 - main.scrollTop,
-      width: 800 * impl.currentScaleRatio,
-      height: 1000 * impl.currentScaleRatio,
-    }),
+    tagName: 'svg',
+    width: { baseVal: { value: 800 } },
+    getAttribute: (name: string) => (name === 'data-width' ? '600' : null),
+    children: Array.from({ length: 1000 }, (_, index) => ({
+      classList: { contains: (name: string) => name === 'typst-page-inner' },
+      getAttribute: () => String(index),
+      getBoundingClientRect() {
+        pageReads++;
+        const scale = impl.currentScaleRatio * Number(style.scale || 1);
+        return {
+          left: 24 - main.scrollLeft,
+          top: 24 + index * (1000 + gap) * scale - main.scrollTop,
+          width: 800 * scale,
+          height: 1000 * scale,
+        };
+      },
+    })),
   };
   const container = {
     documents: [
       {
         impl,
-        kModule: { retrievePagesInfo: () => [{ width: 600 }] },
         addViewportChange() {
           viewportChanges++;
           impl.cachedDOMState = impl.retrieveDOMState();
@@ -451,7 +469,7 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   const elements: Record<string, object> = {
     'typst-container-main': main,
     'typst-container': container,
-    'typst-app': { firstElementChild: svg },
+    'typst-app': { firstElementChild: svg, style },
   };
   const parent = { postMessage: (message: object) => messages.push(message) };
   runInNewContext(script, {
@@ -461,7 +479,6 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
     document: {
       documentElement: { style: { setProperty() {}, colorScheme: '' } },
       getElementById: (id: string) => elements[id],
-      querySelectorAll: () => [page],
       addEventListener: (type: string, callback: (event?: object) => void) => {
         docHandlers.set(type, callback);
       },
@@ -472,6 +489,9 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
     }),
     parent,
     MutationObserver: class {
+      constructor(callback: typeof onPatch) {
+        onPatch = callback;
+      }
       observe() {}
     },
     requestAnimationFrame: (callback: () => void) => queued.push(callback),
@@ -489,7 +509,8 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   queued.shift()?.();
   viewportChanges = 0;
 
-  // Continuous small pinch deltas rescale synchronously without triggering WASM viewportChange.
+  pageReads = 0;
+  // Coalesce all deltas into a single frame, without resizing the SVG.
   for (let i = 0; i < 3; i++) {
     let prevented = false;
     let stopped = false;
@@ -510,9 +531,11 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
     expect(stopped).toBe(true);
   }
   queued.shift()?.();
-  expect(rescales).toBe(3);
+  expect(pageReads).toBeLessThan(30);
+  expect(rescales).toBe(0);
+  expect(Number(style.scale)).toBeCloseTo(Math.exp(0.12));
   expect(viewportChanges).toBe(0);
-  expect(impl.currentScaleRatio).toBeGreaterThan(1.1);
+  expect(impl.currentScaleRatio).toBe(1);
   expect(main.scrollLeft).toBeGreaterThan(0);
   expect(main.scrollTop).toBeGreaterThan(0);
 
@@ -523,11 +546,39 @@ test('handles continuous pinch zoom smoothly and protects preview text selection
   settle?.();
   queued.shift()?.();
   expect(viewportChanges).toBe(1);
+  expect(rescales).toBe(1);
+  expect(style.scale).toBe('');
+  expect(impl.currentScaleRatio).toBe(1.13);
+  gap = 16 / impl.currentScaleRatio;
+  onPatch([{ target: svg }]);
+  queued.shift()?.();
+  const bounds = svg.children[900].getBoundingClientRect();
+  expect(bounds.top + bounds.height * 0.3).toBeCloseTo(324);
+  expect(bounds.left + bounds.width * 0.5).toBeCloseTo(424);
   expect(messages.at(-1)).toMatchObject({
     type: 'state',
     zoomMode: 'percent',
-    zoomPercent: Math.round(impl.currentScaleRatio * 100),
+    zoomPercent: 113,
+    pageNumber: 901,
+    totalPages: 1000,
   });
+
+  const { scrollLeft, scrollTop } = main;
+  for (const [deltaX, deltaY] of [
+    [1, 15],
+    [12, 4],
+  ]) {
+    windowHandlers.get('wheel')?.({
+      deltaMode: 0,
+      deltaX,
+      deltaY,
+      timeStamp: 10,
+      cancelable: true,
+      preventDefault() {},
+    });
+  }
+  expect(main.scrollLeft).toBe(scrollLeft);
+  expect(main.scrollTop).toBe(scrollTop + 19);
 
   // Left-button mousedown on #typst-container blocks Tinymist's drag-pan hijack.
   let leftStopped = false;

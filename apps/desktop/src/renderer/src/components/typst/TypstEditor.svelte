@@ -227,12 +227,16 @@
 
     async function openCitation(key: string, locator: string) {
       const source = citationSource(key);
-      if (source?.attachment?.kind !== 'pdf' || !source.attachment.path) return false;
+      if (!source) return false;
+      if (!locator || source.attachment?.kind !== 'pdf' || !source.attachment.path) {
+        workbench.sources.openSource(source);
+        return true;
+      }
       if (!source.attachment.pageLabels) await workbench.semantic.ensureSemanticIndex(source.id);
       if (!active || !isCurrentProject() || citationSource(key)?.attachment?.sha256 !== source.attachment.sha256) return false;
       const page = resolveLocatorPage(locator, workbench.semantic.pageLabels(source));
-      if (page === undefined) return false;
-      workbench.jumpToLocation(source.id, { page }, { target: 'focused' });
+      if (page === undefined) workbench.sources.openSource(source);
+      else workbench.jumpToLocation(source.id, { page }, { target: 'focused' });
       return true;
     }
 

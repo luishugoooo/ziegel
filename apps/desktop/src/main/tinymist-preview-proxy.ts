@@ -18,6 +18,7 @@ const previewStyle = `<style id="ziegel-preview-style">
   box-sizing: border-box;
   padding: 24px;
   overflow: auto !important;
+  overflow-anchor: none;
   scrollbar-gutter: stable;
   scrollbar-color: var(--ziegel-scrollbar, #a99688) transparent;
   scrollbar-width: thin;
@@ -96,7 +97,13 @@ export function rewritePreviewHtml(
   sessionPath: string,
   warn = console.warn,
 ) {
+  // Only offscreen placeholders use canvas. Set their resolution before
+  // Tinymist allocates the first batch, keeping visible pages as SVG.
   return patchPreviewPageGap(html, warn)
+    .replace(
+      'svgDoc.setPartialRendering(true);',
+      'svgDoc.impl.pixelPerPt = 1; svgDoc.setPartialRendering(true);',
+    )
     .replace(
       /new URL\(\s*(['"])\/\1\s*,\s*window\.location\.href\s*\)/g,
       'new URL(window.location.pathname, window.location.href)',

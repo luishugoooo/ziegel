@@ -23,11 +23,11 @@
   import PdfReferencesPanel from './PdfReferencesPanel.svelte';
   import PdfSemanticPeek, { type Visual, visualLabel } from './PdfSemanticPeek.svelte';
   import { openPdfDocument } from './pdf-document';
+  import { createWheelScroll, READING_LINE as readingLine } from '../../../../shared/document-wheel';
   import { type PdfJumpOrigin, type PdfReadingPosition, scrollForPdfJump } from './pdf-jump';
   import { clampZoom, type FindHit, type PdfAnchoredHighlight, hitTestFreehandHighlight, observeNear, pdfHighlightRects, pdfPageLabel, resolvePdfPageInput, rotateRect, stepZoom, zoomFromWheel, zoomSteps } from './pdf-model';
   import { createPdfReferences } from './pdf-references.svelte';
   import { pdfSelectionGeometry, pdfSelectionRange, selectPdfText } from './pdf-text-selection';
-  import { createPdfWheelScroll } from './pdf-wheel-scroll';
   import { type CalloutTarget, findCalloutsInHighlight, matchesSnippetText, noscoBBoxToNormalizedRect } from './semantic-overlay';
 
   interface Props {
@@ -83,7 +83,6 @@
   const jumpBackLabel = $derived(
     jumpBackTarget ? `Jump back to p. ${labelForPage(jumpBackTarget.page)}` : 'Jump back',
   );
-  const readingLine = 0.28;
   let lastReadingPosition: PdfReadingPosition | undefined;
   let findSequence: number | undefined;
   let pendingJumpRecord: boolean | { position: PdfReadingPosition; hidden: boolean } = false;
@@ -1025,7 +1024,7 @@
   $effect(() => {
     const container = scroll;
     if (!container) return;
-    const scrollWheel = createPdfWheelScroll(container);
+    const scrollWheel = createWheelScroll(container);
     function wheel(event: WheelEvent) {
       if (!event.ctrlKey && (event.deltaX || event.deltaY)) findSequence = undefined;
       scrollWheel(event);

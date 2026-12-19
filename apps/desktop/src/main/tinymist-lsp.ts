@@ -796,6 +796,7 @@ export class TinymistLspService {
           `--task-id=${session.taskId}`,
           '--data-plane-host=127.0.0.1:0',
           '--invert-colors=never',
+          '--partial-rendering=true',
           `--root=${project.root}`,
           session.taskId,
         ],

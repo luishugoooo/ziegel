@@ -305,11 +305,13 @@ test.skipIf(process.platform === 'win32')(
       text: 'dirty 🍁',
       version: 2,
     });
-    expect(
-      log.filter(
-        (entry) => entry.params?.command === 'tinymist.doStartPreview',
-      ),
-    ).toHaveLength(2);
+    const starts = log.filter(
+      (entry) => entry.params?.command === 'tinymist.doStartPreview',
+    );
+    expect(starts).toHaveLength(2);
+    for (const start of starts) {
+      expect(start.params.arguments[0]).toContain('--partial-rendering=true');
+    }
     expect(log.at(-1)?.params).toMatchObject({
       command: 'tinymist.scrollPreview',
       arguments: [
@@ -375,6 +377,9 @@ test.skipIf(!existsSync(bundled))(
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('ziegel-preview-bridge');
+    expect(html).toContain(
+      'svgDoc.impl.pixelPerPt = 1; svgDoc.setPartialRendering(true);',
+    );
     expect(html).toContain(
       'const heightMargin = this.isContentPreview ? 6 * scale : 8 * scale;',
     );

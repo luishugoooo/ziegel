@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test';
-import { createPdfWheelScroll } from '../src/renderer/src/components/pdf/pdf-wheel-scroll';
+import { createWheelScroll } from '../src/shared/document-wheel';
 
 function reader() {
   const container = {
@@ -17,7 +17,7 @@ function reader() {
       this.scrollTop = Math.round(top);
     },
   };
-  const handleWheel = createPdfWheelScroll(container as HTMLElement);
+  const handleWheel = createWheelScroll(container as HTMLElement);
 
   function wheel(
     deltaX: number,

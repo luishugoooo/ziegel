@@ -957,13 +957,14 @@ export function citationLocatorAt(state: EditorState, pos: number) {
         Math.min(end, token.to + MAX_TYPST_SUPPLEMENT_SCAN),
       );
       const close = findTypstBracketClose(tail);
-      if (close < 0 || pos > token.to + close + 1) continue;
+      const referenceEnd = close < 0 ? token.to : token.to + close + 1;
+      if (pos > referenceEnd) continue;
       const citekey = state.sliceDoc(token.from + 1, token.to);
       if (knownReferences(state, new Set()).has(citekey)) return null;
       return {
         position: token.from + 1,
         citekey,
-        locator: unescapeLocator(tail.slice(1, close)),
+        locator: close < 0 ? '' : unescapeLocator(tail.slice(1, close)),
       };
     }
     if (
@@ -984,7 +985,10 @@ export function citationLocatorAt(state: EditorState, pos: number) {
     if (close < 0 || pos > token.to + close + 1) continue;
     const args = tail.slice(afterKey, close);
     const arg = findTopLevelArg(args, 'supplement');
-    if (!arg) continue;
+    if (!arg) {
+      if (pos < token.to + start || pos > token.to + afterKey) continue;
+      return { position: token.to + start + 1, citekey: key[1], locator: '' };
+    }
     const value = args.slice(arg.valueStart, arg.to).trim();
     if (
       !(value.startsWith('[') && value.endsWith(']')) &&
