@@ -2,15 +2,24 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { NoscoDocument } from '@ziegel/shared';
+import type {
+  NoscoDocument,
+  VisualCitationGraph,
+  VisualCitationNode,
+} from '@ziegel/shared';
 import { CitationEnrichmentService } from '../src/main/citation-enrichment-service';
 import { NoscoService } from '../src/main/nosco-service';
 import { ProjectManager } from '../src/main/project-manager';
 import { SemanticIndexService } from '../src/main/semantic-index-service';
 import {
+  hitTestLayoutNode,
+  screenToWorld,
+} from '../src/renderer/src/components/graph/graph-canvas';
+import {
   computeGraphLayout,
-  defaultExternalThreshold,
-  getPinnedNodeId,
+  connectedPaperIds,
+  fitCameraToLayout,
+  scopeGraph,
 } from '../src/renderer/src/components/graph/graph-layout';
 import {
   loadWorkspaceLayout,
@@ -169,7 +178,6 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   const graph = await semantic.getVisualCitationGraph();
   expect(graph).not.toBeNull();
   if (!graph) throw new Error('expected graph');
-  expect(defaultExternalThreshold(graph, '')).toBe(1);
 
   const missing = graph.nodes.find((n) => n.kind === 'external');
   expect(missing).toBeDefined();
@@ -178,14 +186,11 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(missing.title).toBe('Missing Foundational Paper');
   const filters = {
     collectionId: '',
-    minProjectLinks: 1,
     roleFilter: 'all',
   } as const;
-  expect(getPinnedNodeId(graph, filters, imported.source.id)).toBeNull();
-  expect(getPinnedNodeId(graph, filters, missing.id)).toBeNull();
-  expect(
-    getPinnedNodeId(graph, { ...filters, minProjectLinks: 2 }, missing.id),
-  ).toBe(missing.id);
+  const scoped = scopeGraph(graph, filters);
+  expect(scoped.overviewIds.has(imported.source.id)).toBe(true);
+  expect(scoped.overviewIds.has(missing.id)).toBe(true);
 
   // Lazy batched context returns exact page & paragraph bbox.
   const contextsBySource = await semantic.getCitationContexts(
@@ -237,11 +242,7 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   expect(ch2.source.id).not.toBe(ch1.source.id);
 
   // Promotion preserves both the imported paper and its neighbors as new nodes appear.
-  const beforeLayout = computeGraphLayout(
-    graph,
-    { collectionId: '', minProjectLinks: 1, roleFilter: 'all' },
-    'local',
-  );
+  const beforeLayout = computeGraphLayout(scoped, null, 'local');
   const extPos = beforeLayout.nodeById.get(missing.id);
   if (!extPos) throw new Error('expected external layout position');
   const seedPos = beforeLayout.nodeById.get(imported.source.id);
@@ -254,8 +255,8 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
   );
   positions.set(first.source.id, { x: extPos.x, y: extPos.y });
   const afterLayout = computeGraphLayout(
-    afterGraph,
-    filters,
+    scopeGraph(afterGraph, filters),
+    null,
     'local',
     positions,
   );
@@ -271,14 +272,9 @@ test('vertical slice: 1 indexed paper -> missing ref -> context jump -> atomic i
 
   // Imports are unfiled. Keep the selected paper visible in a collection view.
   const scopedFilters = { ...filters, collectionId: 'collection' };
-  const pinnedNodeId = getPinnedNodeId(
-    afterGraph,
-    scopedFilters,
-    first.source.id,
-  );
   const scopedLayout = computeGraphLayout(
-    afterGraph,
-    { ...scopedFilters, pinnedNodeId },
+    scopeGraph(afterGraph, { ...scopedFilters, pinnedNodeId: first.source.id }),
+    first.source.id,
     'local',
     positions,
   );
@@ -442,90 +438,175 @@ test('OpenAlex enrichment persists fact cache, supports DOI-less alias promotion
   await projects.closeProject();
 });
 
-test('defaultExternalThreshold adapts from ≥1 to ≥2 to ≥3 based on graph density', () => {
-  const makeProjectNode = (id: string, refs = 10) => ({
-    kind: 'project' as const,
-    id,
-    sourceId: id,
-    citekey: id,
-    title: `Paper ${id}`,
-    authors: [{ kind: 'person', last: 'Author' }],
-    collectionIds: [],
-    hasPdf: true,
-    hasNoscoIndex: true,
-    inProjectCitedByCount: 0,
-    inProjectRefCount: refs,
+function makeGraph(
+  projects: string[],
+  references: [string, string, number?][],
+): VisualCitationGraph {
+  const ids = new Set(projects);
+  for (const [from, to] of references) {
+    ids.add(from);
+    ids.add(to);
+  }
+  const nodes = Array.from(ids, (id): VisualCitationNode => {
+    const paper = { id, title: id, authors: [] };
+    if (projects.includes(id)) {
+      return {
+        ...paper,
+        kind: 'project',
+        type: 'article',
+        sourceId: id,
+        citekey: id,
+        collectionIds: [id],
+        hasPdf: true,
+        hasNoscoIndex: true,
+        inProjectCitedByCount: 0,
+        inProjectRefCount: 0,
+      };
+    }
+    const citedByProjectIds = references
+      .filter(([from, to]) => to === id && projects.includes(from))
+      .map(([from]) => from);
+    const citesProjectIds = references
+      .filter(([from, to]) => from === id && projects.includes(to))
+      .map(([, to]) => to);
+    return {
+      ...paper,
+      kind: 'external',
+      role: citesProjectIds.length
+        ? citedByProjectIds.length
+          ? 'both'
+          : 'derivative'
+        : 'prior',
+      citedByProjectIds,
+      citesProjectIds,
+      aliases: [],
+      importPayload: paper,
+    };
   });
-  const makeExtNode = (id: string, citedByProjectIds: string[]) => ({
-    kind: 'external' as const,
-    id,
-    title: `External ${id}`,
-    authors: [{ kind: 'person', last: 'Ref' }],
-    role: 'prior' as const,
-    citedByProjectIds,
-    citesProjectIds: [],
-    aliases: [],
-    importPayload: {
-      title: `External ${id}`,
-      authors: [{ kind: 'person', last: 'Ref' }],
-    },
+  return {
+    nodes,
+    edges: references.map(([from, to, localMentionCount = 0]) => ({
+      from,
+      to,
+      localMentionCount,
+      origins: ['local'],
+    })),
+    similarityEdges: [],
+  };
+}
+
+const allPapers = { collectionId: '', roleFilter: 'all' } as const;
+
+test('a shared reference does not remove unique works from a small graph', () => {
+  const graph = makeGraph(
+    ['a', 'b'],
+    [
+      ['a', 'one'],
+      ['b', 'two'],
+      ['a', 'shared'],
+      ['b', 'shared'],
+    ],
+  );
+  const scope = scopeGraph(graph, allPapers);
+  expect(scope.overviewIds).toEqual(
+    new Set(['a', 'b', 'one', 'two', 'shared']),
+  );
+  expect(scope.scopedDegreeById.get('shared')).toBe(2);
+});
+
+test('the overview balances sources and search can reveal an omitted work in place', () => {
+  const graph = makeGraph(
+    ['a', 'b', 'c'],
+    [
+      ...Array.from({ length: 100 }, (_, i): [string, string] => [
+        'a',
+        `ref${i}`,
+      ]),
+      ['a', 'shared'],
+      ['b', 'shared'],
+      ['a', 'often', 8],
+      ['c', 'only'],
+    ],
+  );
+  const scope = scopeGraph(graph, allPapers);
+  const overview = computeGraphLayout(scope, null, 'local');
+  expect(overview.nodes.length).toBeLessThan(40);
+  expect(scope.overviewIds.has('shared')).toBe(true);
+  expect(scope.overviewIds.has('often')).toBe(true);
+  expect(scope.overviewIds.has('only')).toBe(true);
+  expect(scope.scopedDegreeById.get('a')).toBe(102);
+  expect(scope.edges).toHaveLength(graph.edges.length);
+  const omitted = scope.nodes.find((node) => !scope.overviewIds.has(node.id));
+  if (!omitted) throw new Error('expected a paper outside the overview');
+  const focused = computeGraphLayout(
+    scope,
+    omitted.id,
+    'local',
+    overview.nodeById,
+  );
+  expect(focused.nodeById.get(omitted.id)?.node).toBe(omitted);
+  expect(connectedPaperIds(focused, omitted.id)).toEqual(
+    new Set([omitted.id, 'a']),
+  );
+  expect(
+    focused.edges.some((edge) => edge.from === 'a' && edge.to === omitted.id),
+  ).toBe(true);
+  for (const { id, x, y } of overview.nodes) {
+    expect(focused.nodeById.get(id)).toMatchObject({ x, y });
+  }
+});
+
+test('direction and collection apply to both the overview and the full citation list', () => {
+  const graph = makeGraph(
+    ['a', 'b'],
+    [
+      ['a', 'both'],
+      ['both', 'a'],
+      ['both', 'b'],
+      ['b', 'elsewhere'],
+      ['elsewhere', 'both'],
+    ],
+  );
+  expect(scopeGraph(graph, allPapers).scopedDegreeById.get('both')).toBe(2);
+  const prior = scopeGraph(graph, { collectionId: 'a', roleFilter: 'prior' });
+  expect(prior.overviewIds).toEqual(new Set(['a', 'both']));
+  expect(prior.edges).toEqual([graph.edges[0]]);
+  expect(prior.scopedDegreeById.get('both')).toBe(1);
+  const citing = scopeGraph(graph, {
+    collectionId: 'a',
+    roleFilter: 'derivative',
   });
+  expect(citing.edges).toEqual([graph.edges[1]]);
+  expect(citing.nodeById.has('elsewhere')).toBe(false);
+});
 
-  // 2 papers with disjoint references -> falls back to ≥1.
-  expect(
-    defaultExternalThreshold(
-      {
-        nodes: [
-          makeProjectNode('p1'),
-          makeProjectNode('p2'),
-          makeExtNode('e1', ['p1']),
-        ],
-        edges: [],
-        similarityEdges: [],
-      },
-      '',
+test('fit keeps distant papers visible and overlapping hit areas favor the nearest paper', () => {
+  const scope = scopeGraph(
+    makeGraph(
+      ['a', 'b', 'c'],
+      [
+        ['a', 'b'],
+        ['b', 'c'],
+      ],
     ),
-  ).toBe(1);
-
-  // Small shared overlap -> defaults to ≥2.
+    allPapers,
+  );
+  const layout = computeGraphLayout(
+    scope,
+    null,
+    'local',
+    new Map([
+      ['a', { x: 0, y: 0 }],
+      ['b', { x: 40, y: 0 }],
+      ['c', { x: 2400, y: 0 }],
+    ]),
+  );
+  expect(connectedPaperIds(layout, 'b')).toEqual(new Set(['a', 'b', 'c']));
+  const camera = fitCameraToLayout(layout.nodes, 320, 240);
+  expect(camera.x).toBeGreaterThan(0);
+  expect(camera.x + camera.scale * 2400).toBeLessThan(320);
+  const point = screenToWorld(camera.x + 1, camera.y, camera);
   expect(
-    defaultExternalThreshold(
-      {
-        nodes: [
-          makeProjectNode('p1'),
-          makeProjectNode('p2'),
-          makeProjectNode('p3'),
-          ...Array.from({ length: 10 }, (_, i) =>
-            makeExtNode(`e${i}`, ['p1', 'p2']),
-          ),
-        ],
-        edges: [],
-        similarityEdges: [],
-      },
-      '',
-    ),
-  ).toBe(2);
-
-  // Dense multi-paper graph (>35 at ≥2 and >=5 at ≥3) -> automatically raises default to ≥3.
-  expect(
-    defaultExternalThreshold(
-      {
-        nodes: [
-          makeProjectNode('p1'),
-          makeProjectNode('p2'),
-          makeProjectNode('p3'),
-          makeProjectNode('p4'),
-          ...Array.from({ length: 34 }, (_, i) =>
-            makeExtNode(`e2-${i}`, ['p1', 'p2']),
-          ),
-          ...Array.from({ length: 6 }, (_, i) =>
-            makeExtNode(`e3-${i}`, ['p1', 'p2', 'p3']),
-          ),
-        ],
-        edges: [],
-        similarityEdges: [],
-      },
-      '',
-    ),
-  ).toBe(3);
+    hitTestLayoutNode(layout.nodes, point.x, point.y, camera.scale)?.id,
+  ).toBe('a');
 });

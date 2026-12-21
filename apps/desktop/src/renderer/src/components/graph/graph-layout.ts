@@ -1,6 +1,4 @@
 import type {
-  ExternalGraphNode,
-  ExternalPaperRole,
   VisualCitationEdge,
   VisualCitationGraph,
   VisualCitationNode,
@@ -23,8 +21,6 @@ export type GraphRoleFilter = 'all' | 'prior' | 'derivative';
 
 export interface GraphFilterOptions {
   collectionId: string;
-  /** 0 = in-project only, 1 = cited by >=1, 2 = cited by >=2. */
-  minProjectLinks: number;
   roleFilter: GraphRoleFilter;
   pinnedNodeId?: string | null;
 }
@@ -107,169 +103,120 @@ export function formatShortLabel(node: VisualCitationNode): string {
   return node.year ? `${lead} ${node.year}` : lead;
 }
 
-function scopedProjectIds(
-  graph: VisualCitationGraph,
-  collectionId: string,
-): Set<string> {
-  const ids = new Set<string>();
-  for (const node of graph.nodes) {
-    if (node.kind !== 'project') continue;
-    if (!collectionId || node.collectionIds.includes(collectionId)) {
-      ids.add(node.id);
-    }
-  }
-  return ids;
-}
-
-const DENSE_THRESHOLD_EXTERNAL_LIMIT = 35;
-const MIN_SHARED3_FOR_DEFAULT = 5;
-
-export function defaultExternalThreshold(
-  graph: VisualCitationGraph | null,
-  collectionId: string,
-  roleFilter: GraphRoleFilter = 'all',
-): number {
-  if (!graph) return 1;
-  const scope = scopedProjectIds(graph, collectionId);
-  let papersWithEdges = 0;
-  for (const node of graph.nodes) {
-    if (node.kind !== 'project' || !scope.has(node.id)) continue;
-    if (node.inProjectRefCount > 0 || node.inProjectCitedByCount > 0) {
-      papersWithEdges++;
-    }
-  }
-  if (papersWithEdges < 2) return 1;
-
-  let countAt2 = 0;
-  let countAt3 = 0;
-  for (const node of graph.nodes) {
-    if (node.kind !== 'external') continue;
-    if (!matchesRoleFilter(node.role, roleFilter)) continue;
-    const links = externalScopedLinkCount(node, scope, roleFilter);
-    if (links >= 2) countAt2++;
-    if (links >= 3) countAt3++;
-  }
-  if (countAt2 === 0) return 1;
-  if (
-    countAt2 > DENSE_THRESHOLD_EXTERNAL_LIMIT &&
-    countAt3 >= MIN_SHARED3_FOR_DEFAULT
-  ) {
-    return 3;
-  }
-  return 2;
-}
-
-function externalScopedLinkCount(
-  node: ExternalGraphNode,
-  scope: Set<string>,
-  roleFilter: GraphRoleFilter,
-): number {
-  const connected = new Set<string>();
-  if (roleFilter !== 'derivative') {
-    for (const id of node.citedByProjectIds) {
-      if (scope.has(id)) connected.add(id);
-    }
-  }
-  if (roleFilter !== 'prior') {
-    for (const id of node.citesProjectIds) {
-      if (scope.has(id)) connected.add(id);
-    }
-  }
-  return connected.size;
-}
-
-function matchesRoleFilter(
-  role: ExternalPaperRole,
-  filter: GraphRoleFilter,
-): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'prior') return role === 'prior' || role === 'both';
-  return role === 'derivative' || role === 'both';
-}
-
-function matchesExternalFilter(
-  node: ExternalGraphNode,
-  options: GraphFilterOptions,
-  links: number,
-): boolean {
-  return (
-    options.minProjectLinks > 0 &&
-    matchesRoleFilter(node.role, options.roleFilter) &&
-    links >= options.minProjectLinks
-  );
-}
-
-export function getPinnedNodeId(
-  graph: VisualCitationGraph | null,
-  options: GraphFilterOptions,
-  selectedId: string | null,
-): string | null {
-  if (!graph || !selectedId) return null;
-  const node = graph.nodes.find(({ id }) => id === selectedId);
-  if (!node) return null;
-  if (node.kind === 'project') {
-    return options.collectionId &&
-      !node.collectionIds.includes(options.collectionId)
-      ? node.id
-      : null;
-  }
-  const scope = scopedProjectIds(graph, options.collectionId);
-  const links = externalScopedLinkCount(node, scope, options.roleFilter);
-  return matchesExternalFilter(node, options, links) ? null : node.id;
-}
-
-export function filterVisualGraph(
+// Keep the complete filtered graph available for search and citation traversal.
+// Only the overview needs to fit on the canvas.
+export function scopeGraph(
   graph: VisualCitationGraph,
   options: GraphFilterOptions,
-): {
-  nodes: VisualCitationNode[];
-  edges: VisualCitationEdge[];
-  similarityEdges: VisualSimilarityEdge[];
-  scopedDegreeById: Map<string, number>;
-} {
-  const scope = scopedProjectIds(graph, options.collectionId);
-  const visibleNodes: VisualCitationNode[] = [];
-  const visibleIds = new Set<string>();
-  const scopedDegreeById = new Map<string, number>();
-
+) {
+  const projects = new Set<string>();
+  const external = new Set<string>();
   for (const node of graph.nodes) {
-    if (node.kind === 'project') {
-      if (!scope.has(node.id) && node.id !== options.pinnedNodeId) continue;
-      visibleNodes.push(node);
-      visibleIds.add(node.id);
-      continue;
-    }
-    const links = externalScopedLinkCount(node, scope, options.roleFilter);
-    if (
-      node.id === options.pinnedNodeId ||
-      matchesExternalFilter(node, options, links)
+    if (node.kind === 'external') external.add(node.id);
+    else if (
+      !options.collectionId ||
+      node.collectionIds.includes(options.collectionId)
     ) {
-      visibleNodes.push(node);
-      visibleIds.add(node.id);
-      scopedDegreeById.set(node.id, links);
+      projects.add(node.id);
     }
   }
 
-  const edges = graph.edges.filter(
-    (edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to),
-  );
-  for (const edge of edges) {
-    if (scope.has(edge.to)) {
-      scopedDegreeById.set(edge.to, (scopedDegreeById.get(edge.to) ?? 0) + 1);
-    }
-    if (scope.has(edge.from)) {
-      scopedDegreeById.set(
-        edge.from,
-        (scopedDegreeById.get(edge.from) ?? 0) + 1,
+  const links = new Map<string, Set<string>>();
+  const mentions = new Map<string, number>();
+  const edges = graph.edges.filter((edge) => {
+    const { from, to } = edge;
+    if (projects.has(from) && projects.has(to)) return true;
+    if (external.has(from) && external.has(to)) return true;
+    const outgoing = projects.has(from);
+    const project = outgoing ? from : to;
+    const other = outgoing ? to : from;
+    if (!projects.has(project) || !external.has(other)) {
+      // An imported paper can still be selected in a collection it hasn't joined.
+      return (
+        (from === options.pinnedNodeId && projects.has(to)) ||
+        (to === options.pinnedNodeId && projects.has(from))
       );
     }
+    if (options.roleFilter === (outgoing ? 'derivative' : 'prior'))
+      return false;
+    let connected = links.get(other);
+    if (!connected) {
+      connected = new Set();
+      links.set(other, connected);
+    }
+    connected.add(project);
+    mentions.set(other, (mentions.get(other) ?? 0) + edge.localMentionCount);
+    return true;
+  });
+
+  const nodes = graph.nodes.filter(
+    ({ id }) =>
+      projects.has(id) || links.has(id) || id === options.pinnedNodeId,
+  );
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const scopedEdges = edges.filter(
+    ({ from, to }) => nodeById.has(from) && nodeById.has(to),
+  );
+  const scopedDegreeById = new Map<string, number>();
+  for (const [id, connected] of links) scopedDegreeById.set(id, connected.size);
+  for (const { from, to } of scopedEdges) {
+    for (const id of [from, to]) {
+      if (projects.has(id))
+        scopedDegreeById.set(id, (scopedDegreeById.get(id) ?? 0) + 1);
+    }
   }
 
-  const similarityEdges = graph.similarityEdges.filter(
-    (edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target),
-  );
+  const overviewIds = chooseOverview(projects, links, mentions);
+  if (options.pinnedNodeId) overviewIds.add(options.pinnedNodeId);
 
-  return { nodes: visibleNodes, edges, similarityEdges, scopedDegreeById };
+  return {
+    nodes,
+    nodeById,
+    edges: scopedEdges,
+    similarityEdges: graph.similarityEdges,
+    scopedDegreeById,
+    overviewIds,
+  };
+}
+
+function chooseOverview(
+  projects: Set<string>,
+  links: Map<string, Set<string>>,
+  mentions: Map<string, number>,
+) {
+  // Shared works and repeated mentions in PDFs are useful starting points.
+  // Take turns between sources so one long bibliography can't crowd out another.
+  const ranked = Array.from(links, ([id, connected]) => ({
+    id,
+    connected,
+    score:
+      2 * Math.log2(connected.size) + Math.log2(1 + (mentions.get(id) ?? 0)),
+  })).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  const bySource = new Map<string, string[]>();
+  for (const { id, connected } of ranked) {
+    for (const source of connected) {
+      const papers = bySource.get(source);
+      if (papers) papers.push(id);
+      else bySource.set(source, [id]);
+    }
+  }
+  const overviewIds = new Set(projects);
+  const budget = Math.max(
+    bySource.size,
+    Math.ceil(12 * Math.sqrt(bySource.size)),
+  );
+  for (
+    let round = 0;
+    bySource.size && overviewIds.size < projects.size + budget;
+    round++
+  ) {
+    for (const [source, papers] of bySource) {
+      overviewIds.add(papers[round]);
+      if (round + 1 === papers.length) bySource.delete(source);
+      if (overviewIds.size >= projects.size + budget) break;
+    }
+  }
+  return overviewIds;
 }
 
 function nodeRadius(
@@ -281,11 +228,7 @@ function nodeRadius(
   if (sizeMode === 'global' && node.globalCitedByCount !== undefined) {
     return Math.min(24, base + Math.log10(node.globalCitedByCount + 1) * 3.8);
   }
-  const weight =
-    node.kind === 'project'
-      ? node.inProjectCitedByCount + Math.min(4, scopedDegree * 0.35)
-      : scopedDegree;
-  return Math.min(22, base + Math.sqrt(Math.max(0, weight)) * 2.8);
+  return Math.min(22, base + Math.log2(1 + scopedDegree) * 2.2);
 }
 
 interface SimNode extends SimulationNodeDatum {
@@ -303,14 +246,19 @@ interface SimLink extends SimulationLinkDatum<SimNode> {
 }
 
 export function computeGraphLayout(
-  graph: VisualCitationGraph,
-  filter: GraphFilterOptions,
+  scope: ReturnType<typeof scopeGraph>,
+  selectedId: string | null,
   sizeMode: GraphSizeMode,
   previousPositions?: ReadonlyMap<string, { x: number; y: number }>,
 ): GraphLayoutResult {
-  const { nodes, edges, similarityEdges, scopedDegreeById } = filterVisualGraph(
-    graph,
-    filter,
+  const { scopedDegreeById, overviewIds } = scope;
+  const visible = (id: string) => overviewIds.has(id) || id === selectedId;
+  const nodes = scope.nodes.filter(({ id }) => visible(id));
+  const edges = scope.edges.filter(
+    ({ from, to }) => visible(from) && visible(to),
+  );
+  const similarityEdges = scope.similarityEdges.filter(
+    ({ source, target }) => visible(source) && visible(target),
   );
   if (!nodes.length) {
     return { nodes: [], nodeById: new Map(), edges: [], similarityEdges: [] };
@@ -447,6 +395,15 @@ function settleNewNodes(
   simulation.tick(ticks);
 }
 
+export function connectedPaperIds(layout: GraphLayoutResult, id: string) {
+  const connected = new Set([id]);
+  for (const { from, to } of layout.edges) {
+    if (from === id) connected.add(to);
+    if (to === id) connected.add(from);
+  }
+  return connected;
+}
+
 export function fitCameraToLayout(
   nodes: readonly LayoutNode[],
   width: number,
@@ -468,12 +425,9 @@ export function fitCameraToLayout(
   }
   const spanX = Math.max(80, maxX - minX);
   const spanY = Math.max(80, maxY - minY);
-  const availW = Math.max(120, width - padding * 2);
-  const availH = Math.max(120, height - padding * 2);
-  const scale = Math.max(
-    0.25,
-    Math.min(1.35, Math.min(availW / spanX, availH / spanY)),
-  );
+  const availW = Math.max(width / 2, width - padding * 2);
+  const availH = Math.max(height / 2, height - padding * 2);
+  const scale = Math.min(1.35, availW / spanX, availH / spanY);
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   return {
