@@ -184,10 +184,18 @@
           EditorView.updateListener.of((update) => {
             if (!update.docChanged && !update.selectionSet) return;
             const remote = update.transactions.some((tr) => tr.annotation(collabRemoteAnnotation));
-            if (update.docChanged && !remote) project.editNote(id, update.changes);
+            if (update.docChanged && !remote) {
+              try {
+                project.editNote(id, update.changes);
+              } catch (error) {
+                // A rejected edit replaces the replica, remounting the editor with saved text.
+                project.fail(error);
+                return;
+              }
+            }
+            if (cell) return;
             marks = markdownFormattingState(update.state);
             const next = markdownCitationContext(update.state);
-            if (cell) return;
             if (remote) cite = cite && next;
             else cite = update.transactions.some((tr) => tr.isUserEvent('input.complete')) ? null : next;
           }),
@@ -215,7 +223,8 @@
       // The toolbar and open pickers also reduce the visible editing area.
       const observer = new ResizeObserver(() => {
         view.requestMeasure();
-        if (view.hasFocus) view.dispatch({ scrollIntoView: true });
+        if (cell?.hasFocus) cell.dispatch({ scrollIntoView: true });
+        else if (view.hasFocus) view.dispatch({ scrollIntoView: true });
       });
       observer.observe(parent);
       resize();

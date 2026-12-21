@@ -571,7 +571,12 @@ export class Project {
     void this.flush();
   }
   // Capture all deltas synchronously before yielding to a remote frame.
-  private edit(docs: Doc[], apply: () => void, blobIds?: string[]) {
+  private edit(
+    docs: Doc[],
+    apply: () => void,
+    blobIds?: string[],
+    publish?: () => void,
+  ) {
     if (!this.writable || this.closed)
       throw new Error('This project is read only.');
     const alreadySaving = this.saving;
@@ -646,12 +651,35 @@ export class Project {
         this.pendingTails = undefined;
         this.writes.push(() => this.storage.saveLocal(records, ids));
       }
-      if (docs.includes(this.meta)) this.refresh();
-      else if (!alreadySaving) this.changed();
-      void this.flush();
+    } catch (error) {
+      // Only reconstruct on failure. Forking at the pre-edit version preserves
+      // earlier queued changes and removes the rejected ops from the log.
+      for (const [i, doc] of docs.entries()) {
+        // A newly created note hasn't been published and can just be discarded.
+        if (doc instanceof TextCrdtDoc && !this.notes.has(doc.docId)) continue;
+        const before = doc.loro.forkAt(doc.loro.vvToFrontiers(versions[i]));
+        try {
+          const restored =
+            doc instanceof MetaCrdtDoc
+              ? new MetaCrdtDoc()
+              : new TextCrdtDoc(doc.docId);
+          restored.loro.import(before.export({ mode: 'snapshot' }));
+          if (restored instanceof MetaCrdtDoc) this.meta = restored;
+          else this.notes.set(doc.docId, restored);
+          doc.free();
+        } finally {
+          before.free();
+        }
+      }
+      this.fail(error);
+      throw error;
     } finally {
       for (const version of versions) version.free();
     }
+    publish?.();
+    if (docs.includes(this.meta)) this.refresh();
+    else if (!alreadySaving) this.changed();
+    void this.flush();
   }
   private addFile(
     root: 'notes' | 'sources',
@@ -797,20 +825,31 @@ export class Project {
           highlights: from.highlights,
         })
       : `# ${title}\n\n`;
-    this.edit([this.meta, doc], () => {
-      this.addFile('notes', {
-        kind: 'text',
-        name: `${doc.docId}.md`,
-        docId: doc.docId,
-      });
-      doc.markInitialized();
-      doc.text.insert(0, markdown);
-      if (this.activeId) this.release(this.activeId);
-      this.activeId = doc.docId;
-      this.notes.set(doc.docId, doc);
-      this.indexNote(doc.docId, markdown);
-      void this.client?.subscribe(doc.docId);
-    });
+    try {
+      this.edit(
+        [this.meta, doc],
+        () => {
+          this.addFile('notes', {
+            kind: 'text',
+            name: `${doc.docId}.md`,
+            docId: doc.docId,
+          });
+          doc.markInitialized();
+          doc.text.insert(0, markdown);
+        },
+        undefined,
+        () => {
+          if (this.activeId) this.release(this.activeId);
+          this.activeId = doc.docId;
+          this.notes.set(doc.docId, doc);
+          this.indexNote(doc.docId, markdown);
+          void this.client?.subscribe(doc.docId);
+        },
+      );
+    } catch (error) {
+      if (!this.notes.has(doc.docId)) doc.free();
+      throw error;
+    }
     return doc.docId;
   }
   // A failed destination read must leave the note beside the PDF editable.
@@ -851,10 +890,12 @@ export class Project {
     const doc = this.notes.get(id);
     if (!doc) throw new Error('Note unavailable.');
     if (changes.empty) return;
-    this.edit([doc], () => {
-      applyChangesToLoroText(changes, doc.text);
-      this.indexNote(id, doc.text.toString());
-    });
+    this.edit(
+      [doc],
+      () => applyChangesToLoroText(changes, doc.text),
+      undefined,
+      () => this.indexNote(id, doc.text.toString()),
+    );
   }
   highlight(source: SourceItem, h: SourceHighlight, remove = false) {
     if (

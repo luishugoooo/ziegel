@@ -6,6 +6,7 @@ import {
 } from '@ziegel/editor/markdown/syntax';
 import { MetaCrdtDoc, projectMetadata, TextCrdtDoc } from '@ziegel/sync-core';
 import {
+  DEFAULT_MAX_FRAME_BYTES,
   decodeFrame,
   encodeFrame,
   type Frame,
@@ -593,3 +594,46 @@ test('dismissing a pending annotation does not modify or retain its destination'
   expect(p.noteText(target)).toBe('# Destination\n\n');
   p.close();
 });
+
+test('rejected sync frames preserve queued edits, the active note and manifest', async () => {
+  const { device } = memory();
+  const replica = new Project(ref, session, device);
+  const desktop = MetaCrdtDoc.bootstrap(project, []);
+  await replica.storage.saveDocument(ref.id, desktop.docId, {
+    seq: 1,
+    historyGeneration: 'history',
+    snapshot: desktop.exportSnapshot(),
+  });
+  await replica.open();
+  const id = replica.createNote('Original');
+  const append = (value: string) => {
+    const length = replica.noteText(id)?.length ?? 0;
+    replica.editNote(id, ChangeSet.of({ from: length, insert: value }, length));
+  };
+  append('before');
+  const oversized = 'x'.repeat(DEFAULT_MAX_FRAME_BYTES);
+  expect(() => append(oversized)).toThrow('Frame exceeds maximum size');
+  const before = '# Original\n\nbefore';
+  expect(replica.noteText(id)).toBe(before);
+  expect(replica.notes.get(id)?.text.toString()).toBe(before);
+  expect(() => replica.createNote(oversized)).toThrow(
+    'Frame exceeds maximum size',
+  );
+  expect([...replica.notes.keys()]).toEqual([id]);
+  expect(replica.noteEntries.map((entry) => entry.docId)).toEqual([id]);
+  append(' after');
+  replica.collection('Still writable');
+  await until(() => !replica.saving);
+  const text = new TextCrdtDoc(id);
+  const entries = await replica.storage.listOutbox();
+  expect(entries).toHaveLength(5);
+  for (const entry of entries)
+    (entry.docId === id ? text : desktop).import(entry.payload);
+  expect(text.text.toString()).toBe(`${before} after`);
+  expect(replica.noteText(id)).toBe(text.text.toString());
+  expect(replica.projection).toEqual(projectMetadata(desktop));
+  expect(replica.noteEntries).toHaveLength(1);
+  replica.close();
+  text.free();
+  desktop.free();
+}, 30000);

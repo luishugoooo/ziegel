@@ -263,6 +263,27 @@ try {
   assert(box);
   await page.mouse.move(box.x + 80, box.y + 240);
   await page.mouse.down();
+  // Pointerdown precedes the draft canvas binding. The dot must already be visible.
+  assert(
+    await page
+      .locator('.surface')
+      .first()
+      .evaluate((surface) => {
+        const draft = surface.querySelector<HTMLCanvasElement>(
+          'canvas.ink:last-of-type',
+        );
+        if (!draft) return false;
+        const rect = draft.getBoundingClientRect();
+        return !!draft
+          .getContext('2d')
+          ?.getImageData(
+            (80 * draft.width) / rect.width,
+            (240 * draft.height) / rect.height,
+            1,
+            1,
+          ).data[3];
+      }),
+  );
   await page.mouse.move(box.x + 200, box.y + 300, { steps: 10 });
   await page.mouse.up();
   await button('Undo').click();

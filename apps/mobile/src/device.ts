@@ -78,6 +78,20 @@ function blobFile(hash: string, pin: boolean, kind: BlobKind = 'pdf') {
     `${hash}.${kind === 'png' ? 'png' : 'pdf'}`,
   );
 }
+function openBlob(hash: string, kind: BlobKind) {
+  const local = blobFile(hash, true, kind);
+  const cached = blobFile(hash, false, kind);
+  const file = local.exists ? local : cached;
+  try {
+    return file.open(FileMode.ReadOnly);
+  } catch (error) {
+    // Expo's missing-file errors vary by platform. Retry only if the
+    // selected path disappeared and the same blob is now at the other path.
+    const alternate = file === local ? cached : local;
+    if (file.exists || !alternate.exists) throw error;
+    return alternate.open(FileMode.ReadOnly);
+  }
+}
 async function download(project: string, hash: string, kind: BlobKind) {
   const permanent = blobFile(hash, true, kind),
     cache = blobFile(hash, false, kind);
@@ -259,12 +273,11 @@ export const device: Device = {
     }
   },
   async chunk(hash, offset, kind = 'pdf', length = 384 * 1024) {
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error('Invalid read offset');
     if (!Number.isSafeInteger(length) || length < 1 || length > 384 * 1024)
       throw new Error('Invalid read length');
-    const local = blobFile(hash, true, kind);
-    const handle = (local.exists ? local : blobFile(hash, false, kind)).open(
-      FileMode.ReadOnly,
-    );
+    const handle = openBlob(hash, kind);
     try {
       handle.offset = offset;
       return fromByteArray(await handle.readBytes(length));

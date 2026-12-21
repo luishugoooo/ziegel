@@ -156,6 +156,13 @@
     );
     if (mark) select(mark, erase);
   }
+  // The draft canvas mounts after pointerdown. Replay samples collected before binding.
+  $effect(() => {
+    const ctx = draft?.getContext('2d');
+    if (!ctx || !active) return;
+    ctx.clearRect(0, 0, inkWidth, inkHeight);
+    stroke(ctx, active.stroke, color, rotation);
+  });
   function move(e: PointerEvent) {
     const current = active;
     if (!current || current.id !== e.pointerId) return;
@@ -176,8 +183,15 @@
     const current = active;
     if (current?.id !== e.pointerId) return;
     active = null;
-    if (!cancel) appendInkPoint(current.stroke.points, point(e), width, height, true);
-    if (!cancel) draw({ kind: 'pdf', page: n, rects: [], strokes: [current.stroke] });
+    if (cancel) return;
+    appendInkPoint(
+      current.stroke.points,
+      point(e),
+      rotation % 180 ? height : width,
+      rotation % 180 ? width : height,
+      true,
+    );
+    draw({ kind: 'pdf', page: n, rects: [], strokes: [current.stroke] });
   }
 </script>
 

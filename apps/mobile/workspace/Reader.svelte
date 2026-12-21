@@ -243,26 +243,40 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (!pdf) return;
-    let cancelled = false;
-    for (const n of visible)
-      if (!pages.has(n))
-        void pdf
+    const doc = pdf;
+    if (!doc) return;
+    const loading = new Set<number>();
+    let disposed = false;
+    $effect(() => {
+      const shown = visible;
+      const cached = untrack(() => pages);
+      // Page cancels its render and cleans up the proxy on unmount.
+      const next = new Map(cached);
+      for (const n of cached.keys()) if (n !== 1 && !shown.has(n)) next.delete(n);
+      if (next.size !== cached.size) pages = next;
+      for (const n of shown) {
+        if (cached.has(n) || loading.has(n)) continue;
+        loading.add(n);
+        void doc
           .getPage(n)
-          .then((p) => {
-            if (!cancelled) {
-              const viewport = p.getViewport({ scale: 1 });
-              pageRatios = new Map(pageRatios).set(n, viewport.height / viewport.width);
-              const next = new Map(pages);
-              for (const key of next.keys()) if (key !== 1 && !visible.has(key)) next.delete(key);
-              pages = next.set(n, p);
+          .then((page) => {
+            if (disposed) return;
+            if (!visible.has(n)) {
+              page.cleanup();
+              return;
             }
+            const viewport = page.getViewport({ scale: 1 });
+            pageRatios = new Map(pageRatios).set(n, viewport.height / viewport.width);
+            pages = new Map(pages).set(n, page);
           })
-          .catch((e) => {
-            if (!cancelled) failure = String(e);
-          });
+          .catch((error) => {
+            if (!disposed && visible.has(n)) failure = String(error);
+          })
+          .finally(() => loading.delete(n));
+      }
+    });
     return () => {
-      cancelled = true;
+      disposed = true;
     };
   });
   $effect(() => {
