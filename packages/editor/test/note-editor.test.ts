@@ -116,6 +116,23 @@ it.each(['`code`', '$x$', '[link](url)'])(
   },
 );
 
+it.each([
+  { label: 'start-aligned', doc: '`foo bar`', from: 0, to: 4 },
+  { label: 'end-aligned', doc: '`foo bar`', from: 5, to: 9 },
+  { label: 'middle', doc: '`foo bar`', from: 2, to: 4 },
+  { label: 'crossing into', doc: 'hi `foo bar`', from: 0, to: 7 },
+  { label: 'crossing out of', doc: '`foo bar` hi', from: 5, to: 12 },
+])(
+  'does not wrap a $label partial inline code selection',
+  ({ doc, from, to }) => {
+    for (const open of ['(', '*'] as const) {
+      expect(typeNote(open, doc, from, to).doc).toBe(
+        doc.slice(0, from) + open + doc.slice(to),
+      );
+    }
+  },
+);
+
 const sampleSources: SourceItem[] = [
   {
     id: 'src-1',

@@ -87,26 +87,33 @@ export function inLiteralMarkdown(
   side: 1 | -1 = 1,
   selectionEnd?: number,
 ) {
-  for (
-    let node = tree.resolveInner(position, side);
-    node.parent;
-    node = node.parent
-  ) {
-    if (
-      selectionEnd !== undefined &&
-      node.name !== 'FencedCode' &&
-      node.name !== 'CodeBlock' &&
-      (node.from >= position || node.to <= selectionEnd)
-    )
-      continue;
-    if (
-      literalContainers.test(node.name) ||
-      node.name === inlineMathNode ||
-      node.name === displayMathNode
-    )
-      return true;
-  }
-  return false;
+  const check = (pos: number, bias: 1 | -1) => {
+    for (
+      let node = tree.resolveInner(pos, bias);
+      node.parent;
+      node = node.parent
+    ) {
+      if (
+        selectionEnd !== undefined &&
+        node.name !== 'FencedCode' &&
+        node.name !== 'CodeBlock' &&
+        node.from >= position &&
+        node.to <= selectionEnd
+      )
+        continue;
+      if (
+        literalContainers.test(node.name) ||
+        node.name === inlineMathNode ||
+        node.name === displayMathNode
+      )
+        return true;
+    }
+    return false;
+  };
+  return (
+    check(position, side) ||
+    (selectionEnd !== undefined && check(selectionEnd, -1))
+  );
 }
 
 function isEscaped(text: string, position: number) {
