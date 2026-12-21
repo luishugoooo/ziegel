@@ -1,4 +1,5 @@
-import { scanHighlightEmbeds } from '@ziegel/shared';
+import { type SourceItem, scanHighlightEmbeds } from '@ziegel/shared';
+import { formatApaAuthors, formatApaCitation } from '../citations/apa-format';
 import { findMarkdownCitations } from '../citations/markdown-citations';
 import { pageLinks as markdownPageLinks } from '../markdown/note-markdown';
 import {
@@ -9,8 +10,12 @@ import {
 import {
   countWordsInText,
   extractTypstProseSpans,
+  extractTypstWordStructure,
   spansOutside,
   type TextSpan,
+  type TypstCitationRef,
+  type TypstFileAnalysis,
+  type TypstWordStructure,
 } from '../typst/syntax/typst-analysis';
 
 export {
@@ -18,24 +23,49 @@ export {
   countWordsInText,
   extractTypstIncludes,
   extractTypstProseSpans,
+  extractTypstWordStructure,
   type TextSpan,
+  type TypstCitationForm,
+  type TypstCitationRef,
+  type TypstCitationSpan,
   type TypstFileAnalysis,
+  type TypstWordStructure,
 } from '../typst/syntax/typst-analysis';
 
 type Range = [number, number];
 
 export type ProseMode = 'typst' | 'markdown';
 
-export interface FileWordCount {
-  path: string;
+export type CitationSourceInfo = Pick<
+  SourceItem,
+  'citekey' | 'authors' | 'year' | 'title'
+>;
+
+export interface WordCountBreakdown {
+  /** Conservative body-text word count. */
   words: number;
+  /** Estimated rendered words contributed by citations. */
+  citationWords: number;
+  /** Number of resolved citation instances. */
+  citationCount: number;
+  /** Words in non-body elements (headings, captions, footnotes, tables, titles, headers/footers). */
+  otherWords: number;
+  /** Combined total (`words + citationWords + otherWords`). */
+  totalWords: number;
 }
 
-export interface WordStats {
-  words: number;
+export interface FileWordCount extends WordCountBreakdown {
+  path: string;
+}
+
+export interface WordStats extends WordCountBreakdown {
+  /** Conservative body-text word count of the active file. */
   fileWords: number;
   files: FileWordCount[];
+  /** Conservative body-text word count of the active selection. */
   selectedWords?: number;
+  /** Breakdown of the active selection when text is selected. */
+  selection?: WordCountBreakdown;
 }
 
 const MARKDOWN_NON_PROSE = new Set([
@@ -53,6 +83,9 @@ const MARKDOWN_NON_PROSE = new Set([
   'CommentBlock',
   'LinkReference',
 ]);
+
+const CROSS_REF_PREFIX_RE =
+  /^(?:sec|subsec|fig|tbl|tab|eq|eqn|lst|alg|ch|chap|app|fn|def|thm|lem|prop|cor|rem|ex|part|item|line)[-_:.]/i;
 
 export function extractMarkdownProseSpans(doc: string): TextSpan[] {
   const excluded: Range[] = [];
@@ -150,65 +183,193 @@ export function resolveTypstDocumentGraph(
   return { root, files };
 }
 
-const MAX_TYPST_SPAN_CACHE = 4;
-const typstProseSpanCache = new Map<string, TextSpan[]>();
+function isResolvedTypstCitation(
+  ref: TypstCitationRef,
+  sourcesByCitekey?: ReadonlyMap<string, CitationSourceInfo>,
+  documentLabels?: ReadonlySet<string>,
+): boolean {
+  if (ref.kind === 'cite') return true;
+  if (documentLabels?.has(ref.key)) return false;
+  if (sourcesByCitekey?.has(ref.key)) return true;
+  if (CROSS_REF_PREFIX_RE.test(ref.key)) return false;
+  return true;
+}
 
-function cachedTypstProseSpans(doc: string): TextSpan[] {
-  const cached = typstProseSpanCache.get(doc);
+export function estimateTypstCitationWords(
+  ref: TypstCitationRef,
+  source?: CitationSourceInfo,
+): number {
+  const form = ref.form ?? 'normal';
+  let baseWords: number;
+  if (source) {
+    if (form === 'year') {
+      baseWords = 1;
+    } else if (form === 'author') {
+      baseWords = countWordsInText(formatApaAuthors(source, 'intext'));
+    } else if (form === 'prose') {
+      baseWords = countWordsInText(formatApaCitation(source, 'intext'));
+    } else if (form === 'full') {
+      const citationText = formatApaCitation(source, 'parenthetical');
+      const titleWords = source.title ? countWordsInText(source.title) : 0;
+      baseWords = countWordsInText(citationText) + titleWords;
+    } else {
+      baseWords = countWordsInText(formatApaCitation(source, 'parenthetical'));
+    }
+  } else {
+    baseWords = form === 'author' || form === 'year' ? 1 : 2;
+  }
+  return baseWords + ref.supplementWords;
+}
+
+export function summarizeTypstFileWords(
+  path: string,
+  analysis: Pick<TypstFileAnalysis, 'words' | 'otherWords' | 'citations'>,
+  sourcesByCitekey?: ReadonlyMap<string, CitationSourceInfo>,
+  documentLabels?: ReadonlySet<string>,
+): FileWordCount {
+  let citationWords = 0;
+  let citationCount = 0;
+  for (const ref of analysis.citations) {
+    if (!isResolvedTypstCitation(ref, sourcesByCitekey, documentLabels)) {
+      continue;
+    }
+    citationCount++;
+    citationWords += estimateTypstCitationWords(
+      ref,
+      sourcesByCitekey?.get(ref.key),
+    );
+  }
+  const words = analysis.words;
+  const otherWords = analysis.otherWords;
+  return {
+    path,
+    words,
+    citationWords,
+    citationCount,
+    otherWords,
+    totalWords: words + citationWords + otherWords,
+  };
+}
+
+const MAX_TYPST_STRUCTURE_CACHE = 4;
+const typstStructureCache = new Map<string, TypstWordStructure>();
+
+function cachedTypstWordStructure(doc: string): TypstWordStructure {
+  const cached = typstStructureCache.get(doc);
   if (cached) {
-    typstProseSpanCache.delete(doc);
-    typstProseSpanCache.set(doc, cached);
+    typstStructureCache.delete(doc);
+    typstStructureCache.set(doc, cached);
     return cached;
   }
-  const spans = extractTypstProseSpans(doc);
-  typstProseSpanCache.set(doc, spans);
-  if (typstProseSpanCache.size > MAX_TYPST_SPAN_CACHE) {
-    const oldest = typstProseSpanCache.keys().next();
-    if (!oldest.done) typstProseSpanCache.delete(oldest.value);
+  const structure = extractTypstWordStructure(doc);
+  typstStructureCache.set(doc, structure);
+  if (typstStructureCache.size > MAX_TYPST_STRUCTURE_CACHE) {
+    const oldest = typstStructureCache.keys().next();
+    if (!oldest.done) typstStructureCache.delete(oldest.value);
   }
-  return spans;
+  return structure;
+}
+
+function countWordsInSelectedSpans(
+  spans: readonly TextSpan[],
+  selection: { from: number; to: number },
+): number {
+  let words = 0;
+  for (const span of spans) {
+    if (span.to <= selection.from) continue;
+    if (span.from >= selection.to) break;
+    const from = Math.max(span.from, selection.from);
+    const to = Math.min(span.to, selection.to);
+    if (to > from) {
+      const startOffset = from - span.from;
+      const endOffset = to - span.from;
+      words += countWordsInText(span.text.slice(startOffset, endOffset));
+    }
+  }
+  return words;
+}
+
+export function countTypstSelectionWords(
+  doc: string,
+  selection: { from: number; to: number },
+  sourcesByCitekey?: ReadonlyMap<string, CitationSourceInfo>,
+  documentLabels?: ReadonlySet<string>,
+): WordCountBreakdown {
+  if (selection.to <= selection.from) {
+    return {
+      words: 0,
+      citationWords: 0,
+      citationCount: 0,
+      otherWords: 0,
+      totalWords: 0,
+    };
+  }
+  const structure = cachedTypstWordStructure(doc);
+  const labels = documentLabels ?? new Set(structure.labels);
+  const words = countWordsInSelectedSpans(structure.bodySpans, selection);
+  const otherWords = countWordsInSelectedSpans(structure.otherSpans, selection);
+  let citationWords = 0;
+  let citationCount = 0;
+  for (const ref of structure.citations) {
+    if (ref.to <= selection.from) continue;
+    if (ref.from >= selection.to) break;
+    if (!isResolvedTypstCitation(ref, sourcesByCitekey, labels)) continue;
+    citationCount++;
+    citationWords += estimateTypstCitationWords(
+      ref,
+      sourcesByCitekey?.get(ref.key),
+    );
+  }
+  return {
+    words,
+    citationWords,
+    citationCount,
+    otherWords,
+    totalWords: words + citationWords + otherWords,
+  };
 }
 
 export function countTypstSelectedWords(
   doc: string,
   selection: { from: number; to: number },
 ): number {
-  if (selection.to <= selection.from) return 0;
-  let selectedWords = 0;
-  for (const span of cachedTypstProseSpans(doc)) {
-    if (span.to <= selection.from) continue;
-    if (span.from >= selection.to) break;
-    const from = Math.max(span.from, selection.from);
-    const to = Math.min(span.to, selection.to);
-    if (to > from) {
-      selectedWords += countWordsInText(doc.slice(from, to));
-    }
-  }
-  return selectedWords;
+  return countTypstSelectionWords(doc, selection).words;
 }
 
 export function computeTypstWordStats(
   filePath: string,
-  fileWords: number,
+  fileBreakdown: WordCountBreakdown,
   files: readonly FileWordCount[],
-  selectedWords?: number,
+  selection?: WordCountBreakdown,
 ): WordStats {
   const entries = files.length
     ? [...files]
-    : [{ path: filePath, words: fileWords }];
+    : [{ path: filePath, ...fileBreakdown }];
   let words = 0;
-  for (const entry of entries) words += entry.words;
+  let citationWords = 0;
+  let citationCount = 0;
+  let otherWords = 0;
+  for (const entry of entries) {
+    words += entry.words;
+    citationWords += entry.citationWords;
+    citationCount += entry.citationCount;
+    otherWords += entry.otherWords;
+  }
   return {
     words,
-    fileWords,
+    citationWords,
+    citationCount,
+    otherWords,
+    totalWords: words + citationWords + otherWords,
+    fileWords: fileBreakdown.words,
     files: entries,
-    ...(selectedWords !== undefined ? { selectedWords } : {}),
+    ...(selection ? { selectedWords: selection.words, selection } : {}),
   };
 }
 
 const numberFormat = new Intl.NumberFormat();
 
-function displayTypstPath(path: string): string {
+export function displayTypstPath(path: string): string {
   return path.startsWith('typst/') ? path.slice('typst/'.length) : path;
 }
 
@@ -221,20 +382,36 @@ export function formatWordCountLabel(stats: WordStats): string {
 }
 
 export function formatWordCountTooltip(stats: WordStats): string {
-  const total = `${numberFormat.format(stats.words)} ${stats.words === 1 ? 'word' : 'words'}`;
+  const body = `${numberFormat.format(stats.words)} ${stats.words === 1 ? 'word' : 'words'}`;
   const prefix =
     stats.selectedWords !== undefined
       ? `${numberFormat.format(stats.selectedWords)} selected · `
       : '';
-  if (stats.files.length <= 1) {
-    return `${prefix}${total}`;
-  }
-  const header = `${prefix}${total} (${stats.files.length} files)`;
-  const breakdown = stats.files
-    .map(
-      (entry) =>
+  const header =
+    stats.files.length > 1
+      ? `${prefix}${body} (${stats.files.length} files)`
+      : `${prefix}${body}`;
+  const citationLine =
+    stats.citationCount > 0
+      ? `Citations (${numberFormat.format(stats.citationCount)}): ~${numberFormat.format(stats.citationWords)}`
+      : 'Citations: 0';
+  const totalLine =
+    stats.citationWords > 0
+      ? `Total: ~${numberFormat.format(stats.totalWords)}`
+      : `Total: ${numberFormat.format(stats.totalWords)}`;
+  const lines = [
+    header,
+    `Body text: ${numberFormat.format(stats.words)}`,
+    citationLine,
+    `Other: ${numberFormat.format(stats.otherWords)}`,
+    totalLine,
+  ];
+  if (stats.files.length > 1) {
+    for (const entry of stats.files) {
+      lines.push(
         `${displayTypstPath(entry.path)}: ${numberFormat.format(entry.words)}`,
-    )
-    .join('\n');
-  return `${header}\n${breakdown}`;
+      );
+    }
+  }
+  return lines.join('\n');
 }

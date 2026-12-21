@@ -24,11 +24,10 @@
   import {
     buildAcademicAllowlist,
     computeTypstWordStats,
-    countTypstSelectedWords,
-    formatWordCountLabel,
-    formatWordCountTooltip,
+    countTypstSelectionWords,
     resolveTypstDocumentGraph,
     setWritingContext,
+    summarizeTypstFileWords,
     writingExtensions,
   } from '@ziegel/editor/writing';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
@@ -50,6 +49,7 @@
   } from '@ziegel/editor/citations';
   import CiteFromNote from '../citations/CiteFromNote.svelte';
   import TypstToolbar from './TypstToolbar.svelte';
+  import TypstWordCount from './TypstWordCount.svelte';
   import {
     applyTypstCitationChoice,
     citationContext,
@@ -542,6 +542,10 @@
     });
   });
 
+  let sourcesByCitekey = $derived(
+    new Map(sources.map((source) => [source.citekey, source])),
+  );
+
   let documentGraph = $derived.by(() => {
     void liveTypstVersion;
     const projectKey = workbench.project.projectKey;
@@ -565,29 +569,59 @@
     const includesByPath = new Map<string, readonly string[]>();
     for (const [p, entry] of analyses) includesByPath.set(p, entry.includes);
     const { root, files } = resolveTypstDocumentGraph(filePath, includesByPath);
-    const fileCounts = files.map((p) => ({
-      path: p,
-      words: analyses.get(p)?.words ?? 0,
-    }));
+    const documentLabels = new Set<string>();
+    for (const p of files) {
+      for (const label of analyses.get(p)?.labels ?? []) {
+        documentLabels.add(label);
+      }
+    }
+    const emptyAnalysis: Pick<
+      TypstFileAnalysis,
+      'words' | 'otherWords' | 'citations'
+    > = {
+      words: 0,
+      otherWords: 0,
+      citations: [],
+    };
+    const fileCounts = files.map((p) =>
+      summarizeTypstFileWords(
+        p,
+        analyses.get(p) ?? emptyAnalysis,
+        sourcesByCitekey,
+        documentLabels,
+      ),
+    );
+    const fileBreakdown = summarizeTypstFileWords(
+      filePath,
+      currentAnalysis,
+      sourcesByCitekey,
+      documentLabels,
+    );
     const language =
       currentAnalysis.language ??
       (root !== filePath ? analyses.get(root)?.language : undefined);
     return {
-      fileWords: currentAnalysis.words,
+      fileBreakdown,
       files: fileCounts,
+      labels: documentLabels,
       language,
     };
   });
 
   let wordStats = $derived.by(() => {
-    const selectedWords = selectionRange
-      ? countTypstSelectedWords(liveDoc, selectionRange)
+    const selection = selectionRange
+      ? countTypstSelectionWords(
+          liveDoc,
+          selectionRange,
+          sourcesByCitekey,
+          documentGraph.labels,
+        )
       : undefined;
     return computeTypstWordStats(
       filePath,
-      documentGraph.fileWords,
+      documentGraph.fileBreakdown,
       documentGraph.files,
-      selectedWords,
+      selection,
     );
   });
 
@@ -858,7 +892,7 @@
     {/if}
     <div class="flex shrink-0 items-center gap-3">
       {#if ready}
-        <span title={formatWordCountTooltip(wordStats)}>{formatWordCountLabel(wordStats)}</span>
+        <TypstWordCount stats={wordStats} activeFilePath={filePath} />
       {/if}
       <span>Ln {line}, Col {column}</span>
     </div>

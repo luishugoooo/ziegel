@@ -232,8 +232,24 @@ export interface NoteSummary {
   highlightIds?: string[];
 }
 
+export type TypstCitationForm = 'normal' | 'prose' | 'author' | 'year' | 'full';
+
+export interface TypstCitationRef {
+  key: string;
+  kind: 'at' | 'cite';
+  form?: TypstCitationForm;
+  supplementWords: number;
+}
+
 export interface TypstFileSummary {
+  /** Conservative body-text word count. */
   words: number;
+  /** Words in non-body elements (headings, captions, footnotes, tables, titles, headers/footers). */
+  otherWords: number;
+  /** Citation/reference candidates for resolution against project sources and document labels. */
+  citations: TypstCitationRef[];
+  /** Markup `<label>` definitions in this file (distinguishes internal cross-references from citations). */
+  labels: string[];
   includes: string[];
   language?: string;
   /** Relative to the project root. */

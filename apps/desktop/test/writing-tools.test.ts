@@ -9,6 +9,7 @@ import {
   buildAcademicAllowlist,
   computeTypstWordStats,
   countTypstSelectedWords,
+  countTypstSelectionWords,
   countWordsInText,
   extractMarkdownProseSpans,
   extractTypstIncludes,
@@ -18,6 +19,7 @@ import {
   resolveTypstDocumentGraph,
   type SpellcheckBackend,
   setWritingContext,
+  summarizeTypstFileWords,
   writingExtensions,
 } from '@ziegel/editor/writing';
 import { SettingsStore } from '../src/main/settings-store';
@@ -187,22 +189,33 @@ describe('prose extraction and Typst multi-file word count', () => {
       files: ['typst/unrelated.typ'],
     });
 
-    const perFile = fromMain.files.map((path) => ({
-      path,
-      words: analyzeTypstFile(path, files.get(path) ?? '').words,
-    }));
-    const stats = computeTypstWordStats(
-      'typst/main.typ',
-      perFile[0].words,
-      perFile,
+    const analyses = new Map(
+      fromMain.files.map((path) => [
+        path,
+        analyzeTypstFile(path, files.get(path) ?? ''),
+      ]),
     );
-    expect(stats.fileWords).toBe(5); // Math ignored Title Two words
-    expect(stats.words).toBe(14); // 5 + 4 + 2 + 3
-    expect(formatWordCountLabel(stats)).toBe('14 words');
+    const perFile = fromMain.files.map((path) =>
+      summarizeTypstFileWords(
+        path,
+        analyses.get(path) ?? { words: 0, otherWords: 0, citations: [] },
+      ),
+    );
+    const stats = computeTypstWordStats('typst/main.typ', perFile[0], perFile);
+    expect(stats.fileWords).toBe(4); // Math ignored Two words (Title is in other)
+    expect(stats.words).toBe(12); // 4 + 3 + 2 + 3
+    expect(stats.otherWords).toBe(2); // Title + Intro
+    expect(stats.citationWords).toBe(0);
+    expect(stats.totalWords).toBe(14);
+    expect(formatWordCountLabel(stats)).toBe('12 words');
     const tooltip = formatWordCountTooltip(stats);
-    expect(tooltip).toContain('14 words (4 files)');
-    expect(tooltip).toContain('main.typ: 5');
-    expect(tooltip).toContain('chapters/intro.typ: 4');
+    expect(tooltip).toContain('12 words (4 files)');
+    expect(tooltip).toContain('Body text: 12');
+    expect(tooltip).toContain('Citations: 0');
+    expect(tooltip).toContain('Other: 2');
+    expect(tooltip).toContain('Total: 14');
+    expect(tooltip).toContain('main.typ: 4');
+    expect(tooltip).toContain('chapters/intro.typ: 3');
     expect(tooltip).toContain('chapters/nested.typ: 2');
     expect(tooltip).toContain('chapters/methods.typ: 3');
 
@@ -212,18 +225,177 @@ describe('prose extraction and Typst multi-file word count', () => {
     expect(countWordsInText('日本語のテスト')).toBeGreaterThanOrEqual(2);
     const selStart = mainDoc.indexOf('Two');
     const selEnd = mainDoc.indexOf('words') + 'words'.length;
-    const selWords = countTypstSelectedWords(mainDoc, {
+    const selBreakdown = countTypstSelectionWords(mainDoc, {
       from: selStart,
       to: selEnd,
     });
+    expect(
+      countTypstSelectedWords(mainDoc, { from: selStart, to: selEnd }),
+    ).toBe(2);
     const withSel = computeTypstWordStats(
       'typst/main.typ',
-      perFile[0].words,
+      perFile[0],
       perFile,
-      selWords,
+      selBreakdown,
     );
-    expect(formatWordCountLabel(withSel)).toBe('2 / 14 words');
-    expect(formatWordCountTooltip(withSel)).toContain('2 selected · 14 words');
+    expect(formatWordCountLabel(withSel)).toBe('2 / 12 words');
+    expect(formatWordCountTooltip(withSel)).toContain('2 selected · 12 words');
+  });
+
+  test('breaks down Typst body text, estimated citations, and other elements conservatively', () => {
+    const sources = [
+      makeSource('s-1', {
+        citekey: 'habermas1981',
+        type: 'book',
+        title: 'Theory of Communicative Action',
+        authors: [{ kind: 'person', first: 'Jürgen', last: 'Habermas' }],
+        year: '1981',
+      }),
+      makeSource('s-2', {
+        citekey: 'hl1971',
+        type: 'book',
+        title: 'Theorie der Gesellschaft',
+        authors: [
+          { kind: 'person', first: 'Jürgen', last: 'Habermas' },
+          { kind: 'person', first: 'Niklas', last: 'Luhmann' },
+        ],
+        year: '1971',
+      }),
+      makeSource('s-3', {
+        citekey: 'smith2020',
+        type: 'article',
+        title: 'Multi-Author Paper',
+        authors: [
+          { kind: 'person', first: 'Alice', last: 'Smith' },
+          { kind: 'person', first: 'Bob', last: 'Jones' },
+          { kind: 'person', first: 'Carol', last: 'Brown' },
+        ],
+        year: '2020',
+      }),
+    ];
+    const sourcesByCitekey = new Map(sources.map((s) => [s.citekey, s]));
+
+    const doc = [
+      '#set page(paper: "a4", header: align(right)[Running Header], footer: "Draft Footer")',
+      '#set heading(numbering: "1.1", supplement: [Ch.])',
+      '#show heading: it => [Chapter #it.body]',
+      '#show: project.with(title: [Paper Title], abstract: [Abstract body.])',
+      '= Introduction <sec-intro>',
+      '#heading(level: 2)[Second Heading]',
+      'Pure body text citing @habermas1981[p. 42] and #cite(<hl1971>, form: "prose").',
+      'See @sec-intro, @fig-1, and #ref(<sec-intro>, supplement: [Sec.]) plus @smith2020 and @unknown2024[p. 5].',
+      '#quote(attribution: [Max Weber])[Quoted body sentence.]',
+      '#quote(attribution: <habermas1981>)[Second quote.]',
+      '#footnote[Footnote prose with @habermas1981 and item 1) inside.]',
+      '#figure(caption: [Caption text with 1) parens])[',
+      '  #table(columns: 2, [Col A], "Col B", [Cell one], "Cell two")',
+      ']',
+      '#outline(title: [Table of Contents])',
+      '#bibliography("references.bib")',
+      '#raw("ignored raw words")',
+    ].join('\n');
+
+    const analysis = analyzeTypstFile('typst/main.typ', doc);
+    const documentLabels = new Set(analysis.labels);
+    expect(documentLabels.has('sec-intro')).toBe(true);
+
+    const fileCount = summarizeTypstFileWords(
+      'typst/main.typ',
+      analysis,
+      sourcesByCitekey,
+      documentLabels,
+    );
+
+    // Body text:
+    // - abstract: "Abstract body" (2)
+    // - "Pure body text citing and" (5)
+    // - "See and plus and" (4)
+    // - quote 1 body: "Quoted body sentence" (3)
+    // - quote 2 body: "Second quote" (2)
+    // Total body = 16
+    expect(fileCount.words).toBe(16);
+
+    // Citations (6 resolved; @sec-intro, @fig-1, #ref excluded):
+    // 1. @habermas1981[p. 42] -> "(Habermas, 1981)" (2) + "p. 42" (2) = 4
+    // 2. #cite(<hl1971>, form: "prose") -> "Habermas and Luhmann (1971)" = 4
+    // 3. @smith2020 -> "(Smith et al., 2020)" = 4
+    // 4. @unknown2024[p. 5] -> fallback (2) + "p. 5" (2) = 4
+    // 5. #quote(attribution: <habermas1981>) -> "(Habermas, 1981)" = 2
+    // 6. @habermas1981 inside footnote -> "(Habermas, 1981)" = 2
+    // Total citationWords = 20, citationCount = 6
+    expect(fileCount.citationCount).toBe(6);
+    expect(fileCount.citationWords).toBe(20);
+
+    // Other:
+    // - header: "Running Header" (2)
+    // - footer: "Draft Footer" (2)
+    // - template title: "Paper Title" (2)
+    // - "= Introduction": "Introduction" (1)
+    // - "#heading(level: 2)[Second Heading]": "Second Heading" (2)
+    // - quote attribution: "Max Weber" (2)
+    // - footnote: "Footnote prose with and item 1 inside" (7)
+    // - figure caption: "Caption text with 1 parens" (5)
+    // - table: "Col A" (2) + "Col B" (2) + "Cell one" (2) + "Cell two" (2) = 8
+    // - outline title: "Table of Contents" (3)
+    // Total other = 34
+    expect(fileCount.otherWords).toBe(34);
+    expect(fileCount.totalWords).toBe(16 + 20 + 34);
+
+    const stats = computeTypstWordStats('typst/main.typ', fileCount, [
+      fileCount,
+    ]);
+    // Default label is always conservative body text only.
+    expect(formatWordCountLabel(stats)).toBe('16 words');
+    const tooltip = formatWordCountTooltip(stats);
+    expect(tooltip).toContain('Body text: 16');
+    expect(tooltip).toContain('Citations (6): ~20');
+    expect(tooltip).toContain('Other: 34');
+    expect(tooltip).toContain('Total: ~70');
+
+    // Selection spanning a heading, body text, and a citation breaks down cleanly.
+    const selFrom = doc.indexOf('= Introduction');
+    const selTo = doc.indexOf('form: "prose").') + 'form: "prose").'.length;
+    const sel = countTypstSelectionWords(
+      doc,
+      { from: selFrom, to: selTo },
+      sourcesByCitekey,
+      documentLabels,
+    );
+    expect(sel.words).toBe(5);
+    expect(sel.citationCount).toBe(2);
+    expect(sel.citationWords).toBe(8);
+    expect(sel.otherWords).toBe(3); // Introduction + Second Heading
+    expect(sel.totalWords).toBe(16);
+  });
+
+  test('distinguishes cross-file <label> definitions from citations across included files', () => {
+    const main = 'See @custom-anchor and @habermas1981.\n#include "ch.typ"';
+    const ch = '= Chapter <custom-anchor>\nBody text.';
+    const mainAnalysis = analyzeTypstFile('typst/main.typ', main);
+    const chAnalysis = analyzeTypstFile('typst/ch.typ', ch);
+    const labels = new Set([...mainAnalysis.labels, ...chAnalysis.labels]);
+    const sourcesByCitekey = new Map([
+      [
+        'habermas1981',
+        makeSource('s-1', {
+          citekey: 'habermas1981',
+          type: 'book',
+          title: 'Book',
+          authors: [{ kind: 'person', first: 'Jürgen', last: 'Habermas' }],
+          year: '1981',
+        }),
+      ],
+    ]);
+
+    const mainSummary = summarizeTypstFileWords(
+      'typst/main.typ',
+      mainAnalysis,
+      sourcesByCitekey,
+      labels,
+    );
+    expect(mainSummary.words).toBe(2); // See and
+    expect(mainSummary.citationCount).toBe(1); // only @habermas1981, not @custom-anchor
+    expect(mainSummary.citationWords).toBe(2);
   });
 });
 
