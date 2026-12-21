@@ -293,6 +293,12 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         attachmentDocs && typeof attachmentDocs === 'object'
           ? Object.entries(attachmentDocs)
           : [];
+      // Older v1 writers only set attachmentDocId, even alongside newer entries.
+      if (
+        typeof attachmentDocId === 'string' &&
+        !docs.some(([id]) => id === attachmentDocId)
+      )
+        docs.push([attachmentDocId, {}]);
       // Promote the same remaining file on every replica if the primary was removed concurrently.
       docs.sort(([a], [b]) =>
         a === attachmentDocId

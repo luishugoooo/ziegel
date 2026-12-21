@@ -798,6 +798,9 @@ test('registers a snapshot blob before publishing its source and removes the las
   await manager.detachAttachment(source.id);
   const shared = projectMetadata(active().meta);
   expect(
+    shared.project.sources.find(({ id }) => id === source.id)?.attachment,
+  ).toBeUndefined();
+  expect(
     shared.project.sources.find(({ id }) => id === secondId)?.attachment,
   ).toEqual(attachment);
   expect(shared.entries.some(({ docId }) => docId === entry.docId)).toBe(true);

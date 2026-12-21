@@ -207,11 +207,13 @@ export class MetaCrdtDoc extends SyncDocument {
     docId: string,
     file?: Pick<SourceAttachment, 'name' | 'pageLabels'>,
   ) {
-    const files = this.sources
-      .ensureMergeableMap(id)
-      .ensureMergeableMap('attachmentDocs');
-    if (!file) files.delete(docId);
-    else
+    const source = this.sources.ensureMergeableMap(id);
+    const files = source.ensureMergeableMap('attachmentDocs');
+    if (!file) {
+      files.delete(docId);
+      if (source.get('attachmentDocId') === docId)
+        source.delete('attachmentDocId');
+    } else
       files.set(docId, {
         ...(file.name && { name: file.name }),
         ...(file.pageLabels && { pageLabels: file.pageLabels }),

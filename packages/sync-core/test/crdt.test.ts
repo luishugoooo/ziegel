@@ -476,6 +476,55 @@ test('quarantines non-LoroMap source entries instead of projecting plain values'
   });
 });
 
+test('v1 primary pointers survive snapshots with absent, empty or partial attachment maps', () => {
+  const primary = {
+    kind: 'pdf' as const,
+    path: 'sources/main.pdf',
+    sha256: 'a'.repeat(64),
+  };
+  const extra = {
+    kind: 'pdf' as const,
+    path: 'sources/extra.pdf',
+    sha256: 'b'.repeat(64),
+  };
+  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
+    { path: 'sources', kind: 'folder', docId: 'root' },
+    { path: primary.path, kind: 'blob', docId: 'main', blobId: primary.sha256 },
+    { path: extra.path, kind: 'blob', docId: 'extra', blobId: extra.sha256 },
+  ]);
+  const data = doc.sources.ensureMergeableMap('a');
+  data.set('attachmentDocId', 'main');
+  const snapshot = () => {
+    const replica = new MetaCrdtDoc();
+    replica.import(doc.exportSnapshot());
+    const result = projectMetadata(replica);
+    expect(result.warnings).toEqual([]);
+    return result.project.sources[0];
+  };
+  expect(data.get('attachmentDocs')).toBeUndefined();
+  expect(snapshot().attachment).toEqual(primary);
+  data.ensureMergeableMap('attachmentDocs');
+  expect(snapshot().attachment).toEqual(primary);
+  doc.setAttachment('a', 'extra', {});
+  expect(snapshot()).toMatchObject({
+    attachment: primary,
+    additionalAttachments: [extra],
+  });
+
+  // Keep both blobs in the manifest so a stale pointer would resurrect the file.
+  doc.setAttachment('a', 'main', { name: 'Paper' });
+  doc.setAttachment('a', 'extra');
+  expect(snapshot().additionalAttachments).toBeUndefined();
+  expect(snapshot().attachment).toEqual({ ...primary, name: 'Paper' });
+  doc.setAttachment('a', 'extra', {});
+  doc.setAttachment('a', 'main');
+  expect(data.get('attachmentDocId')).toBeUndefined();
+  expect(snapshot().attachment).toEqual(extra);
+  expect(snapshot().additionalAttachments).toBeUndefined();
+  doc.setAttachment('a', 'extra');
+  expect(snapshot().attachment).toBeUndefined();
+});
+
 test('concurrent additions to one source converge without replacing its primary', () => {
   const path = 'sources/paper.pdf';
   const sha256 = 'a'.repeat(64);
