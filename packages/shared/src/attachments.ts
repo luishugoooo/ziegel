@@ -334,7 +334,7 @@ export function sourceAttachment(source: AttachmentSet, hash?: string) {
 }
 
 export function attachmentName(file: SourceAttachment) {
-  return file.name ?? file.path.slice('sources/'.length);
+  return file.name?.trim() || file.path.slice('sources/'.length);
 }
 
 export function secondaryAttachmentName(

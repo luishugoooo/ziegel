@@ -17,6 +17,7 @@ import {
   projectMetadata,
   sourceFilePath,
 } from '@ziegel/sync-core';
+import { LoroMap } from 'loro-crdt';
 
 const sourceTypes = new Set(Object.keys(sourceTypeLabels));
 
@@ -221,13 +222,23 @@ export class ManifestEditor {
       const node = this.get(file.path);
       if (node?.kind === 'blob') this.meta.setAttachment(source.id, node.docId);
     }
-    for (const file of newFiles) {
-      const node = this.get(file.path);
-      if (
-        node?.kind === 'blob' &&
-        !oldFiles.some((old) => isDeepStrictEqual(old, file))
-      )
-        this.meta.setAttachment(source.id, node.docId, file);
+    const existingDocs = data.get('attachmentDocs');
+    try {
+      const existingDocIds =
+        existingDocs instanceof LoroMap
+          ? new Set(existingDocs.keys())
+          : undefined;
+      for (const file of newFiles) {
+        const node = this.get(file.path);
+        if (
+          node?.kind === 'blob' &&
+          (!oldFiles.some((old) => isDeepStrictEqual(old, file)) ||
+            !existingDocIds?.has(node.docId))
+        )
+          this.meta.setAttachment(source.id, node.docId, file);
+      }
+    } finally {
+      if (existingDocs instanceof LoroMap) existingDocs.free();
     }
     const path = source.attachment?.path;
     const entry = path ? this.get(path) : undefined;

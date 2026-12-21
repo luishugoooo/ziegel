@@ -38,7 +38,7 @@ export function billingPlanSummary(billing: AccountBilling): string {
   switch (billing.status) {
     case 'active':
     case 'trialing': {
-      const plan = interval ? `${interval} plan` : 'Active subscription';
+      const plan = interval ? `${interval} plan` : 'Active plan';
       if (billing.interval === 'yearly')
         return periodDate
           ? `${plan} · Ends ${periodDate}`

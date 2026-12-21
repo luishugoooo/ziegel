@@ -279,6 +279,9 @@ test('primary labels show custom names but never fall back to filenames', () => 
     path: 'sources/extra.pdf',
   };
   expect(attachmentMenuLabel(source, extra)).toBe('extra.pdf');
+  expect(attachmentMenuLabel(source, { ...extra, name: '   ' })).toBe(
+    'extra.pdf',
+  );
   expect(attachmentMenuLabel(source, { ...extra, name: 'Appendix' })).toBe(
     'Appendix',
   );

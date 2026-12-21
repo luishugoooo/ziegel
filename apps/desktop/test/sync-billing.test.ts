@@ -361,6 +361,13 @@ describe('billing deep links and copy helpers', () => {
     expect(
       billingPlanSummary({ ...monthly, entitled: false, status: 'none' }),
     ).toBe('No active plan');
+    expect(
+      billingPlanSummary({
+        ...monthly,
+        interval: undefined,
+        currentPeriodEnd: undefined,
+      }),
+    ).toBe('Active plan');
     expect(billingPlanSummary({ ...monthly, status: 'past_due' })).toBe(
       'Payment issue',
     );
@@ -497,7 +504,7 @@ describe('SyncService billing lifecycle', () => {
     const beforeEntries = await readdir(projectsDir);
     await expect(
       service.openRemoteProject({ remoteProjectId: 'remote-paused' }),
-    ).rejects.toThrow(/subscription/i);
+    ).rejects.toThrow(/restore billing/i);
     const afterEntries = await readdir(projectsDir);
     expect(afterEntries).toEqual(beforeEntries);
     expect(statuses.some((s) => s.state === 'revoked')).toBe(false);

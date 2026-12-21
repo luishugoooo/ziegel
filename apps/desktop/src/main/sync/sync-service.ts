@@ -590,7 +590,7 @@ export class SyncService {
       if (project.syncAvailability === 'billing_paused') {
         throw new Error(
           project.role === 'owner'
-            ? 'Restore your Ziegel Sync subscription before opening this project.'
+            ? 'Restore billing before opening this project.'
             : 'Sync is paused until the project owner restores billing.',
         );
       }
@@ -1476,7 +1476,7 @@ export class SyncService {
     if (link.state === 'billing-paused')
       throw new Error(
         link.config.role === 'owner'
-          ? 'Restore your Ziegel Sync subscription to download this file.'
+          ? 'Restore billing to download this file.'
           : 'Sync is paused until the project owner restores billing.',
       );
     if (link.config.updateRequired || link.session.paused)
@@ -1514,7 +1514,7 @@ export class SyncService {
     if (this.active !== link) return;
     const fallback =
       link.config.role === 'owner'
-        ? 'Active subscription required to sync this project.'
+        ? 'Active Ziegel Sync plan required to sync this project.'
         : 'Sync is paused until the project owner restores billing.';
     this.status(link, 'billing-paused', reason || fallback);
     void this.stop(link);

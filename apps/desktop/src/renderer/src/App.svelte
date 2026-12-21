@@ -139,7 +139,7 @@
       } else if (event.kind === 'billing-return') {
         void workbench.refreshRemoteProjects(true);
         if (event.status === 'success' && event.account.billing?.entitled) {
-          workbench.project.notify('Ziegel Sync subscription active', 'success');
+          workbench.project.notify('Ziegel Sync plan active', 'success');
         }
       }
     };

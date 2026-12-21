@@ -96,7 +96,7 @@
               <button
                 title={billingPaused
                   ? entry.role === 'owner'
-                    ? 'Restore your subscription to open this project'
+                    ? 'Restore billing to open this project'
                     : 'Sync is paused until the project owner restores billing'
                   : entry.role !== 'owner'
                     ? `${entry.name} (${entry.role})`

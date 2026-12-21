@@ -1470,6 +1470,44 @@ test('sync tracks each attachment across primary changes, rename, and removal', 
   expect(projectMetadata(active().meta).warnings).toEqual([]);
 });
 
+test('attaching a second file and promoting it on a legacy v1 source preserves the original primary', async () => {
+  await enable();
+  const mainFile = join(scratch, 'legacy-main.pdf');
+  const extraFile = join(scratch, 'legacy-extra.pdf');
+  await writeFile(mainFile, '%PDF-1.7\nLEGACY MAIN');
+  await writeFile(extraFile, '%PDF-1.7\nLEGACY EXTRA');
+  const source = await manager.addSource({
+    title: 'Legacy Primary',
+    localFilePath: mainFile,
+  });
+  const primary = source.attachment;
+  if (!primary) throw new Error('Missing primary attachment');
+
+  // Simulate an unmigrated v1 CRDT entry: only attachmentDocId, no attachmentDocs map.
+  const data = active().meta.sources.ensureMergeableMap(source.id);
+  data.delete('attachmentDocs');
+  expect(data.get('attachmentDocs')).toBeUndefined();
+  expect(typeof data.get('attachmentDocId')).toBe('string');
+
+  const added = await manager.attachFile(source.id, extraFile);
+  const extra = added.additionalAttachments?.[0];
+  if (!extra) throw new Error('Missing extra attachment');
+
+  await manager.changeAttachment(source.id, extra.sha256, 'primary');
+  const projected = projectMetadata(active().meta);
+  expect(projected.warnings).toEqual([]);
+  const synced = projected.project.sources.find(
+    (entry) => entry.id === source.id,
+  );
+  expect(synced?.attachment).toEqual(extra);
+  expect(synced?.additionalAttachments).toEqual([primary]);
+  const current = (await manager.getActiveProject())?.project.sources.find(
+    (entry) => entry.id === source.id,
+  );
+  expect(current?.attachment).toEqual(extra);
+  expect(current?.additionalAttachments).toEqual([primary]);
+});
+
 test('a sync collision preserves local citations without hijacking incoming notes', async () => {
   const original = await manager.addSource({ title: 'Original' });
   const key = original.citekey;

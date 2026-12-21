@@ -476,7 +476,7 @@ test('quarantines non-LoroMap source entries instead of projecting plain values'
   });
 });
 
-test('v1 primary pointers survive snapshots with absent, empty or partial attachment maps', () => {
+test('v1 primary pointer fallback applies only when attachmentDocs is absent', () => {
   const primary = {
     kind: 'pdf' as const,
     path: 'sources/main.pdf',
@@ -503,15 +503,15 @@ test('v1 primary pointers survive snapshots with absent, empty or partial attach
   };
   expect(data.get('attachmentDocs')).toBeUndefined();
   expect(snapshot().attachment).toEqual(primary);
-  data.ensureMergeableMap('attachmentDocs');
-  expect(snapshot().attachment).toEqual(primary);
-  doc.setAttachment('a', 'extra', {});
-  expect(snapshot()).toMatchObject({
-    attachment: primary,
-    additionalAttachments: [extra],
-  });
+  expect(snapshot().additionalAttachments).toBeUndefined();
 
-  // Keep both blobs in the manifest so a stale pointer would resurrect the file.
+  // Once attachmentDocs exists, it is authoritative and stale attachmentDocId does not resurrect entries.
+  data.ensureMergeableMap('attachmentDocs');
+  expect(snapshot().attachment).toBeUndefined();
+  doc.setAttachment('a', 'extra', {});
+  expect(snapshot().attachment).toEqual(extra);
+  expect(snapshot().additionalAttachments).toBeUndefined();
+
   doc.setAttachment('a', 'main', { name: 'Paper' });
   doc.setAttachment('a', 'extra');
   expect(snapshot().additionalAttachments).toBeUndefined();
@@ -524,6 +524,66 @@ test('v1 primary pointers survive snapshots with absent, empty or partial attach
   doc.setAttachment('a', 'extra');
   expect(snapshot().attachment).toBeUndefined();
 });
+
+for (const deleteBlob of [false, true]) {
+  test(`concurrent v2 promote vs detach does not resurrect removed attachment (${deleteBlob ? 'deleted blob' : 'shared blob'})`, () => {
+    const main = {
+      kind: 'pdf' as const,
+      path: 'sources/main.pdf',
+      sha256: 'a'.repeat(64),
+    };
+    const extra = {
+      kind: 'pdf' as const,
+      path: 'sources/extra.pdf',
+      sha256: 'b'.repeat(64),
+    };
+    const left = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, [
+      { path: 'sources', kind: 'folder', docId: 'root' },
+      { path: main.path, kind: 'blob', docId: 'main', blobId: main.sha256 },
+      {
+        path: extra.path,
+        kind: 'blob',
+        docId: 'extra',
+        blobId: extra.sha256,
+      },
+    ]);
+    left.setAttachment('a', 'extra', {});
+    left.setAttachment('a', 'main', {});
+    left.sources.ensureMergeableMap('a').set('attachmentDocId', 'extra');
+
+    const right = new MetaCrdtDoc();
+    right.import(left.exportSnapshot());
+    const common = left.versionVector();
+
+    // Replica A promotes main to primary.
+    left.sources.ensureMergeableMap('a').set('attachmentDocId', 'main');
+
+    // Replica B detaches main (and optionally deletes its manifest blob).
+    right.setAttachment('a', 'main');
+    if (deleteBlob) {
+      const node = right.manifest
+        .nodes()
+        .find((entry) => entry.data.get('docId') === 'main');
+      if (!node) throw new Error('Missing main manifest node');
+      right.deleteManifestEntry(node.id);
+    }
+
+    const leftDelta = left.exportUpdates(common);
+    left.import(right.exportUpdates(common));
+    right.import(leftDelta);
+
+    const projectedLeft = projectMetadata(left);
+    const projectedRight = projectMetadata(right);
+    expect(projectedRight).toEqual(projectedLeft);
+    expect(projectedLeft.warnings).toEqual([]);
+    expect(projectedLeft.project.sources[0].attachment).toEqual(extra);
+    expect(
+      projectedLeft.project.sources[0].additionalAttachments,
+    ).toBeUndefined();
+    left.free();
+    right.free();
+  });
+}
 
 test('concurrent additions to one source converge without replacing its primary', () => {
   const path = 'sources/paper.pdf';
