@@ -326,22 +326,54 @@ describe('billing deep links and copy helpers', () => {
     expect(parseZiegelDeepLink('ziegel://billing/other')).toBeNull();
   });
 
+  test('only recurring monthly plans announce renewal', () => {
+    const monthly: AccountBilling = {
+      enabled: true,
+      entitled: true,
+      status: 'active',
+      interval: 'monthly',
+      currentPeriodEnd: '2027-12-01T00:00:00.000Z',
+      cancelAtPeriodEnd: false,
+      hasCustomer: true,
+    };
+    const yearly = { ...monthly, interval: 'yearly' as const };
+    expect(billingPlanSummary(monthly)).toMatch(/^Monthly plan · Renews .+/);
+    expect(billingPlanSummary({ ...monthly, cancelAtPeriodEnd: true })).toMatch(
+      /^Monthly plan · Ends .+/,
+    );
+    expect(billingPlanSummary(yearly)).toMatch(/^Yearly plan · Ends .+/);
+    expect(
+      billingPlanSummary({
+        ...yearly,
+        status: 'trialing',
+        cancelAtPeriodEnd: true,
+      }),
+    ).toMatch(/^Yearly plan · Ends .+/);
+    expect(billingPlanSummary({ ...yearly, currentPeriodEnd: undefined })).toBe(
+      'Yearly plan · Does not renew',
+    );
+    expect(
+      billingPlanSummary({ ...yearly, entitled: false, status: 'canceled' }),
+    ).toBe('Yearly plan ended');
+    expect(
+      billingPlanSummary({ ...monthly, entitled: false, status: 'canceled' }),
+    ).toBe('Subscription ended');
+    expect(
+      billingPlanSummary({ ...monthly, entitled: false, status: 'none' }),
+    ).toBe('No active plan');
+    expect(billingPlanSummary({ ...monthly, status: 'past_due' })).toBe(
+      'Payment issue',
+    );
+    expect(
+      billingPlanSummary({ ...monthly, entitled: false, status: 'past_due' }),
+    ).toBe('Payment overdue · Sync paused');
+  });
+
   test('billing copy helpers summarize plans and grace windows', () => {
     const now = Date.parse('2026-12-01T00:00:00.000Z');
     expect(
       billingGraceRemainingText('2026-12-05T00:00:00.000Z', now),
     ).toContain('4 days left');
-    expect(
-      billingPlanSummary({
-        enabled: true,
-        entitled: true,
-        status: 'active',
-        interval: 'yearly',
-        currentPeriodEnd: '2027-12-01T00:00:00.000Z',
-        cancelAtPeriodEnd: false,
-        hasCustomer: true,
-      }),
-    ).toContain('Yearly plan');
     expect(
       billingPlanSummary({
         enabled: true,

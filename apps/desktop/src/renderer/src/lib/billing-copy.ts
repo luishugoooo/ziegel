@@ -39,6 +39,10 @@ export function billingPlanSummary(billing: AccountBilling): string {
     case 'active':
     case 'trialing': {
       const plan = interval ? `${interval} plan` : 'Active subscription';
+      if (billing.interval === 'yearly')
+        return periodDate
+          ? `${plan} · Ends ${periodDate}`
+          : `${plan} · Does not renew`;
       if (!periodDate) return plan;
       return billing.cancelAtPeriodEnd
         ? `${plan} · Ends ${periodDate}`
@@ -56,8 +60,10 @@ export function billingPlanSummary(billing: AccountBilling): string {
     case 'unpaid':
       return 'Payment failed · Sync paused';
     case 'canceled':
-      return 'Subscription ended';
+      return billing.interval === 'yearly'
+        ? 'Yearly plan ended'
+        : 'Subscription ended';
     default:
-      return 'No active subscription';
+      return 'No active plan';
   }
 }
