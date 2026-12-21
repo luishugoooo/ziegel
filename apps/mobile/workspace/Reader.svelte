@@ -261,7 +261,7 @@
           .getPage(n)
           .then((page) => {
             if (disposed) return;
-            if (!visible.has(n)) {
+            if (n !== 1 && !visible.has(n)) {
               page.cleanup();
               return;
             }

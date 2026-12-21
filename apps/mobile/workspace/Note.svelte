@@ -187,9 +187,8 @@
             if (update.docChanged && !remote) {
               try {
                 project.editNote(id, update.changes);
-              } catch (error) {
-                // A rejected edit replaces the replica, remounting the editor with saved text.
-                project.fail(error);
+              } catch {
+                // Project.edit already reported the error and replaced the replica, remounting the editor with saved text.
                 return;
               }
             }
