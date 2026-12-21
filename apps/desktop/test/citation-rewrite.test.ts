@@ -164,6 +164,12 @@ describe('rewriteTypstCitations', () => {
     expect(
       rewriteTypstCitations('@dup[*p. 4]* and *next*', 'dup', 'new-'),
     ).toBe('#ref(<new->, supplement: [*p. 4])* and *next*');
+    expect(rewriteTypstCitations('2*x + *see @dup[p. 4]*', 'dup', 'new-')).toBe(
+      '2*x + *see #ref(<new->, supplement: [p. 4])*',
+    );
+    expect(
+      rewriteTypstCitations('@dup[*a _b *c [d*] e_ f*]', 'dup', 'new-'),
+    ).toBe('#ref(<new->, supplement: [*a _b *c [d*] e_ f*])');
   });
 
   test('falls back to #ref(<toKey>) when target citekey ends with punctuation invalid in shorthand @ref', () => {

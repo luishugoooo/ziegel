@@ -115,23 +115,16 @@ function firstTypstPositionalArgument(
   return [];
 }
 
-const supplementBracketTokens = new Set([
-  'punctuation',
-  'punctuation_bracket',
-  'punctuation_operator',
-  'strong',
-  'emphasis',
-  'strong_emphasis',
-  'emphasis_strong',
-]);
+const supplementBracketToken =
+  /^(?:punctuation(?:_(?:bracket|operator))?|(?:strong|emphasis)(?:_(?:strong|emphasis))*)$/;
 
 function supplementEnd(tokens: readonly TypstToken[], start: number) {
   const open = tokens[start];
-  if (open?.text !== '[' || !supplementBracketTokens.has(open.name)) return;
+  if (open?.text !== '[' || !supplementBracketToken.test(open.name)) return;
   let depth = 1;
   for (let i = start + 1; i < tokens.length; i++) {
     const { name, text, to } = tokens[i];
-    if (!supplementBracketTokens.has(name)) continue;
+    if (!supplementBracketToken.test(name)) continue;
     if (text === '[') depth++;
     if (text === ']' && --depth === 0) return to;
   }
