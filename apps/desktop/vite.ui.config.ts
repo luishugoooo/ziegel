@@ -86,6 +86,7 @@ export default defineConfig({
       ),
     },
   },
+  ssr: { noExternal: [/^@ziegel\//] },
   server: {
     port: Number(process.env.PORT) || DEFAULT_PORT,
     strictPort: true,

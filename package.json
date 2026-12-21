@@ -1,7 +1,7 @@
 {
   "name": "ziegel",
   "private": true,
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -34,8 +34,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
-    "typescript": "^6.0.3",
-    "@types/bun": "1.4.5"
+    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "typescript": "^7.1.2",
+    "@types/bun": "1.5.0"
   },
   "trustedDependencies": [
     "electron",
@@ -43,7 +44,7 @@
     "esbuild"
   ],
   "catalog": {
-    "loro-crdt": "^1.21.0",
+    "loro-crdt": "^1.21.2",
     "parse5": "^8.1.1",
     "fast-xml-parser": "^5.12.1",
     "@codemirror/autocomplete": "^6.20.4",

@@ -74,12 +74,6 @@ function parseCursorEntry(
   };
 }
 
-function disposeEphemeralStore(store: EphemeralStore): void {
-  store.destroy();
-  const inner = (store as unknown as { inner?: { free?: () => void } }).inner;
-  inner?.free?.();
-}
-
 export function createCollabMirror(
   options: CollabMirrorOptions,
 ): CollabMirrorHandle {
@@ -122,7 +116,7 @@ export function createCollabMirror(
     text.free();
     doc.free();
     lastSentVersion.free();
-    disposeEphemeralStore(ephemeral);
+    ephemeral.destroy();
   }
 
   function setDirty(next: boolean) {
@@ -439,7 +433,7 @@ export function createPdfPresenceClient(options: {
       store.delete(clientKey);
       broadcastKey();
       disposed = true;
-      disposeEphemeralStore(store);
+      store.destroy();
     },
     applyRemote(payload: Uint8Array) {
       if (!disposed && payload.byteLength > 0) store.apply(payload);

@@ -176,20 +176,23 @@ try {
   await cell.press('End');
   await page.evaluate(() => fixture.addCitationSource());
   await page.keyboard.type(' @mil');
-  await page.locator('.cm-tooltip-autocomplete').getByText('@miller').waitFor();
-  await page.keyboard.press('Enter');
+  async function acceptCompletion(label: string) {
+    await page
+      .locator('.cm-tooltip-autocomplete')
+      .getByText(label, { exact: true })
+      .waitFor();
+    // CodeMirror ignores Enter for 75 ms after opening the completion list.
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Enter');
+  }
+  await acceptCompletion('@miller');
   await page.waitForFunction(() => fixture.readText().includes('[@miller]'));
   await page.keyboard.type(' @sm');
-  await page.locator('.cm-tooltip-autocomplete').getByText('@smith').waitFor();
-  await page.keyboard.press('Enter');
+  await acceptCompletion('@smith');
   await page.waitForFunction(() => fixture.readText().includes('[@smith]'));
   await page.keyboard.type(' [[Res');
-  await page
-    .locator('.cm-tooltip-autocomplete')
-    .getByText('Research', { exact: true })
-    .waitFor();
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => fixture.readText().includes('[@smith] [['));
+  await acceptCompletion('Research');
+  await page.waitForFunction(() => fixture.readText().includes('[[Research'));
   await page.keyboard.type(' **bold**');
   assert.match(await page.evaluate(() => fixture.readText()), /\*\*bold\*\*/);
   const eventCount = (await page.evaluate(() => fixture.readEvents())).length;
