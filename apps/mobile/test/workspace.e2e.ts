@@ -295,7 +295,7 @@ try {
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText('Read ');
   await button('Cite').tap();
-  const firstResult = page.locator('.note-results .entry').first();
+  const firstResult = page.locator('.note-results button').first();
   await page
     .getByRole('button', { name: /In-text citation for Research/ })
     .waitFor();

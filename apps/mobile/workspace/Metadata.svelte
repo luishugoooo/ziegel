@@ -16,10 +16,10 @@
     onsubmit={(e) => {
       e.preventDefault();
       if (readOnly || !draft.title.trim()) return;
-      const { title, authors, year } = sourceInput(draft, original);
+      const { title, authors } = sourceInput(draft, original);
       project.updateSource(
         original,
-        { title, authors, year },
+        { title, authors, year: draft.year.trim() || undefined },
         collections,
       );
       close();
