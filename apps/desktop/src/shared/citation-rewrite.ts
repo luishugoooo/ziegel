@@ -115,6 +115,22 @@ function firstTypstPositionalArgument(
   return [];
 }
 
+function supplementEnd(tokens: readonly TypstToken[], start: number) {
+  if (tokens[start]?.text !== '[') return;
+  let depth = 0;
+  for (let i = start; i < tokens.length; i++) {
+    const { name, text, to } = tokens[i];
+    if (
+      name !== 'punctuation' &&
+      name !== 'punctuation_bracket' &&
+      name !== 'punctuation_operator'
+    )
+      continue;
+    if (text === '[') depth++;
+    if (text === ']' && --depth === 0) return to;
+  }
+}
+
 /**
  * Rewrite Typst bibliography citations (`@key`, `#cite(<key>)`,
  * `#cite(label("key"))`, and non-shadowed `#ref(<key>)` / `#ref(label("key"))`)
@@ -154,7 +170,19 @@ export function rewriteTypstCitations(
       tok.text === `@${fromKey}` &&
       !shadowedByLocalLabel
     ) {
-      edits.push({ from: tok.from, to: tok.to, insert: refReplacement });
+      const end =
+        refReplacement.startsWith('#ref') && tokens[i + 1]?.from === tok.to
+          ? supplementEnd(tokens, i + 1)
+          : undefined;
+      if (end !== undefined) {
+        // Leave the content in place so nested citations can be rewritten too.
+        edits.push({
+          from: tok.from,
+          to: tok.to,
+          insert: `#ref(<${toKey}>, supplement: `,
+        });
+        edits.push({ from: end, to: end, insert: ')' });
+      } else edits.push({ from: tok.from, to: tok.to, insert: refReplacement });
       continue;
     }
 

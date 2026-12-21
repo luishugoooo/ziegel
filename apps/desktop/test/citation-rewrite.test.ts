@@ -135,10 +135,22 @@ describe('rewriteTypstCitations', () => {
     );
   });
 
+  test('preserves nested supplements, raw brackets and adjacent prose', () => {
+    expect(
+      rewriteTypstCitations(
+        '@dup[see [p. 4] and `]` @dup[5]] @dup [text] @dup[unfinished',
+        'dup',
+        'new-',
+      ),
+    ).toBe(
+      '#ref(<new->, supplement: [see [p. 4] and `]` #ref(<new->, supplement: [5])]) #ref(<new->) [text] #ref(<new->)[unfinished',
+    );
+  });
+
   test('falls back to #ref(<toKey>) when target citekey ends with punctuation invalid in shorthand @ref', () => {
     const input = 'See @dup2024[p. 4] and #cite(<dup2024>).';
     expect(rewriteTypstCitations(input, 'dup2024', 'smith2024-')).toBe(
-      'See #ref(<smith2024->)[p. 4] and #cite(<smith2024->).',
+      'See #ref(<smith2024->, supplement: [p. 4]) and #cite(<smith2024->).',
     );
   });
 });
