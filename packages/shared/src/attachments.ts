@@ -346,12 +346,19 @@ export function secondaryAttachmentName(
     : attachmentName(file);
 }
 
+export function attachmentDisplayName(
+  source: AttachmentSet,
+  file: SourceAttachment,
+) {
+  return file.name?.trim() || secondaryAttachmentName(source, file);
+}
+
 export function attachmentMenuLabel(
   source: AttachmentSet,
   file: SourceAttachment,
 ) {
   return (
-    secondaryAttachmentName(source, file) ??
+    attachmentDisplayName(source, file) ??
     `Primary ${attachmentLabel(file.kind)}`
   );
 }

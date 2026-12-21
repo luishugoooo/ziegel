@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import {
+  attachmentDisplayName,
   attachmentKindForFilePath,
+  attachmentMenuLabel,
   buildHighlightLink,
   buildSourceLink,
   extractArxivId,
@@ -258,6 +260,28 @@ test('validates PDF highlight continuations in increasing page order', () => {
       continuations: [{ ...continuation, rects: [] }],
     }),
   ).toBe(false);
+});
+
+test('primary labels show custom names but never fall back to filenames', () => {
+  const primary = source.attachment;
+  if (!primary) throw new Error('Missing fixture attachment');
+  for (const name of [undefined, '   ']) {
+    const file = { ...primary, name };
+    expect(attachmentDisplayName(source, file)).toBeUndefined();
+    expect(attachmentMenuLabel(source, file)).toBe('Primary PDF');
+  }
+  const renamed = { ...primary, name: '  Accepted manuscript  ' };
+  expect(attachmentDisplayName(source, renamed)).toBe('Accepted manuscript');
+  expect(attachmentMenuLabel(source, renamed)).toBe('Accepted manuscript');
+  const extra = {
+    ...primary,
+    sha256: 'b'.repeat(64),
+    path: 'sources/extra.pdf',
+  };
+  expect(attachmentMenuLabel(source, extra)).toBe('extra.pdf');
+  expect(attachmentMenuLabel(source, { ...extra, name: 'Appendix' })).toBe(
+    'Appendix',
+  );
 });
 
 test('attachment and highlight validators cover PDF, EPUB, and snapshot anchors', () => {

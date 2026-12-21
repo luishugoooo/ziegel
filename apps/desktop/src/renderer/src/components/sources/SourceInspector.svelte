@@ -2,7 +2,7 @@
   import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentDrop } from '../../lib/source-actions';
   import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
-  import { buildSourceLink, attachmentMenuLabel, secondaryAttachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
+  import { buildSourceLink, attachmentMenuLabel, attachmentDisplayName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
   import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
@@ -174,7 +174,7 @@
   function fileActions(file: SourceAttachment) {
     const id = source.id;
     const hash = file.sha256;
-    const name = secondaryAttachmentName(source, file);
+    const name = attachmentDisplayName(source, file);
     const api = window.ziegel.sources;
     return [
       { label: 'Open in split pane', action: () => workbench.layout.openTab({ kind: 'reader', sourceId: id, attachmentSha256: hash }, { target: 'sibling' }) },
@@ -247,7 +247,7 @@
           <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={file === source.attachment ? undefined : file.path}
             onclick={(event) => workbench.layout.openTab({ kind: 'reader', sourceId: source.id, attachmentSha256: file.sha256 }, { target: event.altKey ? 'sibling' : 'focused' })}>
             <span class="w-14 shrink-0 text-muted-foreground">{attachmentLabel(file.kind)}</span>
-            <span class="truncate">{secondaryAttachmentName(source, file) ?? 'Primary'}</span>
+            <span class="truncate">{attachmentDisplayName(source, file) ?? 'Primary'}</span>
             {#if files.length > 1 && file === source.attachment}<Star aria-label="Primary attachment" class="shrink-0 text-primary" size={12} fill="currentColor" />{/if}
           </button>
           <DropdownMenu label={`Actions for ${attachmentMenuLabel(source, file)}`} items={fileActions(file)} align="end">
