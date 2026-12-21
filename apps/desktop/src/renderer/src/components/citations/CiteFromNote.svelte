@@ -407,14 +407,16 @@
   </div>
   <div class="max-h-[min(208px,35vh)] overflow-auto p-1.5" bind:this={list}>
     {#each options as row, index (row.key)}
-      {@const pageRange = highlightPageRange(row)}
-      {@const file = row.source && row.highlight && sourceAttachment(row.source, row.highlight.attachmentSha256)}
-      {@const detail = [row.detail, file && row.source && secondaryAttachmentName(row.source, file), row.highlight?.section].filter(Boolean).join(' · ')}
+      {const pageRange = $derived(highlightPageRange(row))}
+      {const file = $derived(row.source && row.highlight && sourceAttachment(row.source, row.highlight.attachmentSha256))}
+      {const detail = $derived([row.detail, file && row.source && secondaryAttachmentName(row.source, file), row.highlight?.section].filter(Boolean).join(' · '))}
       <button
         type="button"
-        class="flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent"
+        class={[
+          'flex w-full gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60 aria-pressed:bg-accent',
+          row.note && active === index && 'bg-accent',
+        ]}
         aria-pressed={row.note ? undefined : active === index}
-        class:bg-accent={row.note && active === index}
         data-selected={active === index ? '' : undefined}
         data-note-row
         onfocus={() => { active = index; }}
@@ -454,8 +456,7 @@
         {#each highlightActions as { action, label, keys, shortcut } (action)}
           <button
             type="button"
-            class="insert-action"
-            class:primary={action === defaultAction}
+            class={['insert-action', action === defaultAction && 'primary']}
             title={action === 'embed' ? 'Embed highlight with synced comment' : undefined}
             aria-keyshortcuts={keys}
             disabled={!selected || !actionAllowed(action)}

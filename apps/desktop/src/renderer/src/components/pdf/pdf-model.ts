@@ -436,14 +436,12 @@ export function observeNear(
   const { observer, callbacks } = group;
   callbacks.set(node, callback);
   observer.observe(node);
-  return {
-    destroy() {
-      observer.unobserve(node);
-      callbacks.delete(node);
-      if (callbacks.size) return;
-      observer.disconnect();
-      nearObservers.delete(root);
-    },
+  return () => {
+    observer.unobserve(node);
+    callbacks.delete(node);
+    if (callbacks.size) return;
+    observer.disconnect();
+    nearObservers.delete(root);
   };
 }
 

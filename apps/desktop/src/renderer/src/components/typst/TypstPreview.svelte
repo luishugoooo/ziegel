@@ -204,7 +204,7 @@
       <button type="button" class={icon} title="Fit width" aria-label="Fit width" onclick={() => changeZoom('width')} disabled={!ready}><Scan size={14} /></button>
     </div>
     <div class="flex items-center justify-self-end gap-0.5">
-      <button type="button" class={icon} class:bg-accent={workbench.typst.typstSyncScroll} class:text-primary={workbench.typst.typstSyncScroll} aria-pressed={workbench.typst.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typst.typstSyncScroll = !workbench.typst.typstSyncScroll; }}><Link2 size={14} /></button>
+      <button type="button" class={[icon, workbench.typst.typstSyncScroll && 'bg-accent text-primary']} aria-pressed={workbench.typst.typstSyncScroll} title="Sync scroll" aria-label="Sync scroll" onclick={() => { workbench.typst.typstSyncScroll = !workbench.typst.typstSyncScroll; }}><Link2 size={14} /></button>
       <button type="button" class={icon} title="Export PDF" aria-label="Export PDF" disabled={workbench.typst.exporting[filePath]} onclick={() => void workbench.typst.exportTypst(filePath)}><Download size={14} /></button>
       <DropdownMenu label="Preview actions" title="Preview actions" align="end" items={[{ label: 'Restart preview', action: () => { revision++; } }]}>
         {#snippet trigger()}<Ellipsis size={14} />{/snippet}

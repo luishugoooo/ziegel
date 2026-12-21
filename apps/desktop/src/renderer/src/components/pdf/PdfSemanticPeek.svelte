@@ -176,8 +176,8 @@
       {#if peek.footnote.label}<p class="text-xs font-medium text-muted-foreground">Note {peek.footnote.label}</p>{/if}
       {#if peek.footnote.text}<p class="mt-0.5 text-xs">{peek.footnote.text}</p>{/if}
     {:else}
-      {@const visual = peek.visual}
-      {@const bbox = visual.item.bboxes?.[0]}
+      {const visual = $derived(peek.visual)}
+      {const bbox = $derived(visual.item.bboxes?.[0])}
       <p class="text-sm font-semibold">{visualLabel(visual)}</p>
       {#if visual.item.caption}<p class="mt-1 text-xs text-muted-foreground">{visual.item.caption}</p>{/if}
       {#if crop}

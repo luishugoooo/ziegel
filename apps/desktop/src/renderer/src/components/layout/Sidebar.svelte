@@ -383,10 +383,10 @@
 <svelte:window onkeydown={filterShortcut} />
 
 {#snippet collectionTree(collection: Collection, level: number, ancestors: string[], kind: 'sources' | 'notes')}
-  {@const isSource = kind === 'sources'}
-  {@const key = `${isSource ? 'sources' : 'note'}:${collection.id}`}
-  {@const open = !collapsed[key]}
-  {@const Icon = open ? FolderOpen : Folder}
+  {const isSource = $derived(kind === 'sources')}
+  {const key = $derived(`${isSource ? 'sources' : 'note'}:${collection.id}`)}
+  {const open = $derived(!collapsed[key])}
+  {const Icon = $derived(open ? FolderOpen : Folder)}
   <ContextMenu.Root>
     <ContextMenu.Trigger>
       {#snippet child({ props })}
@@ -445,10 +445,10 @@
 
 {#snippet typstNodeRow(node: TypstTreeNode, level: number)}
   {#if node.kind === 'folder'}
-    {@const key = `typst:${node.path}`}
-    {@const folderState = queries.typst.trim() ? filteredFolders : collapsed}
-    {@const open = !folderState[key]}
-    {@const Icon = open ? FolderOpen : Folder}
+    {const key = $derived(`typst:${node.path}`)}
+    {const folderState = $derived(queries.typst.trim() ? filteredFolders : collapsed)}
+    {const open = $derived(!folderState[key])}
+    {const Icon = $derived(open ? FolderOpen : Folder)}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -495,8 +495,8 @@
       </div>
     {/if}
   {:else if node.kind === 'typst'}
-    {@const tab = { kind: 'typst' as const, filePath: node.path }}
-    {@const selected = workbench.layout.activeTab?.kind === 'typst' && workbench.layout.activeTab.filePath === node.path}
+    {const tab = $derived({ kind: 'typst' as const, filePath: node.path })}
+    {const selected = $derived(workbench.layout.activeTab?.kind === 'typst' && workbench.layout.activeTab.filePath === node.path)}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -537,8 +537,8 @@
       </ContextMenu.Portal>
     </ContextMenu.Root>
   {:else}
-    {@const selected = node.isImage && workbench.layout.activeTab?.kind === 'typst-asset' && workbench.layout.activeTab.filePath === node.path}
-    {@const Icon = node.isImage ? Image : FileText}
+    {const selected = $derived(node.isImage && workbench.layout.activeTab?.kind === 'typst-asset' && workbench.layout.activeTab.filePath === node.path)}
+    {const Icon = $derived(node.isImage ? Image : FileText)}
     <ContextMenu.Root>
       <ContextMenu.Trigger>
         {#snippet child({ props })}
@@ -604,7 +604,7 @@
         {/each}
       </Tabs.List>
       {#each sections as section (section.id)}
-        {@const filterLabel = `Filter ${section.id === 'typst' ? 'Typst' : section.id}`}
+        {const filterLabel = $derived(`Filter ${section.id === 'typst' ? 'Typst' : section.id}`)}
         <Tabs.Content
           value={section.id}
           tabindex={-1}

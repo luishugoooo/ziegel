@@ -4,6 +4,7 @@
   import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
+  import { fromAction } from 'svelte/attachments';
   import { SvelteMap } from 'svelte/reactivity';
   import { resolveEffectivePdfPageCount } from '../../lib/auto-read';
   import { createPdfPresenceClient, type PdfViewerPresence } from '../../lib/collab-codemirror';
@@ -1439,11 +1440,10 @@
     {/if}
     <button
       type="button"
-      class={icon}
+      class={[icon, drawMode && 'bg-accent']}
       title="Freehand annotate"
       aria-label="Freehand annotate"
       aria-pressed={drawMode}
-      class:bg-accent={drawMode}
       onclick={() => {
         drawMode = !drawMode;
         if (drawMode) {
@@ -1475,7 +1475,7 @@
       <details class="mt-1 border-t pt-1">
         <summary class="cursor-pointer px-2 py-1 text-xs font-medium">Figures &amp; tables</summary>
         {#each visuals as visual}
-          {@const bbox = visual.item.bboxes?.[0]}
+          {const bbox = $derived(visual.item.bboxes?.[0])}
           <div class="flex items-center rounded-sm hover:bg-sidebar-accent/60">
             <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" onclick={(event) => bbox ? jumpToBox(bbox) : semanticPeek?.showVisual(visual, readerAnchor(event.currentTarget.getBoundingClientRect()))}>
               <span>{visualLabel(visual)}</span>
@@ -1491,14 +1491,13 @@
 
   {#snippet thumbnails()}
     {#each pageNumbers as number (number)}
-      {@const page = pages.get(number)}
-      <button type="button" class="flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60"
-        class:bg-sidebar-accent={number === pageNumber} onclick={() => goTo(number)}>
+      {const page = $derived(pages.get(number))}
+      <button type="button" class={['flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60', number === pageNumber && 'bg-sidebar-accent']} onclick={() => goTo(number)}>
         {#if page}
           <PdfPage {page} scale={75 / pageViewport(page).width} {rotation} thumbnail />
         {:else if defaultViewport}
           <span class="block bg-ziegel-paper shadow-paper" style:width="75px"
-            style:height="{75 * defaultViewport.height / defaultViewport.width}px" use:loadNear={number}></span>
+            style:height="{75 * defaultViewport.height / defaultViewport.width}px" {@attach (node) => loadNear(node, number)}></span>
         {/if}
         <span class="max-w-full truncate" title={labelForPage(number)}>{labelForPage(number)}</span>
       </button>
@@ -1521,7 +1520,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll the PDF canvas.) -->
   <div role="region" aria-label="PDF pages" tabindex="0" class="pdf-view min-w-0 flex-1 overflow-auto bg-ziegel-canvas outline-none"
     data-page-mode={mode} data-pdf-scroll bind:this={scroll} onscroll={handleScroll}
-    use:selectPdfText={{ wholeWords, disabled: drawMode, onDragStart: startTextDrag }}>
+    {@attach fromAction(selectPdfText, () => ({ wholeWords, disabled: drawMode, onDragStart: startTextDrag }))}>
     {#if loadError}
       <div class="grid h-full place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground"><p>{loadError}</p><button type="button" class={paneButton} onclick={() => { retry++; }}>Retry</button></div>
     {:else if !defaultViewport}
@@ -1529,7 +1528,7 @@
     {:else}
       <div class="mx-auto flex w-max min-w-full flex-col items-center gap-3 px-4 pt-4" style:padding-bottom="{Math.max(16, height * 0.32)}px">
         {#each pageNumbers as number (number)}
-          {@const page = pages.get(number)}
+          {const page = $derived(pages.get(number))}
           <div class="shrink-0" data-pdf-page={number}>
             {#if page}
               <PdfPage {page} scale={percent / 100} renderScale={renderPercent / 100} {rotation} highlights={byPage.get(number)} {pulse} semanticIndex={activeIndex ?? null} retainText={isSelectedPage(number)}
@@ -1548,10 +1547,10 @@
                 onHighlight={(highlight, anchor) => controller.show(highlight, readerAnchor(anchor))}
                 onFindRendered={() => settleMatch(number)} />
             {:else}
-              {@const size = placeholderSize(number)}
+              {const size = $derived(placeholderSize(number))}
               <div class="grid shrink-0 place-content-center bg-ziegel-paper text-xs text-muted-foreground shadow-paper"
                 style:width="{size.width}px"
-                style:height="{size.height}px" use:loadNear={number}>
+                style:height="{size.height}px" {@attach (node) => loadNear(node, number)}>
                 {#if page === null}Page unavailable{/if}
               </div>
             {/if}
@@ -1579,7 +1578,7 @@
 
 {#snippet semanticRows(items: SemanticOutlineItem[])}
   {#each items as item}
-    {@const title = [item.number, item.title].filter(Boolean).join(' ')}
+    {const title = $derived([item.number, item.title].filter(Boolean).join(' '))}
     {#if title}
       <button type="button" class="block w-full truncate rounded-sm py-1 pr-1 text-left text-xs hover:bg-sidebar-accent/60" style:padding-left="{8 + item.depth * 10}px" disabled={!item.page} {title} onclick={() => jumpToSection(item)}>{title}</button>
     {/if}

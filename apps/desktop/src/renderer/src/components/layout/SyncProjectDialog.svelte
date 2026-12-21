@@ -510,7 +510,7 @@
           <div class="grid gap-1 border-t pt-3">
             <span class="text-xs font-medium text-muted-foreground">Members</span>
             {#each members as member (member.userId)}
-              {@const self = member.userId === account.user.id}
+              {const self = $derived(member.userId === account.user.id)}
               <div class="flex h-7 items-center justify-between gap-2 text-xs">
                 <span class="min-w-0 truncate">
                   {member.name}

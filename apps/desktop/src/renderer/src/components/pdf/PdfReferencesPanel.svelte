@@ -68,14 +68,14 @@
 </script>
 
 <div class="flex justify-center gap-0.5 rounded-sm bg-muted p-0.5">
-  <button type="button" class={paneButton} class:bg-background={referenceView === 'references'} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
-  <button type="button" class={paneButton} class:bg-background={referenceView === 'citedBy'} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
+  <button type="button" class={[paneButton, referenceView === 'references' && 'bg-background']} aria-pressed={referenceView === 'references'} disabled={!references.length} onclick={() => { referenceTab = 'references'; }}>References ({references.length})</button>
+  <button type="button" class={[paneButton, referenceView === 'citedBy' && 'bg-background']} aria-pressed={referenceView === 'citedBy'} disabled={!citedBy.length} onclick={() => { referenceTab = 'citedBy'; }}>Cited by ({citedBy.length})</button>
 </div>
 <input type="search" class="ziegel-field-focus my-1 h-6 w-full rounded-sm border border-input px-2 text-xs" aria-label="Filter references" placeholder="Filter references…" bind:value={referenceFilter} />
 {#if referenceView === 'references'}
   {#each references.filter((bib) => matchesFilter(noscoBibItemToSourceFields(bib, bib.raw_citation ?? ''), bib.raw_citation)) as bib}
-    {@const paper = noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference')}
-    {@const matched = actions.match(bib)}
+    {const paper = $derived(noscoBibItemToSourceFields(bib, bib.raw_citation || bib.label || 'Reference'))}
+    {const matched = $derived(actions.match(bib))}
     <div class="group rounded-sm hover:bg-sidebar-accent/60 focus-within:bg-sidebar-accent/60">
       <div class="flex items-center">
         <button type="button" class="min-w-0 flex-1 px-2 py-1 text-left text-xs" aria-expanded={expanded === bib} onclick={() => { expanded = expanded === bib ? undefined : bib; }}>
@@ -89,7 +89,7 @@
         {/if}
       </div>
       {#if expanded === bib}
-        {@const citedPages = [...(referencePages.get(bib) ?? [])].sort((a, b) => a - b)}
+        {const citedPages = $derived([...(referencePages.get(bib) ?? [])].sort((a, b) => a - b))}
         <div class="px-2 pb-1 text-2xs text-muted-foreground">
           {#if citedPages.length}
             Cited on

@@ -197,10 +197,10 @@
 <div class="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
   bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
   <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
-    <button type="button" class={readerIcon} title="Side panel" aria-label="Side panel" aria-pressed={panel} class:bg-accent={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
+    <button type="button" class={[readerIcon, panel && 'bg-accent']} title="Side panel" aria-label="Side panel" aria-pressed={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
     {#if source.additionalAttachments?.length && source.attachment}
-      {@const currentFile = source.attachment}
-      {@const originalSource = workbench.project.sourcesById.get(sourceId) ?? source}
+      {const currentFile = $derived(source.attachment)}
+      {const originalSource = $derived(workbench.project.sourcesById.get(sourceId) ?? source)}
       <DropdownMenu label="Switch attachment" class="h-6 w-auto max-w-32 px-1 text-xs"
         items={sourceAttachments(originalSource).map(file => ({
           label: attachmentMenuLabel(originalSource, file),
@@ -222,12 +222,11 @@
           </button>
         {/each}
       {/if}
-      <button type="button" class={readerIcon} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} class:bg-accent={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
+      <button type="button" class={[readerIcon, findOpen && 'bg-accent']} title={`Find (${formatShortcut('F')})`} aria-label="Find" aria-pressed={findOpen} onclick={() => toggleFind()}><Search size={14} /></button>
       <button type="button" class={readerIcon} title="Create note from source…" aria-label="Create note from source…" onclick={() => modals.createNoteFromSource(sourceId)}><BookPlus size={14} /></button>
       {#if workbench.sources.canMarkSourceRead}
-        <button type="button" class={readerIcon} title={isRead ? 'Mark as unread' : 'Mark as read'}
+        <button type="button" class={[readerIcon, isRead && 'bg-accent text-ziegel-success']} title={isRead ? 'Mark as unread' : 'Mark as read'}
           aria-label={isRead ? 'Mark as unread' : 'Mark as read'} aria-pressed={isRead}
-          class:bg-accent={isRead} class:text-ziegel-success={isRead}
           onclick={() => void workbench.sources.setSourceRead(source.id, !isRead)}><CircleCheck size={14} /></button>
       {/if}
       <DropdownMenu label="Reader options" title="Reader options" align="end" items={[
@@ -274,7 +273,7 @@
       <aside class="flex w-56 max-w-[45%] shrink-0 flex-col border-r bg-sidebar" aria-label="Reader side panel">
         <div class="flex h-7 shrink-0 justify-center border-b">
           {#each tabs as item (item.id)}
-            <button type="button" class={readerIcon} aria-label={item.label} title={item.label} aria-pressed={activeTab === item.id} class:bg-accent={activeTab === item.id} onclick={() => { tab = item.id; }}>
+            <button type="button" class={[readerIcon, activeTab === item.id && 'bg-accent']} aria-label={item.label} title={item.label} aria-pressed={activeTab === item.id} onclick={() => { tab = item.id; }}>
               <item.icon size={14} />
             </button>
           {/each}
@@ -284,7 +283,7 @@
             <input type="search" aria-label="Filter annotations" placeholder="Filter annotations…" bind:value={filter}
               class="ziegel-field-focus h-6 w-full min-w-0 rounded-sm border bg-background px-1.5 text-xs" />
             <div class="flex flex-wrap items-center">
-              <button type="button" class={readerButton} class:bg-accent={!color} aria-pressed={!color} onclick={() => {color = undefined;}}>All</button>
+              <button type="button" class={[readerButton, !color && 'bg-accent']} aria-pressed={!color} onclick={() => {color = undefined;}}>All</button>
               {#each colors as swatch (swatch)}
                 <button type="button" class={readerIcon} title={swatch} aria-label={`Filter by ${swatch}`} aria-pressed={color === swatch} onclick={() => {color = color === swatch ? undefined : swatch;}}>
                   <span class="hl-dot" data-active={color === swatch ? '' : undefined} style:--dot={`var(--hl-${swatch})`}></span>
@@ -303,10 +302,10 @@
             {@render references?.()}
           {:else}
             {#each filtered as highlight (highlight.id)}
-              {@const current = controller.isCurrent(highlight)}
-              {@const label = annotationLocation?.(highlight)}
-              {@const comment = annotationText(highlight.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey)}
-              {@const draggable = current && !highlight.id.startsWith('__freehand_') && canEmbedHighlight(highlight)}
+              {const current = $derived(controller.isCurrent(highlight))}
+              {const label = $derived(annotationLocation?.(highlight))}
+              {const comment = $derived(annotationText(highlight.annotation ?? '', workbench.project.noteLinks, workbench.project.sourcesByCitekey))}
+              {const draggable = $derived(current && !highlight.id.startsWith('__freehand_') && canEmbedHighlight(highlight))}
               <div class="group relative">
                 <button type="button" class="flex w-full gap-2 rounded-sm px-2 py-1.5 text-left enabled:hover:bg-sidebar-accent/60 disabled:opacity-60"
                   {draggable} ondragstart={(event) => dragHighlight(event, highlight)}

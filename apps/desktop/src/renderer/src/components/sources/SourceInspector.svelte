@@ -216,7 +216,7 @@
 {/snippet}
 
 <div class="h-full overflow-auto">
-  <form use:attachmentDrop={source.id} class="mx-auto grid max-w-[42rem] grid-cols-1 gap-4 p-4 [&>*]:min-w-0" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
+  <form {@attach (node) => attachmentDrop(node, source.id)} class="mx-auto grid max-w-[42rem] grid-cols-1 gap-4 p-4 [&>*]:min-w-0" onsubmit={(event) => { event.preventDefault(); void flush(); }}>
     <div class="flex flex-wrap items-center gap-1">
       <Button size="sm" onclick={() => void copy(`@${source.citekey}`, 'Citation key copied')}>
         <Copy size={14} strokeWidth={1.75} /><span class="font-mono text-xs">@{source.citekey}</span>
@@ -258,8 +258,8 @@
     </section>
     <div class="flex flex-wrap gap-1">
       {#if !files.some(file => file.kind === 'pdf')}
-        {@const fetchState = workbench.sources.pdfFetchStatus[source.id]}
-        {@const openUrl = fetchState?.openUrl ?? sourceOpenUrl(source)}
+        {const fetchState = $derived(workbench.sources.pdfFetchStatus[source.id])}
+        {const openUrl = $derived(fetchState?.openUrl ?? sourceOpenUrl(source))}
         <Button disabled={busy || fetchState?.status === 'fetching'} onclick={() => void workbench.sources.findPdf(source.id)}>
           {#if fetchState?.status === 'fetching'}
             <LoaderCircle size={14} strokeWidth={1.75} class="animate-spin" /> Finding PDF…

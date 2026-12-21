@@ -103,7 +103,7 @@
 <div bind:clientWidth={width} role="group" aria-label="Typst toolbar"
   class="chrome flex h-8 shrink-0 items-center gap-2 border-b px-1.5">
   {#each groups as group}
-    {@const tools = group.filter(visible)}
+    {const tools = $derived(group.filter(visible))}
     {#if tools.length}
       <div class="flex items-center gap-0.5">
         {#each tools as tool (tool.label)}

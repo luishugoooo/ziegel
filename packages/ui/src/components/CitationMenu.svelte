@@ -34,7 +34,7 @@
 </script>
 
 {#snippet matched(text: string, term: string)}
-  {@const ranges = matchRanges(term, text)}
+  {const ranges = $derived(matchRanges(term, text))}
   {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="font-medium text-foreground">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
 {/snippet}
 
@@ -66,8 +66,10 @@
         id={listboxId ? `${listboxId}-opt-${index}` : undefined}
         aria-selected={selected === index}
         title={source.title}
-        class="flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent"
-        class:bg-accent={selected === index}
+        class={[
+          'flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent',
+          selected === index && 'bg-accent',
+        ]}
         data-selected={selected === index ? '' : undefined}
         onmousedown={(event) => event.preventDefault()}
         onpointerenter={() => onSelect?.(index)}

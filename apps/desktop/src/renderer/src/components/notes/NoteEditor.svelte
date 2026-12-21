@@ -795,11 +795,10 @@
         {#each modes as choice (choice.value)}
           <button
             type="button"
-            class="rounded-sm px-1.5 py-0.5 text-xs transition-colors duration-100 hover:text-foreground"
-            class:bg-background={mode === choice.value}
-            class:text-foreground={mode === choice.value}
-            class:font-medium={mode === choice.value}
-            class:text-muted-foreground={mode !== choice.value}
+            class={[
+              'rounded-sm px-1.5 py-0.5 text-xs transition-colors duration-100 hover:text-foreground',
+              mode === choice.value ? 'bg-background text-foreground font-medium' : 'text-muted-foreground',
+            ]}
             title={choice.title}
             aria-pressed={mode === choice.value}
             onclick={() => setMode(choice.value)}>{choice.label}</button
@@ -841,7 +840,7 @@
         </summary>
         <div class="max-h-[25vh] overflow-y-auto px-2 pb-2">
           {#each annotationBacklinks as { source, highlight, excerpt } (highlight.id)}
-            {@const label = sourcePageLabel(undefined, pageLabels, source, highlight)}
+            {const label = $derived(sourcePageLabel(undefined, pageLabels, source, highlight))}
             <div class="flex items-center gap-1 rounded-sm hover:bg-accent">
               <button type="button" class="flex min-w-0 flex-1 gap-2 px-2 py-1.5 text-left"
                 title={source.title}

@@ -16,12 +16,12 @@
 </script>
 
 {#if conflict}
-  {@const source = conflict.existingSource}
-  {@const byline = [
+  {const source = $derived(conflict.existingSource)}
+  {const byline = $derived([
     source.authors.map(formatAuthorName).join(', '),
     source.year,
     source.venue,
-  ].filter(Boolean).join(' · ')}
+  ].filter(Boolean).join(' · '))}
   <Dialog bind:open={() => Boolean(conflict), (open) => { if (!open && !busy) onResolve('skip'); }} {title} {busy}>
     <div class="grid gap-2 wrap-break-word">
       <p class="text-xs text-muted-foreground">{conflict.path.split(/[\\/]/).at(-1)} · {conflict.match.reason}</p>

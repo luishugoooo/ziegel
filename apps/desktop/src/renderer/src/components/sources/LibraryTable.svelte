@@ -424,8 +424,8 @@
             <td colspan={shown.length + 1}></td>
           </tr>{/if}
         {#each rows.slice(startIndex, endIndex) as row, i (row.source.id)}
-          {@const source = row.source}
-          {@const index = startIndex + i}
+          {const source = $derived(row.source)}
+          {const index = $derived(startIndex + i)}
           <ContextMenu.Root
             open={openMenuSourceId === source.id}
             onOpenChange={(open) => {
@@ -439,7 +439,7 @@
               {#snippet child({ props })}
                 <tr
                   {...props}
-                  use:attachmentDrop={source.id}
+                  {@attach (node) => attachmentDrop(node, source.id)}
                   draggable="true"
                   ondragstart={(event) => startSourceDrag(event, source)}
                   aria-rowindex={index + 2}
@@ -448,7 +448,7 @@
                   class={cn('h-6.5 border-b', selected.has(source.id) ? 'bg-accent' : 'hover:bg-accent/60')}
                 >
                   {#each shown as column (column.key)}
-                    {@const value = cell(source, column.key)}
+                    {const value = $derived(cell(source, column.key))}
                     <td
                       class={cn(
                         'truncate px-2',

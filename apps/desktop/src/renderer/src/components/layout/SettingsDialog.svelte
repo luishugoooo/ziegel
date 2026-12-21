@@ -406,8 +406,8 @@
       </div>
       <div role="tablist" aria-orientation="vertical" class="flex flex-col gap-0.5">
         {#each tabs as tab (tab.id)}
-          {@const selected = activeTab === tab.id}
-          {@const Icon = tab.icon}
+          {const selected = $derived(activeTab === tab.id)}
+          {const Icon = $derived(tab.icon)}
           <button
             type="button"
             role="tab"
@@ -799,9 +799,10 @@
               <div class="flex items-center gap-2">
                 <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
                   <span
-                    class="size-1.5 rounded-full"
-                    class:bg-ziegel-success={connectorReady}
-                    class:bg-muted-foreground={!connectorReady}
+                    class={[
+                      'size-1.5 rounded-full',
+                      connectorReady ? 'bg-ziegel-success' : 'bg-muted-foreground',
+                    ]}
                   ></span>
                   {connectorReady === null
                     ? 'Checking…'

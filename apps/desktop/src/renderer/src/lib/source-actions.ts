@@ -141,14 +141,10 @@ export function attachmentDrop(node: HTMLElement, sourceId: string) {
   node.addEventListener('dragover', drag);
   node.addEventListener('dragleave', leave);
   node.addEventListener('drop', drop);
-  return {
-    update(id: string) {
-      sourceId = id;
-    },
-    destroy() {
-      node.removeEventListener('dragover', drag);
-      node.removeEventListener('dragleave', leave);
-      node.removeEventListener('drop', drop);
-    },
+  return () => {
+    leave();
+    node.removeEventListener('dragover', drag);
+    node.removeEventListener('dragleave', leave);
+    node.removeEventListener('drop', drop);
   };
 }

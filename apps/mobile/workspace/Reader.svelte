@@ -712,8 +712,8 @@
     {/if}
     <div class="stack" bind:this={stack} style:width={width + 24 + 'px'}>
       {#if pdf && defaultSize}
-        {#each Array.from({ length: pdf.numPages }) as _, i}{@const n = i + 1}{@const page =
-            pages.get(n)}{@const ratio = pageRatios.get(n) ?? defaultSize.height / defaultSize.width}
+        {#each Array.from({ length: pdf.numPages }) as _, i}{const n = $derived(i + 1)}{const page =
+            $derived(pages.get(n))}{const ratio = $derived(pageRatios.get(n) ?? defaultSize.height / defaultSize.width)}
           <div class="paper" data-page={n} style:height={width * ratio + 'px'}>
             {#if visible.has(n) && page}
               <Page

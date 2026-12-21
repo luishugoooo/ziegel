@@ -32,6 +32,13 @@
   let loadRequest = 0;
   let previewRequest = 0;
 
+  function viewModeClass(mode: ViewMode) {
+    return [
+      'rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40',
+      viewMode === mode ? 'bg-background text-foreground font-medium' : 'text-muted-foreground',
+    ];
+  }
+
   function cloneFrontiers(
     frontiers: readonly FileRevisionFrontier[],
   ): FileRevisionFrontier[] {
@@ -210,7 +217,7 @@
           <p class="px-2 py-2 text-xs text-muted-foreground">No revisions yet.</p>
         {:else}
           {#each revisions as rev, index (rev.id)}
-            {@const selected = rev.id === selectedId}
+            {const selected = $derived(rev.id === selectedId)}
             <button
               type="button"
               role="option"
@@ -248,11 +255,7 @@
           <div class="flex items-center gap-0.5 rounded-md bg-muted p-0.5 text-xs">
             <button
               type="button"
-              class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-              class:bg-background={viewMode === 'diff'}
-              class:text-foreground={viewMode === 'diff'}
-              class:font-medium={viewMode === 'diff'}
-              class:text-muted-foreground={viewMode !== 'diff'}
+              class={viewModeClass('diff')}
               aria-pressed={viewMode === 'diff'}
               onclick={() => {
                 viewMode = 'diff';
@@ -263,11 +266,7 @@
             {#if !isCurrentSelected && selectedRevision}
               <button
                 type="button"
-                class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-                class:bg-background={viewMode === 'vs-current'}
-                class:text-foreground={viewMode === 'vs-current'}
-                class:font-medium={viewMode === 'vs-current'}
-                class:text-muted-foreground={viewMode !== 'vs-current'}
+                class={viewModeClass('vs-current')}
                 aria-pressed={viewMode === 'vs-current'}
                 onclick={() => {
                   viewMode = 'vs-current';
@@ -278,11 +277,7 @@
             {/if}
             <button
               type="button"
-              class="rounded-sm px-2 py-0.5 outline-none transition-colors duration-100 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-              class:bg-background={viewMode === 'raw'}
-              class:text-foreground={viewMode === 'raw'}
-              class:font-medium={viewMode === 'raw'}
-              class:text-muted-foreground={viewMode !== 'raw'}
+              class={viewModeClass('raw')}
               aria-pressed={viewMode === 'raw'}
               onclick={() => {
                 viewMode = 'raw';
@@ -335,9 +330,11 @@
                       : 'text-muted-foreground'}"
                 >
                   <span
-                    class="w-4 shrink-0 select-none"
-                    class:text-ziegel-success={line.kind === 'added'}
-                    class:text-destructive={line.kind === 'removed'}
+                    class={[
+                      'w-4 shrink-0 select-none',
+                      line.kind === 'added' && 'text-ziegel-success',
+                      line.kind === 'removed' && 'text-destructive',
+                    ]}
                     >{line.kind === 'added'
                       ? '+'
                       : line.kind === 'removed'

@@ -50,7 +50,7 @@
           {#each values as value}
             <td>
               {#if typeof value === 'boolean'}
-                <span aria-hidden="true" class:text-muted-foreground={!value}>
+                <span aria-hidden="true" class={{ 'text-muted-foreground': !value }}>
                   {value ? '✓' : '—'}
                 </span>
                 <span class="sr-only">{value ? 'Included' : 'No built-in support'}</span>

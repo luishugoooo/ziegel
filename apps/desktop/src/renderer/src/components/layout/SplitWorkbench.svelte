@@ -217,7 +217,7 @@
     </div>
 
     {#if index < panes.length - 1}
-      {@const aria = splitterAriaValues(index)}
+      {const aria = $derived(splitterAriaValues(index))}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A focusable ARIA separator is the window splitter control.) -->
       <div
         role="separator"
@@ -262,7 +262,7 @@
   {/each}
 
   {#each mountedTabs as tab (tab.instanceId)}
-    {@const location = tabPaneMap.get(tab.id)}
+    {const location = $derived(tabPaneMap.get(tab.id))}
     {#if location}
       <div
         id={`panel-${tab.id}`}
@@ -280,22 +280,22 @@
         )}
       >
         {#if tab.kind === 'reader'}
-          {@const sourceId = tab.sourceId}
+          {const sourceId = $derived(tab.sourceId)}
           {@render renderReader(sourceId, tab.instanceId,tab.attachmentSha256)}
         {:else if tab.kind === 'note'}
-          {@const notePath = tab.notePath}
+          {const notePath = $derived(tab.notePath)}
           {@render renderNote(notePath, tab.instanceId)}
         {:else if tab.kind === 'typst'}
-          {@const filePath = tab.filePath}
+          {const filePath = $derived(tab.filePath)}
           {@render renderTypst(filePath, tab.instanceId)}
         {:else if tab.kind === 'typst-preview'}
-          {@const filePath = tab.filePath}
+          {const filePath = $derived(tab.filePath)}
           {@render renderTypstPreview(filePath)}
         {:else if tab.kind === 'typst-asset'}
-          {@const filePath = tab.filePath}
+          {const filePath = $derived(tab.filePath)}
           {@render renderTypstAsset(filePath)}
         {:else if tab.kind === 'source'}
-          {@const sourceId = tab.sourceId}
+          {const sourceId = $derived(tab.sourceId)}
           {@render renderSource(sourceId)}
         {:else if tab.kind === 'library'}
           {@render renderLibrary()}
@@ -323,8 +323,8 @@
     {/if}
 
     {#if workbench.layout.draggedTab}
-      {@const previewZone =
-        dropPreview?.paneId === pane.id ? dropPreview.zone : null}
+      {const previewZone =
+        $derived(dropPreview?.paneId === pane.id ? dropPreview.zone : null)}
       <div
         role="presentation"
         style:grid-column={paneColumn(index)}

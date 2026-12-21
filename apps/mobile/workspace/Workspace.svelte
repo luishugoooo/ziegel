@@ -150,7 +150,7 @@
 </script>
 
 {#snippet pin(key: PinKey)}
-  {#if $p.session}{@const active = $p.pins.includes(key)}
+  {#if $p.session}{const active = $derived($p.pins.includes(key))}
     <Tool
       icon={active ? PinOff : Pin}
       {active}
@@ -247,7 +247,7 @@
             {#if !$p.noteEntries.length}
               <p>No notes yet</p>
             {/if}
-            {#each $p.noteEntries as e}{@const text = $p.noteText(e.docId)}
+            {#each $p.noteEntries as e}{const text = $derived($p.noteText(e.docId))}
               {#if (text ?? e.name).toLowerCase().includes(term)}
                 <button
                   type="button"

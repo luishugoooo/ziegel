@@ -162,10 +162,7 @@
         <img
           src={blobUrl}
           alt={displayPath}
-          class="bg-ziegel-paper shadow-paper"
-          class:max-h-full={zoom === 'fit'}
-          class:max-w-full={zoom === 'fit'}
-          class:object-contain={zoom === 'fit'}
+          class={['bg-ziegel-paper shadow-paper', zoom === 'fit' && 'max-h-full max-w-full object-contain']}
           style:width={typeof zoom === 'number' && naturalWidth ? `${Math.round((naturalWidth * zoom) / 100)}px` : undefined}
           onload={(event) => {
             const img = event.currentTarget as HTMLImageElement;

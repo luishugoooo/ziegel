@@ -21,7 +21,7 @@
 {#if bib.raw_citation && (!bib.title || !paperDetails(paper))}<p class="mt-1 text-xs text-muted-foreground">{bib.raw_citation}</p>{/if}
 <div class="mt-1 flex flex-wrap items-center gap-2">
   {#if paper.doi}
-    {@const doi = paper.doi}
+    {const doi = $derived(paper.doi)}
     <button type="button" class="text-xs text-ziegel-link hover:underline" title={paper.doi} onclick={() => window.ziegel.shell.openExternal(`https://doi.org/${encodeURI(doi)}`)}>DOI <span aria-hidden="true">↗</span></button>
   {/if}
   {#if paper.arxivId}

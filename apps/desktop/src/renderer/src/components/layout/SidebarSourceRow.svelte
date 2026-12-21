@@ -36,7 +36,7 @@
           selected && 'bg-sidebar-accent text-sidebar-accent-foreground font-medium',
         )}
         style:--sidebar-depth={level}
-        use:attachmentDrop={source.id} draggable="true"
+        {@attach (node) => attachmentDrop(node, source.id)} draggable="true"
         ondragstart={(event) => startSourceDrag(event, source)}
       >
         <button

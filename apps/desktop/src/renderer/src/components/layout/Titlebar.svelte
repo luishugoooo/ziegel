@@ -100,8 +100,10 @@
 
 <header class="chrome window-drag flex h-9 shrink-0 items-stretch border-b border-sidebar-border bg-sidebar text-sidebar-foreground">
   <div
-    class="flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1 pl-1"
-    class:pl-[76px]={isMac}
+    class={[
+      'flex min-w-0 shrink-0 items-center justify-between gap-0.5 border-r border-sidebar-border pr-1',
+      isMac ? 'pl-[76px]' : 'pl-1',
+    ]}
     style:width={project && workbench.layout.sidebarOpen ? `${workbench.layout.sidebarWidth}px` : undefined}
   >
     <DropdownMenu label={setupActive ? 'Ziegel menu' : 'Switch project'} title={project?.name ?? 'Ziegel'} {items} onOpenChange={(open) => { if (open && !setupActive) void workbench.refreshRemoteProjects(); }} class="h-6.5 w-auto min-w-0 max-w-64 shrink justify-start gap-1 px-1.5 text-sm">

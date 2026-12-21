@@ -602,7 +602,7 @@
             </Command.Item>
           {/each}
           {#each remoteProjects as entry (entry.id)}
-            {@const billingPaused = entry.syncAvailability === 'billing_paused'}
+            {const billingPaused = $derived(entry.syncAvailability === 'billing_paused')}
             <Command.Item
               value={`remote-project:${entry.id}`}
               disabled={billingPaused}
@@ -632,7 +632,7 @@
             >Sources</Command.GroupHeading
           >
           {#each visibleSources as source (source.id)}
-            {@const meta = authorYear(source)}
+            {const meta = $derived(authorYear(source))}
             <Command.Item
               value={`source:${source.id}`}
               class={row}
@@ -706,7 +706,7 @@
               >{group.label}</Command.GroupHeading
             >
             {#each group.items as hit (hit.id)}
-              {@const location = hitLocation(hit)}
+              {const location = $derived(hitLocation(hit))}
               <Command.Item
                 value={`hit:${hit.id}`}
                 class={cn(row, "h-auto min-h-8 items-start py-1.5")}
@@ -756,7 +756,7 @@
         <div class="flex min-w-0 items-center gap-1 overflow-hidden">
           <span class="shrink-0">Narrow</span>
           {#each zoneKeys as key (key)}
-            {@const active = prefix === key}
+            {const active = $derived(prefix === key)}
             <button
               type="button"
               tabindex={-1}

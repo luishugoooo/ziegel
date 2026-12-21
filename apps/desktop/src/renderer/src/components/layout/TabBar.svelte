@@ -264,10 +264,10 @@
       class="flex h-full min-w-full w-max items-stretch"
     >
       {#each pane.tabs as tab, index (tab.id)}
-        {@const active = tab.id === pane.activeId}
-        {@const Icon = tab.kind === 'reader' && sourceAttachment(workbench.project.sourcesById.get(tab.sourceId) ?? {}, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind]}
-        {@const parts = labelParts(tab)}
-        {@const revealAction = revealActionFor(tab)}
+        {const active = $derived(tab.id === pane.activeId)}
+        {const Icon = $derived(tab.kind === 'reader' && sourceAttachment(workbench.project.sourcesById.get(tab.sourceId) ?? {}, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind])}
+        {const parts = $derived(labelParts(tab))}
+        {const revealAction = $derived(revealActionFor(tab))}
         <ContextMenu.Root>
           <ContextMenu.Trigger>
             {#snippet child({ props })}
@@ -308,9 +308,10 @@
               >
                 {#if active}
                   <span
-                    class="absolute inset-x-0 top-0 h-0.5"
-                    class:bg-ziegel-indicator={focused}
-                    class:bg-ziegel-indicator-idle={!focused}
+                    class={[
+                      'absolute inset-x-0 top-0 h-0.5',
+                      focused ? 'bg-ziegel-indicator' : 'bg-ziegel-indicator-idle',
+                    ]}
                   ></span>
                 {/if}
                 {#if visibleDropIndex === index}
@@ -338,7 +339,7 @@
                   onkeydown={(event) => navigate(event, index)}
                 >
                   <Icon size={14} strokeWidth={1.75} class="shrink-0" />
-                  <span class="truncate" class:italic={tab.preview}
+                  <span class={['truncate', tab.preview && 'italic']}
                     >{#if parts.dir}<span class="text-muted-foreground"
                         >{parts.dir}/</span
                       >{/if}{parts.text}</span

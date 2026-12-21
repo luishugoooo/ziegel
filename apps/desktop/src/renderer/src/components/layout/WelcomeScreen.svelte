@@ -90,8 +90,8 @@
         <h2 class="text-xs font-semibold text-muted-foreground">Synced projects</h2>
         <ul>
           {#each workbench.remoteProjects as entry (entry.id)}
-            {@const opening = workbench.openingRemoteProjectId === entry.id}
-            {@const billingPaused = entry.syncAvailability === 'billing_paused'}
+            {const opening = $derived(workbench.openingRemoteProjectId === entry.id)}
+            {const billingPaused = $derived(entry.syncAvailability === 'billing_paused')}
             <li class="group flex h-7 items-center gap-1 rounded-sm pr-0.5 hover:bg-accent/60">
               <button
                 title={billingPaused

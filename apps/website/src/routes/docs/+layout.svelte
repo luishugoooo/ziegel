@@ -64,11 +64,11 @@
       onclick={() => { expanded = !expanded; }}
     >
       Documentation
-      <svg class:rotate-180={expanded} width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <svg class={{ 'rotate-180': expanded }} width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
         <path d="m3 6 5 5 5-5" stroke="currentColor" stroke-width="1.5" />
       </svg>
     </button>
-    <div id="guides" class="space-y-5 pt-5 md:block md:pt-0" class:hidden={!expanded}>
+    <div id="guides" class={['space-y-5 pt-5 md:block md:pt-0', !expanded && 'hidden']}>
       {#each sections as section}
         <div>
           <div class="mb-1.5 font-semibold">{section.title}</div>

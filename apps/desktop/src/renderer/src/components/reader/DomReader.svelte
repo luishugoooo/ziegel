@@ -730,8 +730,10 @@
   {#each items as item (item.id)}
     <button
       type="button"
-      class="block w-full truncate rounded-sm py-1 pr-1 text-left text-xs hover:bg-sidebar-accent/60"
-      class:bg-sidebar-accent={item.sectionIndex === sectionIndex && !item.fragment}
+      class={[
+        'block w-full truncate rounded-sm py-1 pr-1 text-left text-xs hover:bg-sidebar-accent/60',
+        item.sectionIndex === sectionIndex && !item.fragment && 'bg-sidebar-accent',
+      ]}
       style:padding-left="{8 + depth * 10}px"
       title={item.label}
       onclick={() => navigate(item)}
@@ -773,8 +775,10 @@
       {#each manifest.sections as section (section.index)}
         <button
           type="button"
-          class="block w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-sidebar-accent/60"
-          class:bg-sidebar-accent={section.index === sectionIndex}
+          class={[
+            'block w-full truncate rounded-sm px-2 py-1 text-left text-xs hover:bg-sidebar-accent/60',
+            section.index === sectionIndex && 'bg-sidebar-accent',
+          ]}
           onclick={() => navigate({ sectionIndex: section.index })}
         >{section.title ?? `Chapter ${section.index + 1}`}</button>
       {/each}
@@ -783,8 +787,7 @@
     {/if}
   {/snippet}
 
-  <span hidden class:dark={mode === 'night'} class:reader-light={mode !== 'night'}
-    class:reader-sepia={mode === 'sepia'} data-reader-palette bind:this={palette}></span>
+  <span hidden class={[mode === 'night' ? 'dark' : 'reader-light', mode === 'sepia' && 'reader-sepia']} data-reader-palette bind:this={palette}></span>
   {#if error || (manifestError && !content)}
     <div class="grid flex-1 place-content-center justify-items-center gap-2 p-4 text-center text-xs text-muted-foreground">
       <p>{error || 'Could not open this attachment.'}</p>

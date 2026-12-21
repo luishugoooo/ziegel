@@ -432,36 +432,33 @@
     onSnippetLocated?.(page.pageNumber, target.nonce, rects);
   });
 
-  function animatePulse(node: Element, nonce: number | undefined) {
-    let animation: Animation | undefined;
-    function update(value: number | undefined) {
-      animation?.cancel();
-      if (value === undefined || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const isRect = node.classList.contains('hl-rect');
-      const target = isRect ? node : node.querySelector('.hl-stroke, .ink-stroke');
-      if (!target) return;
-      const ring = getComputedStyle(node).getPropertyValue('--hl-ring').trim();
-      const strong = 'var(--hl-strong)';
-      const fill = 'var(--hl-fill)';
-      const effect = isRect
-        ? [{ backgroundColor: strong, boxShadow: `0 0 0 3px ${ring}` },
-          { backgroundColor: fill, boxShadow: '0 0 0 5px transparent' }]
-        : target.classList.contains('hl-stroke')
-          ? [{ stroke: strong, filter: `drop-shadow(0 0 4px ${ring})` }, { stroke: fill, filter: 'none' }]
-          : [{ filter: `drop-shadow(0 0 4px ${ring})` }, { filter: 'none' }];
-      animation = target.animate(effect, { duration: 700, iterations: 2, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
-    }
-    update(nonce);
-    return { update, destroy: () => animation?.cancel() };
+  function animatePulse(node: Element, highlightId: string) {
+    if (pulse?.id !== highlightId || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const isRect = node.classList.contains('hl-rect');
+    const target = isRect ? node : node.querySelector('.hl-stroke, .ink-stroke');
+    if (!target) return;
+    const ring = getComputedStyle(node).getPropertyValue('--hl-ring').trim();
+    const strong = 'var(--hl-strong)';
+    const fill = 'var(--hl-fill)';
+    const effect = isRect
+      ? [{ backgroundColor: strong, boxShadow: `0 0 0 3px ${ring}` },
+        { backgroundColor: fill, boxShadow: '0 0 0 5px transparent' }]
+      : target.classList.contains('hl-stroke')
+        ? [{ stroke: strong, filter: `drop-shadow(0 0 4px ${ring})` }, { stroke: fill, filter: 'none' }]
+        : [{ filter: `drop-shadow(0 0 4px ${ring})` }, { filter: 'none' }];
+    const animation = target.animate(effect, { duration: 700, iterations: 2, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    return () => animation.cancel();
   }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (References and figures are also available in the side panel.) -->
 <div
-  class="pdf-page relative isolate shrink-0 bg-ziegel-paper shadow-paper"
-  class:draw-active={drawMode}
+  class={[
+    'pdf-page relative isolate shrink-0 bg-ziegel-paper shadow-paper',
+    drawMode && 'draw-active',
+    !drawMode && hovered && 'callout-hover',
+  ]}
   bind:this={element}
-  class:callout-hover={!drawMode && !!hovered}
   onpointermove={moveCallout}
   onpointerleave={() => { pressedTarget = undefined; leaveCallout(); }}
   onpointercancel={() => { pressedTarget = undefined; leaveCallout(); }}
@@ -472,7 +469,7 @@
     leaveCallout();
   }}
   onclick={clickCallout}
-  use:observeNear={(near) => (visible = near)}
+  {@attach (node) => observeNear(node, (near) => (visible = near))}
   style:width="{viewport.width}px"
   style:height="{viewport.height}px"
   style:--total-scale-factor={viewport.scale * page.userUnit}
@@ -484,7 +481,7 @@
     {#if !thumbnail}
       <div class="hl-layer">
         {#each rectHighlights as highlight (highlight.id)}
-          {@const lineRects = highlightLineRects(pdfHighlightRects(highlight.anchor, page.pageNumber), pageHeightToWidth)}
+          {const lineRects = $derived(highlightLineRects(pdfHighlightRects(highlight.anchor, page.pageNumber), pageHeightToWidth))}
           {#each lineRects as rect, index}
             <button
               type="button"
@@ -494,7 +491,7 @@
               data-highlight={highlight.id}
               data-color={highlight.color}
               data-pulse={pulse?.id === highlight.id ? '' : undefined}
-              use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
+              {@attach (node: Element) => animatePulse(node, highlight.id)}
               tabindex={index === 0 ? 0 : -1}
               aria-label={`Highlight: ${highlight.text}`}
               style={rectStyle(rotateRect(rect, rotation))}
@@ -507,14 +504,14 @@
             {#each freehandHighlights as highlight (highlight.id)}
               {#each highlight.anchor.strokes ?? [] as stroke, index}
                 {#if (stroke.style ?? 'highlighter') === 'highlighter'}
-                  {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
-                  {@const strokeWidth = stroke.width * shortEdge}
+                  {const pathD = $derived(strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height))}
+                  {const strokeWidth = $derived(stroke.width * shortEdge)}
                   <g
                     class="hl-stroke-group"
                     data-highlight={highlight.id}
                     data-color={highlight.color}
                     data-pulse={pulse?.id === highlight.id ? '' : undefined}
-                    use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
+                    {@attach (node: Element) => animatePulse(node, highlight.id)}
                   >
                     <path class="hl-stroke" d={pathD} stroke-width={strokeWidth} />
                     <path
@@ -564,14 +561,14 @@
             {#each freehandHighlights as highlight (highlight.id)}
               {#each highlight.anchor.strokes ?? [] as stroke, index}
                 {#if stroke.style === 'pen'}
-                  {@const pathD = strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height)}
-                  {@const strokeWidth = stroke.width * shortEdge}
+                  {const pathD = $derived(strokeSvgPath(stroke.points, rotation, viewport.width, viewport.height))}
+                  {const strokeWidth = $derived(stroke.width * shortEdge)}
                   <g
                     class="ink-stroke-group"
                     data-highlight={highlight.id}
                     data-color={highlight.color}
                     data-pulse={pulse?.id === highlight.id ? '' : undefined}
-                    use:animatePulse={pulse?.id === highlight.id ? pulse.nonce : undefined}
+                    {@attach (node: Element) => animatePulse(node, highlight.id)}
                   >
                     <path class="ink-stroke" d={pathD} stroke-width={strokeWidth} />
                     <path

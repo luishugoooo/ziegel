@@ -321,11 +321,6 @@
     return count === lib.collections.length ? 'checked' : 'indeterminate';
   }
 
-  const syncIndeterminate = (node: HTMLInputElement, value: boolean) => {
-    node.indeterminate = value;
-    return { update(next: boolean) { node.indeterminate = next; } };
-  };
-
   const effectiveSelection = $derived.by(() => {
     const activeLibraryIds: number[] = [];
     const collectionIdsByLibrary: Record<number, number[]> = {};
@@ -700,10 +695,10 @@
             {/if}
             <div class="max-h-48 overflow-auto rounded-md border py-1">
               {#each inspection.libraries as lib (lib.libraryId)}
-                {@const libState = libraryCheckState(lib)}
-                {@const rows = buildCollectionRows(lib.collections, collectionQuery)}
-                {@const libCollapsed = Boolean(collapsedNodes[`lib:${lib.libraryId}`])}
-                {@const filtering = Boolean(collectionQuery.trim())}
+                {const libState = $derived(libraryCheckState(lib))}
+                {const rows = $derived(buildCollectionRows(lib.collections, collectionQuery))}
+                {const libCollapsed = $derived(Boolean(collapsedNodes[`lib:${lib.libraryId}`]))}
+                {const filtering = $derived(Boolean(collectionQuery.trim()))}
                 <div class="grid">
                   <div class="flex h-6.5 items-center gap-1.5 px-2 text-sm hover:bg-accent/60">
                     {#if lib.collections.length > 0 && !filtering}
@@ -714,7 +709,7 @@
                       <span class="size-4 shrink-0"></span>
                     {/if}
                     <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5">
-                      <input type="checkbox" class="size-3.5 shrink-0 accent-primary" checked={libState === 'checked'} use:syncIndeterminate={libState === 'indeterminate'} onchange={(e) => toggleLibrary(lib, e.currentTarget.checked)} />
+                      <input type="checkbox" class="size-3.5 shrink-0 accent-primary" checked={libState === 'checked'} {@attach (node) => { node.indeterminate = libState === 'indeterminate'; }} onchange={(e) => toggleLibrary(lib, e.currentTarget.checked)} />
                       <Library size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
                       <span class="truncate font-medium">{lib.name}</span>
                       {#if lib.type === 'group'}<span class="shrink-0 text-2xs text-muted-foreground">Group</span>{/if}
@@ -722,7 +717,7 @@
                   </div>
                   {#if !libCollapsed || filtering}
                     {#each rows as row (row.node.collectionId)}
-                      {@const colCollapsed = Boolean(collapsedNodes[`col:${row.node.collectionId}`])}
+                      {const colCollapsed = $derived(Boolean(collapsedNodes[`col:${row.node.collectionId}`]))}
                       <div class="flex h-6.5 items-center gap-1.5 pr-2 text-sm hover:bg-accent/60" style:padding-left={`${24 + row.depth * 12}px`}>
                         {#if row.hasChildren && !filtering}
                           <button type="button" aria-expanded={!colCollapsed} aria-label={`${colCollapsed ? 'Expand' : 'Collapse'} ${row.node.name}`} onclick={() => { collapsedNodes = { ...collapsedNodes, [`col:${row.node.collectionId}`]: !colCollapsed }; }} class="grid size-4 shrink-0 place-items-center rounded-sm text-muted-foreground hover:text-foreground">

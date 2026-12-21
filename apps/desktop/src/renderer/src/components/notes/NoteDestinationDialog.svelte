@@ -152,7 +152,7 @@
       {#each matches as {note, detail}, i (note.path)}
         <NoteOption {note} {detail} selected={selected === i} onSelect={() => {active = i;}} disabled={busy} choose={() => void choose(note.path)} />
       {/each}
-      <button type="button" class="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left hover:bg-accent" class:bg-accent={selected === matches.length} onpointermove={() => {active = matches.length;}} disabled={busy} onclick={() => void choose()}>
+      <button type="button" class={['flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left hover:bg-accent', selected === matches.length && 'bg-accent']} onpointermove={() => {active = matches.length;}} disabled={busy} onclick={() => void choose()}>
         <Plus size={14} class="shrink-0" /><span class="truncate">New note{query.trim() ? ` “${query.trim()}”` : '…'}</span>
       </button>
     </div>

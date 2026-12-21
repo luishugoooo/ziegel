@@ -43,15 +43,16 @@
     const offset = editOffset;
     editOffset = undefined;
     if (offset !== undefined) void tick().then(() => node.setSelectionRange(offset, offset));
-    return { destroy: () => completion.list.remove() };
+    return () => completion.list.remove();
   }
 </script>
 
 {#if popup}
   <div
-    class="absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover"
-    class:w-72={controller.composer || !!details}
-    class:w-max={!controller.composer && !details}
+    class={[
+      'absolute z-30 overflow-auto rounded-lg border bg-popover p-1 shadow-popover',
+      controller.composer || details ? 'w-72' : 'w-max',
+    ]}
     bind:offsetWidth={popupWidth}
     bind:offsetHeight={popupHeight}
     data-highlight-popup
@@ -65,7 +66,7 @@
   >
     {#if controller.composer}
       <textarea
-        use:focusComment
+        {@attach focusComment}
         class="block min-h-10 max-h-40 w-full resize-none bg-transparent px-1 py-0.5 text-sm outline-none [field-sizing:content]"
         placeholder="Add a comment…"
         aria-label="Highlight comment"

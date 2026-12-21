@@ -8,8 +8,10 @@
 </script>
 
 <button type="button"
-  class={touch ? 'entry' : 'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent'}
-  class:bg-accent={selected} onpointermove={onSelect} {disabled} onclick={choose}>
+  class={[
+    touch ? 'entry' : 'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-accent',
+    selected && 'bg-accent',
+  ]} onpointermove={onSelect} {disabled} onclick={choose}>
   <NotebookText size={touch ? 18 : 14} class="shrink-0 text-muted-foreground" />
   <span class="grid min-w-0">
     <span class="truncate">{note.title}</span>

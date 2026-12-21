@@ -564,7 +564,7 @@
 
     <div class="ml-auto flex items-center gap-1">
       {#if enriching}
-        {@const message = enrichmentStatus?.message ?? 'Checking OpenAlex…'}
+        {const message = $derived(enrichmentStatus?.message ?? 'Checking OpenAlex…')}
         <span class="grid size-6 place-items-center text-muted-foreground" role="status" title={message}>
           <LoaderCircle size={14} aria-hidden="true" class="animate-spin motion-reduce:animate-none" />
           <span class="sr-only">{message}</span>
@@ -617,7 +617,7 @@
         </div>
         <div class="min-h-0 flex-1 overflow-auto p-1">
           {#each listNodes.slice(0, listLimit) as item (item.id)}
-            {@const active = selectedId === item.id}
+            {const active = $derived(selectedId === item.id)}
             <button
               type="button"
               class={cn(
@@ -720,7 +720,7 @@
 
           <div class="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
             {#if selectedNode.kind === 'project'}
-              {@const source = projectSources.get(selectedNode.sourceId)}
+              {const source = $derived(projectSources.get(selectedNode.sourceId))}
               {#if source?.attachment}
                 <Button size="sm" variant="default" onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
                   {#if source.attachment.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}
@@ -740,7 +740,7 @@
                 <Globe size={12} strokeWidth={1.75} /> Expand online
               </Button>
             {:else}
-              {@const ext = selectedNode}
+              {const ext = $derived(selectedNode)}
               <Button
                 size="sm"
                 variant="default"
@@ -772,7 +772,7 @@
                   Cited by ({selectedEdges.citedBy.length})
                 </h3>
                 {#each selectedEdges.citedBy as paper (paper.id)}
-                  {@const contexts = paper.kind === 'project' ? (contextsByFromSource[paper.sourceId] ?? []) : []}
+                  {const contexts = $derived(paper.kind === 'project' ? (contextsByFromSource[paper.sourceId] ?? []) : [])}
                   <div class="grid gap-1 border-b border-border/60 pb-2 last:border-b-0 last:pb-0">
                     <button
                       type="button"

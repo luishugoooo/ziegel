@@ -515,9 +515,9 @@
           {/if}
           <SplitWorkbench>
             {#snippet renderReader(sourceId, instanceId,hash)}
-              {@const original = workbench.project.sourcesById.get(sourceId)}
+              {const original = $derived(workbench.project.sourcesById.get(sourceId))}
               {#if original}
-                {@const source = attachmentView(original,hash)}
+                {const source = $derived(attachmentView(original,hash))}
                 <SourceReader
                   {instanceId}
                   {source}
@@ -571,7 +571,7 @@
               <TypstAssetPreview {filePath} />
             {/snippet}
             {#snippet renderSource(sourceId)}
-              {@const source = workbench.project.sourcesById.get(sourceId)}
+              {const source = $derived(workbench.project.sourcesById.get(sourceId))}
               {#if source}<SourceInspector {source} {deleteSource} />{/if}
             {/snippet}
             {#snippet renderLibrary()}<LibraryTable />{/snippet}
