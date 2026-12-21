@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Check, CircleAlert, Info, X } from 'lucide-svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
+  import Button from '../ui/Button.svelte';
 
   const styles = {
     success: { icon: Check, color: 'text-ziegel-success' },

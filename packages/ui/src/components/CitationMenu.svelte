@@ -35,14 +35,21 @@
 
 {#snippet matched(text: string, term: string)}
   {const ranges = $derived(matchRanges(term, text))}
-  {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="font-medium text-foreground">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
+  {#each ranges as range, index}{text.slice(ranges[index - 1]?.to ?? 0, range.from)}<span class="match">{text.slice(range.from, range.to)}</span>{/each}{text.slice(ranges.at(-1)?.to ?? 0)}
+{/snippet}
+
+{#snippet citation(source: SourceItem)}
+  <span class="title">{@render matched(source.title, query)}</span>
+  <span class="metadata">
+    <span class="key">@{@render matched(source.citekey, query)}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), query)}{/if}{#if source.year}{' · '}{@render matched(source.year, query)}{/if}
+  </span>
 {/snippet}
 
 {#if touch}
   {#each sources as source (source.id)}
-    <div class="row">
-      <button type="button" class="entry" onclick={() => onCite(source, 'parenthetical')}>
-        <span>{@render matched(source.title, query)}<small>{[`@${source.citekey}`, referenceAuthors(source), source.year].filter(Boolean).join(' · ')}</small></span>
+    <div class="touch-row">
+      <button type="button" class="result" onclick={() => onCite(source, 'parenthetical')}>
+        {@render citation(source)}
       </button>
       {#if allowInText}
         <button type="button" aria-label={`In-text citation for ${source.title} (@${source.citekey})`} onclick={() => onCite(source, 'intext')}>In-text</button>
@@ -52,11 +59,11 @@
     <p>No matching sources.</p>
   {/each}
 {:else}
-<div class="overflow-hidden rounded-md border bg-popover shadow-popover">
+<div class="menu">
   <div
     id={listboxId}
     role="listbox"
-    class="max-h-[min(252px,35vh)] overflow-auto p-1"
+    class="options"
     aria-label="Citations"
   >
     {#each sources as source, index (source.id)}
@@ -66,10 +73,7 @@
         id={listboxId ? `${listboxId}-opt-${index}` : undefined}
         aria-selected={selected === index}
         title={source.title}
-        class={[
-          'flex h-9 w-full flex-col justify-center rounded-sm px-2 text-left hover:bg-accent',
-          selected === index && 'bg-accent',
-        ]}
+        class="result"
         data-selected={selected === index ? '' : undefined}
         onmousedown={(event) => event.preventDefault()}
         onpointerenter={() => onSelect?.(index)}
@@ -79,25 +83,22 @@
             event.shiftKey && allowInText ? 'intext' : 'parenthetical',
           )}
       >
-        <span class="w-full truncate text-sm">{@render matched(source.title, query)}</span>
-        <span class="w-full truncate text-2xs text-muted-foreground">
-          <span class="font-mono text-ziegel-link">@{@render matched(source.citekey, query)}</span>{#if referenceAuthors(source)}{' · '}{@render matched(referenceAuthors(source), query)}{/if}{#if source.year}{' · '}{@render matched(source.year, query)}{/if}
-        </span>
+        {@render citation(source)}
       </button>
     {:else}
-      <p class="px-2 py-1 text-xs text-muted-foreground">No matching sources.</p>
+      <p class="empty">No matching sources.</p>
       {#if onAddSource}
         <button
           type="button"
-          class="mx-1 flex h-6 items-center rounded-sm px-1.5 text-xs hover:bg-accent"
+          class="add"
           onmousedown={(event) => event.preventDefault()}
           onclick={onAddSource}
         >Add source…</button>
       {/if}
     {/each}
   </div>
-  <div class="border-t px-1.5 py-1">
-    <div class="flex flex-wrap items-center gap-1" role="group" aria-label="Citation actions">
+  <div class="footer">
+    <div class="actions" role="group" aria-label="Citation actions">
       <button
         type="button"
         class="cite-action primary"
@@ -137,13 +138,106 @@
 {/if}
 
 <style>
+  .menu {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: var(--ziegel-shadow-popover);
+  }
+  .options {
+    max-height: min(260px, 35vh);
+    overflow: auto;
+    padding: 4px;
+  }
+  .result {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+    border-radius: 4px;
+    text-align: left;
+  }
+  .options .result:hover, .result[aria-selected="true"], .add:hover {
+    background: var(--accent);
+  }
+  .title, .metadata {
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .title {
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+  }
+  .metadata {
+    font-size: 0.6875rem;
+    line-height: 1rem;
+    color: var(--muted-foreground);
+  }
+  .key {
+    font-family: var(--font-mono);
+    color: var(--ziegel-link);
+  }
+  .match {
+    font-weight: 500;
+    color: var(--foreground);
+  }
+  .touch-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .touch-row .result {
+    flex: 1;
+    height: auto;
+    min-height: 44px;
+    padding: 8px;
+  }
+  .touch-row .title {
+    font-size: inherit;
+    line-height: 1.45;
+  }
+  .touch-row .metadata {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+  .empty {
+    padding: 4px 8px;
+    font-size: 0.75rem;
+    color: var(--muted-foreground);
+  }
+  .add {
+    margin: 0 4px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 0.75rem;
+  }
+  .footer {
+    border-top: 1px solid var(--border);
+    padding: 4px 6px;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    line-height: 1rem;
+  }
+
   .cite-action {
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
     padding: 0.2rem 0.375rem;
-    border-radius: var(--radius-sm);
-    font-size: var(--text-xs);
+    border-radius: 4px;
+    font-size: 0.75rem;
     white-space: nowrap;
   }
 
@@ -162,9 +256,9 @@
   kbd {
     padding: 0 0.25rem;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: 4px;
     background: var(--popover);
     color: var(--muted-foreground);
-    font-size: var(--text-2xs);
+    font-size: 0.6875rem;
   }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { billingPlanSummary } from '../../lib/billing-copy';
   import { syncStore } from '../../lib/stores/sync.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
+  import Button from '../ui/Button.svelte';
 
   let { busy, run }: {
     busy: boolean;

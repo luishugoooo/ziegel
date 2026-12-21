@@ -12,11 +12,11 @@
   import { Plus, X } from 'lucide-svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { collectionOptions, sourceTypes } from '../../lib/sources';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Input from '@ziegel/ui/Input.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
-  import TagInput from '@ziegel/ui/TagInput.svelte';
+  import Button from '../ui/Button.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Input from '../ui/Input.svelte';
+  import Select from '../ui/Select.svelte';
+  import TagInput from './TagInput.svelte';
   let {
     initial,
     saved,

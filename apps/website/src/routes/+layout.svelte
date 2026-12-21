@@ -1,7 +1,7 @@
 <script lang="ts">
   import { page } from '$app/state';
   import { githubUrl, noscoUrl, releasesUrl } from '#lib/links.ts';
-  import ZiegelMark from '#lib/ZiegelMark.svelte';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
   import '../app.css';
 
   let { children } = $props();
@@ -16,7 +16,7 @@
       href="/"
       class="inline-flex items-center gap-2 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
-      <ZiegelMark size={20} class="text-ziegel-mark" />
+      <ZiegelMark size={20} />
       <span class="text-base font-semibold tracking-[-0.01em] text-foreground">Ziegel</span>
     </a>
 

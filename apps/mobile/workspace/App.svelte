@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { markPaths } from '@ziegel/ui/brand-mark';
+  import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
   import { ChevronRight, Cloud, Folder, Plus } from 'lucide-svelte';
   import type { Session } from '../src/api';
   import { device } from './bridge';
@@ -106,11 +106,7 @@
 {:else}
   <main class="home">
     <h1>
-      <svg viewBox="0 0 64 64" width="46" height="46" fill="currentColor" aria-hidden="true">
-        {#each markPaths as path (path)}
-          <path d={path} fill-rule="evenodd" />
-        {/each}
-      </svg>
+      <ZiegelMark size={46} />
       Ziegel
     </h1>
     <header>

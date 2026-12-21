@@ -20,10 +20,10 @@
   } from '../../lib/stores/theme.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { formatToolchainProgress } from '../../lib/toolchain-progress';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Select from '../ui/Select.svelte';
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
   import SyncSettings from './SyncSettings.svelte';
 

@@ -91,7 +91,7 @@
       </div>
     {:else}
       <div class="flex h-6 items-center gap-0.5">
-        <Swatches color={highlight?.color} buttonClass={icon} disabled={controller.busy} choose={(color) => void controller.save(color)} />
+        <Swatches color={highlight?.color} disabled={controller.busy} choose={(color) => void controller.save(color)} />
         <span class="mx-0.5 h-4 w-px bg-border"></span>
         {#if !highlight?.annotation?.trim()}
           <button type="button" class={icon} title="Comment (C)" aria-label="Comment" disabled={controller.busy} onclick={controller.editComment}><MessageSquarePlus size={14} /></button>

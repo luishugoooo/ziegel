@@ -17,13 +17,14 @@
   import { extractAttachmentPaths, hasAttachmentFiles } from '../../lib/pdf-drop';
   import { authorYear, collectionOptions, matchesSource } from '../../lib/sources';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Input from '@ziegel/ui/Input.svelte';
-  import SegmentedControl from '@ziegel/ui/SegmentedControl.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
-  import SourceFields, { sourceDraft, sourceInput } from '@ziegel/ui/SourceFields.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Input from '../ui/Input.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
+  import Select from '../ui/Select.svelte';
+  import SourceFields from './SourceFields.svelte';
+  import { sourceDraft, sourceInput } from '@ziegel/ui/source-draft';
 
   let {
     open = $bindable(false),

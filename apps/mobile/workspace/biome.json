@@ -1,4 +1,0 @@
-{
-  "extends": "//",
-  "linter": { "rules": { "correctness": { "noReactNativeRawText": "off" } } }
-}

@@ -3,7 +3,7 @@
   import { formatAssetSize, typstImageMimeType } from '../../lib/typst-tree';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { stepZoom, zoomSteps } from '../pdf/pdf-model';
-  import Select from '@ziegel/ui/Select.svelte';
+  import Select from '../ui/Select.svelte';
 
   interface Props {
     filePath: string;

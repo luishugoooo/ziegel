@@ -22,13 +22,13 @@
     ZoteroLibraryInspection,
   } from '../../../../shared/ipc';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Input from '@ziegel/ui/Input.svelte';
-  import SegmentedControl from '@ziegel/ui/SegmentedControl.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
-  import { cn } from '@ziegel/ui/utils';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Input from '../ui/Input.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
+  import Select from '../ui/Select.svelte';
+  import { cn } from '../ui/utils';
 
   let { open = $bindable(false), defaultMode }: { open?: boolean; defaultMode?: ZoteroImportMode } = $props();
 

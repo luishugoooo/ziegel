@@ -14,7 +14,7 @@
     TAB_DRAG_MIME,
   } from '../../lib/workspace-layout';
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
-  import { cn } from '@ziegel/ui/utils';
+  import { cn } from '../ui/utils';
   import TabBar from './TabBar.svelte';
 
   let {

@@ -14,7 +14,7 @@
     formatToolchainProgress,
     toolchainProgressPercent,
   } from '../../lib/toolchain-progress';
-  import Button from '@ziegel/ui/Button.svelte';
+  import Button from '../ui/Button.svelte';
   import ZiegelMark from '@ziegel/ui/ZiegelMark.svelte';
 
   let {

@@ -7,9 +7,9 @@
     Superscript, Table2, Underline,
   } from 'lucide-svelte';
   import { formatShortcut } from '@ziegel/editor/core';
-  import Button from '@ziegel/ui/Button.svelte';
-  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
-  import Tooltip from '@ziegel/ui/Tooltip.svelte';
+  import Button from '../ui/Button.svelte';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
+  import Tooltip from '../ui/Tooltip.svelte';
   import {
     insertTypstBlock,
     insertTypstLink,

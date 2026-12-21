@@ -10,7 +10,7 @@
     Globe,
   } from 'lucide-svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
-  import { cn } from '@ziegel/ui/utils';
+  import { cn } from '../ui/utils';
 
   let {
     source,

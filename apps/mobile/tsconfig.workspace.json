@@ -1,5 +1,9 @@
 {
-  "extends": "./tsconfig.json",
-  "compilerOptions": { "types": ["svelte", "bun"] },
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["svelte", "bun"],
+    "noEmit": true
+  },
   "include": ["workspace/**/*.ts", "workspace/**/*.svelte"]
 }

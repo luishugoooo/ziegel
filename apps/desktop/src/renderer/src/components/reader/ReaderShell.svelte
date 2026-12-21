@@ -15,7 +15,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { annotationText, dragHighlight } from '@ziegel/editor/markdown';
   import { colors } from '../pdf/pdf-model';
-  import DropdownMenu, { type MenuEntry } from '@ziegel/ui/DropdownMenu.svelte';
+  import DropdownMenu, { type MenuEntry } from '../ui/DropdownMenu.svelte';
   import HighlightPopover from './HighlightPopover.svelte';
   import type { HighlightController } from './highlights.svelte';
 

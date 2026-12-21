@@ -13,11 +13,11 @@
   import BillingActionBar from './BillingActionBar.svelte';
   import SyncAuthForm from './SyncAuthForm.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Input from '@ziegel/ui/Input.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Input from '../ui/Input.svelte';
+  import Select from '../ui/Select.svelte';
 
   const roleOptions: { value: MemberRole; label: string }[] = [
     { value: 'editor', label: 'Editor' },

@@ -10,7 +10,7 @@ Applies to the desktop app (Electron, Svelte 5, and Tailwind v4) and Ziegel Conn
 4. **Dense but legible.** 13px UI, 26px rows, a 4px grid. Content (notes, PDFs, Typst) gets the space, not the chrome.
 5. **Paper is truth.** PDF and Typst pages stay paper-white in both themes. Dark mode only dims them a little.
 
-The desktop renderer and connector share the palette from `@ziegel/ui/styles/tokens.css`.
+The desktop renderer, mobile workspace, website, and connector share the palette from `@ziegel/ui/styles/tokens.css`.
 
 ---
 
@@ -20,7 +20,7 @@ All values are OKLCH. Hex values (for Electron/manifest only) are in §1.4.
 
 ### 1.1 Shared design tokens
 
-`@ziegel/ui/styles/tokens.css` owns the light and dark OKLCH palette used by the desktop and connector. The desktop imports it alongside Tailwind in `app.css`, where it defines the workspace chrome, chart, highlight, and syntax tokens and maps them to Tailwind utilities with `@theme inline`. The connector bundles the shared palette through `popup.css`.
+`@ziegel/ui/styles/tokens.css` owns the light and dark OKLCH palette including chrome, chart, highlight, and syntax tokens. The desktop imports it alongside Tailwind in `app.css` and maps the tokens to utilities with `@theme inline`. The connector bundles the shared palette through `popup.css`.
 
 The light palette uses warm parchment and ink. The dark palette uses roasted walnut and warm cream. Both use terracotta for the brand and primary actions. The desktop reader can locally opt into the light palette with `.reader-light`.
 
@@ -207,7 +207,7 @@ Weights: 400 body, 500 for active/emphasized rows and buttons, 600 for section h
 
 ### 3.5 UI primitives
 
-The desktop uses Bits UI for headless interaction primitives and custom Svelte wrappers in `@ziegel/ui` for Ziegel styling and behavior. Tailwind utilities use the palette from `@ziegel/ui`.
+Desktop primitives in `apps/desktop/src/renderer/src/components/ui` use Bits UI for headless interaction and Tailwind for styling. Shared Svelte components in `@ziegel/ui` use scoped CSS and the shared tokens.
 
 | Component | Styling |
 |---|---|
@@ -481,7 +481,7 @@ The popup bundles the shared palette from `@ziegel/ui`. It follows `prefers-colo
 
 ## 5. Brand mark
 
-The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides. The canonical paths and viewBox are defined in `@ziegel/ui/brand-mark`. The desktop component and the icon and popup generators consume that definition.
+The Ziegel mark depicts a brick in perspective, with six holes in its top face and two visible sides. The canonical paths and viewBox are defined in `@ziegel/ui/brand-mark`. The shared `ZiegelMark.svelte` component and the icon and popup generators consume that definition.
 
 
 - **Sizes:** 16px (titlebar, popup header), 20px (about/onboarding inline), 32px (empty pane, `opacity-10`). Use the same 64-unit viewBox at every size.

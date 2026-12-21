@@ -5,10 +5,10 @@
 <script lang="ts">
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { collectionOptions } from '../../lib/sources';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Select from '@ziegel/ui/Select.svelte';
-  import TagInput from '@ziegel/ui/TagInput.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Button from '../ui/Button.svelte';
+  import Select from '../ui/Select.svelte';
+  import TagInput from './TagInput.svelte';
   let { kind, ids, close }: { kind: ActionDialog; ids: string[]; close: () => void } = $props();
   const titles = {
     tag: 'Add tag',

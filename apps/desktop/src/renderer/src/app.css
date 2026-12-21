@@ -4,23 +4,10 @@
 @import "@ziegel/editor/styles/markdown.css";
 @import "@ziegel/editor/styles/typst.css";
 
-@source "../../../../../packages/ui/src/components";
-
 @custom-variant dark (&:is(.dark *));
 
 :root,
 .reader-light {
-  --sidebar: oklch(
-    0.958 0.011 78
-  ); /* chrome: sidebar, titlebar, tab strip  #f5f0e9 */
-  --sidebar-foreground: oklch(0.3 0.018 55);
-  --sidebar-primary: oklch(0.515 0.135 33);
-  --sidebar-primary-foreground: oklch(0.985 0.008 80);
-  --sidebar-accent: oklch(0.918 0.017 74);
-  --sidebar-accent-foreground: oklch(0.22 0.02 50);
-  --sidebar-border: oklch(0.885 0.014 76);
-  --sidebar-ring: oklch(0.6 0.12 34);
-
   --ziegel-indicator: var(--primary); /* active tab, focused pane */
   --ziegel-indicator-idle: oklch(0.8 0.02 70); /* active tab, unfocused pane */
   --ziegel-canvas: oklch(0.925 0.012 75); /* behind PDF / Typst pages */
@@ -35,15 +22,6 @@
 }
 
 .dark {
-  --sidebar: oklch(0.178 0.011 55); /* #15100d */
-  --sidebar-foreground: oklch(0.86 0.015 78);
-  --sidebar-primary: oklch(0.68 0.12 34);
-  --sidebar-primary-foreground: oklch(0.2 0.02 45);
-  --sidebar-accent: oklch(0.265 0.015 55);
-  --sidebar-accent-foreground: oklch(0.95 0.012 78);
-  --sidebar-border: oklch(0.27 0.012 58);
-  --sidebar-ring: oklch(0.68 0.12 34);
-
   --ziegel-indicator-idle: oklch(0.4 0.015 60);
   --ziegel-canvas: oklch(0.155 0.01 55);
   --ziegel-paper: oklch(0.997 0.002 90); /* pages stay paper */

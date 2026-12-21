@@ -36,6 +36,17 @@
   --input: oklch(0.865 0.016 74);
   --ring: oklch(0.6 0.12 34);
 
+  --sidebar: oklch(
+    0.958 0.011 78
+  ); /* chrome: sidebar, titlebar, tab strip  #f5f0e9 */
+  --sidebar-foreground: oklch(0.3 0.018 55);
+  --sidebar-primary: oklch(0.515 0.135 33);
+  --sidebar-primary-foreground: oklch(0.985 0.008 80);
+  --sidebar-accent: oklch(0.918 0.017 74);
+  --sidebar-accent-foreground: oklch(0.22 0.02 50);
+  --sidebar-border: oklch(0.885 0.014 76);
+  --sidebar-ring: oklch(0.6 0.12 34);
+
   /* Ziegel-specific */
   --ziegel-mark: oklch(0.56 0.145 33); /* brand mark */
   --ziegel-success: oklch(0.56 0.09 145);
@@ -97,6 +108,15 @@
   --border: oklch(0.3 0.013 58);
   --input: oklch(0.34 0.014 58);
   --ring: oklch(0.68 0.12 34);
+
+  --sidebar: oklch(0.178 0.011 55); /* #15100d */
+  --sidebar-foreground: oklch(0.86 0.015 78);
+  --sidebar-primary: oklch(0.68 0.12 34);
+  --sidebar-primary-foreground: oklch(0.2 0.02 45);
+  --sidebar-accent: oklch(0.265 0.015 55);
+  --sidebar-accent-foreground: oklch(0.95 0.012 78);
+  --sidebar-border: oklch(0.27 0.012 58);
+  --sidebar-ring: oklch(0.68 0.12 34);
 
   --ziegel-mark: oklch(0.7 0.13 34);
   --ziegel-success: oklch(0.74 0.09 145);

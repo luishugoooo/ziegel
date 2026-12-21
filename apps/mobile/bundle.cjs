@@ -67,6 +67,14 @@ async function bundle() {
   ) {
     throw new Error('The mobile editor must not include Typst.');
   }
+  const desktopDependency = Object.keys(metafile.inputs).find((file) =>
+    /(?:^|\/)(?:bits-ui|tailwind-merge|@floating-ui)\//.test(file),
+  );
+  if (desktopDependency) {
+    throw new Error(
+      `Desktop dependency in mobile workspace: ${desktopDependency}`,
+    );
+  }
   const js = outputFiles.find((f) => f.path.endsWith('.js')).text;
   const css = outputFiles.find((f) => f.path.endsWith('.css')).text;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">

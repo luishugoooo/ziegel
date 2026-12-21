@@ -1,10 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { SourceItem } from '@ziegel/shared';
-  import SourceFields, { sourceDraft, sourceInput } from '@ziegel/ui/SourceFields.svelte';
+  import { sourceDraft, sourceInput } from '@ziegel/ui/source-draft';
   import type { Project } from './project';
   import Dialog from './Dialog.svelte';
   let { source, project, close }: { source: SourceItem; project: Project; close: () => void } = $props();
+  const readOnly = $derived(!$project.writable);
   const original = untrack(() => source);
   let draft = $state(sourceDraft(original));
   let collections = $state([...original.collectionIds]);
@@ -14,23 +15,25 @@
   <form
     onsubmit={(e) => {
       e.preventDefault();
-      if (!$project.writable || !draft.title.trim()) return;
-      const { title, authors } = sourceInput(draft, original);
+      if (readOnly || !draft.title.trim()) return;
+      const { title, authors, year } = sourceInput(draft, original);
       project.updateSource(
         original,
-        { title, authors, year: draft.year.trim() || undefined },
+        { title, authors, year },
         collections,
       );
       close();
     }}
   >
-    <fieldset disabled={!$project.writable}>
-      <SourceFields compact bind:draft />
+    <fieldset disabled={readOnly}>
+      <label>Title<input bind:value={draft.title} required /></label>
+      <label>Authors, separated by semicolons<input bind:value={draft.authorText} /></label>
+      <label>Year<input bind:value={draft.year} /></label>
       {#each $project.projection?.project.collections ?? [] as c (c.id)}
         <label><input type="checkbox" bind:group={collections} value={c.id} /> {c.name}</label>
       {/each}
     </fieldset>
-    {#if $project.writable}
+    {#if !readOnly}
       <button type="submit" class="primary">Save</button>
     {/if}
   </form>

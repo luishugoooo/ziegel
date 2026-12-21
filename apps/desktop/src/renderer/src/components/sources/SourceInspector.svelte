@@ -1,7 +1,7 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentDrop } from '../../lib/source-actions';
-  import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
+  import DropdownMenu from '../ui/DropdownMenu.svelte';
   import { buildSourceLink, attachmentMenuLabel, secondaryAttachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
   import { attachmentDisplayName, generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
@@ -9,9 +9,10 @@
   import { onDestroy, untrack } from 'svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { documentSave } from '../../lib/document-save';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import SourceFields, { sourceDraft, sourceInput, type SourceDraft } from '@ziegel/ui/SourceFields.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import SourceFields from './SourceFields.svelte';
+  import { sourceDraft, sourceInput, type SourceDraft } from '@ziegel/ui/source-draft';
   import type { SourceUpdateFields } from '../../../../shared/ipc';
 
   let { source, deleteSource }: { source: SourceItem; deleteSource: (source: SourceItem) => void } = $props();

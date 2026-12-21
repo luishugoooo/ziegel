@@ -8,8 +8,8 @@
   } from '../../../../shared/ipc';
   import { isReadOnly as isSyncReadOnly, syncStore } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Button from '../ui/Button.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   interface Props {
     open?: boolean;

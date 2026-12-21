@@ -24,7 +24,6 @@ body,
   overflow: hidden;
 }
 body {
-  --sidebar: var(--muted);
   background: var(--background);
   color: var(--foreground);
   font: 15px / 1.45 var(--font-sans);
@@ -179,9 +178,6 @@ h1 {
   gap: 0;
   margin: 0 0 24px -8px;
 }
-h1 svg {
-  color: var(--ziegel-mark);
-}
 dialog {
   background: var(--popover);
   color: inherit;
@@ -300,21 +296,6 @@ aside.side {
 .swatches {
   border: 0;
 }
-.swatches button {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  padding: 0;
-}
-.swatches span {
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-}
-.swatches button[aria-pressed="true"] span {
-  outline: 1.5px solid var(--foreground);
-  outline-offset: 3px;
-}
 .listing {
   max-height: 35%;
   overflow: auto;
@@ -334,8 +315,8 @@ aside.side {
 label input:not([type="checkbox"]) {
   margin-top: 5px;
 }
-button:not(.hl-dot):active,
-button:not(.hl-dot)[aria-pressed="true"] {
+button:not(.hl-dot, .swatch):active,
+button:not(.hl-dot, .swatch)[aria-pressed="true"] {
   background: var(--accent);
   color: var(--primary);
 }

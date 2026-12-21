@@ -8,10 +8,10 @@
   import { isReadOnly } from '../../lib/stores/sync.svelte';
   import { errorMessage, workbench } from '../../lib/stores/workbench.svelte';
   import { escapeMarkdownInline } from '@ziegel/editor/citations';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Checkbox from '@ziegel/ui/Checkbox.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
-  import Input from '@ziegel/ui/Input.svelte';
+  import Button from '../ui/Button.svelte';
+  import Checkbox from '../ui/Checkbox.svelte';
+  import Dialog from '../ui/Dialog.svelte';
+  import Input from '../ui/Input.svelte';
 
   let { request }: { request: NoteDestination } = $props();
   const project = workbench.project;

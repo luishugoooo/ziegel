@@ -8,20 +8,21 @@
     "./styles/tokens.css": "./src/styles/tokens.css",
     "./*.svelte": "./src/components/*.svelte",
     "./formatting": "./src/components/formatting.ts",
-    "./utils": "./src/components/utils.ts"
+    "./source-draft": "./src/source-draft.ts"
   },
   "dependencies": {
     "@ziegel/shared": "workspace:*",
     "@ziegel/editor": "workspace:*",
-    "bits-ui": "^2.24.3",
-    "lucide-svelte": "^1.0.1",
-    "clsx": "^2.1.1",
-    "tailwind-merge": "^3.7.3"
+    "lucide-svelte": "^1.0.1"
   },
   "peerDependencies": {
     "svelte": "^5.63.0"
   },
   "devDependencies": {
-    "svelte": "^5.63.0"
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.1"
+  },
+  "scripts": {
+    "typecheck": "svelte-check --tsconfig ./tsconfig.json"
   }
 }

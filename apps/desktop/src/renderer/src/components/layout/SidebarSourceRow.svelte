@@ -6,7 +6,7 @@
   import { workbench } from '../../lib/stores/workbench.svelte';
   import SourceIcon from '../sources/SourceIcon.svelte';
   import SourceMenuItems from '../sources/SourceMenuItems.svelte';
-  import { cn, menuSurface } from '@ziegel/ui/utils';
+  import { cn, menuSurface } from '../ui/utils';
 
   let { source, level, collectionId, trail }: {
     source: SourceItem;

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { formatAuthorName } from '@ziegel/shared';
   import type { ConflictAction, AttachmentConflict } from '../../lib/stores/workbench.svelte';
-  import Button from '@ziegel/ui/Button.svelte';
-  import Dialog from '@ziegel/ui/Dialog.svelte';
+  import Button from '../ui/Button.svelte';
+  import Dialog from '../ui/Dialog.svelte';
 
   let { conflict, busy = false, onResolve }: {
     conflict: AttachmentConflict | null;

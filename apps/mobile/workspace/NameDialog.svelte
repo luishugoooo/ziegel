@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Input from '@ziegel/ui/Input.svelte';
   import Dialog from './Dialog.svelte';
   let { title, close, save }: { title: string; close: () => void; save: (name: string) => void } =
     $props();
@@ -16,7 +15,7 @@
       }
     }}
   >
-    <Input bind:value={name} name="name" aria-label="Name" placeholder="Name" required maxlength={180} />
+    <input bind:value={name} name="name" aria-label="Name" placeholder="Name" required maxlength={180} />
     <button type="submit" class="primary">Create</button>
   </form>
 </Dialog>
