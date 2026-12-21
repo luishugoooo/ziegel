@@ -160,7 +160,10 @@ describe('prose extraction and Typst multi-file word count', () => {
     const mainDoc = files.get('typst/main.typ') ?? '';
     expect(
       extractTypstIncludes('typst/main.typ', mainDoc, new Set(files.keys())),
-    ).toEqual(['typst/chapters/intro.typ', 'typst/chapters/methods.typ']);
+    ).toEqual(['typst/chapters/intro.typ']);
+    expect(analyzeTypstFile('typst/main.typ', mainDoc).imports).toEqual([
+      'typst/chapters/methods.typ',
+    ]);
 
     const includes = new Map(
       [...files].map(([path, text]) => [
@@ -174,7 +177,6 @@ describe('prose extraction and Typst multi-file word count', () => {
       'typst/main.typ',
       'typst/chapters/intro.typ',
       'typst/chapters/nested.typ',
-      'typst/chapters/methods.typ',
     ]);
 
     const fromChapter = resolveTypstDocumentGraph(
@@ -203,21 +205,21 @@ describe('prose extraction and Typst multi-file word count', () => {
     );
     const stats = computeTypstWordStats('typst/main.typ', perFile[0], perFile);
     expect(stats.fileWords).toBe(4); // Math ignored Two words (Title is in other)
-    expect(stats.words).toBe(12); // 4 + 3 + 2 + 3
+    expect(stats.words).toBe(9); // 4 + 3 + 2
     expect(stats.otherWords).toBe(2); // Title + Intro
     expect(stats.citationWords).toBe(0);
-    expect(stats.totalWords).toBe(14);
-    expect(formatWordCountLabel(stats)).toBe('12 words');
+    expect(stats.totalWords).toBe(11);
+    expect(formatWordCountLabel(stats)).toBe('9 words');
     const tooltip = formatWordCountTooltip(stats);
-    expect(tooltip).toContain('12 words (4 files)');
-    expect(tooltip).toContain('Body text: 12');
+    expect(tooltip).toContain('9 words (3 files)');
+    expect(tooltip).toContain('Body text: 9');
     expect(tooltip).toContain('Citations: 0');
     expect(tooltip).toContain('Other: 2');
-    expect(tooltip).toContain('Total: 14');
+    expect(tooltip).toContain('Total: 11');
     expect(tooltip).toContain('main.typ: 4');
     expect(tooltip).toContain('chapters/intro.typ: 3');
     expect(tooltip).toContain('chapters/nested.typ: 2');
-    expect(tooltip).toContain('chapters/methods.typ: 3');
+    expect(tooltip).not.toContain('methods.typ');
 
     // Selection + compounds + decomposed accents + CJK.
     expect(countWordsInText("state-of-the-art model doesn't fail")).toBe(4);
@@ -238,8 +240,8 @@ describe('prose extraction and Typst multi-file word count', () => {
       perFile,
       selBreakdown,
     );
-    expect(formatWordCountLabel(withSel)).toBe('2 / 12 words');
-    expect(formatWordCountTooltip(withSel)).toContain('2 selected · 12 words');
+    expect(formatWordCountLabel(withSel)).toBe('2 / 9 words');
+    expect(formatWordCountTooltip(withSel)).toContain('2 selected · 9 words');
   });
 
   test('breaks down Typst body text, estimated citations, and other elements conservatively', () => {

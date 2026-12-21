@@ -34,6 +34,11 @@ import {
   unresolvedReference,
   wrapTypstSelection,
 } from '@ziegel/editor/typst';
+import {
+  analyzeTypstFile,
+  resolveTypstDocumentGraph,
+  resolveTypstDocumentLanguage,
+} from '@ziegel/editor/writing';
 import type { SourceHighlight, SourceItem } from '@ziegel/shared';
 import {
   escapeTypst,
@@ -50,6 +55,55 @@ import {
   renderDocumentation,
   signatureParameterRange,
 } from '../src/renderer/src/components/typst/typst-lsp';
+import {
+  createDefaultTemplateOptions,
+  generateTypstTemplateFiles,
+} from '../src/renderer/src/components/typst/typst-template';
+
+test('split templates inherit layout language without counting imported boilerplate', () => {
+  const path = 'typst/main.typ';
+  const { content, components } = generateTypstTemplateFiles(
+    path,
+    createDefaultTemplateOptions({ language: 'de', splitComponents: true }),
+  );
+  const analyses = new Map(
+    [{ path, content }, ...components].map((file) => [
+      file.path,
+      analyzeTypstFile(file.path, file.content),
+    ]),
+  );
+  const graph = resolveTypstDocumentGraph(
+    path,
+    new Map([...analyses].map(([file, entry]) => [file, entry.includes])),
+  );
+  expect(graph.files).toEqual([path]);
+  expect(analyses.get(path)?.language).toBeUndefined();
+  expect(resolveTypstDocumentLanguage(path, graph.root, analyses)).toBe('de');
+});
+
+test('chapters follow cyclic local imports only after checking explicit languages', () => {
+  const analyses = new Map([
+    ['main.typ', analyzeTypstFile('main.typ', '#import "theme.typ": paper')],
+    [
+      'theme.typ',
+      analyzeTypstFile('theme.typ', '#import "main.typ"\n#import "locale.typ"'),
+    ],
+    ['locale.typ', analyzeTypstFile('locale.typ', '#set text(lang: "fr")')],
+  ]);
+  const language = () =>
+    resolveTypstDocumentLanguage('chapter.typ', 'main.typ', analyses);
+  expect(language()).toBe('fr');
+  analyses.set(
+    'main.typ',
+    analyzeTypstFile('main.typ', '#set text(lang: "de")\n#import "theme.typ"'),
+  );
+  expect(language()).toBe('de');
+  analyses.set(
+    'chapter.typ',
+    analyzeTypstFile('chapter.typ', '#set text(lang: "es")'),
+  );
+  expect(language()).toBe('es');
+});
 
 function editor(doc: string, anchor = doc.length) {
   return EditorState.create({

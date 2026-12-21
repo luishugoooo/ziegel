@@ -51,8 +51,11 @@
     fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/main.typ',
   );
   let generated = $derived(generateTypstTemplateFiles(resolvedPath, options));
-  let lineCount = $derived(generated.content.trimEnd().split('\n').length);
-  let highlightedTokens = $derived(tokenizeTypst(generated.content.trimEnd()));
+  let previewIndex = $state(0);
+  let files = $derived([{ path: resolvedPath, content: generated.content }, ...generated.components]);
+  let preview = $derived(files[previewIndex] ?? files[0]);
+  let lineCount = $derived(preview.content.trimEnd().split('\n').length);
+  let highlightedTokens = $derived(tokenizeTypst(preview.content.trimEnd()));
   let numbering = $derived(resolvePageNumbering(options));
   let firstNumberOptions = $derived([
     { value: 'one', label: 'Start at 1' },
@@ -76,6 +79,7 @@
     if (isOpen && !wasOpen) {
       untrack(() => {
         session++;
+        previewIndex = 0;
         const existingPaths =
           workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? [];
         const folderPrefix = initialFolder.replace(/^typst\/?/, '').replace(/\/+$/, '');
@@ -383,7 +387,22 @@
         class="flex min-h-0 flex-col overflow-hidden rounded-md border bg-background"
       >
         <div class="flex h-7 shrink-0 items-center justify-between border-b bg-sidebar/60 px-2.5 text-xs text-muted-foreground">
-          <span class="truncate font-mono">{resolvedPath}</span>
+          {#if files.length > 1}
+            <div class="flex h-full min-w-0 flex-1 items-stretch gap-1">
+              {#each files as file, index (file.path)}
+                <button
+                  type="button"
+                  title={file.path}
+                  aria-pressed={file === preview}
+                  class="min-w-0 truncate border-b-2 border-transparent px-1 font-mono hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:border-primary aria-pressed:font-medium aria-pressed:text-foreground"
+                  onclick={() => { previewIndex = index; }}
+                >{file.path.split('/').at(-1)}</button>
+              {/each}
+            </div>
+            <span class="mx-2 shrink-0 text-2xs">{files.length} files ·</span>
+          {:else}
+            <span class="truncate font-mono">{resolvedPath}</span>
+          {/if}
           <span class="shrink-0 text-2xs tabular-nums">{lineCount} lines</span>
         </div>
         <pre class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-[1.6] select-text"><code>{#each highlightedTokens as token, i (i)}{#if token.className}<span class={token.className}>{token.text}</span>{:else}{token.text}{/if}{/each}</code></pre>

@@ -26,6 +26,7 @@
     computeTypstWordStats,
     countTypstSelectionWords,
     resolveTypstDocumentGraph,
+    resolveTypstDocumentLanguage,
     setWritingContext,
     summarizeTypstFileWords,
     writingExtensions,
@@ -232,7 +233,13 @@
         workbench.sources.openSource(source);
         return true;
       }
-      if (!source.attachment.pageLabels) await workbench.semantic.ensureSemanticIndex(source.id);
+      if (!source.attachment.pageLabels) {
+        try {
+          await workbench.semantic.ensureSemanticIndex(source.id);
+        } catch {
+          // A physical page locator still works without indexed page labels.
+        }
+      }
       if (!active || !isCurrentProject() || citationSource(key)?.attachment?.sha256 !== source.attachment.sha256) return false;
       const page = resolveLocatorPage(locator, workbench.semantic.pageLabels(source));
       if (page === undefined) workbench.sources.openSource(source);
@@ -597,9 +604,7 @@
       sourcesByCitekey,
       documentLabels,
     );
-    const language =
-      currentAnalysis.language ??
-      (root !== filePath ? analyses.get(root)?.language : undefined);
+    const language = resolveTypstDocumentLanguage(filePath, root, analyses);
     return {
       fileBreakdown,
       files: fileCounts,

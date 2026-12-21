@@ -24,6 +24,7 @@ export {
   extractTypstIncludes,
   extractTypstProseSpans,
   extractTypstWordStructure,
+  resolveTypstDocumentLanguage,
   type TextSpan,
   type TypstCitationForm,
   type TypstCitationRef,

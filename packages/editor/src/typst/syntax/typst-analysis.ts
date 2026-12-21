@@ -31,6 +31,7 @@ export interface TypstFileAnalysis {
   /** Markup `<label>` definitions in this file. */
   labels: string[];
   includes: string[];
+  imports: string[];
   language?: string;
 }
 
@@ -1006,13 +1007,13 @@ function resolvePosixPath(baseFile: string, target: string): string {
   return parts.join('/');
 }
 
-function extractTypstIncludesFromTokens(
+function extractTypstDependencies(
   filePath: string,
   tokens: readonly TypstToken[],
   knownFiles?: ReadonlySet<string>,
-): string[] {
-  const found: string[] = [];
-  const seen = new Set<string>();
+) {
+  const includes = new Set<string>();
+  const imports = new Set<string>();
   for (let i = 0; i < tokens.length - 1; i++) {
     const kw = tokens[i];
     if (
@@ -1030,11 +1031,11 @@ function extractTypstIncludesFromTokens(
     if (!raw || raw.startsWith('@')) continue;
     const resolved = resolvePosixPath(filePath, raw);
     if (knownFiles && !knownFiles.has(resolved)) continue;
-    if (!resolved.endsWith('.typ') || seen.has(resolved)) continue;
-    seen.add(resolved);
-    found.push(resolved);
+    if (!resolved.endsWith('.typ')) continue;
+    const paths = kw.text.endsWith('include') ? includes : imports;
+    paths.add(resolved);
   }
-  return found;
+  return { includes: [...includes], imports: [...imports] };
 }
 
 export function extractTypstProseSpans(doc: string): TextSpan[] {
@@ -1075,16 +1076,16 @@ export function extractTypstIncludes(
   doc: string,
   knownFiles?: ReadonlySet<string>,
 ): string[] {
-  return extractTypstIncludesFromTokens(
+  return extractTypstDependencies(
     filePath,
     collectTypstTokens(doc).tokens,
     knownFiles,
-  );
+  ).includes;
 }
 
 /**
  * Single-pass Typst file analysis (body/other word counts, citation refs, labels,
- * raw local includes, and `#set text(lang: ...)`).
+ * local includes and imports, and `#set text(lang: ...)`).
  */
 export function analyzeTypstFile(
   filePath: string,
@@ -1113,7 +1114,23 @@ export function analyzeTypstFile(
     otherWords,
     citations,
     labels: structure.labels,
-    includes: extractTypstIncludesFromTokens(filePath, tokens),
+    ...extractTypstDependencies(filePath, tokens),
     language: detectTypstLanguageFromTokens(tokens),
   };
+}
+
+// Prefer explicit settings in the active file and document root. Then
+// follow local imports breadth-first, including layouts shared by chapters.
+export function resolveTypstDocumentLanguage(
+  current: string,
+  root: string,
+  analyses: ReadonlyMap<string, TypstFileAnalysis>,
+) {
+  const paths = new Set([current, root]);
+  for (const path of paths) {
+    const analysis = analyses.get(path);
+    if (!analysis) continue;
+    if (analysis.language) return analysis.language;
+    for (const module of analysis.imports) paths.add(module);
+  }
 }

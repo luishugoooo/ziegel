@@ -251,6 +251,7 @@ export interface TypstFileSummary {
   /** Markup `<label>` definitions in this file (distinguishes internal cross-references from citations). */
   labels: string[];
   includes: string[];
+  imports: string[];
   language?: string;
   /** Relative to the project root. */
   path: string;
