@@ -570,6 +570,7 @@ if (!app.requestSingleInstanceLock()) {
       if (quitting) return;
       connector = new ConnectorServer(projects, {
         ...(devSandbox ? { port: 0 } : {}),
+        runtimeFilePath: join(registryDir, 'cli-bridge.json'),
         version: app.getVersion(),
         authToken: connectorToken,
         onOpenSource: (source) =>

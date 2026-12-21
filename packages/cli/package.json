@@ -1,0 +1,22 @@
+{
+  "name": "@ziegel/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ziegel": "./src/bin.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "compile": "bun compile --no-script ./src/bin.ts --outfile ./dist/ziegel",
+    "compile:trim": "bun compile --no-script --trim ./src/bin.ts --outfile ./dist/ziegel",
+    "check:aot": "bun check --no-script --aot ./src/bin.ts"
+  },
+  "dependencies": {
+    "@ziegel/shared": "workspace:*"
+  }
+}

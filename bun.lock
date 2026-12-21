@@ -140,6 +140,16 @@
         "vite": "^8.4.4",
       },
     },
+    "packages/cli": {
+      "name": "@ziegel/cli",
+      "version": "0.1.0",
+      "bin": {
+        "ziegel": "./src/bin.ts",
+      },
+      "dependencies": {
+        "@ziegel/shared": "workspace:*",
+      },
+    },
     "packages/editor": {
       "name": "@ziegel/editor",
       "version": "0.1.0",
@@ -1014,6 +1024,8 @@
     "@xmldom/xmldom": ["@xmldom/xmldom@0.8.15", "", {}, "sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA=="],
 
     "@ziegel-app/sync-protocol": ["@ziegel-app/sync-protocol@workspace:packages/sync-protocol"],
+
+    "@ziegel/cli": ["@ziegel/cli@workspace:packages/cli"],
 
     "@ziegel/desktop": ["@ziegel/desktop@workspace:apps/desktop"],
 

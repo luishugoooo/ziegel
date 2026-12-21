@@ -19,16 +19,25 @@ import type {
 import {
   extendedTextFields,
   isSourceAuthor,
+  LOCAL_READ_KEY,
   parseZiegelUrl,
   type SourceLink,
   sourceTypeLabels,
 } from '@ziegel/shared';
+import type {
+  HighlightInput,
+  HighlightUpdateFields,
+  LibraryAction,
+  SourceUpdateFields,
+} from '../shared/ipc';
 import { createPdfStreamValidator, maxPdfBytes } from './pdf-header';
+import { atomicWrite } from './project-files';
 import type { ProjectManager } from './project-manager';
 import { MAX_SNAPSHOT_BYTES } from './publications';
 
 const uploadTtl = 5 * 60 * 1000;
 const maxBodyBytes = 512 * 1024;
+const maxCliBodyBytes = 4 * 1024 * 1024;
 const allowedOrigin =
   /^(?:(?:chrome|moz)-extension:\/\/[a-z0-9-]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)$/i;
 const validTypes = new Set(Object.keys(sourceTypeLabels));
@@ -134,7 +143,10 @@ function validMatch(value: unknown): value is ConnectorMatchRequest {
   return isValidConnectorSource(value.source);
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readJsonBody(
+  request: IncomingMessage,
+  limit = maxBodyBytes,
+): Promise<unknown> {
   if (
     request.headers['content-type']?.split(';')[0].trim().toLowerCase() !==
     'application/json'
@@ -145,7 +157,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBodyBytes)
+    if (size > limit)
       throw new RequestError(413, 'Request payload is too large.');
     chunks.push(chunk);
   }
@@ -190,6 +202,7 @@ function send(response: ServerResponse, status: number, body: unknown) {
 
 interface ConnectorServerOptions {
   port?: number;
+  runtimeFilePath?: string;
   version: string;
   authToken: string;
   onOpenSource?: (source: SourceLink) => void;
@@ -263,12 +276,34 @@ export class ConnectorServer {
     }).finally(() => {
       this.starting = undefined;
     });
-    return this.starting;
+    const started = await this.starting;
+    if (started && this.options.runtimeFilePath && this.port) {
+      await atomicWrite(
+        this.options.runtimeFilePath,
+        `${JSON.stringify(
+          {
+            port: this.port,
+            pid: process.pid,
+            version: this.options.version,
+            startedAt: new Date().toISOString(),
+          },
+          null,
+          2,
+        )}\n`,
+        0o600,
+      ).catch((error: unknown) => {
+        if (error instanceof Error) this.options.onError?.(error);
+      });
+    }
+    return started;
   }
 
   async stop(): Promise<void> {
     if (this.starting) await this.starting;
     if (this.stopping) return this.stopping;
+    if (this.options.runtimeFilePath) {
+      await rm(this.options.runtimeFilePath, { force: true }).catch(() => {});
+    }
     if (!this.server.listening) {
       this.clearUploads();
       return;
@@ -284,6 +319,13 @@ export class ConnectorServer {
   }
 
   closeNow(): void {
+    if (this.options.runtimeFilePath) {
+      try {
+        rmSync(this.options.runtimeFilePath, { force: true });
+      } catch {
+        // Ignore cleanup errors during shutdown.
+      }
+    }
     if (this.server.listening) {
       this.server.close();
       this.server.closeAllConnections();
@@ -430,6 +472,263 @@ export class ConnectorServer {
     }
   }
 
+  private async requireActiveCliProject(projectId: unknown): Promise<string> {
+    if (typeof projectId !== 'string' || !projectId.trim()) {
+      throw new RequestError(400, 'A projectId is required.');
+    }
+    const active = await this.manager.getActiveProjectReadonly();
+    if (!active) {
+      throw new RequestError(409, 'No project is currently open in Ziegel.');
+    }
+    if (active.projectId !== projectId) {
+      throw new RequestError(
+        409,
+        'The active project in Ziegel does not match the requested project.',
+      );
+    }
+    return active.projectId;
+  }
+
+  private async runCliAction<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (error: unknown) {
+      if (error instanceof RequestError) throw error;
+      throw new RequestError(
+        400,
+        error instanceof Error ? error.message : 'CLI request failed.',
+      );
+    }
+  }
+
+  private async handleCli(
+    method: string | undefined,
+    pathname: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> {
+    if (!pathname.startsWith('/api/cli/')) return false;
+    this.requireAuthorized(request);
+
+    if (method === 'GET' && pathname === '/api/cli/project') {
+      const project = await this.manager.getActiveProject();
+      send(response, 200, { ok: true, project });
+      return true;
+    }
+
+    if (method !== 'POST') {
+      throw new RequestError(405, 'Method not allowed.');
+    }
+
+    const body = await readJsonBody(request, maxCliBodyBytes);
+    if (!record(body)) throw new RequestError(400, 'Invalid JSON object.');
+
+    if (pathname === '/api/cli/sources/update') {
+      await this.requireActiveCliProject(body.projectId);
+      if (typeof body.sourceId !== 'string' || !body.sourceId.trim()) {
+        throw new RequestError(400, 'A sourceId is required.');
+      }
+      const sourceId = body.sourceId;
+      const changes = record(body.changes)
+        ? (body.changes as SourceUpdateFields)
+        : undefined;
+      const read = typeof body.read === 'boolean' ? body.read : undefined;
+      const readerKey =
+        typeof body.readerKey === 'string' && body.readerKey.trim()
+          ? body.readerKey
+          : LOCAL_READ_KEY;
+      if (!changes && read === undefined) {
+        throw new RequestError(400, 'Provide source changes or a read state.');
+      }
+      const source = await this.runCliAction(async () => {
+        let updated =
+          changes && Object.keys(changes).length > 0
+            ? await this.manager.updateSource(sourceId, changes)
+            : undefined;
+        if (read !== undefined) {
+          updated = await this.manager.setSourceRead(sourceId, read, readerKey);
+        }
+        if (!updated) {
+          const active = await this.manager.getActiveProject();
+          const current = active?.project.sources.find(
+            (item) => item.id === sourceId,
+          );
+          if (!current) throw new Error('Source not found.');
+          return current;
+        }
+        return updated;
+      });
+      send(response, 200, { ok: true, source });
+      return true;
+    }
+
+    if (pathname === '/api/cli/sources/bulk') {
+      const projectId = await this.requireActiveCliProject(body.projectId);
+      if (!record(body.action) || typeof body.action.kind !== 'string') {
+        throw new RequestError(400, 'A bulk library action is required.');
+      }
+      const reader =
+        typeof body.reader === 'string' && body.reader.trim()
+          ? body.reader
+          : LOCAL_READ_KEY;
+      const updated = await this.runCliAction(() =>
+        this.manager.bulkSources(
+          projectId,
+          body.action as unknown as LibraryAction,
+          reader,
+        ),
+      );
+      send(response, 200, { ok: true, updated });
+      return true;
+    }
+
+    if (pathname === '/api/cli/highlights/add') {
+      await this.requireActiveCliProject(body.projectId);
+      if (
+        typeof body.sourceId !== 'string' ||
+        !body.sourceId.trim() ||
+        !record(body.input)
+      ) {
+        throw new RequestError(
+          400,
+          'sourceId and highlight input are required.',
+        );
+      }
+      const sourceId = body.sourceId;
+      const highlight = await this.runCliAction(() =>
+        this.manager.addHighlight(
+          sourceId,
+          body.input as unknown as HighlightInput,
+        ),
+      );
+      send(response, 201, { ok: true, highlight });
+      return true;
+    }
+
+    if (pathname === '/api/cli/highlights/update') {
+      await this.requireActiveCliProject(body.projectId);
+      if (
+        typeof body.sourceId !== 'string' ||
+        !body.sourceId.trim() ||
+        typeof body.highlightId !== 'string' ||
+        !body.highlightId.trim() ||
+        !record(body.changes)
+      ) {
+        throw new RequestError(
+          400,
+          'sourceId, highlightId, and changes are required.',
+        );
+      }
+      const sourceId = body.sourceId;
+      const highlightId = body.highlightId;
+      const highlight = await this.runCliAction(() =>
+        this.manager.updateHighlight(
+          sourceId,
+          highlightId,
+          body.changes as unknown as HighlightUpdateFields,
+        ),
+      );
+      send(response, 200, { ok: true, highlight });
+      return true;
+    }
+
+    if (pathname === '/api/cli/highlights/delete') {
+      await this.requireActiveCliProject(body.projectId);
+      if (
+        typeof body.sourceId !== 'string' ||
+        !body.sourceId.trim() ||
+        typeof body.highlightId !== 'string' ||
+        !body.highlightId.trim()
+      ) {
+        throw new RequestError(400, 'sourceId and highlightId are required.');
+      }
+      const sourceId = body.sourceId;
+      const highlightId = body.highlightId;
+      await this.runCliAction(() =>
+        this.manager.deleteHighlight(sourceId, highlightId),
+      );
+      send(response, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/api/cli/collections/create') {
+      await this.requireActiveCliProject(body.projectId);
+      if (typeof body.name !== 'string' || !body.name.trim()) {
+        throw new RequestError(400, 'A collection name is required.');
+      }
+      const name = body.name;
+      const parentId =
+        typeof body.parentId === 'string'
+          ? body.parentId
+          : body.parentId === null
+            ? null
+            : undefined;
+      const collection = await this.runCliAction(() =>
+        this.manager.addCollection({ name, parentId }),
+      );
+      send(response, 201, { ok: true, collection });
+      return true;
+    }
+
+    if (pathname === '/api/cli/notes/read') {
+      await this.requireActiveCliProject(body.projectId);
+      if (typeof body.path !== 'string' || !body.path.trim()) {
+        throw new RequestError(400, 'A note path is required.');
+      }
+      const notePath = body.path;
+      const content = await this.runCliAction(() =>
+        this.manager.readNote(notePath),
+      );
+      send(response, 200, { ok: true, path: notePath, content });
+      return true;
+    }
+
+    if (pathname === '/api/cli/notes/create') {
+      await this.requireActiveCliProject(body.projectId);
+      if (typeof body.path !== 'string' || !body.path.trim()) {
+        throw new RequestError(400, 'A note path is required.');
+      }
+      const notePath = body.path;
+      const content = typeof body.content === 'string' ? body.content : '';
+      const collectionId =
+        typeof body.collectionId === 'string' ? body.collectionId : undefined;
+      const note = await this.runCliAction(() =>
+        this.manager.createNote(notePath, content, collectionId),
+      );
+      send(response, 201, { ok: true, note });
+      return true;
+    }
+
+    if (pathname === '/api/cli/notes/write') {
+      await this.requireActiveCliProject(body.projectId);
+      if (
+        typeof body.path !== 'string' ||
+        !body.path.trim() ||
+        typeof body.content !== 'string'
+      ) {
+        throw new RequestError(400, 'A note path and content are required.');
+      }
+      const notePath = body.path;
+      const content = body.content;
+      const note = await this.runCliAction(() =>
+        this.manager.writeNote(notePath, content),
+      );
+      send(response, 200, { ok: true, note });
+      return true;
+    }
+
+    if (pathname === '/api/cli/bib') {
+      const projectId = await this.requireActiveCliProject(body.projectId);
+      const bibtex = await this.runCliAction(() =>
+        this.manager.deriveBibliography(projectId),
+      );
+      send(response, 200, { ok: true, bibtex });
+      return true;
+    }
+
+    throw new RequestError(404, 'CLI bridge endpoint not found.');
+  }
+
   private async handle(request: IncomingMessage, response: ServerResponse) {
     const { origin, host } = request.headers;
     if (!host || !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host)) {
@@ -454,6 +753,11 @@ export class ConnectorServer {
     );
     if (request.method === 'OPTIONS') {
       response.writeHead(204).end();
+    } else if (
+      pathname &&
+      (await this.handleCli(request.method, pathname, request, response))
+    ) {
+      return;
     } else if (request.method === 'GET' && pathname === '/api/status') {
       if (!this.isAuthorized(request)) {
         send(response, 200, {
