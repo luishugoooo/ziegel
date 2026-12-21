@@ -17,6 +17,22 @@ const identityHeader =
   /^\uFEFF?<!-- ziegel:note-id:([^\r\n ]+) -->\r?\n(?:\r?\n)?/;
 const literalContainers =
   /^(?:FencedCode|CodeBlock|InlineCode|HTMLBlock|CommentBlock|Comment|HTMLTag|Link|Image|URL|Autolink|LinkReference)$/;
+const wrappableInlineLiterals = new Set([
+  'InlineCode',
+  inlineMathNode,
+  'Link',
+  'Image',
+  'URL',
+  'Autolink',
+]);
+const blockLiterals = new Set([
+  'FencedCode',
+  'CodeBlock',
+  displayMathNode,
+  'HTMLBlock',
+  'CommentBlock',
+  'LinkReference',
+]);
 const encodedTitleCharacters: Record<string, string> = {
   '&': '&amp;',
   '[': '&#91;',
@@ -95,8 +111,7 @@ export function inLiteralMarkdown(
     ) {
       if (
         selectionEnd !== undefined &&
-        node.name !== 'FencedCode' &&
-        node.name !== 'CodeBlock' &&
+        wrappableInlineLiterals.has(node.name) &&
         node.from >= position &&
         node.to <= selectionEnd
       )
@@ -110,10 +125,25 @@ export function inLiteralMarkdown(
     }
     return false;
   };
-  return (
-    check(position, side) ||
-    (selectionEnd !== undefined && check(selectionEnd, -1))
-  );
+  if (check(position, side)) return true;
+  if (selectionEnd === undefined) return false;
+  if (check(selectionEnd, -1)) return true;
+  let hasBlockLiteral = false;
+  tree.iterate({
+    from: position,
+    to: selectionEnd,
+    enter(node) {
+      if (
+        blockLiterals.has(node.name) &&
+        node.from < selectionEnd &&
+        node.to > position
+      ) {
+        hasBlockLiteral = true;
+        return false;
+      }
+    },
+  });
+  return hasBlockLiteral;
 }
 
 function isEscaped(text: string, position: number) {

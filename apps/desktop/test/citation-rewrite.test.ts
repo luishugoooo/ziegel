@@ -147,6 +147,25 @@ describe('rewriteTypstCitations', () => {
     );
   });
 
+  test('handles supplements inside and containing emphasis without scanning past the closing bracket', () => {
+    expect(
+      rewriteTypstCitations(
+        '_see @dup[p. 4]_ and #footnote[later]',
+        'dup',
+        'new-',
+      ),
+    ).toBe('_see #ref(<new->, supplement: [p. 4])_ and #footnote[later]');
+    expect(
+      rewriteTypstCitations('*see @dup[p. 4]* and [note]', 'dup', 'new-'),
+    ).toBe('*see #ref(<new->, supplement: [p. 4])* and [note]');
+    expect(
+      rewriteTypstCitations('_*see @dup[p. 4]*_ and [note]', 'dup', 'new-'),
+    ).toBe('_*see #ref(<new->, supplement: [p. 4])*_ and [note]');
+    expect(
+      rewriteTypstCitations('@dup[*p. 4]* and *next*', 'dup', 'new-'),
+    ).toBe('#ref(<new->, supplement: [*p. 4])* and *next*');
+  });
+
   test('falls back to #ref(<toKey>) when target citekey ends with punctuation invalid in shorthand @ref', () => {
     const input = 'See @dup2024[p. 4] and #cite(<dup2024>).';
     expect(rewriteTypstCitations(input, 'dup2024', 'smith2024-')).toBe(

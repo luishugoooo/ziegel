@@ -54,6 +54,10 @@
   let previewIndex = $state(0);
   let files = $derived([{ path: resolvedPath, content: generated.content }, ...generated.components]);
   let preview = $derived(files[previewIndex] ?? files[0]);
+
+  $effect(() => {
+    if (previewIndex >= files.length) previewIndex = 0;
+  });
   let lineCount = $derived(preview.content.trimEnd().split('\n').length);
   let highlightedTokens = $derived(tokenizeTypst(preview.content.trimEnd()));
   let numbering = $derived(resolvePageNumbering(options));
@@ -388,7 +392,11 @@
       >
         <div class="flex h-7 shrink-0 items-center justify-between border-b bg-sidebar/60 px-2.5 text-xs text-muted-foreground">
           {#if files.length > 1}
-            <div class="flex h-full min-w-0 flex-1 items-stretch gap-1">
+            <div
+              role="group"
+              aria-label="Generated files"
+              class="flex h-full min-w-0 flex-1 items-stretch gap-1"
+            >
               {#each files as file, index (file.path)}
                 <button
                   type="button"
@@ -399,7 +407,7 @@
                 >{file.path.split('/').at(-1)}</button>
               {/each}
             </div>
-            <span class="mx-2 shrink-0 text-2xs">{files.length} files ·</span>
+            <span class="mx-2 shrink-0 text-2xs tabular-nums">{files.length} files ·</span>
           {:else}
             <span class="truncate font-mono">{resolvedPath}</span>
           {/if}

@@ -109,6 +109,21 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
       }
       return true;
     }
+    // Repair a split 2-char closer if a non-matching character follows a
+    // single delimiter typed inside prose (e.g. `==p=.03==`, `**2*3**`).
+    if (pair.marker.length === 2 && from === pair.end + 1) {
+      view.dispatch({
+        changes: { from, insert: text + pair.marker[0] },
+        selection: { anchor: from + 1 },
+        effects: remember.of({
+          start: pair.start,
+          end: from + 1,
+          marker: pair.marker,
+        }),
+        userEvent: 'input.type',
+      });
+      return true;
+    }
   }
   if (!close || text === '(' || text === '[') return false;
   const double = text === '=' || text === '~';

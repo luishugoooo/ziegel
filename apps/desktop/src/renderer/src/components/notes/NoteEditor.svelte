@@ -290,8 +290,7 @@
           run: () => {
             if (!cite) return false;
             const source = ranked[selected];
-            if (!source) return false;
-            openCiteFromNote(source);
+            if (source) openCiteFromNote(source);
             return true;
           },
           shift: () => Boolean(cite),

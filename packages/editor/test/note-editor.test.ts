@@ -87,6 +87,10 @@ it('keeps the cursor before pending closers while typing prose and nested emphas
 
 it.each([
   '==p = .03==',
+  '==p=.03==',
+  '**2*3**',
+  '~~x~1~~',
+  '==a == b==',
   '**foo *bar***',
   '__foo _bar___',
   '~~about ~50~~',
@@ -132,6 +136,20 @@ it.each([
     }
   },
 );
+
+it.each([
+  { label: 'single-line display math', doc: '$$x$$' },
+  { label: 'multi-line display math', doc: '$$\nx + y\n$$' },
+  { label: 'HTML block', doc: '<div>hi</div>' },
+  { label: 'comment block', doc: '<!-- note -->' },
+  { label: 'link reference definition', doc: '[a]: https://example.com' },
+  { label: 'selection spanning fenced code', doc: 'a\n\n```\ncode\n```\n\nb' },
+  { label: 'selection spanning display math', doc: 'a\n\n$$\nx\n$$\n\nb' },
+])('does not wrap $label', ({ doc }) => {
+  for (const open of ['(', '*'] as const) {
+    expect(typeNote(open, doc).doc).toBe(open);
+  }
+});
 
 const sampleSources: SourceItem[] = [
   {
