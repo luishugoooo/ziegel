@@ -7,11 +7,7 @@ import {
   setSearchQuery,
 } from '@codemirror/search';
 import { EditorSelection, EditorState, StateEffect } from '@codemirror/state';
-import {
-  Decoration,
-  type DecorationSet,
-  type EditorView,
-} from '@codemirror/view';
+import { Decoration, type DecorationSet, EditorView } from '@codemirror/view';
 import { renderNoteMath } from '@ziegel/editor/katex';
 import {
   annotationParts,
@@ -53,6 +49,72 @@ import {
   formatHighlightEmbed,
   type SourceItem,
 } from '@ziegel/shared';
+
+import { markdownPairs } from '../src/markdown/note-pairs';
+
+function typeNote(text: string, doc = '', anchor = 0, head = doc.length) {
+  let state = EditorState.create({
+    doc,
+    selection: { anchor, head },
+    extensions: [noteMarkdown, markdownPairs],
+  });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch(spec: Parameters<EditorState['update']>[0]) {
+      state = state.update(spec).state;
+    },
+  } as EditorView;
+  for (const char of text) {
+    const { from, to } = state.selection.main;
+    const insert = () => state.update(state.replaceSelection(char));
+    if (
+      !state
+        .facet(EditorView.inputHandler)
+        .some((handler) => handler(view, from, to, char, insert))
+    )
+      state = insert().state;
+  }
+  return { doc: state.doc.toString(), cursor: state.selection.main.head };
+}
+
+it('keeps the cursor before pending closers while typing prose and nested emphasis', () => {
+  expect(typeNote('==p =')).toEqual({ doc: '==p ===', cursor: 5 });
+  expect(typeNote('~~about ~')).toEqual({ doc: '~~about ~~~', cursor: 9 });
+  expect(typeNote('**foo *bar')).toEqual({ doc: '**foo *bar***', cursor: 10 });
+});
+
+it.each([
+  '==p = .03==',
+  '**foo *bar***',
+  '__foo _bar___',
+  '~~about ~50~~',
+  'a == b',
+  'a ** b',
+  '_ x',
+  '__ x',
+  '~~ x',
+  '* x',
+])('preserves typed delimiters in %s', (text) => {
+  expect(typeNote(text)).toEqual({ doc: text, cursor: text.length });
+});
+
+it.each(['`code`', '$x$', '[link](url)'])(
+  'wraps a whole %s token but leaves its interior literal',
+  (token) => {
+    for (const [open, close] of [
+      ['(', ')'],
+      ['[', ']'],
+      ['*', '*'],
+    ] as const) {
+      expect(typeNote(open, token).doc).toBe(open + token + close);
+      expect(typeNote(open, token, 1, 2).doc).toBe(
+        token.slice(0, 1) + open + token.slice(2),
+      );
+    }
+  },
+);
 
 const sampleSources: SourceItem[] = [
   {

@@ -287,7 +287,6 @@
         },
         {
           key: 'Tab',
-          preventDefault: true,
           run: () => {
             if (!cite) return false;
             const source = ranked[selected];

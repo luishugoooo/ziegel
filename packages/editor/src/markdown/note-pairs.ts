@@ -27,7 +27,12 @@ const pending = StateField.define<Pair[]>({
       )
         next.push({ start, end, marker });
     }
-    for (const e of tr.effects) if (e.is(remember)) next.push(e.value);
+    for (const e of tr.effects) {
+      if (!e.is(remember)) continue;
+      // Upgrading emphasis replaces the pending single-marker pair.
+      if (next.at(-1)?.start === e.value.start) next.pop();
+      next.push(e.value);
+    }
     return next;
   },
 });
@@ -53,7 +58,8 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
   const pair = state.field(pending).at(-1);
   const close = wrappers[text];
   if (from !== to) {
-    if (!close || inLiteralMarkdown(syntaxTree(state), from)) return false;
+    if (!close || inLiteralMarkdown(syntaxTree(state), from, 1, to))
+      return false;
     const open = close.length === 2 ? close : text;
     const selected = state.sliceDoc(from, to);
     view.dispatch({
@@ -69,7 +75,7 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
     const empty = pair.start + pair.marker.length === from;
     if (
       empty &&
-      ((text === ' ' && pair.marker === '*') ||
+      ((text === ' ' && pair.marker !== '`') ||
         (text === '>' && pair.marker === '==') ||
         // A third marker can start a rule, heading underline or code fence.
         pair.marker === text.repeat(2))
@@ -81,7 +87,12 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
       });
       return true;
     }
-    if (pair.marker.startsWith(text)) {
+    // Whitespace cannot end emphasis. Allow a nested opener or literal
+    // punctuation here, keeping the outer closer intact.
+    if (
+      pair.marker.startsWith(text) &&
+      (from > pair.end || pair.marker === '`' || /\S$/.test(before))
+    ) {
       if (empty && pair.marker === text && (text === '*' || text === '_')) {
         view.dispatch({
           changes: { from, insert: text + text },
@@ -106,7 +117,8 @@ const pairInput = EditorView.inputHandler.of((view, from, to, text) => {
   const prefix = before.slice(0, start - line.from);
   if (
     !/(?:^|\s)$/.test(prefix) ||
-    /[^\s)\]},.!?:;]/.test(state.sliceDoc(from, from + 1)) ||
+    (from !== pair?.end &&
+      /[^\s)\]},.!?:;]/.test(state.sliceDoc(from, from + 1))) ||
     inLiteralMarkdown(syntaxTree(state), start) ||
     // At the end of an unfinished code fence only the left side is literal.
     inLiteralMarkdown(syntaxTree(state), start, -1)

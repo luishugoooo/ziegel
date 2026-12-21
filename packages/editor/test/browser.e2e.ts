@@ -254,6 +254,13 @@ try {
     ['*word', '*word*'],
     ['==mark', '==mark=='],
     ['snake_case', 'snake_case'],
+    ['==p = .03==!', '==p = .03==!'],
+    ['**foo *bar***!', '**foo *bar***!'],
+    ['~~about ~50~~!', '~~about ~50~~!'],
+    ['a == b', 'a == b'],
+    ['a ** b', 'a ** b'],
+    ['_ x', '_ x'],
+    ['~~ x', '~~ x'],
   ] as const) {
     await page.evaluate(() => fixture.setText(''));
     await page.keyboard.type(typed);
@@ -273,6 +280,21 @@ try {
   await page.keyboard.type('**');
   await page.keyboard.press('Backspace');
   assert.equal(await page.evaluate(() => fixture.readText()), '');
+  for (const token of ['`code`', '$x$', '[link](url)']) {
+    for (const [open, close] of [
+      ['(', ')'],
+      ['[', ']'],
+      ['*', '*'],
+    ] as const) {
+      await page.evaluate((text) => fixture.setText(text), token);
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type(open);
+      assert.equal(
+        await page.evaluate(() => fixture.readText()),
+        open + token + close,
+      );
+    }
+  }
   await page.evaluate(() => fixture.setText('- item'));
   await page.keyboard.press('Escape');
   await page.keyboard.press('Tab');

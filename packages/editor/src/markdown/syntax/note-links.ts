@@ -16,7 +16,7 @@ const wikiLink = /\[\[([^[\]\r\n]+)\]\]/g;
 const identityHeader =
   /^\uFEFF?<!-- ziegel:note-id:([^\r\n ]+) -->\r?\n(?:\r?\n)?/;
 const literalContainers =
-  /^(?:FencedCode|CodeBlock|InlineCode|HTMLBlock|CommentBlock|Comment|HTMLTag|Link|Image|Autolink|LinkReference)$/;
+  /^(?:FencedCode|CodeBlock|InlineCode|HTMLBlock|CommentBlock|Comment|HTMLTag|Link|Image|URL|Autolink|LinkReference)$/;
 const encodedTitleCharacters: Record<string, string> = {
   '&': '&amp;',
   '[': '&#91;',
@@ -85,12 +85,20 @@ export function inLiteralMarkdown(
   tree: ReturnType<typeof noteMarkdown.language.parser.parse>,
   position: number,
   side: 1 | -1 = 1,
+  selectionEnd?: number,
 ) {
   for (
     let node = tree.resolveInner(position, side);
     node.parent;
     node = node.parent
   ) {
+    if (
+      selectionEnd !== undefined &&
+      node.name !== 'FencedCode' &&
+      node.name !== 'CodeBlock' &&
+      (node.from >= position || node.to <= selectionEnd)
+    )
+      continue;
     if (
       literalContainers.test(node.name) ||
       node.name === inlineMathNode ||
