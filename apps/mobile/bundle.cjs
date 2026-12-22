@@ -68,7 +68,9 @@ async function bundle() {
     throw new Error('The mobile editor must not include Typst.');
   }
   const desktopDependency = Object.keys(metafile.inputs).find((file) =>
-    /(?:^|\/)(?:bits-ui|tailwind-merge|clsx|@floating-ui)\//.test(file),
+    /(?:^|\/)(?:bits-ui|tailwindcss|@tailwindcss|tailwind-merge|clsx|@floating-ui)\//.test(
+      file,
+    ),
   );
   if (desktopDependency) {
     throw new Error(
