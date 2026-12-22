@@ -257,7 +257,7 @@ function collectTypstTokens(doc: string): {
   return { tokens, excluded };
 }
 
-function isCodeBracketToken(tok: TypstToken): boolean {
+export function isCodeBracketToken(tok: TypstToken): boolean {
   return (
     tok.name === 'punctuation_bracket' || tok.name === 'punctuation_operator'
   );
@@ -372,6 +372,46 @@ function parseCallArguments(
   }
   flush(closeParenIdx - 1);
   return args;
+}
+
+function citationKey(tokens: readonly TypstToken[], arg: ParsedArg) {
+  if (arg.name && arg.name !== 'key' && arg.name !== 'target') return;
+  const i = arg.valueStartIdx;
+  const start = tokens[i];
+  if (
+    i === arg.endIdx &&
+    (start.name === 'tagName_atom' || start.name === 'tagName') &&
+    start.text.length > 2
+  )
+    return { key: start.text.slice(1, -1), position: start.from + 1 };
+  if (
+    i + 3 === arg.endIdx &&
+    start.text === 'label' &&
+    tokens[i + 1].text === '(' &&
+    tokens[i + 2].name === 'string' &&
+    tokens[i + 3].text === ')'
+  ) {
+    const key = unquoteTypstString(tokens[i + 2].text);
+    if (key) return { key, position: tokens[i + 2].from + 1 };
+  }
+}
+
+// The editor supplies the bounded token range beginning at the opening paren.
+export function citationArguments(tokens: readonly TypstToken[]) {
+  if (tokens[0]?.text !== '(') return;
+  const close = findMatchingCodeClose(tokens, 0, '(', ')');
+  if (close < 0) return;
+  const args = parseCallArguments(tokens, 0, close);
+  for (const arg of args) {
+    const key = citationKey(tokens, arg);
+    if (key)
+      return {
+        ...key,
+        from: arg.from,
+        to: arg.to,
+        supplement: args.find((arg) => arg.name === 'supplement'),
+      };
+  }
 }
 
 function resolveFunctionCall(
@@ -564,8 +604,11 @@ function extractStructureFromTokens(
     if (tok.name === 'heading') {
       const nl = doc.indexOf('\n', tok.to);
       let lineEnd = nl === -1 ? doc.length : nl;
+      let depth = 0;
       for (let j = i + 1; j < tokens.length && tokens[j].from < lineEnd; j++) {
-        if (isCodeBracketToken(tokens[j]) && tokens[j].text === ']') {
+        if (!isCodeBracketToken(tokens[j])) continue;
+        if (tokens[j].text === '[') depth++;
+        if (tokens[j].text === ']' && depth-- === 0) {
           lineEnd = tokens[j].from;
           break;
         }
@@ -846,15 +889,9 @@ function extractStructureFromTokens(
             arg.valueStartIdx === arg.endIdx
               ? tokens[arg.valueStartIdx]
               : undefined;
-          if (
-            (!arg.name || arg.name === 'key') &&
-            !key &&
-            singleTok &&
-            (singleTok.name === 'tagName_atom' ||
-              singleTok.name === 'tagName') &&
-            singleTok.text.length > 2
-          ) {
-            key = singleTok.text.slice(1, -1);
+          const label = citationKey(tokens, arg);
+          if (!key && label) {
+            key = label.key;
           } else if (arg.name === 'form' && singleTok?.name === 'string') {
             const raw = unquoteTypstString(singleTok.text)?.trim();
             if (raw && VALID_CITE_FORMS.has(raw as TypstCitationForm)) {

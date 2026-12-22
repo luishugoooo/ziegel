@@ -17,6 +17,7 @@ export interface MarkdownPreviewOptions {
   arrows?: boolean;
   taskCheckboxes?: boolean;
   hoverCards?: boolean;
+  openLinksOnClick?: boolean;
 }
 export const previewOptions = Facet.define<
   MarkdownPreviewOptions,

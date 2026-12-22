@@ -571,15 +571,20 @@ function createTableController(
     return true;
   }
 
+  function detachCell() {
+    // Removing the nested editor may synchronously fire its blur handler.
+    activeCell = null;
+    const cell = cellEditor;
+    cellEditor = null;
+    if (cell) disposeTableCell(view, cell);
+  }
+
   function stopEditing(commit = true) {
     if (commit) commitActiveCell();
     if (!activeCell) return;
     const { row, col } = activeCell;
     const cellEl = cellElements[row]?.[col];
-    activeCell = null;
-    const cell = cellEditor;
-    cellEditor = null;
-    if (cell) disposeTableCell(view, cell);
+    detachCell();
     if (cellEl) {
       cellEl.classList.remove('is-editing');
       const viewEl = cellEl.querySelector<HTMLElement>(
@@ -1375,9 +1380,7 @@ function createTableController(
       pendingFocus = null;
 
       // Detach active editor cleanly before rebuilding cells
-      activeCell = null;
-      if (cellEditor) disposeTableCell(view, cellEditor);
-      cellEditor = null;
+      detachCell();
       outer.classList.remove('is-active');
 
       buildTableDOM();
@@ -1422,7 +1425,7 @@ function createTableController(
       const wasFocused = Boolean(cellEditor?.hasFocus);
       closeMenu();
       rememberTableHeight(`table:${widget.source}`, outer.offsetHeight);
-      if (cellEditor) disposeTableCell(view, cellEditor);
+      detachCell();
       unregisterController(view, controller);
       if (wasFocused && view.dom.isConnected) {
         queueMicrotask(() => {

@@ -18,6 +18,7 @@ import {
 import type { TypstDiagnostic } from '@ziegel/shared';
 import type { CitationForm } from '../citations/apa';
 import { isSafeExternalUrl } from '../core/url';
+import { citationArguments, isCodeBracketToken } from './syntax/typst-analysis';
 
 import {
   isTypstMarkupRange,
@@ -970,35 +971,42 @@ export function citationLocatorAt(state: EditorState, pos: number) {
     if (token.name !== 'variableName.function') continue;
     const fn = state.sliceDoc(token.from, token.to);
     if (!/^#?(?:cite|ref)$/.test(fn)) continue;
-    const tail = state.sliceDoc(
-      token.to,
-      Math.min(end, token.to + MAX_TYPST_CALL_SCAN),
-    );
-    if (tail[0] !== '(') continue;
-    const start = skipTypstSpaceAndComments(tail, 1);
-    const key = /^<([\p{L}\p{N}_:.+/-]+)>/u.exec(tail.slice(start));
-    if (!key) continue;
-    const afterKey = start + key[0].length;
-    const close = findTypstCallClose(tail, afterKey);
-    if (close < 0 || pos > token.to + close + 1) continue;
-    if (fn.endsWith('ref') && knownReferences(state, new Set()).has(key[1]))
-      return null;
-    const args = tail.slice(afterKey, close);
-    const arg = findTopLevelArg(args, 'supplement');
-    if (!arg) {
-      if (pos < token.to + start || pos > token.to + afterKey) continue;
-      return { position: token.to + start + 1, citekey: key[1], locator: '' };
+    const tokens = [];
+    let depth = 0;
+    for (
+      let arg = token.nextSibling;
+      arg && arg.to <= Math.min(end, token.to + MAX_TYPST_CALL_SCAN);
+      arg = arg.nextSibling
+    ) {
+      if (arg.name === 'lineComment' || arg.name === 'blockComment') continue;
+      const text = state.sliceDoc(arg.from, arg.to);
+      const entry = { name: arg.name, text, from: arg.from, to: arg.to };
+      tokens.push(entry);
+      if (isCodeBracketToken(entry)) {
+        if (text === '(') depth++;
+        if (text === ')' && --depth === 0) break;
+      }
     }
-    const value = args.slice(arg.valueStart, arg.to).trim();
+    const call = citationArguments(tokens);
+    if (!call) continue;
+    const { key: citekey, position, supplement } = call;
     if (
-      !(value.startsWith('[') && value.endsWith(']')) &&
-      !(value.startsWith('"') && value.endsWith('"'))
+      (pos < call.from || pos > call.to) &&
+      (!supplement || pos < supplement.from || pos > supplement.to)
     )
       continue;
+    if (fn.endsWith('ref') && knownReferences(state, new Set()).has(citekey))
+      return null;
+    const value = supplement
+      ? state.sliceDoc(supplement.from, supplement.to)
+      : '';
+    const literal =
+      (value.startsWith('[') && value.endsWith(']')) ||
+      (value.startsWith('"') && value.endsWith('"'));
     return {
-      position: token.to + start + 1,
-      citekey: key[1],
-      locator: unescapeLocator(value.slice(1, -1)),
+      position,
+      citekey,
+      locator: literal ? unescapeLocator(value.slice(1, -1)) : '',
     };
   }
   return null;

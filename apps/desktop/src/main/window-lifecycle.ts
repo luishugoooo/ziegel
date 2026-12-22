@@ -102,3 +102,20 @@ export function installWindowLifecycle(
     },
   };
 }
+
+// Run even when an earlier asynchronous service failed to shut down.
+export function finishDesktopShutdown(
+  nosco: { dispose(): void } | undefined,
+  sandbox: { cleanup(): void } | undefined,
+  exit: () => void,
+) {
+  try {
+    nosco?.dispose();
+  } finally {
+    try {
+      sandbox?.cleanup();
+    } finally {
+      exit();
+    }
+  }
+}

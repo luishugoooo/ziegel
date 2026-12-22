@@ -153,6 +153,7 @@ export class ProjectProjector {
     const dirty = await this.storage.dirtyPaths();
     const finished = new Set<string>();
     const waiting = new Map<string, string>();
+    const missing = new Set<string>();
     const desiredPaths = new Set<string>();
     const previousFolders = previous.folders;
     const changes: FileChange[] = [];
@@ -316,6 +317,7 @@ export class ProjectProjector {
               const blob = await this.storage.blobPath(blobId);
               if (!(await fileInfo(blob))) {
                 waiting.set(path, blobId);
+                if (actual === undefined) missing.add(path);
                 continue;
               }
               if ((await computeFileSha256(blob)) !== blobId)
@@ -507,7 +509,7 @@ export class ProjectProjector {
         )
           finished.add(path);
       }
-      await this.storage.finishProjection(next, finished, waiting);
+      await this.storage.finishProjection(next, finished, waiting, missing);
       // A download can finish between checking its cache path and deferring it.
       for (const hash of new Set(waiting.values())) {
         if ((await fileInfo(await this.storage.blobPath(hash)))?.isFile()) {

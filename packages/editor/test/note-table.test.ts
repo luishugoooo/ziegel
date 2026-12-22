@@ -1,18 +1,28 @@
 import { describe, expect, it } from 'bun:test';
 import { syntaxTree } from '@codemirror/language';
 import {
+  openSearchPanel,
+  replaceAll,
+  replaceNext,
+  SearchQuery,
+  search,
+  setSearchQuery,
+} from '@codemirror/search';
+import {
   EditorSelection,
   EditorState,
   type Transaction,
 } from '@codemirror/state';
-import type { EditorView } from '@codemirror/view';
+import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import {
   buildTableInsertion,
+  canInsertNoteImage,
   cellEditableToMarkdown,
   cellMarkdownToEditable,
   configureNote,
   createEmptyTable,
+  decorateVisible,
   deleteTableColumn,
   deleteTableRow,
   enterAdjacentTable,
@@ -26,6 +36,7 @@ import {
   moveTableRow,
   nextTableCell,
   noteBlocks,
+  opensExternalOnClick,
   parseMarkdownTable,
   parseTableData,
   renderInlineNote,
@@ -44,6 +55,7 @@ import {
 } from '@ziegel/editor/markdown/syntax';
 import { formatHighlightEmbed } from '@ziegel/shared';
 import { LoroDoc } from 'loro-crdt';
+import { disposeTableCell } from '../src/markdown/note-table-cell';
 
 function createFakeNoteView(
   doc: string,
@@ -59,6 +71,7 @@ function createFakeNoteView(
     extensions: [
       noteMarkdown,
       markdownPreview(),
+      search(),
       ...(options.readOnly ? [EditorState.readOnly.of(true)] : []),
     ],
   });
@@ -451,4 +464,125 @@ it('materializes a short row only up to the edited cell', () => {
     .update({ changes: change })
     .state.doc.toString();
   expect(parseTableData(updated)?.rows).toEqual([['short', '', 'new']]);
+});
+
+it('desktop cell links require a modifier even with hover cards disabled', () => {
+  const state = (openLinksOnClick?: boolean) =>
+    EditorState.create({
+      doc: '[Link](https://example.com)',
+      extensions: [
+        noteMarkdown,
+        markdownPreview({ cell: true, hoverCards: false, openLinksOnClick }),
+      ],
+    });
+  expect(opensExternalOnClick(state())).toBe(false);
+  expect(opensExternalOnClick(state(true))).toBe(true);
+});
+
+it('cell preview preserves inline styling without rendering block syntax or protecting a note header', () => {
+  const doc = [
+    '# Title',
+    '',
+    '> Quote',
+    '',
+    '- item',
+    '',
+    '---',
+    '',
+    '    indented',
+    '',
+    '$$',
+    'a',
+    '$$',
+    '',
+    '~~~',
+    'code',
+    '~~~',
+    '',
+    '**bold**',
+  ].join('\n');
+  const state = EditorState.create({
+    doc,
+    extensions: [
+      noteMarkdown,
+      markdownPreview({ cell: true, renderMath: () => '<b>math</b>' }),
+    ],
+  });
+  expect(state.field(noteBlocks, false)).toBeUndefined();
+  expect(canInsertNoteImage(state, 0)).toBe(false);
+  const decorations = decorateVisible(state, [
+    { from: 0, to: doc.length },
+  ]).decorations;
+  const classes: string[] = [];
+  decorations.between(0, doc.length, (_from, _to, value) => {
+    if (value.spec.class) classes.push(value.spec.class);
+    expect(value.spec.attributes?.class).toBeUndefined();
+    expect(value.spec.widget).toBeUndefined();
+  });
+  expect(classes.join(' ')).toContain('note-strong');
+  const header = withNoteIdentity('text', 'id');
+  const withHeader = state.update({
+    changes: { from: 0, to: doc.length, insert: header },
+  }).state;
+  expect(
+    withHeader
+      .update({ changes: { from: 0, to: header.length, insert: 'x' } })
+      .newDoc.toString(),
+  ).toBe('x');
+});
+
+it('disposes a focused nested editor without invoking its blur commit', () => {
+  let commits = 0;
+  const contentDOM = { onblur: () => commits++ };
+  const cell = {
+    contentDOM,
+    destroy() {
+      contentDOM.onblur?.();
+    },
+    dom: { remove() {} },
+  } as unknown as EditorView;
+  disposeTableCell(createFakeNoteView('').view, cell);
+  expect(commits).toBe(0);
+});
+
+it('stock Replace and Replace All escape cell contents and preserve prose replacements', () => {
+  const table = '| hit | hit |\n| --- | --- |\n| one | two |';
+  for (const all of [false, true]) {
+    const { view } = createFakeNoteView(`${table}\n\nhit`, {
+      anchor: 2,
+      head: 5,
+    });
+    view.dispatch({
+      effects: setSearchQuery.of(
+        new SearchQuery({ search: 'hit', replace: 'X|Y\r\nZ' }),
+      ),
+    });
+    expect((all ? replaceAll : replaceNext)(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(
+      '| X\\|Y<br>Z | ' +
+        (all ? 'X\\|Y<br>Z' : 'hit') +
+        ' |\n| --- | --- |\n| one | two |\n\n' +
+        (all ? 'X|Y\nZ' : 'hit'),
+    );
+  }
+});
+
+it('moving the cursor with search open updates selection without scanning the widget DOM', () => {
+  const { view } = createFakeNoteView('hello world');
+  openSearchPanel(view);
+  const startState = view.state;
+  view.dispatch({ selection: { anchor: 3 } });
+  let paints = 0;
+  let selections = 0;
+  const plugin = { paint: () => paints++, select: () => selections++ };
+  const update = {
+    state: view.state,
+    startState,
+    view: { plugin: () => plugin },
+    selectionSet: true,
+  } as unknown as ViewUpdate;
+  for (const listener of view.state.facet(EditorView.updateListener))
+    listener(update);
+  expect(paints).toBe(0);
+  expect(selections).toBe(1);
 });

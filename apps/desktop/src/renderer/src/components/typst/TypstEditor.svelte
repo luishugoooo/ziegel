@@ -1,9 +1,11 @@
 <script module lang="ts">
   import { analyzeTypstFile, type TypstFileAnalysis } from '@ziegel/editor/writing';
 
+  import { dismissEmptyCitationOnTab, LiveTypstAnalyses, typstSelection } from './typst-editor-state';
+
   let documentVersion = 0;
   const closingEditors = new Map<string, Promise<void>>();
-  const liveTypstAnalysis = new Map<string, TypstFileAnalysis>();
+  const liveTypstAnalysis = new LiveTypstAnalyses();
   let liveTypstVersion = $state(0);
 
 </script>
@@ -92,7 +94,7 @@
   let line = $state(1);
   let column = $state(1);
   let liveDoc = $state('');
-  let selectionRange = $state<{ from: number; to: number } | null>(null);
+  let selectionRange = $state.raw<ReturnType<typeof typstSelection>>(null);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
   let status = $derived(workbench.typst.previewStatus[filePath]);
@@ -145,11 +147,10 @@
     let formatting: Promise<void> | undefined;
     const updateDocSnapshot = (state: EditorState) => {
       const text = state.doc.toString();
-      const sel = state.selection.main;
       liveDoc = text;
-      selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
       liveTypstAnalysis.set(
         `${projectKey}:${path}`,
+        instanceId,
         analyzeTypstFile(path, text),
       );
       liveTypstVersion += 1;
@@ -275,7 +276,6 @@
         },
         {
           key: 'Tab',
-          preventDefault: true,
           run: () => {
             if (!cite) return false;
             const source = ranked[selected];
@@ -332,6 +332,7 @@
           const cursorLine = state.doc.lineAt(head);
           line = cursorLine.number;
           column = Array.from(state.sliceDoc(cursorLine.from, head)).length + 1;
+          selectionRange = typstSelection(state);
           if (update.docChanged) {
             clearTimeout(wordCountTimer);
             if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) {
@@ -341,9 +342,6 @@
                 if (active) updateDocSnapshot(view.state);
               }, 120);
             }
-          } else if (update.selectionSet) {
-            const sel = state.selection.main;
-            selectionRange = sel.empty ? null : { from: sel.from, to: sel.to };
           }
           if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
           const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
@@ -382,6 +380,10 @@
         }),
       ],
     });
+    const onTab = (event: KeyboardEvent) => {
+      if (dismissEmptyCitationOnTab(event, !!cite && !ranked.length)) cite = null;
+    };
+    view.dom.addEventListener('keydown', onTab, true);
     editor = view;
     format = formatBuffer;
     untrack(() => onDirtyChange?.(false));
@@ -414,7 +416,7 @@
       position?.save();
       position?.destroy();
       position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'typst', next), value), {}, () => false);
-      liveTypstAnalysis.delete(`${projectKey}:${previous}`);
+      liveTypstAnalysis.delete(`${projectKey}:${previous}`, instanceId);
       updateDocSnapshot(view.state);
       queue(async () => {
         if (opened) await api.lspClose(previous).catch(console.error);
@@ -495,7 +497,8 @@
       clearTimeout(scrollTimer);
       clearTimeout(wordCountTimer);
       const liveKey = `${projectKey}:${path}`;
-      liveTypstAnalysis.delete(liveKey);
+      view.dom.removeEventListener('keydown', onTab, true);
+      liveTypstAnalysis.delete(liveKey, instanceId);
       liveTypstVersion += 1;
       unregister?.();
       jumpObserver?.disconnect();
@@ -570,7 +573,7 @@
     }
 
     const currentAnalysis =
-      liveTypstAnalysis.get(`${projectKey}:${filePath}`) ??
+      liveTypstAnalysis.get(`${projectKey}:${filePath}`, instanceId) ??
       analyzeTypstFile(filePath, liveDoc);
     analyses.set(filePath, currentAnalysis);
 
@@ -614,10 +617,12 @@
     };
   });
 
+  let selectionDoc = $derived(selectionRange?.doc);
+  let selectionText = $derived(selectionDoc?.toString());
   let wordStats = $derived.by(() => {
-    const selection = selectionRange
+    const selection = selectionRange && selectionText !== undefined
       ? countTypstSelectionWords(
-          liveDoc,
+          selectionText,
           selectionRange,
           sourcesByCitekey,
           documentGraph.labels,

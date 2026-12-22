@@ -252,6 +252,10 @@ export function isAutoReadSuppressed(
   );
 }
 
+const suppressionListeners = new Set<
+  (key: ProjectViewKey, suppressed: boolean) => void
+>();
+
 export function setAutoReadSuppressed(
   projectId: string,
   readerKey: string,
@@ -259,10 +263,14 @@ export function setAutoReadSuppressed(
   attachmentSha256: string | undefined,
   suppressed: boolean,
 ): void {
-  saveViewState(
-    readSuppressedKey(projectId, readerKey, sourceId, attachmentSha256 ?? ''),
-    suppressed ? { suppressed: true } : {},
+  const key = readSuppressedKey(
+    projectId,
+    readerKey,
+    sourceId,
+    attachmentSha256,
   );
+  saveViewState(key, suppressed ? { suppressed: true } : {});
+  for (const listener of suppressionListeners) listener(key, suppressed);
 }
 
 export interface TrackerTickInput {
@@ -378,16 +386,25 @@ export function startAutoReadTracking(
   options: AutoReadTrackingOptions,
 ): () => void {
   const sha = options.sha ?? '';
-  if (
-    isAutoReadSuppressed(
-      options.projectId,
-      options.readerKey,
-      options.sourceId,
-      sha,
+  const { projectId, readerKey, sourceId } = options;
+  const readSuppression = () =>
+    isAutoReadSuppressed(projectId, readerKey, sourceId, sha);
+  let suppressed = readSuppression();
+  const onSuppression = (key: ProjectViewKey, value: boolean) => {
+    if (
+      key.projectId === projectId &&
+      key.parts[0] === readerKey &&
+      key.parts[1] === sourceId &&
+      key.parts[2] === sha
     )
-  ) {
-    return () => {};
-  }
+      suppressed = value;
+  };
+  const onStorage = () => {
+    suppressed = readSuppression();
+  };
+  suppressionListeners.add(onSuppression);
+  if (typeof window !== 'undefined')
+    window.addEventListener('storage', onStorage);
 
   const progressKey = readProgressKey(
     options.projectId,
@@ -447,16 +464,7 @@ export function startAutoReadTracking(
     const deltaMs = now - lastTick;
     lastTick = now;
 
-    if (
-      isAutoReadSuppressed(
-        options.projectId,
-        options.readerKey,
-        options.sourceId,
-        sha,
-      )
-    ) {
-      return;
-    }
+    if (suppressed) return;
 
     const active = options.isActive();
     const sample = active ? options.sample() : null;
@@ -492,6 +500,9 @@ export function startAutoReadTracking(
   return () => {
     stopped = true;
     clearInterval(interval);
+    suppressionListeners.delete(onSuppression);
+    if (typeof window !== 'undefined')
+      window.removeEventListener('storage', onStorage);
     for (const target of targets) {
       for (const name of pointerEvents) {
         target.removeEventListener(name, onActivity);

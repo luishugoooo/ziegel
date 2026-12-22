@@ -9,6 +9,7 @@ import {
   rmdir,
 } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { LOCAL_READ_KEY } from '@ziegel/shared';
 import {
   MetaCrdtDoc,
@@ -307,6 +308,7 @@ export class SyncService {
         ? BILLING_RETURN_MAX_ATTEMPTS
         : 1;
     let account = await this.getAccount();
+    let baseline = account.billing;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (this.disposed || revision !== this.authRevision) break;
       try {
@@ -314,7 +316,15 @@ export class SyncService {
       } catch {
         break;
       }
-      if (account.billing?.entitled || attempt + 1 >= maxAttempts) break;
+      if (attempt + 1 >= maxAttempts || !account.user) break;
+      if (
+        (status !== 'portal' && !baseline && account.billing?.entitled) ||
+        (baseline &&
+          !isDeepStrictEqual(account.billing, baseline) &&
+          (status === 'portal' || account.billing?.entitled))
+      )
+        break;
+      baseline ??= account.billing;
       await new Promise<void>((resolve) => {
         setTimeout(resolve, BILLING_RETURN_RETRY_MS).unref();
       });
@@ -1608,13 +1618,13 @@ export class SyncService {
       resolveReady = resolve;
       rejectReady = reject;
     });
-    let manifest: MetaCrdtDoc | undefined;
+    let hasManifest = false;
     let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
     const resetInactivity = () => {
       clearTimeout(inactivityTimer);
       inactivityTimer = setTimeout(() => {
         rejectReady(
-          !manifest
+          !hasManifest
             ? new Error(
                 'This synced project has not finished uploading from its original device yet.',
               )
@@ -1633,9 +1643,14 @@ export class SyncService {
               .loadDocument(config.remoteProjectId, docId)
               .then((record) => {
                 if (!record) throw new Error('Hosted project has no metadata.');
-                manifest = new MetaCrdtDoc();
-                manifest.import(record.snapshot);
-                this.subscribe(subscription, manifest);
+                const manifest = new MetaCrdtDoc();
+                try {
+                  manifest.import(record.snapshot);
+                  this.subscribe(subscription, manifest);
+                  hasManifest = true;
+                } finally {
+                  manifest.free();
+                }
                 if (
                   [...subscription.subscribed].every((id) => documents.has(id))
                 )
@@ -1643,7 +1658,7 @@ export class SyncService {
               })
               .catch(rejectReady);
           } else if (
-            manifest &&
+            hasManifest &&
             [...subscription.subscribed].every((id) => documents.has(id))
           ) {
             resolveReady();
@@ -1666,7 +1681,7 @@ export class SyncService {
       clearTimeout(inactivityTimer);
       subscription.client.stop();
       await subscription.client.drain();
-      if (!manifest) throw new Error('Hosted project has no metadata.');
+      if (!hasManifest) throw new Error('Hosted project has no metadata.');
       await LocalSyncSession.fromRemote(storage, config, documents, () => {});
     } finally {
       clearTimeout(inactivityTimer);

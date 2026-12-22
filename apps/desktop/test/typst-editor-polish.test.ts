@@ -47,6 +47,11 @@ import {
   noteExcerpts,
 } from '../src/renderer/src/components/typst/quote-note';
 import {
+  dismissEmptyCitationOnTab,
+  LiveTypstAnalyses,
+  typstSelection,
+} from '../src/renderer/src/components/typst/typst-editor-state';
+import {
   callContext,
   completionRange,
   completionSnippet,
@@ -1815,4 +1820,77 @@ test('note excerpts convert known Markdown citations to Typst citations while ke
       insertion: String.raw`See @smith2021[p. S-\[1\]], #cite(<smith2021>, form: "prose", supplement: [p. 4]), #cite(<smith2021>, form: "prose"), @smith2021 @jones2022, #link("https://example.com")[\@smith2021], and \@unknown.`,
     },
   ]);
+});
+
+test('Tab leaves an empty citation menu without triggering indentation or cancelling focus traversal', () => {
+  for (const shiftKey of [true, false]) {
+    let stopped = false;
+    const event = {
+      key: 'Tab',
+      shiftKey,
+      stopPropagation() {
+        stopped = true;
+      },
+    } as KeyboardEvent;
+    expect(dismissEmptyCitationOnTab(event, false)).toBe(false);
+    expect(stopped).toBe(false);
+    expect(dismissEmptyCitationOnTab(event, true)).toBe(true);
+    expect(stopped).toBe(true);
+  }
+});
+
+test('selection offsets follow edits immediately and split panes keep independent analyses', () => {
+  const state = editor('old').update({
+    changes: { from: 0, insert: 'new words ' },
+  }).state;
+  const selection = typstSelection(
+    state.update({ selection: { anchor: 4, head: 9 } }).state,
+  );
+  expect(selection?.doc.sliceString(selection.from, selection.to)).toBe(
+    'words',
+  );
+  const live = new LiveTypstAnalyses();
+  const first = analyzeTypstFile('paper.typ', 'one');
+  const second = analyzeTypstFile('paper.typ', 'two words');
+  live.set('paper', 'first', first);
+  live.set('paper', 'second', second);
+  expect(live.get('paper', 'first')).toBe(first);
+  expect(live.get('paper')).toBe(second);
+  live.delete('paper', 'second');
+  expect(live.get('paper')).toBe(first);
+  live.delete('paper', 'first');
+  expect(live.get('paper')).toBeUndefined();
+});
+
+test('counts entire nested headings and resolves label calls with reordered or computed supplements', () => {
+  expect(
+    analyzeTypstFile('main.typ', '= Results #emph[of] the study\nBody'),
+  ).toMatchObject({ words: 1, otherWords: 4 });
+  for (const [doc, locator] of [
+    ['#cite(supplement: [p. 7], label("paper"))', 'p. 7'],
+    ['#cite(<paper>, supplement: [see ) p. 4])', 'see ) p. 4'],
+    ['#ref(label("paper"), supplement: pages.at(1))', ''],
+    ['#cite(form: "prose", key: <paper>, supplement: dynamic)', ''],
+    ['#ref(supplement: "p. 2", target: label("paper"))', 'p. 2'],
+  ]) {
+    const position = doc.indexOf('paper');
+    expect(
+      analyzeTypstFile('main.typ', doc).citations.map((c) => c.key),
+    ).toEqual(['paper']);
+    expect(citationLocatorAt(editor(doc), position)).toEqual({
+      citekey: 'paper',
+      position,
+      locator,
+    });
+    if (locator)
+      expect(citationLocatorAt(editor(doc), doc.indexOf(locator))).toEqual({
+        citekey: 'paper',
+        position,
+        locator,
+      });
+  }
+  const local = '= Local <paper>\n#ref(label("paper"))';
+  expect(
+    citationLocatorAt(editor(local), local.lastIndexOf('paper')),
+  ).toBeNull();
 });

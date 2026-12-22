@@ -34,6 +34,7 @@ export function mountTableCell(
         highlightTransfer: false,
         taskCheckboxes: false,
         hoverCards: false,
+        openLinksOnClick: options.openLinksOnClick,
       }),
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({
@@ -79,7 +80,7 @@ export function mountTableCell(
     },
     true,
   );
-  cell.contentDOM.addEventListener('blur', leave);
+  cell.contentDOM.onblur = leave;
   cell.dom.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) event.stopPropagation();
   });
@@ -87,6 +88,7 @@ export function mountTableCell(
   return cell;
 }
 export function disposeTableCell(parent: EditorView, cell: EditorView) {
+  cell.contentDOM.onblur = null;
   cell.destroy();
   cell.dom.remove();
   parent.state.facet(previewOptions).onTableEditor?.(null);

@@ -486,6 +486,14 @@ const linkClicks = ViewPlugin.define((view) => {
     },
   };
 });
+export function opensExternalOnClick(state: EditorState) {
+  return (
+    state.readOnly ||
+    (state.facet(previewOptions).openLinksOnClick === true &&
+      state.field(noteContext).livePreview)
+  );
+}
+
 export function noteLinksAndCitations(
   hoverCards: boolean,
   keyboardShortcuts: boolean,
@@ -508,8 +516,7 @@ export function noteLinksAndCitations(
         )
           return false;
         const context = view.state.field(noteContext);
-        if (!view.state.readOnly && (hoverCards || !context.livePreview))
-          return false;
+        if (!opensExternalOnClick(view.state)) return false;
         const href =
           event.target.closest<HTMLElement>('[data-href]')?.dataset.href;
         if (!href || !isSafeExternalUrl(href)) return false;

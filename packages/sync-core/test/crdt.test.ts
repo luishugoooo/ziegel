@@ -758,3 +758,37 @@ test('ensureManifestFolder picks the projected winner across duplicate sibling f
   );
   mixed.free();
 });
+
+test('concurrent rename and page label extraction merge per attachment field', () => {
+  const pdf = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: 'a'.repeat(64),
+    name: 'Old',
+    pageLabels: ['1'],
+  };
+  const left = MetaCrdtDoc.bootstrap(
+    { ...project, sources: [{ ...source('a'), attachments: [pdf] }] },
+    [{ ...pdf, kind: 'blob', docId: 'paper', blobId: pdf.sha256 }],
+  );
+  const right = new MetaCrdtDoc();
+  try {
+    right.import(left.exportSnapshot());
+    left.setAttachment('a', 'paper', { ...pdf, name: 'New' });
+    right.setAttachment('a', 'paper', { ...pdf, pageLabels: ['i'] });
+    left.import(right.exportUpdates());
+    right.import(left.exportUpdates());
+    expect(projectMetadata(left).project.sources[0].attachments).toEqual([
+      { ...pdf, name: 'New', pageLabels: ['i'] },
+    ]);
+    expect(projectMetadata(right)).toEqual(projectMetadata(left));
+    left.setAttachment('a', 'paper');
+    left.setAttachment('a', 'paper', {});
+    expect(
+      projectMetadata(left).project.sources[0].attachments[0].name,
+    ).toBeUndefined();
+  } finally {
+    left.free();
+    right.free();
+  }
+});

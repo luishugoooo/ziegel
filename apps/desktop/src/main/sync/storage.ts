@@ -510,6 +510,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     hashes: ProjectedHashes,
     paths: Iterable<string>,
     waiting: ReadonlyMap<string, string>,
+    missing: ReadonlySet<string> = new Set(),
   ) {
     return this.use((db) =>
       transaction(db, () => {
@@ -536,9 +537,17 @@ export class DiskSyncStorage implements SyncStorageAdapter {
           else remove.run(path);
         }
         const defer = db.prepare(
-          'UPDATE projection_state SET waiting_blob = ? WHERE path = ? AND dirty = 1',
+          `INSERT INTO projection_state (waiting_blob, path, dirty) VALUES (?, ?, 1)
+          ON CONFLICT(path) DO UPDATE SET dirty = 1, waiting_blob = excluded.waiting_blob,
+          materialized_hash = CASE WHEN ? THEN NULL ELSE materialized_hash END,
+          expected_old_hash = CASE WHEN ? THEN NULL ELSE expected_old_hash END`,
         );
-        for (const [path, blob] of waiting) defer.run(blob, path);
+        // A missing file observed during repair is no longer materialized.
+        // Otherwise its absence would be ingested as a deletion on download.
+        for (const [path, blob] of waiting) {
+          const absent = missing.has(path) ? 1 : 0;
+          defer.run(blob, path, absent, absent);
+        }
         writeValue(db, 'folders', hashes.folders);
         db.prepare("DELETE FROM config WHERE key = 'projection-install'").run();
       }),

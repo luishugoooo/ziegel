@@ -1,7 +1,10 @@
 import { expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow } from 'electron';
-import { installWindowLifecycle } from '../src/main/window-lifecycle';
+import {
+  finishDesktopShutdown,
+  installWindowLifecycle,
+} from '../src/main/window-lifecycle';
 import {
   WINDOW_SAVE_CANCEL,
   WINDOW_SAVE_READY,
@@ -127,4 +130,14 @@ test('an unresponsive renderer retains its window and late replies cannot approv
   reply(1, true);
   await Promise.resolve();
   expect(actions).toEqual(['failed']);
+});
+
+test('shutdown stops Nosco before removing its sandbox and exiting Electron', () => {
+  const actions: string[] = [];
+  finishDesktopShutdown(
+    { dispose: () => actions.push('nosco') },
+    { cleanup: () => actions.push('cleanup') },
+    () => actions.push('exit'),
+  );
+  expect(actions).toEqual(['nosco', 'cleanup', 'exit']);
 });

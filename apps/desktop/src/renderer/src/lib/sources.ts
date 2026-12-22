@@ -1,4 +1,9 @@
-import type { Collection, SourceItem, SourceType } from '@ziegel/shared';
+import type {
+  Collection,
+  SourceAttachment,
+  SourceItem,
+  SourceType,
+} from '@ziegel/shared';
 import {
   authorSortKey,
   formatAuthorName,
@@ -13,6 +18,10 @@ export const naturalCollator = new Intl.Collator(undefined, {
 export const sourceTypes = Object.entries(sourceTypeLabels).map(
   ([value, label]) => ({ value: value as SourceType, label }),
 );
+
+export function attachmentTooltip(file: SourceAttachment) {
+  return file.name ? `${file.name} — ${file.path}` : file.path;
+}
 
 export function collectionPath(collections: Collection[], id: string) {
   const names: string[] = [];

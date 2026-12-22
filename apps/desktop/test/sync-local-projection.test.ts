@@ -32,6 +32,7 @@ import {
   DiskSyncStorage,
   installLocalSync,
   type LocalSyncEvent,
+  LocalSyncSession,
 } from '../src/main/sync';
 import { diffSource, ManifestEditor } from '../src/main/sync/metadata';
 import type { HighlightInput } from '../src/shared/ipc';
@@ -1807,4 +1808,138 @@ test('external sync ingestion rejects duplicate highlight IDs owned by another s
         event.warning.reason.includes(`Duplicate highlight ID: ${hl.id}`),
     ),
   ).toBe(true);
+});
+
+test('external attachment arrival retries only its pending source and removal drops the old document', async () => {
+  const source = await manager.addSource({ title: 'Waiting' });
+  await manager.closeProject();
+  const session = await LocalSyncSession.bootstrapFromDisk(
+    storage,
+    { ...config },
+    () => {},
+  );
+  const json = `.ziegel/sources/${source.id}.json`;
+  const content = '%PDF-1.7\nlate';
+  const file = {
+    kind: 'pdf',
+    path: 'sources/late.pdf',
+    sha256: createHash('sha256').update(content).digest('hex'),
+    name: 'Late',
+    pageLabels: ['i'],
+  };
+  const ingest = (...paths: string[]) =>
+    // Drive one watcher batch at a time without depending on OS event timing.
+    Reflect.get(session, 'ingestExternal').call(session, new Set(paths));
+  const write = spyOn(session.meta, 'setAttachment');
+  try {
+    await writeFile(
+      join(root, json),
+      JSON.stringify({ ...source, attachments: [file] }),
+    );
+    await ingest(json);
+    await writeFile(join(root, file.path), content);
+    await ingest(file.path);
+    expect(session.getProjection().project.sources[0].attachments).toEqual([
+      file,
+    ]);
+    expect(write).toHaveBeenCalledTimes(1);
+    await writeFile(
+      join(root, json),
+      JSON.stringify({ ...source, attachments: [file], title: 'New title' }),
+    );
+    await ingest(json);
+    expect(write).toHaveBeenCalledTimes(1);
+    await rm(join(root, file.path));
+    await writeFile(join(root, json), JSON.stringify(source));
+    await ingest(json, file.path);
+    expect(session.getProjection().project.sources[0].attachments).toEqual([]);
+    expect(session.getProjection().warnings).toEqual([]);
+  } finally {
+    write.mockRestore();
+    await session.close();
+  }
+});
+
+test('same-path replacement and a stale page-label edit keep independent attachment metadata', async () => {
+  const base = await manager.addSource({ title: 'Paper' });
+  const file = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: 'a'.repeat(64),
+    name: 'Before',
+  };
+  const previous = { ...base, attachments: [file] };
+  const data = (await manager.getActiveProject())?.project;
+  if (!data) throw new Error('Missing project');
+  const doc = MetaCrdtDoc.bootstrap({ ...data, sources: [previous] }, [
+    { path: file.path, kind: 'blob', docId: 'paper', blobId: file.sha256 },
+  ]);
+  try {
+    doc.setAttachment(base.id, 'paper', { name: 'Remote' });
+    const editor = new ManifestEditor(doc);
+    diffSource(doc, editor, previous, {
+      ...previous,
+      attachments: [{ ...file, pageLabels: ['i'] }],
+    });
+    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+      { ...file, name: 'Remote', pageLabels: ['i'] },
+    ]);
+    editor.ensure(file.path, 'blob', 'b'.repeat(64), 15);
+    diffSource(doc, editor, previous, base);
+    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([]);
+    expect(projectMetadata(doc).warnings).toEqual([]);
+  } finally {
+    doc.free();
+  }
+});
+
+test('repair defers a previously clean missing blob until the cache is populated', async () => {
+  const path = 'typst/picture.png';
+  const content = 'image';
+  await writeFile(join(root, path), content);
+  await manager.closeProject();
+  const session = await LocalSyncSession.bootstrapFromDisk(
+    storage,
+    { ...config },
+    () => {},
+  );
+  try {
+    const hash = createHash('sha256').update(content).digest('hex');
+    const blob = await storage.blobPath(hash);
+    await rm(join(root, path));
+    await rm(blob);
+    await storage.beginProjection();
+    await session.reconcileOnStartup();
+    expect(await storage.waitingBlobs()).toEqual([hash]);
+    expect((await storage.dirtyPaths()).has(path)).toBe(false);
+    await writeFile(blob, content);
+    await storage.blobAvailable(hash);
+    expect((await storage.dirtyPaths()).has(path)).toBe(true);
+    await session.projectCachedBlobs();
+    expect(await readFile(join(root, path), 'utf8')).toBe(content);
+  } finally {
+    await session.close();
+  }
+});
+
+test('closing a local sync session releases its loaded documents exactly once', async () => {
+  await manager.createNote('notes/close.md', 'Close');
+  await manager.closeProject();
+  const session = await LocalSyncSession.bootstrapFromDisk(
+    storage,
+    { ...config },
+    () => {},
+  );
+  const freeText = spyOn(TextCrdtDoc.prototype, 'free');
+  const freeMeta = spyOn(session.meta, 'free');
+
+  try {
+    await session.close();
+    await session.close();
+    expect(freeMeta).toHaveBeenCalledTimes(1);
+    expect(freeText).toHaveBeenCalledTimes(1);
+  } finally {
+    freeMeta.mockRestore();
+    freeText.mockRestore();
+  }
 });

@@ -22,35 +22,72 @@ function tableRows(widget: TableWidget) {
   return rows;
 }
 
+// Undefined is ordinary prose, null is hidden syntax, and a range identifies
+// the editable cell containing the complete match.
+function matchCell(state: EditorState, from: number, to: number) {
+  let result: { from: number; to: number } | null | undefined;
+  state
+    .field(noteBlocks)
+    .decorations.between(from, to, (start, end, decoration) => {
+      if (from >= end || (from === to ? from < start : to <= start)) return;
+      result = null;
+      const widget = decoration.spec.widget;
+      if (widget instanceof TableWidget && from >= start) {
+        const line =
+          state.doc.lineAt(from).number - state.doc.lineAt(start).number;
+        const row =
+          line === 1 ? undefined : tableRows(widget)[line ? line - 1 : 0];
+        const cell = row?.find(
+          (cell) => from >= start + cell.from && to <= start + cell.to,
+        );
+        if (cell) result = { from: start + cell.from, to: start + cell.to };
+      }
+      return false;
+    });
+  return result;
+}
+
 function visibleSearchMatch(
   _match: string,
   state: EditorState,
   from: number,
   to: number,
 ) {
-  let visible = true;
-  state
-    .field(noteBlocks)
-    .decorations.between(from, to, (start, end, decoration) => {
-      if (from < end && (from === to ? from >= start : to > start)) {
-        const widget = decoration.spec.widget;
-        visible = false;
-        if (widget instanceof TableWidget) {
-          const line =
-            state.doc.lineAt(from).number - state.doc.lineAt(start).number;
-          // The delimiter line has no rendered cell.
-          const row =
-            line === 1 ? undefined : tableRows(widget)[line ? line - 1 : 0];
-          visible =
-            row?.some(
-              (cell) => from >= start + cell.from && to <= start + cell.to,
-            ) ?? false;
-        }
-        return false;
-      }
-    });
-  return visible;
+  return matchCell(state, from, to) !== null;
 }
+
+const protectTableReplacements = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || !tr.isUserEvent('input.replace')) return tr;
+  const cells = new Map<number, number>();
+  tr.changes.iterChanges((from, to) => {
+    const cell = matchCell(tr.startState, from, to);
+    if (cell) cells.set(cell.from, cell.to);
+  }, true);
+  // Inspect the resulting cell so matches touching an existing escape or
+  // adjacent replacements also preserve the parity of backslashes before |.
+  const changes: { from: number; to?: number; insert: string }[] = [];
+  for (const [start, end] of cells) {
+    const from = tr.changes.mapPos(start, -1);
+    const to = tr.changes.mapPos(end, 1);
+    const value = tr.newDoc.sliceString(from, to);
+    let slashes = 0;
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i];
+      if (ch === '|' && slashes % 2 === 0)
+        changes.push({ from: from + i, insert: '\\' });
+      if (ch === '\r' && value[i + 1] === '\n') {
+        changes.push({ from: from + i, to: from + i + 2, insert: '<br>' });
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        changes.push({ from: from + i, to: from + i + 1, insert: '<br>' });
+      }
+      slashes = ch === '\\' ? slashes + 1 : 0;
+    }
+    if (slashes % 2 && tr.newDoc.sliceString(to, to + 1) === '|')
+      changes.push({ from: to, insert: ' ' });
+  }
+  return changes.length ? [tr, { changes, sequential: true }] : tr;
+});
 
 // Keep CodeMirror's search panel and commands, but filter each new query
 // against the source ranges replaced by the current note decorations.
@@ -144,7 +181,18 @@ function findWithCards(view: EditorView, backwards = false) {
 
 const widgetMatches = ViewPlugin.fromClass(
   class {
-    private marked = new Set<HTMLElement>();
+    private marked = new Map<HTMLElement, { from: number; to: number }>();
+    select(state: EditorState) {
+      const selection = state.selection.main;
+      for (const [element, { from, to }] of this.marked) {
+        element.classList.toggle(
+          'cm-searchMatch-selected',
+          from === to
+            ? selection.empty && selection.head === to
+            : !selection.empty && selection.from >= from && selection.to <= to,
+        );
+      }
+    }
     constructor(private view: EditorView) {
       // CodeMirror's stock panel invokes its own commands directly for these
       // three controls. Keep the rest of its query and replacement UI intact.
@@ -178,7 +226,7 @@ const widgetMatches = ViewPlugin.fromClass(
         ?.select();
     };
     paint(view: EditorView) {
-      for (const element of this.marked)
+      for (const element of this.marked.keys())
         element.classList.remove('cm-searchMatch', 'cm-searchMatch-selected');
       this.marked.clear();
       const { state } = view;
@@ -186,26 +234,28 @@ const widgetMatches = ViewPlugin.fromClass(
       const query = getSearchQuery(state);
       if (!query.valid) return;
       const cards = matchingCards(state);
-      const selection = state.selection.main;
-      const mark = (element: HTMLElement, selected: boolean) => {
-        this.marked.add(element);
+      const mark = (element: HTMLElement, from: number, to: number) => {
+        this.marked.set(element, { from, to });
         element.classList.add('cm-searchMatch');
-        if (selected) element.classList.add('cm-searchMatch-selected');
       };
+      const plain = new SearchQuery({ ...query, test: undefined });
       for (const dom of view.contentDOM.querySelectorAll<HTMLElement>(
         '.note-highlight-card,.note-table-widget',
       )) {
-        const start = view.posAtDOM(dom);
+        let start: number;
+        try {
+          start = view.posAtDOM(dom);
+        } catch {
+          continue;
+        }
         const end = cards.get(start);
-        if (end !== undefined)
-          mark(dom, selection.empty && selection.head === end);
+        if (end !== undefined) mark(dom, end, end);
         if (!dom.classList.contains('note-table-widget')) continue;
         const widget = state
           .field(noteBlocks)
           .ranges.find((range) => range.from === start)?.value.spec.widget;
         if (!(widget instanceof TableWidget)) continue;
         const rows = tableRows(widget);
-        const plain = new SearchQuery({ ...query, test: undefined });
         for (const cell of dom.querySelectorAll<HTMLElement>(
           'th[data-row],td[data-row]',
         )) {
@@ -215,12 +265,10 @@ const widgetMatches = ViewPlugin.fromClass(
           const from = start + range.from,
             to = start + range.to;
           if (!plain.getCursor(state, from, to).next().done)
-            mark(
-              cell,
-              selection.from >= from && selection.to <= to && !selection.empty,
-            );
+            mark(cell, from, to);
         }
       }
+      this.select(state);
     }
     destroy() {
       this.view.dom.removeEventListener('keydown', this.navigate, true);
@@ -230,11 +278,31 @@ const widgetMatches = ViewPlugin.fromClass(
 );
 
 export const widgetSearch = [
+  protectTableReplacements,
   widgetMatches,
-  EditorView.updateListener.of(({ view, state, startState }) => {
-    if (searchPanelOpen(state) || searchPanelOpen(startState))
-      view.plugin(widgetMatches)?.paint(view);
-  }),
+  EditorView.updateListener.of(
+    ({
+      view,
+      state,
+      startState,
+      docChanged,
+      viewportChanged,
+      selectionSet,
+    }) => {
+      const open = searchPanelOpen(state);
+      if (!open && !searchPanelOpen(startState)) return;
+      const plugin = view.plugin(widgetMatches);
+      if (
+        docChanged ||
+        viewportChanged ||
+        open !== searchPanelOpen(startState) ||
+        getSearchQuery(state) !== getSearchQuery(startState) ||
+        state.field(noteBlocks) !== startState.field(noteBlocks)
+      )
+        plugin?.paint(view);
+      else if (selectionSet) plugin?.select(state);
+    },
+  ),
   keymap.of(
     ['F3', 'Mod-g'].map((key) => ({
       key,

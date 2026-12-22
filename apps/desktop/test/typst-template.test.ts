@@ -563,3 +563,22 @@ describe('typst-template compilation with bundled Tinymist', () => {
     15_000,
   );
 });
+
+test('split templates omit blank titles from PDF metadata', () => {
+  for (const author of ['', 'Ada']) {
+    const { components } = generateTypstTemplateFiles(
+      'typst/main.typ',
+      createDefaultTemplateOptions({
+        title: '  ',
+        author,
+        splitComponents: true,
+      }),
+    );
+    expect(components[0].content).not.toContain('title: info.title');
+    if (author)
+      expect(components[0].content).toContain(
+        '#set document(author: info.author)',
+      );
+    else expect(components[0].content).not.toContain('#set document(');
+  }
+});

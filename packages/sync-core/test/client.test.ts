@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import {
   decodeFrame,
   encodeFrame,
@@ -873,5 +873,61 @@ test('fences unsupported persisted metadata version during history recovery inst
   } finally {
     h.client.stop();
     unsupported.free();
+  }
+});
+
+test('only the first metadata update is validated while preparing bootstrap blobs', async () => {
+  const gate = Promise.withResolvers<void>();
+  const prepared: string[] = [];
+  const h = harness(new MemoryStorage(), async (entry) => {
+    prepared.push(entry.clientOpId);
+    await gate.promise;
+  });
+  const doc = MetaCrdtDoc.bootstrap(project, []);
+  const initial = doc.exportUpdates();
+  const base = doc.versionVector();
+  try {
+    doc.setProjectMeta({ name: 'Second edit' });
+    await h.client.enqueue(META_DOC_ID, initial, 'first');
+    await h.client.enqueue(META_DOC_ID, doc.exportUpdates(base), 'second');
+    const socket = await connect(h);
+    await until(() => socket.frames('subscribe').length === 1);
+    socket.receive(done(META_DOC_ID, 0));
+    await until(() => prepared.length > 0);
+    await h.client.drain();
+    expect(h.errors).toEqual([]);
+    expect(h.client.state.status).toBe('ready');
+    expect(prepared).toEqual(['first']);
+    gate.resolve();
+    await until(() => socket.frames('update').length === 1);
+    socket.receive(update(META_DOC_ID, 1, initial, 'first'), {
+      type: 'ack',
+      docId: META_DOC_ID,
+      seq: 1,
+      clientOpId: 'first',
+      duplicate: false,
+    });
+    await until(() => socket.frames('update').length === 2);
+    expect(prepared).toEqual(['first', 'second']);
+  } finally {
+    gate.resolve();
+    h.client.stop();
+    base.free();
+    doc.free();
+  }
+});
+
+test('a failed local import releases the temporary metadata document', async () => {
+  const h = harness();
+  await h.storage.saveDocument(project.meta.id, META_DOC_ID, {
+    seq: 1,
+    snapshot: Uint8Array.of(42),
+  });
+  const release = spyOn(MetaCrdtDoc.prototype, 'free');
+  try {
+    await expect(h.client.loadLocalDocument(META_DOC_ID)).rejects.toThrow();
+    expect(release).toHaveBeenCalledTimes(1);
+  } finally {
+    release.mockRestore();
   }
 });

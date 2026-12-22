@@ -54,6 +54,7 @@ function startBillingMockServer() {
   let ticketStatus = 200;
   let blobHeadStatus = 404;
   let meCallsBeforeEntitled = 0;
+  let cancelAfterResponse = false;
   let checkoutUrlOverride: string | undefined;
   let holdFirstMe: PromiseWithResolvers<void> | undefined;
   const projects = new Map<string, HostedProject>();
@@ -85,6 +86,15 @@ function startBillingMockServer() {
         );
       }
       if (url.pathname === '/v1/auth/me' && request.method === 'GET') {
+        if (cancelAfterResponse) {
+          cancelAfterResponse = false;
+          const previous = billing;
+          billing = {
+            ...billing,
+            plan: { kind: 'monthly-subscription', renews: false },
+          };
+          return Response.json({ ...user, billing: previous });
+        }
         if (holdFirstMe) {
           const snapshot = { ...user, billing };
           const gate = holdFirstMe;
@@ -258,6 +268,9 @@ function startBillingMockServer() {
 
   return {
     url: `http://127.0.0.1:${server.port}`,
+    cancelAfterNextResponse() {
+      cancelAfterResponse = true;
+    },
     setBilling(next: AccountBilling) {
       billing = next;
     },
@@ -578,4 +591,21 @@ describe('SyncService billing lifecycle', () => {
     expect(finalAccount.user?.name).toBe('Fresh Name');
     expect(finalAccount.billing?.plan).toEqual({ kind: 'yearly-pass' });
   });
+});
+
+test('portal return waits for a delayed cancellation while still entitled', async () => {
+  const server = startBillingMockServer();
+  const root = await makeTempDir('ziegel-portal-');
+  const { sync, settings } = createSyncHarness(
+    join(root, 'registry'),
+    join(root, 'projects'),
+  );
+  cleanups.push(() => sync.dispose());
+  await settings.update({ syncUrl: server.url });
+  const account = await sync.verifyOtp('ada@example.com', '123456');
+  expect(account.billing?.plan).toMatchObject({ renews: true });
+  server.cancelAfterNextResponse();
+  const updated = await sync.handleBillingReturn('portal');
+  expect(updated.billing?.plan).toMatchObject({ renews: false });
+  expect(updated.billing?.entitled).toBe(true);
 });

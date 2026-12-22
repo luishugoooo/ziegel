@@ -49,12 +49,21 @@ function changeMembership(
   present: boolean,
 ): void {
   if (!id) throw new Error('Empty collection ID');
-  const tags = parent.ensureMergeableMap(field).ensureMergeableMap(id);
-  if (present) {
-    tags.set(crypto.randomUUID(), true);
-  } else {
-    // OR-Set remove: clear only tags visible to this replica so concurrent adds win.
-    tags.clear();
+  const memberships = parent.ensureMergeableMap(field);
+  try {
+    const tags = memberships.ensureMergeableMap(id);
+    try {
+      if (present) {
+        tags.set(crypto.randomUUID(), true);
+      } else {
+        // OR-Set remove: clear only tags visible to this replica so concurrent adds win.
+        tags.clear();
+      }
+    } finally {
+      tags.free();
+    }
+  } finally {
+    memberships.free();
   }
 }
 
@@ -329,6 +338,7 @@ export class MetaCrdtDoc extends SyncDocument {
     id: string,
     docId: string,
     file?: Pick<SourceAttachment, 'name' | 'pageLabels'>,
+    previous?: Pick<SourceAttachment, 'name' | 'pageLabels'>,
   ) {
     const source = this.sources.ensureMergeableMap(id);
     const files = source.ensureMergeableMap('attachmentDocs');
@@ -338,13 +348,20 @@ export class MetaCrdtDoc extends SyncDocument {
         if (source.get('primaryAttachmentDocId') === docId)
           source.delete('primaryAttachmentDocId');
       } else {
-        files.set(
-          docId,
-          stripUndefined({
-            ...(file.name ? { name: file.name } : {}),
-            ...(file.pageLabels ? { pageLabels: file.pageLabels } : {}),
-          }),
-        );
+        // Preserve concurrent changes to fields untouched by a stale disk edit.
+        const fields = files.ensureMergeableMap(docId);
+        try {
+          if (!previous || previous.name !== file.name)
+            setFields(fields, { name: file.name });
+          if (
+            !previous ||
+            JSON.stringify(previous.pageLabels) !==
+              JSON.stringify(file.pageLabels)
+          )
+            setFields(fields, { pageLabels: file.pageLabels });
+        } finally {
+          fields.free();
+        }
       }
     } finally {
       files.free();
@@ -355,7 +372,11 @@ export class MetaCrdtDoc extends SyncDocument {
   setSourceCitekey(id: string, citekey: string): void {
     const source = this.sources.get(id);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
-    source.set('citekey', citekey);
+    try {
+      source.set('citekey', citekey);
+    } finally {
+      source.free();
+    }
   }
 
   updateSourceFields(id: string, fields: Record<string, unknown>): void {
@@ -379,7 +400,11 @@ export class MetaCrdtDoc extends SyncDocument {
   ): void {
     const source = this.sources.get(sourceId);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
-    changeMembership(source, 'collectionIds', collectionId, present);
+    try {
+      changeMembership(source, 'collectionIds', collectionId, present);
+    } finally {
+      source.free();
+    }
   }
 
   setSourceMemberships(
@@ -396,6 +421,7 @@ export class MetaCrdtDoc extends SyncDocument {
     if (!sourceFilePath(sourceId)) throw new Error('Invalid source ID');
     const source = this.sources.get(sourceId);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
+    source.free();
     changeMembership(this.sourceReadBy, sourceId, userId, read);
   }
 

@@ -1109,9 +1109,12 @@ export function generateTypstTemplateFiles(
     locale,
     info,
   );
-  const document = documentRule('info.title', metadata.author && 'info.author');
+  const document = documentRule(
+    options.title.trim() && 'info.title',
+    metadata.author && 'info.author',
+  );
   const body = [
-    [document, ...layout].join('\n'),
+    [document, ...layout].filter(Boolean).join('\n'),
     '#title-block()',
     ...frontMatter,
     '#body',

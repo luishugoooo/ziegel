@@ -232,7 +232,9 @@ export const noteBlocks = StateField.define<
 });
 
 export function canInsertNoteImage(state: EditorState, pos: number) {
-  const { identity, ranges } = state.field(noteBlocks);
+  const blocks = state.field(noteBlocks, false);
+  if (!blocks) return false;
+  const { identity, ranges } = blocks;
   return pos >= identity.length && !overlaps(ranges, pos, pos);
 }
 

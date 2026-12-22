@@ -317,20 +317,25 @@ export class SyncClient {
   loadLocalDocument(docId: string): Promise<SyncDocument> {
     return this.serialize(async () => {
       const document = makeDocument(docId, true);
-      const record = await this.options.storage.loadDocument(
-        this.options.projectId,
-        docId,
-      );
-      if (record) {
-        document.import(record.snapshot);
-        if (record.recoverySnapshot) document.import(record.recoverySnapshot);
+      try {
+        const record = await this.options.storage.loadDocument(
+          this.options.projectId,
+          docId,
+        );
+        if (record) {
+          document.import(record.snapshot);
+          if (record.recoverySnapshot) document.import(record.recoverySnapshot);
+        }
+        for (const entry of await this.options.storage.listOutbox(
+          this.options.projectId,
+        )) {
+          if (entry.docId === docId) document.import(entry.payload);
+        }
+        return document;
+      } catch (error) {
+        document.free();
+        throw error;
       }
-      for (const entry of await this.options.storage.listOutbox(
-        this.options.projectId,
-      )) {
-        if (entry.docId === docId) document.import(entry.payload);
-      }
-      return document;
     });
   }
 
@@ -538,14 +543,22 @@ export class SyncClient {
     const document = makeDocument(docId);
     const sameHistory = record?.historyGeneration === historyGeneration;
     let recoverySnapshot = record?.recoverySnapshot;
-    if (record && sameHistory) document.import(record.snapshot);
-    else if (record) {
-      // Preserve the last confirmed history even if another restore interrupts recovery.
-      const recovery = makeDocument(docId);
-      recovery.import(record.snapshot);
-      if (recoverySnapshot) recovery.import(recoverySnapshot);
-      recoverySnapshot = recovery.exportSnapshot();
-      recovery.free();
+    try {
+      if (record && sameHistory) document.import(record.snapshot);
+      else if (record) {
+        // Preserve the last confirmed history even if another restore interrupts recovery.
+        const recovery = makeDocument(docId);
+        try {
+          recovery.import(record.snapshot);
+          if (recoverySnapshot) recovery.import(recoverySnapshot);
+          recoverySnapshot = recovery.exportSnapshot();
+        } finally {
+          recovery.free();
+        }
+      }
+    } catch (error) {
+      document.free();
+      throw error;
     }
     const afterSeq = sameHistory ? (record?.seq ?? 0) : 0;
     connection.subscriptions.set(docId, {
@@ -796,8 +809,11 @@ export class SyncClient {
     };
     const version = subscription.document?.versionVector();
     if (version) {
-      record.serverVersion = [...version.toJSON()];
-      version.free();
+      try {
+        record.serverVersion = [...version.toJSON()];
+      } finally {
+        version.free();
+      }
     }
     return this.options.storage.saveDocument(
       this.options.projectId,
@@ -1005,13 +1021,22 @@ export class SyncClient {
     for (const entry of entries) {
       if (connection.subscriptions.get(entry.docId)?.recoverySnapshot) continue;
       if ((meta?.seq ?? 0) === 0) {
-        if (entry.docId !== META_DOC_ID || connection.inFlight.has(META_DOC_ID))
+        if (
+          entry.docId !== META_DOC_ID ||
+          connection.inFlight.has(META_DOC_ID) ||
+          connection.preparing.has(META_DOC_ID) ||
+          connection.blockedDocs.has(META_DOC_ID)
+        )
           continue;
         const bootstrap = new MetaCrdtDoc();
-        bootstrap.import(entry.payload);
-        if (!isSupportedMetaDoc(bootstrap)) {
-          this.fence('Unsupported bootstrap app schema');
-          return;
+        try {
+          bootstrap.import(entry.payload);
+          if (!isSupportedMetaDoc(bootstrap)) {
+            this.fence('Unsupported bootstrap app schema');
+            return;
+          }
+        } finally {
+          bootstrap.free();
         }
       }
       await this.sendEntry(connection, entry);

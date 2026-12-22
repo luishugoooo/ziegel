@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { SemanticPdfIndex } from '@ziegel/shared';
 import {
   computeSnapshotScrollMetrics,
@@ -11,7 +11,10 @@ import {
   resolveEffectivePdfPageCount,
   saveReadProgress,
   setAutoReadSuppressed,
+  startAutoReadTracking,
 } from '../src/renderer/src/lib/auto-read';
+
+import { flushAllStorage } from '../src/renderer/src/lib/storage';
 
 function installMemoryStorage() {
   const map = new Map<string, string>();
@@ -335,4 +338,52 @@ describe('suppression & per-user storage isolation', () => {
     setAutoReadSuppressed('proj-1', 'alice', 'src-1', sha, false);
     expect(isAutoReadSuppressed('proj-1', 'alice', 'src-1', sha)).toBe(false);
   });
+});
+
+it('ticks without reading storage and reacts immediately to suppression changes', () => {
+  installMemoryStorage();
+  let tick = () => {};
+  const timer = spyOn(globalThis, 'setInterval').mockImplementation(
+    (callback: () => void) => {
+      tick = callback;
+      return 1 as unknown as ReturnType<typeof setInterval>;
+    },
+  );
+  const reads = spyOn(localStorage, 'getItem');
+  let samples = 0;
+  const stop = startAutoReadTracking({
+    kind: 'pdf',
+    projectId: 'ticks',
+    readerKey: 'reader',
+    sourceId: 'src',
+    targets: [],
+    isActive: () => true,
+    sample: () => {
+      samples++;
+      return null;
+    },
+    onMarkRead: async () => true,
+  });
+  try {
+    flushAllStorage();
+    reads.mockClear();
+    tick();
+    tick();
+    expect(reads).not.toHaveBeenCalled();
+    setAutoReadSuppressed('ticks', 'reader', 'src', undefined, true);
+    tick();
+    expect(samples).toBe(2);
+    setAutoReadSuppressed('ticks', 'reader', 'src', undefined, false);
+    tick();
+    expect(samples).toBe(3);
+    flushAllStorage();
+    expect(
+      JSON.parse(localStorage.getItem('ziegel:v1:view:ticks') ?? '{}')
+        .readSuppressed,
+    ).toBeUndefined();
+  } finally {
+    stop();
+    timer.mockRestore();
+    reads.mockRestore();
+  }
 });

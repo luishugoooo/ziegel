@@ -23,16 +23,18 @@ export function installLocalSync(
   let active: LocalSyncSession | undefined;
   let opening: LocalSyncSession | undefined;
   async function prepareOpening(projectPath: string) {
+    await opening?.close();
     await opening?.storage.close();
     opening = undefined;
     const storage = new DiskSyncStorage(projectPath);
+    let session: LocalSyncSession | undefined;
     try {
       const config = await storage.loadConfig();
       if (!config) {
         await storage.close();
         return;
       }
-      const session = await LocalSyncSession.open(
+      session = await LocalSyncSession.open(
         storage,
         config,
         emit,
@@ -42,6 +44,7 @@ export function installLocalSync(
       opening = session;
       return { data };
     } catch (error) {
+      await session?.close();
       await storage.close();
       throw error;
     }
@@ -80,8 +83,12 @@ export function installLocalSync(
           emit,
           lifecycle.getAuthor,
         );
-        await session.commitCommand(command, data);
-        return true;
+        try {
+          await session.commitCommand(command, data);
+          return true;
+        } finally {
+          await session.close();
+        }
       } finally {
         await storage.close();
       }
@@ -96,10 +103,11 @@ export function installLocalSync(
         const session = active;
         active = undefined;
         try {
-          await session?.close(true);
+          // Stop transport callbacks before releasing the replica handles.
+          await lifecycle.closed?.();
         } finally {
           try {
-            await lifecycle.closed?.();
+            await session?.close(true);
           } finally {
             await session?.storage.close();
             if (session) manager.setExternalWatcherManaged(false);
@@ -160,6 +168,7 @@ export function installLocalSync(
     },
     async dispose() {
       remove();
+      await opening?.close();
       await opening?.storage.close();
       opening = undefined;
       const session = active;

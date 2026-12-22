@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
-import { posix } from 'node:path';
+import { readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
   attachmentExtensionForKind,
@@ -19,6 +19,7 @@ import { copySourceEmbeddingShard } from '../embedding-cache';
 import { type FileChange, fileInfo, projectPath } from '../project-files';
 import { stageAttachment } from './attachment-store';
 import {
+  availableCaseInsensitiveCopyPath,
   findById,
   now,
   type OpenProject,
@@ -27,26 +28,6 @@ import {
   readIfPresent,
 } from './project-store';
 import { availableCitekey, sourceFields } from './source-service';
-
-async function availableCopyPath(
-  root: string,
-  path: string,
-  used: Set<string>,
-  suffix: string,
-) {
-  const extension = posix.extname(path);
-  const stem = path.slice(0, -extension.length);
-  for (let attempt = 0; ; attempt++) {
-    const candidate =
-      attempt === 0
-        ? path
-        : `${stem}-${suffix}${attempt === 1 ? '' : `-${attempt}`}${extension}`;
-    const absolute = await projectPath(root, candidate, 'sources');
-    if (used.has(absolute) || (await fileInfo(absolute))) continue;
-    used.add(absolute);
-    return { path: candidate, absolute };
-  }
-}
 
 export function copySourcesFromProject(
   commands: ProjectCommands,
@@ -79,11 +60,23 @@ export function copySourcesFromProject(
     const copied: SourceItem[] = [];
     const keys = new Map<string, string>();
     const skipped: SkippedCopySource[] = [];
-    const usedPaths = new Set<string>();
+    const directory = await projectPath(
+      destination.path,
+      'sources',
+      undefined,
+      { directory: true },
+    );
+    const usedPaths = new Set(
+      ((await fileInfo(directory)) ? await readdir(directory) : []).map(
+        (name) => join(directory, name).toLowerCase(),
+      ),
+    );
     for (const existing of data.sources) {
       for (const file of sourceAttachments(existing)) {
         usedPaths.add(
-          await projectPath(destination.path, file.path, 'sources'),
+          (
+            await projectPath(destination.path, file.path, 'sources')
+          ).toLowerCase(),
         );
       }
     }
@@ -165,9 +158,10 @@ export function copySourcesFromProject(
             );
           }
           const ext = attachmentExtensionForKind(originalAttachment.kind);
-          const target = await availableCopyPath(
+          const target = await availableCaseInsensitiveCopyPath(
             destination.path,
             `sources/${source.citekey}${ext}`,
+            'sources',
             usedPaths,
             source.id,
           );

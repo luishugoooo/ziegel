@@ -35,7 +35,7 @@ import {
   validateOutboxEntry,
 } from '@ziegel/sync-core';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
-import { decodeImportBlobMeta } from 'loro-crdt';
+import { decodeImportBlobMeta, LoroMap, VersionVector } from 'loro-crdt';
 import {
   rewriteMarkdownCitations,
   rewriteTypstCitations,
@@ -162,6 +162,8 @@ function hasDocChanged(
 }
 
 export class LocalSyncSession {
+  private readonly pendingSources = new Map<string, string>();
+  private closed = false;
   private readonly texts = new Map<string, TextCrdtDoc>();
   private metadata: MetaCrdtDoc;
   private metaCache?: CachedMetaProjection;
@@ -204,20 +206,25 @@ export class LocalSyncSession {
         getAuthor,
       );
     const meta = new MetaCrdtDoc();
-    meta.import(record.snapshot);
-    const id = meta.meta.get('id');
-    if (typeof id !== 'string' || !id)
-      throw new Error('Invalid durable sync project ID');
-    const session = new LocalSyncSession(
-      storage,
-      config,
-      meta,
-      id,
-      emit,
-      getAuthor,
-    );
-    session.rememberCursor(META_DOC_ID, record);
-    return session;
+    try {
+      meta.import(record.snapshot);
+      const id = meta.meta.get('id');
+      if (typeof id !== 'string' || !id)
+        throw new Error('Invalid durable sync project ID');
+      const session = new LocalSyncSession(
+        storage,
+        config,
+        meta,
+        id,
+        emit,
+        getAuthor,
+      );
+      session.rememberCursor(META_DOC_ID, record);
+      return session;
+    } catch (error) {
+      meta.free();
+      throw error;
+    }
   }
 
   static async bootstrapFromDisk(
@@ -243,20 +250,25 @@ export class LocalSyncSession {
       emit,
       getAuthor,
     );
-    await session.checkGitHead();
-    const versions: Versions = new Map([
-      [meta, new MetaCrdtDoc().versionVector()],
-    ]);
-    const ingested = await session.ingest(
-      versions,
-      [...paths.keys(), PROJECT_FILE_PATH],
-      true,
-      bootstrapAuthorId,
-    );
-    await session.recordTextPeerAuthors(versions);
-    await session.persist(versions, ingested, true);
-    await session.project(true);
-    return session;
+    const versions: Versions = new Map([[meta, new VersionVector(null)]]);
+    try {
+      await session.checkGitHead();
+      const ingested = await session.ingest(
+        versions,
+        [...paths.keys(), PROJECT_FILE_PATH],
+        true,
+        bootstrapAuthorId,
+      );
+      await session.recordTextPeerAuthors(versions);
+      await session.persist(versions, ingested, true);
+      await session.project(true);
+      return session;
+    } catch (error) {
+      await session.close();
+      throw error;
+    } finally {
+      for (const version of versions.values()) version.free();
+    }
   }
 
   static async fromRemote(
@@ -266,50 +278,60 @@ export class LocalSyncSession {
     emit: (event: LocalSyncEvent) => void,
     getAuthor?: () => Promise<FileRevisionAuthor | undefined>,
   ) {
-    const meta = new MetaCrdtDoc();
     const metadata = await storage.loadDocument(
       config.remoteProjectId,
       META_DOC_ID,
     );
     if (!metadata) throw new Error('Hosted project has no metadata.');
-    meta.import(metadata.snapshot);
-    const { project } = projectMetadata(meta);
-    const id = project.meta.id;
-    if (!id) throw new Error('Hosted project has no local project ID.');
-    const session = new LocalSyncSession(
-      storage,
-      config,
-      meta,
-      id,
-      emit,
-      getAuthor,
-    );
-    await mkdir(await projectPath(storage.root, 'notes'), { recursive: true });
-    await mkdir(await projectPath(storage.root, 'sources'), {
-      recursive: true,
-    });
-    await mkdir(await projectPath(storage.root, 'typst'), { recursive: true });
-    const documents = new Map<string, DurableDocument>();
-    const normalizations: OutboxEntry[] = [];
-    for (const docId of docIds) {
-      if (docId === META_DOC_ID) continue;
-      const cursor = await storage.loadDocument(id, docId);
-      if (!cursor) continue;
-      const doc = new TextCrdtDoc(docId);
-      const normalization = doc.importWithNormalization(cursor.snapshot);
-      session.texts.set(docId, doc);
-      if (normalization) {
-        normalizations.push(session.outboxEntry(docId, normalization));
-        documents.set(docId, { ...cursor, snapshot: doc.exportSnapshot() });
+    const meta = new MetaCrdtDoc();
+    let session: LocalSyncSession | undefined;
+    try {
+      meta.import(metadata.snapshot);
+      const { project } = projectMetadata(meta);
+      const id = project.meta.id;
+      if (!id) throw new Error('Hosted project has no local project ID.');
+      session = new LocalSyncSession(
+        storage,
+        config,
+        meta,
+        id,
+        emit,
+        getAuthor,
+      );
+      await mkdir(await projectPath(storage.root, 'notes'), {
+        recursive: true,
+      });
+      await mkdir(await projectPath(storage.root, 'sources'), {
+        recursive: true,
+      });
+      await mkdir(await projectPath(storage.root, 'typst'), {
+        recursive: true,
+      });
+      const documents = new Map<string, DurableDocument>();
+      const normalizations: OutboxEntry[] = [];
+      for (const docId of docIds) {
+        if (docId === META_DOC_ID) continue;
+        const cursor = await storage.loadDocument(id, docId);
+        if (!cursor) continue;
+        const doc = new TextCrdtDoc(docId);
+        session.texts.set(docId, doc);
+        const normalization = doc.importWithNormalization(cursor.snapshot);
+        if (normalization) {
+          normalizations.push(session.outboxEntry(docId, normalization));
+          documents.set(docId, { ...cursor, snapshot: doc.exportSnapshot() });
+        }
       }
+      await storage.commit(
+        documents,
+        normalizations,
+        session.projectionIntents(undefined, docIds).values(),
+      );
+      await session.project(true);
+      await storage.saveConfig(config);
+    } finally {
+      if (session) await session.close();
+      else meta.free();
     }
-    await storage.commit(
-      documents,
-      normalizations,
-      session.projectionIntents(undefined, docIds).values(),
-    );
-    await session.project(true);
-    await storage.saveConfig(config);
   }
 
   async projectCachedBlobs() {
@@ -523,12 +545,17 @@ export class LocalSyncSession {
     if (doc) return doc;
     if (!record && !create) return;
     doc = new TextCrdtDoc(docId);
-    if (record) {
-      doc.import(record.snapshot);
-      this.rememberCursor(docId, record);
+    try {
+      if (record) {
+        doc.import(record.snapshot);
+        this.rememberCursor(docId, record);
+      }
+      this.texts.set(docId, doc);
+      return doc;
+    } catch (error) {
+      doc.free();
+      throw error;
     }
-    this.texts.set(docId, doc);
-    return doc;
   }
 
   async exportTextSnapshot(docId: string) {
@@ -676,40 +703,44 @@ export class LocalSyncSession {
       if (!doc) throw new Error('File history is unavailable.');
       const before = doc.versionVector();
       const versions: Versions = new Map([[doc, before]]);
-      const ingested = await this.ingest(versions, [entryPath]);
-      versions.set(doc, before);
-      const { changed, content } = restoreTextRevision(doc, frontiers);
-      if (!changed && doc.versionVector().compare(before) === 0) {
-        result = { restored: false, content };
-        applied = true;
-        return undefined;
-      }
-      await this.recordTextPeerAuthors(versions);
-      if (!(await this.confirmGitState(versions, [entryPath]))) {
-        throw new Error('Sync is paused for this project.');
-      }
-      const delta = doc.exportUpdates(before);
-      await this.persist(versions, ingested);
-      this.emit({
-        type: 'text-delta',
-        projectId: this.projectId,
-        docId,
-        delta,
-      });
-      result = { restored: changed, content };
-      applied = true;
-      const update = await this.projectCachedBlobs();
-      return (
-        update && {
-          ...update,
-          updatedNotes: update.updatedNotes?.filter(
-            ({ path }) => path !== entryPath,
-          ),
-          refreshNotePaths: entryPath.startsWith('notes/')
-            ? [entryPath]
-            : undefined,
+      try {
+        const ingested = await this.ingest(versions, [entryPath]);
+        versions.set(doc, before);
+        const { changed, content } = restoreTextRevision(doc, frontiers);
+        if (!changed && !hasDocChanged(doc, before)) {
+          result = { restored: false, content };
+          applied = true;
+          return undefined;
         }
-      );
+        await this.recordTextPeerAuthors(versions);
+        if (!(await this.confirmGitState(versions, [entryPath]))) {
+          throw new Error('Sync is paused for this project.');
+        }
+        const delta = doc.exportUpdates(before);
+        await this.persist(versions, ingested);
+        this.emit({
+          type: 'text-delta',
+          projectId: this.projectId,
+          docId,
+          delta,
+        });
+        result = { restored: changed, content };
+        applied = true;
+        const update = await this.projectCachedBlobs();
+        return (
+          update && {
+            ...update,
+            updatedNotes: update.updatedNotes?.filter(
+              ({ path }) => path !== entryPath,
+            ),
+            refreshNotePaths: entryPath.startsWith('notes/')
+              ? [entryPath]
+              : undefined,
+          }
+        );
+      } finally {
+        for (const version of versions.values()) version.free();
+      }
     });
     if (!applied) throw new Error('Project is no longer active.');
     return result;
@@ -721,28 +752,25 @@ export class LocalSyncSession {
     for (const [doc, before] of versions) {
       if (!(doc instanceof TextCrdtDoc)) continue;
       const after = doc.versionVector();
-      if (after.compare(before) === 0) continue;
-      const beforeMap = before.toJSON();
-      const afterMap = after.toJSON();
-      for (const [peerId, counter] of afterMap.entries()) {
-        if (counter > (beforeMap.get(peerId) ?? 0)) {
-          newPeers.add(peerId);
+      try {
+        if (after.compare(before) === 0) continue;
+        const beforeMap = before.toJSON();
+        const afterMap = after.toJSON();
+        for (const [peerId, counter] of afterMap.entries()) {
+          if (counter > (beforeMap.get(peerId) ?? 0)) {
+            newPeers.add(peerId);
+          }
         }
+      } finally {
+        after.free();
       }
     }
     if (newPeers.size === 0) return;
     const author = await this.getAuthor().catch(() => undefined);
     if (!author) return;
-    const metaBefore = versions.get(this.meta) ?? this.meta.versionVector();
-    let mutated = false;
-    for (const peerId of newPeers) {
-      if (this.meta.recordPeerAuthor(peerId, author)) {
-        mutated = true;
-      }
-    }
-    if (mutated && !versions.has(this.meta)) {
-      versions.set(this.meta, metaBefore);
-    }
+    if (!versions.has(this.meta))
+      versions.set(this.meta, this.meta.versionVector());
+    for (const peerId of newPeers) this.meta.recordPeerAuthor(peerId, author);
   }
 
   async reconcileOnStartup(): Promise<{
@@ -796,10 +824,14 @@ export class LocalSyncSession {
           candidatePaths.delete(journalPath);
         }
         const versions: Versions = new Map();
-        const ingested = await this.ingest(versions, candidatePaths);
-        await this.recordTextPeerAuthors(versions);
-        if (await this.confirmGitState(versions, candidatePaths)) {
-          await this.persist(versions, ingested);
+        try {
+          const ingested = await this.ingest(versions, candidatePaths);
+          await this.recordTextPeerAuthors(versions);
+          if (await this.confirmGitState(versions, candidatePaths)) {
+            await this.persist(versions, ingested);
+          }
+        } finally {
+          for (const version of versions.values()) version.free();
         }
       }
       const update = await this.project(repairJournal);
@@ -857,17 +889,27 @@ export class LocalSyncSession {
   }
 
   async close(flush = false) {
-    const watcher = this.watcher;
-    this.watcher = undefined;
-    const paths = await watcher?.close();
-    if (
-      flush &&
-      paths?.size &&
-      !(await this.checkGitHead()) &&
-      this.canPush &&
-      !(await gitCheckoutPending(this.storage.root))
-    )
-      await this.ingestExternal(paths);
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      const watcher = this.watcher;
+      this.watcher = undefined;
+      const paths = await watcher?.close();
+      if (
+        flush &&
+        paths?.size &&
+        !(await this.checkGitHead()) &&
+        this.canPush &&
+        !(await gitCheckoutPending(this.storage.root))
+      )
+        await this.ingestExternal(paths);
+    } finally {
+      this.metadata.free();
+      this.metaCache = undefined;
+      for (const text of this.texts.values()) text.free();
+      this.texts.clear();
+      this.pendingSources.clear();
+    }
   }
 
   async resume(manager: ProjectManager) {
@@ -1426,8 +1468,10 @@ export class LocalSyncSession {
         }
         this.cursors.set(docId, cursor);
       }
+      if (doc !== originalDoc) originalDoc.free();
     } catch (error) {
       if (resetReplica) {
+        if (doc !== originalDoc) doc.free();
         if (originalDoc instanceof MetaCrdtDoc) {
           this.metadata = originalDoc;
           this.metaCache = undefined;
@@ -1481,13 +1525,17 @@ export class LocalSyncSession {
     paths: ReadonlySet<string>,
   ): Promise<SyncProjectionUpdate | undefined> {
     const versions: Versions = new Map();
-    const ingested = await this.ingest(versions, paths);
-    await this.recordTextPeerAuthors(versions);
-    if (!(await this.confirmGitState(versions, paths))) return;
-    const textDeltas = this.collectTextDeltas(versions);
-    const changed = await this.persist(versions, ingested);
-    if (changed) this.emitTextDeltas(textDeltas);
-    if (changed || ingested.size) return this.project();
+    try {
+      const ingested = await this.ingest(versions, paths);
+      await this.recordTextPeerAuthors(versions);
+      if (!(await this.confirmGitState(versions, paths))) return;
+      const textDeltas = this.collectTextDeltas(versions);
+      const changed = await this.persist(versions, ingested);
+      if (changed) this.emitTextDeltas(textDeltas);
+      if (changed || ingested.size) return this.project();
+    } finally {
+      for (const version of versions.values()) version.free();
+    }
   }
 
   private metaAt(file?: ProjectedFile) {
@@ -1520,7 +1568,7 @@ export class LocalSyncSession {
     const hashes = await this.storage.loadProjectedHashes();
     let manifest: ManifestEditor | undefined;
     const getManifest = () => (manifest ??= this.createManifestEditor());
-    let metaTouched = bootstrap;
+    const removedDocs = new Set<string>();
     const metadata = new Set<string>();
     const ingested = new Map<string, ProjectionBaseline>();
     const dirty = await this.storage.dirtyPaths();
@@ -1554,7 +1602,6 @@ export class LocalSyncSession {
         if (directory) {
           if (bootstrap || path.startsWith('typst/')) {
             getManifest().ensure(path, 'folder');
-            metaTouched = true;
           }
           continue;
         }
@@ -1562,9 +1609,10 @@ export class LocalSyncSession {
         const info = entryInfo ?? (await fileInfo(absolute));
         if (!info) {
           // A missing folder is ignored. Missing tracked files are edits.
-          if (previous && previous.docId === getManifest().get(path)?.docId) {
+          const node = getManifest().get(path);
+          if (previous && node && previous.docId === node.docId) {
+            if (node.kind === 'blob') removedDocs.add(node.docId);
             getManifest().remove(path);
-            metaTouched = true;
           }
           continue;
         }
@@ -1578,12 +1626,11 @@ export class LocalSyncSession {
         if (kind === 'blob') {
           const blob = await this.cacheBlob(path, absolute, hash);
           getManifest().ensure(path, kind, blob.sha256, blob.size);
-          metaTouched = true;
+          for (const [sourcePath, waitingFor] of this.pendingSources) {
+            if (waitingFor === path) metadata.add(sourcePath);
+          }
         } else {
-          const m = getManifest();
-          const existing = m.get(path);
-          const { docId } = m.ensure(path, kind);
-          if (!existing || existing.kind !== kind) metaTouched = true;
+          const { docId } = getManifest().ensure(path, kind);
           const doc = await this.text(docId, true);
           if (!doc) continue;
           if (!versions.has(doc)) versions.set(doc, doc.versionVector());
@@ -1643,6 +1690,7 @@ export class LocalSyncSession {
       try {
         const bytes = file ? await readFile(absolute) : undefined;
         const hash = bytes ? hashContent(bytes) : undefined;
+        this.pendingSources.delete(path);
         if (hash && previous?.sha256 === hash) continue;
         const baseline = this.metaAt(previous);
         const m = getManifest();
@@ -1653,7 +1701,8 @@ export class LocalSyncSession {
             : undefined;
           if (next) {
             const foldedId = foldedName(id);
-            for (const existingId of this.meta.sources.keys()) {
+            const sourceIds = this.meta.sources.keys();
+            for (const existingId of sourceIds) {
               if (existingId !== id && foldedName(existingId) === foldedId) {
                 throw new Error(`Duplicate source ID: ${id}`);
               }
@@ -1666,7 +1715,7 @@ export class LocalSyncSession {
                 existing &&
                 typeof existing.sourceId === 'string' &&
                 existing.sourceId !== id &&
-                this.meta.sources.get(existing.sourceId) !== undefined
+                sourceIds.includes(existing.sourceId)
               ) {
                 throw new Error(`Duplicate highlight ID: ${highlight.id}`);
               }
@@ -1681,9 +1730,24 @@ export class LocalSyncSession {
               ),
             ].sort();
           }
+          // Leave a new link on disk until its bytes arrive. Re-read the
+          // source then, so later edits or deletion supersede this request.
+          const missing = next?.attachments.find((file) => {
+            const node = m.get(file.path);
+            return (
+              !(node?.kind === 'blob' && node.blobId === file.sha256) &&
+              !old?.attachments.some(
+                (oldFile) =>
+                  oldFile.path === file.path && oldFile.sha256 === file.sha256,
+              )
+            );
+          });
+          if (missing) {
+            this.pendingSources.set(path, missing.path);
+            continue;
+          }
           if (previous || next) {
             diffSource(this.meta, m, old, next);
-            metaTouched = true;
           }
         } else if (file) {
           const next = parseProject(
@@ -1696,18 +1760,31 @@ export class LocalSyncSession {
             bootstrap ? { ...baseline, noteCollectionIds: {} } : baseline,
             next,
           );
-          metaTouched = true;
         }
         if (hash) ingested.set(path, { hash });
       } catch (error) {
         this.warn({ kind: 'source', id: path, reason: String(error) });
       }
     }
-    // Files may arrive after the source linking them, or after a file move.
-    if (metaTouched) {
-      const m = getManifest();
-      for (const source of this.getProjection().project.sources)
-        m.sourceAttachment(source);
+    // A blob may disappear without a simultaneous edit to its source JSON.
+    if (removedDocs.size) {
+      for (const id of this.meta.sources.keys()) {
+        const source = this.meta.sources.get(id);
+        if (!(source instanceof LoroMap)) continue;
+        try {
+          const files = source.get('attachmentDocs');
+          if (!(files instanceof LoroMap)) continue;
+          try {
+            for (const docId of files.keys()) {
+              if (removedDocs.has(docId)) this.meta.setAttachment(id, docId);
+            }
+          } finally {
+            files.free();
+          }
+        } finally {
+          source.free();
+        }
+      }
     }
     return ingested;
   }
@@ -1736,6 +1813,13 @@ export class LocalSyncSession {
 
   private rollback(versions: Versions, discardPending = false) {
     for (const [doc, version] of versions) {
+      // A failed persist can already have rolled this document back.
+      if (
+        (doc instanceof MetaCrdtDoc
+          ? this.metadata
+          : this.texts.get(doc.docId)) !== doc
+      )
+        continue;
       if (!discardPending && !hasDocChanged(doc, version)) continue;
       const before = doc.loro.forkAt(doc.loro.vvToFrontiers(version));
       let snapshot: Uint8Array;
@@ -1744,16 +1828,21 @@ export class LocalSyncSession {
       } finally {
         before.free();
       }
-      if (doc instanceof MetaCrdtDoc) {
-        const restored = new MetaCrdtDoc();
+      const restored =
+        doc instanceof MetaCrdtDoc
+          ? new MetaCrdtDoc()
+          : new TextCrdtDoc(doc.docId);
+      try {
         restored.import(snapshot);
+      } catch (error) {
+        restored.free();
+        throw error;
+      }
+      if (restored instanceof MetaCrdtDoc) {
         this.metadata = restored;
         this.metaCache = undefined;
-      } else {
-        const restored = new TextCrdtDoc(doc.docId);
-        restored.import(snapshot);
-        this.texts.set(doc.docId, restored);
-      }
+      } else this.texts.set(doc.docId, restored);
+      doc.free();
     }
   }
 

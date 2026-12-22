@@ -442,7 +442,7 @@ export function decorateVisible(
   visibleRanges: readonly Interval[],
 ) {
   const context = state.field(noteContext);
-  const { ranges: blocks } = state.field(noteBlocks);
+  const blocks = state.field(noteBlocks, false)?.ranges ?? [];
   const viewportLines: Interval[] = [];
   for (const range of visibleRanges) {
     const from = state.doc.lineAt(range.from).from;
@@ -673,6 +673,18 @@ function decorateInline(
           });
         }
         return false;
+      }
+
+      if (options.cell) {
+        if (node.name === 'FencedCode' || node.name === 'CodeBlock')
+          return false;
+        // Keep inline formatting within a heading or list, without its block styling.
+        if (
+          /^(?:ATXHeading[1-6]|SetextHeading[12]|HorizontalRule|Blockquote|ListItem|Table|TableDelimiter)$/.test(
+            node.name,
+          )
+        )
+          return true;
       }
 
       // Fenced Code Blocks
@@ -1165,7 +1177,7 @@ function decorateInline(
     number,
     { from: number; to: number; long: boolean }
   >();
-  if (live && options.arrows !== false) {
+  if (!options.cell && live && options.arrows !== false) {
     let activeArrow:
       | { paraFrom: number; paraTo: number; textStart: number }
       | undefined;
@@ -1469,8 +1481,8 @@ const inlinePreview = ViewPlugin.fromClass(
         update.viewportChanged ||
         update.selectionSet ||
         syntaxTree(update.state) !== syntaxTree(update.startState) ||
-        update.state.field(noteBlocks) !==
-          update.startState.field(noteBlocks) ||
+        update.state.field(noteBlocks, false) !==
+          update.startState.field(noteBlocks, false) ||
         update.state.field(noteContext) !== update.startState.field(noteContext)
       ) {
         this.rendered = decorateVisible(
@@ -1495,18 +1507,19 @@ export function markdownPreview(
         ? 'ziegel-markdown'
         : 'ziegel-markdown note-source-mode',
     })),
-    noteBlocks,
+    options.cell
+      ? []
+      : [noteBlocks, visibleNoteSearch, widgetSearch, preserveNoteIdentity],
     inlinePreview,
     EditorView.atomicRanges.of(
       (view) => view.plugin(inlinePreview)?.rendered.atomic ?? Decoration.none,
     ),
-    visibleNoteSearch,
-    widgetSearch,
-    preserveNoteIdentity,
     options.cell || options.arrows === false ? [] : contractBulletArrow,
-    options.highlightTransfer === false ? [] : highlightTransfer,
+    options.cell || options.highlightTransfer === false
+      ? []
+      : highlightTransfer,
     noteLinksAndCitations(options.hoverCards !== false, keyboardShortcuts),
-    (options.tables ?? 'interactive') === 'interactive'
+    !options.cell && (options.tables ?? 'interactive') === 'interactive'
       ? noteTableExtensions(keyboardShortcuts)
       : [],
     markdownPairs,

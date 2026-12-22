@@ -106,7 +106,10 @@ export function assertValidHighlight(
   ) {
     throw new Error('Highlight strokes must use normalized coordinates.');
   }
-  if (!isValidSourceHighlight(highlight, source.id)) {
+  if (
+    !isLegalFilenameSegment(highlight.id) ||
+    !isValidSourceHighlight(highlight, source.id)
+  ) {
     throw new Error('Invalid highlight payload.');
   }
 }

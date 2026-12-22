@@ -67,8 +67,10 @@ export function saveViewState(key: ProjectViewKey, value: object) {
   const entries = readStorageRecord(bucket);
   if (view === 'read-suppressed') {
     const suppressed = asRecord(entries.readSuppressed) ?? {};
-    suppressed[entry] = value;
-    entries.readSuppressed = suppressed;
+    if (Object.keys(value).length) suppressed[entry] = value;
+    else delete suppressed[entry];
+    if (Object.keys(suppressed).length) entries.readSuppressed = suppressed;
+    else delete entries.readSuppressed;
   } else {
     const isNew = !Object.hasOwn(entries, entry);
     touch(entries, entry, value);

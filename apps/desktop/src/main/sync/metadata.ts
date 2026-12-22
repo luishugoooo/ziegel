@@ -22,6 +22,10 @@ type TreeId = ReturnType<MetaCrdtDoc['createManifestEntry']>;
 type CollectionTree = 'collections' | 'noteCollections';
 
 export class ManifestEditor {
+  private readonly replacedBlobs = new Map<
+    string,
+    { docId: string; blobId: string }
+  >();
   private nodes: Map<string, ProjectedEntry & { nodeId: TreeId }>;
 
   constructor(
@@ -69,6 +73,10 @@ export class ManifestEditor {
     const existing = this.nodes.get(path);
     if (existing?.kind === kind) {
       if ('blobId' in existing && blobId && existing.blobId !== blobId) {
+        this.replacedBlobs.set(path, {
+          docId: existing.docId,
+          blobId: existing.blobId,
+        });
         this.meta.setManifestBlob(existing.nodeId, blobId, sizeBytes);
         existing.blobId = blobId;
       }
@@ -129,6 +137,7 @@ export class ManifestEditor {
   remove(path: string) {
     const entry = this.nodes.get(path);
     if (!entry) return;
+    if (entry.kind === 'blob') this.replacedBlobs.set(path, entry);
     this.meta.deleteManifestEntry(entry.nodeId);
     for (const previous of this.nodes.keys()) {
       if (previous === path || previous.startsWith(`${path}/`))
@@ -167,9 +176,20 @@ export class ManifestEditor {
             .map((file) => file.sha256),
         );
         for (const file of oldFiles) {
-          if (newFiles.some((next) => next.path === file.path)) continue;
-          const node = this.get(file.path);
-          if (node?.kind === 'blob' && node.blobId === file.sha256) {
+          const current = this.get(file.path);
+          if (
+            newFiles.some(
+              (next) =>
+                next.path === file.path &&
+                current?.kind === 'blob' &&
+                current.blobId === next.sha256,
+            )
+          )
+            continue;
+          const node =
+            this.replacedBlobs.get(file.path) ??
+            (current?.kind === 'blob' ? current : undefined);
+          if (node?.blobId === file.sha256 && existingDocIds?.has(node.docId)) {
             this.meta.setAttachment(source.id, node.docId);
             existingDocIds?.delete(node.docId);
           }
@@ -194,11 +214,15 @@ export class ManifestEditor {
         for (const file of newFiles) {
           const node = this.get(file.path);
           if (node?.kind !== 'blob' || node.blobId !== file.sha256) continue;
-          const unchanged = oldFiles.some((old) =>
-            isDeepStrictEqual(old, file),
+          const old = oldFiles.find(
+            (old) => old.path === file.path && old.sha256 === file.sha256,
           );
-          if (!unchanged || (!previous && !existingDocIds?.has(node.docId)))
-            this.meta.setAttachment(source.id, node.docId, file);
+          if (
+            old
+              ? !isDeepStrictEqual(old, file)
+              : previous || !existingDocIds?.has(node.docId)
+          )
+            this.meta.setAttachment(source.id, node.docId, file, old);
         }
       } finally {
         if (existingDocs instanceof LoroMap) existingDocs.free();

@@ -57,7 +57,10 @@ import { TinymistPreviewProxy } from './tinymist-preview-proxy';
 import { ToolchainManager } from './toolchain-manager';
 import { TypstService } from './typst-service';
 import { VectorSearchClient } from './vector-search-client';
-import { installWindowLifecycle } from './window-lifecycle';
+import {
+  finishDesktopShutdown,
+  installWindowLifecycle,
+} from './window-lifecycle';
 import { WindowSession } from './window-session';
 
 const devSandbox = resolveDevSandbox({
@@ -76,6 +79,7 @@ let connector: ConnectorServer | undefined;
 let settingsStore: SettingsStore | undefined;
 let windowSession: WindowSession;
 let quitting = false;
+let noscoService: NoscoService | undefined;
 let syncService: SyncService | undefined;
 let tinymistLsp: TinymistLspService | undefined;
 let previewProxy: TinymistPreviewProxy | undefined;
@@ -406,6 +410,7 @@ if (!app.requestSingleInstanceLock()) {
         getSettings: () => settings.get(),
         managed: () => toolchains.getNoscoSelection(),
       });
+      noscoService = nosco;
       const publishNoscoAvailability = (availability: NoscoAvailability) =>
         mainWindow?.webContents.send(NOSCO_AVAILABILITY_UPDATED, availability);
       const bundle = {
@@ -691,8 +696,7 @@ if (!app.requestSingleInstanceLock()) {
       console.warn('Ziegel shutdown:', error);
     } finally {
       clearTimeout(deadline);
-      devSandbox?.cleanup();
-      app.exit(0);
+      finishDesktopShutdown(noscoService, devSandbox, () => app.exit(0));
     }
   };
   app.on('before-quit', (event) => {

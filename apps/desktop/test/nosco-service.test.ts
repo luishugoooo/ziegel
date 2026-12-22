@@ -272,9 +272,13 @@ if (args[0] === 'serve') {
 `,
     { mode: 0o755 },
   );
-  await writeFile(updatedBinary, await Bun.file(serveBinary).text(), {
-    mode: 0o755,
-  });
+  await writeFile(
+    updatedBinary,
+    (await Bun.file(serveBinary).text()).replaceAll('0.4.0', '0.5.0'),
+    {
+      mode: 0o755,
+    },
+  );
   let selectedBinary = serveBinary;
   const nosco = new NoscoService({
     getSettings: () => ({ noscoSource: 'managed' }),
@@ -297,6 +301,7 @@ if (args[0] === 'serve') {
     expect(output).toBeDefined();
     if (output) expect(await Bun.file(output).exists()).toBe(false);
 
+    expect((await nosco.checkAvailability()).version).toBe('0.4.0');
     const pending = nosco.inspectPdf('/tmp/pending.pdf');
     void pending.catch(() => undefined);
     for (let attempt = 0; attempt < 200; attempt++) {
@@ -305,6 +310,7 @@ if (args[0] === 'serve') {
     }
     expect(await Bun.file(started).exists()).toBe(true);
     selectedBinary = updatedBinary;
+    expect((await nosco.checkAvailability()).version).toBe('0.5.0');
     const upgraded = await nosco.inspectPdf('/tmp/upgraded.pdf');
     expect((upgraded as unknown as { pid?: number }).pid).not.toBe(pidA);
     await writeFile(finish, '');

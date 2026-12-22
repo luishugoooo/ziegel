@@ -2,12 +2,14 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { assertValidHighlight } from '@ziegel/shared';
 import { MetaCrdtDoc, projectMetadata } from '@ziegel/sync-core';
 import { ConnectorServer } from '../src/main/connector-server';
 import { NoscoService } from '../src/main/nosco-service';
 import { ProjectManager } from '../src/main/project-manager';
 import { SemanticIndexService } from '../src/main/semantic-index-service';
 
+import { attachmentTooltip } from '../src/renderer/src/lib/sources';
 import { makeZip } from './helpers/zip';
 
 function makeEpub3(): Buffer {
@@ -340,6 +342,9 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
     color: 'amber',
   });
   expect(hl.attachmentSha256).toBe(originalHash);
+  expect(() =>
+    assertValidHighlight({ ...hl, id: '../unsafe' }, sourceA),
+  ).toThrow('Invalid highlight');
 
   // #2: Tamper with stored snapshot (simulating unsanitized synced blob); external open must return a sanitized copy.
   const storedAbs = join(root, originalPath as string);
@@ -466,5 +471,42 @@ test('multiple files retain distinct locations through promotion, copying, detac
   await manager.attachFile(id, appendix);
   expect(await manager.readPdf(id, highlight.attachmentSha256)).toEqual(
     new Uint8Array(await readFile(appendix)),
+  );
+});
+
+test('source copy reserves filenames case-insensitively even for untracked files', async () => {
+  const projectId = (await manager.getActiveProject())?.project.meta.id;
+  if (!projectId) throw new Error('Missing project');
+  const pdf = join(scratch, 'copy.pdf');
+  await writeFile(pdf, '%PDF-1.7\nTest');
+  const source = await manager.addSource({
+    title: 'Paper',
+    localFilePath: pdf,
+  });
+  const destination = join(scratch, 'destination');
+  await manager.createProject(destination, 'Destination');
+  const filename = `${source.citekey}.pdf`.toUpperCase();
+  await writeFile(join(destination, 'sources', filename), 'untracked');
+  const { copied } = await manager.copySourcesFromProject({
+    fromProjectId: projectId,
+    sourceIds: [source.id],
+  });
+  expect(copied[0].attachments[0].path.toUpperCase()).not.toBe(
+    `SOURCES/${filename}`,
+  );
+  expect(await readFile(join(destination, 'sources', filename), 'utf8')).toBe(
+    'untracked',
+  );
+});
+
+test('primary attachment tooltips always include the file path', () => {
+  const file = {
+    kind: 'pdf' as const,
+    path: 'sources/primary.pdf',
+    sha256: 'f'.repeat(64),
+  };
+  expect(attachmentTooltip(file)).toBe(file.path);
+  expect(attachmentTooltip({ ...file, name: 'Title' })).toBe(
+    'Title — sources/primary.pdf',
   );
 });

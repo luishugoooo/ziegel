@@ -172,6 +172,7 @@
             cite = null;
           },
           hoverCards: false,
+          openLinksOnClick: true,
           highlightTransfer: false,
           renderMath: renderNoteMath,
         },
