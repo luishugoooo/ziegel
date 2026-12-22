@@ -187,8 +187,10 @@
             if (update.docChanged && !remote) {
               try {
                 project.editNote(id, update.changes);
-              } catch {
-                // Project.edit already reported the error and replaced the replica, remounting the editor with saved text.
+              } catch (error) {
+                // The rejected edit's citation offsets are invalid in the restored note.
+                cite = null;
+                project.fail(error);
                 return;
               }
             }

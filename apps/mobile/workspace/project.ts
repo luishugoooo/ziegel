@@ -663,7 +663,12 @@ export class Project {
             doc instanceof MetaCrdtDoc
               ? new MetaCrdtDoc()
               : new TextCrdtDoc(doc.docId);
-          restored.loro.import(before.export({ mode: 'snapshot' }));
+          try {
+            restored.loro.import(before.export({ mode: 'snapshot' }));
+          } catch (restoreError) {
+            restored.free();
+            throw restoreError;
+          }
           if (restored instanceof MetaCrdtDoc) this.meta = restored;
           else this.notes.set(doc.docId, restored);
           doc.free();
@@ -671,7 +676,8 @@ export class Project {
           before.free();
         }
       }
-      this.fail(error);
+      // Publish replacement replicas. The caller reports the failure once.
+      this.changed();
       throw error;
     } finally {
       for (const version of versions) version.free();

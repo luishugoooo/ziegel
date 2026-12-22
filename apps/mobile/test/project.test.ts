@@ -612,13 +612,23 @@ test('rejected sync frames preserve queued edits, the active note and manifest',
   };
   append('before');
   const oversized = 'x'.repeat(DEFAULT_MAX_FRAME_BYTES);
+  const previous = replica.notes.get(id);
+  let observed: TextCrdtDoc | undefined;
+  const unsubscribe = replica.subscribe((p) => {
+    observed = p.notes.get(id);
+  });
   expect(() => append(oversized)).toThrow('Frame exceeds maximum size');
+  unsubscribe();
+  expect(observed).not.toBe(previous);
+  expect(observed).toBe(replica.notes.get(id));
   const before = '# Original\n\nbefore';
   expect(replica.noteText(id)).toBe(before);
   expect(replica.notes.get(id)?.text.toString()).toBe(before);
   expect(() => replica.createNote(oversized)).toThrow(
     'Frame exceeds maximum size',
   );
+  // The caller handles the exception without a duplicate project banner.
+  expect(replica.error).toBe('');
   expect([...replica.notes.keys()]).toEqual([id]);
   expect(replica.noteEntries.map((entry) => entry.docId)).toEqual([id]);
   append(' after');
