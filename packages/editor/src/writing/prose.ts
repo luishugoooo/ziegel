@@ -192,6 +192,8 @@ function isResolvedTypstCitation(
   if (ref.kind === 'cite') return true;
   if (documentLabels?.has(ref.key)) return false;
   if (sourcesByCitekey?.has(ref.key)) return true;
+  // Explicit references can target arbitrary document labels.
+  if (ref.kind === 'ref') return false;
   if (CROSS_REF_PREFIX_RE.test(ref.key)) return false;
   return true;
 }

@@ -370,6 +370,23 @@ describe('prose extraction and Typst multi-file word count', () => {
     expect(sel.totalWords).toBe(16);
   });
 
+  test('counts rewritten references only for unshadowed bibliography keys', () => {
+    const doc = 'See #ref(<paper->, supplement: [p. 4]) and #ref(<other>).';
+    const analysis = analyzeTypstFile('main.typ', doc);
+    const sources = new Map([
+      ['paper-', makeSource('s', { citekey: 'paper-' })],
+    ]);
+    const count = (labels: string[]) =>
+      summarizeTypstFileWords('main.typ', analysis, sources, new Set(labels));
+    expect(count([]).citationCount).toBe(1);
+    expect(count(['paper-']).citationCount).toBe(0);
+    expect(analysis.citations[0]?.supplementWords).toBe(2);
+    expect(analysis.words).toBe(2);
+    expect(analyzeTypstFile('main.typ', 'See @paper[see $]$ p. 4]').words).toBe(
+      1,
+    );
+  });
+
   test('distinguishes cross-file <label> definitions from citations across included files', () => {
     const main = 'See @custom-anchor and @habermas1981.\n#include "ch.typ"';
     const ch = '= Chapter <custom-anchor>\nBody text.';

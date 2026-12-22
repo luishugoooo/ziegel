@@ -236,7 +236,7 @@ export type TypstCitationForm = 'normal' | 'prose' | 'author' | 'year' | 'full';
 
 export interface TypstCitationRef {
   key: string;
-  kind: 'at' | 'cite';
+  kind: 'at' | 'cite' | 'ref';
   form?: TypstCitationForm;
   supplementWords: number;
 }

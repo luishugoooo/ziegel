@@ -253,6 +253,7 @@ describe('Typst syntax and citations', () => {
   test('follows citation keys without a page supplement, including the @ sign', () => {
     for (const doc of [
       'See @paper.',
+      '#ref(<paper>)',
       '@paper @other[p. 9]',
       '#cite(<paper>)\n#cite(<other>, supplement: [p. 12])',
       '#cite(<paper>, form: "prose")',
@@ -276,6 +277,7 @@ describe('Typst syntax and citations', () => {
     for (const [doc, key, locator, page] of [
       ['@first[p. 12] @second[pp. 34–36]', 'second', '34', 34],
       ['#cite(<paper>, supplement: [p. 12])', 'paper', '12', 12],
+      ['#ref(<paper->, supplement: [p. 12])', 'paper-', '12', 12],
       ['#cite(<paper>, form: "prose", supplement: [p. 12])', 'paper', '12', 12],
       ['#cite(<paper>, supplement: "page 7")', 'paper', '7', 7],
       ['@paper[12]', 'paper', '12', 12],
@@ -323,6 +325,7 @@ describe('Typst syntax and citations', () => {
     }
     for (const doc of [
       '= Local <paper>\n@paper[p. 12]',
+      '= Local <paper>\n#ref(<paper>, supplement: [p. 12])',
       '// @paper[p. 12]',
       '`#cite(<paper>, supplement: [p. 12])`',
       '#other(<paper>, supplement: [p. 12])',

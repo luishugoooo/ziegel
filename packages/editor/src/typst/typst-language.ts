@@ -967,11 +967,9 @@ export function citationLocatorAt(state: EditorState, pos: number) {
         locator: close < 0 ? '' : unescapeLocator(tail.slice(1, close)),
       };
     }
-    if (
-      token.name !== 'variableName.function' ||
-      !/^#?cite$/.test(state.sliceDoc(token.from, token.to))
-    )
-      continue;
+    if (token.name !== 'variableName.function') continue;
+    const fn = state.sliceDoc(token.from, token.to);
+    if (!/^#?(?:cite|ref)$/.test(fn)) continue;
     const tail = state.sliceDoc(
       token.to,
       Math.min(end, token.to + MAX_TYPST_CALL_SCAN),
@@ -983,6 +981,8 @@ export function citationLocatorAt(state: EditorState, pos: number) {
     const afterKey = start + key[0].length;
     const close = findTypstCallClose(tail, afterKey);
     if (close < 0 || pos > token.to + close + 1) continue;
+    if (fn.endsWith('ref') && knownReferences(state, new Set()).has(key[1]))
+      return null;
     const args = tail.slice(afterKey, close);
     const arg = findTopLevelArg(args, 'supplement');
     if (!arg) {

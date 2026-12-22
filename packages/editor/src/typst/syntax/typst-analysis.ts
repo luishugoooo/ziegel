@@ -85,7 +85,6 @@ const POSITIONAL_STRING_OTHER_FUNCTIONS = new Set([
 
 /** Functions whose arguments & trailing content blocks are non-prose (excluded completely). */
 const EXCLUDED_FUNCTIONS = new Set([
-  'ref',
   'bibliography',
   'raw',
   'math.equation',
@@ -283,17 +282,19 @@ function findMatchingCodeClose(
   return -1;
 }
 
-function findMatchingBracketClose(
+const supplementBracketToken =
+  /^(?:punctuation(?:_(?:bracket|operator))?|(?:strong|emphasis)(?:_(?:strong|emphasis))*)$/;
+
+export function findTypstSupplementClose(
   tokens: readonly TypstToken[],
   openIdx: number,
 ): number {
-  const openTok = tokens[openIdx];
-  if (isCodeBracketToken(openTok)) {
-    return findMatchingCodeClose(tokens, openIdx, '[', ']');
-  }
+  const open = tokens[openIdx];
+  if (open?.text !== '[' || !supplementBracketToken.test(open.name)) return -1;
   let depth = 1;
   for (let j = openIdx + 1; j < tokens.length; j++) {
     const tok = tokens[j];
+    if (!supplementBracketToken.test(tok.name)) continue;
     if (tok.text === '[') depth++;
     else if (tok.text === ']') {
       depth--;
@@ -801,7 +802,7 @@ function extractStructureFromTokens(
       let supplementWords = 0;
       const next = tokens[i + 1];
       if (next && next.text === '[' && next.from === tok.to) {
-        const closeIdx = findMatchingBracketClose(tokens, i + 1);
+        const closeIdx = findTypstSupplementClose(tokens, i + 1);
         if (closeIdx !== -1) {
           const closeTok = tokens[closeIdx];
           end = closeTok.to;
@@ -824,12 +825,12 @@ function extractStructureFromTokens(
       continue;
     }
 
-    // `#cite(<key>, form: "...", supplement: [...])`
+    // Explicit citations and references, including rewritten shorthand.
     if (tok.name === 'variableName.function') {
       const call = resolveFunctionCall(doc, tokens, i);
       if (!call || call.openParenIdx === -1) continue;
 
-      if (call.name === 'cite') {
+      if (call.name === 'cite' || call.name === 'ref') {
         wordExcluded.push([call.callFrom, call.callTo]);
         const args = parseCallArguments(
           tokens,
@@ -879,7 +880,7 @@ function extractStructureFromTokens(
             from: call.callFrom,
             to: call.callTo,
             key,
-            kind: 'cite',
+            kind: call.name,
             ...(form ? { form } : {}),
             supplementWords,
           });

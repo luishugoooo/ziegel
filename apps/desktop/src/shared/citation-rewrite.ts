@@ -1,5 +1,8 @@
 import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
-import { typstLanguage } from '@ziegel/editor/typst/syntax';
+import {
+  findTypstSupplementClose,
+  typstLanguage,
+} from '@ziegel/editor/typst/syntax';
 import type { SourceItem } from '@ziegel/shared';
 
 interface TextEdit {
@@ -115,21 +118,6 @@ function firstTypstPositionalArgument(
   return [];
 }
 
-const supplementBracketToken =
-  /^(?:punctuation(?:_(?:bracket|operator))?|(?:strong|emphasis)(?:_(?:strong|emphasis))*)$/;
-
-function supplementEnd(tokens: readonly TypstToken[], start: number) {
-  const open = tokens[start];
-  if (open?.text !== '[' || !supplementBracketToken.test(open.name)) return;
-  let depth = 1;
-  for (let i = start + 1; i < tokens.length; i++) {
-    const { name, text, to } = tokens[i];
-    if (!supplementBracketToken.test(name)) continue;
-    if (text === '[') depth++;
-    if (text === ']' && --depth === 0) return to;
-  }
-}
-
 /**
  * Rewrite Typst bibliography citations (`@key`, `#cite(<key>)`,
  * `#cite(label("key"))`, and non-shadowed `#ref(<key>)` / `#ref(label("key"))`)
@@ -169,11 +157,12 @@ export function rewriteTypstCitations(
       tok.text === `@${fromKey}` &&
       !shadowedByLocalLabel
     ) {
-      const end =
+      const close =
         refReplacement.startsWith('#ref') && tokens[i + 1]?.from === tok.to
-          ? supplementEnd(tokens, i + 1)
-          : undefined;
-      if (end !== undefined) {
+          ? findTypstSupplementClose(tokens, i + 1)
+          : -1;
+      if (close !== -1) {
+        const end = tokens[close].to;
         // Leave the content in place so nested citations can be rewritten too.
         edits.push({
           from: tok.from,
