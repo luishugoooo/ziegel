@@ -30,6 +30,10 @@ export interface PasskeyExchangeRequest {
   verifier: string;
 }
 export type BillingInterval = 'monthly' | 'yearly';
+export type BillingPlan =
+  | { kind: 'monthly-subscription'; renews: boolean }
+  | { kind: 'yearly-pass' }
+  | { kind: 'complimentary' };
 export type BillingStatus =
   | 'none'
   | 'comped'
@@ -42,9 +46,8 @@ export interface AccountBilling {
   enabled: boolean;
   entitled: boolean;
   status: BillingStatus;
-  interval?: BillingInterval;
+  plan?: BillingPlan;
   currentPeriodEnd?: string;
-  cancelAtPeriodEnd?: boolean;
   graceEndsAt?: string;
   hasCustomer: boolean;
 }

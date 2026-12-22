@@ -47,9 +47,8 @@ function startBillingMockServer() {
     enabled: true,
     entitled: true,
     status: 'active',
-    interval: 'monthly',
+    plan: { kind: 'monthly-subscription', renews: true },
     currentPeriodEnd: '2027-01-01T00:00:00.000Z',
-    cancelAtPeriodEnd: false,
     hasCustomer: true,
   };
   let ticketStatus = 200;
@@ -326,43 +325,56 @@ describe('billing deep links and copy helpers', () => {
     expect(parseZiegelDeepLink('ziegel://billing/other')).toBeNull();
   });
 
-  test('distinguishes prepaid passes from renewing monthly and legacy yearly plans', () => {
+  test('distinguishes prepaid yearly passes from monthly subscriptions', () => {
     const monthly: AccountBilling = {
       enabled: true,
       entitled: true,
       status: 'active',
-      interval: 'monthly',
+      plan: { kind: 'monthly-subscription', renews: true },
       currentPeriodEnd: '2027-12-01T00:00:00.000Z',
-      cancelAtPeriodEnd: false,
       hasCustomer: true,
     };
-    const legacy = { ...monthly, interval: 'yearly' as const };
-    const yearly = { ...legacy, cancelAtPeriodEnd: true };
-    expect(billingPlanSummary(legacy)).toMatch(/^Yearly plan · Renews .+/);
-    expect(billingPlanSummary({ ...legacy, currentPeriodEnd: undefined })).toBe(
-      'Yearly plan',
-    );
-    expect(
-      billingPlanSummary({ ...legacy, cancelAtPeriodEnd: undefined }),
-    ).toBe('Yearly plan');
+    const yearlyPass: AccountBilling = {
+      enabled: true,
+      entitled: true,
+      status: 'active',
+      plan: { kind: 'yearly-pass' },
+      currentPeriodEnd: '2027-12-01T00:00:00.000Z',
+      hasCustomer: true,
+    };
     expect(billingPlanSummary(monthly)).toMatch(/^Monthly plan · Renews .+/);
-    expect(billingPlanSummary({ ...monthly, cancelAtPeriodEnd: true })).toMatch(
-      /^Monthly plan · Ends .+/,
+    expect(billingPlanSummary({ ...monthly, status: 'trialing' })).toMatch(
+      /^Monthly plan · Renews .+/,
     );
-    expect(billingPlanSummary(yearly)).toMatch(/^Yearly plan · Ends .+/);
     expect(
       billingPlanSummary({
-        ...yearly,
-        status: 'trialing',
-        cancelAtPeriodEnd: true,
+        ...monthly,
+        plan: { kind: 'monthly-subscription', renews: false },
       }),
-    ).toMatch(/^Yearly plan · Ends .+/);
-    expect(billingPlanSummary({ ...yearly, currentPeriodEnd: undefined })).toBe(
-      'Yearly plan · Does not renew',
-    );
+    ).toMatch(/^Monthly plan · Ends .+/);
     expect(
-      billingPlanSummary({ ...yearly, entitled: false, status: 'canceled' }),
-    ).toBe('Yearly plan ended');
+      billingPlanSummary({ ...monthly, currentPeriodEnd: undefined }),
+    ).toBe('Monthly plan');
+    expect(
+      billingPlanSummary({
+        ...monthly,
+        plan: { kind: 'monthly-subscription', renews: false },
+        currentPeriodEnd: undefined,
+      }),
+    ).toBe('Monthly plan');
+    expect(
+      billingPlanSummary({ ...monthly, currentPeriodEnd: 'not-a-date' }),
+    ).toBe('Monthly plan');
+    expect(billingPlanSummary(yearlyPass)).toMatch(/^Yearly pass · Ends .+/);
+    expect(
+      billingPlanSummary({ ...yearlyPass, currentPeriodEnd: undefined }),
+    ).toBe('Yearly pass · Does not renew');
+    expect(
+      billingPlanSummary({ ...yearlyPass, currentPeriodEnd: 'not-a-date' }),
+    ).toBe('Yearly pass · Does not renew');
+    expect(
+      billingPlanSummary({ ...monthly, entitled: false, status: 'unpaid' }),
+    ).toBe('Payment failed · Sync paused');
     expect(
       billingPlanSummary({ ...monthly, entitled: false, status: 'canceled' }),
     ).toBe('Subscription ended');
@@ -372,7 +384,7 @@ describe('billing deep links and copy helpers', () => {
     expect(
       billingPlanSummary({
         ...monthly,
-        interval: undefined,
+        plan: undefined,
         currentPeriodEnd: undefined,
       }),
     ).toBe('Active plan');
@@ -389,15 +401,26 @@ describe('billing deep links and copy helpers', () => {
     expect(
       billingGraceRemainingText('2026-12-05T00:00:00.000Z', now),
     ).toContain('4 days left');
+    expect(billingGraceRemainingText('not-a-date', now)).toBeUndefined();
     expect(
       billingPlanSummary({
         enabled: true,
         entitled: true,
         status: 'comped',
+        plan: { kind: 'complimentary' },
         currentPeriodEnd: '2027-01-01T00:00:00.000Z',
         hasCustomer: false,
       }),
-    ).toContain('Complimentary access');
+    ).toContain('Complimentary access · Until');
+    expect(
+      billingPlanSummary({
+        enabled: true,
+        entitled: true,
+        status: 'comped',
+        plan: { kind: 'complimentary' },
+        hasCustomer: false,
+      }),
+    ).toBe('Complimentary access');
   });
 });
 
@@ -543,16 +566,16 @@ describe('SyncService billing lifecycle', () => {
       enabled: true,
       entitled: true,
       status: 'active',
-      interval: 'yearly',
+      plan: { kind: 'yearly-pass' },
       hasCustomer: true,
     });
     const newerRefresh = await service.refreshAccount();
     expect(newerRefresh.user?.name).toBe('Fresh Name');
-    expect(newerRefresh.billing?.interval).toBe('yearly');
+    expect(newerRefresh.billing?.plan).toEqual({ kind: 'yearly-pass' });
     slowMe.resolve();
     await staleRefresh;
     const finalAccount = await service.getAccount();
     expect(finalAccount.user?.name).toBe('Fresh Name');
-    expect(finalAccount.billing?.interval).toBe('yearly');
+    expect(finalAccount.billing?.plan).toEqual({ kind: 'yearly-pass' });
   });
 });

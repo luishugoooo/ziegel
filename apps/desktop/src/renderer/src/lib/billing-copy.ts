@@ -27,26 +27,23 @@ export function billingGraceRemainingText(
 }
 
 export function billingPlanSummary(billing: AccountBilling): string {
-  const interval =
-    billing.interval === 'yearly'
-      ? 'Yearly'
-      : billing.interval === 'monthly'
-        ? 'Monthly'
-        : undefined;
   const periodDate = formatShortDate(billing.currentPeriodEnd);
 
   switch (billing.status) {
     case 'active':
     case 'trialing': {
-      const plan = interval ? `${interval} plan` : 'Active plan';
-      if (billing.interval === 'yearly' && billing.cancelAtPeriodEnd)
+      if (billing.plan?.kind === 'yearly-pass') {
         return periodDate
-          ? `${plan} · Ends ${periodDate}`
-          : `${plan} · Does not renew`;
-      if (!periodDate || billing.cancelAtPeriodEnd === undefined) return plan;
-      return billing.cancelAtPeriodEnd
-        ? `${plan} · Ends ${periodDate}`
-        : `${plan} · Renews ${periodDate}`;
+          ? `Yearly pass · Ends ${periodDate}`
+          : 'Yearly pass · Does not renew';
+      }
+      if (billing.plan?.kind === 'monthly-subscription') {
+        if (!periodDate) return 'Monthly plan';
+        return billing.plan.renews
+          ? `Monthly plan · Renews ${periodDate}`
+          : `Monthly plan · Ends ${periodDate}`;
+      }
+      return 'Active plan';
     }
     case 'comped':
       return periodDate
@@ -60,9 +57,7 @@ export function billingPlanSummary(billing: AccountBilling): string {
     case 'unpaid':
       return 'Payment failed · Sync paused';
     case 'canceled':
-      return billing.interval === 'yearly'
-        ? 'Yearly plan ended'
-        : 'Subscription ended';
+      return 'Subscription ended';
     default:
       return 'No active plan';
   }
