@@ -39,11 +39,11 @@ export function billingPlanSummary(billing: AccountBilling): string {
     case 'active':
     case 'trialing': {
       const plan = interval ? `${interval} plan` : 'Active plan';
-      if (billing.interval === 'yearly')
+      if (billing.interval === 'yearly' && billing.cancelAtPeriodEnd)
         return periodDate
           ? `${plan} · Ends ${periodDate}`
           : `${plan} · Does not renew`;
-      if (!periodDate) return plan;
+      if (!periodDate || billing.cancelAtPeriodEnd === undefined) return plan;
       return billing.cancelAtPeriodEnd
         ? `${plan} · Ends ${periodDate}`
         : `${plan} · Renews ${periodDate}`;

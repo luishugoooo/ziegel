@@ -326,7 +326,7 @@ describe('billing deep links and copy helpers', () => {
     expect(parseZiegelDeepLink('ziegel://billing/other')).toBeNull();
   });
 
-  test('only recurring monthly plans announce renewal', () => {
+  test('distinguishes prepaid passes from renewing monthly and legacy yearly plans', () => {
     const monthly: AccountBilling = {
       enabled: true,
       entitled: true,
@@ -336,7 +336,15 @@ describe('billing deep links and copy helpers', () => {
       cancelAtPeriodEnd: false,
       hasCustomer: true,
     };
-    const yearly = { ...monthly, interval: 'yearly' as const };
+    const legacy = { ...monthly, interval: 'yearly' as const };
+    const yearly = { ...legacy, cancelAtPeriodEnd: true };
+    expect(billingPlanSummary(legacy)).toMatch(/^Yearly plan · Renews .+/);
+    expect(billingPlanSummary({ ...legacy, currentPeriodEnd: undefined })).toBe(
+      'Yearly plan',
+    );
+    expect(
+      billingPlanSummary({ ...legacy, cancelAtPeriodEnd: undefined }),
+    ).toBe('Yearly plan');
     expect(billingPlanSummary(monthly)).toMatch(/^Monthly plan · Renews .+/);
     expect(billingPlanSummary({ ...monthly, cancelAtPeriodEnd: true })).toMatch(
       /^Monthly plan · Ends .+/,

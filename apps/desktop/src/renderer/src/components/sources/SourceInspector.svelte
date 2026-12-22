@@ -2,8 +2,8 @@
   import { modals } from '../../lib/stores/modals.svelte';
   import { attachmentDrop } from '../../lib/source-actions';
   import DropdownMenu from '@ziegel/ui/DropdownMenu.svelte';
-  import { buildSourceLink, attachmentMenuLabel, attachmentDisplayName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
-  import { generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
+  import { buildSourceLink, attachmentMenuLabel, secondaryAttachmentName, sourceAttachments, type SourceAttachment, attachmentLabel } from '@ziegel/shared';
+  import { attachmentDisplayName, generateBibtex, sourceOpenUrl, type SourceItem } from '@ziegel/shared';
   import { Ellipsis, Star, Copy, ExternalLink, FileUp, LoaderCircle, BookPlus, Search } from 'lucide-svelte';
   import { authorYear, collectionPath } from '../../lib/sources';
   import { onDestroy, untrack } from 'svelte';
@@ -244,7 +244,7 @@
       </div>
       {#each files as file (file.sha256)}
         <div class="flex min-w-0 items-center gap-1 rounded-sm hover:bg-accent/60">
-          <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={file === source.attachment ? undefined : file.path}
+          <button type="button" class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left text-xs" title={secondaryAttachmentName(source, file) === undefined ? file.name : file.path}
             onclick={(event) => workbench.layout.openTab({ kind: 'reader', sourceId: source.id, attachmentSha256: file.sha256 }, { target: event.altKey ? 'sibling' : 'focused' })}>
             <span class="w-14 shrink-0 text-muted-foreground">{attachmentLabel(file.kind)}</span>
             <span class="truncate">{attachmentDisplayName(source, file) ?? 'Primary'}</span>
