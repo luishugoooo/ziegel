@@ -11,7 +11,7 @@
 
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
-  import { formatTableAsMarkdown, formatTableAsTypst, type NoscoBBox, type NoscoBibItem, type NoscoFootnote, type SemanticPdfIndex, type SourceItem } from '@ziegel/shared';
+  import { formatTableAsMarkdown, formatTableAsTypst, type NoscoBBox, type NoscoBibItem, type NoscoFootnote, type SemanticPdfIndex, type SourceAttachment, type SourceItem } from '@ziegel/shared';
   import { ArrowUpRight, Copy, NotebookText } from 'lucide-svelte';
   import type { PDFPageProxy } from 'pdfjs-dist';
   import { readerButton as paneButton, type ReaderMode } from '../reader/ReaderShell.svelte';
@@ -21,9 +21,10 @@
   import { type CalloutTarget, renderBBoxCropToPng, resolveBibItems, resolveFigureOrTable, resolveFootnote } from './semantic-overlay';
 
   type Peek = { anchor: ReaderAnchor } & ({ bibs: NoscoBibItem[] } | { visual: Visual } | { footnote: NoscoFootnote });
-  let { source, index, mode, width, height, loadPage, references, openSource, onOpenSourceReader,
+  let { source, attachment, index, mode, width, height, loadPage, references, openSource, onOpenSourceReader,
     onOpenSourceInspector, onNotify, onJump, labelForPage, onShow }: {
     source: SourceItem;
+    attachment: SourceAttachment;
     index?: SemanticPdfIndex | null;
     mode: ReaderMode;
     width: number;
@@ -126,7 +127,7 @@
     try {
       const png = Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0));
       if (clip) {
-        modals.noteDestination = {kind:'figure', sourceId:source.id, attachmentSha256:source.attachment?.sha256, png, page:bbox.page, label:visualLabel(visual), caption:visual.item.caption ?? undefined};
+        modals.noteDestination = {kind:'figure', sourceId:source.id, attachmentSha256:attachment.sha256, png, page:bbox.page, label:visualLabel(visual), caption:visual.item.caption ?? undefined};
         close();
         return;
       }

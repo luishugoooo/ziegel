@@ -122,7 +122,7 @@ describe('main-process CRDT mirror bridge & highlight author attribution', () =>
         title: 'Analytical Engine',
       });
       const highlight = await manager.addHighlight(source.id, {
-        attachmentSha256: source.attachment?.sha256 ?? '',
+        attachmentSha256: source.attachments[0]?.sha256 ?? '',
         anchor: {
           kind: 'pdf',
           page: 1,

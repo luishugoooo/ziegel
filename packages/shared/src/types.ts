@@ -190,9 +190,8 @@ export interface SourceItem extends BibliographicFields {
   readBy?: string[];
   /** Stable source identities assigned by library importers. */
   importOrigins?: string[];
-  /** Default file for source links and citations. File identity is its immutable content hash. */
-  attachment?: SourceAttachment;
-  additionalAttachments?: SourceAttachment[];
+  /** Attached files; index 0 is the primary attachment. Secondary ordering is unspecified across sync replicas. */
+  attachments: SourceAttachment[];
   highlights: SourceHighlight[];
   createdAt: string;
   updatedAt: string;

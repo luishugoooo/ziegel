@@ -35,8 +35,8 @@
       <Button variant="outline" disabled={busy} onclick={() => onResolve('separate')}>Import separately</Button>
       <Button variant={exact ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('open')}>Open existing</Button>
       {#if !exact}
-        <Button variant={preprint || !source.attachment?.path ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
-          {preprint ? 'Upgrade preprint' : source.attachment?.path ? 'Add attachment' : 'Attach file…'}
+        <Button variant={preprint || !source.attachments.length ? 'default' : 'outline'} disabled={busy} onclick={() => onResolve('upgrade')}>
+          {preprint ? 'Upgrade preprint' : source.attachments.length ? 'Add attachment' : 'Attach file…'}
         </Button>
       {/if}
     </div>

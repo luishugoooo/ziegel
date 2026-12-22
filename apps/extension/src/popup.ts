@@ -425,11 +425,9 @@ function updateSaveState(): void {
     locked || !project.value || collection.options.length < 2;
   editTitle.disabled = locked;
   titleInput.disabled = locked || Boolean(titleInput.hidden);
-  const files = match?.source
-    ? [match.source.attachment, ...(match.source.additionalAttachments ?? [])]
-    : [];
-  const hasPdfFile = files.some((file) => file?.kind === 'pdf');
-  const hasSnapshotFile = files.some((file) => file?.kind === 'snapshot');
+  const files = match?.source?.attachments ?? [];
+  const hasPdfFile = files.some((file) => file.kind === 'pdf');
+  const hasSnapshotFile = files.some((file) => file.kind === 'snapshot');
   attachPdf.disabled = locked || hasPdfFile;
   attachSnapshot.disabled =
     locked || hasSnapshotFile || Boolean(match?.pendingJob);

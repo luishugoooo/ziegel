@@ -884,7 +884,7 @@ export function buildVisualCitationGraph(
       isbn: source.isbn,
       type: source.type,
       collectionIds: source.collectionIds,
-      hasPdf: source.attachment?.kind === 'pdf',
+      hasPdf: source.attachments.some((file) => file.kind === 'pdf'),
       hasNoscoIndex: Boolean(hasNoscoBySource.get(source.id)),
       inProjectCitedByCount: projectCitedByCount.get(source.id) ?? 0,
       inProjectRefCount: projectRefCount.get(source.id) ?? 0,

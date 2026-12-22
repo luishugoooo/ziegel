@@ -330,11 +330,13 @@ test('duplicate detection prioritizes identifiers and gates fuzzy matches', () =
     detectDuplicateOrPreprint(
       {
         doi: 'https://doi.org/10.1234/PAPER',
-        attachment: {
-          kind: 'pdf',
-          path: 'sources/new.pdf',
-          sha256: 'a'.repeat(64),
-        },
+        attachments: [
+          {
+            kind: 'pdf',
+            path: 'sources/new.pdf',
+            sha256: 'a'.repeat(64),
+          },
+        ],
       },
       [paper],
     ),

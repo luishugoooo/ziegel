@@ -832,3 +832,46 @@ test('releasing a catalog note still finishes recovery after a history reset', a
     local.free();
   }
 });
+
+test('fences remote metadata with supported appSchemaVersion but unsupported project version', async () => {
+  const h = harness();
+  const meta = MetaCrdtDoc.bootstrap(project, []);
+  try {
+    const socket = await connect(h);
+    await catchUpMeta(socket, meta);
+    await until(() => h.states.at(-1)?.status === 'ready');
+    const before = meta.versionVector();
+    meta.setProjectMeta({ version: 3 });
+    socket.receive(update(META_DOC_ID, 2, meta.exportUpdates(before)));
+    before.free();
+    await until(() => h.states.at(-1)?.status === 'fenced-update-required');
+    expect(h.errors).toEqual([]);
+  } finally {
+    h.client.stop();
+    meta.free();
+  }
+});
+
+test('fences unsupported persisted metadata version during history recovery instead of publishing it', async () => {
+  const h = harness();
+  const unsupported = MetaCrdtDoc.bootstrap(project, []);
+  unsupported.setProjectMeta({ version: 3 });
+  await h.storage.saveDocument(welcome.projectId, META_DOC_ID, {
+    historyGeneration: 'old-gen',
+    seq: 1,
+    snapshot: unsupported.exportSnapshot(),
+  });
+  try {
+    const socket = await connect(h, {
+      ...welcome,
+      historyGeneration: 'new-gen',
+    });
+    await until(() => socket.frames('subscribe').length === 1);
+    socket.receive(done(META_DOC_ID, 0));
+    await until(() => h.states.at(-1)?.status === 'fenced-update-required');
+    expect(socket.frames('update')).toEqual([]);
+  } finally {
+    h.client.stop();
+    unsupported.free();
+  }
+});

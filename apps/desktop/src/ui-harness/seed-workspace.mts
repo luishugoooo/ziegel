@@ -251,8 +251,9 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
       );
       await Promise.all(
         fixture.project.sources.map(async (source) => {
-          if (source.attachment) {
-            const { kind, path } = source.attachment;
+          const primary = source.attachments[0];
+          if (primary) {
+            const { kind, path } = primary;
             const contents =
               kind === 'epub'
                 ? sampleEpub()
@@ -261,7 +262,7 @@ export async function seedWorkspace(root: string, seed: ScenarioSeed) {
                   : fixture.pdfs[source.id];
             if (!contents) throw new Error(`Missing fixture for ${source.id}`);
             const sha256 = createHash('sha256').update(contents).digest('hex');
-            Object.assign(source.attachment, { sha256 });
+            Object.assign(primary, { sha256 });
             for (const highlight of source.highlights) {
               if (highlight.attachmentSha256)
                 highlight.attachmentSha256 = sha256;

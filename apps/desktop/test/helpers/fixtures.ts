@@ -1,4 +1,4 @@
-import type { SourceItem } from '@ziegel/shared';
+import { PROJECT_FORMAT_VERSION, type SourceItem } from '@ziegel/shared';
 import type { ProjectSnapshot } from '../../src/shared/ipc';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
@@ -17,6 +17,7 @@ export function makeSource(
     abstract: `Default abstract for ${id}.`,
     tags: [],
     collectionIds: [],
+    attachments: [],
     highlights: [],
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -37,7 +38,7 @@ export function makeSnapshot(
         name: projectId,
         createdAt: timestamp,
         updatedAt: timestamp,
-        version: 1,
+        version: PROJECT_FORMAT_VERSION,
       },
       collections: [],
       noteCollections: [],

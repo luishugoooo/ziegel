@@ -397,8 +397,8 @@ class Workbench {
             sourcesChanged = true;
           if (
             before &&
-            (before.attachment?.path !== after.attachment?.path ||
-              before.attachment?.sha256 !== after.attachment?.sha256)
+            (before.attachments[0]?.path !== after.attachments[0]?.path ||
+              before.attachments[0]?.sha256 !== after.attachments[0]?.sha256)
           ) {
             this.semantic.invalidateIndex(before.id);
           }
@@ -415,8 +415,8 @@ class Workbench {
             sourcesChanged = true;
           if (
             !after ||
-            before.attachment?.path !== after.attachment?.path ||
-            before.attachment?.sha256 !== after.attachment?.sha256
+            before.attachments[0]?.path !== after.attachments[0]?.path ||
+            before.attachments[0]?.sha256 !== after.attachments[0]?.sha256
           ) {
             this.semantic.invalidateIndex(before.id);
           }
@@ -547,7 +547,7 @@ class Workbench {
         (target.page !== undefined ||
           target.highlightId ||
           target.attachmentSha256) &&
-        source.attachment
+        source.attachments.length > 0
       ) {
         this.jumpToLocation(source.id, {
           page: target.page,

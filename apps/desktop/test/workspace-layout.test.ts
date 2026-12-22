@@ -57,11 +57,13 @@ function makeWorkspaceSnapshot(): ProjectSnapshot {
       authors: [{ kind: 'person', first: 'Ada', last: 'Smith' }],
       year: '2024',
       abstract: undefined,
-      attachment: {
-        kind: 'pdf',
-        path: 'sources/smith2024.pdf',
-        sha256: 'a'.repeat(64),
-      },
+      attachments: [
+        {
+          kind: 'pdf',
+          path: 'sources/smith2024.pdf',
+          sha256: 'a'.repeat(64),
+        },
+      ],
       createdAt: now,
       updatedAt: now,
     }),

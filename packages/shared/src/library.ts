@@ -1,4 +1,4 @@
-import { sourceAttachments } from './attachments.js';
+import { isDenseArray, sourceAttachments } from './attachments.js';
 import { formatAuthorName } from './authors.js';
 import type { SourceItem } from './types.js';
 
@@ -72,7 +72,7 @@ export function isSmartCollection(input: unknown): input is SmartCollection {
     typeof v.query === 'string' &&
     typeof v.collection === 'string' &&
     (v.match === 'all' || v.match === 'any') &&
-    Array.isArray(v.rules) &&
+    isDenseArray(v.rules) &&
     v.rules.every(
       (rule) =>
         rule &&
@@ -87,7 +87,7 @@ export function isSmartCollection(input: unknown): input is SmartCollection {
 export function validSmartCollections(value: unknown) {
   return (
     value === undefined ||
-    (Array.isArray(value) &&
+    (isDenseArray(value) &&
       value.every(isSmartCollection) &&
       new Set(value.map((v) => v.id)).size === value.length)
   );

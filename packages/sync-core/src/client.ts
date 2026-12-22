@@ -1,3 +1,4 @@
+import { isSupportedProjectVersion } from '@ziegel/shared';
 import {
   DEFAULT_MAX_FRAME_BYTES,
   decodeFrame,
@@ -19,7 +20,7 @@ import type {
   WebSocketFactory,
 } from './adapters.js';
 import { SyncDocument } from './document.js';
-import { isSupportedAppSchema } from './projection.js';
+import { isSupportedAppSchema, isSupportedMetaDoc } from './projection.js';
 import { MetaCrdtDoc } from './schema.js';
 import { TextCrdtDoc } from './text-doc.js';
 
@@ -46,6 +47,7 @@ export interface ReplicaCommit {
 
 export interface ReplicaCursor {
   schemaVersion?: unknown;
+  projectVersion?: unknown;
   recoverySnapshot?: Uint8Array;
   serverVersion?: DurableDocument['serverVersion'];
 }
@@ -711,8 +713,16 @@ export class SyncClient {
     const schema = subscription.cursor
       ? subscription.cursor.schemaVersion
       : (subscription.document as MetaCrdtDoc).appSchemaVersion;
+    const projectVersion = subscription.cursor
+      ? subscription.cursor.projectVersion
+      : (subscription.document as MetaCrdtDoc).meta.get('version');
     if (subscription.seq === 0 && schema === undefined) return true;
-    if (isSupportedAppSchema(schema)) return true;
+    if (
+      isSupportedAppSchema(schema) &&
+      isSupportedProjectVersion(projectVersion)
+    ) {
+      return true;
+    }
     this.fence('Unsupported app schema');
     return false;
   }
@@ -834,8 +844,7 @@ export class SyncClient {
     // Fence before awaiting disk I/O so callbacks and sends stop immediately.
     if (docId === META_DOC_ID && subscription.caughtUp) {
       const meta = document as MetaCrdtDoc;
-      if (!isSupportedAppSchema(meta.appSchemaVersion))
-        this.fence('Unsupported app schema');
+      if (!isSupportedMetaDoc(meta)) this.fence('Unsupported app schema');
     }
     const shouldPersist =
       isSnapshot ||
@@ -990,6 +999,8 @@ export class SyncClient {
       if (!subscription.caughtUp || !subscription.recoverySnapshot) continue;
       if (docId !== META_DOC_ID && !meta?.seq) continue;
       await this.sendRecovery(connection, docId, subscription);
+      if (this.connection !== connection || this.state.status !== 'ready')
+        return;
     }
     for (const entry of entries) {
       if (connection.subscriptions.get(entry.docId)?.recoverySnapshot) continue;
@@ -998,7 +1009,7 @@ export class SyncClient {
           continue;
         const bootstrap = new MetaCrdtDoc();
         bootstrap.import(entry.payload);
-        if (!isSupportedAppSchema(bootstrap.appSchemaVersion)) {
+        if (!isSupportedMetaDoc(bootstrap)) {
           this.fence('Unsupported bootstrap app schema');
           return;
         }
@@ -1039,6 +1050,14 @@ export class SyncClient {
         ) - frameBytes;
       try {
         recovery.import(source);
+        if (
+          docId === META_DOC_ID &&
+          recovery instanceof MetaCrdtDoc &&
+          !isSupportedMetaDoc(recovery)
+        ) {
+          this.fence('Unsupported recovery app schema');
+          return;
+        }
         const payload = recoveryUpdate(recovery, known, limit);
         if (payload) subscription.recoveryEntry = { ...entry, payload };
       } catch (error) {

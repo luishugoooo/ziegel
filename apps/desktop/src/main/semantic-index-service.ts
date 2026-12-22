@@ -3,7 +3,6 @@ import { cpus } from 'node:os';
 import { basename, extname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  attachmentView,
   buildCitationGraph,
   buildVisualCitationGraph,
   type CitationEnrichmentCache,
@@ -16,6 +15,7 @@ import {
   type SemanticPdfIndex,
   type SemanticSearchHit,
   SemanticSearchIndex,
+  type SourceAttachment,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
@@ -56,11 +56,12 @@ const citationFields = [
   'pmcid',
   'isbn',
   'collectionIds',
-  'attachment',
+  'attachments',
 ] as const;
 
-function pdfAttachment(source: SourceItem) {
-  return source.attachment?.kind === 'pdf' ? source.attachment : undefined;
+function pdfAttachment(source: SourceItem, hash?: string) {
+  const file = sourceAttachment(source, hash);
+  return file?.kind === 'pdf' ? file : undefined;
 }
 
 interface ActiveIndex {
@@ -257,23 +258,13 @@ export class SemanticIndexService {
         )
       )
         graphChanged = true;
-      const beforePdf = before ? pdfAttachment(before) : undefined;
-      const nextPdf = pdfAttachment(source);
       const pdfChanged =
         !before ||
-        !isDeepStrictEqual(
-          before.additionalAttachments,
-          source.additionalAttachments,
-        ) ||
-        (source.additionalAttachments?.length &&
-          before.title !== source.title) ||
-        source.additionalAttachments?.some((file) =>
-          updatedPdfHashes?.has(file.sha256),
-        ) ||
-        beforePdf?.path !== nextPdf?.path ||
-        beforePdf?.sha256 !== nextPdf?.sha256 ||
-        (nextPdf?.sha256 !== undefined &&
-          updatedPdfHashes?.has(nextPdf.sha256));
+        !isDeepStrictEqual(before.attachments, source.attachments) ||
+        (source.attachments.length > 1 && before.title !== source.title) ||
+        source.attachments.some(
+          (file) => file.kind === 'pdf' && updatedPdfHashes?.has(file.sha256),
+        );
       if (pdfChanged) {
         active.searchRevision++;
         if (active.search) {
@@ -375,9 +366,9 @@ export class SemanticIndexService {
   private async resolvePdf(
     project: Pick<ProjectContext, 'path' | 'projectId'>,
     source: SourceItem,
+    attachment = pdfAttachment(source),
   ) {
-    const attachment = pdfAttachment(source);
-    if (!attachment) return null;
+    if (attachment?.kind !== 'pdf') return null;
     const path = await projectPath(project.path, attachment.path, 'pdfSources');
     if (!(await fileInfo(path))) return null;
     return { relative: attachment.path, sha256: attachment.sha256 };
@@ -403,16 +394,23 @@ export class SemanticIndexService {
     hash?: string,
   ): Promise<SemanticPdfIndex | null> {
     const project = await this.projects.getActiveProjectReadonly();
-    const owner = project?.sources.find(({ id }) => id === sourceId);
-    const source = owner && attachmentView(owner, hash);
-    if (!project || !source) return null;
+    const source = project?.sources.find(({ id }) => id === sourceId);
+    const attachment = source ? pdfAttachment(source, hash) : undefined;
+    if (!project || !source || !attachment) return null;
     const active = this.useProject(project);
-    const pdf = await this.resolvePdf(project, source);
+    const pdf = await this.resolvePdf(project, source, attachment);
     if (!pdf) return null;
     const cached = await this.readCachedIndex(active, pdf.sha256);
     if (!cached)
-      void this.index(project, source, false, active).catch(console.warn);
-    else if (cached.pageLabels && !source.attachment?.pageLabels)
+      void this.index(
+        project,
+        source,
+        false,
+        active,
+        undefined,
+        attachment,
+      ).catch(console.warn);
+    else if (cached.pageLabels && !attachment.pageLabels)
       void this.projects
         .storePdfPageLabels(project.path, pdf.sha256, cached.pageLabels)
         .catch(console.warn);
@@ -449,8 +447,9 @@ export class SemanticIndexService {
     force: boolean,
     active = this.useProject(project),
     previousIndex?: SemanticPdfIndex,
+    attachment?: SourceAttachment,
   ) {
-    const pdf = await this.resolvePdf(project, source);
+    const pdf = await this.resolvePdf(project, source, attachment);
     if (!pdf) return null;
     const { sha256, relative } = pdf;
     if (!force) {
@@ -685,17 +684,24 @@ export class SemanticIndexService {
         .flatMap((source) =>
           sourceAttachments(source)
             .filter((file) => file.kind === 'pdf')
-            .map((file) => attachmentView(source, file.sha256)),
+            .map((attachment) => ({ source, attachment })),
         )
-        .map(async (source) => {
-          const pdf = await this.resolvePdf(project, source);
+        .map(async ({ source, attachment }) => {
+          const pdf = await this.resolvePdf(project, source, attachment);
           if (!pdf) return;
           await this.inFlight
             .get(`${project.path}:${pdf.sha256}`)
             ?.result.catch(() => undefined);
           const cached = await this.readCachedIndex(active, pdf.sha256);
           if (!cached) {
-            await this.index(project, source, false, active);
+            await this.index(
+              project,
+              source,
+              false,
+              active,
+              undefined,
+              attachment,
+            );
             return;
           }
           const nosco = await getAvailability();
@@ -703,13 +709,20 @@ export class SemanticIndexService {
             (cached.engine === 'unavailable' && nosco?.canInspect) ||
             (cached.engine === 'inspect' && nosco?.modelMode === 'full')
           ) {
-            await this.index(project, source, false, active);
+            await this.index(
+              project,
+              source,
+              false,
+              active,
+              undefined,
+              attachment,
+            );
           } else if (
             cached.engine === 'nosco' &&
             nosco?.modelMode === 'full' &&
             nosco.version !== cached.noscoVersion
           ) {
-            await this.index(project, source, true, active, cached);
+            await this.index(project, source, true, active, cached, attachment);
           }
         })
         .map((task) => task.catch(console.warn)),

@@ -7,7 +7,7 @@
 <script lang="ts">
   import { modals } from '../../lib/stores/modals.svelte';
   import {readerId} from '../../lib/workspace-layout';
-  import { sourceAttachments, attachmentMenuLabel,canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceHighlight, type SourceItem } from '@ziegel/shared';
+  import { sourceAttachments, attachmentMenuLabel, canEmbedHighlight, highlightsInReadingOrder, isFreehandHighlight, type SourceAttachment, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { BookOpen, Check, ChevronDown, ChevronUp, CircleCheck, Ellipsis, Highlighter, LayoutGrid, ListTree, BookPlus, PanelLeft, Redo2, Search, Undo2, X } from 'lucide-svelte';
   import { type Snippet, tick, untrack } from 'svelte';
   import { type AutoReadTrackingOptions, startAutoReadTracking } from '../../lib/auto-read';
@@ -22,7 +22,7 @@
   type Tracking = Pick<AutoReadTrackingOptions, 'kind' | 'scrollTargets' | 'sample'> & { frame?: Document };
   type Tab = 'annotations' | 'outline' | 'pages' | 'references';
   let {
-    source, controller, onOpenSourceInspector,
+    source, attachment, controller, onOpenSourceInspector,
     root = $bindable(), width = $bindable(0), height = $bindable(0),
     mode = $bindable('paper'), findOpen = $bindable(false), query = $bindable(''),
     findStatus, findCount, findUnavailable, onFindStep, onFindInput, focusContent,
@@ -32,6 +32,7 @@
     beforeEscape, afterEscape, onShortcut, keepHighlightOnPointerDown,
   }: {
     source: SourceItem;
+    attachment: SourceAttachment;
     controller: HighlightController;
     onOpenSourceInspector: (sourceId: string) => void;
     root?: HTMLDivElement;
@@ -73,7 +74,7 @@
   let findInput = $state<HTMLInputElement>();
   const isRead = $derived(workbench.sources.isSourceRead(source));
   const sourceId = $derived(source.id);
-  const attachmentSha = $derived(source.attachment?.sha256 ?? '');
+  const attachmentSha = $derived(attachment.sha256);
   const activeProjectId = $derived(workbench.project.snapshot?.project.meta.id);
   let filter = $state('');
   let color = $state<SourceHighlight['color']>();
@@ -102,7 +103,10 @@
     const enabled = workbench.sources.autoMarkAsRead && workbench.sources.canMarkSourceRead;
     const element = root;
     const override = workbench.sources.readOverrides[id];
-    const suppressed = override?.reader === readerKey && override?.sha === attachmentSha && override?.suppressed;
+    const suppressed =
+      override?.reader === readerKey &&
+      override.suppressed &&
+      (!attachmentSha || override.shas.includes(attachmentSha));
     if (!enabled || isRead || suppressed || !element || !projectId || !readerKey) return;
     const config = tracking();
     if (!config) return;
@@ -198,17 +202,15 @@
   bind:this={root} bind:clientWidth={width} bind:clientHeight={height}>
   <div class="chrome flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-1 gap-y-0.5 border-b px-1.5 py-0.5">
     <button type="button" class={[readerIcon, panel && 'bg-accent']} title="Side panel" aria-label="Side panel" aria-pressed={panel} onclick={() => { panel = !panel; }}><PanelLeft size={14} /></button>
-    {#if source.additionalAttachments?.length && source.attachment}
-      {const currentFile = $derived(source.attachment)}
-      {const originalSource = $derived(workbench.project.sourcesById.get(sourceId) ?? source)}
+    {#if source.attachments.length > 1}
       <DropdownMenu label="Switch attachment" class="h-6 w-auto max-w-32 px-1 text-xs"
-        items={sourceAttachments(originalSource).map(file => ({
-          label: attachmentMenuLabel(originalSource, file),
+        items={sourceAttachments(source).map(file => ({
+          label: attachmentMenuLabel(source, file),
           icon: file.sha256 === attachmentSha ? Check : undefined,
           action: () => workbench.layout.openTab({ kind: 'reader', sourceId, attachmentSha256: file.sha256 }),
         }))}>
         {#snippet trigger()}
-          <span class="truncate">{attachmentMenuLabel(originalSource, currentFile)}</span><ChevronDown class="shrink-0" size={12} />
+          <span class="truncate">{attachmentMenuLabel(source, attachment)}</span><ChevronDown class="shrink-0" size={12} />
         {/snippet}
       </DropdownMenu>
     {/if}

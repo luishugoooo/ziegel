@@ -12,6 +12,7 @@
     type HighlightColor,
     highlightsInReadingOrder,
     type PdfHighlightAnchor,
+    type SourceAttachment,
     type SourceHighlight,
     type SourceItem,
   } from '@ziegel/shared';
@@ -48,6 +49,7 @@
   interface Props {
     project: Project;
     source: SourceItem;
+    attachment: SourceAttachment;
     jump?: Jump;
     annotate: (h: SourceHighlight) => void;
   }
@@ -100,8 +102,8 @@
         } satisfies PdfHighlightAnchor,
       };
   }
-  let { project, source, jump, annotate }: Props = $props();
-  const hash = $derived(source.attachment?.sha256 ?? '');
+  let { project, source, attachment, jump, annotate }: Props = $props();
+  const hash = $derived(attachment.sha256);
   let pdf = $state.raw<PDFDocumentProxy>();
   let pages = $state.raw(new Map<number, PDFPageProxy>());
   // Keep the layout stable when a mixed-size page leaves the render window.

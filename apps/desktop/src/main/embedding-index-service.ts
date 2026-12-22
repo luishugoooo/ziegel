@@ -170,9 +170,8 @@ function passageKeys(
 }
 
 function pdfSha256Of(source: SourceItem): string | undefined {
-  return source.attachment?.kind === 'pdf'
-    ? source.attachment.sha256
-    : undefined;
+  const primary = source.attachments[0];
+  return primary?.kind === 'pdf' ? primary.sha256 : undefined;
 }
 
 function toManifestEntry(
@@ -683,10 +682,11 @@ export class EmbeddingIndexService {
     for (const source of event.upsertedSources.flatMap(searchDocuments)) {
       const before = project.sources.get(source.id);
       project.sources.set(source.id, source);
+      const beforePrimary = before?.attachments[0];
+      const nextPrimary = source.attachments[0];
       const beforePdf =
-        before?.attachment?.kind === 'pdf' ? before.attachment : undefined;
-      const nextPdf =
-        source.attachment?.kind === 'pdf' ? source.attachment : undefined;
+        beforePrimary?.kind === 'pdf' ? beforePrimary : undefined;
+      const nextPdf = nextPrimary?.kind === 'pdf' ? nextPrimary : undefined;
       if (
         !before ||
         before.title !== source.title ||

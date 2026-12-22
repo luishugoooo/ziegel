@@ -124,8 +124,7 @@ export type SourceFields = Omit<
   | 'createdAt'
   | 'updatedAt'
   | 'readBy'
-  | 'attachment'
-  | 'additionalAttachments'
+  | 'attachments'
   | 'highlights'
 >;
 export type SourceUpdateFields = Partial<SourceFields> & { citekey?: string };

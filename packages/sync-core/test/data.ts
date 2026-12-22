@@ -1,4 +1,9 @@
-import type { ProjectData, SourceHighlight, SourceItem } from '@ziegel/shared';
+import {
+  PROJECT_FORMAT_VERSION,
+  type ProjectData,
+  type SourceHighlight,
+  type SourceItem,
+} from '@ziegel/shared';
 
 export const time = '2026-01-01';
 export const highlight: SourceHighlight = {
@@ -28,6 +33,7 @@ export function source(
     authors: [],
     tags: [],
     collectionIds: [],
+    attachments: [],
     highlights: [],
     createdAt: time,
     updatedAt: time,
@@ -40,7 +46,7 @@ export const project: ProjectData = {
     name: 'Test',
     createdAt: time,
     updatedAt: time,
-    version: 1,
+    version: PROJECT_FORMAT_VERSION,
   },
   collections: [],
   noteCollections: [],

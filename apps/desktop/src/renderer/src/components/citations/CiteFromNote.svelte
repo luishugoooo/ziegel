@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { secondaryAttachmentName, sourceAttachment, attachmentView } from '@ziegel/shared';
+  import { secondaryAttachmentName, sourceAttachment } from '@ziegel/shared';
   import { highlightPage, type NoteSummary, type SourceHighlight, type SourceItem } from '@ziegel/shared';
   import { ChevronLeft, Highlighter, NotebookText, Search } from 'lucide-svelte';
   import { tick } from 'svelte';
@@ -311,10 +311,9 @@
 
   function pageLabels(row: Row) {
     if (!row.source) return;
-    const view = attachmentView(row.source,row.highlight?.attachmentSha256);
-    const { attachment } = view;
+    const attachment = sourceAttachment(row.source, row.highlight?.attachmentSha256);
     if (attachment?.kind !== 'pdf' || row.highlight?.attachmentSha256 !== attachment.sha256) return;
-    return workbench.semantic.pageLabels(view);
+    return workbench.semantic.pageLabels(row.source, attachment.sha256);
   }
 
   function choose(row = selected, action: HighlightAction = defaultAction) {

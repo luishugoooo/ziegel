@@ -721,9 +721,10 @@
           <div class="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
             {#if selectedNode.kind === 'project'}
               {const source = $derived(projectSources.get(selectedNode.sourceId))}
-              {#if source?.attachment}
+              {const primary = $derived(source?.attachments[0])}
+              {#if source && primary}
                 <Button size="sm" variant="default" onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id }, { target: 'sibling' })}>
-                  {#if source.attachment.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if} Open {attachmentLabel(source.attachment.kind)}
+                  {#if primary.kind === 'snapshot'}<Globe size={12} strokeWidth={1.75} />{:else}<BookOpen size={12} strokeWidth={1.75} />{/if} Open {attachmentLabel(primary.kind)}
                 </Button>
               {/if}
               {#if source}

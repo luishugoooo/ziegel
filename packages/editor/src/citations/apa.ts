@@ -85,10 +85,9 @@ export function resolveCitationEntries(
   for (const item of items) {
     const source = byCitekey.get(item.citekey);
     if (!source) return null;
+    const primary = source.attachments[0];
     const labels =
-      source.attachment?.kind === 'pdf'
-        ? pageLabels?.get(source.attachment.sha256)
-        : undefined;
+      primary?.kind === 'pdf' ? pageLabels?.get(primary.sha256) : undefined;
     const page = resolveLocatorPage(item.locator, labels);
     resolved.push({ source, locator: item.locator, page });
   }

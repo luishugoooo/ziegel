@@ -54,10 +54,10 @@ describe('ProjectManager reveal and drag path resolution', () => {
     );
 
     const attached = await manager.attachFile(source.id, samplePdf);
-    expect(attached.attachment?.path).toBeTruthy();
+    expect(attached.attachments[0]?.path).toBeTruthy();
     const resolvedPdf = await manager.resolveAttachmentPath(source.id);
     expect(resolvedPdf).toBe(
-      join(projectDir, ...(attached.attachment?.path ?? '').split('/')),
+      join(projectDir, ...(attached.attachments[0]?.path ?? '').split('/')),
     );
 
     expect(

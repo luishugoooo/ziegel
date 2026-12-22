@@ -73,21 +73,30 @@ export class SourcesStore {
     source: SourceItem,
     read: boolean,
   ) {
-    const sha = source.attachment?.sha256;
-    setAutoReadSuppressed(projectId, key, source.id, sha, !read);
-    this.readOverrides[source.id] = { reader: key, sha, suppressed: !read };
+    const shas = source.attachments.map((file) => file.sha256);
+    if (shas.length) {
+      for (const sha of shas) {
+        setAutoReadSuppressed(projectId, key, source.id, sha, !read);
+      }
+    } else {
+      setAutoReadSuppressed(projectId, key, source.id, undefined, !read);
+    }
+    this.readOverrides[source.id] = { reader: key, shas, suppressed: !read };
   }
 
   pendingConflicts = $state.raw<AttachmentConflict[]>([]);
   resolvingConflict = $state(false);
   pdfFetchStatus = $state<Record<string, PdfFetchStatusEvent>>({});
   readOverrides = $state<
-    Record<string, { reader: string; sha?: string; suppressed: boolean }>
+    Record<string, { reader: string; shas: string[]; suppressed: boolean }>
   >({});
   autoMarkAsRead = $state(chromeState.autoMarkAsRead === true);
   openSource(source: SourceItem, options: OpenTabOptions = {}) {
     return this.layout.openTab(
-      { kind: source.attachment ? 'reader' : 'source', sourceId: source.id },
+      {
+        kind: source.attachments.length ? 'reader' : 'source',
+        sourceId: source.id,
+      },
       options,
     );
   }

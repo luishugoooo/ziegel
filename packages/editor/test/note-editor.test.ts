@@ -161,6 +161,7 @@ const sampleSources: SourceItem[] = [
     year: '2021',
     collectionIds: [],
     tags: [],
+    attachments: [],
     highlights: [
       {
         id: 'hl-1',
@@ -197,8 +198,7 @@ it('names only secondary attachments in page and highlight references', () => {
   };
   const source = {
     ...item,
-    attachment: primary,
-    additionalAttachments: [extra],
+    attachments: [primary, extra],
   };
   const labels = new Map([[primary.sha256, ['ii']]]);
   expect(sourcePageLabel(1, labels, source, highlight)).toBe(
@@ -212,8 +212,7 @@ it('names only secondary attachments in page and highlight references', () => {
   );
   const switched = {
     ...item,
-    attachment: extra,
-    additionalAttachments: [primary],
+    attachments: [extra, primary],
   };
   expect(sourcePageLabel(1, labels, switched, highlight)).toBe(
     'Smith 2021, Paper.pdf, p. ii',

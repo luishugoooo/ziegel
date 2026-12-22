@@ -177,13 +177,13 @@ describe('LibraryImportService', () => {
         (s) => s.citekey === 'lovelace:1843',
       );
       expect(engine).toBeDefined();
-      expect(engine?.attachment?.path).toBe('sources/lovelace_1843.pdf');
+      expect(engine?.attachments[0]?.path).toBe('sources/lovelace_1843.pdf');
       expect(engine?.highlights).toHaveLength(3);
-      expect(engine?.additionalAttachments).toHaveLength(1);
+      expect(engine?.attachments).toHaveLength(2);
       expect(
         engine?.highlights.find((hl) => hl.anchor.kind === 'snapshot')
           ?.attachmentSha256,
-      ).toBe(engine?.additionalAttachments?.[0].sha256);
+      ).toBe(engine?.attachments[1]?.sha256);
       const imported = active?.notes.find((note) =>
         note.path.toLowerCase().includes('bernoulli'),
       );
@@ -230,7 +230,7 @@ describe('LibraryImportService', () => {
         (s) => s.citekey === 'lovelace:1843',
       );
       expect(mergedEngine?.tags).toContain('auto-noise');
-      expect(mergedEngine?.additionalAttachments).toHaveLength(1);
+      expect(mergedEngine?.attachments).toHaveLength(2);
       expect(mergedEngine?.highlights).toHaveLength(3); // no duplicate highlights!
       expect(await pm.readNote(imported.path)).toBe(userEditedNote);
       expect(afterMerge?.notes).toHaveLength(2);
@@ -369,11 +369,11 @@ describe('LibraryImportService', () => {
       const snap = await pm.getActiveProject();
       expect(snap?.project.sources).toHaveLength(4);
       const conSource = snap?.project.sources.find((s) => s.citekey === 'CON');
-      expect(conSource?.attachment?.path).toBe('sources/CON_.pdf');
+      expect(conSource?.attachments[0]?.path).toBe('sources/CON_.pdf');
       const escapedSource = snap?.project.sources.find(
         (s) => s.citekey === 'demo2024b',
       );
-      expect(escapedSource?.attachment).toBeUndefined();
+      expect(escapedSource?.attachments).toEqual([]);
 
       // Stale targetCollectionId is rejected explicitly
       await expect(

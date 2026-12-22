@@ -2,16 +2,17 @@ import type {
   Collection,
   ProjectData,
   ProjectMeta,
+  SourceAttachment,
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
-import { type SourceAttachment, sourceAttachments } from '@ziegel/shared';
+import { stripUndefined } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
 import { SyncDocument } from './document.js';
 import { isLogicalName, isManifestPath, sourceFilePath } from './paths.js';
 
-export const APP_SCHEMA_VERSION = 1;
+export const APP_SCHEMA_VERSION = 2;
 
 export type ManifestEntry = { docId: string; name: string } & (
   | { kind: 'folder' | 'text' }
@@ -25,7 +26,7 @@ type CollectionTree = 'collections' | 'noteCollections';
 function setFields(map: LoroMap, fields: object): void {
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) map.delete(key);
-    else map.set(key, value);
+    else map.set(key, stripUndefined(value));
   }
 }
 
@@ -147,7 +148,12 @@ export class MetaCrdtDoc extends SyncDocument {
         docId: entry.docId,
         name: entry.name,
         kind: 'blob',
-        blob: { blobId: entry.blobId, sizeBytes: entry.sizeBytes ?? null },
+        blob: {
+          blobId: entry.blobId,
+          ...(entry.sizeBytes !== undefined
+            ? { sizeBytes: entry.sizeBytes }
+            : {}),
+        },
       });
     } else {
       setFields(node.data, entry);
@@ -173,7 +179,13 @@ export class MetaCrdtDoc extends SyncDocument {
     if (data.get('kind') !== 'blob')
       throw new Error('Expected blob manifest node');
     // Store the reference as one register so concurrent replacements keep the size with its blob.
-    data.set('blob', { blobId, sizeBytes: sizeBytes ?? null });
+    data.set(
+      'blob',
+      stripUndefined({
+        blobId,
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      }),
+    );
   }
 
   setNoteMembership(id: TreeID, collectionId: string, present: boolean): void {
@@ -185,21 +197,32 @@ export class MetaCrdtDoc extends SyncDocument {
 
   setSource(
     source: Omit<SourceItem, 'highlights' | 'collectionIds' | 'readBy'>,
-    attachmentDocId?: string,
+    primaryAttachmentDocId?: string,
   ): void {
     if (!sourceFilePath(source.id)) throw new Error('Invalid source ID');
-    const {
-      id,
-      attachment: _,
-      additionalAttachments: _extra,
-      ...fields
-    } = source;
-    setFields(this.sources.ensureMergeableMap(id), {
-      ...fields,
-      attachmentDocId,
-    });
-    if (attachmentDocId)
-      this.setAttachment(id, attachmentDocId, source.attachment ?? {});
+    const { id, attachments, ...fields } = source;
+    const record = this.sources.ensureMergeableMap(id);
+    try {
+      setFields(record, {
+        ...fields,
+        primaryAttachmentDocId,
+      });
+    } finally {
+      record.free();
+    }
+    if (primaryAttachmentDocId) {
+      this.setAttachment(id, primaryAttachmentDocId, attachments[0] ?? {});
+    }
+  }
+
+  setPrimaryAttachment(id: string, docId?: string): void {
+    const source = this.sources.ensureMergeableMap(id);
+    try {
+      if (docId) source.set('primaryAttachmentDocId', docId);
+      else source.delete('primaryAttachmentDocId');
+    } finally {
+      source.free();
+    }
   }
 
   setAttachment(
@@ -209,15 +232,24 @@ export class MetaCrdtDoc extends SyncDocument {
   ) {
     const source = this.sources.ensureMergeableMap(id);
     const files = source.ensureMergeableMap('attachmentDocs');
-    if (!file) {
-      files.delete(docId);
-      if (source.get('attachmentDocId') === docId)
-        source.delete('attachmentDocId');
-    } else
-      files.set(docId, {
-        ...(file.name && { name: file.name }),
-        ...(file.pageLabels && { pageLabels: file.pageLabels }),
-      });
+    try {
+      if (!file) {
+        files.delete(docId);
+        if (source.get('primaryAttachmentDocId') === docId)
+          source.delete('primaryAttachmentDocId');
+      } else {
+        files.set(
+          docId,
+          stripUndefined({
+            ...(file.name ? { name: file.name } : {}),
+            ...(file.pageLabels ? { pageLabels: file.pageLabels } : {}),
+          }),
+        );
+      }
+    } finally {
+      files.free();
+      source.free();
+    }
   }
 
   setSourceCitekey(id: string, citekey: string): void {
@@ -249,11 +281,7 @@ export class MetaCrdtDoc extends SyncDocument {
   }
 
   setHighlight(highlight: SourceHighlight): void {
-    // Loro stores undefined fields inside an object as null.
-    const fields = Object.fromEntries(
-      Object.entries(highlight).filter(([, value]) => value !== undefined),
-    );
-    this.highlights.set(highlight.id, fields);
+    this.highlights.set(highlight.id, stripUndefined(highlight));
   }
 
   deleteHighlight(id: string): void {
@@ -312,7 +340,7 @@ export class MetaCrdtDoc extends SyncDocument {
     const doc = new MetaCrdtDoc();
     doc.setProjectMeta(project.meta);
     for (const entry of project.smartCollections ?? [])
-      doc.smartCollections.set(entry.id, entry);
+      doc.smartCollections.set(entry.id, stripUndefined(entry));
     doc.meta.set('appSchemaVersion', APP_SCHEMA_VERSION);
     for (const tree of ['collections', 'noteCollections'] as const) {
       const pending = new Map(
@@ -384,14 +412,14 @@ export class MetaCrdtDoc extends SyncDocument {
       readBy,
       ...source
     } of project.sources) {
-      const attachment = source.attachment
-        ? nodes.get(source.attachment.path)
+      const primary = source.attachments[0]
+        ? nodes.get(source.attachments[0].path)
         : undefined;
       doc.setSource(
         source,
-        attachment?.kind === 'blob' ? attachment.docId : undefined,
+        primary?.kind === 'blob' ? primary.docId : undefined,
       );
-      for (const file of sourceAttachments(source)) {
+      for (const file of source.attachments) {
         const node = nodes.get(file.path);
         if (node?.kind === 'blob')
           doc.setAttachment(source.id, node.docId, file);

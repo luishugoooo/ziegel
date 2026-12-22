@@ -1,17 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   type Collection,
-  extendedTextFields,
-  isSourceAuthor,
-  isValidSourceAttachment,
-  isValidSourceHighlight,
+  isValidSourceItem,
   type ProjectData,
   type SourceItem,
-  sourceAttachments,
-  sourceTypeLabels,
+  stripUndefined,
 } from '@ziegel/shared';
 import {
-  isLogicalName,
   type MetaCrdtDoc,
   type ProjectedEntry,
   projectMetadata,
@@ -19,68 +14,8 @@ import {
 } from '@ziegel/sync-core';
 import { LoroMap } from 'loro-crdt';
 
-const sourceTypes = new Set(Object.keys(sourceTypeLabels));
-
 export function isSyncSource(source: SourceItem) {
-  return Boolean(
-    source &&
-      sourceFilePath(source.id) &&
-      typeof source.title === 'string' &&
-      typeof source.citekey === 'string' &&
-      sourceTypes.has(source.type) &&
-      Array.isArray(source.authors) &&
-      source.authors.every(isSourceAuthor) &&
-      [source.editors, source.translators].every(
-        (list) =>
-          list === undefined ||
-          (Array.isArray(list) && list.every(isSourceAuthor)),
-      ) &&
-      Array.isArray(source.tags) &&
-      source.tags.every((tag) => typeof tag === 'string') &&
-      Array.isArray(source.collectionIds) &&
-      source.collectionIds.every(
-        (id) => typeof id === 'string' && id.length > 0,
-      ) &&
-      Array.isArray(source.highlights) &&
-      source.highlights.every(
-        (item) =>
-          isValidSourceHighlight(item, source.id) && isLogicalName(item.id),
-      ) &&
-      (source.attachment === undefined ||
-        isValidSourceAttachment(source.attachment)) &&
-      (source.additionalAttachments === undefined ||
-        (!!source.attachment &&
-          Array.isArray(source.additionalAttachments) &&
-          source.additionalAttachments.every(isValidSourceAttachment))) &&
-      [
-        ...extendedTextFields,
-        'year',
-        'venue',
-        'volume',
-        'issue',
-        'pages',
-        'publisher',
-        'doi',
-        'arxivId',
-        'pmid',
-        'pmcid',
-        'isbn',
-        'openAlexId',
-        'url',
-        'abstract',
-      ].every(
-        (key) =>
-          !Object.hasOwn(source, key) ||
-          typeof Reflect.get(source, key) === 'string',
-      ) &&
-      (source.readBy === undefined ||
-        (Array.isArray(source.readBy) &&
-          source.readBy.every(
-            (id) => typeof id === 'string' && id.length > 0,
-          ))) &&
-      typeof source.createdAt === 'string' &&
-      typeof source.updatedAt === 'string',
-  );
+  return isValidSourceItem(source);
 }
 
 type TreeId = ReturnType<MetaCrdtDoc['createManifestEntry']>;
@@ -215,42 +150,78 @@ export class ManifestEditor {
 
   sourceAttachment(source: SourceItem, previous?: SourceItem) {
     const data = this.meta.sources.ensureMergeableMap(source.id);
-    const oldFiles = previous ? sourceAttachments(previous) : [];
-    const newFiles = sourceAttachments(source);
-    for (const file of oldFiles) {
-      if (newFiles.some((next) => next.path === file.path)) continue;
-      const node = this.get(file.path);
-      if (node?.kind === 'blob') this.meta.setAttachment(source.id, node.docId);
-    }
-    const existingDocs = data.get('attachmentDocs');
     try {
-      const existingDocIds =
-        existingDocs instanceof LoroMap
-          ? new Set(existingDocs.keys())
+      const oldFiles = previous?.attachments ?? [];
+      const newFiles = source.attachments;
+      const existingDocs = data.get('attachmentDocs');
+      try {
+        const existingDocIds =
+          existingDocs instanceof LoroMap
+            ? new Set(existingDocs.keys())
+            : undefined;
+        const removedHashes = new Set(
+          oldFiles
+            .filter(
+              (file) => !newFiles.some((next) => next.sha256 === file.sha256),
+            )
+            .map((file) => file.sha256),
+        );
+        for (const file of oldFiles) {
+          if (newFiles.some((next) => next.path === file.path)) continue;
+          const node = this.get(file.path);
+          if (node?.kind === 'blob' && node.blobId === file.sha256) {
+            this.meta.setAttachment(source.id, node.docId);
+            existingDocIds?.delete(node.docId);
+          }
+        }
+        // Detaching a file added concurrently under multiple manifest docIds
+        // must remove every docId for the detached hash so no duplicate alias
+        // resurfaces on the next projection.
+        if (removedHashes.size && existingDocIds) {
+          const blobsByDocId = new Map<string, string>();
+          for (const node of this.nodes.values()) {
+            if (node.kind === 'blob' && node.blobId)
+              blobsByDocId.set(node.docId, node.blobId);
+          }
+          for (const docId of existingDocIds) {
+            const blobId = blobsByDocId.get(docId);
+            if (blobId && removedHashes.has(blobId)) {
+              this.meta.setAttachment(source.id, docId);
+              existingDocIds.delete(docId);
+            }
+          }
+        }
+        for (const file of newFiles) {
+          const node = this.get(file.path);
+          if (node?.kind !== 'blob' || node.blobId !== file.sha256) continue;
+          const unchanged = oldFiles.some((old) =>
+            isDeepStrictEqual(old, file),
+          );
+          if (!unchanged || (!previous && !existingDocIds?.has(node.docId)))
+            this.meta.setAttachment(source.id, node.docId, file);
+        }
+      } finally {
+        if (existingDocs instanceof LoroMap) existingDocs.free();
+      }
+      const path = source.attachments[0]?.path;
+      const entry = path ? this.get(path) : undefined;
+      const docId =
+        entry?.kind === 'blob' && entry.blobId === source.attachments[0]?.sha256
+          ? entry.docId
           : undefined;
-      for (const file of newFiles) {
-        const node = this.get(file.path);
-        if (
-          node?.kind === 'blob' &&
-          (!oldFiles.some((old) => isDeepStrictEqual(old, file)) ||
-            !existingDocIds?.has(node.docId))
-        )
-          this.meta.setAttachment(source.id, node.docId, file);
+      const primaryChanged =
+        !previous ||
+        previous.attachments[0]?.path !== path ||
+        previous.attachments[0]?.sha256 !== source.attachments[0]?.sha256;
+      if (primaryChanged) {
+        if (docId && data.get('primaryAttachmentDocId') !== docId)
+          data.set('primaryAttachmentDocId', docId);
+        else if (!docId && data.get('primaryAttachmentDocId') !== undefined)
+          data.delete('primaryAttachmentDocId');
       }
     } finally {
-      if (existingDocs instanceof LoroMap) existingDocs.free();
+      data.free();
     }
-    const path = source.attachment?.path;
-    const entry = path ? this.get(path) : undefined;
-    const docId = entry?.kind === 'blob' ? entry.docId : undefined;
-    if (docId && data.get('attachmentDocId') !== docId)
-      data.set('attachmentDocId', docId);
-    else if (
-      !docId &&
-      previous?.attachment?.path !== path &&
-      data.get('attachmentDocId') !== undefined
-    )
-      data.delete('attachmentDocId');
   }
 }
 
@@ -326,7 +297,7 @@ export function diffProject(
   );
   for (const entry of next.smartCollections ?? []) {
     if (!isDeepStrictEqual(oldSmart.get(entry.id), entry))
-      meta.smartCollections.set(entry.id, entry);
+      meta.smartCollections.set(entry.id, stripUndefined(entry));
     oldSmart.delete(entry.id);
   }
   for (const id of oldSmart.keys()) meta.smartCollections.delete(id);
@@ -363,32 +334,36 @@ export function diffSource(
   const { id, highlights, collectionIds, readBy, ...fields } = next;
   if (!sourceFilePath(id)) throw new Error('Invalid source ID');
   const source = meta.sources.ensureMergeableMap(id);
-  const {
-    id: _id,
-    highlights: _highlights,
-    collectionIds: _collections,
-    readBy: _readBy,
-    ...before
-  } = previous ?? {};
-  for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
-    if (
-      [
-        'attachmentDocId',
-        'attachmentDocs',
-        'attachment',
-        'additionalAttachments',
-      ].includes(key)
-    )
-      continue;
-    const old = Object.hasOwn(before, key)
-      ? Reflect.get(before, key)
-      : undefined;
-    const value = Object.hasOwn(fields, key)
-      ? Reflect.get(fields, key)
-      : undefined;
-    if (isDeepStrictEqual(old, value)) continue;
-    if (value === undefined) source.delete(key);
-    else source.set(key, value);
+  try {
+    const {
+      id: _id,
+      highlights: _highlights,
+      collectionIds: _collections,
+      readBy: _readBy,
+      ...before
+    } = previous ?? {};
+    for (const key of new Set([
+      ...Object.keys(before),
+      ...Object.keys(fields),
+    ])) {
+      if (
+        ['primaryAttachmentDocId', 'attachmentDocs', 'attachments'].includes(
+          key,
+        )
+      )
+        continue;
+      const old = Object.hasOwn(before, key)
+        ? Reflect.get(before, key)
+        : undefined;
+      const value = Object.hasOwn(fields, key)
+        ? Reflect.get(fields, key)
+        : undefined;
+      if (isDeepStrictEqual(old, value)) continue;
+      if (value === undefined) source.delete(key);
+      else source.set(key, stripUndefined(value));
+    }
+  } finally {
+    source.free();
   }
   manifest.sourceAttachment(next, previous);
   diffMemberships(

@@ -28,9 +28,10 @@
     <button type="button" class="text-xs text-ziegel-link hover:underline" onclick={() => window.ziegel.shell.openExternal(`https://arxiv.org/abs/${paper.arxivId}`)}>arXiv <span aria-hidden="true">↗</span></button>
   {/if}
   {#if matched}
+    {const primary = $derived(matched.attachments[0])}
     <span class="ml-auto text-2xs text-muted-foreground">In project</span>
-    <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{matched.attachment && onOpenSourceReader ? `Open ${attachmentLabel(matched.attachment.kind)}` : 'Open source'}</button>
-    {#if matched.attachment?.path && onOpenSourceReader}
+    <button type="button" class="{paneButton} bg-muted font-medium" onclick={() => openSource(matched)}>{primary && onOpenSourceReader ? `Open ${attachmentLabel(primary.kind)}` : 'Open source'}</button>
+    {#if primary?.path && onOpenSourceReader}
       <button type="button" class={icon} title="Inspect" aria-label="Inspect" onclick={() => { onOpenSourceInspector(matched.id); onClose(); }}><ArrowUpRight size={14} /></button>
     {/if}
   {:else if references.canAdd}

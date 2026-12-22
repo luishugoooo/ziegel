@@ -7,12 +7,15 @@ import {
   isValidSourceHighlight,
   type NoteSummary,
   noteFromSourceMarkdown,
+  PROJECT_FORMAT_VERSION,
   type SourceHighlight,
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
+  stripUndefined,
 } from '@ziegel/shared';
 import {
+  isSupportedAppSchema,
   type ManifestEntry,
   MetaCrdtDoc,
   type OutboxEntry,
@@ -121,6 +124,7 @@ export class Project {
   }
   get writable() {
     return (
+      Boolean(this.projection) &&
       this.role !== 'viewer' &&
       !['revoked', 'fenced-update-required', 'failed'].includes(
         this.state.status,
@@ -173,7 +177,7 @@ export class Project {
           meta: {
             id,
             name: this.ref.name,
-            version: 1,
+            version: PROJECT_FORMAT_VERSION,
             createdAt: date,
             updatedAt: date,
           },
@@ -235,7 +239,22 @@ export class Project {
           if (this.closed) return;
           if (key === META_DOC_ID) {
             this.meta.import(snapshot);
-            this.refresh();
+            try {
+              this.refresh();
+            } catch (error) {
+              const reason =
+                error instanceof Error ? error.message : String(error);
+              this.projection = undefined;
+              this.client?.stop();
+              const versionMismatch =
+                !isSupportedAppSchema(this.meta.appSchemaVersion) ||
+                this.meta.meta.get('version') !== PROJECT_FORMAT_VERSION;
+              this.state = {
+                status: versionMismatch ? 'fenced-update-required' : 'failed',
+                reason,
+              };
+              this.fail(error);
+            }
           } else {
             this.catchingUp.delete(key);
             if (this.noteIds.has(key)) {
@@ -261,7 +280,8 @@ export class Project {
         },
       });
     }
-    if (this.meta.appSchemaVersion !== undefined) this.refresh();
+    if (record || this.storage.pending.size || (create && !this.session))
+      this.refresh();
     if (!this.closed) this.client?.start();
   }
   private restore(
@@ -761,12 +781,14 @@ export class Project {
       this.meta.setSource(
         {
           id,
-          attachment: {
-            kind: 'pdf',
-            path: `sources/${id}.pdf`,
-            name: file.name,
-            sha256: file.hash,
-          },
+          attachments: [
+            {
+              kind: 'pdf',
+              path: `sources/${id}.pdf`,
+              name: file.name,
+              sha256: file.hash,
+            },
+          ],
           title: file.name.replace(/\.pdf$/i, ''),
           type: 'article',
           citekey: `paper${id.slice(0, 8)}`,
@@ -794,7 +816,7 @@ export class Project {
       try {
         if (fields.title !== source.title) record.set('title', fields.title);
         if (fields.authors !== source.authors)
-          record.set('authors', fields.authors);
+          record.set('authors', stripUndefined(fields.authors));
         if (fields.year !== source.year) {
           if (fields.year) record.set('year', fields.year);
           else record.delete('year');

@@ -612,9 +612,10 @@ export function noteLinksAndCitations(
               ? byCitekey.get(hoveredItem.citekey)
               : undefined;
             if (parsedCitation && hoveredItem && source) {
+              const primary = source.attachments[0];
               const labels =
-                source.attachment?.kind === 'pdf'
-                  ? context.pageLabels?.get(source.attachment.sha256)
+                primary?.kind === 'pdf'
+                  ? context.pageLabels?.get(primary.sha256)
                   : undefined;
               const page = resolveLocatorPage(hoveredItem.locator, labels);
               const locator = hoveredItem.locator;

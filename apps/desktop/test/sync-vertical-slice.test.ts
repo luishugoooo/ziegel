@@ -382,7 +382,7 @@ test.skipIf(!serverRepo)(
         throw new Error('Expected a new PDF source');
       const { source } = imported;
       const highlight = await owner.manager.addHighlight(source.id, {
-        attachmentSha256: source.attachment?.sha256 ?? '',
+        attachmentSha256: source.attachments[0]?.sha256 ?? '',
         anchor: { kind: 'pdf', page: 1, rects },
         text: 'First observation',
         color: 'amber',
@@ -458,7 +458,7 @@ test.skipIf(!serverRepo)(
       expect(await editor.manager.deriveBibliography()).toBe(
         await owner.manager.deriveBibliography(),
       );
-      const pdfPath = source.attachment?.path ?? '';
+      const pdfPath = source.attachments[0]?.path ?? '';
       expect(existsSync(join(custom, pdfPath))).toBe(false);
       expect(await editor.manager.resolveAttachmentPath(source.id)).toBe(
         join(custom, pdfPath),
@@ -472,7 +472,7 @@ test.skipIf(!serverRepo)(
         editor.sync.setOnline(false),
       ]);
       const newerHighlight = await owner.manager.addHighlight(source.id, {
-        attachmentSha256: source.attachment?.sha256 ?? '',
+        attachmentSha256: source.attachments[0]?.sha256 ?? '',
         anchor: { kind: 'pdf', page: 1, rects },
         text: 'Offline highlight',
         color: 'amber',
@@ -497,7 +497,7 @@ test.skipIf(!serverRepo)(
       if (secondImport.status !== 'imported')
         throw new Error('Expected a second PDF source');
       const { source: extra } = secondImport;
-      const extraPdf = extra.attachment?.path ?? '';
+      const extraPdf = extra.attachments[0]?.path ?? '';
       await editor.sync.setBlobPolicy('offline-all');
       await Promise.all([
         editor.sync.setOnline(true),

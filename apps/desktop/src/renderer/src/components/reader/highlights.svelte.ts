@@ -1,5 +1,6 @@
 import type {
   HighlightColor,
+  SourceAttachment,
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
@@ -31,6 +32,7 @@ export function clampOverlay(
 
 export function createHighlightController(options: {
   source: () => SourceItem;
+  attachment: () => SourceAttachment | undefined;
   isCurrent: (highlight: SourceHighlight) => boolean;
   clearSelection: () => void;
   focusContent: () => void;
@@ -51,7 +53,7 @@ export function createHighlightController(options: {
 
   const source = $derived(options.source());
   const sourceId = $derived(source.id);
-  const attachmentSha = $derived(source.attachment?.sha256);
+  const attachmentSha = $derived(options.attachment()?.sha256);
   const authoritative = $derived(
     new Map(source.highlights.map((highlight) => [highlight.id, highlight])),
   );
@@ -159,7 +161,7 @@ export function createHighlightController(options: {
     return (
       generation === sourceGeneration &&
       source.id === id &&
-      source.attachment?.sha256 === sha
+      attachmentSha === sha
     );
   }
 
@@ -186,7 +188,7 @@ export function createHighlightController(options: {
     }
     const generation = sourceGeneration;
     const id = source.id;
-    const sha = source.attachment?.sha256;
+    const sha = attachmentSha;
     // Comments and colors can be edited independently from any live embed.
     const field = comment === undefined ? 'color' : 'annotation';
     busy = true;
@@ -285,7 +287,7 @@ export function createHighlightController(options: {
         : [change.before, change.after];
     const generation = sourceGeneration;
     const id = source.id;
-    const sha = source.attachment?.sha256;
+    const sha = attachmentSha;
     busy = true;
     pin(id);
     options.clearSelection();

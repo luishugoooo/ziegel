@@ -13,14 +13,16 @@ import {
 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  assertUniqueProjectSources,
+  assertValidProjectFileData,
   extendedTextFields,
   generateBibtex,
+  isValidSourceItem,
+  PROJECT_FORMAT_VERSION,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
-  parseSourceAuthor,
   type SourceItem,
-  validSmartCollections,
 } from '@ziegel/shared';
 import type { ProjectMutationPayload } from '../project-events';
 import {
@@ -444,27 +446,9 @@ export class ProjectStore {
   async load(path: string, includeSources = true): Promise<OpenProject> {
     const root = await realpath(path);
     await recoverProjectFiles(root);
-    const file = JSON.parse(
-      await readFile(await projectPath(root, projectFile), 'utf8'),
-    ) as Partial<ProjectFileData>;
-    if (
-      typeof file.meta?.id !== 'string' ||
-      !file.meta.id ||
-      typeof file.meta.name !== 'string' ||
-      typeof file.meta.createdAt !== 'string' ||
-      !Array.isArray(file.collections) ||
-      !validSmartCollections(file.smartCollections) ||
-      !Array.isArray(file.noteCollections) ||
-      !file.noteCollectionIds ||
-      typeof file.noteCollectionIds !== 'object' ||
-      Array.isArray(file.noteCollectionIds) ||
-      Object.values(file.noteCollectionIds).some(
-        (ids) =>
-          !Array.isArray(ids) || ids.some((id) => typeof id !== 'string'),
-      )
-    ) {
-      throw new Error('Invalid Ziegel project.');
-    }
+    const file = assertValidProjectFileData(
+      JSON.parse(await readFile(await projectPath(root, projectFile), 'utf8')),
+    );
     const sources: SourceItem[] = [];
     if (includeSources) {
       const sourcesDir = join(root, '.ziegel/sources');
@@ -485,26 +469,17 @@ export class ProjectStore {
             `.ziegel/sources/${entry.name}`,
             'sourceData',
           );
-          const source = JSON.parse(
-            await readFile(absolute, 'utf8'),
-          ) as Partial<SourceItem>;
+          const raw = JSON.parse(await readFile(absolute, 'utf8'));
           if (
-            typeof source.id !== 'string' ||
-            source.id !== basename(entry.name, '.json') ||
-            typeof source.title !== 'string' ||
-            !Array.isArray(source.authors) ||
-            !Array.isArray(source.tags) ||
-            !Array.isArray(source.collectionIds) ||
-            !Array.isArray(source.highlights)
+            !isValidSourceItem(raw, {
+              expectedId: basename(entry.name, '.json'),
+            })
           ) {
             throw new Error(`Invalid source metadata: ${entry.name}`);
           }
           const normalized: SourceItem = {
-            ...(source as SourceItem),
-            authors: source.authors
-              .map(parseSourceAuthor)
-              .filter((author) => author !== undefined),
-            collectionIds: sortedUniqueIds(source.collectionIds),
+            ...raw,
+            collectionIds: sortedUniqueIds(raw.collectionIds),
           };
           const readBy = normalizeReadBy(normalized.readBy);
           if (readBy) normalized.readBy = readBy;
@@ -522,6 +497,7 @@ export class ProjectStore {
                   ? 1
                   : 0,
         );
+        assertUniqueProjectSources(loaded);
         sources.push(...loaded);
       }
     }
@@ -608,7 +584,7 @@ export class ProjectStore {
           name: projectName,
           createdAt,
           updatedAt: createdAt,
-          version: 1,
+          version: PROJECT_FORMAT_VERSION,
         },
         collections: [],
         noteCollections: [],

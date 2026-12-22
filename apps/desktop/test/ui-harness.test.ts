@@ -233,7 +233,7 @@ test('Typst harness supports nested folders, asset reads, imports, moves, and ex
   await api.sources.openAttachmentExternal('src-vance-2025');
   await api.typst.openExternal('typst/figures/diagram.svg');
   expect(controller.logs.externalLinks.map(({ url }) => url)).toEqual([
-    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.attachment?.path}`,
+    `${active?.path}/${active?.project.sources.find(({ id }) => id === 'src-vance-2025')?.attachments[0]?.path}`,
     `${active?.path}/typst/figures/diagram.svg`,
   ]);
   await expect(api.typst.reveal('typst')).resolves.toBeUndefined();

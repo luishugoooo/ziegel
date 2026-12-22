@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {attachmentView,sourceAttachment} from '@ziegel/shared';
+  import { sourceAttachment } from '@ziegel/shared';
   import {readerId as attachmentTabId} from './lib/workspace-layout';
   import { savePreferences } from './lib/storage';
   import { modals, newDocument, openAddSource, openTypstTemplate, openZoteroImport, deleteSource } from './lib/stores/modals.svelte';
@@ -269,7 +269,10 @@
       const tab = pane.tabs.find(({ id }) => id === pane.activeId);
       if (
         tab?.kind === 'reader' &&
-        sourceAttachment(sourcesById.get(tab.sourceId)??{},tab.attachmentSha256)?.kind === 'pdf'
+        (() => {
+          const source = sourcesById.get(tab.sourceId);
+          return source ? sourceAttachment(source, tab.attachmentSha256)?.kind === 'pdf' : false;
+        })()
       )
         void workbench.semantic.ensureSemanticIndex(tab.sourceId,tab.attachmentSha256);
     }
@@ -514,15 +517,16 @@
             <Sidebar />
           {/if}
           <SplitWorkbench>
-            {#snippet renderReader(sourceId, instanceId,hash)}
-              {const original = $derived(workbench.project.sourcesById.get(sourceId))}
-              {#if original}
-                {const source = $derived(attachmentView(original,hash))}
+            {#snippet renderReader(sourceId, instanceId, hash)}
+              {const source = $derived(workbench.project.sourcesById.get(sourceId))}
+              {#if source}
+                {const attachment = $derived(sourceAttachment(source, hash))}
                 <SourceReader
                   {instanceId}
                   {source}
+                  attachmentSha256={hash}
                   sources={workbench.project.sources}
-                  semanticIndex={workbench.semantic.semanticIndices[source.attachment?.sha256 ?? ""]}
+                  semanticIndex={workbench.semantic.semanticIndices[attachment?.sha256 ?? ""]}
                   citationGraph={workbench.semantic.citationGraph}
                   onOpenSourceInspector={(id) => workbench.layout.openTab({ kind: 'source', sourceId: id })}
                   onOpenSourceReader={(id) => workbench.layout.openTab({ kind: 'reader', sourceId: id }, { target: 'sibling' })}

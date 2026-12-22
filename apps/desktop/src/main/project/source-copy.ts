@@ -3,10 +3,11 @@ import { rm } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
-  appendAttachment,
   attachmentExtensionForKind,
   detectDuplicateOrPreprint,
+  type SourceAttachment,
   type SourceItem,
+  setSourceAttachments,
   sourceAttachments,
 } from '@ziegel/shared';
 import type {
@@ -51,6 +52,10 @@ export function copySourcesFromProject(
   commands: ProjectCommands,
   options: {
     resolve(id: string): Promise<OpenProject>;
+    ensureAvailable?(
+      projectPath: string,
+      attachmentPath: string,
+    ): Promise<void>;
     pdfAttached(projectId: string, sourceId: string): void;
   },
   input: CopySourcesFromProjectInput,
@@ -133,12 +138,14 @@ export function copySourcesFromProject(
           tags: [...original.tags],
           collectionIds:
             targetCollectionId === undefined ? [] : [targetCollectionId],
+          attachments: [],
           highlights: [],
           createdAt: timestamp,
           updatedAt: timestamp,
         };
         source.citekey = availableCitekey(source, data.sources);
         const remappedHashes = new Map<string, string>();
+        const copiedAttachments: SourceAttachment[] = [];
         for (const originalAttachment of sourceAttachments(original)) {
           const originalHash = originalAttachment.sha256;
           const attachmentFile = await projectPath(
@@ -146,7 +153,17 @@ export function copySourcesFromProject(
             originalAttachment.path,
             'sources',
           );
-          if (!(await fileInfo(attachmentFile))) continue;
+          if (!(await fileInfo(attachmentFile))) {
+            await options.ensureAvailable?.(
+              fromProject.path,
+              originalAttachment.path,
+            );
+          }
+          if (!(await fileInfo(attachmentFile))) {
+            throw new Error(
+              `Source attachment is not downloaded locally: ${originalAttachment.path}. Open the source project to download it before copying.`,
+            );
+          }
           const ext = attachmentExtensionForKind(originalAttachment.kind);
           const target = await availableCopyPath(
             destination.path,
@@ -171,7 +188,7 @@ export function copySourcesFromProject(
             staged.sha256 !== originalHash
           )
             throw new Error('The source attachment changed during copying.');
-          appendAttachment(source, {
+          copiedAttachments.push({
             ...originalAttachment,
             path: target.path,
             sha256: staged.sha256,
@@ -214,14 +231,14 @@ export function copySourcesFromProject(
             }
           }
         }
+        setSourceAttachments(source, copiedAttachments);
 
+        const primary = source.attachments[0];
         await copySourceEmbeddingShard(
           fromProject.path,
           destination.path,
           original.id,
-          source.attachment?.kind === 'pdf'
-            ? source.attachment.sha256
-            : undefined,
+          primary?.kind === 'pdf' ? primary.sha256 : undefined,
           source.id,
         ).catch(() => false);
         if (includeHighlights) {
@@ -268,7 +285,7 @@ export function copySourcesFromProject(
           mutations: copied.map((source) => ({
             type: 'source:upserted',
             source,
-            attachmentChanged: Boolean(source.attachment),
+            attachmentChanged: source.attachments.length > 0,
           })),
         });
         for (const sourceId of copiedPdfSourceIdsWithoutCache)

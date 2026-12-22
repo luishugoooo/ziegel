@@ -573,7 +573,7 @@ export class LayoutStore {
 
   openTab(tab: Tab, options: OpenTabOptions = {}) {
     if (tab.kind === 'reader' && !tab.attachmentSha256) {
-      const hash = this.project.sourcesById.get(tab.sourceId)?.attachment
+      const hash = this.project.sourcesById.get(tab.sourceId)?.attachments[0]
         ?.sha256;
       if (hash) tab = { ...tab, attachmentSha256: hash };
     }

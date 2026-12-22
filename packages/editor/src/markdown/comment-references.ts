@@ -61,7 +61,7 @@ export function annotationParts(
             title: source.title,
             page: resolveLocatorPage(
               item.locator,
-              source.attachment?.pageLabels,
+              source.attachments[0]?.pageLabels,
             ),
           },
         });

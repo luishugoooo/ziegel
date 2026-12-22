@@ -13,7 +13,12 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { formatHighlightEmbed, type SourceHighlight } from '@ziegel/shared';
+import {
+  appendAttachment,
+  formatHighlightEmbed,
+  type SourceHighlight,
+  UnsupportedProjectVersionError,
+} from '@ziegel/shared';
 import {
   APP_SCHEMA_VERSION,
   MetaCrdtDoc,
@@ -28,6 +33,7 @@ import {
   installLocalSync,
   type LocalSyncEvent,
 } from '../src/main/sync';
+import { diffSource, ManifestEditor } from '../src/main/sync/metadata';
 import type { HighlightInput } from '../src/shared/ipc';
 
 const config = {
@@ -408,7 +414,7 @@ test('originating highlight edits are targeted and remote highlight and text upd
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
   const input = {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 3,
@@ -477,15 +483,15 @@ test('originating highlight edits are targeted and remote highlight and text upd
   ).toHaveLength(initialCount);
 });
 
-test('reopening a synced project restores highlights dropped by older clients', async () => {
+test('reopening a synced project preserves highlights with omitted undefined fields and rejects null fields', async () => {
   const localFilePath = join(scratch, 'highlight.pdf');
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ localFilePath, title: 'A Paper' });
   const { path } = await manager.createNote('notes/Review.md', '# Review');
   const highlight = {
-    id: 'legacy-highlight',
+    id: 'clean-highlight',
     sourceId: source.id,
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 3,
@@ -500,16 +506,26 @@ test('reopening a synced project restores highlights dropped by older clients', 
   const embed = formatHighlightEmbed(highlight.id);
   await manager.writeNote(path, `${embed}\n`);
   await enable();
-  const legacy = replica();
-  legacy.highlights.set(highlight.id, { ...highlight, section: null });
+  const next = replica();
+  next.setHighlight({
+    ...highlight,
+    anchor: { ...highlight.anchor, continuations: undefined },
+    section: undefined,
+    author: undefined,
+  });
+  next.highlights.set('corrupt-null', {
+    ...highlight,
+    id: 'corrupt-null',
+    section: null,
+  });
   await manager.closeProject();
   const record = await storage.loadDocument('', META_DOC_ID);
   if (!record) throw new Error('Missing durable metadata');
   await storage.saveDocument('', META_DOC_ID, {
     ...record,
-    snapshot: legacy.exportSnapshot(),
+    snapshot: next.exportSnapshot(),
   });
-  legacy.free();
+  next.free();
 
   const reopened = await manager.openProject(root);
   expect(reopened.project.sources[0].highlights).toEqual([highlight]);
@@ -644,7 +660,7 @@ test('missing references.bib does not erase offline note edits, empty text files
     title: 'Regression Study',
   });
   const highlight = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 1,
@@ -720,7 +736,7 @@ test('offline duplicates retain the original source highlight links', async () =
     doi: '10.1000/inherited-note',
   });
   const hl = await manager.addHighlight(losing.id, {
-    attachmentSha256: losing.attachment?.sha256 ?? '',
+    attachmentSha256: losing.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 2,
@@ -758,9 +774,9 @@ test('registers a snapshot blob before publishing its source and removes the las
     '<!doctype html><title>Observation</title><p>Field notes</p>',
   );
   const result = await manager.importAttachmentFromPath(file);
-  if (result.status !== 'imported' || !result.source.attachment)
+  if (result.status !== 'imported' || !result.source.attachments[0])
     throw new Error('Expected a new snapshot source with an attachment');
-  const { attachment } = result.source;
+  const [attachment] = result.source.attachments;
   const upload = (await storage.listOutbox(active().projectId)).at(-1);
   expect(upload?.blobIds).toEqual([attachment.sha256]);
   await manager.renameProject('Renamed project with attachment');
@@ -773,8 +789,8 @@ test('registers a snapshot blob before publishing its source and removes the las
   const initial = projectMetadata(active().meta);
   const entry = initial.entries.find(({ path }) => path === attachment.path);
   expect(
-    initial.project.sources.find(({ id }) => id === source.id)?.attachment,
-  ).toEqual(attachment);
+    initial.project.sources.find(({ id }) => id === source.id)?.attachments,
+  ).toEqual([attachment]);
   expect(entry).toMatchObject({ kind: 'blob', blobId: attachment.sha256 });
   if (!entry) throw new Error('Expected a manifest entry');
   expect(await readFile(await storage.blobPath(attachment.sha256))).toEqual(
@@ -798,18 +814,18 @@ test('registers a snapshot blob before publishing its source and removes the las
   await manager.detachAttachment(source.id);
   const shared = projectMetadata(active().meta);
   expect(
-    shared.project.sources.find(({ id }) => id === source.id)?.attachment,
-  ).toBeUndefined();
+    shared.project.sources.find(({ id }) => id === source.id)?.attachments,
+  ).toEqual([]);
   expect(
-    shared.project.sources.find(({ id }) => id === secondId)?.attachment,
-  ).toEqual(attachment);
+    shared.project.sources.find(({ id }) => id === secondId)?.attachments,
+  ).toEqual([attachment]);
   expect(shared.entries.some(({ docId }) => docId === entry.docId)).toBe(true);
 
   await manager.detachAttachment(secondId);
   const detached = projectMetadata(active().meta);
   expect(
-    detached.project.sources.find(({ id }) => id === secondId)?.attachment,
-  ).toBeUndefined();
+    detached.project.sources.find(({ id }) => id === secondId)?.attachments,
+  ).toEqual([]);
   expect(detached.entries.some(({ path }) => path === attachment.path)).toBe(
     false,
   );
@@ -1209,7 +1225,7 @@ for (const linked of [false, true]) {
         page: 1,
         rects: [{ x: 0.1, y: 0.1, width: 0.3, height: 0.05 }],
       },
-      attachmentSha256: duplicate.attachment?.sha256 ?? '',
+      attachmentSha256: duplicate.attachments[0]?.sha256 ?? '',
       text: 'Preserved quotation',
       color: 'amber',
     });
@@ -1225,7 +1241,7 @@ for (const linked of [false, true]) {
       abstract: duplicate.abstract,
       authors: duplicate.authors,
       collectionIds: [collection.id],
-      attachment: duplicate.attachment,
+      attachments: duplicate.attachments,
       highlights: [{ ...highlight, sourceId: target.id }],
     });
     expect(await manager.readNote(primary.path)).toContain(
@@ -1311,7 +1327,7 @@ test('highlight edit during delayed projection preserves concurrent peer note te
       page: 1,
       rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.05 }],
     },
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     text: 'Key finding',
     color: 'amber',
   });
@@ -1448,13 +1464,13 @@ test('sync tracks each attachment across primary changes, rename, and removal', 
     localFilePath: file,
   });
   const added = await manager.attachFile(source.id, supplement);
-  const extra = added.additionalAttachments?.[0];
+  const extra = added.attachments[1];
   if (!extra) throw new Error('Missing attachment');
   const projected = () =>
     projectMetadata(active().meta).project.sources.find(
       (entry) => entry.id === source.id,
     );
-  expect(projected()?.additionalAttachments).toEqual([extra]);
+  expect(projected()?.attachments).toEqual([source.attachments[0], extra]);
   await manager.changeAttachment(source.id, extra.sha256, 'primary');
   await manager.changeAttachment(
     source.id,
@@ -1462,50 +1478,49 @@ test('sync tracks each attachment across primary changes, rename, and removal', 
     'rename',
     'Supplement',
   );
-  expect(projected()?.attachment).toEqual({ ...extra, name: 'Supplement' });
-  expect(projected()?.additionalAttachments).toEqual([source.attachment]);
-  await manager.detachAttachment(source.id, source.attachment?.sha256);
-  expect(projected()?.additionalAttachments).toBeUndefined();
-  expect(projected()?.attachment?.sha256).toBe(extra.sha256);
+  expect(projected()?.attachments).toEqual([
+    { ...extra, name: 'Supplement' },
+    source.attachments[0],
+  ]);
+  await manager.detachAttachment(source.id, source.attachments[0]?.sha256);
+  expect(projected()?.attachments).toEqual([{ ...extra, name: 'Supplement' }]);
   expect(projectMetadata(active().meta).warnings).toEqual([]);
 });
 
-test('attaching a second file and promoting it on a legacy v1 source preserves the original primary', async () => {
+test('adding a PDF to a snapshot-only source automatically promotes the PDF to primary across sync', async () => {
   await enable();
-  const mainFile = join(scratch, 'legacy-main.pdf');
-  const extraFile = join(scratch, 'legacy-extra.pdf');
-  await writeFile(mainFile, '%PDF-1.7\nLEGACY MAIN');
-  await writeFile(extraFile, '%PDF-1.7\nLEGACY EXTRA');
+  const snapFile = join(scratch, 'article.html');
+  const pdfFile = join(scratch, 'paper.pdf');
+  await writeFile(
+    snapFile,
+    '<!doctype html><title>Article</title><p>Web copy</p>',
+  );
+  await writeFile(pdfFile, '%PDF-1.7\nFULL PAPER');
   const source = await manager.addSource({
-    title: 'Legacy Primary',
-    localFilePath: mainFile,
+    title: 'Snapshot First',
+    localFilePath: snapFile,
   });
-  const primary = source.attachment;
-  if (!primary) throw new Error('Missing primary attachment');
+  const snapshot = source.attachments[0];
+  if (!snapshot) throw new Error('Missing snapshot attachment');
+  expect(snapshot.kind).toBe('snapshot');
 
-  // Simulate an unmigrated v1 CRDT entry: only attachmentDocId, no attachmentDocs map.
-  const data = active().meta.sources.ensureMergeableMap(source.id);
-  data.delete('attachmentDocs');
-  expect(data.get('attachmentDocs')).toBeUndefined();
-  expect(typeof data.get('attachmentDocId')).toBe('string');
+  const added = await manager.attachFile(source.id, pdfFile);
+  expect(added.attachments.map((file) => file.kind)).toEqual([
+    'pdf',
+    'snapshot',
+  ]);
+  expect(added.attachments[1]).toEqual(snapshot);
 
-  const added = await manager.attachFile(source.id, extraFile);
-  const extra = added.additionalAttachments?.[0];
-  if (!extra) throw new Error('Missing extra attachment');
-
-  await manager.changeAttachment(source.id, extra.sha256, 'primary');
   const projected = projectMetadata(active().meta);
   expect(projected.warnings).toEqual([]);
   const synced = projected.project.sources.find(
     (entry) => entry.id === source.id,
   );
-  expect(synced?.attachment).toEqual(extra);
-  expect(synced?.additionalAttachments).toEqual([primary]);
+  expect(synced?.attachments).toEqual(added.attachments);
   const current = (await manager.getActiveProject())?.project.sources.find(
     (entry) => entry.id === source.id,
   );
-  expect(current?.attachment).toEqual(extra);
-  expect(current?.additionalAttachments).toEqual([primary]);
+  expect(current?.attachments).toEqual(added.attachments);
 });
 
 test('a sync collision preserves local citations without hijacking incoming notes', async () => {
@@ -1544,4 +1559,252 @@ test('a sync collision preserves local citations without hijacking incoming note
   expect((await textReplica('typst/local.typ')).text.toString()).toBe(
     '@newKey',
   );
+});
+
+test('stale title edit preserves automatic PDF promotion and detaching duplicate concurrent PDF removes all aliases', () => {
+  const snapshot = {
+    kind: 'snapshot' as const,
+    path: 'sources/page.html',
+    sha256: 'a'.repeat(64),
+  };
+  const pdf = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: 'b'.repeat(64),
+  };
+  const baseSource = {
+    id: 'src-1',
+    title: 'Initial',
+    citekey: 'init2026',
+    type: 'article' as const,
+    authors: [],
+    tags: [],
+    collectionIds: [],
+    attachments: [snapshot],
+    highlights: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      meta: {
+        id: 'proj',
+        name: 'Proj',
+        version: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [baseSource],
+    },
+    [
+      { path: 'sources', kind: 'folder', docId: 'sources-root' },
+      {
+        path: snapshot.path,
+        kind: 'blob',
+        docId: 'snap-doc',
+        blobId: snapshot.sha256,
+      },
+    ],
+  );
+  try {
+    const old = projectMetadata(doc).project.sources[0];
+    const promoted = structuredClone(old);
+    appendAttachment(promoted, pdf);
+    const editor = new ManifestEditor(doc);
+    editor.ensure(pdf.path, 'blob', pdf.sha256, 1);
+    diffSource(doc, editor, old, promoted);
+    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+      pdf,
+      snapshot,
+    ]);
+
+    // A stale title edit based on the pre-promotion snapshot must not demote the PDF.
+    diffSource(doc, new ManifestEditor(doc), old, {
+      ...old,
+      title: 'Offline title edit',
+    });
+    const afterTitle = projectMetadata(doc).project.sources[0];
+    expect(afterTitle.title).toBe('Offline title edit');
+    expect(afterTitle.attachments).toEqual([pdf, snapshot]);
+
+    // Simulate a second concurrent manifest docId for the same PDF hash.
+    const sourcesRoot = doc.manifest
+      .roots()
+      .find((node) => node.data.get('name') === 'sources');
+    if (!sourcesRoot) throw new Error('Missing sources root');
+    doc.createManifestEntry(
+      {
+        docId: 'dup-pdf-doc',
+        kind: 'blob',
+        name: 'paper.pdf',
+        blobId: pdf.sha256,
+      },
+      sourcesRoot.id,
+    );
+    doc.setAttachment(baseSource.id, 'dup-pdf-doc', pdf);
+
+    // Detaching the PDF must remove every docId referencing its hash.
+    const beforeDetach = projectMetadata(doc).project.sources[0];
+    expect(beforeDetach.attachments).toEqual([pdf, snapshot]);
+    diffSource(doc, new ManifestEditor(doc), beforeDetach, {
+      ...beforeDetach,
+      attachments: [snapshot],
+    });
+    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([
+      snapshot,
+    ]);
+  } finally {
+    doc.free();
+  }
+});
+
+test('reconcileOnStartup rejects unsupported project format versions instead of overwriting them', async () => {
+  await enable();
+  await manager.closeProject();
+  const projectJsonPath = join(root, '.ziegel/project.json');
+  const raw = JSON.parse(await readFile(projectJsonPath, 'utf8'));
+  raw.meta.version = 1;
+  await writeFile(projectJsonPath, JSON.stringify(raw, null, 2));
+
+  await expect(manager.openProject(root)).rejects.toThrow(
+    UnsupportedProjectVersionError,
+  );
+  // Ensure the unsupported project.json was not overwritten by crash recovery.
+  expect(JSON.parse(await readFile(projectJsonPath, 'utf8')).meta.version).toBe(
+    1,
+  );
+});
+
+test('stale attachment edits neither drop unrelated filename collisions nor resurrect detached shared blobs', () => {
+  const originalPdf = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: 'a'.repeat(64),
+  };
+  const concurrentPdf = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: 'b'.repeat(64),
+  };
+  const baseSource = {
+    id: 'src-1',
+    title: 'Paper',
+    citekey: 'paper2026',
+    type: 'article' as const,
+    authors: [],
+    tags: [],
+    collectionIds: [],
+    attachments: [originalPdf],
+    highlights: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      meta: {
+        id: 'proj',
+        name: 'Proj',
+        version: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [baseSource],
+    },
+    [
+      { path: 'sources', kind: 'folder', docId: 'sources-root' },
+      {
+        path: originalPdf.path,
+        kind: 'blob',
+        docId: 'z-orig',
+        blobId: originalPdf.sha256,
+      },
+    ],
+  );
+  try {
+    const staleBefore = projectMetadata(doc).project.sources[0];
+    // Concurrent addition with a smaller docId wins 'sources/paper.pdf', suffixing original to '~z-orig'.
+    const sourcesRoot = doc.manifest
+      .roots()
+      .find((node) => node.data.get('name') === 'sources');
+    if (!sourcesRoot) throw new Error('Missing sources root');
+    doc.createManifestEntry(
+      {
+        docId: 'a-concurrent',
+        kind: 'blob',
+        name: 'paper.pdf',
+        blobId: concurrentPdf.sha256,
+      },
+      sourcesRoot.id,
+    );
+    doc.setAttachment('src-1', 'a-concurrent', concurrentPdf);
+
+    // Stale detach of originalPdf must remove ONLY 'z-orig', leaving 'a-concurrent' intact.
+    diffSource(doc, new ManifestEditor(doc), staleBefore, {
+      ...staleBefore,
+      attachments: [],
+    });
+    expect(
+      projectMetadata(doc).project.sources[0].attachments.map((f) => f.sha256),
+    ).toEqual([concurrentPdf.sha256]);
+
+    // Detach concurrentPdf while leaving its blob in manifest (referenced elsewhere), then apply a stale title edit.
+    const withConcurrent = projectMetadata(doc).project.sources[0];
+    doc.setAttachment('src-1', 'a-concurrent');
+    expect(projectMetadata(doc).project.sources[0].attachments).toEqual([]);
+    diffSource(doc, new ManifestEditor(doc), withConcurrent, {
+      ...withConcurrent,
+      title: 'Stale Title Edit',
+    });
+    const afterStaleTitle = projectMetadata(doc).project.sources[0];
+    expect(afterStaleTitle.title).toBe('Stale Title Edit');
+    expect(afterStaleTitle.attachments).toEqual([]);
+  } finally {
+    doc.free();
+  }
+});
+
+test('external sync ingestion rejects duplicate highlight IDs owned by another source', async () => {
+  const pdfPath = join(scratch, 'sync-dup-hl.pdf');
+  await writeFile(pdfPath, '%PDF-1.7\nSync');
+  const first = await manager.addSource({
+    title: 'First',
+    localFilePath: pdfPath,
+  });
+  const second = await manager.addSource({ title: 'Second' });
+  const hl = await manager.addHighlight(first.id, {
+    attachmentSha256: first.attachments[0].sha256,
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    text: 'Quote',
+    color: 'amber',
+  });
+  await enable();
+  await manager.closeProject();
+
+  const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
+  const rawSecond = JSON.parse(await readFile(secondPath, 'utf8'));
+  rawSecond.highlights = [{ ...hl, sourceId: second.id }];
+  await writeFile(secondPath, JSON.stringify(rawSecond, null, 2));
+
+  const reopened = await manager.openProject(root);
+  const firstAfter = reopened.project.sources.find((s) => s.id === first.id);
+  const secondAfter = reopened.project.sources.find((s) => s.id === second.id);
+  expect(firstAfter?.highlights.map((item) => item.id)).toEqual([hl.id]);
+  expect(secondAfter?.highlights).toEqual([]);
+  expect(
+    events.some(
+      (event) =>
+        event.type === 'warning' &&
+        event.warning.reason.includes(`Duplicate highlight ID: ${hl.id}`),
+    ),
+  ).toBe(true);
 });

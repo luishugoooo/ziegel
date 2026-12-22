@@ -150,7 +150,7 @@
       case 'tags':
         return s.tags.join(', ');
       case 'attachment':
-        return s.attachment ? attachmentLabel(s.attachment.kind) : '';
+        return s.attachments[0] ? attachmentLabel(s.attachments[0].kind) : '';
       case 'read':
         return sources.isSourceRead(s) ? 'Read' : 'Unread';
       case 'createdAt':
@@ -467,10 +467,10 @@
                         size="compact"
                         title="Open attachment"
                         aria-label="Open attachment"
-                        disabled={!source.attachment?.path}
+                        disabled={!source.attachments.length}
                         onclick={() => workbench.layout.openTab({ kind: 'reader', sourceId: source.id })}
                       >
-                        {#if source.attachment?.kind === 'snapshot'}<Globe size={12} />{:else}<BookOpen
+                        {#if source.attachments[0]?.kind === 'snapshot'}<Globe size={12} />{:else}<BookOpen
                             size={12}
                           />{/if}
                       </Button>

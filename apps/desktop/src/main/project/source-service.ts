@@ -12,8 +12,8 @@ import {
   firstAuthorKey,
   generateCitekey,
   isSmartCollection,
-  isSourceAuthor,
   isValidSourceHighlight,
+  isValidSourceItem,
   LOCAL_READ_KEY,
   normalizeTitle,
   type ProjectData,
@@ -21,7 +21,6 @@ import {
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
-  sourceTypeLabels,
   WorkMatcherIndex,
 } from '@ziegel/shared';
 import type {
@@ -99,18 +98,6 @@ export function validateSource(project: ProjectData, source: SourceItem) {
   ) {
     throw new Error('Authors, tags, and collections must be arrays.');
   }
-  if (
-    !Object.hasOwn(sourceTypeLabels, source.type) ||
-    ![source.authors, source.editors, source.translators].every(
-      (list) =>
-        list === undefined ||
-        (Array.isArray(list) && list.every(isSourceAuthor)),
-    ) ||
-    extendedTextFields.some(
-      (key) => source[key] !== undefined && typeof source[key] !== 'string',
-    )
-  )
-    throw new Error('Invalid bibliographic metadata.');
   if (source.readBy !== undefined) {
     if (
       !Array.isArray(source.readBy) ||
@@ -123,6 +110,9 @@ export function validateSource(project: ProjectData, source: SourceItem) {
     const normalized = normalizeReadBy(source.readBy);
     if (normalized) source.readBy = normalized;
     else delete source.readBy;
+  }
+  if (!isValidSourceItem(source)) {
+    throw new Error('Invalid bibliographic metadata.');
   }
   for (const id of source.collectionIds)
     findById(project.collections, id, 'Collection');
@@ -347,7 +337,7 @@ export class SourceService {
 
   private editHighlight<T>(
     sourceId: string,
-    edit: (source: SourceItem) => T,
+    edit: (source: SourceItem, project: OpenProject) => T,
   ): Promise<T> {
     return this.commands.run(async () => {
       const project = this.commands.active();
@@ -356,7 +346,7 @@ export class SourceService {
       const source = draft.update(
         findById(project.data.sources, sourceId, 'Source'),
       );
-      const result = edit(source);
+      const result = edit(source, project);
       source.updatedAt = now();
       await this.saveSourceEdit(project, draft, source);
       return structuredClone(result);
@@ -368,18 +358,20 @@ export class SourceService {
     input: HighlightInput,
     restore?: HighlightIdentity,
   ): Promise<SourceHighlight> {
-    return this.editHighlight(sourceId, (source) => {
+    return this.editHighlight(sourceId, (source, project) => {
       if (
         restore &&
         (typeof restore.id !== 'string' ||
           !/^[\w-]+$/.test(restore.id) ||
           !Number.isFinite(Date.parse(restore.createdAt)) ||
-          source.highlights.some(({ id }) => id === restore.id))
+          project.data.sources.some((entry) =>
+            entry.highlights.some(({ id }) => id === restore.id),
+          ))
       ) {
         throw new Error('Could not restore the highlight identity.');
       }
       if (!restore) {
-        if (!source.attachment) {
+        if (!source.attachments.length) {
           throw new Error('Cannot create a highlight without an attachment.');
         }
         if (

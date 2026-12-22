@@ -9,8 +9,12 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, posix } from 'node:path';
-import type { ProjectData } from '@ziegel/shared';
-import { setSourceAttachments, sourceAttachments } from '@ziegel/shared';
+import {
+  isValidSourceItem,
+  type ProjectData,
+  setSourceAttachments,
+  sourceAttachments,
+} from '@ziegel/shared';
 import {
   attachmentKindForPath,
   foldedName,
@@ -33,7 +37,6 @@ import {
   sibling,
   withRecoveredProjectFiles,
 } from '../project-files';
-import { isSyncSource } from './metadata';
 import type {
   DiskSyncStorage,
   ProjectedFile,
@@ -368,7 +371,8 @@ export class ProjectProjector {
           continue;
         }
         try {
-          if (!isSyncSource(source)) throw new Error('Invalid source metadata');
+          if (!isValidSourceItem(source))
+            throw new Error('Invalid source metadata');
           const valid = [];
           for (const file of sourceAttachments(source)) {
             if (syncFileKind(file.path) !== 'blob') continue;

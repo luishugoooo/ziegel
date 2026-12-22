@@ -22,25 +22,27 @@ export function sourceContextActions(
   collectionId?: string,
 ): SourceAction[] {
   const { layout, project, sources } = workbench;
-  const attachment = source.attachment;
+  const attachment = source.attachments[0];
   const actions: SourceAction[] = [
     {
-      label: source.additionalAttachments?.length
-        ? 'Open attachment'
-        : attachment
-          ? `Open ${attachmentLabel(attachment.kind)}`
-          : 'Open attachment',
-      children: source.additionalAttachments?.length
-        ? sourceAttachments(source).map((file) => ({
-            label: attachmentMenuLabel(source, file),
-            action: () =>
-              layout.openTab({
-                kind: 'reader',
-                sourceId: source.id,
-                attachmentSha256: file.sha256,
-              }),
-          }))
-        : undefined,
+      label:
+        source.attachments.length > 1
+          ? 'Open attachment'
+          : attachment
+            ? `Open ${attachmentLabel(attachment.kind)}`
+            : 'Open attachment',
+      children:
+        source.attachments.length > 1
+          ? sourceAttachments(source).map((file) => ({
+              label: attachmentMenuLabel(source, file),
+              action: () =>
+                layout.openTab({
+                  kind: 'reader',
+                  sourceId: source.id,
+                  attachmentSha256: file.sha256,
+                }),
+            }))
+          : undefined,
       disabled: !attachment?.path,
       action: () => layout.openTab({ kind: 'reader', sourceId: source.id }),
     },
@@ -104,7 +106,7 @@ export function startSourceDrag(event: DragEvent, source: SourceItem) {
     event.dataTransfer.effectAllowed = 'copy';
     event.dataTransfer.setData('application/x-ziegel-source', source.id);
   }
-  if (source.attachment?.path) {
+  if (source.attachments[0]?.path) {
     startNativeFileDrag(
       event,
       { kind: 'source', sourceId: source.id },

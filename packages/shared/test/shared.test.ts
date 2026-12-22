@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
+  appendAttachment,
+  assertValidProjectFileData,
   attachmentDisplayName,
   attachmentKindForFilePath,
   attachmentMenuLabel,
@@ -15,11 +17,18 @@ import {
   generateCitekey,
   isFreehandHighlight,
   isValidHighlightAnchor,
+  isValidProjectData,
   isValidSourceAttachment,
   isValidSourceHighlight,
+  isValidSourceItem,
   noteFromSourceMarkdown,
+  PROJECT_FORMAT_VERSION,
   parseBibtex,
+  parseSourceAuthor,
   parseZiegelUrl,
+  promoteAttachment,
+  removeAttachment,
+  renameAttachment,
   resolveArxiv,
   resolveDoi,
   resolveIdentifierOrUrl,
@@ -29,6 +38,8 @@ import {
   type SourceItem,
   sanitizeCitekey,
   storedAttachmentKindForPath,
+  stripUndefined,
+  UnsupportedProjectVersionError,
 } from '../src/index.js';
 import { mockHttp } from './fixtures';
 
@@ -44,7 +55,7 @@ const source: SourceItem = {
   venue: 'NeurIPS',
   tags: [],
   collectionIds: [],
-  attachment: { kind: 'pdf', path: 'sources/paper.pdf', sha256: sha },
+  attachments: [{ kind: 'pdf', path: 'sources/paper.pdf', sha256: sha }],
   highlights: [],
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -263,7 +274,7 @@ test('validates PDF highlight continuations in increasing page order', () => {
 });
 
 test('primary labels show custom names but never fall back to filenames', () => {
-  const primary = source.attachment;
+  const primary = source.attachments[0];
   if (!primary) throw new Error('Missing fixture attachment');
   for (const name of [undefined, '   ']) {
     const file = { ...primary, name };
@@ -699,4 +710,236 @@ test('URL lookup uses an arXiv identifier declared on a different site', async (
     source: { title: 'arXiv title', arxivId: '1706.03762' },
     pdfUrl: 'https://arxiv.org/pdf/1706.03762.pdf',
   });
+});
+
+test('appendAttachment promotes non-snapshot files on snapshot-only sources and centralizes mutations', () => {
+  const snap1 = {
+    kind: 'snapshot' as const,
+    path: 'sources/page.html',
+    sha256: '1'.repeat(64),
+  };
+  const snap2 = {
+    kind: 'snapshot' as const,
+    path: 'sources/page-2.html',
+    sha256: '2'.repeat(64),
+  };
+  const pdf = {
+    kind: 'pdf' as const,
+    path: 'sources/paper.pdf',
+    sha256: '3'.repeat(64),
+  };
+  const epub = {
+    kind: 'epub' as const,
+    path: 'sources/book.epub',
+    sha256: '4'.repeat(64),
+  };
+  const item: Pick<SourceItem, 'attachments'> = { attachments: [] };
+  expect(appendAttachment(item, snap1)).toBe(true);
+  expect(appendAttachment(item, snap1)).toBe(false);
+  expect(appendAttachment(item, snap2)).toBe(true);
+  expect(item.attachments).toEqual([snap1, snap2]);
+
+  // Adding a PDF to a snapshot-only source promotes it to primary.
+  expect(appendAttachment(item, pdf)).toBe(true);
+  expect(item.attachments).toEqual([pdf, snap1, snap2]);
+
+  // Adding another non-snapshot after one already exists appends it.
+  expect(appendAttachment(item, epub)).toBe(true);
+  expect(item.attachments).toEqual([pdf, snap1, snap2, epub]);
+
+  // Explicit promotion, rename, and removal work cleanly.
+  promoteAttachment(item, snap1.sha256);
+  expect(item.attachments[0]).toEqual(snap1);
+  // Source is no longer snapshot-only, so a new PDF does not override an explicit snapshot primary.
+  const pdf2 = {
+    kind: 'pdf' as const,
+    path: 'sources/paper-2.pdf',
+    sha256: '5'.repeat(64),
+  };
+  expect(appendAttachment(item, pdf2)).toBe(true);
+  expect(item.attachments[0]).toEqual(snap1);
+
+  renameAttachment(item, pdf.sha256, '  Main PDF  ');
+  expect(item.attachments.find((f) => f.sha256 === pdf.sha256)?.name).toBe(
+    'Main PDF',
+  );
+  removeAttachment(item, snap1.sha256);
+  expect(item.attachments[0]?.sha256).toBe(pdf.sha256);
+});
+
+test('canonical project and source schema rejects legacy formats and strips nested undefined', () => {
+  expect(PROJECT_FORMAT_VERSION).toBe(2);
+  expect(parseSourceAuthor({ literal: 'Legacy Org' })).toBeUndefined();
+  expect(parseSourceAuthor({ last: 'Taylor', first: 'Ada' })).toBeUndefined();
+  expect(parseSourceAuthor('Taylor, Ada')).toEqual({
+    kind: 'person',
+    last: 'Taylor',
+    first: 'Ada',
+  });
+
+  expect(
+    stripUndefined({
+      a: 1,
+      b: undefined,
+      c: null,
+      nested: [{ kind: 'person', last: 'Simpson', first: undefined }],
+      sparse: Array(1),
+    }) as unknown,
+  ).toEqual({
+    a: 1,
+    c: null,
+    nested: [{ kind: 'person', last: 'Simpson' }],
+    sparse: [],
+  });
+
+  expect(isValidSourceItem(source)).toBe(true);
+  expect(isValidSourceItem({ ...source, authors: Array(1) })).toBe(false);
+  expect(
+    isValidSourceItem({
+      ...source,
+      highlights: [
+        {
+          id: 'hl-wide',
+          sourceId: source.id,
+          attachmentSha256: source.attachments[0].sha256,
+          anchor: {
+            kind: 'pdf',
+            page: 1,
+            rects: [],
+            strokes: [{ width: 0.25, points: [{ x: 0.1, y: 0.1 }] }],
+          },
+          text: '',
+          color: 'amber',
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ],
+    }),
+  ).toBe(false);
+  expect(
+    isValidSourceItem({
+      ...source,
+      highlights: [
+        {
+          id: 'hl-blank-author',
+          sourceId: source.id,
+          attachmentSha256: source.attachments[0].sha256,
+          anchor: {
+            kind: 'pdf',
+            page: 1,
+            rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+          },
+          text: 'Quote',
+          color: 'amber',
+          author: { id: '  ', name: 'Ada' },
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ],
+    }),
+  ).toBe(false);
+  expect(
+    isValidProjectData({
+      meta: {
+        id: 'proj-1',
+        name: 'Study',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        version: PROJECT_FORMAT_VERSION,
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [
+        { ...source, id: 'foo' },
+        { ...source, id: 'FOO' },
+      ],
+    }),
+  ).toBe(false);
+  const sharedHl = {
+    id: 'dup-hl',
+    sourceId: 'src-a',
+    attachmentSha256: source.attachments[0].sha256,
+    anchor: {
+      kind: 'pdf' as const,
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    text: 'Quote',
+    color: 'amber' as const,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  expect(
+    isValidProjectData({
+      meta: {
+        id: 'proj-1',
+        name: 'Study',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        version: PROJECT_FORMAT_VERSION,
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [
+        { ...source, id: 'src-a', highlights: [sharedHl] },
+        {
+          ...source,
+          id: 'src-b',
+          highlights: [{ ...sharedHl, sourceId: 'src-b' }],
+        },
+      ],
+    }),
+  ).toBe(false);
+  expect(
+    isValidSourceItem({ ...source, attachment: source.attachments[0] }),
+  ).toBe(false);
+  expect(isValidSourceItem({ ...source, attachmentDocId: 'legacy' })).toBe(
+    false,
+  );
+  expect(
+    isValidSourceItem({
+      ...source,
+      attachments: [source.attachments[0], source.attachments[0]],
+    }),
+  ).toBe(false);
+  expect(
+    isValidSourceItem({
+      ...source,
+      attachments: [
+        source.attachments[0],
+        { ...source.attachments[0], sha256: 'b'.repeat(64) },
+      ],
+    }),
+  ).toBe(false);
+  expect(isValidSourceItem({ ...source, authors: [{ last: 'Legacy' }] })).toBe(
+    false,
+  );
+
+  const validProject = {
+    meta: {
+      id: 'proj-1',
+      name: 'Study',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      version: PROJECT_FORMAT_VERSION,
+    },
+    collections: [],
+    noteCollections: [],
+    noteCollectionIds: {},
+  };
+  expect(assertValidProjectFileData(validProject)).toEqual(validProject);
+  expect(() =>
+    assertValidProjectFileData({
+      ...validProject,
+      meta: { ...validProject.meta, version: 1 },
+    }),
+  ).toThrow(UnsupportedProjectVersionError);
+  expect(() =>
+    assertValidProjectFileData({
+      ...validProject,
+      meta: { ...validProject.meta, version: 999 },
+    }),
+  ).toThrow(UnsupportedProjectVersionError);
 });

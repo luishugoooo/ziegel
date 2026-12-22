@@ -445,7 +445,7 @@ describe('EmbeddingIndexService', () => {
     const sourceA = makeSource('s-a', {
       title: 'Arctic Ice Sheet Study',
       abstract: 'Climate warming accelerates glacier retreat.',
-      attachment: { kind: 'pdf', path: 'sources/ice.pdf', sha256: sha },
+      attachments: [{ kind: 'pdf', path: 'sources/ice.pdf', sha256: sha }],
     });
 
     const projects = new FakeProjectManager();
@@ -493,7 +493,7 @@ describe('EmbeddingIndexService', () => {
       const sourceB = makeSource('s-b-copied', {
         title: sourceA.title,
         abstract: sourceA.abstract,
-        attachment: sourceA.attachment,
+        attachments: sourceA.attachments,
       });
       projects.emitOpen('proj-b', projectB, [sourceB]);
       await service.whenIdle();
@@ -579,7 +579,7 @@ describe('EmbeddingIndexService', () => {
       const s1 = makeSource('s1', {
         title: 'Enzyme Dynamics',
         abstract: 'Enzyme catalysis study.',
-        attachment: { kind: 'pdf', path: 'sources/enzyme.pdf', sha256: sha },
+        attachments: [{ kind: 'pdf', path: 'sources/enzyme.pdf', sha256: sha }],
       });
       projects.emitOpen('proj-a', projectA, [s1]);
       await service.whenIdle();
@@ -712,7 +712,7 @@ describe('EmbeddingIndexService', () => {
     const s2 = makeSource('s2', {
       title: 'Multi-Batch Source',
       abstract: 'Neural transformer overview.',
-      attachment: { kind: 'pdf', path: 'sources/multi.pdf', sha256: sha },
+      attachments: [{ kind: 'pdf', path: 'sources/multi.pdf', sha256: sha }],
     });
 
     let blockBatchOnce = false;
@@ -1078,20 +1078,24 @@ describe('EmbeddingIndexService', () => {
       const s1 = makeSource('src-transformers', {
         title: 'Sequence Modeling Without Recurrence',
         abstract: 'Neural sequence transduction using self-attention layers.',
-        attachment: {
-          kind: 'pdf',
-          path: 'sources/transformers.pdf',
-          sha256: sha1,
-        },
+        attachments: [
+          {
+            kind: 'pdf',
+            path: 'sources/transformers.pdf',
+            sha256: sha1,
+          },
+        ],
       });
       const s2 = makeSource('src-glaciers', {
         title: 'Mountain Ice Retreat',
         abstract: 'Long-term mass balance of high-altitude ice fields.',
-        attachment: {
-          kind: 'pdf',
-          path: 'sources/glaciers.pdf',
-          sha256: sha2,
-        },
+        attachments: [
+          {
+            kind: 'pdf',
+            path: 'sources/glaciers.pdf',
+            sha256: sha2,
+          },
+        ],
       });
 
       const runtime = new LlamaEmbeddingsRuntime({

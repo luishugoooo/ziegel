@@ -103,7 +103,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
     publisher: 'Ziegel Press',
     year: '2025',
     isbn: '9780306406157',
-    attachment: { kind: 'epub' },
+    attachments: [{ kind: 'epub' }],
   });
 
   // Nosco indexing must skip non-PDF attachments cleanly.
@@ -115,20 +115,20 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   const manifest = await manager.getReaderManifest(source.id);
   expect(manifest).toMatchObject({
     kind: 'epub',
-    attachmentSha256: source.attachment?.sha256,
+    attachmentSha256: source.attachments[0]?.sha256,
     sectionCount: 2,
   });
   const ch2 = await manager.readReaderSection(
     source.id,
     1,
-    source.attachment?.sha256,
+    source.attachments[0]?.sha256,
   );
   expect(ch2?.html).toContain('Later context');
   expect(ch2?.html).not.toContain('<script');
   const hits = await manager.searchReaderDocument(
     source.id,
     'shared exact phrase',
-    source.attachment?.sha256,
+    source.attachments[0]?.sha256,
   );
   expect(hits).toHaveLength(2);
   expect(hits[1].sectionIndex).toBe(1);
@@ -137,7 +137,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   const start = ch2?.canonicalText.indexOf('shared exact phrase') ?? -1;
   expect(start).toBeGreaterThan(-1);
   const hl = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'epub',
       sectionIndex: 1,
@@ -165,13 +165,14 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
 
   // Round-trip through sync-core MetaCrdtDoc projection preserves EPUB attachment + highlight.
   const active = await manager.getActiveProject();
-  if (!active || !source.attachment) throw new Error('Expected active project');
+  const primary = source.attachments[0];
+  if (!active || !primary) throw new Error('Expected active project');
   const meta = MetaCrdtDoc.bootstrap(active.project, [
     {
-      path: source.attachment.path,
+      path: primary.path,
       docId: 'doc-epub-1',
       kind: 'blob',
-      blobId: source.attachment.sha256,
+      blobId: primary.sha256,
       sizeBytes: 1024,
     },
   ]);
@@ -179,7 +180,7 @@ test('imports EPUB with OPF metadata, highlights chapter 2, keeps notes empty, a
   expect(projected.warnings).toEqual([]);
   expect(projected.project.sources[0]).toMatchObject({
     id: source.id,
-    attachment: source.attachment,
+    attachments: [primary],
     highlights: [hl],
   });
 });
@@ -247,7 +248,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
       ok: true,
       status: 'upgraded',
       attachedKind: 'snapshot',
-      source: { id: first.source.id, attachment: { kind: 'snapshot' } },
+      source: { id: first.source.id, attachments: [{ kind: 'snapshot' }] },
     });
     expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 
@@ -255,7 +256,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
     const section = await manager.readReaderSection(
       first.source.id,
       0,
-      second.source.attachment.sha256,
+      second.source.attachments[0].sha256,
     );
     expect(section?.html).not.toContain('<script');
     const quote = 'repeated inline quote';
@@ -265,7 +266,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
     expect(secondIdx).toBeGreaterThan(firstIdx);
 
     const hl = await manager.addHighlight(first.source.id, {
-      attachmentSha256: second.source.attachment.sha256,
+      attachmentSha256: second.source.attachments[0].sha256,
       anchor: {
         kind: 'snapshot',
         sectionIndex: 0,
@@ -294,7 +295,7 @@ test('connector failed-PDF fallback attaches webpage snapshot to the same source
     expect(hl.section).toBe('Details');
     expect(hl.annotation).toBe('Second occurrence annotation');
     const diskHtml = await readFile(
-      join(root, second.source.attachment.path),
+      join(root, second.source.attachments[0].path),
       'utf8',
     );
     expect(diskHtml).not.toContain('<script');
@@ -317,8 +318,8 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
   const imported = await manager.importAttachmentFromPath(htmlFile);
   if (imported.status !== 'imported') throw new Error('Expected import');
   const sourceA = imported.source;
-  const originalPath = sourceA.attachment?.path;
-  const originalHash = sourceA.attachment?.sha256;
+  const originalPath = sourceA.attachments[0]?.path;
+  const originalHash = sourceA.attachments[0]?.sha256;
   expect(originalPath).toBeTruthy();
   expect(originalHash).toBeTruthy();
 
@@ -367,9 +368,9 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
   });
   expect(copyRes.copied).toHaveLength(1);
   const copied = copyRes.copied[0];
-  expect(copied.attachment?.sha256).toBe(originalHash);
+  expect(copied.attachments[0]?.sha256).toBe(originalHash);
   expect(copied.highlights[0]?.attachmentSha256).toBe(
-    copied.attachment?.sha256,
+    copied.attachments[0]?.sha256,
   );
 
   // #3: Rename sourceA's citekey and delete its file on disk (un-materialized sync blob), then attach to a new source with the old citekey.
@@ -385,7 +386,7 @@ test('external snapshot opens sanitized copy, path allocator avoids un-materiali
   const secondHtml = join(scratch, 'second.html');
   await writeFile(secondHtml, '<html><body><p>Second doc</p></body></html>');
   const attachedB = await manager.attachFile(sourceB.id, secondHtml);
-  expect(attachedB.attachment?.path).not.toBe(originalPath);
+  expect(attachedB.attachments[0]?.path).not.toBe(originalPath);
 });
 
 test('multiple files retain distinct locations through promotion, copying, detach and reattach', async () => {
@@ -406,14 +407,13 @@ test('multiple files retain distinct locations through promotion, copying, detac
   await writeFile(invalid, 'invalid');
   await expect(manager.attachFiles(id, [appendix, invalid])).rejects.toThrow();
   expect(
-    (await manager.getActiveProject())?.project.sources[0]
-      .additionalAttachments,
-  ).toBeUndefined();
+    (await manager.getActiveProject())?.project.sources[0].attachments,
+  ).toHaveLength(1);
   await manager.attachFiles(id, [appendix, epub]);
   const all = await manager.attachFile(id, appendix);
-  expect(all.attachment).toEqual(source.attachment);
-  expect(all.additionalAttachments).toHaveLength(2);
-  const [extra, book] = all.additionalAttachments ?? [];
+  expect(all.attachments[0]).toEqual(source.attachments[0]);
+  expect(all.attachments).toHaveLength(3);
+  const [, extra, book] = all.attachments;
   expect((await manager.getReaderManifest(id, book.sha256))?.kind).toBe('epub');
   expect(await manager.readPdf(id, book.sha256)).toBeNull();
   expect(await manager.readPdf(id, extra.sha256)).toEqual(
@@ -433,7 +433,10 @@ test('multiple files retain distinct locations through promotion, copying, detac
   await manager.changeAttachment(id, extra.sha256, 'primary');
   await manager.closeProject();
   const reopened = (await manager.openProject(root)).project.sources[0];
-  expect(reopened.attachment).toMatchObject({ ...extra, name: 'Appendix A' });
+  expect(reopened.attachments[0]).toMatchObject({
+    ...extra,
+    name: 'Appendix A',
+  });
   expect(reopened.highlights).toEqual([highlight]);
   expect(reopened.citekey).toBe(source.citekey);
   const destination = join(scratch, 'second-project');
@@ -445,17 +448,16 @@ test('multiple files retain distinct locations through promotion, copying, detac
     sourceIds: [id],
     includeHighlights: true,
   });
-  expect(copy.additionalAttachments).toHaveLength(2);
-  expect(copy.attachment?.sha256).toBe(extra.sha256);
+  expect(copy.attachments).toHaveLength(3);
+  expect(copy.attachments[0]?.sha256).toBe(extra.sha256);
   expect(copy.highlights[0].attachmentSha256).toBe(extra.sha256);
   await manager.deleteSource(copy.id);
-  for (const file of [copy.attachment, ...(copy.additionalAttachments ?? [])]) {
-    if (file)
-      expect(await Bun.file(join(destination, file.path)).exists()).toBe(false);
+  for (const file of copy.attachments) {
+    expect(await Bun.file(join(destination, file.path)).exists()).toBe(false);
   }
   await manager.openProject(root);
   const remaining = await manager.detachAttachment(id, extra.sha256);
-  expect(remaining.attachment).toEqual(source.attachment);
+  expect(remaining.attachments[0]).toEqual(source.attachments[0]);
   expect(remaining.highlights).toEqual([highlight]);
   expect(await manager.readPdf(id, extra.sha256)).toBeNull();
   await expect(

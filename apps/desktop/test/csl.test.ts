@@ -17,6 +17,7 @@ const book: SourceItem = {
   year: '2023',
   tags: [],
   collectionIds: [],
+  attachments: [],
   createdAt: '',
   updatedAt: '',
   highlights: [],

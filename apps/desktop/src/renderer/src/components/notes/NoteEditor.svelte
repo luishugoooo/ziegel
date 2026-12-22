@@ -2,7 +2,7 @@
   import { copyHighlight } from '../../lib/copy-highlight';
   import { formatShortcut, savedEditorSelection, trackEditorPosition } from '@ziegel/editor/core';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
-  import { attachmentView, sourceAttachments, type SourceItem } from '@ziegel/shared';
+  import { sourceAttachments, type SourceItem } from '@ziegel/shared';
   import { AtSign, Highlighter, History, NotebookText } from 'lucide-svelte';
   import 'katex/dist/katex.min.css';
   import { tick, untrack } from 'svelte';
@@ -172,7 +172,7 @@
     for (const source of sources) for (const file of sourceAttachments(source)) {
       if (file.kind !== 'pdf') continue;
       const sha = file.sha256;
-      const embedded = workbench.semantic.pageLabels(attachmentView(source,sha));
+      const embedded = workbench.semantic.pageLabels(source, sha);
       if (embedded) labels.set(sha, embedded);
     }
     const previous = pageLabelCache.current;

@@ -383,7 +383,7 @@
       const source = snapshot?.project.sources.find(
         ({ id }) => id === hit.sourceId,
       );
-      if (source?.attachment?.path)
+      if (source?.attachments.length)
         workbench.jumpToLocation(
           source.id,
           {

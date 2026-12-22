@@ -26,6 +26,7 @@ export function source(
     authors: [],
     tags: [],
     collectionIds: [],
+    attachments: [],
     highlights: [],
     createdAt: '',
     updatedAt: '',

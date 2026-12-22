@@ -116,7 +116,7 @@ test('local PDF, collection, annotation and note survive restart and a failed at
   );
   expect(note?.text.toString()).toContain('# Reader notes');
   expect(note?.text.toString()).toContain(`[@${saved.citekey}]`);
-  expect(restored.projection?.project.sources[0].attachment?.sha256).toBe(
+  expect(restored.projection?.project.sources[0].attachments[0]?.sha256).toBe(
     file.hash,
   );
   expect(restored.projection?.project.sources[0].collectionIds).toEqual([]);
@@ -147,11 +147,13 @@ test('desktop snapshots, offline outbox replay, reconnect, acknowledgements and 
       ...project,
       sources: [
         source('a', {
-          attachment: {
-            kind: 'pdf',
-            path: 'sources/paper.pdf',
-            sha256: file.hash,
-          },
+          attachments: [
+            {
+              kind: 'pdf',
+              path: 'sources/paper.pdf',
+              sha256: file.hash,
+            },
+          ],
         }),
       ],
     },
@@ -377,14 +379,14 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
       sources: [
         source('a', {
           collectionIds: ['child'],
-          additionalAttachments: [
+          attachments: [
+            {
+              kind: 'pdf',
+              path: 'sources/paper.pdf',
+              sha256: file.hash,
+            },
             { kind: 'pdf', path: 'sources/supplement.pdf', sha256: supplement },
           ],
-          attachment: {
-            kind: 'pdf',
-            path: 'sources/paper.pdf',
-            sha256: file.hash,
-          },
         }),
       ],
     },
@@ -429,8 +431,8 @@ test('metadata edits preserve the primary PDF and overlapping pins retain all PD
   await until(() => !replica.saving);
   const updated = replica.projection?.project.sources[0];
   expect(updated?.title).toBe('Edited');
-  expect(updated?.attachment?.sha256).toBe(file.hash);
-  expect(updated?.additionalAttachments?.[0].sha256).toBe(supplement);
+  expect(updated?.attachments[0]?.sha256).toBe(file.hash);
+  expect(updated?.attachments[1]?.sha256).toBe(supplement);
   expect(updated?.highlights[0].attachmentSha256).toBe(supplement);
   replica.togglePin('collection:topic');
   await until(() => !!replica.pinError);
@@ -647,3 +649,43 @@ test('rejected sync frames preserve queued edits, the active note and manifest',
   text.free();
   desktop.free();
 }, 30000);
+
+test('mobile rejects missing schema on open and fences invalid remote project versions', async () => {
+  const { device } = memory();
+  const broken = new Project(ref, null, device);
+  const doc = MetaCrdtDoc.bootstrap(project, []);
+  doc.meta.delete('appSchemaVersion');
+  await broken.storage.saveDocument(ref.id, doc.docId, {
+    seq: 0,
+    snapshot: doc.exportSnapshot(),
+  });
+  await expect(broken.open()).rejects.toThrow('Unsupported app schema');
+  broken.close();
+  doc.free();
+
+  const remoteMemory = memory();
+  const synced = new Project(ref, session, remoteMemory.device);
+  const valid = MetaCrdtDoc.bootstrap(project, []);
+  await synced.storage.saveDocument(ref.id, valid.docId, {
+    seq: 1,
+    snapshot: valid.exportSnapshot(),
+  });
+  await synced.open();
+  expect(synced.writable).toBe(true);
+  const client = (
+    synced as unknown as {
+      client?: {
+        options: { onDocument?: (id: string, snapshot: Uint8Array) => void };
+      };
+    }
+  ).client;
+  valid.setProjectMeta({ version: 3 });
+  client?.options.onDocument?.(valid.docId, valid.exportSnapshot());
+  expect(synced.projection).toBeUndefined();
+  expect(synced.writable).toBe(false);
+  expect(synced.state.status).toBe('fenced-update-required');
+  expect(() => synced.collection('Should fail')).toThrow('read only');
+  expect(synced.saving).toBe(false);
+  synced.close();
+  valid.free();
+});

@@ -109,7 +109,7 @@
       <button type="button" class="block w-full truncate text-left" title={citing.source.title} onclick={() => openSource(citing.source)}>{citing.source.title}</button>
       <p class="truncate text-2xs text-muted-foreground">{paperDetails(citing.source)}</p>
       {#each [...citing.pages].sort((a, b) => a - b) as page}
-        <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachment?.pageLabels)}</button>
+        <button type="button" class="mr-1 text-2xs text-ziegel-link hover:underline" onclick={() => openSource(citing.source, page)}>p. {pdfPageLabel(page, citing.source.attachments[0]?.pageLabels)}</button>
       {/each}
     </div>
   {:else}

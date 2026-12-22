@@ -100,7 +100,7 @@ test('highlight lifecycle never writes Markdown, including on delete and restore
     title: 'Ziegel Study',
     localFilePath,
   });
-  const sha = source.attachment?.sha256 ?? '';
+  const sha = source.attachments[0]?.sha256 ?? '';
   const relative = `notes/${source.citekey}.md`;
   expect((await manager.getActiveProject())?.notes).toEqual([]);
   const highlight = await manager.addHighlight(source.id, {
@@ -176,7 +176,7 @@ test('reusing a deleted note path does not redirect an annotation link', async (
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ title: 'Study', localFilePath });
   const highlight = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 1,
@@ -215,7 +215,7 @@ test('copying a source remaps highlights without bringing notes along', async ()
     localFilePath,
   });
   const highlight = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 1,
@@ -244,11 +244,11 @@ test('copying a source remaps highlights without bringing notes along', async ()
 });
 
 function addComment(
-  source: { id: string; attachment?: { sha256: string } },
+  source: { id: string; attachments: { sha256: string }[] },
   annotation: string,
 ) {
   return manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 1,
@@ -349,7 +349,7 @@ test('freehand highlights with and without comments stay on the source', async (
     title: 'Sketch Study',
     localFilePath,
   });
-  const sha = source.attachment?.sha256 ?? '';
+  const sha = source.attachments[0]?.sha256 ?? '';
   const strokes = [
     {
       points: [
@@ -806,9 +806,9 @@ test('a note named after a source is independent of its metadata and attachment'
   await manager.deleteSource(source.id);
   expect(await manager.readNote(path)).toBe(content);
   expect(noteEvents).toHaveLength(before);
-  await expect(stat(join(root, source.attachment?.path ?? ''))).rejects.toThrow(
-    'ENOENT',
-  );
+  await expect(
+    stat(join(root, source.attachments[0]?.path ?? '')),
+  ).rejects.toThrow('ENOENT');
   expect(await manager.listNotes()).toMatchObject([
     { path, collectionIds: [] },
   ]);
@@ -955,7 +955,7 @@ test('resolves attached files and rejects missing attachments and unsafe paths',
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.addSource({ title: 'Attached', localFilePath });
   const unattached = await manager.addSource({ title: 'Unattached' });
-  const absolute = join(root, source.attachment?.path ?? '');
+  const absolute = join(root, source.attachments[0]?.path ?? '');
   expect(await manager.resolveAttachmentPath(source.id)).toBe(absolute);
   await expect(manager.resolveAttachmentPath(unattached.id)).rejects.toThrow(
     'No file attached',
@@ -973,16 +973,17 @@ test('resolves attached files and rejects missing attachments and unsafe paths',
     join(root, '.ziegel', 'sources', `${source.id}.json`),
     JSON.stringify({
       ...source,
-      attachment: {
-        kind: 'pdf',
-        path: 'sources/../../original.pdf',
-        sha256: source.attachment?.sha256 ?? 'a'.repeat(64),
-      },
+      attachments: [
+        {
+          kind: 'pdf',
+          path: 'sources/../../original.pdf',
+          sha256: source.attachments[0]?.sha256 ?? 'a'.repeat(64),
+        },
+      ],
     }),
   );
-  await manager.openProject(root);
-  await expect(manager.resolveAttachmentPath(source.id)).rejects.toThrow(
-    'Invalid project path',
+  await expect(manager.openProject(root)).rejects.toThrow(
+    'Invalid source metadata',
   );
 });
 
@@ -1369,20 +1370,22 @@ test('sources.merge preserves highlights on a different attachment, rewrites lin
       page: 1,
       rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
     },
-    attachmentSha256: sourceB.attachment?.sha256 ?? '',
+    attachmentSha256: sourceB.attachments[0]?.sha256 ?? '',
     text: 'Edition B quote',
     color: 'amber',
   });
 
   const merged = await manager.mergeSources(sourceA.id, sourceB.id);
-  expect(merged.attachment).toEqual(sourceA.attachment);
-  expect(merged.additionalAttachments).toEqual([sourceB.attachment]);
+  expect(merged.attachments).toEqual([
+    sourceA.attachments[0],
+    sourceB.attachments[0],
+  ]);
   expect(merged.highlights[0].attachmentSha256).toBe(
-    sourceB.attachment?.sha256,
+    sourceB.attachments[0]?.sha256,
   );
-  expect(await manager.readPdf(merged.id, sourceB.attachment?.sha256)).toEqual(
-    new Uint8Array(await readFile(pdfB)),
-  );
+  expect(
+    await manager.readPdf(merged.id, sourceB.attachments[0]?.sha256),
+  ).toEqual(new Uint8Array(await readFile(pdfB)));
 
   // SHA-identical duplicate with unrelated metadata is detected by findDuplicates.
   const sourceA2 = await manager.addSource({
@@ -1571,4 +1574,165 @@ test('editing a citekey rewrites note, Typst and source comments together', asyn
       (s) => s.id === owner.id,
     )?.highlights[0].annotation,
   ).toBe(expected);
+});
+
+test('rejects unsupported project versions and legacy source files on open', async () => {
+  await manager.createProject(root, 'Research');
+  await manager.closeProject();
+  const projectFilePath = join(root, '.ziegel', 'project.json');
+  const projectJson = JSON.parse(await readFile(projectFilePath, 'utf8'));
+  expect(projectJson.meta.version).toBe(2);
+
+  for (const version of [1, 999]) {
+    await writeFile(
+      projectFilePath,
+      JSON.stringify({
+        ...projectJson,
+        meta: { ...projectJson.meta, version },
+      }),
+    );
+    await expect(manager.openProject(root)).rejects.toThrow(
+      `Unsupported project format version ${version}`,
+    );
+  }
+
+  await writeFile(projectFilePath, JSON.stringify(projectJson));
+  await writeFile(
+    join(root, '.ziegel', 'sources', 'legacy.json'),
+    JSON.stringify({
+      id: 'legacy',
+      citekey: 'legacy2026',
+      type: 'article',
+      title: 'Legacy Author',
+      authors: [{ last: 'Taylor' }],
+      tags: [],
+      collectionIds: [],
+      attachments: [],
+      highlights: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }),
+  );
+  await expect(manager.openProject(root)).rejects.toThrow(
+    'Invalid source metadata: legacy.json',
+  );
+});
+
+test('adding a PDF or EPUB to a snapshot-only source promotes it to primary', async () => {
+  await manager.createProject(root, 'Research');
+  const snapPath = join(scratch, 'article.html');
+  const pdfPath = join(scratch, 'paper.pdf');
+  const secondPdfPath = join(scratch, 'appendix.pdf');
+  await writeFile(
+    snapPath,
+    '<!doctype html><title>Web Article</title><p>Body</p>',
+  );
+  await writeFile(pdfPath, '%PDF-1.7\nPaper body');
+  await writeFile(secondPdfPath, '%PDF-1.7\nAppendix body');
+
+  const created = await manager.addSource({
+    title: 'Web Article',
+    localFilePath: snapPath,
+  });
+  expect(created.attachments.map((file) => file.kind)).toEqual(['snapshot']);
+
+  const promoted = await manager.attachFile(created.id, pdfPath);
+  expect(promoted.attachments.map((file) => file.kind)).toEqual([
+    'pdf',
+    'snapshot',
+  ]);
+
+  const withAppendix = await manager.attachFile(created.id, secondPdfPath);
+  expect(withAppendix.attachments.map((file) => file.kind)).toEqual([
+    'pdf',
+    'snapshot',
+    'pdf',
+  ]);
+  expect(withAppendix.attachments[0]?.sha256).toBe(
+    promoted.attachments[0]?.sha256,
+  );
+});
+
+test('copySourcesFromProject rejects unavailable attachments instead of silently skipping them', async () => {
+  const project = await manager.createProject(root, 'Origin');
+  const pdfPath = join(scratch, 'missing-later.pdf');
+  await writeFile(pdfPath, '%PDF-1.7\nBody');
+  const source = await manager.addSource({
+    title: 'Paper',
+    localFilePath: pdfPath,
+  });
+  await rm(join(root, source.attachments[0].path));
+  await manager.createProject(join(scratch, 'dest-copy'), 'Dest');
+  await expect(
+    manager.copySourcesFromProject({
+      fromProjectId: project.project.meta.id,
+      sourceIds: [source.id],
+      includeHighlights: true,
+    }),
+  ).rejects.toThrow('Source attachment is not downloaded locally');
+});
+
+test('addHighlight restore rejects highlight IDs already owned by another source', async () => {
+  await manager.createProject(root, 'Research');
+  const pdfPath = join(scratch, 'restore-hl.pdf');
+  await writeFile(pdfPath, '%PDF-1.7\nRestore');
+  const first = await manager.addSource({
+    title: 'First',
+    localFilePath: pdfPath,
+  });
+  const second = await manager.addSource({
+    title: 'Second',
+    localFilePath: pdfPath,
+  });
+  const hl = await manager.addHighlight(first.id, {
+    attachmentSha256: first.attachments[0].sha256,
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    text: 'Quote',
+    color: 'amber',
+  });
+  await expect(
+    manager.addHighlight(
+      second.id,
+      {
+        attachmentSha256: second.attachments[0].sha256,
+        anchor: hl.anchor,
+        text: hl.text,
+        color: hl.color,
+      },
+      { id: hl.id, createdAt: hl.createdAt },
+    ),
+  ).rejects.toThrow('Could not restore the highlight identity.');
+});
+
+test('openProject rejects duplicate highlight IDs across sources', async () => {
+  await manager.createProject(root, 'Research');
+  const pdfPath = join(scratch, 'dup-hl.pdf');
+  await writeFile(pdfPath, '%PDF-1.7\nDup');
+  const first = await manager.addSource({
+    title: 'First',
+    localFilePath: pdfPath,
+  });
+  const second = await manager.addSource({ title: 'Second' });
+  const hl = await manager.addHighlight(first.id, {
+    attachmentSha256: first.attachments[0].sha256,
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.05 }],
+    },
+    text: 'Quote',
+    color: 'amber',
+  });
+  await manager.closeProject();
+  const secondPath = join(root, `.ziegel/sources/${second.id}.json`);
+  const rawSecond = JSON.parse(await readFile(secondPath, 'utf8'));
+  rawSecond.highlights = [{ ...hl, sourceId: second.id }];
+  await writeFile(secondPath, JSON.stringify(rawSecond, null, 2));
+  await expect(manager.openProject(root)).rejects.toThrow(
+    `Duplicate highlight ID: ${hl.id}`,
+  );
 });

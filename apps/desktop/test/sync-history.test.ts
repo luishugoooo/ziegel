@@ -267,7 +267,7 @@ describe('per-file edit history & restore (desktop main)', () => {
         year: '1989',
       });
       const highlight = await manager.addHighlight(source.id, {
-        attachmentSha256: source.attachment?.sha256 ?? '',
+        attachmentSha256: source.attachments[0]?.sha256 ?? '',
         anchor: {
           kind: 'pdf',
           page: 1,

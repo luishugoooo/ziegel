@@ -45,7 +45,7 @@ test('persists highlight author attribution and preserves it across highlight up
   await writeFile(localFilePath, '%PDF-1.7\n');
   const source = await manager.attachFile(record.id, localFilePath);
   const highlight = await manager.addHighlight(source.id, {
-    attachmentSha256: source.attachment?.sha256 ?? '',
+    attachmentSha256: source.attachments[0]?.sha256 ?? '',
     anchor: {
       kind: 'pdf',
       page: 1,
@@ -70,7 +70,7 @@ test('persists highlight author attribution and preserves it across highlight up
     name: 'Ada Lovelace',
   });
   const detached = await manager.detachAttachment(source.id);
-  expect(detached.attachment).toBeUndefined();
+  expect(detached.attachments).toEqual([]);
   expect(detached.highlights).toEqual([updated]);
 });
 

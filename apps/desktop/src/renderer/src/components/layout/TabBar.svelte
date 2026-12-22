@@ -210,7 +210,7 @@
     }
     if (tab.kind === 'reader' || tab.kind === 'source') {
       const source = workbench.project.sourcesById.get(tab.sourceId);
-      if (!source?.attachment?.path) return null;
+      if (!source?.attachments.length) return null;
       return () =>
         void workbench.project.run(() => window.ziegel.sources.revealAttachment(tab.sourceId, tab.attachmentSha256));
     }
@@ -265,7 +265,8 @@
     >
       {#each pane.tabs as tab, index (tab.id)}
         {const active = $derived(tab.id === pane.activeId)}
-        {const Icon = $derived(tab.kind === 'reader' && sourceAttachment(workbench.project.sourcesById.get(tab.sourceId) ?? {}, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind])}
+        {const tabSource = $derived(tab.kind === 'reader' ? workbench.project.sourcesById.get(tab.sourceId) : undefined)}
+        {const Icon = $derived(tab.kind === 'reader' && tabSource && sourceAttachment(tabSource, tab.attachmentSha256)?.kind === 'snapshot' ? Globe : icons[tab.kind])}
         {const parts = $derived(labelParts(tab))}
         {const revealAction = $derived(revealActionFor(tab))}
         <ContextMenu.Root>

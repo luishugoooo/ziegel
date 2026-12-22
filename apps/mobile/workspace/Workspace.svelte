@@ -2,7 +2,6 @@
   import { onMount } from 'svelte';
   import {
     attachmentMenuLabel,
-    attachmentView,
     formatAuthorName,
     type SourceHighlight,
     type SourceItem,
@@ -358,7 +357,8 @@
           </header>
           {#key source.id + activeFile.sha256}
             <Reader
-              source={attachmentView(source, activeFile.sha256)}
+              {source}
+              attachment={activeFile}
               project={p}
               {jump}
               annotate={(mark) => (annotation = { mark })}

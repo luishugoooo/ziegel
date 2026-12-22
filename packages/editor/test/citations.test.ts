@@ -38,15 +38,17 @@ const singleAuthor: SourceItem = {
   citekey: 'smith2021',
   collectionIds: [],
   tags: [],
+  attachments: [
+    {
+      kind: 'pdf',
+      path: 'attachments/smith.pdf',
+      sha256: 'sha-smith',
+      pageLabels: ['i', 'ii', '1', '2', 'S-[1]'],
+    },
+  ],
   highlights: [],
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
-  attachment: {
-    kind: 'pdf',
-    path: 'attachments/smith.pdf',
-    sha256: 'sha-smith',
-    pageLabels: ['i', 'ii', '1', '2', 'S-[1]'],
-  },
 };
 
 const twoAuthors: SourceItem = {
@@ -59,7 +61,7 @@ const twoAuthors: SourceItem = {
   ],
   year: '2022',
   citekey: 'smithjones2022',
-  attachment: undefined,
+  attachments: [],
 };
 
 const threeAuthors: SourceItem = {
@@ -73,7 +75,7 @@ const threeAuthors: SourceItem = {
   ],
   year: '2023',
   citekey: 'smith2023',
-  attachment: undefined,
+  attachments: [],
 };
 
 const orgNoYear: SourceItem = {
@@ -83,7 +85,7 @@ const orgNoYear: SourceItem = {
   authors: [{ kind: 'org', name: 'UNESCO' }],
   year: undefined,
   citekey: 'unesco',
-  attachment: undefined,
+  attachments: [],
 };
 
 const noAuthor: SourceItem = {
@@ -94,7 +96,7 @@ const noAuthor: SourceItem = {
   authors: [],
   year: '2024',
   citekey: 'anon2024',
-  attachment: undefined,
+  attachments: [],
 };
 
 const hyphenKeySource: SourceItem = {
@@ -104,7 +106,7 @@ const hyphenKeySource: SourceItem = {
   authors: [{ kind: 'person', first: 'Dana', last: 'Hyphen' }],
   year: '2025',
   citekey: 'smith2021-',
-  attachment: undefined,
+  attachments: [],
 };
 
 const allSources = [

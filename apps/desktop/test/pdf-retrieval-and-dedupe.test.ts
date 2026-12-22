@@ -237,7 +237,7 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     title: 'Project Switch Paper',
     doi: '10.1234/switch-paper',
   });
-  expect(added.attachment).toBeUndefined();
+  expect(added.attachments).toEqual([]);
 
   // Switch to Project B while the OA PDF is still downloading
   await manager.createProject(join(scratch, 'proj-b'), 'Project B');
@@ -256,7 +256,7 @@ test('addReferenceSource attaches OA PDF to original project even after switchin
     { projectId: projectA.project.meta.id, sourceId: added.id },
   ]);
   const sourcesA = await manager.listProjectSources(projectA.project.meta.id);
-  const pdfPath = sourcesA[0]?.attachment?.path;
+  const pdfPath = sourcesA[0]?.attachments[0]?.path;
   expect(pdfPath).toBeTruthy();
   if (!pdfPath) throw new Error('expected attached pdfPath');
   expect(await readFile(join(scratch, 'proj-a', pdfPath))).toEqual(pdfBytes);
@@ -343,7 +343,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS1 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s1.id,
   );
-  expect(afterS1?.attachment?.path).toBeTruthy();
+  expect(afterS1?.attachments[0]?.path).toBeTruthy();
   expect(afterS1?.tags).toEqual(['important']);
 
   // 2) Material identity edit invalidates in-flight fetch
@@ -361,7 +361,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS2 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s2.id,
   );
-  expect(afterS2?.attachment).toBeUndefined();
+  expect(afterS2?.attachments).toEqual([]);
 
   // 3) Manual attach followed by detach invalidates in-flight fetch
   downloadGate = new Promise<void>((resolve) => {
@@ -381,7 +381,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterManual = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === sManual.id,
   );
-  expect(afterManual?.attachment).toBeUndefined();
+  expect(afterManual?.attachments).toEqual([]);
 
   // 4) Conflicting-DOI PDF is rejected
   const s3 = await manager.addSource({
@@ -392,7 +392,7 @@ test('background PDF fetch survives tag edit, aborts on identity edit, attach/de
   const afterS3 = (await manager.getActiveProject())?.project.sources.find(
     (s) => s.id === s3.id,
   );
-  expect(afterS3?.attachment).toBeUndefined();
+  expect(afterS3?.attachments).toEqual([]);
 });
 
 test('dragging a PDF onto a project auto-consolidates with a matching metadata-only source', async () => {
@@ -436,7 +436,7 @@ test('dragging a PDF onto a project auto-consolidates with a matching metadata-o
   expect(imported.source.citekey).toBe(originalCitekey);
   expect(imported.source.tags).toEqual(['transformers']);
   expect(imported.source.collectionIds).toEqual([collection.id]);
-  expect(imported.source.attachment?.path).toBeTruthy();
+  expect(imported.source.attachments[0]?.path).toBeTruthy();
   expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 });
 
@@ -745,5 +745,5 @@ test('discoverPdfUrlFromLandingPage extracts citation_pdf_url and addReferenceSo
   }
   const active = await manager.getActiveProject();
   const updated = active?.project.sources.find((s) => s.id === added.id);
-  expect(updated?.attachment?.path).toBeTruthy();
+  expect(updated?.attachments[0]?.path).toBeTruthy();
 });

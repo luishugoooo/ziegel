@@ -9,14 +9,14 @@ import {
 export function searchDocuments(source: SourceItem): SourceItem[] {
   return [
     source,
-    ...(source.additionalAttachments ?? [])
+    ...source.attachments
+      .slice(1)
       .filter((file) => file.kind === 'pdf')
       .map((file) => ({
         ...source,
         id: `${source.id}:${file.sha256}`,
         title: `${source.title} · ${attachmentName(file)}`,
-        attachment: file,
-        additionalAttachments: undefined,
+        attachments: [file],
         highlights: [],
         abstract: undefined,
       })),

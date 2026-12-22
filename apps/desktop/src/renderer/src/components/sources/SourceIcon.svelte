@@ -25,13 +25,13 @@
   } = $props();
 
   let read = $derived(workbench.sources.isSourceRead(source));
+  let primary = $derived(source.attachments[0]);
   let isGlobe = $derived(
-    source.attachment?.kind === 'snapshot' ||
-      (!source.attachment && source.type === 'webpage'),
+    primary?.kind === 'snapshot' || (!primary && source.type === 'webpage'),
   );
   let Icon = $derived.by(() => {
     if (isGlobe) return Globe;
-    if (source.attachment) return read ? BookOpenCheck : BookOpen;
+    if (primary) return read ? BookOpenCheck : BookOpen;
     if (source.type === 'book') return read ? BookCheck : Book;
     return read ? FileCheck : File;
   });

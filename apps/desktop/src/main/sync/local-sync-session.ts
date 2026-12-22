@@ -4,19 +4,21 @@ import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  type Collection,
+  assertValidProjectFileData,
+  isValidSourceItem,
   LOCAL_READ_KEY,
   type ProjectData,
   type SourceItem,
   sourceAttachments,
-  validSmartCollections,
+  UnsupportedProjectVersionError,
 } from '@ziegel/shared';
 import {
   applyTextDiffToLoroText,
   type DurableDocument,
   type FileRevisionAuthor,
   type FileRevisionFrontier,
-  isSupportedAppSchema,
+  foldedName,
+  isSupportedMetaDoc,
   listTextRevisions,
   MetaCrdtDoc,
   type OutboxEntry,
@@ -52,12 +54,7 @@ import {
   sibling,
 } from '../project-files';
 import type { ProjectManager } from '../project-manager';
-import {
-  diffProject,
-  diffSource,
-  isSyncSource,
-  ManifestEditor,
-} from './metadata';
+import { diffProject, diffSource, ManifestEditor } from './metadata';
 import {
   ProjectProjector,
   scanSyncPaths,
@@ -105,75 +102,19 @@ function hashContent(content: string | Uint8Array) {
   return createHash('sha256').update(content).digest('hex');
 }
 
-function isCollectionList(value: unknown): value is Collection[] {
-  if (!Array.isArray(value)) return false;
-  const parents = new Map<string, string | null>();
-  for (const row of value) {
-    if (
-      !row ||
-      typeof row.id !== 'string' ||
-      !row.id ||
-      parents.has(row.id) ||
-      typeof row.name !== 'string' ||
-      typeof row.createdAt !== 'string' ||
-      (row.parentId != null && typeof row.parentId !== 'string')
-    )
-      return false;
-    parents.set(row.id, row.parentId ?? null);
-  }
-  const checked = new Set<string>();
-  for (const id of parents.keys()) {
-    const chain = new Set<string>();
-    let parent: string | null | undefined = id;
-    while (typeof parent === 'string' && !checked.has(parent)) {
-      if (chain.has(parent)) return false;
-      chain.add(parent);
-      parent = parents.get(parent);
-    }
-    if (parent === undefined) return false;
-    for (const id of chain) checked.add(id);
-  }
-  return true;
-}
-
-function isIds(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.every((id) => typeof id === 'string' && id.length > 0)
-  );
-}
-
 function parseProject(
   contents: string,
   projectId?: string,
 ): Omit<ProjectData, 'sources'> {
-  const data = JSON.parse(contents) as Omit<ProjectData, 'sources'>;
-  const meta = data?.meta;
-  if (
-    !meta ||
-    typeof meta.id !== 'string' ||
-    !meta.id ||
-    (projectId !== undefined && meta.id !== projectId) ||
-    typeof meta.name !== 'string' ||
-    typeof meta.createdAt !== 'string' ||
-    typeof meta.updatedAt !== 'string' ||
-    !Number.isSafeInteger(meta.version) ||
-    !isCollectionList(data.collections) ||
-    !validSmartCollections(data.smartCollections) ||
-    !isCollectionList(data.noteCollections) ||
-    !data.noteCollectionIds ||
-    typeof data.noteCollectionIds !== 'object' ||
-    Array.isArray(data.noteCollectionIds) ||
-    !Object.values(data.noteCollectionIds).every(isIds)
-  ) {
-    throw new Error('Invalid project metadata');
-  }
-  return data;
+  return assertValidProjectFileData(JSON.parse(contents), {
+    expectedProjectId: projectId,
+  });
 }
 
 function parseSource(contents: string, path: string): SourceItem {
-  const source = JSON.parse(contents) as SourceItem;
-  if (!isSyncSource(source) || sourceFilePath(source.id) !== path) {
+  const source = JSON.parse(contents);
+  const expectedId = sourceIdFor(path);
+  if (!expectedId || !isValidSourceItem(source, { expectedId })) {
     throw new Error('Invalid source metadata');
   }
   return source;
@@ -375,7 +316,7 @@ export class LocalSyncSession {
     if (
       (await this.checkGitHead()) ||
       this.config.updateRequired ||
-      !isSupportedAppSchema(this.meta.appSchemaVersion)
+      !isSupportedMetaDoc(this.meta)
     )
       return;
     if (await gitCheckoutPending(this.storage.root))
@@ -455,7 +396,7 @@ export class LocalSyncSession {
       !this.paused &&
       !this.config.updateRequired &&
       this.config.role !== 'viewer' &&
-      isSupportedAppSchema(this.meta.appSchemaVersion)
+      isSupportedMetaDoc(this.meta)
     );
   }
 
@@ -537,10 +478,7 @@ export class LocalSyncSession {
   }
 
   assertWritable() {
-    if (
-      this.config.updateRequired ||
-      !isSupportedAppSchema(this.meta.appSchemaVersion)
-    )
+    if (this.config.updateRequired || !isSupportedMetaDoc(this.meta))
       throw new Error('Project is read-only until Ziegel is updated.');
     if (this.config.role === 'viewer')
       throw new Error('This synced project is read-only.');
@@ -814,7 +752,7 @@ export class LocalSyncSession {
     if (
       (await this.checkGitHead()) ||
       this.config.updateRequired ||
-      !isSupportedAppSchema(this.meta.appSchemaVersion)
+      !isSupportedMetaDoc(this.meta)
     )
       return { repaired: false };
     for (const hash of await this.storage.waitingBlobs()) {
@@ -829,7 +767,10 @@ export class LocalSyncSession {
       'utf8',
     )
       .then((value) => parseProject(value).meta)
-      .catch(() => undefined);
+      .catch((error) => {
+        if (error instanceof UnsupportedProjectVersionError) throw error;
+        return undefined;
+      });
     if (!journal && diskMeta && diskMeta.id !== this.projectId)
       throw new Error('Sync state belongs to a different project.');
     if (journal || !diskMeta) {
@@ -1154,7 +1095,25 @@ export class LocalSyncSession {
         const path = relative(this.storage.root, file.path)
           .split(sep)
           .join('/');
-        if (path.startsWith('sources/')) manifest.remove(path);
+        if (!path.startsWith('sources/')) continue;
+        if (
+          data.sources.some((source) =>
+            source.attachments.some((attachment) => attachment.path === path),
+          )
+        )
+          continue;
+        const previousHash = this.managerData?.sources
+          .flatMap((source) => source.attachments)
+          .find((attachment) => attachment.path === path)?.sha256;
+        const currentNode = manifest.get(path);
+        if (
+          previousHash &&
+          currentNode?.kind === 'blob' &&
+          currentNode.blobId &&
+          currentNode.blobId !== previousHash
+        )
+          continue;
+        manifest.remove(path);
       }
     }
     await this.recordTextPeerAuthors(versions);
@@ -1317,12 +1276,9 @@ export class LocalSyncSession {
     const before = originalDoc.versionVector();
     const versions: Versions = new Map([[originalDoc, before]]);
     const previous =
-      originalDoc instanceof MetaCrdtDoc &&
-      isSupportedAppSchema(originalDoc.appSchemaVersion)
+      originalDoc instanceof MetaCrdtDoc && isSupportedMetaDoc(originalDoc)
         ? this.getProjection()
-        : originalDoc instanceof MetaCrdtDoc
-          ? projectMetadata(originalDoc)
-          : undefined;
+        : undefined;
     const oldCursor = this.cursors.get(docId) ?? { seq: 0 };
     const cursor = { ...oldCursor };
     const resetReplica = Boolean(
@@ -1396,11 +1352,13 @@ export class LocalSyncSession {
           if (
             this.canPush &&
             frame?.role !== 'viewer' &&
-            isSupportedAppSchema(doc.appSchemaVersion)
+            isSupportedMetaDoc(doc)
           ) {
             const projection = this.getProjection();
             renames = resolveCitekeyCollisions(
-              projection.project.sources.filter(isSyncSource),
+              projection.project.sources.filter((source) =>
+                isValidSourceItem(source),
+              ),
             );
             if (renames.length) {
               const from = doc.versionVector();
@@ -1442,8 +1400,7 @@ export class LocalSyncSession {
         });
       }
       const intents =
-        changed &&
-        (isSupportedAppSchema(this.meta.appSchemaVersion) || resetReplica)
+        changed && isSupportedMetaDoc(this.meta)
           ? this.projectionIntents(
               previous,
               new Set([docId, ...documents.keys()]),
@@ -1513,7 +1470,11 @@ export class LocalSyncSession {
         projectId: this.projectId,
         ...rename,
       });
-    return { ...cursor, schemaVersion: this.meta.appSchemaVersion };
+    return {
+      ...cursor,
+      schemaVersion: this.meta.appSchemaVersion,
+      projectVersion: this.meta.meta.get('version'),
+    };
   }
 
   private async ingestExternal(
@@ -1662,14 +1623,24 @@ export class LocalSyncSession {
         (await this.getAuthor?.())?.id?.trim() ||
         undefined
       : undefined;
-    for (const path of metadata) {
-      const previous = hashes.files[path];
-      try {
+    const metadataItems = await Promise.all(
+      [...metadata].map(async (path) => {
         const id = sourceIdFor(path);
         const absolute = await (id
           ? syncPath(this.storage.root, path)
           : projectPath(this.storage.root, PROJECT_FILE_PATH));
         const file = await fileInfo(absolute);
+        return { path, id, absolute, file };
+      }),
+    );
+    // Process source deletions before upserts so moved highlights and replaced
+    // case-colliding source files do not trigger false uniqueness conflicts.
+    metadataItems.sort(
+      (a, b) => Number(Boolean(a.file)) - Number(Boolean(b.file)),
+    );
+    for (const { path, id, absolute, file } of metadataItems) {
+      const previous = hashes.files[path];
+      try {
         const bytes = file ? await readFile(absolute) : undefined;
         const hash = bytes ? hashContent(bytes) : undefined;
         if (hash && previous?.sha256 === hash) continue;
@@ -1680,6 +1651,27 @@ export class LocalSyncSession {
           const next = file
             ? parseSource(bytes?.toString('utf8') ?? '', path)
             : undefined;
+          if (next) {
+            const foldedId = foldedName(id);
+            for (const existingId of this.meta.sources.keys()) {
+              if (existingId !== id && foldedName(existingId) === foldedId) {
+                throw new Error(`Duplicate source ID: ${id}`);
+              }
+            }
+            for (const highlight of next.highlights) {
+              const existing = this.meta.highlights.get(highlight.id) as
+                | { sourceId?: unknown }
+                | undefined;
+              if (
+                existing &&
+                typeof existing.sourceId === 'string' &&
+                existing.sourceId !== id &&
+                this.meta.sources.get(existing.sourceId) !== undefined
+              ) {
+                throw new Error(`Duplicate highlight ID: ${highlight.id}`);
+              }
+            }
+          }
           if (bootstrapAuthorId && next?.readBy?.includes(LOCAL_READ_KEY)) {
             next.readBy = [
               ...new Set(

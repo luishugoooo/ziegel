@@ -182,7 +182,7 @@
       { label: 'Copy attachment link', action: () => void copy(buildSourceLink(id, { projectId: workbench.project.snapshot?.project.meta.id, attachmentSha256: hash }), 'Attachment link copied') },
       { label: 'Open externally', action: () => void workbench.project.run(() => api.openAttachmentExternal(id, hash)) },
       { label: 'Reveal in folder', action: () => void workbench.project.run(() => api.revealAttachment(id, hash)) },
-      { label: 'Set as primary', disabled: hash === source.attachment?.sha256, action: () => void workbench.project.run(() => api.changeAttachment(id, hash, 'primary')) },
+      { label: 'Set as primary', disabled: hash === source.attachments[0]?.sha256, action: () => void workbench.project.run(() => api.changeAttachment(id, hash, 'primary')) },
       { label: 'Rename…', action: () => modals.prompt({
         title: 'Rename attachment', label: 'Display name', initial: name ?? '', actionLabel: 'Rename',
         async action(value) {
@@ -208,7 +208,7 @@
   <div class="flex flex-wrap items-baseline gap-x-2 text-xs">
     <button type="button" class="min-w-0 truncate text-left text-ziegel-link hover:underline" title={paper.title} onclick={() => workbench.sources.openSource(paper, { target: 'sibling' })}>{paper.title}</button>
     {#if authorYear(paper)}<span class="text-muted-foreground">{authorYear(paper)}</span>{/if}
-    {#if paper.attachment?.kind === 'pdf' && pages.length}
+    {#if paper.attachments[0]?.kind === 'pdf' && pages.length}
       <span class="text-muted-foreground tabular-nums">
         p. {#each pages as page, index (page)}{#if index}, {/if}<button type="button" aria-label={`Jump to page ${page} of ${paper.title}`} class="text-ziegel-link hover:underline" onclick={() => workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' })}>{page}</button>{/each}
       </span>
@@ -249,7 +249,7 @@
             onclick={(event) => workbench.layout.openTab({ kind: 'reader', sourceId: source.id, attachmentSha256: file.sha256 }, { target: event.altKey ? 'sibling' : 'focused' })}>
             <span class="w-14 shrink-0 text-muted-foreground">{attachmentLabel(file.kind)}</span>
             <span class="truncate">{attachmentDisplayName(source, file) ?? 'Primary'}</span>
-            {#if files.length > 1 && file === source.attachment}<Star aria-label="Primary attachment" class="shrink-0 text-primary" size={12} fill="currentColor" />{/if}
+            {#if files.length > 1 && file === source.attachments[0]}<Star aria-label="Primary attachment" class="shrink-0 text-primary" size={12} fill="currentColor" />{/if}
           </button>
           <DropdownMenu label={`Actions for ${attachmentMenuLabel(source, file)}`} items={fileActions(file)} align="end">
             {#snippet trigger()}<Ellipsis size={14} />{/snippet}

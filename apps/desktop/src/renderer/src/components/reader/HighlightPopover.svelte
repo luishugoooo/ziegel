@@ -135,7 +135,7 @@
           }}>{part.text}</button>{:else if part.source}<button type="button" title={part.source.title} class="text-ziegel-link hover:underline" onclick={(event) => {
             const source = part.source && workbench.project.sourcesById.get(part.source.id);
             const target = event.metaKey || event.ctrlKey ? 'focused' : 'sibling';
-            if (source?.attachment?.kind === 'pdf' && part.source?.page)
+            if (source?.attachments[0]?.kind === 'pdf' && part.source?.page)
               workbench.jumpToLocation(source.id, {page: part.source.page}, {target});
             else if (source) workbench.sources.openSource(source, {target});
             controller.dismiss();

@@ -1,9 +1,10 @@
-import type {
-  BibliographicFields,
-  ProjectCitationGraph,
-  SemanticPdfIndex,
-  SourceItem,
-  VisualCitationGraph,
+import {
+  type BibliographicFields,
+  type ProjectCitationGraph,
+  type SemanticPdfIndex,
+  type SourceItem,
+  sourceAttachment,
+  type VisualCitationGraph,
 } from '@ziegel/shared';
 import type {
   CitationEnrichmentStatusEvent,
@@ -26,15 +27,13 @@ export function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.pmcid === after.pmcid &&
     before.isbn === after.isbn &&
     before.openAlexId === after.openAlexId &&
-    (before.additionalAttachments?.length ?? 0) ===
-      (after.additionalAttachments?.length ?? 0) &&
-    (before.additionalAttachments ?? []).every(
+    before.attachments.length === after.attachments.length &&
+    before.attachments.every(
       (file, index) =>
-        file.sha256 === after.additionalAttachments?.[index]?.sha256 &&
-        file.name === after.additionalAttachments[index].name,
+        file.path === after.attachments[index]?.path &&
+        file.sha256 === after.attachments[index]?.sha256 &&
+        file.name === after.attachments[index]?.name,
     ) &&
-    before.attachment?.path === after.attachment?.path &&
-    before.attachment?.sha256 === after.attachment?.sha256 &&
     before.collectionIds.length === after.collectionIds.length &&
     before.collectionIds.every(
       (id, index) => id === after.collectionIds[index],
@@ -73,8 +72,8 @@ export class SemanticStore {
     return this.noscoFullStatus === 'available';
   }
 
-  pageLabels(source: SourceItem) {
-    const { attachment } = source;
+  pageLabels(source: SourceItem, hash?: string) {
+    const attachment = sourceAttachment(source, hash);
     if (attachment?.kind !== 'pdf') return;
     const index = this.semanticIndices[attachment.sha256];
     return (
@@ -85,7 +84,7 @@ export class SemanticStore {
 
   ensureSemanticIndex(
     sourceId: string,
-    hash = this.project.sourcesById.get(sourceId)?.attachment?.sha256,
+    hash = this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256,
   ) {
     if (!hash || Object.hasOwn(this.semanticIndices, hash)) return;
     if (this.indexRequests.has(hash)) return this.indexRequests.get(hash);
@@ -243,7 +242,7 @@ export class SemanticStore {
   indexUpdated(sourceId: string, index: SemanticPdfIndex | null) {
     const key =
       index?.sha256 ??
-      this.project.sourcesById.get(sourceId)?.attachment?.sha256;
+      this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256;
     if (!key) return;
     this.indexRequests.delete(key);
     this.semanticIndices = {
@@ -255,7 +254,7 @@ export class SemanticStore {
   }
 
   invalidateIndex(sourceId: string) {
-    const id = this.project.sourcesById.get(sourceId)?.attachment?.sha256;
+    const id = this.project.sourcesById.get(sourceId)?.attachments[0]?.sha256;
     if (!id) return;
     if (Object.hasOwn(this.semanticIndices, id)) {
       const next = { ...this.semanticIndices };

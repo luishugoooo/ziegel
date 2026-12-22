@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sourceOpenUrl } from '@ziegel/shared';
+  import { sourceAttachment, sourceOpenUrl } from '@ziegel/shared';
   import { untrack, type ComponentProps } from 'svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import type { ReaderJumpLocation } from '../../lib/stores/workbench.svelte';
@@ -9,14 +9,16 @@
 
   let {
     instanceId,
+    attachmentSha256,
     onShortcut,
     ...props
-  }: ComponentProps<typeof PdfReader> & {
+  }: Omit<ComponentProps<typeof PdfReader>, 'attachment'> & {
     instanceId: string;
+    attachmentSha256?: string;
     onShortcut?: (event: KeyboardEvent) => void;
   } = $props();
   let source = $derived(props.source);
-  let attachment = $derived(source.attachment);
+  let attachment = $derived(sourceAttachment(source, attachmentSha256));
   let attaching = $state(false);
   let fetching = $derived(workbench.sources.pdfFetchStatus[source.id]?.status === 'fetching');
   let reader = $state<{ openFind: () => boolean; jump: (target: ReaderJumpLocation) => void }>();
@@ -51,13 +53,14 @@
 
 {#if attachment?.kind === 'pdf'}
   {#key attachment.sha256}
-    <PdfReader bind:this={reader} {...props} />
+    <PdfReader bind:this={reader} {attachment} {...props} />
   {/key}
 {:else if attachment}
   {#key attachment.sha256}
     <DomReader
       bind:this={reader}
       {source}
+      {attachment}
       onOpenSourceInspector={props.onOpenSourceInspector}
       {onShortcut}
     />

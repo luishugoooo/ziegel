@@ -1752,7 +1752,7 @@ export class ProjectManager {
               );
               if (
                 !exact &&
-                !existing.attachment &&
+                !existing.attachments.length &&
                 match.kind === 'duplicate' &&
                 (match.confidence === 'exact' || match.confidence === 'high')
               ) {
@@ -2227,11 +2227,11 @@ export class ProjectManager {
       const source = original && draft.update(original);
       if (
         !source ||
-        (!source.attachment &&
+        (!source.attachments.length &&
           sourceIdentityFingerprint(source) !==
             sourceIdentityFingerprint(initial)) ||
-        source.attachment?.path !== initial.attachment?.path ||
-        source.attachment?.sha256 !== initial.attachment?.sha256
+        source.attachments[0]?.path !== initial.attachments[0]?.path ||
+        source.attachments[0]?.sha256 !== initial.attachments[0]?.sha256
       )
         return { ...result, upgraded: false };
       const changes = Object.fromEntries(
@@ -2320,6 +2320,13 @@ export class ProjectManager {
       this.commands,
       {
         resolve: (id) => this.resolveProject(id),
+        ensureAvailable: async (projectPath, attachmentPath) => {
+          for (const observer of this.mutationObservers)
+            await observer.ensureAttachmentAvailable?.(
+              projectPath,
+              attachmentPath,
+            );
+        },
         pdfAttached: (id, sourceId) =>
           this.deliver(() => this.options.onPdfAttached?.(id, sourceId)),
       },
@@ -2436,7 +2443,7 @@ export class ProjectManager {
       if (!existing) return { ok: true, status: 'none' };
       return {
         ok: true,
-        status: existing.attachment
+        status: existing.attachments.length
           ? 'exists_with_attachment'
           : 'exists_without_attachment',
         source: structuredClone(existing),
@@ -2674,7 +2681,7 @@ export class ProjectManager {
           if (existing) {
             existing = draft.update(existing);
             if (
-              existing.attachment &&
+              existing.attachments.length &&
               (!staged || sourceAttachment(existing, staged.sha256))
             ) {
               if (
@@ -2782,6 +2789,7 @@ export class ProjectManager {
         authors: [],
         tags: [],
         collectionIds: [],
+        attachments: [],
         highlights: [],
         createdAt: now(),
         updatedAt: now(),

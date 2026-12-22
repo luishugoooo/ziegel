@@ -33,7 +33,8 @@ export function normalizeMetadataAuthor(author: SourceAuthor): SourceAuthor {
 }
 
 export function isSourceAuthor(raw: unknown): raw is SourceAuthor {
-  if (!raw || typeof raw !== 'object' || !('kind' in raw)) return false;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !('kind' in raw))
+    return false;
   return raw.kind === 'org'
     ? 'name' in raw && typeof raw.name === 'string'
     : raw.kind === 'person' &&
@@ -46,27 +47,6 @@ export function isSourceAuthor(raw: unknown): raw is SourceAuthor {
 
 export function parseSourceAuthor(raw: unknown): SourceAuthor | undefined {
   if (isSourceAuthor(raw)) return raw;
-  if (raw && typeof raw === 'object') {
-    // Migrate author records from projects written before the discriminant.
-    if (
-      'literal' in raw &&
-      typeof raw.literal === 'string' &&
-      raw.literal.trim()
-    ) {
-      return { kind: 'org', name: raw.literal.trim() };
-    }
-    if ('last' in raw && typeof raw.last === 'string' && raw.last.trim()) {
-      const first =
-        'first' in raw && typeof raw.first === 'string'
-          ? raw.first.trim()
-          : undefined;
-      return {
-        kind: 'person',
-        last: raw.last.trim(),
-        ...(first ? { first } : {}),
-      };
-    }
-  }
   if (typeof raw !== 'string') return;
   const name = stripAuthorAffiliations(raw).replace(/\s+/g, ' ').trim();
   if (!name) return;

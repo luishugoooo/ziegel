@@ -1,13 +1,18 @@
 import type {
   Collection,
   ProjectData,
-  ProjectMeta,
   SourceAttachment,
   SourceHighlight,
   SourceItem,
 } from '@ziegel/shared';
-import { isSmartCollection, isValidSourceHighlight } from '@ziegel/shared';
-import { parseSourceAuthor } from '@ziegel/shared/core';
+import {
+  isSmartCollection,
+  isSupportedProjectVersion,
+  isValidProjectMeta,
+  isValidSourceHighlight,
+  isValidSourceItem,
+  sourceDataKeys,
+} from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
 import { LoroMap, type LoroTree, type LoroTreeNode } from 'loro-crdt';
 import {
@@ -79,14 +84,21 @@ function readEntry(node: LoroTreeNode): ManifestEntry | undefined {
     blobId?: unknown;
     sizeBytes?: unknown;
   };
-  const size = sizeBytes ?? undefined;
   if (typeof blobId !== 'string' || !/^[a-f0-9]{64}$/.test(blobId)) return;
   if (
-    size !== undefined &&
-    (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0)
+    sizeBytes !== undefined &&
+    (typeof sizeBytes !== 'number' ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 0)
   )
     return;
-  return { docId, name, kind, blobId, sizeBytes: size };
+  return {
+    docId,
+    name,
+    kind,
+    blobId,
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+  };
 }
 
 function suffixedName(name: string, docId: string, index: number): string {
@@ -193,20 +205,21 @@ export function isSupportedAppSchema(version: unknown): boolean {
   return version === APP_SCHEMA_VERSION;
 }
 
+export function isSupportedMetaDoc(doc: MetaCrdtDoc): boolean {
+  return (
+    isSupportedAppSchema(doc.appSchemaVersion) &&
+    isSupportedProjectVersion(doc.meta.get('version'))
+  );
+}
+
 export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
   if (!isSupportedAppSchema(doc.appSchemaVersion))
     throw new Error('Unsupported app schema');
   const { id, name, createdAt, updatedAt, version } = doc.meta.toJSON();
-  if (
-    typeof id !== 'string' ||
-    typeof name !== 'string' ||
-    typeof createdAt !== 'string' ||
-    typeof updatedAt !== 'string' ||
-    !Number.isSafeInteger(version)
-  ) {
+  const meta = { id, name, createdAt, updatedAt, version };
+  if (!isValidProjectMeta(meta)) {
     throw new Error('Invalid project metadata');
   }
-  const meta = { id, name, createdAt, updatedAt, version } as ProjectMeta;
   const warnings: ProjectionWarning[] = [];
   const warnCollection = (id: string, reason: string) =>
     warnings.push({ kind: 'collection', id, reason });
@@ -224,11 +237,11 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
   const highlights = new Map<string, SourceHighlight[]>();
   for (const id of doc.highlights.keys().sort()) {
     const item = doc.highlights.get(id) as Record<string, unknown> | undefined;
-    // Older clients let Loro encode missing optional fields as null.
-    if (item?.annotation === null) delete item.annotation;
-    if (item?.author === null) delete item.author;
-    if (item?.section === null) delete item.section;
-    if (item?.id !== id || !isValidSourceHighlight(item)) {
+    if (
+      item?.id !== id ||
+      !isLogicalName(id) ||
+      !isValidSourceHighlight(item)
+    ) {
       warnings.push({ kind: 'highlight', id, reason: 'Invalid highlight' });
       continue;
     }
@@ -259,48 +272,24 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
         });
         continue;
       }
-      const {
-        collectionIds: _,
-        readBy: _readBy,
-        attachment: _attachment,
-        attachmentDocId,
-        attachmentDocs,
-        additionalAttachments: _additionalAttachments,
-        ...fields
-      } = data.toJSON();
-      if (
-        typeof fields.title !== 'string' ||
-        typeof fields.citekey !== 'string' ||
-        typeof fields.type !== 'string' ||
-        !Array.isArray(fields.authors) ||
-        !Array.isArray(fields.tags)
-      ) {
-        warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
-        continue;
+      const raw = data.toJSON();
+      const { primaryAttachmentDocId, attachmentDocs } = raw;
+      const fields: Record<string, unknown> = {};
+      for (const key of sourceDataKeys) {
+        if (Object.hasOwn(raw, key)) fields[key] = raw[key];
       }
-      fields.authors = Array.from(fields.authors, parseSourceAuthor).filter(
-        (author) => author !== undefined,
-      );
-      if (
-        fields.openAlexId !== undefined &&
-        typeof fields.openAlexId !== 'string'
-      ) {
-        warnings.push({ kind: 'source', id, reason: 'Invalid OpenAlex ID' });
-        delete fields.openAlexId;
-      }
-      const files: SourceAttachment[] = [];
+      const attachments: SourceAttachment[] = [];
       const docs =
-        attachmentDocs && typeof attachmentDocs === 'object'
+        attachmentDocs &&
+        typeof attachmentDocs === 'object' &&
+        !Array.isArray(attachmentDocs)
           ? Object.entries(attachmentDocs)
           : [];
-      // Only unmigrated v1 sources (no attachmentDocs map yet) fall back to attachmentDocId.
-      if (attachmentDocs === undefined && typeof attachmentDocId === 'string')
-        docs.push([attachmentDocId, {}]);
       // Promote the same remaining file on every replica if the primary was removed concurrently.
       docs.sort(([a], [b]) =>
-        a === attachmentDocId
+        a === primaryAttachmentDocId
           ? -1
-          : b === attachmentDocId
+          : b === primaryAttachmentDocId
             ? 1
             : compareId(a, b),
       );
@@ -315,41 +304,50 @@ export function projectMetadata(doc: MetaCrdtDoc): ProjectProjection {
           });
           continue;
         }
-        if (files.some((file) => file.sha256 === entry.blobId)) continue;
-        const meta = raw as Partial<SourceAttachment> | null;
+        if (attachments.some((file) => file.sha256 === entry.blobId)) continue;
+        const attachmentMeta =
+          raw && typeof raw === 'object' && !Array.isArray(raw)
+            ? (raw as Partial<SourceAttachment>)
+            : undefined;
         const file: SourceAttachment = {
           kind,
           path: entry.path,
           sha256: entry.blobId,
         };
-        if (typeof meta?.name === 'string' && meta.name.trim())
-          file.name = meta.name;
+        if (
+          typeof attachmentMeta?.name === 'string' &&
+          attachmentMeta.name.trim()
+        )
+          file.name = attachmentMeta.name;
         if (
           kind === 'pdf' &&
-          Array.isArray(meta?.pageLabels) &&
-          meta.pageLabels.every((label) => typeof label === 'string')
+          Array.isArray(attachmentMeta?.pageLabels) &&
+          attachmentMeta.pageLabels.every((label) => typeof label === 'string')
         )
-          file.pageLabels = meta.pageLabels;
-        files.push(file);
+          file.pageLabels = attachmentMeta.pageLabels;
+        attachments.push(file);
       }
-      const [attachment, ...additionalAttachments] = files;
       const readBy = readByKeys.has(id)
         ? readMemberships(doc.sourceReadBy, id)
         : [];
+      const candidate = {
+        ...fields,
+        id,
+        attachments,
+        ...(readBy.length && { readBy }),
+        collectionIds: readMemberships(data, 'collectionIds').filter((cid) =>
+          sourceCollectionIds.has(cid),
+        ),
+        highlights: highlights.get(id) ?? [],
+      };
+      if (!isValidSourceItem(candidate, { expectedId: id })) {
+        warnings.push({ kind: 'source', id, reason: 'Invalid source data' });
+        continue;
+      }
       claimedSourcePaths.add(folded);
       sourceFiles.push({
         path,
-        source: {
-          ...fields,
-          id,
-          ...(attachment && { attachment }),
-          ...(additionalAttachments.length && { additionalAttachments }),
-          ...(readBy.length && { readBy }),
-          collectionIds: readMemberships(data, 'collectionIds').filter((cid) =>
-            sourceCollectionIds.has(cid),
-          ),
-          highlights: highlights.get(id) ?? [],
-        } as SourceItem,
+        source: candidate,
       });
     } finally {
       if (data instanceof LoroMap) data.free();

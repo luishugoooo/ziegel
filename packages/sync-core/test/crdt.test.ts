@@ -239,7 +239,7 @@ test('platform-agnostic package sources have no Node or Electron imports', async
   }
 });
 
-test('schema v1 projects attachment blobs and validates each kind of highlight after replication', () => {
+test('schema v2 projects attachment blobs and validates each kind of highlight after replication', () => {
   const quote = { exact: 'A quote', prefix: '', suffix: '', start: 0, end: 7 };
   const anchors = [
     highlight.anchor,
@@ -257,11 +257,13 @@ test('schema v1 projects attachment blobs and validates each kind of highlight a
   const sources = anchors.map((anchor, i) =>
     source(`source-${i}`, {
       openAlexId: `W${i + 1}`,
-      attachment: {
-        kind: anchor.kind,
-        path: files[i].path,
-        sha256: highlight.attachmentSha256,
-      },
+      attachments: [
+        {
+          kind: anchor.kind,
+          path: files[i].path,
+          sha256: highlight.attachmentSha256,
+        },
+      ],
       highlights: [
         { ...highlight, id: `valid-${i}`, sourceId: `source-${i}`, anchor },
       ],
@@ -282,9 +284,9 @@ test('schema v1 projects attachment blobs and validates each kind of highlight a
       anchor: invalidAnchor,
     });
   }
-  expect(doc.appSchemaVersion).toBe(1);
-  expect(isSupportedAppSchema(1)).toBe(true);
-  for (const version of [0, 2, 3, '1', undefined])
+  expect(doc.appSchemaVersion).toBe(2);
+  expect(isSupportedAppSchema(2)).toBe(true);
+  for (const version of [0, 1, 3, '2', undefined])
     expect(isSupportedAppSchema(version)).toBe(false);
   const replica = new MetaCrdtDoc();
   replica.import(doc.exportSnapshot());
@@ -292,7 +294,7 @@ test('schema v1 projects attachment blobs and validates each kind of highlight a
   expect(projected.project.sources).toEqual(
     sources.map((source, i) => ({
       ...source,
-      attachment: { ...source.attachment, sha256: files[i].blobId },
+      attachments: [{ ...source.attachments[0], sha256: files[i].blobId }],
     })),
   );
   expect(projected.warnings.map(({ id }) => id)).toEqual([
@@ -302,8 +304,19 @@ test('schema v1 projects attachment blobs and validates each kind of highlight a
   ]);
 });
 
-test('highlight writes omit undefined optional fields after clearing them', () => {
-  const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, []);
+test('highlight and author writes recursively strip undefined optional fields', () => {
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [
+        source('a', {
+          authors: [{ kind: 'person', last: 'Simpson', first: undefined }],
+          editors: [{ kind: 'person', last: 'Ada', first: undefined }],
+        }),
+      ],
+    },
+    [],
+  );
   const { author: _author, ...withoutOptionalFields } = highlight;
   const withOptionalFields = {
     ...highlight,
@@ -315,22 +328,39 @@ test('highlight writes omit undefined optional fields after clearing them', () =
 
   doc.setHighlight({
     ...withoutOptionalFields,
+    anchor: {
+      ...withoutOptionalFields.anchor,
+      continuations: undefined,
+      strokes: undefined,
+    } as typeof withoutOptionalFields.anchor,
     annotation: undefined,
     author: undefined,
     section: undefined,
   });
-  expect(doc.highlights.get(highlight.id)).toEqual(withoutOptionalFields);
-  expect(projectMetadata(doc).project.sources[0].highlights).toEqual([
+  const replica = new MetaCrdtDoc();
+  replica.import(doc.exportSnapshot());
+  expect(replica.highlights.get(highlight.id)).toEqual(withoutOptionalFields);
+  const projected = projectMetadata(replica);
+  expect(projected.warnings).toEqual([]);
+  expect(projected.project.sources[0].highlights).toEqual([
     withoutOptionalFields,
   ]);
+  expect(projected.project.sources[0].authors).toEqual([
+    { kind: 'person', last: 'Simpson' },
+  ]);
+  expect(projected.project.sources[0].editors).toEqual([
+    { kind: 'person', last: 'Ada' },
+  ]);
+  doc.free();
+  replica.free();
 });
 
-test('projects legacy highlights with null optional fields from a replicated snapshot', () => {
+test('rejects highlights with null optional fields in schema v2', () => {
   const doc = MetaCrdtDoc.bootstrap({ ...project, sources: [source('a')] }, []);
   const { author: _author, ...withoutAuthor } = highlight;
-  const withComment = { ...withoutAuthor, annotation: 'Keep this comment' };
   doc.highlights.set(highlight.id, {
-    ...withComment,
+    ...withoutAuthor,
+    annotation: 'Keep this comment',
     author: null,
     section: null,
   });
@@ -345,11 +375,10 @@ test('projects legacy highlights with null optional fields from a replicated sna
   const replica = new MetaCrdtDoc();
   replica.import(doc.exportSnapshot());
   const projected = projectMetadata(replica);
-  expect(projected.sourceFiles[0].source.highlights).toEqual([
-    { ...highlight, id: 'blank', section: 'Keep this heading' },
-    withComment,
-  ]);
+  expect(projected.sourceFiles[0].source.highlights).toEqual([]);
   expect(projected.warnings).toEqual([
+    { kind: 'highlight', id: 'blank', reason: 'Invalid highlight' },
+    { kind: 'highlight', id: 'highlight', reason: 'Invalid highlight' },
     { kind: 'highlight', id: 'invalid', reason: 'Invalid highlight' },
   ]);
 });
@@ -387,17 +416,17 @@ test('source attachment references follow conflict suffixes and reject malformed
   ]) {
     doc.setSource(
       source(id, {
-        attachment: { kind: 'pdf', path: 'sources/fake.pdf', sha256: hash },
+        attachments: [{ kind: 'pdf', path: 'sources/fake.pdf', sha256: hash }],
       }),
       id !== 'unlinked' ? id : undefined,
     );
   }
   const projected = projectMetadata(doc);
   for (const source of projected.project.sources) {
-    expect(source.attachment).toEqual(
+    expect(source.attachments).toEqual(
       source.id === 'second'
-        ? { kind: 'epub', path: 'sources/book~second.epub', sha256: hash }
-        : undefined,
+        ? [{ kind: 'epub', path: 'sources/book~second.epub', sha256: hash }]
+        : [],
     );
   }
   expect(projected.warnings.map(({ id }) => id)).toEqual([
@@ -476,7 +505,7 @@ test('quarantines non-LoroMap source entries instead of projecting plain values'
   });
 });
 
-test('v1 primary pointer fallback applies only when attachmentDocs is absent', () => {
+test('attachmentDocs is authoritative and ignores stray primary pointers', () => {
   const primary = {
     kind: 'pdf' as const,
     path: 'sources/main.pdf',
@@ -492,8 +521,7 @@ test('v1 primary pointer fallback applies only when attachmentDocs is absent', (
     { path: primary.path, kind: 'blob', docId: 'main', blobId: primary.sha256 },
     { path: extra.path, kind: 'blob', docId: 'extra', blobId: extra.sha256 },
   ]);
-  const data = doc.sources.ensureMergeableMap('a');
-  data.set('attachmentDocId', 'main');
+  doc.setPrimaryAttachment('a', 'main');
   const snapshot = () => {
     const replica = new MetaCrdtDoc();
     replica.import(doc.exportSnapshot());
@@ -501,28 +529,22 @@ test('v1 primary pointer fallback applies only when attachmentDocs is absent', (
     expect(result.warnings).toEqual([]);
     return result.project.sources[0];
   };
-  expect(data.get('attachmentDocs')).toBeUndefined();
-  expect(snapshot().attachment).toEqual(primary);
-  expect(snapshot().additionalAttachments).toBeUndefined();
+  // Without an entry in attachmentDocs, primaryAttachmentDocId alone projects nothing.
+  expect(snapshot().attachments).toEqual([]);
 
-  // Once attachmentDocs exists, it is authoritative and stale attachmentDocId does not resurrect entries.
-  data.ensureMergeableMap('attachmentDocs');
-  expect(snapshot().attachment).toBeUndefined();
   doc.setAttachment('a', 'extra', {});
-  expect(snapshot().attachment).toEqual(extra);
-  expect(snapshot().additionalAttachments).toBeUndefined();
+  expect(snapshot().attachments).toEqual([extra]);
 
   doc.setAttachment('a', 'main', { name: 'Paper' });
   doc.setAttachment('a', 'extra');
-  expect(snapshot().additionalAttachments).toBeUndefined();
-  expect(snapshot().attachment).toEqual({ ...primary, name: 'Paper' });
+  expect(snapshot().attachments).toEqual([{ ...primary, name: 'Paper' }]);
   doc.setAttachment('a', 'extra', {});
   doc.setAttachment('a', 'main');
-  expect(data.get('attachmentDocId')).toBeUndefined();
-  expect(snapshot().attachment).toEqual(extra);
-  expect(snapshot().additionalAttachments).toBeUndefined();
+  const data = doc.sources.ensureMergeableMap('a');
+  expect(data.get('primaryAttachmentDocId')).toBeUndefined();
+  expect(snapshot().attachments).toEqual([extra]);
   doc.setAttachment('a', 'extra');
-  expect(snapshot().attachment).toBeUndefined();
+  expect(snapshot().attachments).toEqual([]);
 });
 
 for (const deleteBlob of [false, true]) {
@@ -549,14 +571,14 @@ for (const deleteBlob of [false, true]) {
     ]);
     left.setAttachment('a', 'extra', {});
     left.setAttachment('a', 'main', {});
-    left.sources.ensureMergeableMap('a').set('attachmentDocId', 'extra');
+    left.setPrimaryAttachment('a', 'extra');
 
     const right = new MetaCrdtDoc();
     right.import(left.exportSnapshot());
     const common = left.versionVector();
 
     // Replica A promotes main to primary.
-    left.sources.ensureMergeableMap('a').set('attachmentDocId', 'main');
+    left.setPrimaryAttachment('a', 'main');
 
     // Replica B detaches main (and optionally deletes its manifest blob).
     right.setAttachment('a', 'main');
@@ -576,10 +598,7 @@ for (const deleteBlob of [false, true]) {
     const projectedRight = projectMetadata(right);
     expect(projectedRight).toEqual(projectedLeft);
     expect(projectedLeft.warnings).toEqual([]);
-    expect(projectedLeft.project.sources[0].attachment).toEqual(extra);
-    expect(
-      projectedLeft.project.sources[0].additionalAttachments,
-    ).toBeUndefined();
+    expect(projectedLeft.project.sources[0].attachments).toEqual([extra]);
     left.free();
     right.free();
   });
@@ -591,7 +610,7 @@ test('concurrent additions to one source converge without replacing its primary'
   const left = MetaCrdtDoc.bootstrap(
     {
       ...project,
-      sources: [source('a', { attachment: { path, kind: 'pdf', sha256 } })],
+      sources: [source('a', { attachments: [{ path, kind: 'pdf', sha256 }] })],
     },
     [
       { path: 'sources', kind: 'folder', docId: 'root' },
@@ -621,13 +640,13 @@ test('concurrent additions to one source converge without replacing its primary'
   const projected = projectMetadata(left);
   expect(projectMetadata(right)).toEqual(projected);
   const paper = projected.project.sources[0];
-  expect(paper.attachment?.sha256).toBe(sha256);
-  expect(paper.additionalAttachments?.map((file) => file.name)).toEqual([
+  expect(paper.attachments[0]?.sha256).toBe(sha256);
+  expect(paper.attachments.slice(1).map((file) => file.name)).toEqual([
     'b',
     'c',
   ]);
   expect(
-    new Set(paper.additionalAttachments?.map((file) => file.path)).size,
+    new Set(paper.attachments.slice(1).map((file) => file.path)).size,
   ).toBe(2);
 });
 
@@ -655,4 +674,35 @@ test('smart collections survive sync and concurrent changes to separate filters'
   ).toEqual(['Renamed', 'Tests']);
   left.free();
   right.free();
+});
+
+test('projection strips stray legacy keys from CRDT source maps', () => {
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [
+        source('a', {
+          attachments: [
+            { path: 'sources/a.pdf', kind: 'pdf', sha256: 'a'.repeat(64) },
+          ],
+        }),
+      ],
+    },
+    [
+      { path: 'sources', kind: 'folder', docId: 'root' },
+      {
+        path: 'sources/a.pdf',
+        kind: 'blob',
+        docId: 'a.pdf',
+        blobId: 'a'.repeat(64),
+      },
+    ],
+  );
+  const map = doc.sources.ensureMergeableMap('a');
+  map.set('attachmentDocId', 'legacy');
+  map.free();
+  const projected = projectMetadata(doc);
+  expect(projected.warnings).toEqual([]);
+  expect('attachmentDocId' in projected.project.sources[0]).toBe(false);
+  doc.free();
 });

@@ -121,6 +121,14 @@ export function attachmentKindForFilePath(
   return attachmentKindForExtension(name.slice(dot));
 }
 
+export function isDenseArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) return false;
+  }
+  return true;
+}
+
 export function isValidSourceAttachment(
   value: unknown,
 ): value is SourceAttachment {
@@ -134,7 +142,7 @@ export function isValidSourceAttachment(
     isValidSha256(value.sha256) &&
     (value.pageLabels === undefined ||
       (kind === 'pdf' &&
-        Array.isArray(value.pageLabels) &&
+        isDenseArray(value.pageLabels) &&
         value.pageLabels.every((label) => typeof label === 'string')))
   );
 }
@@ -159,7 +167,7 @@ export function isValidHighlightRect(value: unknown): value is HighlightRect {
 
 export function isValidFreehandStroke(value: unknown): value is FreehandStroke {
   if (!isRecord(value)) return false;
-  if (!isFiniteNumber(value.width) || value.width <= 0 || value.width > 1)
+  if (!isFiniteNumber(value.width) || value.width <= 0 || value.width > 0.2)
     return false;
   if (
     value.style !== undefined &&
@@ -167,7 +175,7 @@ export function isValidFreehandStroke(value: unknown): value is FreehandStroke {
     value.style !== 'pen'
   )
     return false;
-  if (!Array.isArray(value.points) || value.points.length === 0) return false;
+  if (!isDenseArray(value.points) || value.points.length === 0) return false;
   return value.points.every(
     (point) =>
       isRecord(point) &&
@@ -219,16 +227,16 @@ export function isValidHighlightAnchor(
       value.page < 1
     )
       return false;
-    if (!Array.isArray(value.rects) || !value.rects.every(isValidHighlightRect))
+    if (!isDenseArray(value.rects) || !value.rects.every(isValidHighlightRect))
       return false;
     if (
       value.strokes !== undefined &&
-      (!Array.isArray(value.strokes) ||
+      (!isDenseArray(value.strokes) ||
         !value.strokes.every(isValidFreehandStroke))
     )
       return false;
     if (value.continuations !== undefined) {
-      if (!Array.isArray(value.continuations) || value.strokes?.length) {
+      if (!isDenseArray(value.continuations) || value.strokes?.length) {
         return false;
       }
       let previousPage = value.page;
@@ -238,7 +246,7 @@ export function isValidHighlightAnchor(
           typeof part.page !== 'number' ||
           !Number.isSafeInteger(part.page) ||
           part.page <= previousPage ||
-          !Array.isArray(part.rects) ||
+          !isDenseArray(part.rects) ||
           !part.rects.length ||
           !part.rects.every(isValidHighlightRect)
         )
@@ -294,9 +302,9 @@ export function isValidSourceHighlight(
     if (
       !isRecord(value.author) ||
       typeof value.author.id !== 'string' ||
-      !value.author.id ||
+      !value.author.id.trim() ||
       typeof value.author.name !== 'string' ||
-      !value.author.name
+      !value.author.name.trim()
     )
       return false;
   }
@@ -319,18 +327,21 @@ export function highlightPage(
   return highlight.anchor.kind === 'pdf' ? highlight.anchor.page : undefined;
 }
 
-type AttachmentSet = Pick<SourceItem, 'attachment' | 'additionalAttachments'>;
+type AttachmentSet = Pick<SourceItem, 'attachments'>;
 
 export function sourceAttachments(source: AttachmentSet): SourceAttachment[] {
-  return source.attachment
-    ? [source.attachment, ...(source.additionalAttachments ?? [])]
-    : [];
+  return [...source.attachments];
+}
+
+export function primaryAttachment(
+  source: AttachmentSet,
+): SourceAttachment | undefined {
+  return source.attachments[0];
 }
 
 export function sourceAttachment(source: AttachmentSet, hash?: string) {
-  if (hash === undefined || source.attachment?.sha256 === hash)
-    return source.attachment;
-  return source.additionalAttachments?.find((file) => file.sha256 === hash);
+  if (hash === undefined) return source.attachments[0];
+  return source.attachments.find((file) => file.sha256 === hash);
 }
 
 export function attachmentName(file: SourceAttachment) {
@@ -341,7 +352,7 @@ export function secondaryAttachmentName(
   source: AttachmentSet,
   file: SourceAttachment,
 ) {
-  return source.attachment?.sha256 === file.sha256
+  return source.attachments[0]?.sha256 === file.sha256
     ? undefined
     : attachmentName(file);
 }
@@ -367,13 +378,9 @@ export function setSourceAttachments(
   source: AttachmentSet,
   files: SourceAttachment[],
 ) {
-  const unique = [
+  source.attachments = [
     ...new Map(files.map((file) => [file.sha256, file])).values(),
   ];
-  if (unique.length) source.attachment = unique[0];
-  else delete source.attachment;
-  if (unique.length > 1) source.additionalAttachments = unique.slice(1);
-  else delete source.additionalAttachments;
 }
 
 export function appendAttachment(
@@ -381,23 +388,54 @@ export function appendAttachment(
   file: SourceAttachment,
 ) {
   if (sourceAttachment(source, file.sha256)) return false;
-  if (!source.attachment) source.attachment = file;
-  else {
-    source.additionalAttachments ??= [];
-    source.additionalAttachments.push(file);
+  if (
+    file.kind !== 'snapshot' &&
+    source.attachments.length > 0 &&
+    source.attachments.every((existing) => existing.kind === 'snapshot')
+  ) {
+    source.attachments = [file, ...source.attachments];
+  } else {
+    source.attachments = [...source.attachments, file];
   }
   return true;
 }
 
-/** Present one file to a reader without changing the project's default file. */
-export function attachmentView(source: SourceItem, hash?: string): SourceItem {
-  const attachment = sourceAttachment(source, hash);
-  if (attachment === source.attachment) return source;
-  return {
-    ...source,
-    attachment,
-    additionalAttachments: sourceAttachments(source).filter(
-      (file) => file !== attachment,
-    ),
-  };
+export function promoteAttachment(
+  source: AttachmentSet,
+  hash?: string,
+): SourceAttachment | undefined {
+  const file = sourceAttachment(source, hash);
+  if (!file) return undefined;
+  setSourceAttachments(source, [
+    file,
+    ...source.attachments.filter((other) => other !== file),
+  ]);
+  return file;
+}
+
+export function removeAttachment(
+  source: AttachmentSet,
+  hash?: string,
+): SourceAttachment | undefined {
+  const file = sourceAttachment(source, hash);
+  if (!file) return undefined;
+  setSourceAttachments(
+    source,
+    source.attachments.filter((other) => other !== file),
+  );
+  return file;
+}
+
+export function renameAttachment(
+  source: AttachmentSet,
+  hash: string | undefined,
+  name: string,
+): SourceAttachment | undefined {
+  const file = sourceAttachment(source, hash);
+  if (!file) return undefined;
+  if (typeof name !== 'string' || !name.trim() || name.length > 255) {
+    throw new Error('Enter an attachment name of up to 255 characters.');
+  }
+  file.name = name.trim();
+  return file;
 }

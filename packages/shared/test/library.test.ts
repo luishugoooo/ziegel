@@ -21,6 +21,7 @@ const source: SourceItem = {
   translators: [{ kind: 'person', first: 'A', last: 'Weber' }],
   tags: ['work'],
   collectionIds: ['a'],
+  attachments: [],
   highlights: [],
   createdAt: '2026',
   updatedAt: '2026',
@@ -43,8 +44,15 @@ test('bibliography formats preserve types, secondary creators, publication detai
     'magazine',
     'newspaper',
   ] as const) {
-    const { id, createdAt, updatedAt, collectionIds, highlights, ...expected } =
-      { ...source, type };
+    const {
+      id,
+      createdAt,
+      updatedAt,
+      collectionIds,
+      attachments: _attachments,
+      highlights,
+      ...expected
+    } = { ...source, type };
     const item = { ...source, type };
     for (const entry of [
       parseRis(generateRis([item])),

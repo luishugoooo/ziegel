@@ -1,6 +1,6 @@
 <script lang="ts">
   import { buildSemanticOutline, isFreehandHighlight, reconcileSelectionText, resolveSearchChunkBBoxes } from '@ziegel/shared';
-  import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
+  import type { FreehandStroke, FreehandTool, HighlightRect, NoscoBBox, NoscoBibItem, SourceAttachment, SourceHighlight, ProjectCitationGraph, SemanticOutlineItem, SemanticPdfIndex, SourceItem } from '@ziegel/shared';
   import { ArrowLeft, BookMarked, Check, Image, Minus, Pencil, Plus } from 'lucide-svelte';
   import type { PDFDocumentProxy, PDFDocumentLoadingTask, PDFPageProxy } from 'pdfjs-dist';
   import { flushSync, tick, untrack } from 'svelte';
@@ -33,6 +33,7 @@
 
   interface Props {
     source: SourceItem;
+    attachment: SourceAttachment;
     sources?: SourceItem[];
     semanticIndex?: SemanticPdfIndex | null;
     citationGraph?: ProjectCitationGraph | null;
@@ -42,7 +43,7 @@
     onNotify?: (message: string, kind?: 'info' | 'error' | 'success') => void;
   }
 
-  let { source, sources = [], semanticIndex, citationGraph, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onNotify }: Props = $props();
+  let { source, attachment, sources = [], semanticIndex, citationGraph, onOpenSourceInspector, onOpenSourceReader, onAddReferenceSource, onNotify }: Props = $props();
 
   type Outline = NonNullable<Awaited<ReturnType<PDFDocumentProxy['getOutline']>>>;
   type JumpOptions = {
@@ -73,8 +74,8 @@
   let loadError = $state('');
   let retry = $state(0);
   let sourceId = $derived(source.id);
-  let pdfPath = $derived(source.attachment?.kind === 'pdf' ? source.attachment.path : undefined);
-  let pdfSha = $derived(source.attachment?.sha256);
+  let pdfPath = $derived(attachment.kind === 'pdf' ? attachment.path : undefined);
+  let pdfSha = $derived(attachment.sha256);
   const positionKey = untrack(() => projectViewKey(workbench.project.snapshot?.project.meta.id ?? '', 'pdf', source.id, pdfSha ?? ''));
   let savedPosition: Record<string, unknown> = {};
   let positionReady = false;
@@ -147,6 +148,7 @@
   let pendingFindHit: FindHit | undefined;
   const controller = createHighlightController({
     source: () => source,
+    attachment: () => attachment,
     isCurrent: isCurrentHighlight,
     clearSelection: () => getSelection()?.removeAllRanges(),
     focusContent: () => scroll?.focus({ preventScroll: true }),
@@ -156,7 +158,7 @@
   const { dismiss } = controller;
 
   function isCurrentHighlight(highlight: SourceHighlight): highlight is PdfAnchoredHighlight {
-    return highlight.anchor.kind === 'pdf' && highlight.attachmentSha256 === source.attachment?.sha256;
+    return highlight.anchor.kind === 'pdf' && highlight.attachmentSha256 === attachment.sha256;
   }
 
   let byPage = $derived.by(() => {
@@ -174,7 +176,7 @@
   });
 
   const activeIndex = $derived(semanticIndex);
-  let pageLabels = $derived(source.attachment?.pageLabels ??
+  let pageLabels = $derived(attachment.pageLabels ??
     (activeIndex?.sha256 === pdfSha ? activeIndex?.pageLabels : null) ?? null);
   let hasCustomPageLabels = $derived(pageLabels?.some((_, index) => labelForPage(index + 1) !== String(index + 1)) ?? false);
   let semanticOutline = $derived(!documentOutline.length && activeIndex ? buildSemanticOutline(activeIndex.document) : []);
@@ -1141,9 +1143,10 @@
   }
 
   function openSource(paper: SourceItem, page?: number) {
+    const primary = paper.attachments[0];
     if (paper.id === source.id && page !== undefined) goTo(page);
-    else if (paper.attachment?.path && onOpenSourceReader) {
-      if (page !== undefined && paper.attachment.kind === 'pdf') {
+    else if (primary?.path && onOpenSourceReader) {
+      if (page !== undefined && primary.kind === 'pdf') {
         workbench.jumpToLocation(paper.id, { page }, { target: 'sibling' });
       } else onOpenSourceReader(paper.id);
     } else onOpenSourceInspector(paper.id);
@@ -1341,7 +1344,7 @@
 <svelte:document onselectionchange={keepSelectedTextLayers} />
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
-  bind:mode bind:findOpen={() => findOpen, setFindOpen} bind:query {source} {controller}
+  bind:mode bind:findOpen={() => findOpen, setFindOpen} bind:query {source} {attachment} {controller}
   {onOpenSourceInspector} {tracking}
   findStatus={indexing ? 'Indexing…' : `${matchIndex + 1} / ${matches.length}`}
   keepHighlightOnPointerDown={(target) => Boolean(scroll?.contains(target))}
@@ -1512,7 +1515,7 @@
   {/snippet}
 
   {#snippet overlay()}
-    <PdfSemanticPeek bind:this={semanticPeek} {source} index={activeIndex} {mode} width={readerWidth} height={readerHeight}
+    <PdfSemanticPeek bind:this={semanticPeek} {source} {attachment} index={activeIndex} {mode} width={readerWidth} height={readerHeight}
       {loadPage} {references} {openSource} {onOpenSourceReader} {onOpenSourceInspector} {onNotify}
       onJump={jumpToBox} {labelForPage} onShow={() => { selectionSequence++; dismiss(); }} />
   {/snippet}

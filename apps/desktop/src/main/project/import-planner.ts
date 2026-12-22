@@ -887,6 +887,7 @@ export async function bulkImportIntoProject(
           authors: candidateFields.authors ?? [],
           tags: candidateFields.tags ?? [],
           collectionIds: mappedCollections,
+          attachments: [],
           highlights: [],
           createdAt: timestamp,
           updatedAt: timestamp,

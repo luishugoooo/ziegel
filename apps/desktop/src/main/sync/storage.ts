@@ -1,4 +1,4 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
@@ -152,26 +152,23 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   private async existing() {
     const path = await this.path('state.db');
     if (await fileInfo(path)) return true;
-    for (const legacy of [
-      'config.json',
-      'documents',
-      'remote-documents',
-      'outbox',
-      'state.db-wal',
-      'state.db-shm',
-    ]) {
-      const absolute = await projectPath(
-        this.root,
-        `${directory}/${legacy}`,
-        undefined,
-        {
-          directory: ['documents', 'remote-documents', 'outbox'].includes(
-            legacy,
-          ),
-        },
-      );
+    for (const sidecar of ['state.db-wal', 'state.db-shm']) {
+      const absolute = await this.path(sidecar);
       if (await fileInfo(absolute))
         throw recovery(new Error('Sync data exists without a database'));
+    }
+    const syncDir = await projectPath(this.root, directory, undefined, {
+      directory: true,
+    });
+    const dirInfo = await fileInfo(syncDir);
+    if (dirInfo?.isDirectory()) {
+      const entries = (await readdir(syncDir)).filter(
+        (name) => name !== '.gitignore' && name !== 'blobs',
+      );
+      if (entries.length > 0)
+        throw recovery(
+          new Error('Unexpected sync data exists without a database'),
+        );
     }
     return false;
   }

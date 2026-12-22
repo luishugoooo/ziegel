@@ -486,7 +486,7 @@
                           <span class="truncate text-xs" title={source.title}>{source.title}</span>
                           <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
                             <span>{authorYear(source)}</span>
-                            {#if source.attachment}<span>{attachmentLabel(source.attachment.kind)}</span>{/if}
+                            {#if source.attachments[0]}<span>{attachmentLabel(source.attachments[0].kind)}</span>{/if}
                             {#if source.highlights.length}<span>{source.highlights.length} {source.highlights.length === 1 ? 'highlight' : 'highlights'}</span>{/if}
                             {#if duplicate}<span class="text-ziegel-warning">Already in project</span>{/if}
                           </span>

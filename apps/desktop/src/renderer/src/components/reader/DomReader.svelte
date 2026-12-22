@@ -1,6 +1,6 @@
 <script lang="ts">
   import {readerId} from '../../lib/workspace-layout';
-  import type { SourceHighlight, SourceItem } from '@ziegel/shared';
+  import type { SourceAttachment, SourceHighlight, SourceItem } from '@ziegel/shared';
   import { ChevronLeft, ChevronRight, Globe, Minus, Plus } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
   import { computeSnapshotScrollMetrics, type AutoReadSample } from '../../lib/auto-read';
@@ -17,11 +17,12 @@
 
   interface Props {
     source: SourceItem;
+    attachment: SourceAttachment;
     onOpenSourceInspector: (id: string) => void;
     onShortcut?: (event: KeyboardEvent) => void;
   }
 
-  let { source, onOpenSourceInspector, onShortcut }: Props = $props();
+  let { source, attachment, onOpenSourceInspector, onShortcut }: Props = $props();
   type Location = { sectionIndex: number; fragment?: string; highlightId?: string; hit?: ReaderSearchHit; position?: { x: number; y: number }; nonce: number };
 
   let shell: ReturnType<typeof ReaderShell> | undefined;
@@ -35,8 +36,8 @@
 
   // Derive primitive identifiers so highlight updates never reload the iframe.
   let sourceId = $derived(source.id);
-  let sha = $derived(source.attachment?.sha256 ?? '');
-  let attachmentKind = $derived(source.attachment?.kind);
+  let sha = $derived(attachment.sha256);
+  let attachmentKind = $derived(attachment.kind);
   let epub = $derived(attachmentKind === 'epub');
 
   let manifest = $state.raw<ReaderManifest>();
@@ -74,6 +75,7 @@
   let selecting = false;
   const controller = createHighlightController({
     source: () => source,
+    attachment: () => attachment,
     isCurrent,
     clearSelection: () => frameDoc?.getSelection()?.removeAllRanges(),
     focusContent: () => frame?.focus({ preventScroll: true }),
@@ -743,7 +745,7 @@
 {/snippet}
 
 <ReaderShell bind:this={shell} bind:root bind:width={readerWidth} bind:height={readerHeight}
-  bind:mode bind:findOpen bind:query {source} {controller}
+  bind:mode bind:findOpen bind:query {source} {attachment} {controller}
   {onOpenSourceInspector} {onShortcut} {tracking}
   findStatus={searching ? 'Searching…' : hits.length ? `${hitIndex + 1} / ${hits.length}` : query.trim() ? '0 / 0' : ''}
   findCount={hits.length} onFindStep={stepHit} focusContent={() => frame?.focus({ preventScroll: true })}

@@ -229,18 +229,19 @@
     async function openCitation(key: string, locator: string) {
       const source = citationSource(key);
       if (!source) return false;
-      if (!locator || source.attachment?.kind !== 'pdf' || !source.attachment.path) {
+      const primary = source.attachments[0];
+      if (!locator || primary?.kind !== 'pdf' || !primary.path) {
         workbench.sources.openSource(source);
         return true;
       }
-      if (!source.attachment.pageLabels) {
+      if (!primary.pageLabels) {
         try {
           await workbench.semantic.ensureSemanticIndex(source.id);
         } catch {
           // A physical page locator still works without indexed page labels.
         }
       }
-      if (!active || !isCurrentProject() || citationSource(key)?.attachment?.sha256 !== source.attachment.sha256) return false;
+      if (!active || !isCurrentProject() || citationSource(key)?.attachments[0]?.sha256 !== primary.sha256) return false;
       const page = resolveLocatorPage(locator, workbench.semantic.pageLabels(source));
       if (page === undefined) workbench.sources.openSource(source);
       else workbench.jumpToLocation(source.id, { page }, { target: 'focused' });
@@ -255,7 +256,7 @@
       } else if (result.kind === 'bib') {
         const source = result.citekey ? citationSource(result.citekey) : undefined;
         if (!source) return;
-        if (clicked && source.attachment?.path) {
+        if (clicked && source.attachments.length) {
           workbench.sources.openSource(source);
         } else {
           workbench.layout.openTab({ kind: 'source', sourceId: source.id });

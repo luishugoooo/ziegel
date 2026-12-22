@@ -21,8 +21,10 @@ import {
   type NoscoInspectResult,
   noscoInspectToSourceFields,
   type ProjectData,
+  promoteAttachment,
+  removeAttachment,
+  renameAttachment,
   type SourceItem,
-  setSourceAttachments,
   sourceAttachment,
   sourceAttachments,
 } from '@ziegel/shared';
@@ -447,19 +449,17 @@ export class AttachmentStore {
       const draft = new ProjectDraft(project);
       const previous = findById(project.data.sources, id, 'Source');
       const source = draft.update(previous);
-      const file = sourceAttachment(source, hash);
+      const file =
+        action === 'rename'
+          ? renameAttachment(source, hash, name ?? '')
+          : action === 'primary'
+            ? promoteAttachment(source, hash)
+            : action === 'detach'
+              ? removeAttachment(source, hash)
+              : (() => {
+                  throw new Error('Unknown attachment operation.');
+                })();
       if (!file) throw new Error('Attachment unavailable.');
-      const others = sourceAttachments(source).filter(
-        (other) => other !== file,
-      );
-      if (action === 'rename') {
-        if (typeof name !== 'string' || !name.trim() || name.length > 255)
-          throw new Error('Enter an attachment name of up to 255 characters.');
-        file.name = name.trim();
-      } else if (action === 'primary')
-        setSourceAttachments(source, [file, ...others]);
-      else if (action === 'detach') setSourceAttachments(source, others);
-      else throw new Error('Unknown attachment operation.');
       source.updatedAt = now();
       this.commands.bumpSourceGeneration(project.data.meta.id, id);
       const files =

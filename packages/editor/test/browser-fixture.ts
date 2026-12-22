@@ -47,6 +47,7 @@ const context: NoteContext = {
       authors: [],
       collectionIds: [],
       tags: [],
+      attachments: [],
       createdAt: '',
       updatedAt: '',
       highlights: [

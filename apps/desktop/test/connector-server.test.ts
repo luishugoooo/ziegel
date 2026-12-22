@@ -118,7 +118,7 @@ test('reports the active project and collections and imports a source with its P
       source: { title: 'Field Notes', collectionIds: [collection.id] },
     });
     expect(
-      await readFile(join(root, body.source.attachment.path), 'utf8'),
+      await readFile(join(root, body.source.attachments[0].path), 'utf8'),
     ).toBe(pdfBytes);
     expect(await manager.deriveBibliography()).toContain('Field Notes');
     expect(projectEvents.at(-1)?.upsertedSources?.[0].id).toBe(body.source.id);
@@ -273,9 +273,9 @@ test('validates binary uploads and consumes each verified upload exactly once', 
   const attached = bodies.find((entry) => entry.ok === true);
   const rejected = bodies.find((entry) => entry.ok === false);
   expect(attached.attachedKind).toBe('pdf');
-  expect(await readFile(join(root, attached.source.attachment.path))).toEqual(
-    bytes,
-  );
+  expect(
+    await readFile(join(root, attached.source.attachments[0].path)),
+  ).toEqual(bytes);
   expect(await Bun.file(temporary).exists()).toBe(false);
   expect(rejected.error).toContain('already used');
 });
@@ -320,11 +320,10 @@ test('saves a PDF and its page snapshot to one source and deduplicates retries',
       attachedKind: 'snapshot',
       source: {
         id: first.source.id,
-        attachment: first.source.attachment,
-        additionalAttachments: [{ kind: 'snapshot' }],
+        attachments: [first.source.attachments[0], { kind: 'snapshot' }],
       },
     });
-    expect(saved.source.additionalAttachments).toHaveLength(1);
+    expect(saved.source.attachments).toHaveLength(2);
   }
   expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 });
@@ -359,11 +358,11 @@ test('uploads, sanitizes, and attaches webpage snapshots via connector without P
     attachedKind: 'snapshot',
     source: {
       title: 'Web Essay',
-      attachment: { kind: 'snapshot' },
+      attachments: [{ kind: 'snapshot' }],
     },
   });
   const storedHtml = await readFile(
-    join(root, body.source.attachment.path),
+    join(root, body.source.attachments[0].path),
     'utf8',
   );
   expect(storedHtml).toContain('Body copy');
@@ -463,7 +462,7 @@ test('rejects HTML-as-PDF, tries explicit and OA fallback URLs, and keeps metada
     source: { title: 'Open Work' },
   });
   expect(
-    await readFile(join(root, result.source.attachment.path), 'utf8'),
+    await readFile(join(root, result.source.attachments[0].path), 'utf8'),
   ).toBe('%PDF-1.7\n');
   expect(attempts).toEqual([
     { url: pdfUrl, referer: pageUrl },
