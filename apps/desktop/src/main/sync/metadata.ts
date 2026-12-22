@@ -333,48 +333,27 @@ export function diffSource(
   }
   const { id, highlights, collectionIds, readBy, ...fields } = next;
   if (!sourceFilePath(id)) throw new Error('Invalid source ID');
-  const source = meta.sources.ensureMergeableMap(id);
-  try {
-    const {
-      id: _id,
-      highlights: _highlights,
-      collectionIds: _collections,
-      readBy: _readBy,
-      ...before
-    } = previous ?? {};
-    for (const key of new Set([
-      ...Object.keys(before),
-      ...Object.keys(fields),
-    ])) {
-      if (
-        ['primaryAttachmentDocId', 'attachmentDocs', 'attachments'].includes(
-          key,
-        )
-      )
-        continue;
-      const old = Object.hasOwn(before, key)
-        ? Reflect.get(before, key)
-        : undefined;
-      const value = Object.hasOwn(fields, key)
-        ? Reflect.get(fields, key)
-        : undefined;
-      if (isDeepStrictEqual(old, value)) continue;
-      if (value === undefined) source.delete(key);
-      else source.set(key, stripUndefined(value));
-    }
-  } finally {
-    source.free();
+  const {
+    id: _id,
+    highlights: _highlights,
+    collectionIds: _collections,
+    readBy: _readBy,
+    ...before
+  } = previous ?? {};
+  const changed: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(fields)])) {
+    const old = Object.hasOwn(before, key)
+      ? Reflect.get(before, key)
+      : undefined;
+    const value = Object.hasOwn(fields, key)
+      ? Reflect.get(fields, key)
+      : undefined;
+    if (!isDeepStrictEqual(old, value)) changed[key] = value;
   }
+  meta.updateSourceFields(id, changed);
   manifest.sourceAttachment(next, previous);
-  diffMemberships(
-    previous?.collectionIds ?? [],
-    collectionIds,
-    (collectionId, present) =>
-      meta.setSourceMembership(id, collectionId, present),
-  );
-  diffMemberships(previous?.readBy ?? [], readBy ?? [], (userId, present) =>
-    meta.setSourceReadBy(id, userId, present),
-  );
+  meta.setSourceMemberships(id, previous?.collectionIds ?? [], collectionIds);
+  meta.setSourceReadByMemberships(id, previous?.readBy ?? [], readBy ?? []);
   const previousHighlights = new Map(
     previous?.highlights.map((highlight) => [highlight.id, highlight]),
   );

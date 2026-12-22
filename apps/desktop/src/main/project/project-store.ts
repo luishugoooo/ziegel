@@ -18,11 +18,13 @@ import {
   extendedTextFields,
   generateBibtex,
   isValidSourceItem,
+  normalizeReadBy,
   PROJECT_FORMAT_VERSION,
   type ProjectData,
   type ProjectFileData,
   type ProjectRegistryEntry,
   type SourceItem,
+  sortedUniqueIds,
 } from '@ziegel/shared';
 import type { ProjectMutationPayload } from '../project-events';
 import {
@@ -268,9 +270,7 @@ export function findById<T extends { id: string }>(
   return item;
 }
 
-export function sortedUniqueIds(ids: string[]): string[] {
-  return [...new Set(ids)].sort();
-}
+export { normalizeReadBy, sortedUniqueIds };
 
 const windowsReservedDevice = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
@@ -338,17 +338,6 @@ export interface ProjectCommands {
   notifyNote(project: OpenProject, path: string, content: string | null): void;
   typstFilesCreated(project: OpenProject, paths: string[]): void;
   bumpSourceGeneration(projectId: string, sourceId: string): void;
-}
-
-export function normalizeReadBy(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const ids = sortedUniqueIds(
-    value
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(Boolean),
-  );
-  return ids.length ? ids : undefined;
 }
 
 export function isInsideDir(targetPath: string, rootDir: string): boolean {

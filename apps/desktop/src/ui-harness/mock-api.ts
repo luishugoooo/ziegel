@@ -493,7 +493,6 @@ export async function installZiegelHarness(): Promise<ZiegelHarnessController> {
   const theme = params.get('theme');
   if (theme === 'light' || theme === 'dark' || theme === 'system') {
     try {
-      localStorage.setItem('ziegel.theme', theme);
       const raw = localStorage.getItem('ziegel:v1:prefs');
       const parsed = raw ? (JSON.parse(raw) as unknown) : {};
       const next =

@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
   appendAttachment,
+  assertValidHighlight,
+  editableSourceKeys,
   extendedTextFields,
   extractArxivId,
   extractDoi,
@@ -12,14 +14,13 @@ import {
   firstAuthorKey,
   generateCitekey,
   isSmartCollection,
-  isValidSourceHighlight,
   isValidSourceItem,
   LOCAL_READ_KEY,
   normalizeTitle,
   type ProjectData,
+  pickEditableSourceFields,
   type SourceHighlight,
   type SourceItem,
-  sourceAttachment,
   sourceAttachments,
   WorkMatcherIndex,
 } from '@ziegel/shared';
@@ -46,39 +47,12 @@ import {
 } from './project-store';
 import { planMergedTypstFiles } from './typst-service';
 
-export const editableSourceKeys = [
-  'type',
-  'title',
-  'authors',
-  'editors',
-  'translators',
-  ...extendedTextFields,
-  'year',
-  'venue',
-  'volume',
-  'issue',
-  'pages',
-  'publisher',
-  'doi',
-  'arxivId',
-  'pmid',
-  'pmcid',
-  'isbn',
-  'openAlexId',
-  'url',
-  'abstract',
-  'tags',
-  'collectionIds',
-] as const satisfies readonly (keyof SourceFields)[];
+export { editableSourceKeys };
 
 export function sourceFields(
   input: Partial<SourceFields>,
 ): Partial<SourceFields> {
-  return Object.fromEntries(
-    editableSourceKeys
-      .filter((key) => Object.hasOwn(input, key))
-      .map((key) => [key, input[key]]),
-  );
+  return pickEditableSourceFields(input);
 }
 
 export function applySourceFields(
@@ -122,33 +96,9 @@ export function validateSource(project: ProjectData, source: SourceItem) {
 export function validateHighlight(
   highlight: SourceHighlight,
   source: SourceItem,
+  options?: { requireAttachmentMatch?: boolean },
 ) {
-  if (highlight.author !== undefined) {
-    if (
-      typeof highlight.author !== 'object' ||
-      highlight.author === null ||
-      Array.isArray(highlight.author) ||
-      typeof highlight.author.id !== 'string' ||
-      !highlight.author.id.trim() ||
-      typeof highlight.author.name !== 'string' ||
-      !highlight.author.name.trim()
-    ) {
-      throw new Error('Highlight author must include a non-empty id and name.');
-    }
-    highlight.author = {
-      id: highlight.author.id.trim(),
-      name: highlight.author.name.trim(),
-    };
-  }
-  if (
-    highlight.anchor.kind === 'pdf' &&
-    highlight.anchor.strokes?.some((stroke) => stroke.width > 0.2)
-  ) {
-    throw new Error('Highlight strokes must use normalized coordinates.');
-  }
-  if (!isValidSourceHighlight(highlight, source.id)) {
-    throw new Error('Invalid highlight payload.');
-  }
+  assertValidHighlight(highlight, source, options);
 }
 
 export function mergeMissingMetadata(
@@ -370,19 +320,6 @@ export class SourceService {
       ) {
         throw new Error('Could not restore the highlight identity.');
       }
-      if (!restore) {
-        if (!source.attachments.length) {
-          throw new Error('Cannot create a highlight without an attachment.');
-        }
-        if (
-          sourceAttachment(source, input.attachmentSha256)?.kind !==
-          input.anchor.kind
-        ) {
-          throw new Error(
-            'The attachment changed before the highlight was saved.',
-          );
-        }
-      }
       const timestamp = now();
       const highlight: SourceHighlight = {
         ...input,
@@ -391,7 +328,9 @@ export class SourceService {
         createdAt: restore?.createdAt ?? timestamp,
         updatedAt: timestamp,
       };
-      validateHighlight(highlight, source);
+      validateHighlight(highlight, source, {
+        requireAttachmentMatch: !restore,
+      });
       source.highlights.push(highlight);
       return highlight;
     });

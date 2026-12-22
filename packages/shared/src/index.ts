@@ -4,6 +4,7 @@ export * from './citation-graph.js';
 export * from './citekey.js';
 export * from './core.js';
 export * from './csl-json.js';
+export * from './domain-mutations.js';
 export * from './highlights-markdown.js';
 export {
   extractMetadataFromHtml,

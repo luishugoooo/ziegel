@@ -2,9 +2,10 @@ import type { ChangeSet } from '@codemirror/state';
 import { applyChangesToLoroText } from '@ziegel/editor/loro';
 import { noteHeading, noteLinkId } from '@ziegel/editor/markdown/syntax';
 import {
+  assertDeletableHighlight,
+  assertValidHighlight,
   canEmbedHighlight,
-  formatHighlightEmbed,
-  isValidSourceHighlight,
+  highlightEmbedInsertion,
   type NoteSummary,
   noteFromSourceMarkdown,
   PROJECT_FORMAT_VERSION,
@@ -12,7 +13,6 @@ import {
   type SourceItem,
   sourceAttachment,
   sourceAttachments,
-  stripUndefined,
 } from '@ziegel/shared';
 import {
   isSupportedAppSchema,
@@ -712,30 +712,7 @@ export class Project {
     entry: ManifestEntry,
     folder?: string,
   ) {
-    let parent =
-      this.meta.manifest.roots().find((node) => node.data.get('name') === root)
-        ?.id ??
-      this.meta.createManifestEntry({
-        docId: uid(),
-        kind: 'folder',
-        name: root,
-      });
-    if (folder) {
-      const existing = this.projection?.entries.find(
-        (e) => e.path === `${root}/${folder}`,
-      );
-      if (existing && existing.kind !== 'folder')
-        throw new Error('Image folder unavailable.');
-      parent =
-        this.meta.manifest
-          .getNodeByID(parent)
-          ?.children()
-          ?.find((node) => node.data.get('docId') === existing?.docId)?.id ??
-        this.meta.createManifestEntry(
-          { docId: uid(), kind: 'folder', name: folder },
-          parent,
-        );
-    }
+    const parent = this.meta.ensureManifestFolder(root, folder);
     this.meta.createManifestEntry(entry, parent);
   }
   importNoteImage(file: Imported) {
@@ -812,26 +789,13 @@ export class Project {
     this.edit([this.meta], () => {
       // Only edit bibliographic fields. The primary file and the other
       // attachments are separate registers and may have changed remotely.
-      const record = this.meta.sources.ensureMergeableMap(source.id);
-      try {
-        if (fields.title !== source.title) record.set('title', fields.title);
-        if (fields.authors !== source.authors)
-          record.set('authors', stripUndefined(fields.authors));
-        if (fields.year !== source.year) {
-          if (fields.year) record.set('year', fields.year);
-          else record.delete('year');
-        }
-        record.set('updatedAt', now());
-      } finally {
-        record.free();
-      }
-      for (const id of new Set([...collectionIds, ...collections]))
-        if (collectionIds.includes(id) !== collections.includes(id))
-          this.meta.setSourceMembership(
-            source.id,
-            id,
-            collections.includes(id),
-          );
+      const changes: Record<string, unknown> = { updatedAt: now() };
+      if (fields.title !== source.title) changes.title = fields.title;
+      if (fields.authors !== source.authors) changes.authors = fields.authors;
+      if (fields.year !== source.year)
+        changes.year = fields.year ? fields.year : undefined;
+      this.meta.updateSourceFields(source.id, changes);
+      this.meta.setSourceMemberships(source.id, collectionIds, collections);
     });
   }
   collection(name: string) {
@@ -901,16 +865,7 @@ export class Project {
       throw new Error('Highlight unavailable.');
     this.edit([doc], () => {
       const content = doc.text.toString();
-      const gap =
-        !content || content.endsWith('\n\n')
-          ? ''
-          : content.endsWith('\n')
-            ? '\n'
-            : '\n\n';
-      doc.text.insert(
-        doc.text.length,
-        `${gap}${formatHighlightEmbed(h.id)}\n\n`,
-      );
+      doc.text.insert(doc.text.length, highlightEmbedInsertion(content, h.id));
     });
     this.receiveNote(doc);
   }
@@ -926,12 +881,12 @@ export class Project {
     );
   }
   highlight(source: SourceItem, h: SourceHighlight, remove = false) {
-    if (
-      !isValidSourceHighlight(h, source.id) ||
-      sourceAttachment(source, h.attachmentSha256)?.kind !== 'pdf' ||
-      h.anchor.kind !== 'pdf'
-    )
-      throw new Error('Invalid PDF annotation.');
+    if (h.anchor.kind !== 'pdf') throw new Error('Invalid PDF annotation.');
+    if (remove) {
+      assertDeletableHighlight(h, source);
+    } else {
+      assertValidHighlight(h, source, { requireAttachmentMatch: true });
+    }
     this.edit([this.meta], () => {
       if (remove) this.meta.deleteHighlight(h.id);
       else this.meta.setHighlight(h);

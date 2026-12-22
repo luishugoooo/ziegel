@@ -28,17 +28,10 @@ interface NoscoOptions {
   env?: NodeJS.ProcessEnv;
   binary?: string;
   modelsDir?: string;
-  /** Disable persistent `nosco serve` worker mode (falls back to one-shot CLI). */
-  useServe?: boolean;
   /** Idle timeout before shutting down the persistent `nosco serve` worker. */
   serveIdleTimeoutMs?: number;
-}
-
-class ServeUnsupportedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ServeUnsupportedError';
-  }
+  /** Override timeout for `processFulltext` requests (defaults to 120s). */
+  fulltextTimeoutMs?: number;
 }
 
 interface ServeRequestPayload {
@@ -63,18 +56,30 @@ interface PendingServeRequest {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  claimCleanup?: () => () => void;
+}
+
+function isServeUnsupportedStderr(stderr: string): boolean {
+  return (
+    /(?:unrecognized|unknown) subcommand/i.test(stderr) &&
+    /\bserve\b/i.test(stderr)
+  );
 }
 
 class NoscoServeWorker {
   private readonly child: ChildProcess;
   private readonly pending = new Map<number, PendingServeRequest>();
+  private readonly deferredCleanups = new Map<number, () => void>();
   private nextId = 1;
   private stdoutBuffer = '';
   private stderrTail = '';
-  private responsesReceived = 0;
+  private receivedResponse = false;
+  private childClosed = false;
   private closed = false;
   private retiring = false;
   private idleTimer?: ReturnType<typeof setTimeout>;
+  private stdinError?: NodeJS.ErrnoException;
+  private stdinFailTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     readonly key: string,
@@ -93,7 +98,7 @@ class NoscoServeWorker {
       windowsHide: true,
     });
     this.child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      this.failAll(new NoscoError('io-error', error.message, error));
+      this.handleStdinError(error);
     });
     this.child.stdout?.setEncoding('utf8');
     this.child.stdout?.on('data', (chunk: string) => this.handleStdout(chunk));
@@ -102,6 +107,7 @@ class NoscoServeWorker {
       this.stderrTail = (this.stderrTail + chunk).slice(-2000);
     });
     this.child.on('error', (error: NodeJS.ErrnoException) => {
+      this.childClosed = true;
       const noscoError =
         error.code === 'ENOENT'
           ? new NoscoError(
@@ -111,24 +117,72 @@ class NoscoServeWorker {
             )
           : new NoscoError('io-error', error.message, error);
       this.failAll(noscoError);
+      this.flushDeferredCleanups();
     });
-    this.child.on('exit', (code, signal) => {
+    this.child.on('close', (code, signal) => {
+      this.childClosed = true;
+      this.clearStdinFailTimer();
       const stderr = this.stderrTail.trim();
-      const unsupported =
-        this.responsesReceived === 0 &&
-        (/(?:unrecognized|unknown) subcommand/i.test(stderr) ||
-          code !== 0 ||
-          signal !== null);
-      const err = unsupported
-        ? new ServeUnsupportedError(
-            stderr || `Nosco serve exited with code ${code ?? signal}.`,
-          )
-        : new NoscoError(
-            'parse-failed',
-            stderr || `Nosco serve exited unexpectedly (${code ?? signal}).`,
-          );
-      this.failAll(err);
+      if (!this.closed) {
+        const err =
+          !this.receivedResponse && isServeUnsupportedStderr(stderr)
+            ? new NoscoError(
+                'schema-incompatible',
+                'This Nosco executable does not support the persistent serve worker.',
+              )
+            : code === 0 && !signal && this.stdinError
+              ? new NoscoError(
+                  'io-error',
+                  this.stdinError.message,
+                  this.stdinError,
+                )
+              : new NoscoError(
+                  'parse-failed',
+                  stderr ||
+                    `Nosco serve exited unexpectedly (${code ?? signal}).`,
+                );
+        this.failAll(err);
+      }
+      this.flushDeferredCleanups();
     });
+  }
+
+  private handleStdinError(error: NodeJS.ErrnoException) {
+    if (this.closed) return;
+    this.stdinError = error;
+    this.onDetach(this);
+    if (this.stdinFailTimer) return;
+    // Wait briefly for `close` so drained stderr classifies fast-exiting
+    // incompatibilities and crashes accurately instead of masking them as EPIPE.
+    this.stdinFailTimer = setTimeout(() => {
+      this.stdinFailTimer = undefined;
+      this.failAll(new NoscoError('io-error', error.message, error));
+    }, 250);
+    this.stdinFailTimer.unref();
+  }
+
+  private clearStdinFailTimer() {
+    if (this.stdinFailTimer) {
+      clearTimeout(this.stdinFailTimer);
+      this.stdinFailTimer = undefined;
+    }
+  }
+
+  private deferCleanup(id: number, claimCleanup?: () => () => void) {
+    if (!claimCleanup) return;
+    const cleanup = claimCleanup();
+    if (this.childClosed) {
+      cleanup();
+    } else {
+      this.deferredCleanups.set(id, cleanup);
+    }
+  }
+
+  private flushDeferredCleanups() {
+    for (const cleanup of this.deferredCleanups.values()) {
+      cleanup();
+    }
+    this.deferredCleanups.clear();
   }
 
   private armIdleTimer() {
@@ -166,6 +220,7 @@ class NoscoServeWorker {
     if (this.closed) return;
     this.closed = true;
     this.clearIdleTimer();
+    this.clearStdinFailTimer();
     this.onDetach(this);
     this.onTerminate(this);
     this.terminateChild();
@@ -188,12 +243,7 @@ class NoscoServeWorker {
       parsed = JSON.parse(line);
     } catch {
       this.failAll(
-        this.responsesReceived === 0
-          ? new ServeUnsupportedError('Nosco serve returned non-JSON output.')
-          : new NoscoError(
-              'parse-failed',
-              'Nosco serve returned malformed JSON.',
-            ),
+        new NoscoError('parse-failed', 'Nosco serve returned malformed JSON.'),
       );
       return;
     }
@@ -204,20 +254,21 @@ class NoscoServeWorker {
       typeof (parsed as { ok?: unknown }).ok !== 'boolean'
     ) {
       this.failAll(
-        this.responsesReceived === 0
-          ? new ServeUnsupportedError(
-              'Nosco serve returned an invalid response envelope.',
-            )
-          : new NoscoError(
-              'parse-failed',
-              'Nosco serve returned an invalid response envelope.',
-            ),
+        new NoscoError(
+          'parse-failed',
+          'Nosco serve returned an invalid response envelope.',
+        ),
       );
       return;
     }
     const envelope = parsed as ServeResponseEnvelope;
-    this.responsesReceived++;
+    this.receivedResponse = true;
     if (typeof envelope.id !== 'number') return;
+    const lateCleanup = this.deferredCleanups.get(envelope.id);
+    if (lateCleanup) {
+      this.deferredCleanups.delete(envelope.id);
+      lateCleanup();
+    }
     const entry = this.pending.get(envelope.id);
     if (!entry) return;
     this.pending.delete(envelope.id);
@@ -244,17 +295,23 @@ class NoscoServeWorker {
     if (this.closed) return;
     this.closed = true;
     this.clearIdleTimer();
+    this.clearStdinFailTimer();
     this.onDetach(this);
     this.onTerminate(this);
-    for (const entry of this.pending.values()) {
+    for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
+      this.deferCleanup(id, entry.claimCleanup);
       entry.reject(error);
     }
     this.pending.clear();
     this.terminateChild();
   }
 
-  request(payload: ServeRequestPayload, timeoutMs: number): Promise<unknown> {
+  request(
+    payload: ServeRequestPayload,
+    timeoutMs: number,
+    options?: { claimCleanup?: () => () => void },
+  ): Promise<unknown> {
     if (
       this.closed ||
       this.retiring ||
@@ -269,23 +326,28 @@ class NoscoServeWorker {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return;
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        this.deferCleanup(id, entry.claimCleanup);
         this.retire();
         reject(new NoscoError('timeout', `Nosco ${payload.op} timed out.`));
       }, timeoutMs);
       timer.unref();
-      this.pending.set(id, { op: payload.op, resolve, reject, timer });
+      this.pending.set(id, {
+        op: payload.op,
+        resolve,
+        reject,
+        timer,
+        claimCleanup: options?.claimCleanup,
+      });
       try {
         this.child.stdin?.write(`${JSON.stringify({ id, ...payload })}\n`);
       } catch (error) {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        reject(
-          new NoscoError(
-            'io-error',
-            error instanceof Error ? error.message : String(error),
-            error,
-          ),
+        this.handleStdinError(
+          error instanceof Error
+            ? (error as NodeJS.ErrnoException)
+            : new Error(String(error)),
         );
       }
     });
@@ -295,10 +357,12 @@ class NoscoServeWorker {
     if (this.closed) return;
     this.closed = true;
     this.clearIdleTimer();
+    this.clearStdinFailTimer();
     this.onDetach(this);
     this.onTerminate(this);
-    for (const entry of this.pending.values()) {
+    for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
+      this.deferCleanup(id, entry.claimCleanup);
       entry.reject(new NoscoError('io-error', 'Nosco worker shut down.'));
     }
     this.pending.clear();
@@ -363,15 +427,19 @@ export class NoscoService {
     key: string;
     result: Promise<NoscoCapabilities>;
   };
+  private readonly incompatibleServe = new Map<string, string>();
   private worker?: NoscoServeWorker;
   private readonly retiringWorkers = new Set<NoscoServeWorker>();
-  private readonly serveUnsupported = new Set<string>();
 
   constructor(private readonly options: NoscoOptions = {}) {}
 
+  refreshCapabilities() {
+    this.cached = undefined;
+  }
+
   invalidateCapabilities() {
     this.cached = undefined;
-    this.serveUnsupported.clear();
+    this.incompatibleServe.clear();
     this.dispose();
   }
 
@@ -382,6 +450,10 @@ export class NoscoService {
       worker.dispose();
     }
     this.retiringWorkers.clear();
+  }
+
+  private binaryKey(paths: Awaited<ReturnType<NoscoService['selection']>>) {
+    return JSON.stringify([paths.source, paths.binaryPath]);
   }
 
   private selectionKey(
@@ -395,18 +467,26 @@ export class NoscoService {
     ]);
   }
 
-  private async requestViaServe(
+  private async requestWorker(
     paths: Awaited<ReturnType<NoscoService['selection']>>,
     modelsOverride: string | undefined,
     payload: ServeRequestPayload,
     timeout: number,
-  ): Promise<{ supported: true; result: unknown } | { supported: false }> {
-    if (this.options.useServe === false || !paths.binaryPath) {
-      return { supported: false };
+    options?: { claimCleanup?: () => () => void },
+  ): Promise<unknown> {
+    if (!paths.binaryPath) {
+      throw new NoscoError(
+        'binary-missing',
+        'Install managed Nosco in Settings.',
+      );
+    }
+    const binaryKey = this.binaryKey(paths);
+    const incompatible = this.incompatibleServe.get(binaryKey);
+    if (incompatible) {
+      throw new NoscoError('schema-incompatible', incompatible);
     }
     const effectiveModels = modelsOverride ?? paths.modelsPath;
     const key = this.selectionKey(paths, effectiveModels);
-    if (this.serveUnsupported.has(key)) return { supported: false };
 
     if (this.worker && this.worker.key !== key) this.worker.retire();
     if (!this.worker) {
@@ -430,12 +510,13 @@ export class NoscoService {
       this.worker = worker;
     }
     try {
-      const result = await this.worker.request(payload, timeout);
-      return { supported: true, result };
+      return await this.worker.request(payload, timeout, options);
     } catch (error) {
-      if (error instanceof ServeUnsupportedError) {
-        this.serveUnsupported.add(key);
-        return { supported: false };
+      if (
+        error instanceof NoscoError &&
+        error.category === 'schema-incompatible'
+      ) {
+        this.incompatibleServe.set(binaryKey, error.message);
       }
       throw error;
     }
@@ -535,7 +616,7 @@ export class NoscoService {
     const result = this.run(paths, args, 5_000)
       .then((stdout) => readJson(stdout, decodeNoscoCapabilities))
       .catch((error) => {
-        if (this.cached?.result === result) this.invalidateCapabilities();
+        if (this.cached?.result === result) this.cached = undefined;
         throw error;
       });
     this.cached = { key, result };
@@ -564,6 +645,20 @@ export class NoscoService {
         : has('header')
           ? 'header'
           : 'none';
+      const incompatible = this.incompatibleServe.get(this.binaryKey(paths));
+      if (incompatible) {
+        return {
+          ...base,
+          version: capabilities.version,
+          modelsPath: capabilities.models_home ?? paths.modelsPath,
+          available: false,
+          canInspect: false,
+          binaryFound: true,
+          modelsFound: modelMode !== 'none',
+          modelMode,
+          error: incompatible,
+        };
+      }
       return {
         ...base,
         version: capabilities.version,
@@ -612,7 +707,7 @@ export class NoscoService {
 
   async inspectPdf(pdfPath: string, options?: { maxPages?: number }) {
     const { paths, models } = await this.operation('inspect');
-    const served = await this.requestViaServe(
+    const result = await this.requestWorker(
       paths,
       models,
       {
@@ -624,89 +719,53 @@ export class NoscoService {
       },
       30_000,
     );
-    if (served.supported) {
-      return decodeResult(served.result, decodeNoscoInspectResult);
-    }
-    const args = ['inspect', pdfPath, '--format', 'json'];
-    if (options?.maxPages !== undefined)
-      args.push('--max-pages', String(options.maxPages));
-    return readJson(
-      await this.run(paths, args, 30_000),
-      decodeNoscoInspectResult,
-    );
+    return decodeResult(result, decodeNoscoInspectResult);
   }
 
   async processHeader(pdfPath: string) {
     const { paths, models } = await this.operation('header');
-    const served = await this.requestViaServe(
+    const result = await this.requestWorker(
       paths,
       models,
       { op: 'header', input: pdfPath },
       30_000,
     );
-    if (served.supported) {
-      return decodeResult(served.result, decodeNoscoHeader);
-    }
-    return readJson(
-      await this.run(
-        paths,
-        [
-          'process',
-          pdfPath,
-          '--models',
-          models ?? '',
-          '--mode',
-          'header',
-          '--format',
-          'json',
-        ],
-        30_000,
-      ),
-      decodeNoscoHeader,
-    );
+    return decodeResult(result, decodeNoscoHeader);
   }
 
   async processFulltext(pdfPath: string) {
     const { paths, models } = await this.operation('fulltext');
     let directory: string | undefined;
+    let deferredCleanup = false;
     try {
       directory = await mkdtemp(join(tmpdir(), 'ziegel-nosco-'));
+      const cleanupDir = directory;
       const output = join(directory, 'document.json');
-      const served = await this.requestViaServe(
+      const result = await this.requestWorker(
         paths,
         models,
         { op: 'fulltext', input: pdfPath, output },
-        120_000,
+        this.options.fulltextTimeoutMs ?? 120_000,
+        {
+          claimCleanup: () => {
+            deferredCleanup = true;
+            return () => {
+              void rm(cleanupDir, { recursive: true, force: true }).catch(
+                console.warn,
+              );
+            };
+          },
+        },
       );
-      if (served.supported) {
-        const result = served.result;
-        if (
-          result &&
-          typeof result === 'object' &&
-          !Array.isArray(result) &&
-          (result as { output?: unknown }).output === output
-        ) {
-          return readJson(await readFile(output, 'utf8'), decodeNoscoDocument);
-        }
-        return decodeResult(result, decodeNoscoDocument);
+      if (
+        result &&
+        typeof result === 'object' &&
+        !Array.isArray(result) &&
+        (result as { output?: unknown }).output === output
+      ) {
+        return readJson(await readFile(output, 'utf8'), decodeNoscoDocument);
       }
-      await this.run(
-        paths,
-        [
-          'process',
-          pdfPath,
-          '--models',
-          models ?? '',
-          '--mode',
-          'fulltext',
-          '--format',
-          'json',
-          '--output',
-          output,
-        ],
-        120_000,
-      );
-      return readJson(await readFile(output, 'utf8'), decodeNoscoDocument);
+      return decodeResult(result, decodeNoscoDocument);
     } catch (error) {
       if (error instanceof NoscoError) throw error;
       throw new NoscoError(
@@ -715,7 +774,7 @@ export class NoscoService {
         error,
       );
     } finally {
-      if (directory)
+      if (directory && !deferredCleanup)
         await rm(directory, { recursive: true, force: true }).catch(
           console.warn,
         );
@@ -724,34 +783,13 @@ export class NoscoService {
 
   async parseCitation(text: string) {
     const { paths, models } = await this.operation('parse-citation');
-    const served = await this.requestViaServe(
+    const result = await this.requestWorker(
       paths,
       models,
       { op: 'parse-citation', text },
       15_000,
     );
-    if (served.supported) {
-      const [citation] = decodeResult(served.result, decodeNoscoCitations);
-      if (!citation)
-        throw new NoscoError('parse-failed', 'Nosco returned no citation.');
-      return citation;
-    }
-    const [citation] = readJson(
-      await this.run(
-        paths,
-        [
-          'parse-citation',
-          '--models',
-          models ?? '',
-          '--format',
-          'json',
-          '--',
-          text,
-        ],
-        15_000,
-      ),
-      decodeNoscoCitations,
-    );
+    const [citation] = decodeResult(result, decodeNoscoCitations);
     if (!citation)
       throw new NoscoError('parse-failed', 'Nosco returned no citation.');
     return citation;

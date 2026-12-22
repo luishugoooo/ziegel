@@ -706,3 +706,55 @@ test('projection strips stray legacy keys from CRDT source maps', () => {
   expect('attachmentDocId' in projected.project.sources[0]).toBe(false);
   doc.free();
 });
+
+test('ensureManifestFolder picks the projected winner across duplicate sibling folders', () => {
+  const doc = MetaCrdtDoc.bootstrap(project, [
+    { path: 'notes', kind: 'folder', docId: 'notes-root' },
+  ]);
+  const notesRoot = doc.manifest
+    .roots()
+    .find((node) => node.data.get('docId') === 'notes-root');
+  if (!notesRoot) throw new Error('Missing notes root');
+  // Insert losing docId 'z' before winning docId 'a'.
+  doc.createManifestEntry(
+    { docId: 'z', kind: 'folder', name: 'assets' },
+    notesRoot.id,
+  );
+  const winnerId = doc.createManifestEntry(
+    { docId: 'a', kind: 'folder', name: 'assets' },
+    notesRoot.id,
+  );
+  const resolved = doc.ensureManifestFolder('notes', 'assets');
+  expect(resolved).toBe(winnerId);
+  doc.createManifestEntry(
+    {
+      docId: 'img-1',
+      kind: 'blob',
+      name: 'figure.png',
+      blobId: 'f'.repeat(64),
+    },
+    resolved,
+  );
+  const paths = projectMetadata(doc).entries.map((entry) => entry.path);
+  expect(paths).toContain('notes/assets/figure.png');
+  expect(paths).not.toContain('notes/assets~z/figure.png');
+  doc.free();
+
+  // Capitalized root 'Notes' must be ignored and mixed-case 'notes/Assets' must not produce broken paths.
+  const mixed = MetaCrdtDoc.bootstrap(project, []);
+  mixed.createManifestEntry({ docId: '0-bad', kind: 'folder', name: 'Notes' });
+  const realNotes = mixed.createManifestEntry({
+    docId: 'z-notes',
+    kind: 'folder',
+    name: 'notes',
+  });
+  expect(mixed.ensureManifestFolder('notes')).toBe(realNotes);
+  mixed.createManifestEntry(
+    { docId: 'a-upper', kind: 'folder', name: 'Assets' },
+    realNotes,
+  );
+  expect(() => mixed.ensureManifestFolder('notes', 'assets')).toThrow(
+    'Folder unavailable: notes/assets',
+  );
+  mixed.free();
+});

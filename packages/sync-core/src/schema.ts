@@ -8,9 +8,21 @@ import type {
 } from '@ziegel/shared';
 import { stripUndefined } from '@ziegel/shared';
 import { META_DOC_ID } from '@ziegel-app/sync-protocol';
-import { LoroMap, type LoroTree, type TreeID } from 'loro-crdt';
+import {
+  LoroMap,
+  type LoroTree,
+  type LoroTreeNode,
+  type TreeID,
+} from 'loro-crdt';
 import { SyncDocument } from './document.js';
-import { isLogicalName, isManifestPath, sourceFilePath } from './paths.js';
+import {
+  compareId,
+  foldedName,
+  isLogicalName,
+  isManifestPath,
+  isManifestRoot,
+  sourceFilePath,
+} from './paths.js';
 
 export const APP_SCHEMA_VERSION = 2;
 
@@ -45,6 +57,27 @@ function changeMembership(
     tags.clear();
   }
 }
+
+function diffMembershipSet(
+  previous: readonly string[],
+  next: readonly string[],
+  change: (id: string, present: boolean) => void,
+): void {
+  const before = new Set(previous);
+  const after = new Set(next);
+  for (const id of before) if (!after.has(id)) change(id, false);
+  for (const id of after) if (!before.has(id)) change(id, true);
+}
+
+const reservedSourceMapKeys = new Set([
+  'id',
+  'attachments',
+  'attachmentDocs',
+  'primaryAttachmentDocId',
+  'collectionIds',
+  'readBy',
+  'highlights',
+]);
 
 export function readMemberships(parent: LoroMap, field: string): string[] {
   const memberships = parent.get(field);
@@ -174,6 +207,73 @@ export class MetaCrdtDoc extends SyncDocument {
     this.manifest.delete(id);
   }
 
+  ensureManifestFolder(
+    root: 'notes' | 'sources' | 'typst',
+    folder?: string,
+  ): TreeID {
+    const selectWinner = (
+      nodes: readonly LoroTreeNode[],
+      targetName: string,
+      rootLevel: boolean,
+    ) => {
+      const targetFolded = foldedName(targetName);
+      const candidates: {
+        node: LoroTreeNode;
+        docId: string;
+        kind: string;
+        name: string;
+      }[] = [];
+      for (const node of nodes) {
+        if (node.isDeleted()) continue;
+        const docId = node.data.get('docId');
+        const name = node.data.get('name');
+        const kind = node.data.get('kind');
+        if (
+          !isLogicalName(docId) ||
+          !isLogicalName(name) ||
+          (kind !== 'folder' && kind !== 'text' && kind !== 'blob')
+        )
+          continue;
+        if (rootLevel) {
+          if (kind !== 'folder' || !isManifestRoot(name) || name !== targetName)
+            continue;
+        } else if (foldedName(name) !== targetFolded) {
+          continue;
+        }
+        candidates.push({ node, docId, kind, name });
+      }
+      candidates.sort(
+        (a, b) =>
+          compareId(a.docId, b.docId) || compareId(a.node.id, b.node.id),
+      );
+      return candidates[0];
+    };
+
+    const rootWinner = selectWinner(this.manifest.roots(), root, true);
+    const parent =
+      rootWinner?.node.id ??
+      this.createManifestEntry({
+        docId: crypto.randomUUID(),
+        kind: 'folder',
+        name: root,
+      });
+    if (!folder) return parent;
+    const childWinner = selectWinner(
+      this.manifest.getNodeByID(parent)?.children() ?? [],
+      folder,
+      false,
+    );
+    if (childWinner) {
+      if (childWinner.kind !== 'folder' || childWinner.name !== folder)
+        throw new Error(`Folder unavailable: ${root}/${folder}`);
+      return childWinner.node.id;
+    }
+    return this.createManifestEntry(
+      { docId: crypto.randomUUID(), kind: 'folder', name: folder },
+      parent,
+    );
+  }
+
   setManifestBlob(id: TreeID, blobId: string, sizeBytes?: number): void {
     const data = nodeData(this.manifest, id);
     if (data.get('kind') !== 'blob')
@@ -258,6 +358,20 @@ export class MetaCrdtDoc extends SyncDocument {
     source.set('citekey', citekey);
   }
 
+  updateSourceFields(id: string, fields: Record<string, unknown>): void {
+    if (!sourceFilePath(id)) throw new Error('Invalid source ID');
+    const source = this.sources.ensureMergeableMap(id);
+    try {
+      for (const [key, value] of Object.entries(fields)) {
+        if (reservedSourceMapKeys.has(key)) continue;
+        if (value === undefined) source.delete(key);
+        else source.set(key, stripUndefined(value));
+      }
+    } finally {
+      source.free();
+    }
+  }
+
   setSourceMembership(
     sourceId: string,
     collectionId: string,
@@ -268,11 +382,31 @@ export class MetaCrdtDoc extends SyncDocument {
     changeMembership(source, 'collectionIds', collectionId, present);
   }
 
+  setSourceMemberships(
+    sourceId: string,
+    previous: readonly string[],
+    next: readonly string[],
+  ): void {
+    diffMembershipSet(previous, next, (collectionId, present) =>
+      this.setSourceMembership(sourceId, collectionId, present),
+    );
+  }
+
   setSourceReadBy(sourceId: string, userId: string, read: boolean): void {
     if (!sourceFilePath(sourceId)) throw new Error('Invalid source ID');
     const source = this.sources.get(sourceId);
     if (!(source instanceof LoroMap)) throw new Error('Unknown source');
     changeMembership(this.sourceReadBy, sourceId, userId, read);
+  }
+
+  setSourceReadByMemberships(
+    sourceId: string,
+    previous: readonly string[],
+    next: readonly string[],
+  ): void {
+    diffMembershipSet(previous, next, (userId, present) =>
+      this.setSourceReadBy(sourceId, userId, present),
+    );
   }
 
   deleteSource(id: string): void {

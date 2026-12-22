@@ -689,3 +689,119 @@ test('mobile rejects missing schema on open and fences invalid remote project ve
   synced.close();
   valid.free();
 });
+
+test('mobile image import targets projected notes/assets winner and deletion accepts valid persisted annotations', async () => {
+  const { device } = memory();
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      sources: [
+        source('a', {
+          attachments: [
+            { kind: 'pdf', path: 'sources/paper.pdf', sha256: file.hash },
+          ],
+          highlights: [
+            {
+              ...highlight,
+              id: 'orphaned-hl',
+              sourceId: 'a',
+              // Simulate a persisted annotation whose original attachment was detached.
+              attachmentSha256: 'c'.repeat(64),
+              anchor: {
+                kind: 'pdf',
+                page: 1,
+                rects: [],
+                strokes: [
+                  {
+                    width: 0.15,
+                    points: [
+                      { x: 0.1, y: 0.1 },
+                      { x: 0.2, y: 0.2 },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ],
+    },
+    [
+      { path: 'notes', kind: 'folder', docId: 'notes-root' },
+      { path: 'sources', kind: 'folder', docId: 'sources-root' },
+      {
+        path: 'sources/paper.pdf',
+        kind: 'blob',
+        docId: 'paper-doc',
+        blobId: file.hash,
+      },
+    ],
+  );
+  const notesRoot = doc.manifest
+    .roots()
+    .find((node) => node.data.get('docId') === 'notes-root');
+  if (!notesRoot) throw new Error('Missing notes root');
+  doc.createManifestEntry(
+    { docId: 'z', kind: 'folder', name: 'assets' },
+    notesRoot.id,
+  );
+  doc.createManifestEntry(
+    { docId: 'a', kind: 'folder', name: 'assets' },
+    notesRoot.id,
+  );
+
+  const replica = new Project(ref, null, device);
+  await replica.storage.saveDocument(ref.id, doc.docId, {
+    seq: 0,
+    snapshot: doc.exportSnapshot(),
+  });
+  await replica.open();
+
+  const imgPath = replica.importNoteImage({
+    hash: 'b'.repeat(64),
+    size: 42,
+    name: 'diagram.png',
+  });
+  expect(imgPath).toMatch(/^notes\/assets\/[^/]+\.png$/);
+  expect(replica.noteImages.get(imgPath)).toBe('b'.repeat(64));
+
+  const persisted = replica.projection?.project.sources[0];
+  if (!persisted) throw new Error('Missing source');
+  expect(persisted.highlights).toHaveLength(1);
+  // Deleting a persisted annotation whose attachment was detached must succeed.
+  replica.highlight(persisted, persisted.highlights[0], true);
+  expect(replica.projection?.project.sources[0].highlights).toHaveLength(0);
+
+  await until(() => !replica.saving);
+  replica.close();
+  doc.free();
+
+  // Mixed-case notes/Assets folder must fail explicitly instead of returning a broken image path.
+  const mixedMemory = memory();
+  const mixedDoc = MetaCrdtDoc.bootstrap(project, [
+    { path: 'notes', kind: 'folder', docId: 'notes-root' },
+  ]);
+  const mixedNotes = mixedDoc.manifest
+    .roots()
+    .find((node) => node.data.get('docId') === 'notes-root');
+  if (!mixedNotes) throw new Error('Missing notes root');
+  mixedDoc.createManifestEntry(
+    { docId: 'a-upper', kind: 'folder', name: 'Assets' },
+    mixedNotes.id,
+  );
+  const mixedReplica = new Project(ref, null, mixedMemory.device);
+  await mixedReplica.storage.saveDocument(ref.id, mixedDoc.docId, {
+    seq: 0,
+    snapshot: mixedDoc.exportSnapshot(),
+  });
+  await mixedReplica.open();
+  expect(() =>
+    mixedReplica.importNoteImage({
+      hash: 'd'.repeat(64),
+      size: 42,
+      name: 'broken.png',
+    }),
+  ).toThrow('Folder unavailable: notes/assets');
+  mixedReplica.close();
+  mixedDoc.free();
+});

@@ -1,5 +1,10 @@
 import type { NoscoSection, SemanticPdfIndex } from '@ziegel/shared';
-import { projectViewKey, readViewState, saveViewState } from './view-state';
+import {
+  type ProjectViewKey,
+  projectViewKey,
+  readViewState,
+  saveViewState,
+} from './view-state';
 
 export type AutoReadKind = 'pdf' | 'snapshot' | 'epub';
 
@@ -169,7 +174,7 @@ export function readProgressKey(
   readerKey: string,
   sourceId: string,
   attachmentSha256 = '',
-): string {
+): ProjectViewKey {
   return projectViewKey(
     projectId,
     'read-progress',
@@ -184,7 +189,7 @@ export function readSuppressedKey(
   readerKey: string,
   sourceId: string,
   attachmentSha256 = '',
-): string {
+): ProjectViewKey {
   return projectViewKey(
     projectId,
     'read-suppressed',
@@ -194,7 +199,7 @@ export function readSuppressedKey(
   );
 }
 
-export function loadReadProgress(key: string): ReadProgressState {
+export function loadReadProgress(key: ProjectViewKey): ReadProgressState {
   const raw = readViewState(key);
   const activeMs =
     typeof raw.activeMs === 'number' &&
@@ -223,7 +228,10 @@ export function loadReadProgress(key: string): ReadProgressState {
   return { activeMs, visitedUnits, maxProgress };
 }
 
-export function saveReadProgress(key: string, state: ReadProgressState): void {
+export function saveReadProgress(
+  key: ProjectViewKey,
+  state: ReadProgressState,
+): void {
   saveViewState(key, {
     activeMs: Math.round(state.activeMs),
     visitedUnits: state.visitedUnits,

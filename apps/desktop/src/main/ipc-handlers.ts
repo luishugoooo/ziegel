@@ -343,7 +343,10 @@ export interface AppHandlerDependencies {
     | 'startPreview'
   >;
   connector: Pick<ConnectorServer, 'status'>;
-  nosco: Pick<NoscoService, 'checkAvailability' | 'invalidateCapabilities'>;
+  nosco: Pick<
+    NoscoService,
+    'checkAvailability' | 'invalidateCapabilities' | 'refreshCapabilities'
+  >;
   semanticIndex: Pick<
     SemanticIndexService,
     | 'getCitationContexts'
@@ -889,7 +892,7 @@ export function createAppHandlers({
     },
     semantic: {
       checkAvailability: () => {
-        nosco.invalidateCapabilities();
+        nosco.refreshCapabilities();
         return nosco.checkAvailability();
       },
       async getSettings() {

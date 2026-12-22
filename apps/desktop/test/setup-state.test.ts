@@ -162,6 +162,17 @@ describe('SettingsStore & resolveFirstRunSetupState', () => {
     expect((await store.get()).setupCompleted).toBeUndefined();
   });
 
+  test('does not infer external Nosco configuration from obsolete path keys alone', async () => {
+    await Bun.write(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        noscoBinaryPath: '/usr/local/bin/nosco',
+        noscoModelsPath: '/tmp/models',
+      }),
+    );
+    expect(await store.get()).toEqual({ noscoSource: 'managed' });
+  });
+
   test('skips probing Nosco once setupCompleted is persisted', async () => {
     await store.update({ setupCompleted: true });
     let probedNosco = false;

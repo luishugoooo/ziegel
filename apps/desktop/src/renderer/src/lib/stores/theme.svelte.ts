@@ -11,23 +11,10 @@ class ThemePreferences {
 
   connect() {
     const preferences = readStorageRecord(preferencesKey);
-    function legacy(key: string) {
-      // Legacy values were stored as plain strings.
-      try {
-        return localStorage.getItem(key);
-      } catch {
-        return null;
-      }
-    }
-    const mode = preferences.theme ?? legacy('ziegel.theme');
+    const mode = preferences.theme;
     this.mode = mode === 'light' || mode === 'dark' ? mode : 'system';
-    this.dimPagesInDark =
-      (preferences.dimPages ?? legacy('ziegel.dimPagesInDark') !== 'false') !==
-      false;
-    this.noteFont =
-      (preferences.noteFont ?? legacy('ziegel.noteFont')) === 'sans'
-        ? 'sans'
-        : 'serif';
+    this.dimPagesInDark = preferences.dimPages !== false;
+    this.noteFont = preferences.noteFont === 'sans' ? 'sans' : 'serif';
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const stop = $effect.root(() => {
       $effect(() => {

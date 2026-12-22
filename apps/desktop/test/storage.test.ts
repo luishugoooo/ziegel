@@ -59,10 +59,13 @@ describe('debounced renderer storage', () => {
     });
   });
 
-  test('preserves legacy positions until saved under the project namespace', () => {
+  test('stores project views under the project namespace and ignores legacy raw keys', () => {
     const key = projectViewKey('project', 'pdf', 'source', 'hash');
-    storage.set(key, '{"page":3}');
-    expect(readViewState(key)).toEqual({ page: 3 });
+    storage.set(
+      'ziegel:view:v1:["project","pdf","source","hash"]',
+      '{"page":3}',
+    );
+    expect(readViewState(key)).toEqual({});
     saveViewState(key, { page: 4 });
     expect(readViewState(key)).toEqual({ page: 4 });
     flushAllStorage();

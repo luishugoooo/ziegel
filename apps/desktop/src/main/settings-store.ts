@@ -23,12 +23,8 @@ function parseSettings(raw: unknown): AppSettings {
     typeof value === 'string' ? value.trim() || undefined : undefined;
   const binary = text(settings?.noscoBinaryPath);
   const models = text(settings?.noscoModelsPath);
-  // Retain legacy explicitly configured paths as external locations.
   const noscoSource =
-    settings?.noscoSource === 'managed' ||
-    (settings?.noscoSource !== 'external' && !binary && !models)
-      ? 'managed'
-      : 'external';
+    settings?.noscoSource === 'external' ? 'external' : 'managed';
   return {
     noscoSource,
     ...(noscoSource === 'external' && {
