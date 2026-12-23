@@ -311,29 +311,69 @@
 
   let activeTab = $derived(workbench.layout.activeTab);
 
+  let lastFocusSession = '';
   let lastFocusedTypst = '';
+  let lastFocusedTypstPath: string | null = null;
+  let lastSyncedPreviewKey = '';
   $effect(() => {
     const projectKey = workbench.project.projectKey;
-    if (!projectKey || !workbench.project.snapshot) {
+    const generation = workbench.project.generation;
+    const session = projectKey ? `${projectKey}\0${generation}` : '';
+    if (session !== lastFocusSession) {
+      lastFocusSession = session;
       lastFocusedTypst = '';
-      return;
+      lastFocusedTypstPath = null;
+      lastSyncedPreviewKey = '';
     }
+    if (!session || !workbench.project.snapshot) return;
+    const typstFiles = workbench.project.typstFiles;
+    const exists = (path: string) => typstFiles.some((file) => file.path === path);
     if (activeTab?.kind === 'typst') {
       const targetRoot = workbench.typst.documentRootFor(activeTab.filePath);
-      untrack(() => workbench.typst.syncOpenPreviewFor(activeTab.filePath));
-      const key = `${projectKey}\0${targetRoot}`;
+      const previewKey = `${session}\0${activeTab.filePath}\0${targetRoot}`;
+      if (previewKey !== lastSyncedPreviewKey) {
+        lastSyncedPreviewKey = previewKey;
+        untrack(() => workbench.typst.syncOpenPreviewFor(activeTab.filePath));
+      }
+      if (!exists(targetRoot)) return;
+      const key = `${session}\0${targetRoot}`;
       if (key !== lastFocusedTypst) {
         lastFocusedTypst = key;
-        void window.ziegel.typst.lspFocus(targetRoot).catch(console.error);
+        lastFocusedTypstPath = targetRoot;
+        void window.ziegel.typst.lspFocus(targetRoot).catch((failure) => {
+          if (lastFocusedTypst === key) {
+            lastFocusedTypst = '';
+            lastFocusedTypstPath = null;
+          }
+          console.error(failure);
+        });
       }
       return;
     }
     if (activeTab?.kind === 'typst-preview') {
-      const key = `${projectKey}\0${activeTab.filePath}`;
+      if (!exists(activeTab.filePath)) return;
+      const key = `${session}\0${activeTab.filePath}`;
       if (key !== lastFocusedTypst) {
         lastFocusedTypst = key;
-        void window.ziegel.typst.lspFocus(activeTab.filePath).catch(console.error);
+        lastFocusedTypstPath = activeTab.filePath;
+        void window.ziegel.typst.lspFocus(activeTab.filePath).catch((failure) => {
+          if (lastFocusedTypst === key) {
+            lastFocusedTypst = '';
+            lastFocusedTypstPath = null;
+          }
+          console.error(failure);
+        });
       }
+      return;
+    }
+    lastSyncedPreviewKey = '';
+    if (lastFocusedTypstPath && !exists(lastFocusedTypstPath)) {
+      const clearedSession = session;
+      lastFocusedTypst = '';
+      lastFocusedTypstPath = null;
+      void window.ziegel.typst.lspFocus(null).catch((failure) => {
+        if (lastFocusSession === clearedSession) console.error(failure);
+      });
     }
   });
 
@@ -352,7 +392,7 @@
     ...(workbench.project.snapshot ? [
       { label: 'New note', icon: NotebookText, shortcut: formatShortcut('N'), action: () => newDocument('notes') },
       { label: 'New blank Typst file', icon: FileCode2, action: () => newDocument('typst') },
-      { label: 'New Typst file from template', icon: FileCode2, action: () => { modals.show('typstTemplate'); } },
+      { label: 'New Typst file from template', icon: FileCode2, action: () => openTypstTemplate('') },
       { label: 'Add source', icon: Plus, action: () => openAddSource('identifier') },
       { label: 'Copy from another project…', icon: Copy, action: () => openAddSource('project') },
       ...(activeSource && workbench.sources.canMarkSourceRead ? [{

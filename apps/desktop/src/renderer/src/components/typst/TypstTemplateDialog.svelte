@@ -47,16 +47,24 @@
   let wasOpen = false;
   let session = 0;
 
+  let existingFolders = $derived(
+    workbench.project.snapshot?.typstFolders.map(({ path }) => path) ?? [],
+  );
   let existingPaths = $derived([
     ...(workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? []),
     ...(workbench.project.snapshot?.typstAssets.map(({ path }) => path) ?? []),
-    ...(workbench.project.snapshot?.typstFolders.map(({ path }) => path) ?? []),
+    ...existingFolders,
   ]);
   let resolvedPath = $derived(
     fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/main.typ',
   );
   let generated = $derived(
-    generateTypstTemplateFiles(resolvedPath, options, existingPaths),
+    generateTypstTemplateFiles(
+      resolvedPath,
+      options,
+      existingPaths,
+      existingFolders,
+    ),
   );
   let previewIndex = $state(0);
   let files = $derived([{ path: resolvedPath, content: generated.content }, ...generated.components]);

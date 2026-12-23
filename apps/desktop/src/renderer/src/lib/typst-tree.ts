@@ -133,14 +133,15 @@ function compareNodes(
 }
 
 export function resolveTypstDocumentRoots(
-  files: readonly Pick<TypstFileSummary, 'path' | 'includes'>[],
+  files: readonly (Pick<TypstFileSummary, 'path'> &
+    Partial<Pick<TypstFileSummary, 'includes' | 'imports'>>)[],
 ): Set<string> {
   const known = new Set(files.map((file) => file.path));
   const referenced = new Set<string>();
   let hasEdges = false;
   for (const file of files) {
-    for (const target of file.includes ?? []) {
-      if (known.has(target)) {
+    for (const target of [...(file.includes ?? []), ...(file.imports ?? [])]) {
+      if (target !== file.path && known.has(target)) {
         referenced.add(target);
         hasEdges = true;
       }
@@ -155,8 +156,11 @@ export function resolveTypstDocumentRoots(
   for (const path of known) {
     if (!referenced.has(path)) roots.add(path);
   }
-  if (roots.size === 0 && known.has('typst/main.typ')) {
-    roots.add('typst/main.typ');
+  if (roots.size === 0 && known.size > 0) {
+    const fallback = known.has('typst/main.typ')
+      ? 'typst/main.typ'
+      : [...known].sort()[0];
+    if (fallback) roots.add(fallback);
   }
   return roots;
 }

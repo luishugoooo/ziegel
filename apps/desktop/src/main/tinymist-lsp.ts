@@ -437,16 +437,24 @@ export class TinymistLspService {
         this.didOpen(connection, document);
       if (project.pinnedMain) {
         const pinned = project.pinnedMain;
-        void this.file(pinned, project)
-          .then(({ absolute }) => {
-            if (
-              this.project === project &&
-              project.connection === connection &&
-              project.pinnedMain === pinned
-            )
-              return this.execute(connection, 'tinymist.pinMain', [absolute]);
-          })
-          .catch(() => {});
+        try {
+          const { absolute } = await this.file(pinned, project);
+          if (
+            this.project === project &&
+            project.connection === connection &&
+            project.pinnedMain === pinned
+          ) {
+            await this.execute(connection, 'tinymist.pinMain', [absolute]);
+          }
+        } catch {
+          if (
+            this.project === project &&
+            project.connection === connection &&
+            project.pinnedMain === pinned
+          ) {
+            project.pinnedMain = null;
+          }
+        }
       }
       for (const [path, preview] of project.previews) {
         if (!preview.stopping)
@@ -593,8 +601,20 @@ export class TinymistLspService {
       const target = path ? (await this.file(path, project)).absolute : null;
       const connection = await this.connect(project);
       this.assertActive(project);
+      const previous = project.pinnedMain;
       project.pinnedMain = path;
-      await this.execute(connection, 'tinymist.pinMain', [target]);
+      try {
+        await this.execute(connection, 'tinymist.pinMain', [target]);
+      } catch (error) {
+        if (
+          this.project === project &&
+          project.connection === connection &&
+          project.pinnedMain === path
+        ) {
+          project.pinnedMain = previous;
+        }
+        throw error;
+      }
     });
   }
 

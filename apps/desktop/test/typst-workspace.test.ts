@@ -237,7 +237,7 @@ describe('typst workspace tree helpers', () => {
     expect(formatAssetSize(2048)).toBe('2.0 KB');
   });
 
-  test('derives document roots from the include graph instead of hardcoding main.typ', () => {
+  test('derives document roots from both includes and imports, handling self-edges and cycles', () => {
     const files = [
       {
         path: 'typst/essay.typ',
@@ -247,7 +247,8 @@ describe('typst workspace tree helpers', () => {
         otherWords: 0,
         citations: [],
         labels: [],
-        includes: ['typst/components/essay-layout.typ'],
+        includes: [],
+        imports: ['typst/components/essay-layout.typ'],
       },
       {
         path: 'typst/report.typ',
@@ -257,7 +258,8 @@ describe('typst workspace tree helpers', () => {
         otherWords: 0,
         citations: [],
         labels: [],
-        includes: ['typst/components/report-layout.typ'],
+        includes: ['typst/report.typ'],
+        imports: ['typst/components/report-layout.typ'],
       },
       {
         path: 'typst/components/essay-layout.typ',
@@ -267,7 +269,8 @@ describe('typst workspace tree helpers', () => {
         otherWords: 0,
         citations: [],
         labels: [],
-        includes: ['typst/components/essay-title.typ'],
+        includes: [],
+        imports: ['typst/components/essay-title.typ'],
       },
       {
         path: 'typst/components/essay-title.typ',
@@ -278,6 +281,7 @@ describe('typst workspace tree helpers', () => {
         citations: [],
         labels: [],
         includes: [],
+        imports: [],
       },
       {
         path: 'typst/components/report-layout.typ',
@@ -288,12 +292,19 @@ describe('typst workspace tree helpers', () => {
         citations: [],
         labels: [],
         includes: [],
+        imports: [],
       },
     ];
     expect([...resolveTypstDocumentRoots(files)].sort()).toEqual([
       'typst/essay.typ',
       'typst/report.typ',
     ]);
+    expect([
+      ...resolveTypstDocumentRoots([
+        { path: 'typst/b.typ', includes: ['typst/a.typ'], imports: [] },
+        { path: 'typst/a.typ', includes: ['typst/b.typ'], imports: [] },
+      ]),
+    ]).toEqual(['typst/a.typ']);
     const tree = buildTypstTree(files);
     const essay = tree.find((node) => node.path === 'typst/essay.typ');
     const report = tree.find((node) => node.path === 'typst/report.typ');
@@ -317,6 +328,9 @@ describe('typst workspace tree helpers', () => {
       '#image("assets/fig.png", width: 80%)',
       '#bibliography("../references.bib", style: "apa")',
       '#bibliography(("../references.bib", "local.bib"), style: "styles/custom.csl")',
+      '#bibliography(("local.bib",).map(p => "dir/" + p))',
+      '#obj.read("key")',
+      '#std.image("assets/fig.png")',
       '#import "/typst/components/main-layout.typ": helper',
     ].join('\n');
 
@@ -360,6 +374,11 @@ describe('typst workspace tree helpers', () => {
     expect(afterDocMove).toContain(
       '#bibliography(("../../references.bib", "../local.bib"), style: "../styles/custom.csl")',
     );
+    expect(afterDocMove).toContain(
+      '#bibliography(("local.bib",).map(p => "dir/" + p))',
+    );
+    expect(afterDocMove).toContain('#obj.read("key")');
+    expect(afterDocMove).toContain('#std.image("../assets/fig.png")');
     expect(afterDocMove).toContain(
       '#import "/typst/components/main-layout.typ": helper',
     );
@@ -428,6 +447,21 @@ describe('typst workspace filesystem moves and image imports', () => {
       );
       expect(first).toBe('typst/drafts/assets/image-1.png');
       expect(second).toBe('typst/drafts/assets/image-2.png');
+
+      // Moving a .typ file to a non-.typ extension skips rewriting it as Typst.
+      await manager.createTypstFile(
+        'typst/drafts/scratch.typ',
+        '#import "../layout/main-layout.typ": paper\n',
+      );
+      await manager.moveTypstEntry(
+        'typst/drafts/scratch.typ',
+        'typst/scratch.txt',
+      );
+      expect(
+        new TextDecoder().decode(
+          await manager.readTypstAsset('typst/scratch.txt'),
+        ),
+      ).toContain('#import "../layout/main-layout.typ": paper');
     } finally {
       await manager.closeProject();
     }

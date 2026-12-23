@@ -8,6 +8,7 @@ import {
   isTypstImageAsset,
   isTypstPathInside,
   remapTypstPath,
+  resolveTypstDocumentRoots,
 } from '../typst-tree';
 import { chromeViewKey, readViewState } from '../view-state';
 import {
@@ -34,36 +35,45 @@ export class TypstStore {
   previewStatus = $state.raw<Record<string, TypstPreviewStatusEvent>>({});
   typstSyncScroll = $state(chromeState.typstSyncScroll !== false);
   exporting = $state<Record<string, boolean>>({});
-  private liveIncludes = new Map<string, Map<string, readonly string[]>>();
+  private liveDependencies = new Map<string, Map<string, readonly string[]>>();
   private liveGraphVersion = $state(0);
 
-  setLiveIncludes(
+  setLiveDependencies(
     path: string,
     instanceId: string,
-    includes: readonly string[],
+    dependencies: readonly string[],
   ) {
     const editors =
-      this.liveIncludes.get(path) ?? new Map<string, readonly string[]>();
+      this.liveDependencies.get(path) ?? new Map<string, readonly string[]>();
+    const previous = editors.get(instanceId);
+    const unchanged =
+      previous !== undefined &&
+      previous.length === dependencies.length &&
+      previous.every((dep, index) => dep === dependencies[index]);
+    if (unchanged) return;
     editors.delete(instanceId);
-    editors.set(instanceId, includes);
-    this.liveIncludes.set(path, editors);
+    editors.set(instanceId, dependencies);
+    this.liveDependencies.set(path, editors);
     this.liveGraphVersion += 1;
   }
 
-  clearLiveIncludes(path: string, instanceId: string) {
-    const editors = this.liveIncludes.get(path);
+  clearLiveDependencies(path: string, instanceId: string) {
+    const editors = this.liveDependencies.get(path);
     if (!editors?.delete(instanceId)) return;
-    if (!editors.size) this.liveIncludes.delete(path);
+    if (!editors.size) this.liveDependencies.delete(path);
     this.liveGraphVersion += 1;
   }
 
-  private includesByPath(): Map<string, readonly string[]> {
+  private dependenciesByPath(): Map<string, readonly string[]> {
     void this.liveGraphVersion;
     const map = new Map<string, readonly string[]>();
     for (const file of this.project.typstFiles) {
-      map.set(file.path, file.includes);
+      map.set(file.path, [
+        ...new Set([...(file.includes ?? []), ...(file.imports ?? [])]),
+      ]);
     }
-    for (const [path, editors] of this.liveIncludes) {
+    for (const [path, editors] of this.liveDependencies) {
+      if (!map.has(path)) continue;
       const latest = [...editors.values()].at(-1);
       if (latest) map.set(path, latest);
     }
@@ -71,7 +81,7 @@ export class TypstStore {
   }
 
   documentGraphFor(filePath: string) {
-    return resolveTypstDocumentGraph(filePath, this.includesByPath());
+    return resolveTypstDocumentGraph(filePath, this.dependenciesByPath());
   }
 
   documentRootFor(filePath: string) {
@@ -79,34 +89,13 @@ export class TypstStore {
   }
 
   get documentRoots(): Set<string> {
-    const includes = this.includesByPath();
-    const known = new Set(includes.keys());
-    const referenced = new Set<string>();
-    let hasEdges = false;
-    for (const targets of includes.values()) {
-      for (const target of targets) {
-        if (known.has(target)) {
-          referenced.add(target);
-          hasEdges = true;
-        }
-      }
-    }
-    if (!hasEdges) {
-      return known.has('typst/main.typ')
-        ? new Set(['typst/main.typ'])
-        : new Set();
-    }
-    const roots = new Set<string>();
-    for (const path of known) {
-      if (!referenced.has(path)) roots.add(path);
-    }
-    // Cycles with no external root still resolve to a deterministic entry file.
-    if (known.size > 0 && roots.size === 0) {
-      for (const path of known) {
-        roots.add(resolveTypstDocumentGraph(path, includes).root);
-      }
-    }
-    return roots;
+    const deps = this.dependenciesByPath();
+    return resolveTypstDocumentRoots(
+      [...deps.entries()].map(([path, includes]) => ({
+        path,
+        includes: [...includes],
+      })),
+    );
   }
 
   openPreviewsFor(filePath: string): string[] {
@@ -114,7 +103,7 @@ export class TypstStore {
       tab.kind === 'typst-preview' ? [tab.filePath] : [],
     );
     if (!previewPaths.length) return [];
-    const includes = this.includesByPath();
+    const deps = this.dependenciesByPath();
     const matches: string[] = [];
     for (const previewPath of previewPaths) {
       if (previewPath === filePath) {
@@ -131,7 +120,7 @@ export class TypstStore {
           matches.push(previewPath);
           break;
         }
-        for (const dep of includes.get(current) ?? []) {
+        for (const dep of deps.get(current) ?? []) {
           if (!seen.has(dep)) queue.push(dep);
         }
       }
@@ -190,9 +179,9 @@ export class TypstStore {
       }),
     );
     this.exporting = this.remapRecord(this.exporting, from, to);
-    if (this.liveIncludes.size) {
+    if (this.liveDependencies.size) {
       const nextLive = new Map<string, Map<string, readonly string[]>>();
-      for (const [key, editors] of this.liveIncludes) {
+      for (const [key, editors] of this.liveDependencies) {
         const mappedKey = remapTypstPath(key, from, to) ?? key;
         const mappedEditors = new Map<string, readonly string[]>();
         for (const [id, deps] of editors) {
@@ -203,7 +192,7 @@ export class TypstStore {
         }
         nextLive.set(mappedKey, mappedEditors);
       }
-      this.liveIncludes = nextLive;
+      this.liveDependencies = nextLive;
       this.liveGraphVersion += 1;
     }
   }
@@ -397,9 +386,9 @@ export class TypstStore {
       );
       if (diagnostic) return { filePath: path, diagnostic };
     }
-    const includes = this.includesByPath();
+    const deps = this.dependenciesByPath();
     const visited = new Set<string>([filePath]);
-    const queue = [...(includes.get(filePath) ?? [])];
+    const queue = [...(deps.get(filePath) ?? [])];
     while (queue.length) {
       const dep = queue.shift();
       if (!dep || visited.has(dep)) continue;
@@ -408,7 +397,7 @@ export class TypstStore {
         (entry) => entry.severity === 'error',
       );
       if (depError) return { filePath: dep, diagnostic: depError };
-      for (const next of includes.get(dep) ?? []) {
+      for (const next of deps.get(dep) ?? []) {
         if (!visited.has(next)) queue.push(next);
       }
     }
@@ -497,7 +486,7 @@ export class TypstStore {
     this.diagnostics = {};
     this.previewStatus = {};
     this.exporting = {};
-    this.liveIncludes.clear();
+    this.liveDependencies.clear();
     this.liveGraphVersion += 1;
   }
 }

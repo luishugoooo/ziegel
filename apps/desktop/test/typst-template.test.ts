@@ -236,6 +236,8 @@ describe('typst-template generator', () => {
     expect(normalizeTypstFilePath('typst/chapters/ch1.TYP')).toBe(
       'typst/chapters/ch1.typ',
     );
+    expect(normalizeTypstFilePath('/typst/paper')).toBe('typst/paper.typ');
+    expect(normalizeTypstFilePath('//paper')).toBe('typst/paper.typ');
 
     expect(suggestTypstFileName([])).toBe('main');
     expect(suggestTypstFileName(['typst/main.typ'])).toBe('paper');
@@ -277,6 +279,20 @@ describe('typst-template generator', () => {
     );
     expect(generated.components[0].content).toContain(
       '#import "main-3-title.typ": info, title-block',
+    );
+
+    const blockedFolder = generateTypstTemplateFiles(
+      'typst/main.typ',
+      options,
+      ['typst/components'],
+      [],
+    );
+    expect(blockedFolder.components.map((file) => file.path)).toEqual([
+      'typst/components-2/main-layout.typ',
+      'typst/components-2/main-title.typ',
+    ]);
+    expect(blockedFolder.content).toContain(
+      '#import "components-2/main-layout.typ": paper',
     );
   });
 

@@ -311,7 +311,7 @@ const signature = StateField.define<Tooltip | null>({
 });
 
 interface LspOptions {
-  path: string;
+  path: string | (() => string);
   synced: () => Promise<boolean>;
   openCitation: (citekey: string, locator: string) => Promise<boolean>;
   onDefinition: (result: TypstDefinitionTarget, clicked: boolean) => void;
@@ -324,6 +324,7 @@ export function typstLsp({
   onDefinition,
 }: LspOptions) {
   const api = window.ziegel.typst;
+  const currentPath = () => (typeof path === 'function' ? path() : path);
 
   async function goToDefinition(
     view: EditorView,
@@ -337,7 +338,7 @@ export function typstLsp({
         return;
       if (!(await synced()) || view.state.doc !== doc) return;
       const result = await api.lspDefinition(
-        path,
+        currentPath(),
         lspPosition(view.state, citation?.position ?? pos),
       );
       if (result && view.dom.isConnected && view.state.doc === doc)
@@ -381,7 +382,7 @@ export function typstLsp({
           try {
             if (!(await synced()) || request !== this.request) return;
             const help = await api.lspSignatureHelp(
-              path,
+              currentPath(),
               lspPosition(state, pos),
               docChanged && ['(', ','].includes(previous)
                 ? previous
@@ -491,7 +492,7 @@ export function typstLsp({
           try {
             if (!(await synced()) || context.aborted) return null;
             const items = await api.lspComplete(
-              path,
+              currentPath(),
               lspPosition(context.state, context.pos),
               trigger,
             );
@@ -585,7 +586,7 @@ export function typstLsp({
       const result = await synced()
         .then((ok) =>
           ok && doc === view.state.doc
-            ? api.lspHover(path, lspPosition(view.state, pos))
+            ? api.lspHover(currentPath(), lspPosition(view.state, pos))
             : null,
         )
         .catch(() => null);

@@ -191,18 +191,18 @@ function extractStringTargets(
     return [];
   }
   const strings: TypstToken[] = [];
-  let depth = 0;
+  let expectString = true;
   for (let i = 1; i < argTokens.length - 1; i++) {
     const tok = argTokens[i];
-    if (
-      tok.name === 'punctuation_bracket' ||
-      tok.name === 'punctuation_operator'
-    ) {
-      if ('([{'.includes(tok.text)) depth++;
-      else if (')]}'.includes(tok.text)) depth--;
-      continue;
+    if (expectString) {
+      if (tok.name !== 'string') return [];
+      strings.push(tok);
+      expectString = false;
+    } else if (tok.name === 'punctuation' && tok.text === ',') {
+      expectString = true;
+    } else {
+      return [];
     }
-    if (depth === 0 && tok.name === 'string') strings.push(tok);
   }
   return strings;
 }
@@ -286,6 +286,15 @@ export function rewriteTypstMovedPaths(
       PATH_CALLS.has(tok.text) &&
       tokens[i + 1]?.text === '('
     ) {
+      const prev = tokens[i - 1];
+      if (
+        prev &&
+        content.slice(prev.to, tok.from) === '.' &&
+        prev.text !== 'std' &&
+        prev.text !== '#std'
+      ) {
+        continue;
+      }
       const isBib = tok.text === 'bibliography' || tok.text === '#bibliography';
       const { positional, named } = collectCallArgs(tokens, i + 2);
       if (positional[0]) {

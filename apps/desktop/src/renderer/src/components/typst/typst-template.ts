@@ -616,8 +616,9 @@ export function normalizeTypstFilePath(name: string): string {
   const cleaned = name
     .trim()
     .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
     .replace(/^typst\//i, '')
-    .replace(/^\//, '')
+    .replace(/^\/+/, '')
     .replace(/\.typ$/i, '');
   return `typst/${cleaned}.typ`;
 }
@@ -1078,21 +1079,39 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
   return `${blocks.join('\n\n')}\n`;
 }
 
-function resolveComponentStem(
+function resolveComponentLocation(
   directory: string,
   stem: string,
   targetPath: string,
   existingPaths: readonly string[],
-): string {
+  existingFolders?: readonly string[],
+): { folder: string; stem: string } {
   const used = new Set(existingPaths.map((entry) => entry.toLowerCase()));
   used.add(targetPath.toLowerCase());
+  const folderSet = existingFolders
+    ? new Set(existingFolders.map((entry) => entry.toLowerCase()))
+    : undefined;
+  const isBlockedFile = (folderPath: string) => {
+    const key = folderPath.toLowerCase();
+    if (!used.has(key)) return false;
+    if (folderSet) return !folderSet.has(key);
+    // Without an explicit folder list, treat `folderPath` as a folder when any
+    // child path exists under it, and as a blocking file otherwise.
+    return !existingPaths.some((entry) =>
+      entry.toLowerCase().startsWith(`${key}/`),
+    );
+  };
+  let folder = 'components';
+  for (let index = 2; isBlockedFile(`${directory}${folder}`); index++) {
+    folder = `components-${index}`;
+  }
   const available = (candidate: string) =>
-    !used.has(`${directory}components/${candidate}-layout.typ`.toLowerCase()) &&
-    !used.has(`${directory}components/${candidate}-title.typ`.toLowerCase());
-  if (available(stem)) return stem;
+    !used.has(`${directory}${folder}/${candidate}-layout.typ`.toLowerCase()) &&
+    !used.has(`${directory}${folder}/${candidate}-title.typ`.toLowerCase());
+  if (available(stem)) return { folder, stem };
   for (let index = 2; ; index++) {
     const candidate = `${stem}-${index}`;
-    if (available(candidate)) return candidate;
+    if (available(candidate)) return { folder, stem: candidate };
   }
 }
 
@@ -1100,6 +1119,7 @@ export function generateTypstTemplateFiles(
   path: string,
   options: TypstTemplateOptions,
   existingPaths: readonly string[] = [],
+  existingFolders?: readonly string[],
 ) {
   const bibliographyPath =
     options.bibliographyPath ?? bibliographyPathForTypstFile(path);
@@ -1121,14 +1141,15 @@ export function generateTypstTemplateFiles(
   }
   const directory = path.slice(0, path.lastIndexOf('/') + 1);
   const stem = path.slice(directory.length, -4);
-  const componentStem = resolveComponentStem(
+  const component = resolveComponentLocation(
     directory,
     stem,
     path,
     existingPaths,
+    existingFolders,
   );
-  const layoutPath = `components/${componentStem}-layout.typ`;
-  const titleFile = `${componentStem}-title.typ`;
+  const layoutPath = `${component.folder}/${component.stem}-layout.typ`;
+  const titleFile = `${component.stem}-title.typ`;
   // Relative bibliography paths now resolve from the layout component.
   const {
     layout,
@@ -1172,7 +1193,7 @@ export function generateTypstTemplateFiles(
         content: `#import ${typstString(titleFile)}: info, title-block\n\n#let paper(${options.abstract ? 'abstract: [], ' : ''}body) = [\n${indentTypst(body)}\n]\n`,
       },
       {
-        path: `${directory}components/${titleFile}`,
+        path: `${directory}${component.folder}/${titleFile}`,
         content: `#let info = (\n${fields.join('\n')}\n)\n\n#let title-block() = [\n${indentTypst(titleBlock)}\n]\n`,
       },
     ],

@@ -199,13 +199,25 @@ export class ProjectProjector {
       next.files[path] = file;
       finished.add(path);
     };
+    const previousByFolded = new Map<string, [string, ProjectedFile]>();
+    for (const [prevPath, prevFile] of Object.entries(previous.files)) {
+      previousByFolded.set(foldedName(prevPath), [prevPath, prevFile]);
+    }
     const inspect = async (path: string, absolute: string, hash: string) => {
-      const actual = (await fileInfo(absolute))
-        ? await computeFileSha256(absolute)
-        : undefined;
+      const info = await fileInfo(absolute);
+      const actual = info ? await computeFileSha256(absolute) : undefined;
       if (actual === hash) return { changed: false, actual };
       const before = previous.files[path]?.sha256;
-      const expected = dirty.get(path)?.hash ?? before;
+      let expected = dirty.get(path)?.hash ?? before;
+      if (expected === undefined && info) {
+        const alias = previousByFolded.get(foldedName(path));
+        if (alias && alias[0] !== path) {
+          const aliasInfo = await fileInfo(await syncPath(root, alias[0]));
+          if (aliasInfo?.dev === info.dev && aliasInfo.ino === info.ino) {
+            expected = dirty.get(alias[0])?.hash ?? alias[1].sha256;
+          }
+        }
+      }
       const journaled = Object.hasOwn(repairMap ?? {}, path)
         ? repairMap?.[path]
         : undefined;

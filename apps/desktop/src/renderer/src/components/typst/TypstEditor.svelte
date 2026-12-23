@@ -148,7 +148,9 @@
       const analysis = analyzeTypstFile(path, text);
       liveDoc = text;
       liveTypstAnalysis.set(`${projectKey}:${path}`, instanceId, analysis);
-      workbench.typst.setLiveIncludes(path, instanceId, analysis.includes);
+      workbench.typst.setLiveDependencies(path, instanceId, [
+        ...new Set([...analysis.includes, ...analysis.imports]),
+      ]);
       liveTypstVersion += 1;
     };
     const controller = documentSave(
@@ -319,7 +321,7 @@
         }),
         writingExtensions('typst'),
         collabCompartment.of([]),
-        typstLsp({ path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
+        typstLsp({ path: () => path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged && !update.selectionSet) return;
           position?.save();
@@ -415,7 +417,7 @@
       position?.destroy();
       position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'typst', next), value), {}, () => false);
       liveTypstAnalysis.delete(`${projectKey}:${previous}`, instanceId);
-      workbench.typst.clearLiveIncludes(previous, instanceId);
+      workbench.typst.clearLiveDependencies(previous, instanceId);
       updateDocSnapshot(view.state);
       queue(async () => {
         if (opened) await api.lspClose(previous).catch(console.error);
@@ -498,7 +500,7 @@
       const liveKey = `${projectKey}:${path}`;
       view.dom.removeEventListener('keydown', onTab, true);
       liveTypstAnalysis.delete(liveKey, instanceId);
-      workbench.typst.clearLiveIncludes(path, instanceId);
+      workbench.typst.clearLiveDependencies(path, instanceId);
       liveTypstVersion += 1;
       unregister?.();
       jumpObserver?.disconnect();
@@ -618,10 +620,11 @@
     };
   });
 
+  let documentRoot = $derived(workbench.typst.documentRootFor(filePath));
   let status = $derived(
     workbench.typst.previewStatus[filePath] ??
-      (documentGraph.root !== filePath
-        ? workbench.typst.previewStatus[documentGraph.root]
+      (documentRoot !== filePath
+        ? workbench.typst.previewStatus[documentRoot]
         : undefined),
   );
   let checking = $derived((!ready && !error) || status?.status === 'compiling');

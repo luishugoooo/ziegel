@@ -356,6 +356,12 @@ export class TypstWorkspace {
         );
     }
     const rewrittenFiles = await planMovedTypstFiles(project, path, newPath);
+    const preMoveChanges: FileChange[] = await Promise.all(
+      rewrittenFiles.map(async (file) => ({
+        path: await projectPath(project.path, file.oldPath, 'typst'),
+        content: file.content,
+      })),
+    );
     const mutations = [
       { type: 'typst:entryMoved' as const, path, newPath, kind: entryKind },
       ...rewrittenFiles.map((file) => ({
@@ -365,30 +371,35 @@ export class TypstWorkspace {
         created: false,
       })),
     ];
-    await this.commands.commit(project, new ProjectDraft(project), [], {
-      mutations,
-      writePlain: async () => {
-        await mkdir(dirname(destination), { recursive: true });
-        if (caseOnly) {
-          const temporary = sibling(source);
-          await rename(source, temporary);
-          try {
-            await rename(temporary, destination);
-          } catch (error) {
-            await rename(temporary, source);
-            throw error;
+    await this.commands.commit(
+      project,
+      new ProjectDraft(project),
+      preMoveChanges,
+      {
+        mutations,
+        writePlain: async () => {
+          await mkdir(dirname(destination), { recursive: true });
+          if (caseOnly) {
+            const temporary = sibling(source);
+            await rename(source, temporary);
+            try {
+              await rename(temporary, destination);
+            } catch (error) {
+              await rename(temporary, source);
+              throw error;
+            }
+          } else {
+            await rename(source, destination);
           }
-        } else {
-          await rename(source, destination);
-        }
-        for (const file of rewrittenFiles) {
-          await atomicWrite(
-            await projectPath(project.path, file.path, 'typst'),
-            file.content,
-          );
-        }
+          for (const file of rewrittenFiles) {
+            await atomicWrite(
+              await projectPath(project.path, file.path, 'typst'),
+              file.content,
+            );
+          }
+        },
       },
-    });
+    );
     if (rewrittenFiles.length) {
       const absoluteRewritten = await Promise.all(
         rewrittenFiles.map((file) =>
@@ -440,11 +451,19 @@ export class TypstWorkspace {
         throw new Error(`Typst file not found: ${filePath}`);
       const baseDir = posix.dirname(filePath);
       const assetsCandidate = `${baseDir}/assets`;
-      const assetsInfo = await fileInfo(join(project.path, assetsCandidate));
+      const assetsAbsolute = await projectPath(
+        project.path,
+        assetsCandidate,
+        'typstPath',
+      );
+      const assetsInfo = await fileInfo(assetsAbsolute);
       const targetDir = assetsInfo?.isFile() ? baseDir : assetsCandidate;
+      const targetAbsolute = assetsInfo?.isFile()
+        ? dirname(document)
+        : assetsAbsolute;
       const existingNames = new Set(
-        (await readdir(join(project.path, targetDir)).catch(() => [])).map(
-          (entry) => entry.toLowerCase(),
+        (await readdir(targetAbsolute).catch(() => [])).map((entry) =>
+          entry.toLowerCase(),
         ),
       );
       let index = 1;
@@ -532,10 +551,10 @@ async function planMovedTypstFiles(
   project: OpenProject,
   fromPath: string,
   toPath: string,
-): Promise<Array<{ path: string; content: string }>> {
+): Promise<Array<{ oldPath: string; path: string; content: string }>> {
   if (fromPath === toPath) return [];
   if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
-  const planned: Array<{ path: string; content: string }> = [];
+  const planned: Array<{ oldPath: string; path: string; content: string }> = [];
 
   async function walk(prefix: string) {
     const absolute = join(project.path, prefix);
@@ -565,6 +584,7 @@ async function planMovedTypstFiles(
             : relativePath.startsWith(`${fromPath}/`)
               ? `${toPath}${relativePath.slice(fromPath.length)}`
               : relativePath;
+        if (posix.extname(mappedPath).toLowerCase() !== '.typ') continue;
         const rewritten = rewriteTypstMovedPaths(
           existing,
           relativePath,
@@ -573,7 +593,11 @@ async function planMovedTypstFiles(
           toPath,
         );
         if (rewritten !== existing) {
-          planned.push({ path: mappedPath, content: rewritten });
+          planned.push({
+            oldPath: relativePath,
+            path: mappedPath,
+            content: rewritten,
+          });
         }
       }
     }
