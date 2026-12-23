@@ -864,6 +864,9 @@ export class ProjectManager {
     let typstChanged = false;
     let typstScan = false;
     const typstPaths = new Set<string>();
+    const hasTypstMove = mutations.some(
+      (command) => command.type === 'typst:entryMoved',
+    );
     for (const command of mutations) {
       if (command.type.startsWith('typst:')) {
         typstChanged = true;
@@ -871,6 +874,14 @@ export class ProjectManager {
         else typstScan = true;
       }
       switch (command.type) {
+        case 'typst:fileWritten':
+          if (hasTypstMove) {
+            updatedTypstFiles.push({
+              path: command.path,
+              content: command.content,
+            });
+          }
+          break;
         case 'note:written':
           noteWrites.set(command.path, command.content);
           break;

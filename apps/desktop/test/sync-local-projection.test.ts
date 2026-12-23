@@ -850,7 +850,7 @@ test('stores editor images as synced blobs before writing a reference', async ()
     '= Intro',
   );
   const clipboard = await manager.importTypstImage(chapter.path, png);
-  expect(clipboard).toMatch(/^typst\/chapters\/clipboard-image-.*\.png$/);
+  expect(clipboard).toBe('typst/chapters/assets/image-1.png');
   expect(await manager.readTypstAsset(clipboard)).toEqual(new Uint8Array(png));
   expect(await manager.readTypstFile(chapter.path)).toBe('= Intro');
   expect(first).toMatch(/^notes\/assets\/plot-.*\.png$/);

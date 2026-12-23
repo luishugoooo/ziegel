@@ -333,6 +333,7 @@ export interface AppHandlerDependencies {
     | 'closeDocument'
     | 'complete'
     | 'definition'
+    | 'focusDocument'
     | 'format'
     | 'hover'
     | 'killPreview'
@@ -1101,6 +1102,13 @@ export function createAppHandlers({
         return lsp.saveDocument(path, text);
       },
       lspClose: (path) => lsp.closeDocument(path),
+      async lspFocus(path) {
+        if (path) {
+          const id = await requireProjectId();
+          await projects.deriveBibliography(id, true);
+        }
+        return lsp.focusDocument(path);
+      },
       lspComplete: (path, position, trigger) =>
         lsp.complete(path, position, trigger),
       lspHover: (path, position) => lsp.hover(path, position),

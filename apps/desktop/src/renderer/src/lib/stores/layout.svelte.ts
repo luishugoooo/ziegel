@@ -545,14 +545,18 @@ export class LayoutStore {
     this.persistLayout();
   }
 
-  activate(paneId: PaneId, id: string, pin = false) {
+  activate(paneId: PaneId, id: string, pin = false, focus = true) {
     const pane = this.getPane(paneId);
     const tab = pane?.tabs.find((entry) => entry.id === id);
     if (!pane || !tab) return;
     if (pin) tab.preview = false;
     pane.activeId = id;
-    this.focusedPaneId = paneId;
+    if (focus) this.focusedPaneId = paneId;
     this.persistLayout();
+  }
+
+  revealTabInPane(paneId: PaneId, id: string) {
+    this.activate(paneId, id, false, false);
   }
 
   pinTab(paneId: PaneId, id: string) {
@@ -589,15 +593,19 @@ export class LayoutStore {
       id,
       options.target,
     );
+    const shouldFocus = options.focus !== false;
     const targetId = plan.split
-      ? (this.splitRight(anchorPaneId, { silent: true }) ?? anchorPaneId)
+      ? (this.splitRight(anchorPaneId, {
+          silent: true,
+          focus: shouldFocus,
+        }) ?? anchorPaneId)
       : (plan.paneId ?? anchorPaneId);
 
     if (existing) {
       if (plan.move && existing.pane.id !== targetId) {
-        this.moveTab(id, targetId);
+        this.moveTab(id, targetId, undefined, shouldFocus);
       }
-      this.activate(targetId, id, !options.preview);
+      this.activate(targetId, id, !options.preview, shouldFocus);
       return id;
     }
 
@@ -615,13 +623,13 @@ export class LayoutStore {
     if (previewIndex >= 0) pane.tabs.splice(previewIndex, 1, entry);
     else pane.tabs.push(entry);
     this.syncMountedTabIds();
-    this.activate(pane.id, id);
+    this.activate(pane.id, id, false, shouldFocus);
     return id;
   }
 
   splitRight(
     fromPaneId = this.focusedPaneId,
-    options: { silent?: boolean } = {},
+    options: { silent?: boolean; focus?: boolean } = {},
   ): PaneId | null {
     if (!this.canSplit) {
       if (!options.silent) {
@@ -633,8 +641,10 @@ export class LayoutStore {
     const insertIndex =
       fromIndex >= 0 ? fromIndex + 1 : this.focusedPaneIndex + 1;
     const paneId = this.createPaneAt(insertIndex);
-    this.focusedPaneId = paneId;
-    this.requestPaneFocus(paneId);
+    if (options.focus !== false) {
+      this.focusedPaneId = paneId;
+      this.requestPaneFocus(paneId);
+    }
     this.persistLayout();
     return paneId;
   }
@@ -649,7 +659,12 @@ export class LayoutStore {
     return tab;
   }
 
-  moveTab(id: string, targetPaneId: PaneId, targetIndex?: number) {
+  moveTab(
+    id: string,
+    targetPaneId: PaneId,
+    targetIndex?: number,
+    focus = true,
+  ) {
     const origin = this.findTabLocation(id);
     const target = this.getPane(targetPaneId);
     if (!origin || !target) return;
@@ -666,7 +681,7 @@ export class LayoutStore {
           target.tabs.splice(dest, 0, moved);
         }
       }
-      this.activate(target.id, id);
+      this.activate(target.id, id, false, focus);
       return;
     }
 
@@ -680,7 +695,7 @@ export class LayoutStore {
         ? target.tabs.length
         : Math.max(0, Math.min(target.tabs.length, targetIndex));
     target.tabs.splice(insertAt, 0, tab);
-    this.activate(target.id, id);
+    this.activate(target.id, id, false, focus);
   }
 
   moveTabToNewPane(id: string, anchorPaneId: PaneId, side: 'left' | 'right') {

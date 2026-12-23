@@ -169,6 +169,7 @@ export const ipcDescriptor = {
       lspChange: 'ziegel:typst:lspChange',
       lspSave: 'ziegel:typst:lspSave',
       lspClose: 'ziegel:typst:lspClose',
+      lspFocus: 'ziegel:typst:lspFocus',
       lspComplete: 'ziegel:typst:lspComplete',
       lspHover: 'ziegel:typst:lspHover',
       lspSignatureHelp: 'ziegel:typst:lspSignatureHelp',

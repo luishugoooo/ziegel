@@ -622,12 +622,25 @@ export function normalizeTypstFilePath(name: string): string {
   return `typst/${cleaned}.typ`;
 }
 
-export function suggestTypstFileName(existingPaths: readonly string[]): string {
+export function suggestTypstFileName(
+  existingPaths: readonly string[],
+  folder = '',
+): string {
   const used = new Set(existingPaths.map((path) => path.toLowerCase()));
-  if (!used.has('typst/main.typ')) return 'main';
-  if (!used.has('typst/paper.typ')) return 'paper';
+  const prefix = folder
+    .replace(/\\/g, '/')
+    .replace(/^typst\/?/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  const directory = prefix ? `typst/${prefix}/` : 'typst/';
+  const candidates = prefix ? ['section'] : ['main', 'paper'];
+  const base = prefix ? 'section' : 'paper';
+  const format = (stem: string) => (prefix ? `${prefix}/${stem}` : stem);
+  for (const stem of candidates) {
+    if (!used.has(`${directory}${stem}.typ`.toLowerCase())) return format(stem);
+  }
   for (let index = 2; ; index++) {
-    if (!used.has(`typst/paper-${index}.typ`)) return `paper-${index}`;
+    const stem = `${base}-${index}`;
+    if (!used.has(`${directory}${stem}.typ`.toLowerCase())) return format(stem);
   }
 }
 
@@ -1065,9 +1078,28 @@ export function generateTypstTemplate(options: TypstTemplateOptions): string {
   return `${blocks.join('\n\n')}\n`;
 }
 
+function resolveComponentStem(
+  directory: string,
+  stem: string,
+  targetPath: string,
+  existingPaths: readonly string[],
+): string {
+  const used = new Set(existingPaths.map((entry) => entry.toLowerCase()));
+  used.add(targetPath.toLowerCase());
+  const available = (candidate: string) =>
+    !used.has(`${directory}components/${candidate}-layout.typ`.toLowerCase()) &&
+    !used.has(`${directory}components/${candidate}-title.typ`.toLowerCase());
+  if (available(stem)) return stem;
+  for (let index = 2; ; index++) {
+    const candidate = `${stem}-${index}`;
+    if (available(candidate)) return candidate;
+  }
+}
+
 export function generateTypstTemplateFiles(
   path: string,
   options: TypstTemplateOptions,
+  existingPaths: readonly string[] = [],
 ) {
   const bibliographyPath =
     options.bibliographyPath ?? bibliographyPathForTypstFile(path);
@@ -1089,8 +1121,14 @@ export function generateTypstTemplateFiles(
   }
   const directory = path.slice(0, path.lastIndexOf('/') + 1);
   const stem = path.slice(directory.length, -4);
-  const layoutPath = `components/${stem}-layout.typ`;
-  const titleFile = `${stem}-title.typ`;
+  const componentStem = resolveComponentStem(
+    directory,
+    stem,
+    path,
+    existingPaths,
+  );
+  const layoutPath = `components/${componentStem}-layout.typ`;
+  const titleFile = `${componentStem}-title.typ`;
   // Relative bibliography paths now resolve from the layout component.
   const {
     layout,

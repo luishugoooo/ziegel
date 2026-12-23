@@ -245,6 +245,7 @@ interface Project {
   diagnostics: Set<string>;
   documents: Map<string, OpenDocument>;
   documentUpdates: Promise<void>;
+  pinnedMain: string | null;
   previews: Map<string, PreviewSession>;
   previewRequests: Map<string, Promise<TypstPreviewStartResult>>;
 }
@@ -297,6 +298,7 @@ export class TinymistLspService {
       diagnostics: new Set(),
       documents: new Map(),
       documentUpdates: Promise.resolve(),
+      pinnedMain: null,
       previews: new Map(),
       previewRequests: new Map(),
     };
@@ -433,6 +435,19 @@ export class TinymistLspService {
       connection.notify('initialized', {});
       for (const document of project.documents.values())
         this.didOpen(connection, document);
+      if (project.pinnedMain) {
+        const pinned = project.pinnedMain;
+        void this.file(pinned, project)
+          .then(({ absolute }) => {
+            if (
+              this.project === project &&
+              project.connection === connection &&
+              project.pinnedMain === pinned
+            )
+              return this.execute(connection, 'tinymist.pinMain', [absolute]);
+          })
+          .catch(() => {});
+      }
       for (const [path, preview] of project.previews) {
         if (!preview.stopping)
           void this.launchPreview(project, path, preview).catch(() => {});
@@ -569,6 +584,17 @@ export class TinymistLspService {
         project.connection?.notify('textDocument/didClose', {
           textDocument: { uri: document.uri },
         });
+    });
+  }
+
+  async focusDocument(path: string | null) {
+    return this.updateDocuments(async (project) => {
+      if (project.pinnedMain === path) return;
+      const target = path ? (await this.file(path, project)).absolute : null;
+      const connection = await this.connect(project);
+      this.assertActive(project);
+      project.pinnedMain = path;
+      await this.execute(connection, 'tinymist.pinMain', [target]);
     });
   }
 
@@ -794,6 +820,7 @@ export class TinymistLspService {
       }>(connection, 'tinymist.doStartPreview', [
         [
           `--task-id=${session.taskId}`,
+          '--not-primary',
           '--data-plane-host=127.0.0.1:0',
           '--invert-colors=never',
           '--partial-rendering=true',
@@ -875,20 +902,24 @@ export class TinymistLspService {
   async scrollPreview(
     sourcePath: string,
     position: TypstPosition,
-    previewPath?: string,
+    previewPath?: string | string[],
   ) {
     const { project, absolute } = await this.file(sourcePath);
-    if (previewPath !== undefined)
-      await projectPath(project.root, previewPath, 'typst');
+    let targets: Set<string> | undefined;
+    if (previewPath !== undefined) {
+      const list = Array.isArray(previewPath) ? previewPath : [previewPath];
+      for (const entry of list) await projectPath(project.root, entry, 'typst');
+      targets = new Set(list);
+    }
     this.assertActive(project);
     const connection = project.connection;
-    if (!connection) return;
+    if (!connection || targets?.size === 0) return;
     await Promise.all(
       [...project.previews].flatMap(([path, preview]) => {
         if (
           !preview.result ||
           preview.stopping ||
-          (previewPath !== undefined && path !== previewPath)
+          (targets !== undefined && !targets.has(path))
         )
           return [];
         return [

@@ -97,8 +97,6 @@
   let selectionRange = $state.raw<ReturnType<typeof typstSelection>>(null);
   let panel = $state(false);
   let diagnosticIndex = $state(-1);
-  let status = $derived(workbench.typst.previewStatus[filePath]);
-  let checking = $derived((!ready && !error) || status?.status === 'compiling');
   let errors = $derived(diagnostics.filter((diagnostic) => diagnostic.severity === 'error').length);
   let warnings = $derived(diagnostics.length - errors);
   let cite = $state<ReturnType<typeof citationContext>>(null);
@@ -147,12 +145,10 @@
     let formatting: Promise<void> | undefined;
     const updateDocSnapshot = (state: EditorState) => {
       const text = state.doc.toString();
+      const analysis = analyzeTypstFile(path, text);
       liveDoc = text;
-      liveTypstAnalysis.set(
-        `${projectKey}:${path}`,
-        instanceId,
-        analyzeTypstFile(path, text),
-      );
+      liveTypstAnalysis.set(`${projectKey}:${path}`, instanceId, analysis);
+      workbench.typst.setLiveIncludes(path, instanceId, analysis.includes);
       liveTypstVersion += 1;
     };
     const controller = documentSave(
@@ -357,7 +353,9 @@
               if (!(await pending) || !active || !isCurrentProject() ||
                 !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
                 view.state.selection.main.head !== head) return;
-              void api.previewScroll(path, lspPosition(state, head)).catch(console.error);
+              const targets = workbench.typst.openPreviewsFor(path);
+              if (!targets.length) return;
+              void api.previewScroll(path, lspPosition(state, head), targets).catch(console.error);
             }, 60);
           }
           if (citeFromNote) {
@@ -417,6 +415,7 @@
       position?.destroy();
       position = trackEditorPosition(view, (value) => saveViewState(projectViewKey(projectId, 'typst', next), value), {}, () => false);
       liveTypstAnalysis.delete(`${projectKey}:${previous}`, instanceId);
+      workbench.typst.clearLiveIncludes(previous, instanceId);
       updateDocSnapshot(view.state);
       queue(async () => {
         if (opened) await api.lspClose(previous).catch(console.error);
@@ -499,6 +498,7 @@
       const liveKey = `${projectKey}:${path}`;
       view.dom.removeEventListener('keydown', onTab, true);
       liveTypstAnalysis.delete(liveKey, instanceId);
+      workbench.typst.clearLiveIncludes(path, instanceId);
       liveTypstVersion += 1;
       unregister?.();
       jumpObserver?.disconnect();
@@ -610,12 +610,21 @@
     );
     const language = resolveTypstDocumentLanguage(filePath, root, analyses);
     return {
+      root,
       fileBreakdown,
       files: fileCounts,
       labels: documentLabels,
       language,
     };
   });
+
+  let status = $derived(
+    workbench.typst.previewStatus[filePath] ??
+      (documentGraph.root !== filePath
+        ? workbench.typst.previewStatus[documentGraph.root]
+        : undefined),
+  );
+  let checking = $derived((!ready && !error) || status?.status === 'compiling');
 
   let selectionDoc = $derived(selectionRange?.doc);
   let selectionText = $derived(selectionDoc?.toString());
@@ -865,7 +874,10 @@
     onCiteFromNote={() => openCiteFromNote()}
     onCitation={startCitation}
     onHistory={workbench.syncRemoteProjectId && onOpenHistory ? () => onOpenHistory?.(filePath) : undefined}
-    onPreview={() => onOpenPreview(filePath)}
+    onPreview={() => {
+      onOpenPreview(filePath);
+      editor?.focus();
+    }}
   />
 
   <div bind:this={host} class="min-h-0 flex-1" hidden={!ready}></div>

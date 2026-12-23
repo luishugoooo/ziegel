@@ -1,4 +1,8 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ProjectManager } from '../src/main/project-manager';
 import {
   buildTypstTree,
   canDropTypstEntry,
@@ -9,9 +13,11 @@ import {
   isTypstPathInside,
   normalizeTypstChildPath,
   remapTypstPath,
+  resolveTypstDocumentRoots,
   typstImageMimeType,
   typstMoveDestination,
 } from '../src/renderer/src/lib/typst-tree';
+import { rewriteTypstMovedPaths } from '../src/shared/typst-path-rewrite';
 
 const TS = '2026-11-22T12:00:00.000Z';
 
@@ -229,5 +235,201 @@ describe('typst workspace tree helpers', () => {
     );
     expect(formatAssetSize(512)).toBe('512 B');
     expect(formatAssetSize(2048)).toBe('2.0 KB');
+  });
+
+  test('derives document roots from the include graph instead of hardcoding main.typ', () => {
+    const files = [
+      {
+        path: 'typst/essay.typ',
+        name: 'essay',
+        updatedAt: TS,
+        words: 10,
+        otherWords: 0,
+        citations: [],
+        labels: [],
+        includes: ['typst/components/essay-layout.typ'],
+      },
+      {
+        path: 'typst/report.typ',
+        name: 'report',
+        updatedAt: TS,
+        words: 10,
+        otherWords: 0,
+        citations: [],
+        labels: [],
+        includes: ['typst/components/report-layout.typ'],
+      },
+      {
+        path: 'typst/components/essay-layout.typ',
+        name: 'essay-layout',
+        updatedAt: TS,
+        words: 0,
+        otherWords: 0,
+        citations: [],
+        labels: [],
+        includes: ['typst/components/essay-title.typ'],
+      },
+      {
+        path: 'typst/components/essay-title.typ',
+        name: 'essay-title',
+        updatedAt: TS,
+        words: 0,
+        otherWords: 0,
+        citations: [],
+        labels: [],
+        includes: [],
+      },
+      {
+        path: 'typst/components/report-layout.typ',
+        name: 'report-layout',
+        updatedAt: TS,
+        words: 0,
+        otherWords: 0,
+        citations: [],
+        labels: [],
+        includes: [],
+      },
+    ];
+    expect([...resolveTypstDocumentRoots(files)].sort()).toEqual([
+      'typst/essay.typ',
+      'typst/report.typ',
+    ]);
+    const tree = buildTypstTree(files);
+    const essay = tree.find((node) => node.path === 'typst/essay.typ');
+    const report = tree.find((node) => node.path === 'typst/report.typ');
+    const components = tree.find((node) => node.path === 'typst/components');
+    expect(essay?.kind === 'typst' && essay.isMain).toBe(true);
+    expect(report?.kind === 'typst' && report.isMain).toBe(true);
+    expect(
+      components?.kind === 'folder' &&
+        components.children.every(
+          (child) => child.kind === 'typst' && !child.isMain,
+        ),
+    ).toBe(true);
+  });
+
+  test('rewrites relative and root-anchored Typst paths when files or folders move', () => {
+    const source = [
+      '// #import "components/main-layout.typ": ignored',
+      '#import "components/main-layout.typ": paper',
+      '#import "@preview/codly:1.0.0": *',
+      '#include "./chapters/intro.typ"',
+      '#image("assets/fig.png", width: 80%)',
+      '#bibliography("../references.bib", style: "apa")',
+      '#bibliography(("../references.bib", "local.bib"), style: "styles/custom.csl")',
+      '#import "/typst/components/main-layout.typ": helper',
+    ].join('\n');
+
+    // Moving a referenced component updates imports in referencing files.
+    const afterComponentMove = rewriteTypstMovedPaths(
+      source,
+      'typst/main.typ',
+      'typst/main.typ',
+      'typst/components/main-layout.typ',
+      'typst/shared/layout.typ',
+    );
+    expect(afterComponentMove).toContain(
+      '// #import "components/main-layout.typ": ignored',
+    );
+    expect(afterComponentMove).toContain('#import "shared/layout.typ": paper');
+    expect(afterComponentMove).toContain(
+      '#import "/typst/shared/layout.typ": helper',
+    );
+    expect(afterComponentMove).toContain('#import "@preview/codly:1.0.0": *');
+    expect(afterComponentMove).toContain(
+      '#bibliography("../references.bib", style: "apa")',
+    );
+
+    // Moving the document into a nested folder updates all relative paths,
+    // leaving packages, built-in citation styles, and root-anchored paths intact.
+    const afterDocMove = rewriteTypstMovedPaths(
+      source,
+      'typst/main.typ',
+      'typst/drafts/main.typ',
+      'typst/main.typ',
+      'typst/drafts/main.typ',
+    );
+    expect(afterDocMove).toContain(
+      '#import "../components/main-layout.typ": paper',
+    );
+    expect(afterDocMove).toContain('#include "../chapters/intro.typ"');
+    expect(afterDocMove).toContain('#image("../assets/fig.png", width: 80%)');
+    expect(afterDocMove).toContain(
+      '#bibliography("../../references.bib", style: "apa")',
+    );
+    expect(afterDocMove).toContain(
+      '#bibliography(("../../references.bib", "../local.bib"), style: "../styles/custom.csl")',
+    );
+    expect(afterDocMove).toContain(
+      '#import "/typst/components/main-layout.typ": helper',
+    );
+  });
+});
+
+describe('typst workspace filesystem moves and image imports', () => {
+  const dirs: string[] = [];
+
+  afterEach(async () => {
+    while (dirs.length) {
+      const dir = dirs.pop();
+      if (dir) await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('rewrites local Typst imports on move and stores pasted images cleanly under assets/', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ziegel-typst-ws-'));
+    dirs.push(root);
+    const manager = new ProjectManager({ registryDir: join(root, 'registry') });
+    await manager.createProject(join(root, 'project'), 'Project');
+    try {
+      await manager.createTypstFile(
+        'typst/main.typ',
+        '#import "components/main-layout.typ": paper\n#show: paper\n',
+        [
+          {
+            path: 'typst/components/main-layout.typ',
+            content:
+              '#import "main-title.typ": title-block\n#let paper(body) = [\n  #title-block()\n  #body\n  #bibliography("../../references.bib")\n]\n',
+          },
+          {
+            path: 'typst/components/main-title.typ',
+            content: '#let title-block() = [Title]\n',
+          },
+        ],
+      );
+
+      // Move main.typ into a subfolder -> imports update cleanly.
+      await manager.createTypstFolder('typst/drafts');
+      await manager.moveTypstEntry('typst/main.typ', 'typst/drafts/main.typ');
+      expect(await manager.readTypstFile('typst/drafts/main.typ')).toContain(
+        '#import "../components/main-layout.typ": paper',
+      );
+
+      // Rename the components folder -> main.typ updates, internal title import stays relative.
+      await manager.moveTypstEntry('typst/components', 'typst/layout');
+      expect(await manager.readTypstFile('typst/drafts/main.typ')).toContain(
+        '#import "../layout/main-layout.typ": paper',
+      );
+      expect(
+        await manager.readTypstFile('typst/layout/main-layout.typ'),
+      ).toContain('#import "main-title.typ": title-block');
+
+      // Clipboard images save cleanly under assets/ with sequential names.
+      const png = new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]);
+      const first = await manager.importTypstImage(
+        'typst/drafts/main.typ',
+        png,
+      );
+      const second = await manager.importTypstImage(
+        'typst/drafts/main.typ',
+        png,
+      );
+      expect(first).toBe('typst/drafts/assets/image-1.png');
+      expect(second).toBe('typst/drafts/assets/image-2.png');
+    } finally {
+      await manager.closeProject();
+    }
   });
 });

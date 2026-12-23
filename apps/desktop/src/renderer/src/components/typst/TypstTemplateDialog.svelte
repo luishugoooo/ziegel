@@ -47,10 +47,17 @@
   let wasOpen = false;
   let session = 0;
 
+  let existingPaths = $derived([
+    ...(workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? []),
+    ...(workbench.project.snapshot?.typstAssets.map(({ path }) => path) ?? []),
+    ...(workbench.project.snapshot?.typstFolders.map(({ path }) => path) ?? []),
+  ]);
   let resolvedPath = $derived(
     fileName.trim() ? normalizeTypstFilePath(fileName) : 'typst/main.typ',
   );
-  let generated = $derived(generateTypstTemplateFiles(resolvedPath, options));
+  let generated = $derived(
+    generateTypstTemplateFiles(resolvedPath, options, existingPaths),
+  );
   let previewIndex = $state(0);
   let files = $derived([{ path: resolvedPath, content: generated.content }, ...generated.components]);
   let preview = $derived(files[previewIndex] ?? files[0]);
@@ -84,25 +91,7 @@
       untrack(() => {
         session++;
         previewIndex = 0;
-        const existingPaths =
-          workbench.project.snapshot?.typstFiles.map(({ path }) => path) ?? [];
-        const folderPrefix = initialFolder.replace(/^typst\/?/, '').replace(/\/+$/, '');
-        if (folderPrefix) {
-          const used = new Set(existingPaths.map((path) => path.toLowerCase()));
-          let suggested = `${folderPrefix}/section`;
-          if (used.has(`typst/${suggested}.typ`)) {
-            for (let index = 2; ; index++) {
-              const candidate = `${folderPrefix}/section-${index}`;
-              if (!used.has(`typst/${candidate}.typ`)) {
-                suggested = candidate;
-                break;
-              }
-            }
-          }
-          fileName = suggested;
-        } else {
-          fileName = suggestTypstFileName(existingPaths);
-        }
+        fileName = suggestTypstFileName(existingPaths, initialFolder);
         options = createDefaultTemplateOptions(loadSavedTemplateDefaults());
         busy = false;
         error = '';

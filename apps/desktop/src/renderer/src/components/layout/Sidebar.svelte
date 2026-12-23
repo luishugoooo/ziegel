@@ -174,12 +174,14 @@
     return byCollection;
   });
   let looseNotes = $derived(unfiledNotes(notes, noteCollections));
+  let typstRoots = $derived(workbench.typst.documentRoots);
   let typstTree = $derived(
     buildTypstTree(
       workbench.project.typstFiles,
       workbench.project.typstAssets,
       workbench.project.typstFolders,
       sort.typst,
+      typstRoots,
     ),
   );
   let sourceResults = $derived(sources.filter((source) => matchesSource(source, queries.sources)));
@@ -518,7 +520,7 @@
             }}
             ondragstart={(event) => startTypstDrag(event, node.path)}
             ondragend={() => { draggedTypstPath = null; typstDropTarget = null; }}
-            title={node.isMain ? 'Main file' : node.path}
+            title={node.isMain ? (typstRoots.size > 1 ? 'Document root' : 'Main file') : node.path}
           >
             <FileCode2 size={14} strokeWidth={1.75} class="shrink-0 text-muted-foreground" />
             <span class="truncate">{node.name}</span>
@@ -528,7 +530,12 @@
       <ContextMenu.Portal>
         <ContextMenu.Content class={menuSurface}>
           <ContextMenu.Item class={menuItem} onSelect={() => workbench.layout.openTab(tab)}>Open</ContextMenu.Item>
-          <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
+          {#if workbench.typst.documentRootFor(node.path) !== node.path}
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open document preview</ContextMenu.Item>
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path, { standalone: true })}>Preview this file</ContextMenu.Item>
+          {:else}
+            <ContextMenu.Item class={menuItem} onSelect={() => workbench.typst.openTypstPreview(node.path)}>Open preview</ContextMenu.Item>
+          {/if}
           <ContextMenu.Item class={menuItem} onSelect={() => renameTypstEntry(node)}>Rename…</ContextMenu.Item>
           <ContextMenu.Item class={menuItem} onSelect={() => void workbench.project.run(() => window.ziegel.typst.reveal(node.path))}>Reveal in folder</ContextMenu.Item>
           <ContextMenu.Separator class="my-1 h-px bg-border" />

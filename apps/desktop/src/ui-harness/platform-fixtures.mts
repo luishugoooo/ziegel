@@ -351,6 +351,7 @@ export function fixtureLsp(
     async format() {
       return [];
     },
+    async focusDocument() {},
     async startPreview(path) {
       const open = previews.get(path);
       if (open) return open;

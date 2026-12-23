@@ -132,12 +132,43 @@ function compareNodes(
   );
 }
 
+export function resolveTypstDocumentRoots(
+  files: readonly Pick<TypstFileSummary, 'path' | 'includes'>[],
+): Set<string> {
+  const known = new Set(files.map((file) => file.path));
+  const referenced = new Set<string>();
+  let hasEdges = false;
+  for (const file of files) {
+    for (const target of file.includes ?? []) {
+      if (known.has(target)) {
+        referenced.add(target);
+        hasEdges = true;
+      }
+    }
+  }
+  if (!hasEdges) {
+    return known.has('typst/main.typ')
+      ? new Set(['typst/main.typ'])
+      : new Set();
+  }
+  const roots = new Set<string>();
+  for (const path of known) {
+    if (!referenced.has(path)) roots.add(path);
+  }
+  if (roots.size === 0 && known.has('typst/main.typ')) {
+    roots.add('typst/main.typ');
+  }
+  return roots;
+}
+
 export function buildTypstTree(
   files: readonly TypstFileSummary[],
   assets: readonly TypstAssetSummary[] = [],
   folders: readonly TypstFolderSummary[] = [],
   sort: SidebarSort = 'ascending',
+  documentRoots?: ReadonlySet<string>,
 ): TypstTreeNode[] {
+  const roots = documentRoots ?? resolveTypstDocumentRoots(files);
   const rootChildren: TypstTreeNode[] = [];
   const folderMap = new Map<string, TypstFolderNode>();
 
@@ -178,7 +209,7 @@ export function buildTypstTree(
       path: file.path,
       name: typstBasename(file.path),
       summary: file,
-      isMain: file.path === 'typst/main.typ',
+      isMain: roots.has(file.path),
     });
   }
 

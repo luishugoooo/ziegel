@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import {
   mkdir,
@@ -24,6 +23,7 @@ import type {
   TypstImportItem,
   TypstMoveResult,
 } from '../../shared/ipc';
+import { rewriteTypstMovedPaths } from '../../shared/typst-path-rewrite';
 import {
   assertNoSymlinksInTree,
   atomicWrite,
@@ -355,8 +355,18 @@ export class TypstWorkspace {
           `${isDir ? 'Folder' : 'File'} already exists: ${newPath}`,
         );
     }
+    const rewrittenFiles = await planMovedTypstFiles(project, path, newPath);
+    const mutations = [
+      { type: 'typst:entryMoved' as const, path, newPath, kind: entryKind },
+      ...rewrittenFiles.map((file) => ({
+        type: 'typst:fileWritten' as const,
+        path: file.path,
+        content: file.content,
+        created: false,
+      })),
+    ];
     await this.commands.commit(project, new ProjectDraft(project), [], {
-      mutations: [{ type: 'typst:entryMoved', path, newPath, kind: entryKind }],
+      mutations,
       writePlain: async () => {
         await mkdir(dirname(destination), { recursive: true });
         if (caseOnly) {
@@ -371,8 +381,22 @@ export class TypstWorkspace {
         } else {
           await rename(source, destination);
         }
+        for (const file of rewrittenFiles) {
+          await atomicWrite(
+            await projectPath(project.path, file.path, 'typst'),
+            file.content,
+          );
+        }
       },
     });
+    if (rewrittenFiles.length) {
+      const absoluteRewritten = await Promise.all(
+        rewrittenFiles.map((file) =>
+          projectPath(project.path, file.path, 'typst'),
+        ),
+      );
+      this.commands.typstFilesCreated(project, absoluteRewritten);
+    }
     return { path: newPath, kind: entryKind };
   }
 
@@ -414,7 +438,24 @@ export class TypstWorkspace {
       const document = await projectPath(project.path, filePath, 'typst');
       if (!(await fileInfo(document))?.isFile())
         throw new Error(`Typst file not found: ${filePath}`);
-      const path = `${posix.dirname(filePath)}/clipboard-image-${randomUUID()}.png`;
+      const baseDir = posix.dirname(filePath);
+      const assetsCandidate = `${baseDir}/assets`;
+      const assetsInfo = await fileInfo(join(project.path, assetsCandidate));
+      const targetDir = assetsInfo?.isFile() ? baseDir : assetsCandidate;
+      const existingNames = new Set(
+        (await readdir(join(project.path, targetDir)).catch(() => [])).map(
+          (entry) => entry.toLowerCase(),
+        ),
+      );
+      let index = 1;
+      let path = `${targetDir}/image-${index}.png`;
+      while (
+        existingNames.has(`image-${index}.png`) ||
+        (await fileInfo(await projectPath(project.path, path, 'typstPath')))
+      ) {
+        index += 1;
+        path = `${targetDir}/image-${index}.png`;
+      }
       await this.commands.commit(
         project,
         new ProjectDraft(project),
@@ -485,6 +526,61 @@ export class TypstWorkspace {
       return imported;
     });
   }
+}
+
+async function planMovedTypstFiles(
+  project: OpenProject,
+  fromPath: string,
+  toPath: string,
+): Promise<Array<{ path: string; content: string }>> {
+  if (fromPath === toPath) return [];
+  if (!(await fileInfo(join(project.path, 'typst')))?.isDirectory()) return [];
+  const planned: Array<{ path: string; content: string }> = [];
+
+  async function walk(prefix: string) {
+    const absolute = join(project.path, prefix);
+    const entries = await readdir(absolute, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (isMissing(error) || error.code === 'ENOTDIR') return [];
+        throw error;
+      },
+    );
+    for (const entry of entries) {
+      const { name } = entry;
+      if (name.startsWith('.ziegel-')) continue;
+      const relativePath = `${prefix}/${name}`;
+      if (entry.isDirectory()) {
+        await walk(relativePath);
+      } else if (
+        entry.isFile() &&
+        posix.extname(name).toLowerCase() === '.typ'
+      ) {
+        const info = await fileInfo(join(absolute, name));
+        if (!info?.isFile()) continue;
+        const resolved = await projectPath(project.path, relativePath, 'typst');
+        const existing = await readFile(resolved, 'utf8');
+        const mappedPath =
+          relativePath === fromPath
+            ? toPath
+            : relativePath.startsWith(`${fromPath}/`)
+              ? `${toPath}${relativePath.slice(fromPath.length)}`
+              : relativePath;
+        const rewritten = rewriteTypstMovedPaths(
+          existing,
+          relativePath,
+          mappedPath,
+          fromPath,
+          toPath,
+        );
+        if (rewritten !== existing) {
+          planned.push({ path: mappedPath, content: rewritten });
+        }
+      }
+    }
+  }
+
+  await walk('typst');
+  return planned.sort(byTypstPath);
 }
 
 export async function planMergedTypstFiles(

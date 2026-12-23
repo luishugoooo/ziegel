@@ -7,7 +7,7 @@
   import ConfirmPromptDialog from './components/layout/ConfirmPromptDialog.svelte';
   import { Tooltip } from 'bits-ui';
   import { BookDown, CircleCheck, Cloud, Columns2, Copy, Download, FileCode2, History, Library, LogOut, Moon, NotebookText, PanelLeft, Plus, RefreshCw, Settings, Share2, SpellCheck, Table2, Users } from 'lucide-svelte';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import CitationGraphView from './components/graph/CitationGraphView.svelte';
   import CommandPalette, { type PaletteCommand } from './components/layout/CommandPalette.svelte';
   import FileHistoryDialog from './components/layout/FileHistoryDialog.svelte';
@@ -282,11 +282,18 @@
     const active = workbench.layout.activeTab;
     const files = workbench.project.snapshot?.typstFiles ?? [];
     const activeTypstPath =
-      active && (active.kind === 'typst' || active.kind === 'typst-preview')
-        ? active.filePath
-        : undefined;
-    const path = filePath ?? (activeTypstPath ??
-      files.find((file) => file.path === 'typst/main.typ')?.path ?? files[0]?.path);
+      active?.kind === 'typst'
+        ? workbench.typst.documentRootFor(active.filePath)
+        : active?.kind === 'typst-preview'
+          ? active.filePath
+          : undefined;
+    const roots = workbench.typst.documentRoots;
+    const path =
+      filePath ??
+      (activeTypstPath ??
+        files.find((file) => file.path === 'typst/main.typ')?.path ??
+        files.find((file) => roots.has(file.path))?.path ??
+        files[0]?.path);
     if (!path) {
       workbench.project.notify('Create a Typst file before exporting.', 'error');
       return;
@@ -303,6 +310,32 @@
   }
 
   let activeTab = $derived(workbench.layout.activeTab);
+
+  let lastFocusedTypst = '';
+  $effect(() => {
+    const projectKey = workbench.project.projectKey;
+    if (!projectKey || !workbench.project.snapshot) {
+      lastFocusedTypst = '';
+      return;
+    }
+    if (activeTab?.kind === 'typst') {
+      const targetRoot = workbench.typst.documentRootFor(activeTab.filePath);
+      untrack(() => workbench.typst.syncOpenPreviewFor(activeTab.filePath));
+      const key = `${projectKey}\0${targetRoot}`;
+      if (key !== lastFocusedTypst) {
+        lastFocusedTypst = key;
+        void window.ziegel.typst.lspFocus(targetRoot).catch(console.error);
+      }
+      return;
+    }
+    if (activeTab?.kind === 'typst-preview') {
+      const key = `${projectKey}\0${activeTab.filePath}`;
+      if (key !== lastFocusedTypst) {
+        lastFocusedTypst = key;
+        void window.ziegel.typst.lspFocus(activeTab.filePath).catch(console.error);
+      }
+    }
+  });
 
   $effect(() => {
     const projectKey = workbench.project.projectKey;

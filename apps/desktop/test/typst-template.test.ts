@@ -249,12 +249,34 @@ describe('typst-template generator', () => {
         'typst/paper-2.typ',
       ]),
     ).toBe('paper-3');
+    expect(suggestTypstFileName([], 'typst/essays')).toBe('essays/section');
+    expect(
+      suggestTypstFileName(['typst/essays/section.typ'], 'typst/essays'),
+    ).toBe('essays/section-2');
 
     expect(bibliographyPathForTypstFile('typst/main.typ')).toBe(
       '../references.bib',
     );
     expect(bibliographyPathForTypstFile('typst/drafts/essay.typ')).toBe(
       '../../references.bib',
+    );
+  });
+
+  test('disambiguates colliding component filenames automatically and case-insensitively', () => {
+    const options = createDefaultTemplateOptions({ title: 'Second Paper' });
+    const generated = generateTypstTemplateFiles('typst/main.typ', options, [
+      'typst/components/MAIN-layout.typ',
+      'typst/components/main-2-title.typ',
+    ]);
+    expect(generated.components.map((file) => file.path)).toEqual([
+      'typst/components/main-3-layout.typ',
+      'typst/components/main-3-title.typ',
+    ]);
+    expect(generated.content).toContain(
+      '#import "components/main-3-layout.typ": paper',
+    );
+    expect(generated.components[0].content).toContain(
+      '#import "main-3-title.typ": info, title-block',
     );
   });
 

@@ -789,6 +789,7 @@ export interface ZiegelApi {
     lspChange(path: string, text: string, version: number): Promise<void>;
     lspSave(path: string, text?: string): Promise<void>;
     lspClose(path: string): Promise<void>;
+    lspFocus(path: string | null): Promise<void>;
     lspComplete(
       path: string,
       position: TypstPosition,
@@ -813,7 +814,7 @@ export interface ZiegelApi {
     previewScroll(
       sourcePath: string,
       position: TypstPosition,
-      previewPath?: string,
+      previewPath?: string | string[],
     ): Promise<void>;
   };
   toolchains: {

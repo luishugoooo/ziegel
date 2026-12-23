@@ -1,3 +1,4 @@
+import { resolveTypstDocumentGraph } from '@ziegel/editor/writing';
 import type {
   ProjectSnapshot,
   TypstDiagnosticsEvent,
@@ -33,6 +34,110 @@ export class TypstStore {
   previewStatus = $state.raw<Record<string, TypstPreviewStatusEvent>>({});
   typstSyncScroll = $state(chromeState.typstSyncScroll !== false);
   exporting = $state<Record<string, boolean>>({});
+  private liveIncludes = new Map<string, Map<string, readonly string[]>>();
+  private liveGraphVersion = $state(0);
+
+  setLiveIncludes(
+    path: string,
+    instanceId: string,
+    includes: readonly string[],
+  ) {
+    const editors =
+      this.liveIncludes.get(path) ?? new Map<string, readonly string[]>();
+    editors.delete(instanceId);
+    editors.set(instanceId, includes);
+    this.liveIncludes.set(path, editors);
+    this.liveGraphVersion += 1;
+  }
+
+  clearLiveIncludes(path: string, instanceId: string) {
+    const editors = this.liveIncludes.get(path);
+    if (!editors?.delete(instanceId)) return;
+    if (!editors.size) this.liveIncludes.delete(path);
+    this.liveGraphVersion += 1;
+  }
+
+  private includesByPath(): Map<string, readonly string[]> {
+    void this.liveGraphVersion;
+    const map = new Map<string, readonly string[]>();
+    for (const file of this.project.typstFiles) {
+      map.set(file.path, file.includes);
+    }
+    for (const [path, editors] of this.liveIncludes) {
+      const latest = [...editors.values()].at(-1);
+      if (latest) map.set(path, latest);
+    }
+    return map;
+  }
+
+  documentGraphFor(filePath: string) {
+    return resolveTypstDocumentGraph(filePath, this.includesByPath());
+  }
+
+  documentRootFor(filePath: string) {
+    return this.documentGraphFor(filePath).root;
+  }
+
+  get documentRoots(): Set<string> {
+    const includes = this.includesByPath();
+    const known = new Set(includes.keys());
+    const referenced = new Set<string>();
+    let hasEdges = false;
+    for (const targets of includes.values()) {
+      for (const target of targets) {
+        if (known.has(target)) {
+          referenced.add(target);
+          hasEdges = true;
+        }
+      }
+    }
+    if (!hasEdges) {
+      return known.has('typst/main.typ')
+        ? new Set(['typst/main.typ'])
+        : new Set();
+    }
+    const roots = new Set<string>();
+    for (const path of known) {
+      if (!referenced.has(path)) roots.add(path);
+    }
+    // Cycles with no external root still resolve to a deterministic entry file.
+    if (known.size > 0 && roots.size === 0) {
+      for (const path of known) {
+        roots.add(resolveTypstDocumentGraph(path, includes).root);
+      }
+    }
+    return roots;
+  }
+
+  openPreviewsFor(filePath: string): string[] {
+    const previewPaths = this.layout.allTabs.flatMap((tab) =>
+      tab.kind === 'typst-preview' ? [tab.filePath] : [],
+    );
+    if (!previewPaths.length) return [];
+    const includes = this.includesByPath();
+    const matches: string[] = [];
+    for (const previewPath of previewPaths) {
+      if (previewPath === filePath) {
+        matches.push(previewPath);
+        continue;
+      }
+      const seen = new Set<string>();
+      const queue = [previewPath];
+      while (queue.length) {
+        const current = queue.shift();
+        if (!current || seen.has(current)) continue;
+        seen.add(current);
+        if (current === filePath) {
+          matches.push(previewPath);
+          break;
+        }
+        for (const dep of includes.get(current) ?? []) {
+          if (!seen.has(dep)) queue.push(dep);
+        }
+      }
+    }
+    return matches;
+  }
 
   setDiagnostics(
     path: string,
@@ -85,6 +190,22 @@ export class TypstStore {
       }),
     );
     this.exporting = this.remapRecord(this.exporting, from, to);
+    if (this.liveIncludes.size) {
+      const nextLive = new Map<string, Map<string, readonly string[]>>();
+      for (const [key, editors] of this.liveIncludes) {
+        const mappedKey = remapTypstPath(key, from, to) ?? key;
+        const mappedEditors = new Map<string, readonly string[]>();
+        for (const [id, deps] of editors) {
+          mappedEditors.set(
+            id,
+            deps.map((dep) => remapTypstPath(dep, from, to) ?? dep),
+          );
+        }
+        nextLive.set(mappedKey, mappedEditors);
+      }
+      this.liveIncludes = nextLive;
+      this.liveGraphVersion += 1;
+    }
   }
 
   get hasTypstPreview() {
@@ -93,11 +214,32 @@ export class TypstStore {
     );
   }
 
-  openTypstPreview(filePath: string) {
+  openTypstPreview(filePath: string, options?: { standalone?: boolean }) {
+    const targetPath = options?.standalone
+      ? filePath
+      : this.documentRootFor(filePath);
+    const keepEditorFocus = this.layout.activeTab?.kind === 'typst';
     this.layout.openTab(
-      { kind: 'typst-preview', filePath },
-      { target: 'sibling' },
+      { kind: 'typst-preview', filePath: targetPath },
+      { target: 'sibling', focus: !keepEditorFocus },
     );
+  }
+
+  syncOpenPreviewFor(filePath: string) {
+    const focusedPaneId = this.layout.focusedPaneId;
+    const candidates = [filePath];
+    const root = this.documentRootFor(filePath);
+    if (root !== filePath) candidates.push(root);
+    for (const candidate of candidates) {
+      const location = this.layout.findTabLocation(
+        `typst-preview:${candidate}`,
+      );
+      if (!location || location.pane.id === focusedPaneId) continue;
+      if (location.pane.activeId !== location.tab.id) {
+        this.layout.revealTabInPane(location.pane.id, location.tab.id);
+      }
+      return;
+    }
   }
 
   private openTypstSource(filePath: string, target?: 'sibling' | PaneId) {
@@ -176,9 +318,7 @@ export class TypstStore {
     if (from === to || !this.project.snapshot || this.project.loading)
       return false;
     const generation = this.project.generation;
-    const tabs = this.layout.allTabs.filter(
-      (tab) => tab.kind === 'typst' && isTypstPathInside(tab.filePath, from),
-    );
+    const tabs = this.layout.allTabs.filter((tab) => tab.kind === 'typst');
     return this.layout.mutateFiles(tabs, async () => {
       if (generation !== this.project.generation) return false;
       await window.ziegel.typst.move(from, to);
@@ -256,6 +396,21 @@ export class TypstStore {
           entry.severity === 'error' && entry.relatedPaths?.includes(filePath),
       );
       if (diagnostic) return { filePath: path, diagnostic };
+    }
+    const includes = this.includesByPath();
+    const visited = new Set<string>([filePath]);
+    const queue = [...(includes.get(filePath) ?? [])];
+    while (queue.length) {
+      const dep = queue.shift();
+      if (!dep || visited.has(dep)) continue;
+      visited.add(dep);
+      const depError = this.diagnostics[dep]?.find(
+        (entry) => entry.severity === 'error',
+      );
+      if (depError) return { filePath: dep, diagnostic: depError };
+      for (const next of includes.get(dep) ?? []) {
+        if (!visited.has(next)) queue.push(next);
+      }
     }
     return undefined;
   }
@@ -342,5 +497,7 @@ export class TypstStore {
     this.diagnostics = {};
     this.previewStatus = {};
     this.exporting = {};
+    this.liveIncludes.clear();
+    this.liveGraphVersion += 1;
   }
 }

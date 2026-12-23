@@ -262,6 +262,7 @@ export interface OpenTabOptions {
   target?: OpenTabTarget;
   preview?: boolean;
   fromPaneId?: PaneId;
+  focus?: boolean;
 }
 
 export interface OpenTabPlan {

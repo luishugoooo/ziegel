@@ -311,6 +311,7 @@ test.skipIf(process.platform === 'win32')(
     expect(starts).toHaveLength(2);
     for (const start of starts) {
       expect(start.params.arguments[0]).toContain('--partial-rendering=true');
+      expect(start.params.arguments[0]).toContain('--not-primary');
     }
     expect(log.at(-1)?.params).toMatchObject({
       command: 'tinymist.scrollPreview',
@@ -507,6 +508,124 @@ test.skipIf(!existsSync(bundled))(
         line: 1,
       }),
     ]);
+  },
+  15_000,
+);
+
+test.skipIf(process.platform === 'win32')(
+  'focuses active Typst documents, replays focus on restart, and scopes preview scrolling',
+  async () => {
+    const messages = await fakeLsp();
+    const second = 'typst/second.typ';
+    await writeFile(join(root, second), '= Second\n');
+    await lsp.ensureProject('one', root);
+    await lsp.openDocument(main, '= Main\n', 1);
+    await lsp.openDocument(second, '= Second\n', 2);
+    await lsp.focusDocument(second);
+    await lsp.focusDocument(second);
+    await lsp.startPreview(main);
+    await lsp.startPreview(second);
+
+    await lsp.scrollPreview(second, { line: 1, character: 0 }, [second]);
+    await lsp.scrollPreview(second, { line: 1, character: 0 }, []);
+
+    const log = await messages();
+    const pins = log.filter(
+      (entry) => entry.params?.command === 'tinymist.pinMain',
+    );
+    expect(pins).toHaveLength(1);
+    expect(pins[0].params.arguments).toEqual([join(root, second)]);
+
+    const scrolls = log.filter(
+      (entry) => entry.params?.command === 'tinymist.scrollPreview',
+    );
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0].params.arguments[0]).toBe(join(root, second));
+
+    await expect(lsp.hover(main, { ...position, line: 8 })).rejects.toThrow(
+      'Tinymist exited',
+    );
+    await waitForCount(
+      () => statuses.filter(({ status }) => status === 'ready').length,
+      4,
+    );
+    const pinsAfterRestart = (await messages()).filter(
+      (entry) => entry.params?.command === 'tinymist.pinMain',
+    );
+    expect(pinsAfterRestart).toHaveLength(2);
+    expect(pinsAfterRestart[1].params.arguments).toEqual([join(root, second)]);
+  },
+);
+
+test.skipIf(!existsSync(bundled))(
+  'keeps two live previews isolated and reports diagnostics for a focused second document',
+  async () => {
+    const first = 'typst/first.typ';
+    const second = 'typst/second.typ';
+    const firstText = '= First Document\nHello from first.\n';
+    const secondText =
+      '= Second Document\n#pagebreak()\n= Page Two\n#pagebreak()\n= Page Three\n';
+    await writeFile(join(root, first), firstText);
+    await writeFile(join(root, second), secondText);
+    await lsp.ensureProject('real', root);
+    await lsp.openDocument(first, firstText, 1);
+    await lsp.focusDocument(first);
+    const firstPreview = await lsp.startPreview(first);
+
+    await lsp.openDocument(second, secondText, 2);
+    const secondPreview = await lsp.startPreview(second);
+
+    const readSize = (url: string) =>
+      new Promise<number>((resolveSize, reject) => {
+        const ws = new WebSocket(url.replace(/^http:/, 'ws:'));
+        ws.binaryType = 'arraybuffer';
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error('Timed out waiting for preview frame'));
+        }, 5000);
+        ws.addEventListener('open', () => ws.send('current'), { once: true });
+        ws.addEventListener('message', ({ data }) => {
+          if (!(data instanceof ArrayBuffer)) return;
+          const head = Buffer.from(
+            data,
+            0,
+            Math.min(data.byteLength, 4),
+          ).toString('utf8');
+          if (head === 'new,') {
+            clearTimeout(timer);
+            ws.close();
+            resolveSize(data.byteLength);
+          }
+        });
+      });
+
+    const [sizeA, sizeB] = await Promise.all([
+      readSize(firstPreview.url),
+      readSize(secondPreview.url),
+    ]);
+    expect(sizeA).toBeGreaterThan(0);
+    expect(sizeB).toBeGreaterThan(0);
+    expect(sizeA).not.toBe(sizeB);
+
+    // Focusing a third unpreviewed document still publishes live diagnostics
+    // while both isolated previews stay active.
+    const third = 'typst/third.typ';
+    await writeFile(join(root, third), '#undefined_symbol\n');
+    await lsp.openDocument(third, '#undefined_symbol\n', 3);
+    await lsp.focusDocument(third);
+    await waitForCount(
+      () =>
+        Number(
+          diagnostics.some(
+            (event) =>
+              event.path === third &&
+              event.diagnostics.some(({ severity }) => severity === 'error'),
+          ),
+        ),
+      1,
+    );
+    expect(await readSize(firstPreview.url)).toBe(sizeA);
+    expect(await readSize(secondPreview.url)).toBe(sizeB);
   },
   15_000,
 );
