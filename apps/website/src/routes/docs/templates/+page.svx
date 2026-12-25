@@ -15,11 +15,11 @@ Leave a blank line between paragraphs. Type `== Passenger survey` on its own lin
 
 ## Edit the title or layout
 
-By default, you can start writing just below the two setup lines in `main.typ`. If you chose an abstract, replace the whole comment line, including `//`, with your summary.
+By default, your title, author details, date, language and citation style—plus the table of contents or abstract if enabled—sit in a short `#show: paper.with(...)` block at the top of `main.typ`. You can edit them there and start writing right below. If you chose an abstract, replace the whole comment line, including `//`, with your summary.
 
-Open the *components* folder to change your title or author details in `main-title.typ`. Page settings, paragraph spacing, heading styles and the bibliography live in `main-layout.typ`. If you named your draft `essay.typ`, look for `essay-title.typ` and `essay-layout.typ`.
+Open the *components* folder to customize title formatting in `main-title.typ`, or page settings, paragraph spacing, heading styles and the bibliography in `main-layout.typ`. If you named your draft `essay.typ`, look for `essay-title.typ` and `essay-layout.typ`.
 
-You can add your own Typst rules below the `#show` line in your draft. To start with everything in one file, clear *Keep title and layout in separate files* when creating the template.
+You can also add your own Typst rules below `#show: paper.with(...)` in your draft. To start with everything in one file, clear *Keep title and layout in separate files* when creating the template.
 
 ## Add your first citation
 

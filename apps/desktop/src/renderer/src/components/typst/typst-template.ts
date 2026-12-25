@@ -874,6 +874,145 @@ function formatInlineTitle(
   return lines.join('\n');
 }
 
+function formatSplitTitlePage(
+  options: TypstTemplateOptions,
+  locale: LocaleStrings,
+  numbered: boolean,
+): string {
+  const pageArgs = [
+    !numbered && options.pageNumbering !== 'none' && 'numbering: none',
+    numbered && options.runningHeader && 'header: auto',
+    !numbered &&
+      (options.runningHeader || options.pageNumbering === 'top-right') &&
+      'header: none',
+  ].filter(Boolean);
+  const pageHeader = pageArgs.length
+    ? `page(${pageArgs.join(', ')})[`
+    : 'page[';
+
+  return `#let title-block(
+  title: none,
+  subtitle: none,
+  author: none,
+  student-id: none,
+  email: none,
+  institution: none,
+  course: none,
+  lecturer: none,
+  date: none,
+) = {
+  let shown-date = if date == auto {
+    datetime.today().display(${typstString(locale.dateFormat)})
+  } else {
+    date
+  }
+  let details = (
+    (${typstString(locale.course)}, course),
+    (${typstString(locale.lecturer)}, lecturer),
+    (${typstString(locale.studentId)}, student-id),
+    (${typstString(locale.email)}, email),
+  ).filter(((_, value)) => value not in (none, "", []))
+  let has-details = details.len() > 0
+  if has-details and shown-date not in (none, "", []) {
+    details.push((${typstString(locale.date)}, shown-date))
+  }
+
+  ${pageHeader}
+    ${TITLE_PARAGRAPH}
+    #align(center)[
+      #if institution not in (none, "", []) [
+        #text(size: 1.1em)[#institution]
+      ]
+      #v(1fr)
+      #if title not in (none, "", []) [
+        #text(size: 22pt, weight: "bold")[#title]
+      ]
+      #if subtitle not in (none, "", []) [
+        #v(1.1em, weak: true)
+        #text(size: 1.25em, fill: luma(70))[#subtitle]
+      ]
+      #if author not in (none, "", []) [
+        #v(2em, weak: true)
+        #text(size: 1.15em)[#author]
+      ]
+      #if not has-details and shown-date not in (none, "", []) [
+        #v(1em, weak: true)
+        #text(fill: luma(70))[#shown-date]
+      ]
+      #v(1.5fr)
+    ]
+
+    #if details.len() > 0 [
+      #grid(
+        columns: (auto, 1fr),
+        row-gutter: 0.8em,
+        column-gutter: 1.5em,
+        ..details.map(((label, value)) => ([*#label*], [#value])).flatten(),
+      )
+    ]
+  ]
+}
+`;
+}
+
+function formatSplitInlineTitle(locale: LocaleStrings): string {
+  const lecturerLabel = escapeTypstContent(locale.lecturer);
+  return `#let title-block(
+  title: none,
+  subtitle: none,
+  author: none,
+  student-id: none,
+  email: none,
+  institution: none,
+  course: none,
+  lecturer: none,
+  date: none,
+) = {
+  let shown-date = if date == auto {
+    datetime.today().display(${typstString(locale.dateFormat)})
+  } else {
+    date
+  }
+  let author-part = (
+    author,
+    if student-id not in (none, "", []) { [(#student-id)] },
+  ).filter(x => x not in (none, "", [])).join([ ])
+  let student-line = (
+    author-part,
+    email,
+  ).filter(x => x not in (none, "", [])).join([ · ])
+  let course-line = (
+    institution,
+    course,
+    if lecturer not in (none, "", []) { [${lecturerLabel}: #lecturer] },
+  ).filter(x => x not in (none, "", [])).join([ · ])
+  let meta-lines = (
+    student-line,
+    course-line,
+    shown-date,
+  ).filter(x => x not in (none, "", []))
+
+  align(center)[
+    ${TITLE_PARAGRAPH}
+    #if title not in (none, "", []) [
+      #text(size: 1.7em, weight: "bold")[#title]
+    ]
+    #if subtitle not in (none, "", []) [
+      #v(0.9em, weak: true)
+      #text(size: 1.15em, fill: luma(70))[#subtitle]
+    ]
+    #if meta-lines.len() > 0 [
+      #v(1.1em, weak: true)
+      #set text(size: 0.95em, fill: luma(55))
+      #meta-lines.join(linebreak())
+    ]
+  ]
+
+  v(2em, weak: true)
+}
+`;
+}
+
 function documentRule(title: string, author: string): string {
   const args = [
     title && `title: ${title}`,
@@ -944,7 +1083,7 @@ function templateParts(
     topRight && resetAtMain ? 'ziegel-main-numbering-start' : undefined;
   const textArgs = [
     options.font === 'new-computer-modern' && 'font: "New Computer Modern"',
-    `lang: "${options.language}"`,
+    `lang: ${options.splitComponents ? 'lang' : `"${options.language}"`}`,
     `size: ${options.fontSize}`,
   ].filter(Boolean);
   const { leading, paragraph, above, below } = SPACING[options.lineSpacing];
@@ -953,6 +1092,9 @@ function templateParts(
     `leading: ${leading}`,
     `spacing: ${options.firstLineIndent ? leading : paragraph}`,
   ].filter(Boolean);
+  const citeStyle = options.splitComponents
+    ? 'citation-style'
+    : `"${options.citationStyle}"`;
 
   const layout = [
     formatPageRule([
@@ -967,7 +1109,7 @@ function templateParts(
     options.headingNumbering !== 'none'
       ? `#set heading(numbering: "${options.headingNumbering}")`
       : '',
-    !options.bibliography ? `#set cite(style: "${options.citationStyle}")` : '',
+    !options.bibliography ? `#set cite(style: ${citeStyle})` : '',
     resetOnFirstPage
       ? formatPageReset(numbering.firstNumber, initialAnchor)
       : '',
@@ -977,8 +1119,11 @@ function templateParts(
     options.dateMode === 'auto'
       ? { ...info, date: `#datetime.today().display("${locale.dateFormat}")` }
       : info;
-  const titleBlock =
-    options.titleLayout === 'page'
+  const titleBlock = options.splitComponents
+    ? options.titleLayout === 'page'
+      ? formatSplitTitlePage(options, locale, coverNumbered)
+      : formatSplitInlineTitle(locale)
+    : options.titleLayout === 'page'
       ? formatTitlePage(options, titleInfo, locale, coverNumbered)
       : formatInlineTitle(titleInfo, locale);
 
@@ -995,7 +1140,11 @@ function templateParts(
           : '#v(2em, weak: true)',
       );
     }
-    frontMatter.push(outline.join('\n'));
+    frontMatter.push(
+      options.splitComponents
+        ? `#if toc [\n${indentTypst(outline.join('\n'))}\n]`
+        : outline.join('\n'),
+    );
   }
 
   const abstractPrompt = `// ${locale.abstractComment}`;
@@ -1007,7 +1156,11 @@ function templateParts(
     if (options.titleLayout === 'page' && !startsAtMain) {
       abstract.push('#pagebreak(weak: true)');
     }
-    frontMatter.push(abstract.join('\n'));
+    frontMatter.push(
+      options.splitComponents
+        ? `#if abstract != none [\n${indentTypst(abstract.join('\n'))}\n]`
+        : abstract.join('\n'),
+    );
   }
 
   if (startsAtMain) {
@@ -1046,7 +1199,7 @@ function templateParts(
         '  pagebreak(weak: true)',
         '  it',
         '}',
-        `#bibliography(${typstString(options.bibliographyPath ?? '../references.bib')}, style: "${options.citationStyle}")`,
+        `#bibliography(${typstString(options.bibliographyPath ?? '../references.bib')}, style: ${citeStyle})`,
       ].join('\n')
     : '';
 
@@ -1132,13 +1285,6 @@ export function generateTypstTemplateFiles(
 
   const locale = LOCALES[options.language] ?? LOCALES.en;
   const metadata = templateMetadata(options, locale);
-  const fields = [];
-  const info = { ...metadata };
-  for (const key of Object.keys(info) as (keyof TemplateMetadata)[]) {
-    if (!info[key]) continue;
-    fields.push(`  ${key}: ${typstString(info[key])},`);
-    info[key] = `#info.${key}`;
-  }
   const directory = path.slice(0, path.lastIndexOf('/') + 1);
   const stem = path.slice(directory.length, -4);
   const component = resolveComponentLocation(
@@ -1150,6 +1296,17 @@ export function generateTypstTemplateFiles(
   );
   const layoutPath = `${component.folder}/${component.stem}-layout.typ`;
   const titleFile = `${component.stem}-title.typ`;
+  const info: TemplateMetadata = {
+    title: '#title',
+    subtitle: '#subtitle',
+    author: '#author',
+    'student-id': '#student-id',
+    email: '#email',
+    institution: '#institution',
+    course: '#course',
+    lecturer: '#lecturer',
+    date: '#date',
+  };
   // Relative bibliography paths now resolve from the layout component.
   const {
     layout,
@@ -1168,33 +1325,97 @@ export function generateTypstTemplateFiles(
     locale,
     info,
   );
-  const document = documentRule(
-    options.title.trim() && 'info.title',
-    metadata.author && 'info.author',
-  );
+
+  const placeholderCheck = options.title.trim()
+    ? '(none, "", [])'
+    : `(none, "", [], ${typstString(locale.untitled)})`;
+  const document = [
+    '#set document(',
+    `  title: if title not in ${placeholderCheck} { title },`,
+    '  author: if type(author) in (str, array) and author not in ("", ()) { author } else { () },',
+    ')',
+  ].join('\n');
+
+  const titleBlockCall = [
+    '#title-block(',
+    '  title: title,',
+    '  subtitle: subtitle,',
+    '  author: author,',
+    '  student-id: student-id,',
+    '  email: email,',
+    '  institution: institution,',
+    '  course: course,',
+    '  lecturer: lecturer,',
+    '  date: date,',
+    ')',
+  ].join('\n');
+
   const body = [
     [document, ...layout].filter(Boolean).join('\n'),
-    '#title-block()',
+    titleBlockCall,
     ...frontMatter,
     '#body',
     bibliography,
   ]
     .filter(Boolean)
     .join('\n\n');
-  const show = options.abstract
-    ? `#show: paper.with(abstract: [\n  ${abstractPrompt}\n])`
-    : '#show: paper';
+
+  const paperParams = [
+    `  title: ${typstString(locale.untitled)},`,
+    '  subtitle: none,',
+    '  author: none,',
+    '  student-id: none,',
+    '  email: none,',
+    '  institution: none,',
+    '  course: none,',
+    '  lecturer: none,',
+    `  date: ${options.dateMode === 'auto' ? 'auto' : 'none'},`,
+    `  lang: ${typstString(options.language)},`,
+    ...(options.toc ? ['  toc: true,'] : []),
+    `  citation-style: ${typstString(options.citationStyle)},`,
+    ...(options.abstract ? ['  abstract: none,'] : []),
+    '  body,',
+  ];
+
+  const mainArgs: string[] = [];
+  for (const key of [
+    'title',
+    'subtitle',
+    'author',
+    'student-id',
+    'email',
+    'institution',
+    'course',
+    'lecturer',
+  ] as const) {
+    if (!metadata[key]) continue;
+    mainArgs.push(`  ${key}: ${typstString(metadata[key])},`);
+  }
+  if (options.dateMode === 'auto') {
+    mainArgs.push('  date: auto,');
+  } else if (metadata.date) {
+    mainArgs.push(`  date: ${typstString(metadata.date)},`);
+  }
+  mainArgs.push(`  lang: ${typstString(options.language)},`);
+  if (options.toc) {
+    mainArgs.push('  toc: true,');
+  }
+  mainArgs.push(`  citation-style: ${typstString(options.citationStyle)},`);
+  if (options.abstract) {
+    mainArgs.push(`  abstract: [\n    ${abstractPrompt}\n  ],`);
+  }
+  const show = `#show: paper.with(\n${mainArgs.join('\n')}\n)`;
 
   return {
-    content: `#import ${typstString(layoutPath)}: paper\n${show}\n\n${sections}${sections ? '\n\n' : ''}`,
+    content: `#import ${typstString(layoutPath)}: paper\n\n${show}\n\n${sections}${sections ? '\n\n' : ''}`,
     components: [
       {
         path: directory + layoutPath,
-        content: `#import ${typstString(titleFile)}: info, title-block\n\n#let paper(${options.abstract ? 'abstract: [], ' : ''}body) = [\n${indentTypst(body)}\n]\n`,
+        content: `#import ${typstString(titleFile)}: title-block\n\n#let paper(\n${paperParams.join('\n')}\n) = [\n${indentTypst(body)}\n]\n`,
       },
       {
         path: `${directory}${component.folder}/${titleFile}`,
-        content: `#let info = (\n${fields.join('\n')}\n)\n\n#let title-block() = [\n${indentTypst(titleBlock)}\n]\n`,
+        content: titleBlock,
       },
     ],
   };

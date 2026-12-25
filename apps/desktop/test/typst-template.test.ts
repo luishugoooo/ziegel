@@ -63,18 +63,33 @@ describe('typst-template generator', () => {
       'typst/drafts/components/essay-layout.typ',
       'typst/drafts/components/essay-title.typ',
     ]);
-    expect(content).toBe(
-      '#import "components/essay-layout.typ": paper\n#show: paper\n\n= Introduction\n\n= Main Body\n\n= Conclusion\n\n',
-    );
+    expect(content).toBe(`#import "components/essay-layout.typ": paper
+
+#show: paper.with(
+  title: "My Essay",
+  author: "Ada",
+  date: auto,
+  lang: "en",
+  citation-style: "apa",
+)
+
+= Introduction
+
+= Main Body
+
+= Conclusion
+
+`);
     const [layout, title] = components;
-    expect(title.content).toContain('  title: "My Essay",\n  author: "Ada",');
+    expect(layout.content).toContain('#import "essay-title.typ": title-block');
     expect(layout.content).toContain(
-      '#import "essay-title.typ": info, title-block',
+      'title: if title not in (none, "", []) { title },',
     );
+    expect(layout.content).toContain('#set text(lang: lang, size: 11pt)');
     expect(layout.content).toContain(
-      '#set document(title: info.title, author: info.author)',
+      '#bibliography("../../../references.bib", style: citation-style)',
     );
-    expect(layout.content).toContain('#bibliography("../../../references.bib"');
+    expect(title.content).toContain('#let title-block(');
     expect(
       generateTypstTemplateFiles(path, { ...options, splitComponents: false }),
     ).toEqual({
@@ -157,7 +172,7 @@ describe('typst-template generator', () => {
     expect(withoutBib).toContain('#set cite(style: "ieee")');
   });
 
-  test('keeps abstracts editable and page transitions out of the draft', () => {
+  test('keeps critical variables and controls editable in the draft while hiding layout machinery', () => {
     const term = applyTemplatePreset(
       createDefaultTemplateOptions({ language: 'de' }),
       'term-paper',
@@ -173,16 +188,28 @@ describe('typst-template generator', () => {
       },
     );
     expect(content).toBe(`#import "components/main-layout.typ": paper
-#show: paper.with(abstract: [
-  // Kurze Zusammenfassung der Arbeit.
-])
+
+#show: paper.with(
+  title: "Titel der Arbeit",
+  date: auto,
+  lang: "de",
+  toc: true,
+  citation-style: "apa",
+  abstract: [
+    // Kurze Zusammenfassung der Arbeit.
+  ],
+)
 
 `);
     const layout = components[0].content;
+    expect(layout).toContain('#if toc [');
     expect(layout).toContain('#outline(indent: auto)');
+    expect(layout).toContain('#if abstract != none [');
     expect(layout).toContain('#abstract');
     expect(layout).toContain('#counter(page).update(1)');
-    expect(layout).toContain('#bibliography("/custom.bib"');
+    expect(layout).toContain(
+      '#bibliography("/custom.bib", style: citation-style)',
+    );
   });
 
   test('separates flush paragraphs and keeps indented paragraphs on the line grid', () => {
@@ -278,7 +305,7 @@ describe('typst-template generator', () => {
       '#import "components/main-3-layout.typ": paper',
     );
     expect(generated.components[0].content).toContain(
-      '#import "main-3-title.typ": info, title-block',
+      '#import "main-3-title.typ": title-block',
     );
 
     const blockedFolder = generateTypstTemplateFiles(
@@ -500,6 +527,81 @@ describe('typst-template compilation with bundled Tinymist', () => {
   );
 
   test.skipIf(!existsSync(bundled))(
+    'updates title, author, date, ToC, abstract, and citation style directly from the main file',
+    async () => {
+      const bib =
+        '@book{lee2026, author={Alex Lee}, title={Night trains}, year={2026}}';
+      const term = applyTemplatePreset(
+        createDefaultTemplateOptions({
+          title: 'Initial Title',
+          starterSections: 'minimal',
+          abstract: true,
+        }),
+        'term-paper',
+      );
+
+      // Edit title, add previously-unset subtitle & author, freeze date, hide ToC & abstract, switch style.
+      const pages = await templatePageText(
+        term,
+        (code) =>
+          code
+            .replace(
+              '  title: "Initial Title",',
+              '  title: "Revised Title",\n  subtitle: "Added Later",\n  author: "Ada Lovelace",',
+            )
+            .replace('  date: auto,', '  date: "May 2026",')
+            .replace('  toc: true,', '  toc: false,')
+            .replace('  citation-style: "apa",', '  citation-style: "ieee",')
+            .replace(
+              '  abstract: [\n    // Write your abstract here.\n  ],',
+              '  abstract: none,',
+            )
+            .replace('= Introduction', '= Introduction\n\nSee @lee2026.'),
+        bib,
+      );
+
+      // Title page + main text + bibliography (no ToC or Abstract pages).
+      expect(pages).toHaveLength(3);
+      expect(pages[0].join(' ')).toContain('Revised Title');
+      expect(pages[0].join(' ')).toContain('Added Later');
+      expect(pages[0].join(' ')).toContain('Ada Lovelace');
+      expect(pages[0].join(' ')).toContain('May 2026');
+      expect(pages[1].join(' ')).toContain('Revised Title');
+      expect(pages[1].join(' ')).toContain('[1]');
+      expect(pages[1].join(' ')).not.toContain('Contents');
+      expect(pages[1].join(' ')).not.toContain('Abstract');
+      expect(pages[2].join(' ')).toContain('Night trains');
+
+      // Special characters in split mode compile cleanly without manual escaping.
+      const trickySplit = generateTypstTemplateFiles(
+        'typst/main.typ',
+        createDefaultTemplateOptions({
+          title: 'Quotes "A" & #Tags *Stars* _Under_ $10 [Ref] // 2026/27',
+          subtitle: '= Not a heading /* comment */',
+          author: 'O"Connor \\ Jr.',
+          studentId: 'ID#42',
+          email: 'user+tag@uni.edu',
+          institution: 'Dept. of <Science>',
+          course: 'CS_101 * Intro',
+          lecturer: 'Prof. @home',
+          dateMode: 'custom',
+          customDate: '2026/27',
+          titleLayout: 'page',
+          runningHeader: true,
+        }),
+      );
+      expect(
+        await compileTemplate(
+          trickySplit.content,
+          bib,
+          'typst/main.typ',
+          trickySplit.components,
+        ),
+      ).toEqual({ success: true, diagnostics: [] });
+    },
+  );
+
+  test.skipIf(!existsSync(bundled))(
     'compiles every preset cleanly with zero diagnostics',
     async () => {
       for (const preset of TEMPLATE_PRESETS) {
@@ -602,9 +704,9 @@ describe('typst-template compilation with bundled Tinymist', () => {
   );
 });
 
-test('split templates omit blank titles from PDF metadata', () => {
+test('split templates omit blank placeholder titles from PDF metadata until edited', async () => {
   for (const author of ['', 'Ada']) {
-    const { components } = generateTypstTemplateFiles(
+    const { content, components } = generateTypstTemplateFiles(
       'typst/main.typ',
       createDefaultTemplateOptions({
         title: '  ',
@@ -612,11 +714,70 @@ test('split templates omit blank titles from PDF metadata', () => {
         splitComponents: true,
       }),
     );
-    expect(components[0].content).not.toContain('title: info.title');
-    if (author)
-      expect(components[0].content).toContain(
-        '#set document(author: info.author)',
+    expect(content).toContain('  title: "Paper Title",');
+    expect(components[0].content).toContain(
+      'title: if title not in (none, "", [], "Paper Title") { title },',
+    );
+  }
+  if (!existsSync(bundled)) return;
+
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'ziegel-template-meta-')),
+  );
+  try {
+    const { content, components } = generateTypstTemplateFiles(
+      'typst/main.typ',
+      createDefaultTemplateOptions({
+        title: '  ',
+        author: 'Ada',
+        bibliography: false,
+        splitComponents: true,
+      }),
+    );
+    const service = new TypstService();
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const readMetadata = async (mainSource: string, pdfName: string) => {
+      for (const file of [
+        ...components,
+        { path: 'typst/main.typ', content: mainSource },
+      ]) {
+        const absolute = join(root, file.path);
+        await mkdir(dirname(absolute), { recursive: true });
+        await writeFile(absolute, file.content);
+      }
+      const pdfPath = join(root, pdfName);
+      expect(await service.exportPdf(root, 'typst/main.typ', pdfPath)).toEqual({
+        success: true,
+        diagnostics: [],
+      });
+      const task = getDocument({
+        data: new Uint8Array(await Bun.file(pdfPath).arrayBuffer()),
+      });
+      try {
+        const pdf = await task.promise;
+        return (await pdf.getMetadata()).info as {
+          Title?: string;
+          Author?: string;
+        };
+      } finally {
+        await task.destroy();
+      }
+    };
+    try {
+      const untouched = await readMetadata(content, 'untouched.pdf');
+      expect(untouched.Title).toBeUndefined();
+      expect(untouched.Author).toBe('Ada');
+
+      const edited = await readMetadata(
+        content.replace('title: "Paper Title"', 'title: "My Real Paper"'),
+        'edited.pdf',
       );
-    else expect(components[0].content).not.toContain('#set document(');
+      expect(edited.Title).toBe('My Real Paper');
+      expect(edited.Author).toBe('Ada');
+    } finally {
+      service.dispose();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

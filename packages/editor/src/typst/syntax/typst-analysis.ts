@@ -107,6 +107,11 @@ const TEMPLATE_OTHER_NAMED_ARGS = new Set([
   'date',
   'affiliation',
   'affiliations',
+  'institution',
+  'course',
+  'lecturer',
+  'student-id',
+  'email',
 ]);
 
 /** Named arguments inside `#show:` template calls whose string value belongs in "other". */
@@ -977,60 +982,142 @@ function extractStructureFromTokens(
   return { bodySpans, otherSpans, citations, labels };
 }
 
+function normalizeTypstLanguageTag(
+  lang: string | undefined,
+  region?: string,
+): string | undefined {
+  if (!lang || !/^[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,4})?$/.test(lang)) {
+    return undefined;
+  }
+  return region &&
+    /^[a-zA-Z]{2}$/.test(region) &&
+    !lang.includes('-') &&
+    !lang.includes('_')
+    ? `${lang.toLowerCase()}-${region.toUpperCase()}`
+    : lang.replace(/_/g, '-');
+}
+
+function languageFromNamedArgs(
+  tokens: readonly TypstToken[],
+  openParenIdx: number,
+  closeParenIdx: number,
+  langKey = 'lang',
+): string | undefined {
+  let lang: string | undefined;
+  let region: string | undefined;
+  for (const arg of parseCallArguments(tokens, openParenIdx, closeParenIdx)) {
+    if (arg.valueStartIdx !== arg.endIdx) continue;
+    const tok = tokens[arg.valueStartIdx];
+    if (tok.name !== 'string') continue;
+    const value = unquoteTypstString(tok.text);
+    if (!value) continue;
+    if (arg.name === langKey) lang = value;
+    else if (langKey === 'lang' && arg.name === 'region') region = value;
+  }
+  return normalizeTypstLanguageTag(lang, region);
+}
+
 function detectTypstLanguageFromTokens(
+  doc: string,
   tokens: readonly TypstToken[],
 ): string | undefined {
+  const langVarNames = new Set<string>();
+  let showLang: string | undefined;
+
   for (let i = 0; i < tokens.length - 2; i++) {
     const kw = tokens[i];
-    if (kw.name !== 'keyword' || (kw.text !== '#set' && kw.text !== 'set')) {
-      continue;
-    }
-    const fn = tokens[i + 1];
-    const open = tokens[i + 2];
-    if (
-      fn.name !== 'variableName.function' ||
-      fn.text !== 'text' ||
-      open.text !== '('
-    ) {
-      continue;
-    }
+    if (kw.name !== 'keyword') continue;
 
-    let depth = 1;
-    let lang: string | undefined;
-    let region: string | undefined;
-    for (let j = i + 3; j < tokens.length && depth > 0; j++) {
-      const tok = tokens[j];
-      if (tok.text === '(') {
-        depth++;
-        continue;
-      }
-      if (tok.text === ')') {
-        depth--;
-        continue;
-      }
+    if (kw.text === '#set' || kw.text === 'set') {
+      const fn = tokens[i + 1];
+      const open = tokens[i + 2];
       if (
-        depth === 1 &&
-        tok.name === 'variableName' &&
-        (tok.text === 'lang' || tok.text === 'region') &&
-        tokens[j + 1]?.text === ':' &&
-        tokens[j + 2]?.name === 'string'
+        fn.name !== 'variableName.function' ||
+        fn.text !== 'text' ||
+        open.text !== '('
       ) {
-        const value = unquoteTypstString(tokens[j + 2].text);
-        if (tok.text === 'lang' && value) lang = value;
-        if (tok.text === 'region' && value) region = value;
-        j += 2;
+        continue;
       }
+      const close = findMatchingCodeClose(tokens, i + 2, '(', ')');
+      if (close === -1) continue;
+
+      const explicit = languageFromNamedArgs(tokens, i + 2, close);
+      if (explicit) return explicit;
+
+      for (const arg of parseCallArguments(tokens, i + 2, close)) {
+        if (
+          arg.name === 'lang' &&
+          arg.valueStartIdx === arg.endIdx &&
+          tokens[arg.valueStartIdx].name === 'variableName'
+        ) {
+          langVarNames.add(tokens[arg.valueStartIdx].text);
+        }
+      }
+      continue;
     }
 
-    if (lang && /^[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,4})?$/.test(lang)) {
-      return region &&
-        /^[a-zA-Z]{2}$/.test(region) &&
-        !lang.includes('-') &&
-        !lang.includes('_')
-        ? `${lang.toLowerCase()}-${region.toUpperCase()}`
-        : lang.replace(/_/g, '-');
+    if (
+      !showLang &&
+      (kw.text === '#show' || kw.text === 'show') &&
+      tokens[i + 1]?.text === ':'
+    ) {
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      let braceDepth = 0;
+      for (let j = i + 2; j < tokens.length; j++) {
+        const t = tokens[j];
+        if (
+          parenDepth === 0 &&
+          bracketDepth === 0 &&
+          braceDepth === 0 &&
+          j > i + 2 &&
+          doc.slice(tokens[j - 1].to, t.from).includes('\n')
+        ) {
+          break;
+        }
+        if (t.name === 'variableName.function') {
+          const call = resolveFunctionCall(doc, tokens, j);
+          if (call && call.openParenIdx !== -1) {
+            showLang = languageFromNamedArgs(
+              tokens,
+              call.openParenIdx,
+              call.closeParenIdx,
+            );
+            if (showLang) break;
+          }
+        }
+        if (isCodeBracketToken(t)) {
+          if (t.text === '(') parenDepth++;
+          else if (t.text === ')' && parenDepth > 0) parenDepth--;
+          else if (t.text === '[') bracketDepth++;
+          else if (t.text === ']' && bracketDepth > 0) bracketDepth--;
+          else if (t.text === '{') braceDepth++;
+          else if (t.text === '}' && braceDepth > 0) braceDepth--;
+        }
+      }
     }
   }
+
+  if (showLang) return showLang;
+
+  if (langVarNames.size > 0) {
+    for (let i = 0; i < tokens.length - 2; i++) {
+      const kw = tokens[i];
+      if (kw.name !== 'keyword' || (kw.text !== '#let' && kw.text !== 'let')) {
+        continue;
+      }
+      const fn = tokens[i + 1];
+      const open = tokens[i + 2];
+      if (fn.name !== 'variableName.function' || open.text !== '(') continue;
+      const close = findMatchingCodeClose(tokens, i + 2, '(', ')');
+      if (close === -1) continue;
+      for (const name of langVarNames) {
+        const fallback = languageFromNamedArgs(tokens, i + 2, close, name);
+        if (fallback) return fallback;
+      }
+    }
+  }
+
   return undefined;
 }
 
@@ -1153,7 +1240,7 @@ export function analyzeTypstFile(
     citations,
     labels: structure.labels,
     ...extractTypstDependencies(filePath, tokens),
-    language: detectTypstLanguageFromTokens(tokens),
+    language: detectTypstLanguageFromTokens(doc, tokens),
   };
 }
 

@@ -65,11 +65,17 @@ import {
   generateTypstTemplateFiles,
 } from '../src/renderer/src/components/typst/typst-template';
 
-test('split templates inherit layout language without counting imported boilerplate', () => {
+test('split templates resolve document language and exclude template controls from body word counts', () => {
   const path = 'typst/main.typ';
   const { content, components } = generateTypstTemplateFiles(
     path,
-    createDefaultTemplateOptions({ language: 'de', splitComponents: true }),
+    createDefaultTemplateOptions({
+      title: 'Eine kurze Arbeit',
+      author: 'Ada Lovelace',
+      institution: 'Universität Zürich',
+      language: 'de',
+      splitComponents: true,
+    }),
   );
   const analyses = new Map(
     [{ path, content }, ...components].map((file) => [
@@ -82,8 +88,25 @@ test('split templates inherit layout language without counting imported boilerpl
     new Map([...analyses].map(([file, entry]) => [file, entry.includes])),
   );
   expect(graph.files).toEqual([path]);
-  expect(analyses.get(path)?.language).toBeUndefined();
+  expect(analyses.get(path)?.language).toBe('de');
+  expect(analyses.get(path)?.words).toBe(0);
   expect(resolveTypstDocumentLanguage(path, graph.root, analyses)).toBe('de');
+
+  // Removing `lang` from main.typ still falls back to the layout default.
+  const withoutLang = content.replace('  lang: "de",\n', '');
+  const inheritedAnalyses = new Map([
+    ...analyses,
+    [path, analyzeTypstFile(path, withoutLang)],
+  ]);
+  expect(inheritedAnalyses.get(path)?.language).toBeUndefined();
+  expect(
+    resolveTypstDocumentLanguage(path, graph.root, inheritedAnalyses),
+  ).toBe('de');
+
+  // An explicit `#set text(lang: ...)` in main.typ overrides `paper.with(lang: ...)`.
+  expect(
+    analyzeTypstFile(path, `${content}\n#set text(lang: "fr")\n`).language,
+  ).toBe('fr');
 });
 
 test('chapters follow cyclic local imports only after checking explicit languages', () => {
