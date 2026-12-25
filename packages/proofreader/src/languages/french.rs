@@ -22,7 +22,7 @@ pub(super) fn linters() -> Vec<Box<dyn Linter>> {
 
 #[derive(Clone, Copy, Debug)]
 struct NpFeatures {
-    gender: MorphTag,
+    gender: Option<MorphTag>,
     number: MorphTag,
     head_idx: usize,
     end_idx: usize,
@@ -312,9 +312,9 @@ fn parse_fr_np(tokens: &[Token], idx: usize) -> Option<NpFeatures> {
         return None;
     }
     // Possessives use the masculine form before a feminine vowel onset.
-    let gender = noun_unique_gender(head)
-        .or(det_g)
-        .unwrap_or(MorphTag::MASCULINE);
+    // Keep `None` for epicene nouns with ungendered determiners ("Les voiles") so
+    // agreement checks number only without forcing masculine.
+    let gender = noun_unique_gender(head).or(det_g);
     Some(NpFeatures {
         gender,
         number: det_n,
@@ -597,7 +597,7 @@ fn extract_clause_subject_gn(
             {
                 return None;
             }
-            return Some((Some(np.gender), np.number));
+            return Some((np.gender, np.number));
         }
     }
     None
@@ -861,6 +861,34 @@ impl Linter for AgreementLinter {
                 let Some(noun) = tokens.get(n_idx) else {
                     continue;
                 };
+                // C2b. `au`/`du` + unambiguous plural noun ("au Pays-Bas" -> "aux", "du résultats" -> "des")
+                //      (check plural countries before the capitalized-noun skip too!)
+                if dw == "au"
+                    && n_idx == i + 1
+                    && matches!(
+                        tokens[n_idx].text.as_str(),
+                        "Pays-Bas"
+                            | "États-Unis"
+                            | "Etats-Unis"
+                            | "Émirats"
+                            | "Philippines"
+                            | "Maldives"
+                            | "Seychelles"
+                            | "Antilles"
+                            | "Balkans"
+                            | "Alpes"
+                            | "Pyrénées"
+                    )
+                {
+                    out.push(Finding::new(
+                        det.range.clone(),
+                        "fr.det-noun-number",
+                        Kind::Grammar,
+                        format!("Utilisez « aux » devant « {} ».", tokens[n_idx].text),
+                        vec![match_case(&det.text, "aux")],
+                    ));
+                    continue;
+                }
                 // Guard superlative ("la plus faible"), inclusive writing ("habitant·e·s", "expert·es"),
                 // all-caps acronyms ("La CPI"), foreign capitalized titles ("la Service Dominant Logic"),
                 // and determiners ("un").
@@ -920,6 +948,7 @@ impl Linter for AgreementLinter {
                     && det_n == MorphTag::SINGULAR
                     && let Some(ng) = noun_unique_gender(noun)
                     && dg != ng
+                    && !matches!(noun.lower.as_str(), "wifi" | "wi-fi" | "covid")
                 {
                     let next_word = &tokens[i + 1].text;
                     let fix_det = match (dw, ng) {
@@ -958,6 +987,87 @@ impl Linter for AgreementLinter {
                             vec![match_case(&det.text, fix)],
                         ));
                     }
+                    continue;
+                }
+
+                // C2b. `au`/`du` + unambiguous plural noun ("au Pays-Bas" -> "aux", "du résultats" -> "des")
+                if matches!(dw, "au" | "du")
+                    && n_idx == i + 1
+                    && noun_unique_number(noun) == Some(MorphTag::PLURAL)
+                {
+                    let fix = if dw == "au" { "aux" } else { "des" };
+                    out.push(Finding::new(
+                        det.range.clone(),
+                        "fr.det-noun-number",
+                        Kind::Grammar,
+                        format!(
+                            "Accordez l’article contracté au pluriel avec « {} ».",
+                            noun.text
+                        ),
+                        vec![match_case(&det.text, fix)],
+                    ));
+                    continue;
+                }
+
+                // C2d. Euphonic French determiners before a vowel:
+                //      `ce <vowel-initial masc noun>` -> `cet` ("ce arbre" -> "cet"),
+                //      `ma/ta/sa <vowel-initial fem noun>` -> `mon/ton/son` ("sa étude" -> "son").
+                //      Exclude `h` (aspirated h: "ce hasard"), `y` (consonant glide: "ce yoga", "ce yaourt"),
+                //      and "oui"/"onze"/"ouistiti".
+                if n_idx == i + 1
+                    && noun.lower.starts_with([
+                        'a', 'e', 'i', 'o', 'u', 'à', 'â', 'é', 'è', 'ê', 'î', 'ô', 'ù', 'û', 'œ',
+                    ])
+                    && !matches!(
+                        noun.lower.as_str(),
+                        "oui" | "onze" | "ouistiti" | "ouistitis"
+                    )
+                {
+                    let euphonic_fix = match (dw, noun_unique_gender(noun)) {
+                        ("ce", Some(MorphTag::MASCULINE)) => Some("cet"),
+                        ("ma", Some(MorphTag::FEMININE)) => Some("mon"),
+                        ("ta", Some(MorphTag::FEMININE)) => Some("ton"),
+                        ("sa", Some(MorphTag::FEMININE)) => Some("son"),
+                        _ => None,
+                    };
+                    if let Some(fix) = euphonic_fix {
+                        out.push(Finding::new(
+                            det.range.clone(),
+                            "fr.elision",
+                            Kind::Grammar,
+                            format!("Utilisez « {fix} » devant une voyelle."),
+                            vec![match_case(&det.text, fix)],
+                        ));
+                        continue;
+                    }
+                }
+                if dw == "leur"
+                    && n_idx == i + 1
+                    && noun_unique_number(noun) == Some(MorphTag::PLURAL)
+                    && !(i > 0
+                        && matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "je" | "j'"
+                                | "tu"
+                                | "il"
+                                | "elle"
+                                | "on"
+                                | "nous"
+                                | "vous"
+                                | "ils"
+                                | "elles"
+                                | "qui"
+                                | "ne"
+                                | "n'"
+                        ))
+                {
+                    out.push(Finding::new(
+                        det.range.clone(),
+                        "fr.det-noun-number",
+                        Kind::Grammar,
+                        format!("Accordez « leurs » au pluriel avec « {} ».", noun.text),
+                        vec![match_case(&det.text, "leurs")],
+                    ));
                     continue;
                 }
 
@@ -1002,30 +1112,36 @@ impl Linter for AgreementLinter {
                 }
             }
 
-            // D. Post-nominal adjective agreement ("Une analyse complet" -> "complète")
+            // D. Post-nominal adjective agreement ("Une analyse complet" -> "complète",
+            //    "du tourisme estivale" -> "estival")
             for i in 0..tokens.len().saturating_sub(2) {
-                // Skip contracted preposition+article phrases ("Au niveau de ces frontières se produisent...",
-                // "Aux termes de...", "Du fait de...") which are prepositional phrases, never subjects.
-                if matches!(tokens[i].lower.as_str(), "au" | "aux" | "du") {
-                    continue;
-                }
                 let Some(np) = parse_fr_np(tokens, i) else {
                     continue;
                 };
                 if np.head_idx != i + 1 || (i > 0 && tokens[i - 1].lower == "et") {
                     continue;
                 }
-                // Guard PP complement ("la théorie des jeux moderne" -> `moderne` can modify `théorie`!)
-                if matches!(tokens[i].lower.as_str(), "des" | "du")
+                let Some(adj) = tokens.get(np.end_idx) else {
+                    continue;
+                };
+                // Guard PP complement ("la théorie des jeux moderne" -> `moderne` can modify `théorie`!):
+                // skip `des`/`du`/`au`/`aux` after a noun ONLY when `adj` could agree with that earlier noun.
+                if matches!(tokens[i].lower.as_str(), "des" | "du" | "au" | "aux")
                     && i > 0
                     && tokens[i - 1].is_word()
                     && tokens[i - 1].has_entry(MorphTag::NOUN)
                 {
-                    continue;
+                    let prev_noun = &tokens[i - 1];
+                    let prev_g = noun_unique_gender(prev_noun);
+                    let prev_n = noun_unique_number(prev_noun);
+                    let could_modify_prev = match (prev_g, prev_n) {
+                        (Some(pg), Some(pn)) => adj.has_entry(MorphTag::ADJ | pg | pn),
+                        _ => true,
+                    };
+                    if could_modify_prev {
+                        continue;
+                    }
                 }
-                let Some(adj) = tokens.get(np.end_idx) else {
-                    continue;
-                };
                 // Skip present participles (`portant`, `traitant`, `prenant` are invariable in French!)
                 if !adj.is_word()
                     || !adj.has_entry(MorphTag::ADJ)
@@ -1071,14 +1187,17 @@ impl Linter for AgreementLinter {
                 {
                     continue;
                 }
-                // Check if `adj` already agrees with `(np.gender, np.number)`
-                if adj.has_entry(MorphTag::ADJ | np.gender | np.number) {
+                // Check if `adj` already agrees with `(np_gender, np.number)`
+                let Some(np_gender) = np.gender else {
+                    continue;
+                };
+                if adj.has_entry(MorphTag::ADJ | np_gender | np.number) {
                     continue;
                 }
                 if let Some(lid) = adj.lemma_matching(MorphTag::ADJ)
                     && let Some(fix) = doc.lexicon.inflect(
                         lid,
-                        MorphTag::ADJ | np.gender | np.number,
+                        MorphTag::ADJ | np_gender | np.number,
                         MorphTag::EMPTY,
                     )
                     && !fix.eq_ignore_ascii_case(&adj.text)
@@ -1375,6 +1494,7 @@ impl Linter for VerbMoodParticipleLinter {
                         | "étiez"
                         | "étaient"
                         | "été"
+                        | "étant"
                 );
                 if !is_avoir && !is_etre {
                     continue;
@@ -1419,8 +1539,8 @@ impl Linter for VerbMoodParticipleLinter {
                     next
                 };
                 // A finite form with the same pronunciation as the
-                // participle ("a crée", "ont créer") requires the participle.
-                if is_avoir
+                // participle ("a crée", "a choisit", "est crée", "étant crée") requires the participle.
+                if (is_avoir || is_etre || aux.lower == "étant")
                     && next.lower == "crée"
                     && i > 0
                     && !matches!(tokens[i - 1].lower.as_str(), "l'" | "les" | "la" | "le")
@@ -1428,21 +1548,94 @@ impl Linter for VerbMoodParticipleLinter {
                         .iter()
                         .any(|t| matches!(t.lower.as_str(), "que" | "qu'"))
                 {
+                    let fix = if is_etre || aux.lower == "étant" {
+                        let (og, nn) = extract_clause_subject_gn(tokens, i)
+                            .unwrap_or((Some(MorphTag::MASCULINE), MorphTag::SINGULAR));
+                        match (og.unwrap_or(MorphTag::MASCULINE), nn) {
+                            (MorphTag::FEMININE, MorphTag::SINGULAR) => "créée",
+                            (MorphTag::FEMININE, MorphTag::PLURAL) => "créées",
+                            (_, MorphTag::PLURAL) => "créés",
+                            _ => "créé",
+                        }
+                    } else {
+                        "créé"
+                    };
                     out.push(Finding::new(
                         next.range.clone(),
                         "fr.participle",
                         Kind::Grammar,
                         "Utilisez le participe passé après l’auxiliaire.",
-                        vec!["créé".into()],
+                        vec![fix.into()],
                     ));
                     continue;
                 }
+                // Classic French confusion: 3sg present/passé simple in `-it`/`-ut` after `avoir`
+                // instead of the homophonous past participle ("a choisit" -> "choisi",
+                // "a finit" -> "fini", "a réussit" -> "réussi", "a permit" -> "permis", "a comprit" -> "compris").
+                if is_avoir
+                    && !next.is_capitalized
+                    && !next.has_entry(MorphTag::PAST_PART)
+                    && !next.has_entry(MorphTag::NOUN)
+                    && !next.has_entry(MorphTag::ADJ)
+                    // Guard relative clauses ending in `avoir` before a main-clause verb
+                    // ("Tout ce qu'il a finit par disparaître", "L'expérience qu'il a fournit une base").
+                    && !tokens[..i]
+                        .iter()
+                        .rev()
+                        .take(4)
+                        .any(|t| matches!(t.lower.as_str(), "que" | "qu'"))
+                {
+                    let pp_fix = match next.lower.as_str() {
+                        "choisit" => Some("choisi"),
+                        "finit" => Some("fini"),
+                        "réussit" => Some("réussi"),
+                        "établit" => Some("établi"),
+                        "définit" => Some("défini"),
+                        "fournit" => Some("fourni"),
+                        "suivit" => Some("suivi"),
+                        "agit" => Some("agi"),
+                        "réfléchit" => Some("réfléchi"),
+                        "subit" => Some("subi"),
+                        "remplit" => Some("rempli"),
+                        "accomplit" => Some("accompli"),
+                        "garantit" => Some("garanti"),
+                        "permit" => Some("permis"),
+                        "comprit" => Some("compris"),
+                        "apprit" => Some("appris"),
+                        "prit" => Some("pris"),
+                        "mit" => Some("mis"),
+                        "transmit" => Some("transmis"),
+                        "admit" => Some("admis"),
+                        "soumit" => Some("soumis"),
+                        "promit" => Some("promis"),
+                        "reçut" => Some("reçu"),
+                        "conçut" => Some("conçu"),
+                        "aperçut" => Some("aperçu"),
+                        "vécut" => Some("vécu"),
+                        "voulut" => Some("voulu"),
+                        "put" => Some("pu"),
+                        "sut" => Some("su"),
+                        _ => None,
+                    };
+                    if let Some(fix) = pp_fix {
+                        out.push(Finding::new(
+                            next.range.clone(),
+                            "fr.participle",
+                            Kind::Grammar,
+                            "Utilisez le participe passé après l’auxiliaire « avoir ».",
+                            vec![match_case(&next.text, fix)],
+                        ));
+                        continue;
+                    }
+                }
                 // C1. Infinitive mistakenly used right after avoir/être ("a préparer", "ont analyser", "suis aller")
+                //     Guard impersonal `c'est + infinitive` ("c'est dire", "c'est sous-entendre que...").
                 if next.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
                     && !next.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
                     && !next.has_entry(MorphTag::ADJ)
                     && !next.has_entry(MorphTag::PREP)
                     && !next.has_entry(MorphTag::DET)
+                    && !(aux.lower == "est" && i > 0 && tokens[i - 1].lower == "c'")
                 {
                     if let Some(lid) = next.lemma_matching(MorphTag::VERB | MorphTag::INFINITIVE) {
                         let (g, n) = if is_etre {
@@ -1470,14 +1663,82 @@ impl Linter for VerbMoodParticipleLinter {
                     continue;
                 }
 
-                // C2. `être` (or `a été` / `ont été`) + past participle agreement with subject
-                if is_etre && next.has_entry(MorphTag::VERB | MorphTag::PAST_PART) {
+                // C2. `être` (or `a été` / `ont été` / `étant`) + optional adverb(s) + past participle agreement
+                let (etre_pp_idx, etre_pp) = if is_etre {
+                    let mut p_idx = i + 1;
+                    let mut skipped = 0;
+                    while skipped < 3 && p_idx < tokens.len() {
+                        let t = &tokens[p_idx];
+                        if t.is_word()
+                            && matches!(
+                                t.lower.as_str(),
+                                "tout"
+                                    | "d'"
+                                    | "abord"
+                                    | "déjà"
+                                    | "enfin"
+                                    | "alors"
+                                    | "toujours"
+                                    | "encore"
+                                    | "aussi"
+                                    | "également"
+                                    | "souvent"
+                                    | "très"
+                                    | "bien"
+                                    | "plus"
+                                    | "moins"
+                                    | "pas"
+                                    | "jamais"
+                                    | "ensuite"
+                                    | "maintenant"
+                                    | "parfois"
+                                    | "généralement"
+                                    | "particulièrement"
+                                    | "fortement"
+                                    | "largement"
+                                    | "entièrement"
+                                    | "complètement"
+                                    | "totalement"
+                                    | "rapidement"
+                                    | "directement"
+                                    | "notamment"
+                            )
+                        {
+                            p_idx += 1;
+                            skipped += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(pp) = tokens.get(p_idx)
+                        && pp.is_word()
+                    {
+                        (p_idx, pp)
+                    } else {
+                        (i + 1, next)
+                    }
+                } else {
+                    (i + 1, next)
+                };
+                if is_etre && etre_pp.has_entry(MorphTag::VERB | MorphTag::PAST_PART) {
                     // Skip `être` + `été` itself ("a été appliquée" handles `été` + `appliquée`)
-                    if next.lower == "été" {
+                    if etre_pp.lower == "été" {
                         continue;
                     }
                     // Guard `c'est` / `il est` impersonal ("c'est fait", "il est recommandé")
+                    // and reflexive + post-verbal COD ("Elle s'est posé la question", "Ils se sont lavé les mains").
                     if i > 0 && tokens[i - 1].lower == "c'" {
+                        continue;
+                    }
+                    if i > 0
+                        && matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "s'" | "se" | "m'" | "me" | "t'" | "te" | "nous" | "vous"
+                        )
+                        && tokens
+                            .get(etre_pp_idx + 1)
+                            .is_some_and(|n| det_gender_number(&n.lower).is_some())
+                    {
                         continue;
                     }
                     let cop_pos = if aux.lower == "été" && i > 0 {
@@ -1485,55 +1746,100 @@ impl Linter for VerbMoodParticipleLinter {
                     } else {
                         i
                     };
-                    // Check for post-verbal inverted subject NP ("par lesquels sont produites les richesses"):
-                    // if a clear post-verbal NP immediately follows and agrees in number with `aux`, use it.
-                    let post_np = tokens
-                        .get(i + 2)
-                        .and_then(|_| parse_fr_np(tokens, i + 2))
-                        .filter(|np| {
-                            !matches!(tokens[i + 2].lower.as_str(), "au" | "aux" | "du")
-                                && ((matches!(aux.lower.as_str(), "sont" | "étaient")
-                                    && np.number == MorphTag::PLURAL)
-                                    || (matches!(aux.lower.as_str(), "est" | "était")
-                                        && np.number == MorphTag::SINGULAR))
+                    // Prefer the pre-verbal clause subject ("Ce livre est devenu une référence",
+                    // "Il est arrivé la semaine dernière"). Only fall back to a post-verbal inverted
+                    // subject NP after relative/inversion cues ("par lesquels sont produites les richesses").
+                    let has_inversion_cue = cop_pos > 0
+                        && tokens[..cop_pos].iter().rev().take(3).any(|t| {
+                            matches!(
+                                t.lower.as_str(),
+                                "où" | "dont"
+                                    | "lequel"
+                                    | "laquelle"
+                                    | "lesquels"
+                                    | "lesquelles"
+                                    | "auquel"
+                                    | "auxquels"
+                                    | "auxquelles"
+                                    | "duquel"
+                                    | "desquels"
+                                    | "desquelles"
+                            )
                         });
-                    let Some((subj_g, subj_n)) = post_np
-                        .map(|np| (Some(np.gender), np.number))
-                        .or_else(|| extract_clause_subject_gn(tokens, cop_pos))
+                    let post_np = has_inversion_cue
+                        .then(|| {
+                            tokens
+                                .get(etre_pp_idx + 1)
+                                .and_then(|_| parse_fr_np(tokens, etre_pp_idx + 1))
+                                .filter(|np| {
+                                    !matches!(
+                                        tokens[etre_pp_idx + 1].lower.as_str(),
+                                        "au" | "aux" | "du"
+                                    ) && ((matches!(aux.lower.as_str(), "sont" | "étaient")
+                                        && np.number == MorphTag::PLURAL)
+                                        || (matches!(aux.lower.as_str(), "est" | "était")
+                                            && np.number == MorphTag::SINGULAR))
+                                })
+                        })
+                        .flatten();
+                    let Some((subj_g, subj_n)) = extract_clause_subject_gn(tokens, cop_pos)
+                        .or_else(|| post_np.map(|np| (np.gender, np.number)))
                     else {
                         continue;
                     };
                     let agrees = if let Some(g) = subj_g {
-                        next.has_entry(MorphTag::VERB | MorphTag::PAST_PART | g | subj_n)
+                        etre_pp.has_entry(MorphTag::VERB | MorphTag::PAST_PART | g | subj_n)
                     } else {
-                        next.has_entry(MorphTag::VERB | MorphTag::PAST_PART | subj_n)
+                        etre_pp.has_entry(MorphTag::VERB | MorphTag::PAST_PART | subj_n)
                     };
                     if agrees {
                         continue;
                     }
                     let target_g = subj_g.unwrap_or(MorphTag::MASCULINE);
-                    if let Some(lid) = next.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)
+                    if let Some(lid) = etre_pp.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)
                         && let Some(fix) = doc.lexicon.inflect(
                             lid,
                             MorphTag::VERB | MorphTag::PAST_PART | target_g | subj_n,
                             MorphTag::EMPTY,
                         )
-                        && !fix.eq_ignore_ascii_case(&next.text)
+                        && !fix.eq_ignore_ascii_case(&etre_pp.text)
                     {
                         out.push(Finding::new(
-                            next.range.clone(),
+                            etre_pp.range.clone(),
                             "fr.participle-etre",
                             Kind::Grammar,
                             "Accordez le participe passé employé avec « être » avec le sujet.",
-                            vec![match_case(&next.text, fix)],
+                            vec![match_case(&etre_pp.text, fix)],
                         ));
                     }
                     continue;
                 }
 
                 // C3. `avoir` + past participle agreement
+                //     Note: in Grammalecte, wrong feminine/plural forms of intransitive verbs
+                //     ("ont évoluées") are indexed as ADJ (`J f p`) with lemma `évolué` (`V ppa`).
+                let intrans_adj_pp_fix = if is_avoir
+                    && !next.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
+                    && next.has_entry(MorphTag::ADJ)
+                    && !next.has_entry(MorphTag::NOUN)
+                    && !next.is_capitalized
+                    && !next.has_entry(MorphTag::ADJ | MorphTag::MASCULINE | MorphTag::SINGULAR)
+                    && let Some(lid) = next.lemma_matching(MorphTag::ADJ)
+                {
+                    let lemma = doc.lexicon.lemma_str(lid);
+                    (lemma != next.lower
+                        && doc
+                            .lexicon
+                            .lookup(lemma)
+                            .iter()
+                            .any(|e| e.morph.contains(MorphTag::VERB | MorphTag::PAST_PART)))
+                    .then_some(lemma)
+                } else {
+                    None
+                };
                 if is_avoir
-                    && next.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
+                    && (next.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
+                        || intrans_adj_pp_fix.is_some())
                     && next.lower != "été"
                 {
                     // Check if preceded by relative `que`/`qu'` COD:
@@ -1552,8 +1858,9 @@ impl Linter for VerbMoodParticipleLinter {
 
                     if let Some(qi) = que_idx {
                         // Find antecedent NP ending right at `qi`. Skip cleft/prepositional
-                        // phrases ("c'est dans cette optique que j'ai entrepris..."), which
-                        // are adverbial complements rather than direct objects (COD).
+                        // phrases ("c'est dans cette optique que j'ai entrepris..."), and also
+                        // skip `NP1 de/des/du/d' NP2 que ...` ("l'outil des organisations que nous
+                        // avons développé") where the antecedent of `que` can be `NP1`, not `NP2`.
                         let mut ant_gn = None;
                         for start in qi.saturating_sub(4)..qi {
                             if let Some(np) = parse_fr_np(tokens, start)
@@ -1581,14 +1888,26 @@ impl Linter for VerbMoodParticipleLinter {
                                                 | "pendant"
                                                 | "selon"
                                         ))
-                                    || matches!(tokens[start].lower.as_str(), "au" | "aux" | "du");
-                                if !preceded_by_prep {
-                                    ant_gn = Some((np.gender, np.number));
+                                    || matches!(tokens[start].lower.as_str(), "au" | "aux" | "du")
+                                    || (tokens[start].lower == "des"
+                                        && start > 0
+                                        && tokens[start - 1].is_word()
+                                        && (tokens[start - 1].has_entry(MorphTag::NOUN)
+                                            || tokens[start - 1].has_entry(MorphTag::ADJ)));
+                                if !preceded_by_prep && let Some(np_gender) = np.gender {
+                                    ant_gn = Some((np_gender, np.number));
                                 }
                                 break;
                             }
                         }
-                        if let Some((cod_g, cod_n)) = ant_gn
+                        // Guard complementizer/temporal `que` when a post-verbal COD follows
+                        // ("L'hypothèse que les auteurs ont utilisé cette approche",
+                        //  "La dernière fois que j'ai vu ce film").
+                        let has_post_cod = tokens
+                            .get(i + 2)
+                            .is_some_and(|n2| det_gender_number(&n2.lower).is_some());
+                        if !has_post_cod
+                            && let Some((cod_g, cod_n)) = ant_gn
                             && !next.has_entry(MorphTag::VERB | MorphTag::PAST_PART | cod_g | cod_n)
                             && let Some(lid) =
                                 next.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)
@@ -1608,41 +1927,118 @@ impl Linter for VerbMoodParticipleLinter {
                             ));
                         }
                     } else {
-                        // No preceding `que` COD (also guard preceding clitic `l'`/`la`/`les`):
-                        let has_clitic_cod = i > 0
-                            && matches!(tokens[i - 1].lower.as_str(), "l'" | "la" | "les" | "le");
-                        // When followed by a direct object determiner (`le travail`, `un résultat`, `ces données`),
-                        // the past participle with `avoir` MUST be invariable masculine singular!
+                        // Clitic COD (`l'`, `la`, `les`, `le`, `m'`, `t'`, `nous`, `vous`, `en`)
+                        // sits immediately before `avoir` (or separated by `n'`/`ne`), NEVER at the
+                        // start of the subject NP ("Les méthodes ont évoluées").
+                        let has_clitic_right_before = (i > 0
+                            && matches!(
+                                tokens[i - 1].lower.as_str(),
+                                "l'" | "la"
+                                    | "les"
+                                    | "le"
+                                    | "me"
+                                    | "m'"
+                                    | "te"
+                                    | "t'"
+                                    | "nous"
+                                    | "vous"
+                                    | "se"
+                                    | "s'"
+                                    | "en"
+                            ))
+                            || (i >= 2
+                                && matches!(tokens[i - 1].lower.as_str(), "n'" | "ne" | "y")
+                                && matches!(
+                                    tokens[i - 2].lower.as_str(),
+                                    "l'" | "la"
+                                        | "les"
+                                        | "le"
+                                        | "me"
+                                        | "m'"
+                                        | "te"
+                                        | "t'"
+                                        | "nous"
+                                        | "vous"
+                                        | "se"
+                                        | "s'"
+                                        | "en"
+                                ));
+                        let has_relative_or_wh_cod = tokens[..i]
+                            .iter()
+                            .rev()
+                            .take_while(|t| !matches!(t.text.as_str(), "." | "!" | "?" | ";"))
+                            .any(|t| {
+                                matches!(
+                                    t.lower.as_str(),
+                                    "que"
+                                        | "qu'"
+                                        | "combien"
+                                        | "quel"
+                                        | "quelle"
+                                        | "quels"
+                                        | "quelles"
+                                        | "lequel"
+                                        | "laquelle"
+                                        | "lesquels"
+                                        | "lesquelles"
+                                )
+                            });
+                        let has_preceding_cod = has_clitic_right_before || has_relative_or_wh_cod;
                         let followed_by_cod = tokens
                             .get(i + 2)
                             .is_some_and(|n2| det_gender_number(&n2.lower).is_some());
-                        if !has_clitic_cod
-                            && followed_by_cod
+                        let followed_by_prep_or_end = tokens.get(i + 2).is_none_or(|n2| {
+                            !n2.is_word()
+                                || matches!(
+                                    n2.lower.as_str(),
+                                    "dans"
+                                        | "en"
+                                        | "à"
+                                        | "de"
+                                        | "pour"
+                                        | "par"
+                                        | "sur"
+                                        | "avec"
+                                        | "sans"
+                                        | "depuis"
+                                        | "pendant"
+                                        | "entre"
+                                        | "vers"
+                                        | "chez"
+                                        | "contre"
+                                )
+                        });
+                        if ((!has_clitic_right_before && followed_by_cod)
+                            || (!has_preceding_cod
+                                && followed_by_prep_or_end
+                                && !next.has_entry(MorphTag::NOUN)))
                             && !next.has_entry(
                                 MorphTag::VERB
                                     | MorphTag::PAST_PART
                                     | MorphTag::MASCULINE
                                     | MorphTag::SINGULAR,
                             )
-                            && let Some(lid) =
-                                next.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)
-                            && let Some(fix) = doc.lexicon.inflect(
-                                lid,
-                                MorphTag::VERB
-                                    | MorphTag::PAST_PART
-                                    | MorphTag::MASCULINE
-                                    | MorphTag::SINGULAR,
-                                MorphTag::EMPTY,
-                            )
+                            && let Some(fix) = intrans_adj_pp_fix.or_else(|| {
+                                let lid =
+                                    next.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)?;
+                                doc.lexicon.inflect(
+                                    lid,
+                                    MorphTag::VERB
+                                        | MorphTag::PAST_PART
+                                        | MorphTag::MASCULINE
+                                        | MorphTag::SINGULAR,
+                                    MorphTag::EMPTY,
+                                )
+                            })
                             && !fix.eq_ignore_ascii_case(&next.text)
                         {
                             out.push(Finding::new(
-                                    next.range.clone(),
-                                    "fr.participle-avoir-invariable",
-                                    Kind::Grammar,
-                                    "Le participe passé avec « avoir » ne s’accorde pas quand le COD suit le verbe.",
-                                    vec![match_case(&next.text, fix)],
-                                ));
+                                next.range.clone(),
+                                "fr.participle-avoir-invariable",
+                                Kind::Grammar,
+                                "Le participe passé avec « avoir » ne s’accorde pas avec le sujet.",
+                                vec![match_case(&next.text, fix)],
+                            ));
                         }
                     }
                 }
@@ -1652,6 +2048,10 @@ impl Linter for VerbMoodParticipleLinter {
             if let Some(first) = tokens.first()
                 && first.is_word()
                 && first.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
+                && !(first.has_entry(MorphTag::NOUN)
+                    && tokens
+                        .get(1)
+                        .is_some_and(|t| matches!(t.lower.as_str(), "de" | "d'")))
                 && !first.has_entry(MorphTag::PREP)
                 && !first.has_entry(MorphTag::ADV)
                 && tokens.get(1).is_some_and(|t| {
@@ -1699,8 +2099,15 @@ impl Linter for VerbMoodParticipleLinter {
                     "ils" => Some((Some(MorphTag::MASCULINE), MorphTag::PLURAL)),
                     "elles" => Some((Some(MorphTag::FEMININE), MorphTag::PLURAL)),
                     _ => parse_fr_np(tokens, comma_idx + 1)
-                        .filter(|_| !matches!(subj_tok.lower.as_str(), "au" | "aux" | "du"))
-                        .map(|np| (Some(np.gender), np.number)),
+                        .filter(|np| {
+                            !matches!(subj_tok.lower.as_str(), "au" | "aux" | "du")
+                                // Guard coordinated subjects ("la France et le Japon") and list commas
+                                // ("Utilisée dans les écoles, les universités et les laboratoires, cette méthode").
+                                && !tokens.get(np.end_idx).is_some_and(|n| {
+                                    matches!(n.lower.as_str(), "et" | "ou") || n.is_punct(",")
+                                })
+                        })
+                        .map(|np| (np.gender, np.number)),
                 };
                 if let Some((Some(g), n)) = post_gn
                     && !first.has_entry(MorphTag::VERB | MorphTag::PAST_PART | g | n)
@@ -1937,7 +2344,8 @@ impl Linter for HomophonePrepositionLinter {
                 }
 
                 // 8. Mandatory French elision (`de y` -> `d'y`, `quoique il` -> `quoiqu'il`,
-                //    `que il/elle/on/un/une` -> `qu'...`, `lorsque il/elle/on` -> `lorsqu'...`)
+                //    `que il/elle/on/un/une` -> `qu'...`, `lorsque il/elle/on` -> `lorsqu'...`,
+                //    `si il/ils` -> `s'il/s'ils`, `je ai` -> `j'ai`, `ne est/a/ont` -> `n'...`)
                 if let Some(next) = tokens.get(i + 1)
                     && next.is_word()
                     && !tok.is_elision
@@ -1950,6 +2358,17 @@ impl Linter for HomophonePrepositionLinter {
                         ("quoique", "il" | "ils" | "elle" | "elles" | "on") => Some("quoiqu'"),
                         ("lorsque", "il" | "ils" | "elle" | "elles" | "on") => Some("lorsqu'"),
                         ("puisque", "il" | "ils" | "elle" | "elles" | "on") => Some("puisqu'"),
+                        ("si", "il" | "ils") => Some("s'"),
+                        (
+                            "je",
+                            "ai" | "avais" | "aurai" | "aurais" | "en" | "y" | "aime" | "espère"
+                            | "étudie",
+                        ) => Some("j'"),
+                        (
+                            "ne",
+                            "est" | "a" | "ont" | "avait" | "avaient" | "était" | "étaient" | "y"
+                            | "en",
+                        ) => Some("n'"),
                         _ => None,
                     };
                     if let Some(prefix) = elided {
@@ -1964,6 +2383,43 @@ impl Linter for HomophonePrepositionLinter {
                             Kind::Grammar,
                             "Élision obligatoire devant une voyelle.",
                             vec![replacement],
+                        ));
+                    }
+                }
+
+                // 8b. `tout`/`tous`/`toute`/`toutes` agreement before plural definite/possessive/demonstrative
+                //     determiner + noun ("tout les jours" -> "tous", "toutes les résultats" -> "tous",
+                //     "tous les femmes" -> "toutes").
+                if matches!(w, "tout" | "tous" | "toutes")
+                    // Guard adverbial "avant tout", "après tout", "malgré tout", "par-dessus tout".
+                    && !(i > 0
+                        && matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "avant" | "après" | "malgré" | "par-dessus" | "surtout"
+                        ))
+                    && let Some(det) = tokens.get(i + 1)
+                    && matches!(
+                        det.lower.as_str(),
+                        "les" | "ces" | "mes" | "tes" | "ses" | "nos" | "vos" | "leurs"
+                    )
+                    && let Some(noun) = tokens.get(i + 2)
+                    && noun.is_word()
+                    && !noun.is_capitalized
+                    && noun.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
+                    && let Some(ng) = noun_unique_gender(noun)
+                {
+                    let wanted = if ng == MorphTag::FEMININE {
+                        "toutes"
+                    } else {
+                        "tous"
+                    };
+                    if w != wanted {
+                        out.push(Finding::new(
+                            tok.range.clone(),
+                            "fr.tout-agreement",
+                            Kind::Grammar,
+                            format!("Accordez « {wanted} » avec « {} ».", noun.text),
+                            vec![match_case(&tok.text, wanted)],
                         ));
                     }
                 }
@@ -1985,6 +2441,25 @@ impl Linter for HomophonePrepositionLinter {
                         Kind::Grammar,
                         "Utilisez « qui » quand le pronom est sujet du verbe.",
                         vec![match_case(&tok.text, "qui")],
+                    ));
+                }
+
+                // 10. Common French hyphenation typos (`quart-d'heure` -> `quart d'heure`, `corona-virus` -> `coronavirus`)
+                if w == "quart-d'heure" {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "fr.typography",
+                        Kind::Punctuation,
+                        "« Quart d’heure » s’écrit sans trait d’union.",
+                        vec![match_case(&tok.text, "quart d'heure")],
+                    ));
+                } else if w == "corona-virus" {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "fr.orthography",
+                        Kind::Spelling,
+                        "« Coronavirus » s’écrit sans trait d’union.",
+                        vec![match_case(&tok.text, "coronavirus")],
                     ));
                 }
             }

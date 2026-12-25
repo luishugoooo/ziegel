@@ -56,13 +56,18 @@ fn is_main_clause_start(tokens: &[Token], idx: usize) -> bool {
     if matches!(prev.text.as_str(), ";" | ":" | "—" | "–") {
         return true;
     }
-    if prev.is_word()
-        && matches!(
-            prev.lower.as_str(),
-            "und" | "oder" | "aber" | "doch" | "denn"
-        )
-    {
-        return true;
+    if prev.is_word() {
+        match prev.lower.as_str() {
+            "und" | "oder" | "aber" | "denn" => return true,
+            // Only treat `doch` as a clause coordinator after punctuation (not as a mid-clause
+            // modal particle like "dass es doch die Möglichkeiten gibt" or "du kannst mir doch...").
+            "doch"
+                if idx >= 2 && matches!(tokens[idx - 2].text.as_str(), "," | ";" | ":" | "—") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
     }
     false
 }
@@ -469,8 +474,32 @@ impl Linter for SubjectVerbLinter {
                 {
                     continue;
                 }
-                // Optional adjective before noun
+                // Optional cardinal numeral or adjective before noun ("Diese drei Leidenschaften hat ...")
                 let mut n_idx = i + 1;
+                if tokens.get(n_idx).is_some_and(|t| {
+                    t.kind == TokenKind::Number
+                        || matches!(
+                            t.lower.as_str(),
+                            "zwei"
+                                | "drei"
+                                | "vier"
+                                | "fünf"
+                                | "sechs"
+                                | "sieben"
+                                | "acht"
+                                | "neun"
+                                | "zehn"
+                                | "beide"
+                                | "beiden"
+                                | "viele"
+                                | "vielen"
+                                | "einige"
+                                | "einigen"
+                                | "mehrere"
+                        )
+                }) {
+                    n_idx += 1;
+                }
                 if tokens
                     .get(n_idx)
                     .is_some_and(|t| t.is_word() && !t.is_capitalized && t.has_entry(MorphTag::ADJ))
@@ -516,12 +545,17 @@ impl Linter for SubjectVerbLinter {
                     MorphTag::SINGULAR
                 };
 
-                // Skip optional PP or genitive attribute (`aus dem Labor`, `in der Tabelle`, `der Umfrage`).
+                // Skip up to 2 optional PPs or genitive attributes
+                // (`aus dem Labor`, `dieser Welle des Feminismus`).
                 let mut v_idx = n_idx + 1;
-                if v_idx < tokens.len() {
-                    let next_v = skip_de_modifier(tokens, v_idx);
-                    if next_v > v_idx {
-                        v_idx = next_v;
+                for _ in 0..2 {
+                    if v_idx < tokens.len() {
+                        let next_v = skip_de_modifier(tokens, v_idx);
+                        if next_v > v_idx {
+                            v_idx = next_v;
+                        } else {
+                            break;
+                        }
                     }
                 }
                 // Don't cross conjunctions ("Der Bericht und die Tabelle ...")
@@ -539,18 +573,43 @@ impl Linter for SubjectVerbLinter {
                 let Some(verb) = tokens.get(v_idx) else {
                     continue;
                 };
-                // Fronted objects ("Diese Bücher lese ich") and collective
-                // heads with a plural complement permit other agreement.
-                if tokens.get(v_idx + 1).is_some_and(|t| {
-                    matches!(
-                        t.lower.as_str(),
-                        "ich" | "du" | "wir" | "er" | "man" | "sie" | "ihr"
-                    )
-                }) || (v_idx > n_idx + 1
-                    && matches!(
-                        noun.lower.as_str(),
-                        "mehrheit" | "menge" | "zahl" | "teil" | "reihe" | "gruppe"
-                    ))
+                // Fronted objects ("Diese Bücher lese ich", "Diese Methode verwenden viele Forscher",
+                // "Die Ergebnisse zeigt Abbildung 2") and collective heads with a plural complement
+                // permit other agreement.
+                let syncretic_nom_acc = !matches!(art.lower.as_str(), "der" | "ein" | "dieser");
+                let post_verbal_subject = syncretic_nom_acc
+                    && !matches!(verb.lower.as_str(), "hat" | "ist" | "war")
+                    && tokens.get(v_idx + 1).is_some_and(|t| {
+                        t.is_word()
+                            && (t.is_capitalized
+                                || t.has_entry(MorphTag::DET)
+                                || t.has_entry(MorphTag::ADJ)
+                                || t.has_entry(MorphTag::NUM)
+                                || matches!(
+                                    t.lower.as_str(),
+                                    "viele"
+                                        | "einige"
+                                        | "mehrere"
+                                        | "alle"
+                                        | "beide"
+                                        | "manche"
+                                        | "wenige"
+                                        | "verschiedene"
+                                        | "zahlreiche"
+                                ))
+                    });
+                if post_verbal_subject
+                    || tokens.get(v_idx + 1).is_some_and(|t| {
+                        matches!(
+                            t.lower.as_str(),
+                            "ich" | "du" | "wir" | "er" | "man" | "sie" | "ihr"
+                        )
+                    })
+                    || (v_idx > n_idx + 1
+                        && matches!(
+                            noun.lower.as_str(),
+                            "mehrheit" | "menge" | "zahl" | "teil" | "reihe" | "gruppe"
+                        ))
                     || (verb.has_entry(MorphTag::SUBJUNCTIVE)
                         && !verb.has_entry(MorphTag::INDICATIVE))
                 {
@@ -575,7 +634,17 @@ impl Linter for SubjectVerbLinter {
                 {
                     continue;
                 }
-                if !verb.is_word() || verb.is_capitalized || !verb.has_entry(MorphTag::VERB) {
+                if !verb.is_word()
+                    || verb.is_capitalized
+                    || !verb.has_entry(MorphTag::VERB)
+                    || verb.has_entry(MorphTag::PRES_PART)
+                    || (verb.has_entry(MorphTag::PAST_PART) && !verb.has_entry(MorphTag::FINITE))
+                {
+                    continue;
+                }
+                // Guard impersonal `es gibt` ("dass es doch die Möglichkeiten gibt").
+                if verb.lower == "gibt" && tokens[..i].iter().rev().take(6).any(|t| t.lower == "es")
+                {
                     continue;
                 }
                 // Guard words that are adverbs/prepositions/conjunctions.
@@ -591,6 +660,44 @@ impl Linter for SubjectVerbLinter {
                         "de.subject-verb",
                         Kind::Grammar,
                         format!("Das Verb muss zu „{}“ passen.", noun.text),
+                        vec![match_case(&verb.text, &fix)],
+                    ));
+                }
+            }
+
+            // C. Bare unambiguously-plural subject noun at sentence start
+            //    ("Eltern habe nicht nur...", "Kinder spielt...", "Menschen hat...")
+            if tokens.len() >= 3 {
+                let first = &tokens[0];
+                let verb = &tokens[1];
+                if first.is_word()
+                    && first.is_capitalized
+                    && !first.is_all_caps
+                    && first.has_entry(MorphTag::NOUN | MorphTag::PLURAL | MorphTag::NOMINATIVE)
+                    && !first.has_entry(MorphTag::NOUN | MorphTag::SINGULAR)
+                    && !first.has_entry(MorphTag::PROPER_NOUN)
+                    && verb.is_word()
+                    && !verb.is_capitalized
+                    && verb.has_entry(MorphTag::VERB | MorphTag::FINITE | MorphTag::INDICATIVE)
+                    && !verb.any(
+                        MorphTag::ADV
+                            | MorphTag::PREP
+                            | MorphTag::CONJ
+                            | MorphTag::PRES_PART
+                            | MorphTag::PAST_PART,
+                    )
+                    && !matches!(
+                        tokens[2].lower.as_str(),
+                        "ich" | "du" | "er" | "sie" | "es" | "wir" | "ihr" | "man"
+                    )
+                    && let Some(fix) =
+                        synthesize_de_verb(doc.lexicon, verb, MorphTag::THIRD, MorphTag::PLURAL)
+                {
+                    out.push(Finding::new(
+                        verb.range.clone(),
+                        "de.subject-verb",
+                        Kind::Grammar,
+                        format!("Das Verb muss zu „{}“ passen.", first.text),
                         vec![match_case(&verb.text, &fix)],
                     ));
                 }
@@ -693,6 +800,8 @@ impl Linter for CaseArticleLinter {
                 let prev2 = (i >= 2).then(|| tokens[i - 2].lower.as_str());
 
                 let required_case = match prev {
+                    // Guard postposition `nach` ("meiner Meinung nach ein großes Thema")
+                    Some("nach") if agreement::is_postposition_nach(tokens, i) => None,
                     // Unambiguous dative prepositions
                     Some("mit" | "aus" | "bei" | "nach" | "seit" | "von" | "zu" | "außer") => {
                         Some(MorphTag::DATIVE)
@@ -823,13 +932,40 @@ impl Linter for CaseArticleLinter {
                                 }
                                 is_pp
                             };
+                        // Check if the fronted NP before `hat/haben` is actually a fronted
+                        // accusative object ("Diesen Stoff hat der Nürnberger...",
+                        // "die Arbeitswelt und die Politik hat der Fußball...").
+                        let fronted_acc_obj = i >= 3
+                            && (matches!(
+                                tokens[i - 3].lower.as_str(),
+                                "den"
+                                    | "einen"
+                                    | "diesen"
+                                    | "keinen"
+                                    | "meinen"
+                                    | "seinen"
+                                    | "ihren"
+                                    | "unseren"
+                                    | "jeden"
+                                    | "welchen"
+                            ) || (matches!(aw, "der" | "ein" | "dieser")
+                                && matches!(prev, Some("hat" | "haben" | "hatte" | "hatten"))
+                                && slots.iter().any(|&(c, n, g)| {
+                                    c == MorphTag::NOMINATIVE && noun_matches(noun, c, n, g)
+                                })
+                                && (tokens[..i - 1].iter().any(|t| t.lower == "und")
+                                    || tokens[n_idx + 1..].iter().take(24).any(|t| {
+                                        t.has_entry(MorphTag::PAST_PART)
+                                            || t.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
+                                    }))));
                         let subject_before = matches!(
                             prev2,
                             Some("ich" | "du" | "er" | "sie" | "wir" | "es" | "man" | "ihr")
                         ) || (i > 2
                             && tokens[i - 2].is_capitalized
                             && tokens[i - 2].has_entry(MorphTag::NOUN)
-                            && !fronted_pp);
+                            && !fronted_pp
+                            && !fronted_acc_obj);
                         let dative = slots
                             .iter()
                             .any(|&(c, n, g)| c == MorphTag::DATIVE && noun_matches(noun, c, n, g));
@@ -921,6 +1057,79 @@ impl Linter for VerbComplexLinter {
                 return;
             }
             let last = &tokens[last_idx];
+            // A. Modal verb in V2 + clause-final finite verb that should be an infinitive
+            //    ("Ich möchte eine gute Dolmetscherin werde." -> "werden",
+            //     "konnte die Verantwortung nicht allein trägt." -> "tragen").
+            if !last.is_capitalized
+                && last.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                && !last.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
+                && !last.has_entry(MorphTag::PAST_PART)
+                && !last.has_entry(MorphTag::ADJ)
+                && !last.has_entry(MorphTag::ADV)
+                && !last.has_entry(MorphTag::PREP)
+                && !tokens[..last_idx]
+                    .iter()
+                    .any(|t| matches!(t.text.as_str(), "," | ";" | ":" | "–" | "—" | "(" | ")"))
+                && tokens[1..last_idx.min(5)].iter().any(|t| {
+                    t.is_word()
+                        && matches!(
+                            t.lower.as_str(),
+                            "kann"
+                                | "kannst"
+                                | "können"
+                                | "könnt"
+                                | "konnte"
+                                | "konnten"
+                                | "will"
+                                | "willst"
+                                | "wollen"
+                                | "wollt"
+                                | "wollte"
+                                | "wollten"
+                                | "muss"
+                                | "musst"
+                                | "müssen"
+                                | "müsst"
+                                | "musste"
+                                | "mussten"
+                                | "soll"
+                                | "sollst"
+                                | "sollen"
+                                | "sollt"
+                                | "sollte"
+                                | "sollten"
+                                | "darf"
+                                | "darfst"
+                                | "dürfen"
+                                | "dürft"
+                                | "durfte"
+                                | "möchte"
+                                | "möchtest"
+                                | "möchten"
+                                | "möchtet"
+                        )
+                })
+                && !tokens[..last_idx].iter().any(|t| {
+                    matches!(
+                        t.lower.as_str(),
+                        "und" | "oder" | "aber" | "sondern" | "denn"
+                    )
+                })
+                && let Some(lid) = last.lemma_matching(MorphTag::VERB | MorphTag::FINITE)
+                && let Some(inf) =
+                    doc.lexicon
+                        .inflect(lid, MorphTag::VERB | MorphTag::INFINITIVE, MorphTag::EMPTY)
+                && !inf.eq_ignore_ascii_case(&last.text)
+            {
+                out.push(Finding::new(
+                    last.range.clone(),
+                    "de.modal-infinitive",
+                    Kind::Grammar,
+                    "Nach einem Modalverb steht der Infinitiv.",
+                    vec![match_case(&last.text, inf)],
+                ));
+                return;
+            }
             // Candidate must be an infinitive verb and NOT already a valid past participle
             // (which automatically skips "verstanden", "erhalten", "bekommen", etc.)
             // and NOT preceded by "zu".
@@ -931,8 +1140,15 @@ impl Linter for VerbComplexLinter {
             {
                 return;
             }
-            // Don't fire if there's a comma splitting multiple clauses right before.
-            if tokens[..last_idx].iter().any(|t| t.is_punct(",")) {
+            // Don't fire if punctuation or a coordinating conjunction splits multiple clauses
+            // ("Wir sind hier und arbeiten.", "Das ist klar; wir beginnen.").
+            if tokens[..last_idx].iter().any(|t| {
+                matches!(t.text.as_str(), "," | ";" | ":" | "–" | "—" | "(" | ")")
+                    || matches!(
+                        t.lower.as_str(),
+                        "und" | "oder" | "aber" | "sondern" | "denn"
+                    )
+            }) {
                 return;
             }
             // Guard modal / perception / causative / motion auxiliaries anywhere in the clause.
@@ -1288,11 +1504,34 @@ impl Linter for ConfusableLinter {
                     }
                 }
 
-                if w == "seit" && i > 0 && tokens[i - 1].lower == "ihr" {
+                if w == "seit"
+                    && i > 0
+                    && tokens[i - 1].lower == "ihr"
+                    && is_main_clause_start(tokens, i - 1)
+                {
                     // "Ihr seit herzlich eingeladen." -> "seid"
-                    // Guard if followed by a time expression AND a verb later ("Ihr seit gestern ... seid")
+                    // Guard time expressions ("Ihr seit gestern...", "ihr seit Monaten/2015...").
                     let next_is_time = tokens.get(i + 1).is_some_and(|n| {
-                        matches!(n.lower.as_str(), "gestern" | "heute" | "dem" | "jahren")
+                        n.kind == TokenKind::Number
+                            || matches!(
+                                n.lower.as_str(),
+                                "gestern"
+                                    | "heute"
+                                    | "dem"
+                                    | "der"
+                                    | "einem"
+                                    | "einer"
+                                    | "langem"
+                                    | "kurzem"
+                                    | "jahren"
+                                    | "monaten"
+                                    | "wochen"
+                                    | "tagen"
+                                    | "stunden"
+                                    | "vielen"
+                                    | "einigen"
+                                    | "mehreren"
+                            )
                     });
                     if !next_is_time {
                         out.push(Finding::new(
@@ -1433,6 +1672,7 @@ impl Linter for ConfusableLinter {
                 }
 
                 // "besteht in drei ... Phasen" -> "aus"
+                // Restrict to component nouns so "besteht in vielen Ländern" stays clean.
                 if w == "in"
                     && i > 0
                     && matches!(
@@ -1445,6 +1685,21 @@ impl Linter for ConfusableLinter {
                                 n.lower.as_str(),
                                 "zwei" | "drei" | "vier" | "fünf" | "sechs" | "mehreren" | "vielen"
                             )
+                    })
+                    && tokens[i + 2..tokens.len().min(i + 5)].iter().any(|t| {
+                        matches!(
+                            t.lower.as_str(),
+                            "teilen"
+                                | "phasen"
+                                | "schritten"
+                                | "elementen"
+                                | "modulen"
+                                | "kapiteln"
+                                | "stufen"
+                                | "komponenten"
+                                | "abschnitten"
+                                | "gruppen"
+                        )
                     })
                 {
                     out.push(Finding::new(
@@ -1492,10 +1747,26 @@ impl Linter for ConfusableLinter {
                 }
 
                 // 6. Missing comma before `sondern` ("Es ist nicht Sommer sondern Winter.")
+                //    Guard the verb `sondern ... ab` ("Die Drüsen sondern Sekret ab.") by
+                //    requiring a preceding negation and no following `ab`.
                 if w == "sondern"
                     && i > 0
                     && tokens[i - 1].is_word()
-                    && !tokens[i - 1].is_punct(",")
+                    && tokens[i - 1].lower != "zu"
+                    && tokens[..i].iter().any(|t| {
+                        matches!(
+                            t.lower.as_str(),
+                            "nicht"
+                                | "nie"
+                                | "niemals"
+                                | "nichts"
+                                | "weder"
+                                | "kaum"
+                                | "ohne"
+                                | "nirgends"
+                        ) || t.lower.starts_with("kein")
+                    })
+                    && !tokens[i + 1..].iter().take(6).any(|t| t.lower == "ab")
                 {
                     let prev = &tokens[i - 1];
                     out.push(Finding::new(
@@ -1526,10 +1797,30 @@ impl Linter for ConfusableLinter {
                 if matches!(w, "um" | "ohne" | "anstatt" | "statt") && i == 0 {
                     for j in 2..tokens.len().saturating_sub(1) {
                         let inf = &tokens[j];
+                        // Stop at clause punctuation or an earlier non-infinitive finite verb
+                        // ("Um die Frage zu klären, ob das zu tun ist", "Ohne Zweifel hat er ...").
+                        if matches!(inf.text.as_str(), "," | ";" | ":" | "–" | "—")
+                            || (inf.is_word()
+                                && !inf.is_capitalized
+                                && inf.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                                && !inf.has_entry(MorphTag::VERB | MorphTag::INFINITIVE))
+                        {
+                            break;
+                        }
                         let next = &tokens[j + 1];
+                        let is_separable_zu_inf = inf.is_word()
+                            && !inf.is_capitalized
+                            && inf.lower.rsplit_once("zu").is_some_and(|(pre, stem)| {
+                                pre.len() >= 2
+                                    && stem.len() >= 4
+                                    && doc.lexicon.lookup(stem).iter().any(|e| {
+                                        e.morph.contains(MorphTag::VERB | MorphTag::INFINITIVE)
+                                    })
+                            });
                         let is_zu_inf = inf.is_word()
-                            && inf.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
-                            && (tokens[j - 1].lower == "zu" || inf.lower.contains("zu"));
+                            && ((inf.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
+                                && tokens[j - 1].lower == "zu")
+                                || is_separable_zu_inf);
                         if is_zu_inf
                             && next.is_word()
                             && !next.is_capitalized
@@ -1545,6 +1836,150 @@ impl Linter for ConfusableLinter {
                             ));
                             break;
                         }
+                    }
+                }
+
+                // 8b. Common German orthography compounds written together ("zuviel" -> "zu viel",
+                //     "zuviele" -> "zu viele", "auf jedenfall" -> "auf jeden Fall").
+                if matches!(w, "zuviel" | "zuviele") {
+                    let fix = if w == "zuviel" { "zu viel" } else { "zu viele" };
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "de.orthography",
+                        Kind::Grammar,
+                        format!("„{fix}“ wird getrennt geschrieben."),
+                        vec![match_case(&tok.text, fix)],
+                    ));
+                }
+                if w == "jedenfall" && i > 0 && tokens[i - 1].lower == "auf" {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "de.orthography",
+                        Kind::Grammar,
+                        "Es heißt „auf jeden Fall“.",
+                        vec!["jeden Fall".to_owned()],
+                    ));
+                }
+                // Salutation: "Sehr geehrt Damen und Herren" -> "geehrte"
+                if w == "geehrt"
+                    && i > 0
+                    && tokens[i - 1].lower == "sehr"
+                    && tokens
+                        .get(i + 1)
+                        .is_some_and(|n| matches!(n.text.as_str(), "Damen" | "Frau"))
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "de.adjective-ending",
+                        Kind::Grammar,
+                        "Es heißt „Sehr geehrte …“.",
+                        vec!["geehrte".to_owned()],
+                    ));
+                }
+                // Mid-sentence wrongly capitalized finite auxiliary after unambiguous subject pronoun
+                // ("Ich Habe deinen Joghurt..." -> "habe", "Wir Haben..." -> "haben").
+                if tok.is_capitalized
+                    && !tok.is_all_caps
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "ich" | "du" | "er" | "wir" | "man"
+                    )
+                    && matches!(
+                        tok.text.as_str(),
+                        "Habe"
+                            | "Hast"
+                            | "Hat"
+                            | "Haben"
+                            | "Hatte"
+                            | "Hatten"
+                            | "Bin"
+                            | "Bist"
+                            | "Ist"
+                            | "Sind"
+                            | "War"
+                            | "Waren"
+                            | "Kann"
+                            | "Kannst"
+                            | "Können"
+                            | "Konnte"
+                            | "Muss"
+                            | "Musst"
+                            | "Müssen"
+                            | "Will"
+                            | "Willst"
+                            | "Wollen"
+                            | "Werde"
+                            | "Wirst"
+                            | "Wird"
+                            | "Werden"
+                    )
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "de.verb-case",
+                        Kind::Capitalization,
+                        "Verben werden im Satzinneren kleingeschrieben.",
+                        vec![tok.lower.clone()],
+                    ));
+                }
+
+                // 8c. Lowercase German noun after unambiguous article when followed by verb/prep/punct
+                //     ("eine pause machen" -> "Pause", "Das alter ist" -> "Alter"), catching nouns
+                //     whose lowercase homograph is a verb/adj so `spelling.rs` skipped them.
+                //     Never fire on adjectives ("eine gerechte und...", "des späten 15.") or
+                //     infinitives ("wie das gehen soll", "wer sollte das machen").
+                if !tok.is_capitalized
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "eine" | "einen" | "einem" | "einer" | "eines" | "das" | "dem" | "des"
+                    )
+                    && !(i >= 2 && tokens[i - 2].is_punct(","))
+                    && !tok.any(
+                        MorphTag::ADV
+                            | MorphTag::PREP
+                            | MorphTag::CONJ
+                            | MorphTag::PRON
+                            | MorphTag::DET
+                            | MorphTag::INFINITIVE,
+                    )
+                    // Guard pronoun + 3sg indicative finite verb ("Einer sucht nach Lösungen",
+                    // "Eine macht aus...", "Das schloss an...", "Dem stand entgegen") while
+                    // still catching nouns whose lowercase homograph is only Konjunktiv I ("eine pause machen").
+                    && !tok.has_entry(
+                        MorphTag::VERB
+                            | MorphTag::FINITE
+                            | MorphTag::INDICATIVE
+                            | MorphTag::THIRD
+                            | MorphTag::SINGULAR,
+                    )
+                    && (!tok.has_entry(MorphTag::ADJ) || w == "alter")
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        n.is_word()
+                            && !n.is_capitalized
+                            && (n.has_entry(MorphTag::VERB)
+                                || (n.has_entry(MorphTag::PREP) && !n.has_entry(MorphTag::CONJ)))
+                    })
+                {
+                    let upper = crate::expr::capitalize(&tok.text);
+                    let art_slots = article_slots(&tokens[i - 1].lower);
+                    let upper_entries = doc.lexicon.lookup(&upper);
+                    let agrees_as_noun = !upper_entries.is_empty()
+                        && art_slots.iter().any(|&(c, n, g)| {
+                            upper_entries.iter().any(|e| {
+                                e.morph.contains(MorphTag::NOUN | c | n | g)
+                                    && !e.morph.contains(MorphTag::PROPER_NOUN)
+                            })
+                        });
+                    if agrees_as_noun {
+                        out.push(Finding::new(
+                            tok.range.clone(),
+                            "de.noun-case",
+                            Kind::Capitalization,
+                            "Substantive werden großgeschrieben.",
+                            vec![upper],
+                        ));
                     }
                 }
 
@@ -1566,13 +2001,19 @@ impl Linter for ConfusableLinter {
                 }
 
                 // 10. Missing comma before explanatory `nämlich` followed by a capitalized list/noun
+                //     Guard mid-clause adverbial `nämlich` in subordinate clauses ("Weil Menschen
+                //     nämlich Fehler machen") and V1 questions ("Braucht Deutschland nämlich Energie?").
                 if w == "nämlich"
                     && i > 0
                     && tokens[i - 1].is_word()
                     && tokens[i - 1].is_capitalized
+                    && !tokens[0].has_entry(MorphTag::VERB | MorphTag::FINITE)
                     && tokens
                         .get(i + 1)
                         .is_some_and(|n| n.is_word() && n.is_capitalized)
+                    && !tokens[i + 1..].iter().any(|t| {
+                        !t.is_capitalized && t.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                    })
                 {
                     let prev = &tokens[i - 1];
                     out.push(Finding::new(

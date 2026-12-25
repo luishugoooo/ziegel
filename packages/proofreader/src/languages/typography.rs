@@ -36,7 +36,8 @@ pub fn check(text: &str, mode: SpellingMode, out: &mut Vec<Finding>) {
             // Allow German gender colon (`Vertreter:innen`, `Leser:in`).
             if mode == SpellingMode::German
                 && raw.starts_with(':')
-                && (after.starts_with("nnen") || raw.ends_with('i') && after.starts_with('n'))
+                && raw.ends_with('i')
+                && after.starts_with('n')
             {
                 continue;
             }
@@ -64,8 +65,35 @@ pub fn check(text: &str, mode: SpellingMode, out: &mut Vec<Finding>) {
                 // Guard inline series questions like "why? and how?" where `?`/`!` is followed by a conjunction.
                 let inline_series_q = matches!(between.trim(), "?" | "!")
                     && matches!(word.as_str(), "and" | "or" | "und" | "oder" | "et" | "ou");
+                let prev_word = &text[start..end];
+                let roman_ordinal = matches!(
+                    prev_word,
+                    "II" | "III"
+                        | "IV"
+                        | "VI"
+                        | "VII"
+                        | "VIII"
+                        | "IX"
+                        | "XI"
+                        | "XII"
+                        | "XIII"
+                        | "XIV"
+                        | "XV"
+                        | "XVI"
+                        | "XVII"
+                        | "XVIII"
+                        | "XIX"
+                        | "XX"
+                        | "XXI"
+                ) || (matches!(prev_word, "I" | "V" | "X")
+                    && text[..start]
+                        .trim_end()
+                        .rsplit(|c: char| !c.is_alphabetic())
+                        .next()
+                        .is_some_and(|w| w.len() >= 2 && w.starts_with(char::is_uppercase)));
                 matches!(between.trim(), "." | "!" | "?")
                     && !inline_series_q
+                    && !roman_ordinal
                     && between.ends_with(char::is_whitespace)
                     && !spelling::abbreviation(text, start, end)
             }

@@ -92,8 +92,82 @@ pub(super) fn context(before: &str, word: &str, after: &str) -> bool {
     if prev.ends_with(|c: char| c.is_ascii_digit()) && unit(word) {
         return true;
     }
-    if word.starts_with(char::is_uppercase) && CITATION.is_match(after) {
-        return true;
+    if word.starts_with(char::is_uppercase)
+        && CITATION.is_match(after)
+        && !prev
+            .trim_end_matches('.')
+            .ends_with(|c: char| c.is_ascii_digit())
+    {
+        let prior_ci = prev
+            .rsplit(|c: char| !c.is_alphabetic())
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        if !matches!(
+            prior_ci.as_str(),
+            "der"
+                | "die"
+                | "das"
+                | "dem"
+                | "den"
+                | "des"
+                | "ein"
+                | "eine"
+                | "einer"
+                | "einem"
+                | "einen"
+                | "eines"
+                | "the"
+                | "a"
+                | "an"
+        ) {
+            return true;
+        }
+    }
+    // Number-hyphenated German measure adjectives ("10-wöchige", "3-jährige", "20-prozentige").
+    if let Some(stem_before) = before.strip_suffix('-')
+        && stem_before.ends_with(|c: char| c.is_ascii_digit())
+        && word.starts_with(char::is_lowercase)
+    {
+        let lower = word.to_lowercase();
+        if [
+            "wöchig",
+            "jährig",
+            "tägig",
+            "monatig",
+            "stündig",
+            "minütig",
+            "sekündig",
+            "prozentig",
+            "teilig",
+            "köpfig",
+            "fach",
+            "seitig",
+            "spurig",
+            "stufig",
+            "malig",
+            "geschossig",
+            "bändig",
+            "zeilig",
+            "silbig",
+            "stimmig",
+            "farbig",
+            "armig",
+            "beinig",
+            "eckig",
+            "dimensional",
+            "gradig",
+            "wertig",
+            "zügig",
+        ]
+        .iter()
+        .any(|stem| {
+            lower
+                .strip_prefix(stem)
+                .is_some_and(|end| matches!(end, "" | "e" | "en" | "er" | "es" | "em"))
+        }) {
+            return true;
+        }
     }
     // Suspended etymological / scientific suffixes ("-logie", "-graphie", "-metrie").
     if before.ends_with('-')
@@ -504,14 +578,19 @@ const DE_SCI_PREFIXES: &[&str] = &[
 
 // Require two independent constituents. Short linking elements (Fugen-s,
 // -es, -en) are only permitted after an attested first constituent.
-fn german_modifier(lex: &Lexicon, left: &str) -> bool {
+fn german_modifier(lex: &Lexicon, dictionary: Option<&Dictionary>, left: &str) -> bool {
     // An obsolete dative singular in -e is not a productive combining form.
     let nominal = |s: &str| {
-        s.chars().count() >= 4
-            && lex
-                .lookup(&capitalize(s))
-                .iter()
-                .any(|e| e.morph.contains(M::NOUN | M::NOMINATIVE))
+        if s.chars().count() < 4 {
+            return false;
+        }
+        let cap = capitalize(s);
+        lex.lookup(&cap)
+            .iter()
+            .any(|e| e.morph.contains(M::NOUN | M::NOMINATIVE))
+            || (s.chars().count() >= 5
+                && !s.ends_with('s')
+                && dictionary.is_some_and(|d| d.check(&cap)))
     };
     let sci_adj = |s: &str| {
         s.chars().count() >= 5
@@ -551,6 +630,7 @@ fn german_modifier(lex: &Lexicon, left: &str) -> bool {
                 | "neben"
                 | "eigen"
                 | "fremd"
+                | "metropol"
         )
         || sci_adj(left)
         || nominal(left)
@@ -654,6 +734,8 @@ pub(super) fn german_neoclassical(word: &str) -> bool {
         "nomisch",
         "pathisch",
         "lytisch",
+        "lithisch",
+        "fluidisch",
         "statisch",
         "dynamisch",
         "thermisch",
@@ -664,18 +746,29 @@ pub(super) fn german_neoclassical(word: &str) -> bool {
         "zellulär",
         "mikrobiell",
     ];
-    DE_SCI_PREFIXES.iter().any(|prefix| {
-        lower.strip_prefix(prefix).is_some_and(|rest| {
-            if is_cap {
-                NOUN_HEADS.contains(&rest)
-            } else {
-                ADJ_HEADS.iter().any(|stem| {
-                    rest.strip_prefix(stem)
+    let zellig_compound = !is_cap
+        && ["wenig", "viel", "ein", "mehr", "klein", "groß"]
+            .iter()
+            .any(|p| {
+                lower.strip_prefix(p).is_some_and(|rest| {
+                    rest.strip_prefix("zellig")
                         .is_some_and(|end| matches!(end, "" | "e" | "en" | "er" | "es" | "em"))
                 })
-            }
+            });
+    zellig_compound
+        || DE_SCI_PREFIXES.iter().any(|prefix| {
+            lower.strip_prefix(prefix).is_some_and(|rest| {
+                if is_cap {
+                    NOUN_HEADS.contains(&rest)
+                } else {
+                    ADJ_HEADS.iter().any(|stem| {
+                        rest.strip_prefix(stem)
+                            .is_some_and(|end| matches!(end, "" | "e" | "en" | "er" | "es" | "em"))
+                    })
+                }
+            })
         })
-    }) || matches!(lower.as_str(), "archäen" | "archaeen")
+        || (is_cap && matches!(lower.as_str(), "archäen" | "archaeen"))
 }
 
 /// True when a German word is a productive scientific prefix/adjective + valid noun
@@ -704,7 +797,7 @@ pub(super) fn german_scientific_compound(lex: &Lexicon, word: &str) -> bool {
     })
 }
 
-pub(super) fn german_compound(lex: &Lexicon, word: &str) -> bool {
+pub(super) fn german_compound(lex: &Lexicon, dictionary: Option<&Dictionary>, word: &str) -> bool {
     if word.len() < 8 || word.len() > 68 {
         return false;
     }
@@ -722,7 +815,7 @@ pub(super) fn german_compound(lex: &Lexicon, word: &str) -> bool {
             } else {
                 lex.lookup(right).iter().any(|e| e.morph.contains(M::ADJ))
             })
-            && german_modifier(lex, left)
+            && german_modifier(lex, dictionary, left)
     })
 }
 
@@ -748,28 +841,133 @@ pub(super) fn linking_variant(original: &str, suggestion: &str) -> bool {
     })
 }
 
-/// Correct only the head of a putative compound. Bound the number of
-/// splits and demand a complete noun in the lexicon after a single edit.
-pub(super) fn compound_candidates(lex: &Lexicon, word: &str, candidates: &mut Vec<String>) {
-    if !word.starts_with(char::is_uppercase) || word.len() < 9 {
+/// Correct compound heads and recover 1-edit typos in long German compounds and
+/// neoclassical terms absent from ZLEX ("Divversität" -> "Diversität",
+/// "paälolithische" -> "paläolithische", "atimikrobiell" -> "antimikrobiell").
+pub(super) fn compound_candidates(
+    lex: &Lexicon,
+    dictionary: &Dictionary,
+    word: &str,
+    candidates: &mut Vec<String>,
+) {
+    let chars: Vec<char> = word.chars().collect();
+    if chars.len() < 8 {
         return;
     }
-    let lower = word.to_lowercase();
-    for (i, _) in lower
-        .char_indices()
-        .rev()
-        .filter(|(i, _)| *i >= 3 && lower.len() - i >= 5 && german_modifier(lex, &lower[..*i]))
-        .take(3)
-    {
-        let (left, right) = lower.split_at(i);
-        super::spelling::spelling_variants(right, |head| {
-            if noun(lex, head) {
-                let value = capitalize(&format!("{left}{head}"));
-                if !candidates.contains(&value) {
-                    candidates.push(value);
+    let is_strict_de = |cand: &str| {
+        dictionary.check(cand)
+            || german_neoclassical(cand)
+            || terminology(SpellingMode::German, dictionary, lex, cand, false)
+    };
+    let is_valid_de =
+        |cand: &str| is_strict_de(cand) || german_compound(lex, Some(dictionary), cand);
+
+    // 1. Doubled-letter deletions ("Divversität" -> "Diversität", "wennigzellige" -> "wenigzellige",
+    //    "Fortbeewegungsparameter" -> "Fortbewegungsparameter", "Oberbegrifffs" -> "Oberbegriffs").
+    let mut buf = String::with_capacity(word.len());
+    for i in 1..chars.len() {
+        if chars[i] == chars[i - 1] {
+            buf.clear();
+            for (j, &c) in chars.iter().enumerate() {
+                if j != i {
+                    buf.push(c);
                 }
             }
-        });
+            if !candidates.contains(&buf) && is_valid_de(&buf) {
+                candidates.push(buf.clone());
+            }
+        }
+    }
+
+    // 2. Adjacent transpositions ("paälolithische" -> "paläolithische",
+    //    "grabugnsbedingt" -> "grabungsbedingt", "Dadaisetn" -> "Dadaisten").
+    //    Use `is_strict_de` so synthetic compound splits ("Gabsttäten") cannot block real repairs.
+    if chars.len() >= 9 {
+        let mut swapped = chars.clone();
+        for i in 1..swapped.len() {
+            if swapped[i - 1] == swapped[i] {
+                continue;
+            }
+            swapped.swap(i - 1, i);
+            let s: String = swapped.iter().collect();
+            swapped.swap(i - 1, i);
+            if !candidates.contains(&s) && is_strict_de(&s) {
+                candidates.push(s);
+            }
+        }
+    }
+
+    // 3. Compound head edits when the modifier is valid.
+    if word.starts_with(char::is_uppercase) && chars.len() >= 9 {
+        let lower = word.to_lowercase();
+        for (i, _) in lower
+            .char_indices()
+            .rev()
+            .filter(|(i, _)| {
+                *i >= 3
+                    && lower.len() - i >= 5
+                    && german_modifier(lex, Some(dictionary), &lower[..*i])
+            })
+            .take(3)
+        {
+            let (left, right) = lower.split_at(i);
+            super::spelling::spelling_variants(right, |head| {
+                if noun(lex, head) {
+                    let value = capitalize(&format!("{left}{head}"));
+                    let has_triple = value
+                        .chars()
+                        .collect::<Vec<_>>()
+                        .windows(3)
+                        .any(|w| w[0] == w[1] && w[1] == w[2]);
+                    if !has_triple && !candidates.contains(&value) {
+                        candidates.push(value);
+                    }
+                }
+            });
+        }
+    }
+
+    // 4. Fallback for long German words (10..=24 chars) with NO candidates yet:
+    //    check 1-char insertions/substitutions directly against `dictionary.check` or
+    //    `german_neoclassical` (fast & avoids synthetic compounds masking Hunspell hits).
+    if candidates.is_empty() && (10..=24).contains(&chars.len()) {
+        const INS_DE: &[char] = &['e', 'n', 'i', 's', 'r', 'a', 't', 'k', 'd', 'h', 'l', 'u'];
+        const SUB_DE: &[char] = &[
+            'e', 'n', 'i', 's', 'r', 'a', 't', 'd', 'h', 'u', 'l', 'c', 'g', 'm', 'o', 'k', 'b',
+            'f', 'p', 'w', 'z', 'v', 'ä', 'ö', 'ü',
+        ];
+        let mut trial = String::with_capacity(word.len() + 4);
+        for (byte_idx, _) in word.char_indices().skip(1) {
+            for &c in INS_DE {
+                trial.clear();
+                trial.push_str(&word[..byte_idx]);
+                trial.push(c);
+                trial.push_str(&word[byte_idx..]);
+                if dictionary.check(&trial) || german_neoclassical(&trial) {
+                    candidates.push(trial.clone());
+                    return;
+                }
+            }
+        }
+        for (byte_idx, ch) in word.char_indices().skip(1) {
+            let next_idx = byte_idx + ch.len_utf8();
+            if next_idx >= word.len() {
+                continue;
+            }
+            for &c in SUB_DE {
+                if c == ch {
+                    continue;
+                }
+                trial.clear();
+                trial.push_str(&word[..byte_idx]);
+                trial.push(c);
+                trial.push_str(&word[next_idx..]);
+                if dictionary.check(&trial) || german_neoclassical(&trial) {
+                    candidates.push(trial.clone());
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -813,8 +1011,161 @@ pub(super) fn terminology(
     match mode {
         SpellingMode::English => technical_english(word, dictionary, lex),
         SpellingMode::German => {
-            (hyphen_prefix && lower.strip_suffix('s').is_some_and(|stem| noun(lex, stem)))
+            let is_cap = word.starts_with(char::is_uppercase);
+            let productive_deriv = word.chars().count() >= 8
+                && ((is_cap
+                    && (["ierung", "ierungen"].iter().any(|suf| {
+                        lower.strip_suffix(suf).is_some_and(|stem| {
+                            stem.chars().count() >= 3 && dictionary.check(&format!("{stem}ieren"))
+                        })
+                    }) || [
+                        ("barkeit", "bar"),
+                        ("barkeiten", "bar"),
+                        ("losigkeit", "los"),
+                        ("losigkeiten", "los"),
+                        ("fähigkeit", "fähig"),
+                        ("fähigkeiten", "fähig"),
+                    ]
+                    .iter()
+                    .any(|(suf, adj)| {
+                        lower.strip_suffix(suf).is_some_and(|stem| {
+                            stem.chars().count() >= 3 && dictionary.check(&format!("{stem}{adj}"))
+                        })
+                    }) || lower.strip_suffix("ismus").is_some_and(|stem| {
+                        stem.chars().count() >= 4
+                            && (dictionary.check(&capitalize(stem)) || dictionary.check(stem))
+                    }) || ["ität", "itäten"].iter().any(|suf| {
+                        lower.strip_suffix(suf).is_some_and(|stem| {
+                            stem.chars().count() >= 5
+                                && (dictionary.check(stem)
+                                    || stem
+                                        .strip_suffix("iz")
+                                        .is_some_and(|b| dictionary.check(&format!("{b}isch"))))
+                        })
+                    })))
+                    // Productive -isier- nouns (capitalized) and verbs/participles (lowercase).
+                    // Reject -isieren typos of -izieren verbs ("praktisieren" -> "praktizieren").
+                    || (is_cap
+                        && ["isierung", "isierungen"].iter().any(|suf| {
+                            lower.strip_suffix(suf).is_some_and(|stem| {
+                                stem.chars().count() >= 4
+                                    && !dictionary.check(&format!("{stem}izieren"))
+                                    && (dictionary.check(&format!("{stem}isch"))
+                                        || dictionary.check(&format!("{stem}ie"))
+                                        || dictionary.check(&capitalize(stem))
+                                        || matches!(stem, "latin" | "ethn"))
+                            })
+                        }))
+                    || (!is_cap
+                        && [
+                            "isieren",
+                            "isiert",
+                            "isierte",
+                            "isierten",
+                            "isierter",
+                            "isiertes",
+                        ]
+                        .iter()
+                        .any(|suf| {
+                            lower.strip_suffix(suf).is_some_and(|stem| {
+                                stem.chars().count() >= 4
+                                    && !dictionary.check(&format!("{stem}izieren"))
+                                    && (dictionary.check(&format!("{stem}isch"))
+                                        || dictionary.check(&format!("{stem}ie"))
+                                        || dictionary.check(&capitalize(stem))
+                                        || matches!(stem, "latin" | "ethn"))
+                            })
+                        }))
+                    // Productive lowercase -bar / -isch adjectives ("wegwerfbare").
+                    // Skip stems that are already lowercase adjectives ("sozial" -> reject "sozialischen").
+                    || (!is_cap
+                        && ["bare", "baren", "barer", "bares", "barem", "bar"]
+                            .iter()
+                            .any(|suf| {
+                                lower.strip_suffix(suf).is_some_and(|stem| {
+                                    stem.chars().count() >= 4
+                                        && dictionary.check(&format!("{stem}en"))
+                                })
+                            }))
+                    || (!is_cap
+                        && ["ische", "ischen", "ischer", "isches", "ischem", "isch"]
+                            .iter()
+                            .any(|suf| {
+                                lower.strip_suffix(suf).is_some_and(|stem| {
+                                    let cap = capitalize(stem);
+                                    stem.chars().count() >= 5
+                                        && !dictionary.check(stem)
+                                        && (dictionary.check(&cap)
+                                            || dictionary.check(&format!("{cap}en")))
+                                })
+                            }))
+                    // Separable zu-infinitives ("gleichzukommen", "entgegenzuwirken", "zurechtzukommen").
+                    || (!is_cap
+                        && word.chars().count() >= 9
+                        && lower.rsplit_once("zu").is_some_and(|(pre, verb)| {
+                            pre.chars().count() >= 3
+                                && verb.chars().count() >= 5
+                                && lex
+                                    .lookup(verb)
+                                    .iter()
+                                    .any(|e| e.morph.contains(M::VERB | M::INFINITIVE))
+                                && (lex
+                                    .lookup(pre)
+                                    .iter()
+                                    .any(|e| e.morph.intersects(M::ADV | M::ADJ | M::PREP))
+                                    || matches!(
+                                        pre,
+                                        "zusammen"
+                                            | "zurück"
+                                            | "weiter"
+                                            | "wieder"
+                                            | "entgegen"
+                                            | "zurecht"
+                                            | "gleich"
+                                            | "heraus"
+                                            | "herein"
+                                            | "hinauf"
+                                            | "hinaus"
+                                            | "hinein"
+                                            | "hervor"
+                                            | "vorbei"
+                                            | "voraus"
+                                            | "vorher"
+                                            | "gegenüber"
+                                    ))
+                        }))
+                    // Productive compound adjectives ("grabungsbedingt", "gesellschaftsbezogenen", "oscarprämierte").
+                    || (!is_cap
+                        && word.chars().count() >= 10
+                        && [
+                            "bedingt",
+                            "bezogen",
+                            "prämiert",
+                            "orientiert",
+                            "basiert",
+                            "gestützt",
+                            "gesteuert",
+                            "spezifisch",
+                        ]
+                        .iter()
+                        .any(|head| {
+                            ["e", "en", "er", "es", "em", ""].iter().any(|end| {
+                                lower
+                                    .strip_suffix(end)
+                                    .and_then(|s| s.strip_suffix(head))
+                                    .is_some_and(|left| {
+                                        left.chars().count() >= 4
+                                            && (left == "oscar"
+                                                || german_modifier(lex, Some(dictionary), left))
+                                    })
+                            })
+                        })));
+            (hyphen_prefix
+                && lower
+                    .strip_suffix('s')
+                    .is_some_and(|stem| noun(lex, stem) || dictionary.check(&capitalize(stem))))
                 || german_neoclassical(word)
+                || productive_deriv
         }
         SpellingMode::French => {
             // Productive scientific combining forms, with regular inflection or valid French stem.

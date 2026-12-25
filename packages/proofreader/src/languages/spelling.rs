@@ -104,19 +104,28 @@ fn strip_french_elision(word: &str) -> Option<(usize, &str)> {
 }
 
 /// Call only for pairs one Damerau edit apart. Matching boundaries plus
-/// an extra letter or a swap are stronger evidence than a substitution.
+/// an extra letter, doubled-letter deletion, or adjacent swap are stronger evidence than a substitution.
 fn internal_slip(input: &str, candidate: &str) -> bool {
-    input.chars().next() == candidate.chars().next()
-        && input.chars().next_back() == candidate.chars().next_back()
-        && input.chars().count() >= 4
-        && (candidate.chars().count() > input.chars().count()
-            || input
-                .chars()
-                .zip(candidate.chars())
-                .filter(|(a, b)| a != b)
-                .count()
-                == 2
-                && input.chars().count() == candidate.chars().count())
+    let a: Vec<char> = input.chars().collect();
+    let b: Vec<char> = candidate.chars().collect();
+    if a.len() < 4 || b.len() < 4 || a.first() != b.first() || a.last() != b.last() {
+        return false;
+    }
+    if b.len() > a.len() {
+        return true;
+    }
+    if a.len() == b.len() {
+        return a.iter().zip(&b).filter(|(x, y)| x != y).count() == 2;
+    }
+    if a.len() == b.len() + 1 {
+        let mut i = 0;
+        while i < b.len() && a[i] == b[i] {
+            i += 1;
+        }
+        let del = a[i];
+        return (i > 0 && a[i - 1] == del) || (i + 1 < a.len() && a[i + 1] == del);
+    }
+    false
 }
 
 /// Names missing from a dictionary are especially common in academic prose.
@@ -145,15 +154,36 @@ fn probable_name(
     let prev_analyses = lexicon.lookup(&prev_lower);
     let prev_is_det = prev_analyses
         .iter()
-        .any(|e| e.morph.intersects(MorphTag::DET));
+        .any(|e| e.morph.intersects(MorphTag::DET))
+        || (german
+            && matches!(
+                prev_lower.as_str(),
+                "im" | "am" | "zum" | "zur" | "vom" | "beim" | "ins" | "ans" | "aufs"
+            ));
+    let prev_is_func = prev_is_det
+        || (german
+            && prev_analyses.iter().any(|e| {
+                e.morph
+                    .intersects(MorphTag::PREP | MorphTag::CONJ | MorphTag::ADV | MorphTag::PRON)
+            }));
     let after_upper = after.trim_start().starts_with(char::is_uppercase);
     let name_sequence =
-        after_upper || (!prev_is_det && prev.starts_with(char::is_uppercase) && prev.len() > 1);
+        after_upper || (!prev_is_func && prev.starts_with(char::is_uppercase) && prev.len() > 1);
     if german {
         // A determiner or inflected adjective provides independent evidence for
         // an ordinary noun, unless followed by another capitalized word in a
-        // multi-word foreign title/proper name ("das Semantic Web").
-        if (prev_is_det && !after_upper)
+        // multi-word foreign title/proper name ("das Semantic Web"). Keep real
+        // 1-edit common-noun repairs even before a German appositive noun
+        // ("im Hauatfach Psychologie" -> "Hauptfach", "des Oberbegrifffs Rechtssicherheit").
+        let has_1edit_common_noun = suggestions.iter().take(3).any(|s| {
+            s.chars().all(char::is_alphabetic)
+                && damerau_levenshtein(&lower, &s.to_lowercase()) == 1
+                && lexicon
+                    .lookup(s)
+                    .iter()
+                    .any(|e| e.morph.contains(MorphTag::NOUN))
+        });
+        if (prev_is_det && (!after_upper || has_1edit_common_noun))
             || (!name_sequence
                 && prev_analyses
                     .iter()
@@ -171,9 +201,13 @@ fn probable_name(
             return true;
         }
         let distance = damerau_levenshtein(&lower, &candidate);
-        // Preserve internal typos even in a title or a multi-word name.
+        // Preserve internal typos even in a title or a multi-word name, but do not treat
+        // short doubled-letter deletions inside non-German names ("Bogd Khaan" -> "Khan")
+        // as typos.
         if distance == 1
             && internal_slip(&lower, &candidate)
+            && (candidate.chars().count() >= lower.chars().count()
+                || (german && lower.chars().count() >= 8))
             && (!name_sequence || initial || lower.chars().count() >= 5)
         {
             return true;
@@ -323,11 +357,18 @@ pub(super) fn check(
             // Preserve a direct whole-word repair before admitting a
             // productive compound. A plausible split may hide a mistaken
             // linking element or a confusion between related stems.
-            let compound = german && academic::german_compound(lexicon, part);
+            let compound = german && academic::german_compound(lexicon, Some(dictionary), part);
             if german && suspended_hyphen {
-                // Suspended-hyphen German compounds ("Bildkünste und -medien", "kultur-, sozial-"):
-                // accept when the capitalized noun stem is valid in the German dictionary.
-                if dictionary.check(&capitalize(&normalized)) {
+                // Suspended-hyphen German compounds ("Bildkünste und -medien", "kultur-, sozial-",
+                // "Spar- und Anlagekonten"): accept valid noun stems or verb stems before "- und/- oder".
+                let before_coord = text[end..].starts_with("- ")
+                    && (text[end + 2..].starts_with("und ")
+                        || text[end + 2..].starts_with("oder "));
+                if dictionary.check(&capitalize(&normalized))
+                    || (before_coord
+                        && normalized.chars().count() >= 3
+                        && dictionary.check(&format!("{}en", normalized.to_lowercase())))
+                {
                     continue;
                 }
             }
@@ -358,15 +399,33 @@ pub(super) fn check(
                         | "bange"
                 );
                 let upper = capitalize(&normalized);
+                let upper_entries = lexicon.lookup(&upper);
+                let upper_is_common_noun = upper_entries
+                    .iter()
+                    .any(|entry| entry.morph.contains(crate::morph::MorphTag::NOUN));
+                let upper_is_proper_only = !upper_entries.is_empty()
+                    && !upper_is_common_noun
+                    && upper_entries
+                        .iter()
+                        .all(|entry| entry.morph.contains(crate::morph::MorphTag::PROPER_NOUN));
                 if !lower_lex_non_noun
                     && !is_idiom_lower
+                    && !upper_is_proper_only
                     && upper != normalized
-                    && (!compound
-                        || lexicon
-                            .lookup(&upper)
-                            .iter()
-                            .any(|entry| entry.morph.contains(crate::morph::MorphTag::NOUN)))
+                    && (!compound || upper_is_common_noun)
                     && dictionary.check(&upper)
+                    // Guard typos whose capitalized form happens to be a rare place/surname in
+                    // Hunspell ("weingen" -> "Weingen") when a common lowercase word ("wenigen")
+                    // is 1 edit away. Evaluate lazily only after all cheap checks pass.
+                    && (upper_is_common_noun || {
+                        let mut found = false;
+                        spelling_variants(&normalized, |v| {
+                            if !found && lexicon.freq_rank(v) < 5000 {
+                                found = true;
+                            }
+                        });
+                        !found
+                    })
                 {
                     out.push(Finding::new(
                         original,
@@ -383,10 +442,20 @@ pub(super) fn check(
                 suggest_ranked(dictionary, lexicon, part, &normalized, mode)
             });
             let sci_compound = german && academic::german_scientific_compound(lexicon, part);
+            // If a German compound's singular stem (dropping trailing -e/-en/-n/-s) is already
+            // in the dictionary (e.g. "Gegenstandsbereich" -> "Gegenstandsbereiche"), do not
+            // let a Hunspell compound without Fugen-s ("Gegenstandbereiche") override it.
+            let plural_of_dict = german
+                && part.starts_with(char::is_uppercase)
+                && ["e", "en", "n", "s"].iter().any(|suf| {
+                    part.strip_suffix(suf)
+                        .is_some_and(|s| s.len() >= 8 && dictionary.check(s))
+                });
             if compound
-                && !suggestions
-                    .first()
-                    .is_some_and(|s| academic::linking_variant(part, s) && dictionary.check(s))
+                && (plural_of_dict
+                    || !suggestions
+                        .first()
+                        .is_some_and(|s| academic::linking_variant(part, s) && dictionary.check(s)))
                 && (sci_compound
                     || !suggestions.iter().take(3).any(|s| {
                         s != part
@@ -647,7 +716,7 @@ fn fast_lexicon_candidates(
                 }
             }
         }
-        academic::compound_candidates(lexicon, word, candidates);
+        academic::compound_candidates(lexicon, dictionary, word, candidates);
     }
 }
 
@@ -708,10 +777,54 @@ fn suggest_ranked(
             "definately" => Some("definitely"),
             "occured" => Some("occurred"),
             "alot" => Some("a lot"),
+            "dont" => Some("don't"),
+            "doesnt" => Some("doesn't"),
+            "didnt" => Some("didn't"),
+            "cant" => Some("can't"),
+            "wont" => Some("won't"),
+            "isnt" => Some("isn't"),
+            "arent" => Some("aren't"),
+            "wasnt" => Some("wasn't"),
+            "werent" => Some("weren't"),
+            "hasnt" => Some("hasn't"),
+            "havent" => Some("haven't"),
+            "hadnt" => Some("hadn't"),
+            "couldnt" => Some("couldn't"),
+            "wouldnt" => Some("wouldn't"),
+            "shouldnt" => Some("shouldn't"),
+            "mustnt" => Some("mustn't"),
+            "youre" => Some("you're"),
+            "theyre" => Some("they're"),
+            "thats" => Some("that's"),
+            "whats" => Some("what's"),
+            "whos" => Some("who's"),
+            "heres" => Some("here's"),
+            "theres" => Some("there's"),
+            "youve" => Some("you've"),
+            "theyve" => Some("they've"),
+            "weve" => Some("we've"),
+            "couldve" => Some("could've"),
+            "wouldve" => Some("would've"),
+            "shouldve" => Some("should've"),
+            "youll" => Some("you'll"),
+            "theyll" => Some("they'll"),
+            "youd" => Some("you'd"),
+            "theyd" => Some("they'd"),
+            "ive" => Some("I've"),
+            "im" => Some("I'm"),
+            "familys" => Some("families"),
+            "choosed" => Some("chose"),
+            "docter" => Some("doctor"),
+            "docters" => Some("doctors"),
             _ => None,
         };
         if let Some(first) = preferred {
-            suggestions.push(match_case(part, first));
+            let cased = if first.starts_with("I'") {
+                first.to_owned()
+            } else {
+                match_case(part, first)
+            };
+            suggestions.push(cased);
         }
     }
     if mode == SpellingMode::French {
@@ -767,6 +880,7 @@ fn suggest_ranked(
     let orig_chars = orig_lower.chars().count();
 
     fast_lexicon_candidates(dictionary, lexicon, part, normalized, mode, &mut candidates);
+    let stage1_len = candidates.len();
 
     let has_stage1_hit = candidates.iter().any(|cand| {
         if cand.contains(' ') || cand.contains('-') {
@@ -802,24 +916,50 @@ fn suggest_ranked(
         }
     }
 
-    let mut scored: Vec<(i32, usize, String)> = candidates
+    // Only check whether a high-frequency 1-edit candidate exists when there is actually
+    // a diacritic-only candidate that could be a rare homograph ("écore", "éros", "Pâti").
+    let has_diacritic_cand = candidates.iter().any(|cand| {
+        !cand.contains(' ')
+            && !cand.contains('-')
+            && fold_diacritics(&cand.to_lowercase()) == orig_fold
+    });
+    let has_common_1edit = has_diacritic_cand
+        && candidates.iter().any(|cand| {
+            if cand.contains(' ') || cand.contains('-') {
+                return false;
+            }
+            let cl = cand.to_lowercase();
+            let direct = lexicon.freq_rank(cand).min(lexicon.freq_rank(&cl));
+            damerau_levenshtein(&orig_lower, &cl) == 1
+                && (direct < 2000
+                    || (direct >= 5000 && effective_freq_rank(lexicon, cand, &cl) < 2000))
+        });
+
+    let mut scored: Vec<(i32, i32, usize, String)> = candidates
         .into_iter()
         .enumerate()
         .filter(|(_, cand)| {
             is_plausible_suggestion(&orig_lower, &orig_fold, orig_chars, cand, mode)
         })
-        .map(|(hunspell_idx, cand)| {
+        .map(|(cand_idx, cand)| {
             let cand_lower = cand.to_lowercase();
             let cand_fold = fold_diacritics(&cand_lower);
             let dist = damerau_levenshtein(&orig_lower, &cand_lower) as i32;
             let fold_dist = damerau_levenshtein(&orig_fold, &cand_fold) as i32;
             let in_lexicon = lexicon.find_word_id(&cand).is_some()
                 || lexicon.find_word_id(&cand_lower).is_some();
-            let freq = lexicon.freq_rank(&cand) as i32;
+            let direct_freq = lexicon.freq_rank(&cand).min(lexicon.freq_rank(&cand_lower)) as i32;
+            let eff_freq = if dist <= 1 && direct_freq >= 5000 && in_lexicon {
+                effective_freq_rank(lexicon, &cand, &cand_lower) as i32
+            } else {
+                direct_freq
+            };
             // Lower score is better:
-            // - Primary: edit distance (with strong discount when only diacritics differ)
+            // - Primary: edit distance + edit-type prior (adjacent transpositions & interior
+            //   insertions beat first-letter changes / deletions)
             // - Secondary: lexicalized word in lexicon > synthetic Hunspell compound; penalize splits
-            // - Tertiary: lexicon frequency rank + Hunspell order
+            // - Tertiary: bounded frequency rank (0..=10) so frequency breaks ties without
+            //   overriding stronger edit-type evidence (like transpositions)
             let split_penalty = if cand.contains(' ') || cand.contains('-') {
                 18
             } else {
@@ -830,28 +970,48 @@ fn suggest_ranked(
             } else {
                 0
             };
-            let lex_penalty = if in_lexicon { 0 } else { 10 };
-            let freq_bucket = if freq < 2000 {
+            let lex_penalty = if in_lexicon {
                 0
-            } else if freq < 10000 {
-                3
-            } else if freq < 35000 {
-                6
-            } else if freq < 65535 {
-                9
+            } else if !cand.contains(' ') && !cand.contains('-') && dictionary.check(&cand) {
+                8
             } else {
-                12
+                10
             };
-            let edit_cost = if fold_dist == 0
-                || (mode == SpellingMode::German && cand_lower.replace('ß', "ss") == orig_lower)
-            {
-                // Prefer restoring a missing mark to moving an existing one.
-                2 + dist
+            let freq_score = if direct_freq < 500 {
+                0
+            } else if direct_freq < 2000 {
+                2
+            } else if direct_freq < 10000 {
+                4
+            } else if direct_freq < 35000 {
+                6
+            } else if direct_freq < 65535 {
+                8
+            } else {
+                10
+            };
+            let is_german_ss_sz =
+                mode == SpellingMode::German && cand_lower.replace('ß', "ss") == orig_lower;
+            let is_diacritic_only = fold_dist == 0 || is_german_ss_sz;
+            let edit_cost = if is_diacritic_only {
+                if !is_german_ss_sz && has_common_1edit && direct_freq >= 15000 {
+                    // Rare diacritic homograph ("écore", "Pâti") vs top-2000 1-edit ("encore", "Parti")
+                    14 + dist
+                } else {
+                    2 + dist
+                }
             } else {
                 dist * 14 + fold_dist * 6
             };
-            let slip_bonus = if dist == 1 && internal_slip(&orig_lower, &cand_lower) {
-                6
+            let slip_bonus = if dist == 1 {
+                edit_type_bonus(&orig_lower, &cand_lower)
+            } else {
+                0
+            };
+            // Only apply Hunspell order to Stage-2/3 Hunspell candidates, NOT to Stage-1
+            // `fast_lexicon_candidates` which are enumerated in arbitrary alphabetical order.
+            let order_penalty = if cand_idx >= stage1_len {
+                ((cand_idx - stage1_len).min(6)) as i32
             } else {
                 0
             };
@@ -859,19 +1019,132 @@ fn suggest_ranked(
                 + split_penalty
                 + case_penalty
                 + lex_penalty
-                + freq_bucket
-                + (hunspell_idx.min(6) as i32);
-            (score, hunspell_idx, cand)
+                + freq_score
+                + order_penalty;
+            (score, direct_freq.min(eff_freq), cand_idx, cand)
         })
         .collect();
 
-    scored.sort_by_key(|(score, idx, _)| (*score, *idx));
-    for (_, _, cand) in scored {
+    scored.sort_by_key(|(score, freq, idx, _)| (*score, *freq, *idx));
+    for (_, _, _, cand) in scored {
         if !suggestions.contains(&cand) {
             suggestions.push(cand);
         }
     }
     suggestions
+}
+
+/// Frequency rank of `cand` or its most frequent lemma (with a +500 offset so direct
+/// high-frequency forms always outrank lemma-inferred forms).
+fn effective_freq_rank(lexicon: &Lexicon, cand: &str, cand_lower: &str) -> u16 {
+    let direct = lexicon.freq_rank(cand).min(lexicon.freq_rank(cand_lower));
+    if direct < 5000 {
+        return direct;
+    }
+    let mut best = direct;
+    for entry in lexicon
+        .lookup(cand)
+        .iter()
+        .chain(lexicon.lookup(cand_lower).iter())
+    {
+        let lemma = lexicon.lemma_str(entry.lemma_id);
+        let lr = lexicon.freq_rank(lemma).saturating_add(500);
+        if lr < best {
+            best = lr;
+        }
+    }
+    best
+}
+
+fn is_vowel(c: char) -> bool {
+    matches!(
+        c,
+        'a' | 'e'
+            | 'i'
+            | 'o'
+            | 'u'
+            | 'y'
+            | 'ä'
+            | 'ö'
+            | 'ü'
+            | 'é'
+            | 'è'
+            | 'ê'
+            | 'ë'
+            | 'à'
+            | 'â'
+            | 'ù'
+            | 'û'
+            | 'î'
+            | 'ï'
+            | 'ô'
+            | 'œ'
+    )
+}
+
+/// Edit-type bonus for Damerau-Levenshtein distance 1:
+/// - Interior adjacent transposition or interior insertion: strong human typo signal (+7, +8 for doubled letter)
+/// - Interior deletion ONLY when removing a doubled letter ("writting" -> "writing"): +5
+/// - Interior vowel-for-vowel substitution ("docter" -> "doctor"): +3
+/// - Boundary-character change or non-doubled deletion: 0 (avoids "agued" -> "aged", "voitre" -> "votre")
+fn edit_type_bonus(orig: &str, cand: &str) -> i32 {
+    let a: Vec<char> = orig.chars().collect();
+    let b: Vec<char> = cand.chars().collect();
+    if a.len() < 4 || b.len() < 4 {
+        return 0;
+    }
+    let same_bounds = a.first() == b.first() && a.last() == b.last();
+
+    if a.len() == b.len() {
+        let diffs: Vec<usize> = a
+            .iter()
+            .zip(b.iter())
+            .enumerate()
+            .filter_map(|(i, (x, y))| (x != y).then_some(i))
+            .collect();
+        // Adjacent transposition ("potery" -> "poetry", "rlued" -> "ruled", "Gebrut" -> "Geburt")
+        if diffs.len() == 2
+            && diffs[1] == diffs[0] + 1
+            && a[diffs[0]] == b[diffs[1]]
+            && a[diffs[1]] == b[diffs[0]]
+        {
+            return if same_bounds { 7 } else { 0 };
+        }
+        // Single-character vowel-for-vowel substitution ("docter" -> "doctor")
+        if diffs.len() == 1 && same_bounds {
+            let i = diffs[0];
+            if is_vowel(a[i]) && is_vowel(b[i]) {
+                return 3;
+            }
+        }
+    } else if a.len() + 1 == b.len() {
+        // Missing letter in input -> insertion ("haten" -> "hatten", "agued" -> "argued", "brke" -> "broke")
+        if !same_bounds {
+            return 0;
+        }
+        let mut i = 0;
+        while i < a.len() && a[i] == b[i] {
+            i += 1;
+        }
+        let inserted = b[i];
+        let doubles = (i > 0 && b[i - 1] == inserted) || (i + 1 < b.len() && b[i + 1] == inserted);
+        return if doubles { 8 } else { 7 };
+    } else if b.len() + 1 == a.len() {
+        // Extra doubled letter in input -> deletion ("writting" -> "writing")
+        if !same_bounds {
+            return 0;
+        }
+        let mut i = 0;
+        while i < b.len() && a[i] == b[i] {
+            i += 1;
+        }
+        let deleted = a[i];
+        let doubles = (i > 0 && a[i - 1] == deleted) || (i + 1 < a.len() && a[i + 1] == deleted);
+        if doubles {
+            return 7;
+        }
+    }
+    0
 }
 
 fn is_plausible_suggestion(
@@ -948,7 +1221,7 @@ fn is_plausible_suggestion(
             .take(3)
             .filter(|(a, b)| a == b)
             .count();
-        if head_match == 0 && orig_fold.chars().next() != cand_fold.chars().next() {
+        if head_match == 0 {
             return false;
         }
     }

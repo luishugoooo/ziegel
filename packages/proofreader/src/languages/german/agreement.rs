@@ -19,14 +19,17 @@ fn determiner(w: &str) -> Option<Determiner<'_>> {
         return Some(Determiner::Definite);
     }
     for stem in [
-        "dies", "jed", "jen", "ein", "kein", "mein", "dein", "sein", "ihr", "unser", "euer", "eur",
+        "dies", "jed", "jen", "solch", "manch", "welch", "ein", "kein", "mein", "dein", "sein",
+        "ihr", "unser", "euer", "eur",
     ] {
         if let Some("" | "e" | "en" | "em" | "es" | "er") = w.strip_prefix(stem) {
-            return Some(if matches!(stem, "dies" | "jed" | "jen") {
-                Determiner::Demonstrative(stem)
-            } else {
-                Determiner::Mixed(stem)
-            });
+            return Some(
+                if matches!(stem, "dies" | "jed" | "jen" | "solch" | "manch" | "welch") {
+                    Determiner::Demonstrative(stem)
+                } else {
+                    Determiner::Mixed(stem)
+                },
+            );
         }
     }
     None
@@ -109,6 +112,10 @@ fn government(w: &str) -> M {
         "in" | "auf" | "neben" | "hinter" | "vor" | "zwischen" | "unter" | "über" | "an" => {
             M::ACCUSATIVE | M::DATIVE
         }
+        // Accept both standard genitive and colloquial dative so valid prose never
+        // gets flagged, while nominative/accusative mismatches ("wegen seine ...") are caught.
+        "wegen" | "trotz" | "während" | "innerhalb" | "außerhalb" | "statt" | "anstatt"
+        | "aufgrund" | "infolge" => M::GENITIVE | M::DATIVE,
         _ => M::EMPTY,
     }
 }
@@ -122,12 +129,29 @@ fn adjective_form(
     det: Determiner<'_>,
 ) -> Option<String> {
     let ending = slot.adjective(det);
-    let mut result = None;
+    // If the written adjective has a POSITIVE analysis, ignore predicative COMPARATIVE
+    // homographs (e.g. "leerer" = NOM.SG.MASC positive AND comparative of "leer") so
+    // they don't collide and suppress positive agreement repairs ("ein leerer Blatt" -> "leeres").
+    let has_positive = adj
+        .analyses
+        .iter()
+        .any(|e| e.morph.contains(M::ADJ | M::POSITIVE));
+    let mut best: Option<(&str, u16)> = None;
+    let mut lemma_seen = None;
     for entry in &adj.analyses {
         if !entry.morph.contains(M::ADJ) {
             continue;
         }
         let degree = entry.morph & (M::POSITIVE | M::SUPERLATIVE | M::COMPARATIVE);
+        if has_positive && degree == M::COMPARATIVE {
+            continue;
+        }
+        // Bail only if two genuinely different lemmas compete, NOT for syncopated variants
+        // of the same lemma ("eigenes" vs poetic "eignes", "anderes" vs "andres").
+        if lemma_seen.is_some_and(|l| l != entry.lemma_id) {
+            return None;
+        }
+        lemma_seen = Some(entry.lemma_id);
         for f in doc.lexicon.forms_for_lemma(entry.lemma_id) {
             if !f
                 .morph
@@ -142,13 +166,23 @@ fn adjective_form(
             if form == adj.lower {
                 return None;
             }
-            if result.is_some_and(|r| r != form) {
-                return None;
+            let freq = doc.lexicon.freq_rank(form);
+            // Prefer the non-syncopated (longer) standard form when frequencies tie
+            // ("eigenes" over poetic "eignes", "anderes" over "andres").
+            let better = match best {
+                None => true,
+                Some((prev, prev_freq)) => {
+                    (freq < prev_freq && prev_freq == u16::MAX)
+                        || (form.len() > prev.len())
+                        || (form.len() == prev.len() && freq < prev_freq)
+                }
+            };
+            if better {
+                best = Some((form, freq));
             }
-            result = Some(form);
         }
     }
-    result.map(str::to_owned)
+    best.map(|(form, _)| form.to_owned())
 }
 
 fn propose(out: &mut Vec<Finding>, word: &Token, rule: &str, msg: &str, fix: &str) {
@@ -171,8 +205,48 @@ pub(super) fn ambiguous_start(ts: &[Token], start: usize) -> bool {
         return false;
     };
     let prev = &ts[i];
+    // Prepositional relative pronoun introducing a relative clause
+    // ("einen Termin geben, an dem Industrieländer sich ... befragen können"):
+    // `dem`/`der`/`den`/`das`/`die` refers back to the antecedent before the comma,
+    // NOT to the following noun phrase.
+    if i >= 1
+        && ts[i - 1].is_punct(",")
+        && matches!(
+            ts[start].lower.as_str(),
+            "der" | "die" | "das" | "den" | "dem" | "denen" | "dessen" | "deren"
+        )
+        && matches!(
+            prev.lower.as_str(),
+            "in" | "an"
+                | "auf"
+                | "mit"
+                | "von"
+                | "bei"
+                | "zu"
+                | "für"
+                | "durch"
+                | "über"
+                | "unter"
+                | "vor"
+                | "nach"
+                | "aus"
+                | "um"
+                | "gegen"
+                | "ohne"
+                | "zwischen"
+                | "neben"
+                | "hinter"
+        )
+        && ts[start + 1..]
+            .iter()
+            .take(18)
+            .take_while(|t| t.is_word() || t.is_punct("-"))
+            .any(|t| !t.is_capitalized && t.has_entry(M::VERB | M::FINITE))
+    {
+        return true;
+    }
     match prev.lower.as_str() {
-        "um" | "ohne" => {
+        "um" | "ohne" | "statt" | "anstatt" => {
             ts.get(start + 2).is_some_and(|t| t.is_punct(","))
                 || ts[start..]
                     .iter()
@@ -182,6 +256,16 @@ pub(super) fn ambiguous_start(ts: &[Token], start: usize) -> bool {
                         t.lower == "zu"
                             || (t.has_entry(M::VERB) && !t.is_capitalized && t.lower.contains("zu"))
                     })
+        }
+        // "während" is also a subordinating conjunction ("während der lässige Sohn ... kennt").
+        "während" => {
+            i == 0
+                || ts[i - 1].is_punct(",")
+                || ts[start..]
+                    .iter()
+                    .take(16)
+                    .take_while(|t| t.is_word())
+                    .any(|t| !t.is_capitalized && t.has_entry(M::VERB | M::FINITE))
         }
         "außer" => {
             // Allow bare plural dative nouns ("außer Bedürfnisse" -> "Bedürfnissen"),
@@ -360,7 +444,10 @@ fn oblique_noun(
     {
         return;
     }
-    if noun.has_entry(M::NOUN | M::GENITIVE) || noun.has_entry(M::NOUN | M::PLURAL) {
+    if noun.has_entry(M::NOUN | M::GENITIVE)
+        || noun.has_entry(M::NOUN | M::PLURAL)
+        || matches!(noun.lower.as_str(), "typ" | "magnet" | "autor" | "motor")
+    {
         return;
     }
     let Some(lid) = noun.lemma_matching(M::NOUN | M::SINGULAR | M::NOMINATIVE) else {
@@ -415,11 +502,46 @@ fn oblique_noun(
     }
 }
 
+pub(super) fn is_postposition_nach(ts: &[Token], start: usize) -> bool {
+    start >= 2
+        && ts[start - 1].lower == "nach"
+        && matches!(
+            ts[start - 2].lower.as_str(),
+            "meinung"
+                | "ansicht"
+                | "erfahrung"
+                | "auffassung"
+                | "überzeugung"
+                | "einschätzung"
+                | "angaben"
+                | "aussage"
+                | "aussagen"
+                | "berichten"
+                | "definition"
+                | "erwartungen"
+                | "gesetz"
+                | "plan"
+                | "regel"
+                | "regeln"
+                | "theorie"
+                | "tradition"
+                | "vermutung"
+                | "wissen"
+                | "worten"
+        )
+}
+
 fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Finding>) {
     let first = &ts[start];
     let mut gov = start
         .checked_sub(1)
         .map_or(M::EMPTY, |i| government(&ts[i].lower));
+    // Guard postposition `nach` ("meiner Meinung nach ein großes Thema",
+    // "ihrer Ansicht nach eine gute Idee"): `nach` governs the preceding noun,
+    // not the following noun phrase.
+    if is_postposition_nach(ts, start) {
+        gov = M::EMPTY;
+    }
     // Preposition + "so" + determiner ("nach so eine Studium" -> "einem").
     if gov.is_empty()
         && start >= 2
@@ -464,9 +586,20 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
             | "erhalten" | "verlieren" | "gewinnen" | "erreichen" | "nutzen" | "benutzen"
             | "verwenden" | "planen" | "organisieren" | "verändern" | "verbessern"
             | "beobachten" | "untersuchen" | "analysieren" | "entwickeln" | "entdecken"
-            | "erstellen" | "wählen" | "bevorzugen" | "genießen" | "hassen" | "mögen"
-            | "behalten" | "vergessen" | "fordern" | "akzeptieren" | "ablehnen" | "erinnern"
-            | "erwarten" | "studieren" => gov = M::ACCUSATIVE,
+            | "erstellen" | "wählen" | "bevorzugen" | "genießen" | "hassen" | "behalten"
+            | "vergessen" | "fordern" | "akzeptieren" | "ablehnen" | "erinnern" | "erwarten"
+            | "studieren" => gov = M::ACCUSATIVE,
+            "mögen"
+                if !matches!(
+                    ts[start - 1].lower.as_str(),
+                    "möchte" | "möchtest" | "möchten" | "möchtet"
+                ) && !ts[start..]
+                    .iter()
+                    .take(12)
+                    .any(|t| t.has_entry(M::VERB | M::INFINITIVE)) =>
+            {
+                gov = M::ACCUSATIVE
+            }
             "machen" | "nehmen" | "kaufen" | "verkaufen" | "schreiben" | "tragen" | "bringen"
             | "holen" | "bauen" | "bezahlen" | "erklären" | "beschreiben" | "empfehlen"
             | "vorschlagen" | "wünschen" => {
@@ -502,6 +635,12 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
         {
             return;
         }
+    } else if !ditransitive_acc
+        && matches!(gov, M::DATIVE | M::ACCUSATIVE)
+        && ts.get(start + 1).is_none_or(|n| !n.is_word())
+    {
+        // Standalone pronominal determiner after a preposition ("von jeden," -> "jedem").
+        pronoun(ts, start, gov, out);
     }
     let mut i = start + usize::from(!bare);
     let Some(t) = ts.get(i) else { return };
@@ -529,15 +668,68 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
             || (!a.lower.ends_with(['e', 'n', 'r', 's', 'm']) && noun.has_entry(M::ADJ))
             || (a.has_entry(M::PREDICATIVE)
                 && (noun.lower.ends_with("enden") || noun.lower.ends_with("ende")))
+            || (matches!(
+                a.lower.as_str(),
+                "geringer"
+                    | "höher"
+                    | "besser"
+                    | "schlechter"
+                    | "weiter"
+                    | "stärker"
+                    | "länger"
+                    | "kürzer"
+                    | "schwächer"
+                    | "früher"
+                    | "später"
+            ) && (noun.has_entry(M::ADJ)
+                || noun.lower.ends_with("ten")
+                || noun.lower.ends_with("den")
+                || noun.lower.ends_with("te")
+                || noun.lower.ends_with("de")))
     }) || variable_noun(first, noun)
         || !noun.is_capitalized
         || noun.is_all_caps
         || !noun.has_entry(M::NOUN)
         || noun.has_entry(M::PROPER_NOUN)
-        || ts
-            .get(i + 1)
-            .is_some_and(|n| n.is_capitalized || n.is_punct("-"))
+        || (noun.lower == "top"
+            && ts
+                .get(i + 1)
+                .is_some_and(|n| n.text.chars().next().is_some_and(|c| c.is_ascii_digit())))
+        || ts.get(i + 1).is_some_and(|n| {
+            n.is_capitalized
+                    || n.is_punct("-")
+                    // Guard extended participial attributes ("Sein lange Zeit vernachlässigtes Werk").
+                    || (!n.is_capitalized
+                        && (n.has_entry(M::ADJ) || n.has_entry(M::PAST_PART))
+                        && ts.get(i + 2).is_some_and(|n2| n2.is_capitalized))
+        })
         || doc.text[noun.range.end..].starts_with(['-', ':', '·', '*', '/'])
+    {
+        return;
+    }
+    // Guard dative personal pronoun `ihr` ("die ihr vertrauliche Informationen lieferten",
+    // "er gab ihr gute Bücher") after relative/personal pronouns or finite verbs.
+    if !bare
+        && first.lower == "ihr"
+        && gov == M::EMPTY
+        && start > 0
+        && (matches!(
+            ts[start - 1].lower.as_str(),
+            "die" | "der" | "das" | "wer" | "ich" | "du" | "er" | "sie" | "es" | "wir" | "man"
+        ) || ts[start - 1].has_entry(M::VERB | M::FINITE))
+    {
+        return;
+    }
+    // Guard plural-looking nouns ending in -n that ZLEX only indexes as neuter nominalized
+    // infinitives ("Diese Nachfolgen haben...").
+    if !bare
+        && first.lower == "diese"
+        && noun.lower.ends_with("en")
+        && noun.has_entry(M::NOUN | M::SINGULAR | M::NEUTER)
+        && !noun.has_entry(M::NOUN | M::PLURAL)
+        && ts
+            .get(i + 1)
+            .is_some_and(|v| v.has_entry(M::VERB | M::FINITE | M::PLURAL))
     {
         return;
     }
@@ -554,6 +746,133 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
     {
         return;
     }
+    // Postposition "nach": "Meine Meinung nach" -> "Meiner Meinung nach",
+    // "Deine Ansicht nach" -> "Deiner Ansicht nach".
+    if !bare
+        && gov == M::EMPTY
+        && adj.is_none()
+        && matches!(
+            noun.lower.as_str(),
+            "meinung" | "ansicht" | "erfahrung" | "auffassung" | "überzeugung" | "einschätzung"
+        )
+        && ts.get(i + 1).is_some_and(|n| n.lower == "nach")
+    {
+        gov = M::DATIVE;
+    }
+    // Static `in` with abstract/location feminine nouns ("es gibt ... in unsere Gesellschaft",
+    // "leben in diese Welt") requires dative. Stop backward scan at punctuation, bail on
+    // perfect/directional participles or infinitives ("ist in die Politik gegangen",
+    // "ist in die Zukunft gerichtet", "wichtig, in die Forschung zu investieren"), and
+    // restrict to strictly static verbs.
+    if !bare
+        && start > 0
+        && ts[start - 1].lower == "in"
+        && matches!(
+            noun.lower.as_str(),
+            "gesellschaft"
+                | "welt"
+                | "zukunft"
+                | "realität"
+                | "praxis"
+                | "theorie"
+                | "lage"
+                | "zeit"
+                | "regel"
+                | "hinsicht"
+                | "weise"
+                | "wirtschaft"
+                | "politik"
+                | "forschung"
+                | "wissenschaft"
+                | "geschichte"
+                | "natur"
+        )
+        && !ts[i + 1..]
+            .iter()
+            .take(12)
+            .take_while(|t| t.is_word())
+            .any(|t| {
+                t.has_entry(M::PAST_PART) || t.has_entry(M::VERB | M::INFINITIVE) || t.lower == "zu"
+            })
+        && {
+            let clause_before: Vec<&Token> = ts[..start - 1]
+                .iter()
+                .rev()
+                .take(8)
+                .take_while(|t| t.is_word())
+                .collect();
+            let has_directional_cue = clause_before.iter().any(|t| {
+                matches!(
+                    t.lower.as_str(),
+                    "geht"
+                        | "gehen"
+                        | "ging"
+                        | "kommt"
+                        | "kommen"
+                        | "kam"
+                        | "führt"
+                        | "führen"
+                        | "bringt"
+                        | "bringen"
+                        | "setzt"
+                        | "setzen"
+                        | "tritt"
+                        | "treten"
+                        | "schritt"
+                        | "blick"
+                        | "einblick"
+                        | "eingriff"
+                        | "eintritt"
+                        | "wechsel"
+                        | "weg"
+                        | "investition"
+                        | "investitionen"
+                )
+            });
+            let has_static_verb = clause_before.iter().any(|t| {
+                matches!(
+                    t.lower.as_str(),
+                    "gibt"
+                        | "gab"
+                        | "geben"
+                        | "lebt"
+                        | "leben"
+                        | "lebte"
+                        | "arbeitet"
+                        | "arbeiten"
+                        | "existiert"
+                        | "existieren"
+                )
+            });
+            has_static_verb && !has_directional_cue
+        }
+    {
+        gov = M::DATIVE;
+    }
+    // In Wechselpräpositionen (`in`/`auf`/`an`/...), if the written determiner is ALREADY
+    // unambiguously dative ("in einem Gesellschaft", "in dem Welt") or the noun is unambiguously
+    // dative plural ("in die Ländern", "in die letzten Jahren"), disambiguate to DATIVE.
+    if gov == (M::ACCUSATIVE | M::DATIVE) {
+        let written_det_is_dat = !bare
+            && matches!(
+                first.lower.as_str(),
+                "dem"
+                    | "einem"
+                    | "meinem"
+                    | "deinem"
+                    | "seinem"
+                    | "ihrem"
+                    | "unserem"
+                    | "diesem"
+                    | "jedem"
+            );
+        let noun_is_dat_pl_only = noun.has_entry(M::NOUN | M::PLURAL | M::DATIVE)
+            && !noun.has_entry(M::NOUN | M::PLURAL | M::NOMINATIVE)
+            && !noun.has_entry(M::NOUN | M::SINGULAR);
+        if written_det_is_dat || noun_is_dat_pl_only {
+            gov = M::DATIVE;
+        }
+    }
     let written = if bare { "" } else { first.lower.as_str() };
     if !bare {
         oblique_noun(
@@ -564,28 +883,76 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
             out,
         );
     }
+    let external_gov = gov;
     if !bare && gov.is_empty() {
         // A form with a valid case remains ambiguous. When a phrase has
         // no compatible reading, retain the case of the original article.
-        if start > 0
+        // Skip demonstrative pronoun `das`/`die` right after a subordinating conjunction
+        // ("dass das Zeit braucht", "weil das Probleme macht", "dass die Geld brauchen").
+        let after_subord = start > 0
             && matches!(
+                ts[start - 1].lower.as_str(),
+                "dass"
+                    | "weil"
+                    | "wenn"
+                    | "ob"
+                    | "obwohl"
+                    | "falls"
+                    | "bevor"
+                    | "nachdem"
+                    | "sobald"
+                    | "sodass"
+                    | "indem"
+                    | "solange"
+                    | "damit"
+                    | "während"
+                    | "seitdem"
+                    | "da"
+                    | "was"
+                    | "wer"
+                    | "wie"
+                    | "wo"
+                    | "warum"
+                    | "wann"
+            );
+        if matches!(
+            written,
+            "eine"
+                | "ein"
+                | "mein"
+                | "meine"
+                | "dein"
+                | "deine"
+                | "kein"
+                | "keine"
+                | "unser"
+                | "unsere"
+                | "ihr"
+                | "ihre"
+                | "sein"
+                | "seine"
+                | "diese"
+                | "dieses"
+                | "jede"
+                | "jedes"
+                | "solche"
+                | "die"
+                | "das"
+        ) && !(after_subord && matches!(written, "die" | "das"))
+            && (start == 0
+                || (!ts[start - 1].is_punct(",")
+                    && (!ts[start - 1].is_capitalized
+                        || matches!(
+                            written,
+                            "die" | "das" | "eine" | "meine" | "keine" | "diese" | "solche"
+                        ))))
+            && (noun.has_entry(M::NOUN | M::FEMININE)
+                || noun.has_entry(M::NOUN | M::NEUTER)
+                || noun.has_entry(M::NOUN | M::PLURAL))
+            && !(matches!(
                 written,
-                "eine"
-                    | "ein"
-                    | "meine"
-                    | "deine"
-                    | "keine"
-                    | "unsere"
-                    | "ihre"
-                    | "seine"
-                    | "diese"
-                    | "jede"
-            )
-            && (noun.has_entry(M::NOUN | M::FEMININE) || noun.has_entry(M::NOUN | M::NEUTER))
-            && !noun.has_entry(M::NOUN | M::PLURAL)
-            && !noun.has_entry(M::NOUN | M::MASCULINE)
-            && !ts[start - 1].is_punct(",")
-            && !ts[start - 1].is_capitalized
+                "ein" | "mein" | "dein" | "kein" | "unser" | "ihr" | "sein"
+            ) && noun.has_entry(M::NOUN | M::MASCULINE))
         {
             gov = M::NOMINATIVE | M::ACCUSATIVE;
         }
@@ -655,17 +1022,21 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
                     && ((gov == M::DATIVE || gov == M::ACCUSATIVE) || (!bare && article == written))
                 {
                     // Only productive dative -n, never replace a compound by its head.
-                    let Some(form) =
-                        doc.lexicon
-                            .inflect(e.lemma_id, M::NOUN | num | case, M::EMPTY)
+                    // Scan all forms of the lemma so dual-plural nouns ("Mütter" vs "Muttern")
+                    // find the matching stem rather than stopping at an unrelated plural.
+                    let Some(form) = doc
+                        .lexicon
+                        .forms_for_lemma(e.lemma_id)
+                        .iter()
+                        .filter(|f| f.morph.contains(M::NOUN | num | case))
+                        .map(|f| doc.lexicon.word_str(f.word_id))
+                        .find(|form| {
+                            form.strip_suffix('n') == Some(noun.text.as_str())
+                                || noun.text.strip_suffix('n') == Some(*form)
+                        })
                     else {
                         continue;
                     };
-                    if !(form.strip_suffix('n') == Some(noun.text.as_str())
-                        || noun.text.strip_suffix('n') == Some(form))
-                    {
-                        continue;
-                    }
                     Some(form)
                 } else {
                     continue;
@@ -692,6 +1063,15 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
     {
         options.retain(|o| o.1.case == M::ACCUSATIVE);
     }
+    // For genitive prepositions ("wegen seine Unfähigkeiten"), both GENITIVE ("seiner")
+    // and colloquial DATIVE ("seinen") are allowed when valid (cost == 0), but when fixing
+    // an actual error (cost > 0) prefer standard written GENITIVE.
+    if gov == (M::GENITIVE | M::DATIVE)
+        && cost > 0
+        && options.iter().any(|o| o.1.case == M::GENITIVE)
+    {
+        options.retain(|o| o.1.case == M::GENITIVE);
+    }
     let (_, slot, ref article, noun_fix) = options[0];
     if cost > 0 && options.iter().all(|o| o.2 == *article && o.3 == noun_fix) {
         if let Some(form) = noun_fix {
@@ -714,6 +1094,14 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
                 );
             }
         }
+        // Allow mid-sentence definite-article gender fixes ("die Ingenieurstudium" -> "das",
+        // "das Idee" -> "die") when the written article is impossible in every case/number.
+        let impossible_def = matches!(det, Determiner::Definite)
+            && matches!(written, "die" | "das")
+            && !noun.has_entry(M::NOUN | M::PLURAL)
+            && !ts
+                .get(start.wrapping_sub(1))
+                .is_some_and(|p| p.is_punct(",") || p.is_capitalized);
         if !bare
             && article != written
             // A guessed compound head can be an unrelated suffix
@@ -724,8 +1112,11 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
                 .lookup(&noun.text)
                 .iter()
                 .any(|e| e.morph.contains(M::NOUN))
-                || super::super::academic::german_compound(doc.lexicon, &noun.text))
-            && (gov != M::EMPTY || !matches!(det, Determiner::Definite) || start == 0)
+                || super::super::academic::german_compound(doc.lexicon, None, &noun.text))
+            && (external_gov != M::EMPTY
+                || !matches!(det, Determiner::Definite)
+                || start == 0
+                || impossible_def)
             && (gov != M::EMPTY || slot.case.intersects(M::NOMINATIVE | M::ACCUSATIVE))
             && (gov != M::EMPTY
                 || !matches!(det, Determiner::Mixed("ein"))
@@ -741,7 +1132,7 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
         }
     }
     if let Some(adj) = adj
-        && cost == 0
+        && (cost == 0 || options.iter().all(|o| o.2 == *article && o.3 == noun_fix))
         && options
             .iter()
             .all(|o| o.1.adjective(det) == slot.adjective(det))
@@ -757,13 +1148,75 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
     }
 }
 
+/// Coordinated dative plural after a dative preposition + `und`
+/// ("zwischen Frauen und Männer" -> "Männern", "mit Kindern und Freunde" -> "Freunden"),
+/// plus plural greeting "liebe/viele/freundliche Gruße" -> "Grüße".
+fn check_extra_plural(doc: &Document<'_>, ts: &[Token], i: usize, out: &mut Vec<Finding>) {
+    let tok = &ts[i];
+    // 1. "liebe/viele/freundliche/herzliche/beste Gruße" -> "Grüße"
+    if tok.text == "Gruße"
+        && i > 0
+        && matches!(
+            ts[i - 1].lower.as_str(),
+            "liebe" | "viele" | "freundliche" | "herzliche" | "beste" | "schöne"
+        )
+    {
+        propose(
+            out,
+            tok,
+            "de.noun-ending",
+            "Im Plural heißt es „Grüße“.",
+            "Grüße",
+        );
+        return;
+    }
+    // 2. "<DAT-prep> <PL-noun> und <PL-noun missing -n>" ("zwischen Frauen und Männer" -> "Männern")
+    if i >= 3
+        && ts[i - 1].lower == "und"
+        && ts[i - 2].is_capitalized
+        && ts[i - 2].has_entry(M::NOUN | M::PLURAL | M::DATIVE)
+        && matches!(
+            ts[i - 3].lower.as_str(),
+            "mit"
+                | "von"
+                | "bei"
+                | "aus"
+                | "zu"
+                | "nach"
+                | "seit"
+                | "gegenüber"
+                | "zwischen"
+                | "unter"
+        )
+        && tok.is_capitalized
+        && !tok.is_all_caps
+        && tok.has_entry(M::NOUN | M::PLURAL)
+        && !tok.has_entry(M::NOUN | M::PLURAL | M::DATIVE)
+        && !tok.has_entry(M::NOUN | M::SINGULAR)
+        && let Some(lid) = tok.lemma_matching(M::NOUN | M::PLURAL)
+        && let Some(dat_pl) = doc
+            .lexicon
+            .inflect(lid, M::NOUN | M::PLURAL | M::DATIVE, M::EMPTY)
+        && dat_pl.strip_suffix('n') == Some(tok.text.as_str())
+    {
+        propose(
+            out,
+            tok,
+            "de.plural-case",
+            "Prüfen Sie die Dativendung im Plural.",
+            dat_pl,
+        );
+    }
+}
+
 impl Linter for Agreement {
     fn lint(&self, doc: &Document<'_>, out: &mut Vec<Finding>) {
         for_each_sentence(doc, |_, ts| {
             for (i, t) in ts.iter().enumerate() {
                 if t.is_word() {
                     contracted(doc, ts, i, out);
-                    check_phrase(doc, ts, i, out)
+                    check_phrase(doc, ts, i, out);
+                    check_extra_plural(doc, ts, i, out);
                 }
             }
         })

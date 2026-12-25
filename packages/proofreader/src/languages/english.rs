@@ -590,8 +590,13 @@ impl Linter for SubjectVerbLinter {
                 if !verb.is_word() {
                     continue;
                 }
-                // Guard "you/we/they + modal" or "she + adverb" or "it + noun"
-                if verb.has(MorphTag::MODAL) || verb.has(MorphTag::ADV) {
+                // Guard "you/we/they + modal" or "she + adverb" (allow VBZ forms like "needs"
+                // that also carry an archaic ADV tag in WordNet unless followed by "must").
+                if verb.has(MorphTag::MODAL)
+                    || (verb.has(MorphTag::ADV)
+                        && (!verb.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR)
+                            || tokens.get(v_idx + 1).is_some_and(|n| n.lower == "must")))
+                {
                     continue;
                 }
                 // Guard inverted/relative objects: "the book she read" (VBD/VBN)
@@ -660,7 +665,16 @@ impl Linter for SubjectVerbLinter {
                     "each" | "every" | "neither" | "either" | "this" | "that" | "a" | "an" => {
                         Some(SubjectNum::ThirdSing)
                     }
-                    "these" | "those" | "several" | "many" | "both" => Some(SubjectNum::Plural),
+                    "these" | "those" | "several" | "many" | "both" | "most" | "all" | "some"
+                    | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine"
+                    | "ten" => {
+                        // Only force plural when head noun is unambiguously plural (not "most water is", "all work is").
+                        if matches!(fl, "these" | "those" | "several" | "many" | "both") {
+                            Some(SubjectNum::Plural)
+                        } else {
+                            None
+                        }
+                    }
                     "the" | "my" | "our" | "their" | "his" | "her" | "its" => None,
                     _ => continue,
                 };
@@ -785,23 +799,62 @@ impl Linter for SubjectVerbLinter {
                 let Some(h_idx) = head_idx else { continue };
                 let head = &tokens[h_idx];
 
-                // Skip "data" (valid with both singular and plural verbs in academic English)
-                // and collective nouns where UK/US differs.
+                // Skip "data" (valid with both singular and plural verbs in academic English),
+                // collective nouns where UK/US differs, and plural measure/time quantities after
+                // numerals ("Three times is a charm", "Five years is a long time").
                 if matches!(head.lower.as_str(), "data" | "staff" | "series" | "species")
                     || (fl == "the" && head.is_capitalized && head.lower.ends_with("ese"))
+                    || (matches!(
+                        fl,
+                        "two"
+                            | "three"
+                            | "four"
+                            | "five"
+                            | "six"
+                            | "seven"
+                            | "eight"
+                            | "nine"
+                            | "ten"
+                    ) && matches!(
+                        head.lower.as_str(),
+                        "times"
+                            | "years"
+                            | "months"
+                            | "weeks"
+                            | "days"
+                            | "hours"
+                            | "minutes"
+                            | "seconds"
+                            | "dollars"
+                            | "euros"
+                            | "pounds"
+                            | "cents"
+                            | "miles"
+                            | "kilometers"
+                            | "kilometres"
+                            | "meters"
+                            | "metres"
+                            | "feet"
+                            | "inches"
+                            | "percent"
+                            | "degrees"
+                    ))
+                {
+                    continue;
+                }
+
+                // Guard partitive heads ("a/the majority of students are...", "the rest of the
+                // samples are..."); "the number of" remains singular while "a number of" is plural.
+                if tokens.get(h_idx + 1).is_some_and(|t| t.lower == "of")
+                    && (matches!(
+                        head.lower.as_str(),
+                        "lot" | "majority" | "minority" | "variety" | "group" | "set" | "rest"
+                    ) || (head.lower == "number" && matches!(fl, "a" | "an")))
                 {
                     continue;
                 }
 
                 let subj_num = if let Some(forced) = det_forced_num.filter(|_| !saw_possessive) {
-                    // Guard "a number of <NNS> are" / "a variety of" / "a pair of"
-                    if matches!(
-                        head.lower.as_str(),
-                        "number" | "lot" | "majority" | "minority" | "variety" | "group" | "set"
-                    ) && tokens.get(h_idx + 1).is_some_and(|t| t.lower == "of")
-                    {
-                        continue;
-                    }
                     forced
                 } else if head.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
                     && !head.has_entry(MorphTag::NOUN | MorphTag::SINGULAR)
@@ -919,39 +972,101 @@ impl Linter for SubjectVerbLinter {
                 if i > 0 && tokens[i - 1].is_word() && tokens[i - 1].has_entry(MorphTag::VERB) {
                     continue;
                 }
+                // Guard subjunctive "if/whether/as if/though <singular NP> were"
+                // ("If his Democrat opponent were to be elected...").
+                if subj_num == SubjectNum::ThirdSing
+                    && verb.lower == "were"
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "if" | "whether" | "though" | "wish" | "suppose"
+                    )
+                {
+                    continue;
+                }
                 check_verb_agreement(doc, &head.text, subj_num, verb, out);
             }
 
-            // C. Irregular plural subjects without determiners. Avoid
-            // "a people" and noun modifiers by requiring a clause boundary
-            // followed immediately by the copula or auxiliary.
+            // C. Bare plural subjects without determiners (irregular plurals + unambiguous
+            //    plural nouns at clause start followed by unambiguous singular copula/aux).
             for (i, pair) in tokens.windows(2).enumerate() {
                 let subject = &pair[0];
-                if is_clause_start(tokens, i)
+                let verb = &pair[1];
+                if !is_clause_start(tokens, i) || !subject.is_word() || !verb.is_word() {
+                    continue;
+                }
+                let is_bare_plural = matches!(
+                    subject.lower.as_str(),
+                    "people"
+                        | "children"
+                        | "men"
+                        | "women"
+                        | "mice"
+                        | "teeth"
+                        | "feet"
+                        | "criteria"
+                        | "phenomena"
+                        | "students"
+                        | "teachers"
+                        | "researchers"
+                        | "scientists"
+                        | "authors"
+                        | "users"
+                        | "results"
+                        | "studies"
+                        | "experiments"
+                        | "models"
+                        | "systems"
+                        | "methods"
+                        | "countries"
+                        | "companies"
+                        | "governments"
+                        | "cars"
+                        | "computers"
+                        | "animals"
+                        | "humans"
+                        | "parents"
+                        | "friends"
+                        | "workers"
+                        | "doctors"
+                        | "problems"
+                        | "reasons"
+                        | "factors"
+                        | "changes"
+                        | "differences"
+                        | "effects"
+                        | "benefits"
+                        | "advantages"
+                        | "disadvantages"
+                        | "experts"
+                        | "consumers"
+                        | "citizens"
+                        | "employees"
+                        | "customers"
+                        | "patients"
+                        | "individuals"
+                );
+                if is_bare_plural
                     && matches!(
-                        subject.lower.as_str(),
-                        "people"
-                            | "children"
-                            | "men"
-                            | "women"
-                            | "mice"
-                            | "teeth"
-                            | "feet"
-                            | "criteria"
-                            | "phenomena"
-                    )
-                    && matches!(
-                        pair[1].lower.as_str(),
+                        verb.lower.as_str(),
                         "is" | "was" | "has" | "doesn't" | "isn't" | "wasn't" | "hasn't"
                     )
                 {
-                    check_verb_agreement(doc, &subject.text, SubjectNum::Plural, &pair[1], out);
+                    check_verb_agreement(doc, &subject.text, SubjectNum::Plural, verb, out);
                 }
             }
 
             // D. Existential "There is <plural>"
             for i in 0..tokens.len().saturating_sub(2) {
-                if !is_clause_start(tokens, i) || tokens[i].lower != "there" {
+                let valid_there_pos = is_clause_start(tokens, i)
+                    || (i > 0
+                        && tokens[i - 1].is_word()
+                        && !matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "in" | "on" | "at" | "over" | "out" | "up" | "down" | "from" | "to"
+                        )
+                        && !tokens[i - 1].has_entry(MorphTag::VERB));
+                if !valid_there_pos || tokens[i].lower != "there" {
                     continue;
                 }
                 let be = &tokens[i + 1];
@@ -1006,12 +1121,57 @@ impl Linter for SubjectVerbLinter {
 // 3. Verb forms (aux + base, have + past participle, bare participle, gerund)
 // ---------------------------------------------------------------------------
 
+/// True when `aux_idx` likely closes a preceding relative/free-relative clause before
+/// the main-clause verb ("The data we have suggest...", "What they did took hours",
+/// "Whoever it was knew the answer").
+fn closes_relative_clause(tokens: &[Token], aux_idx: usize) -> bool {
+    if aux_idx < 2 {
+        return false;
+    }
+    let subj = &tokens[aux_idx - 1];
+    if !subj.is_word() {
+        return false;
+    }
+    let prev2 = &tokens[aux_idx - 2];
+    if prev2.is_word()
+        && matches!(
+            prev2.lower.as_str(),
+            "what"
+                | "whatever"
+                | "whoever"
+                | "whichever"
+                | "everything"
+                | "anything"
+                | "nothing"
+                | "something"
+                | "all"
+                | "that"
+                | "which"
+                | "who"
+                | "whom"
+        )
+    {
+        return true;
+    }
+    // Contact relative clause: `<NOUN> <subject pronoun> <aux> <main verb>`
+    // ("The data we have suggest...", "The tools we had broke...").
+    matches!(
+        subj.lower.as_str(),
+        "i" | "we" | "you" | "they" | "he" | "she" | "it"
+    ) && prev2.is_word()
+        && prev2.has_entry(MorphTag::NOUN)
+        && !prev2.has_entry(MorphTag::PREP)
+        && !prev2.has_entry(MorphTag::CONJ)
+        && !prev2.has_entry(MorphTag::VERB | MorphTag::FINITE)
+}
+
 struct VerbFormLinter;
 
 impl Linter for VerbFormLinter {
     fn lint(&self, doc: &Document<'_>, out: &mut Vec<Finding>) {
         for_each_sentence(doc, |_, tokens| {
-            // A. do/does/did/modal + [not] + non-base verb ("did not reported", "does not supports", "can handles")
+            // A. do/does/did/modal + [not] + non-base verb ("did not reported", "does not supports",
+            //    "can handles", "didn't saw that", "doesn't seen right")
             for i in 0..tokens.len().saturating_sub(1) {
                 let aux = &tokens[i];
                 if !aux.is_word() {
@@ -1021,6 +1181,9 @@ impl Linter for VerbFormLinter {
                     aux.lower.as_str(),
                     "do" | "does" | "did" | "don't" | "doesn't" | "didn't"
                 );
+                if is_do && closes_relative_clause(tokens, i) {
+                    continue;
+                }
                 let is_modal = matches!(
                     aux.lower.as_str(),
                     "can"
@@ -1060,6 +1223,74 @@ impl Linter for VerbFormLinter {
                 if !verb.is_word() {
                     continue;
                 }
+                // Special cases where `verb` has a valid base/participle homograph:
+                // "didn't saw that" -> "see" (not carpentry "saw wood"),
+                // "doesn't seen right" -> "seem".
+                if is_do && v_idx == i + 1 {
+                    if verb.lower == "saw"
+                        && tokens.get(v_idx + 1).is_none_or(|n2| {
+                            !matches!(
+                                n2.lower.as_str(),
+                                "wood"
+                                    | "timber"
+                                    | "lumber"
+                                    | "board"
+                                    | "boards"
+                                    | "plank"
+                                    | "planks"
+                                    | "branch"
+                                    | "branches"
+                                    | "log"
+                                    | "logs"
+                                    | "tree"
+                                    | "trees"
+                                    | "off"
+                                    | "through"
+                            )
+                        })
+                    {
+                        out.push(Finding::new(
+                            verb.range.clone(),
+                            "en.base-verb",
+                            Kind::Grammar,
+                            "Use the base form of the verb after this auxiliary.",
+                            vec![match_case(&verb.text, "see")],
+                        ));
+                        continue;
+                    }
+                    if verb.lower == "seen"
+                        && matches!(aux.lower.as_str(), "don't" | "doesn't" | "didn't")
+                        && tokens.get(v_idx + 1).is_some_and(|n2| {
+                            matches!(
+                                n2.lower.as_str(),
+                                "to" | "like"
+                                    | "right"
+                                    | "wrong"
+                                    | "fair"
+                                    | "possible"
+                                    | "likely"
+                                    | "clear"
+                                    | "good"
+                                    | "bad"
+                                    | "happy"
+                                    | "surprised"
+                                    | "interested"
+                                    | "very"
+                                    | "so"
+                                    | "quite"
+                            ) || n2.has_entry(MorphTag::ADJ)
+                        })
+                    {
+                        out.push(Finding::new(
+                            verb.range.clone(),
+                            "en.base-verb",
+                            Kind::Grammar,
+                            "Did you mean “seem”?",
+                            vec![match_case(&verb.text, "seem")],
+                        ));
+                        continue;
+                    }
+                }
                 if !verb.has_entry(MorphTag::BASE_FORM)
                     && (verb.has_entry(MorphTag::VERB | MorphTag::PAST)
                         || verb.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR))
@@ -1097,6 +1328,7 @@ impl Linter for VerbFormLinter {
                         aux.lower.as_str(),
                         "have" | "has" | "had" | "haven't" | "hasn't" | "hadn't"
                     )
+                    || closes_relative_clause(tokens, i)
                 {
                     continue;
                 }
@@ -1127,6 +1359,86 @@ impl Linter for VerbFormLinter {
                     continue;
                 };
                 if !verb.is_word() {
+                    continue;
+                }
+                // Also catch unambiguous base-only verbs after `have/has/had`
+                // ("had listen" -> "listened", "have write" -> "written", "has take" -> "taken").
+                let non_bare_noun_verb = !verb.has_entry(MorphTag::NOUN)
+                    || (matches!(
+                        verb.lower.as_str(),
+                        "listen"
+                            | "write"
+                            | "speak"
+                            | "choose"
+                            | "forget"
+                            | "decide"
+                            | "arrive"
+                            | "happen"
+                            | "agree"
+                            | "believe"
+                            | "remember"
+                            | "explain"
+                            | "describe"
+                            | "achieve"
+                            | "obtain"
+                            | "create"
+                            | "discover"
+                            | "observe"
+                            | "compare"
+                            | "finish"
+                            | "learn"
+                    ) && tokens.get(v_idx + 1).is_some_and(|n| {
+                        !n.is_word()
+                            || matches!(
+                                n.lower.as_str(),
+                                "to" | "the"
+                                    | "a"
+                                    | "an"
+                                    | "it"
+                                    | "them"
+                                    | "him"
+                                    | "her"
+                                    | "us"
+                                    | "me"
+                                    | "this"
+                                    | "that"
+                                    | "these"
+                                    | "those"
+                                    | "about"
+                                    | "for"
+                                    | "with"
+                                    | "in"
+                                    | "on"
+                                    | "at"
+                            )
+                    }));
+                if !verb.is_capitalized
+                    && verb.has_entry(MorphTag::VERB | MorphTag::BASE_FORM)
+                    && !verb.has_entry(MorphTag::PAST_PART)
+                    && !verb.has_entry(MorphTag::PAST)
+                    && non_bare_noun_verb
+                    && !verb.has_entry(MorphTag::ADJ)
+                    && !verb.has_entry(MorphTag::ADV)
+                    && !verb.has_entry(MorphTag::DET)
+                    && !verb.has_entry(MorphTag::PREP)
+                    && !verb.has_entry(MorphTag::PRON)
+                    && !verb.has_entry(MorphTag::CONJ)
+                    && !matches!(verb.lower.as_str(), "to" | "been" | "be" | "have" | "had")
+                    && let Some(lid) = verb.lemma_matching(MorphTag::VERB | MorphTag::BASE_FORM)
+                    && let Some(vbn) = doc.lexicon.inflect(
+                        lid,
+                        MorphTag::VERB | MorphTag::PAST_PART,
+                        MorphTag::EMPTY,
+                    )
+                    && vbn != verb.lower
+                {
+                    out.push(Finding::new(
+                        verb.range.clone(),
+                        "en.past-participle",
+                        Kind::Grammar,
+                        "Use the past participle after “have/has/had”.",
+                        vec![match_case(&verb.text, vbn)],
+                    ));
                     continue;
                 }
                 // Only flag if the verb is VBD (past) and NOT also a valid VBN (past participle)
@@ -1234,6 +1546,110 @@ impl Linter for VerbFormLinter {
                             Kind::Grammar,
                             "Use the -ing form after “look forward to”.",
                             vec![match_case(&v.text, vbg)],
+                        ));
+                    }
+                }
+            }
+
+            // E. Unambiguous infinitive marker ("have to", "need to", "want to", "try to",
+            //    "able to", "going to", "ought to", "in order to", "supposed to", "likely to",
+            //    "decide to", "hope to", "plan to", "fail to", "tend to", "seem to", "appear to")
+            //    followed by a past-tense or 3rd-person singular verb instead of the base form
+            //    ("have to reduced" -> "reduce", "need to improves" -> "improve", "want to went" -> "go").
+            for i in 1..tokens.len().saturating_sub(1) {
+                if tokens[i].lower != "to" {
+                    continue;
+                }
+                let prev = tokens[i - 1].lower.as_str();
+                let takes_infinitive = matches!(
+                    prev,
+                    "have"
+                        | "has"
+                        | "had"
+                        | "need"
+                        | "needs"
+                        | "needed"
+                        | "want"
+                        | "wants"
+                        | "wanted"
+                        | "try"
+                        | "tries"
+                        | "tried"
+                        | "trying"
+                        | "able"
+                        | "unable"
+                        | "going"
+                        | "ought"
+                        | "order"
+                        | "supposed"
+                        | "likely"
+                        | "unlikely"
+                        | "willing"
+                        | "decide"
+                        | "decides"
+                        | "decided"
+                        | "hope"
+                        | "hopes"
+                        | "hoped"
+                        | "plan"
+                        | "plans"
+                        | "planned"
+                        | "fail"
+                        | "fails"
+                        | "failed"
+                        | "tend"
+                        | "tends"
+                        | "tended"
+                        | "seem"
+                        | "seems"
+                        | "seemed"
+                        | "appear"
+                        | "appears"
+                        | "appeared"
+                        | "prefer"
+                        | "prefers"
+                        | "preferred"
+                        | "agree"
+                        | "agrees"
+                        | "agreed"
+                        | "refuse"
+                        | "refuses"
+                        | "refused"
+                        | "manage"
+                        | "manages"
+                        | "managed"
+                );
+                if !takes_infinitive {
+                    continue;
+                }
+                if prev == "going" && tokens[i + 1].has_entry(MorphTag::NOUN) {
+                    continue;
+                }
+                let verb = &tokens[i + 1];
+                if !verb.is_word()
+                    || verb.is_capitalized
+                    || verb.has_entry(MorphTag::BASE_FORM)
+                    || verb.has_entry(MorphTag::DET)
+                    || verb.has_entry(MorphTag::PRON)
+                    || verb.has_entry(MorphTag::PREP)
+                    || verb.has_entry(MorphTag::ADV)
+                    || verb.has_entry(MorphTag::CONJ)
+                    || verb.has_entry(MorphTag::NOUN)
+                {
+                    continue;
+                }
+                if (verb.has_entry(MorphTag::VERB | MorphTag::PAST)
+                    || verb.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR))
+                    && let Some(lid) = verb.lemma_matching(MorphTag::VERB)
+                {
+                    let base = doc.lexicon.lemma_str(lid);
+                    if !base.is_empty() && base != verb.lower {
+                        out.push(Finding::new(
+                            verb.range.clone(),
+                            "en.base-verb",
+                            Kind::Grammar,
+                            "Use the base form of the verb after “to”.",
+                            vec![match_case(&verb.text, base)],
                         ));
                     }
                 }
@@ -1378,10 +1794,19 @@ impl Linter for ConfusableLinter {
                     }
                 }
 
-                // 3. "there" instead of "their" before a noun after a transitive verb
+                // 3. "there" instead of "their" before a noun after a transitive verb or preposition.
+                //    Guard temporal nouns ("years ago"), adverbial adjectives ("long ago", "early",
+                //    "alive"), and passive participles modifying a preceding noun ("fossils found there long ago").
                 if w == "there" && i > 0 && i + 1 < tokens.len() {
                     let prev = tokens[i - 1].lower.as_str();
                     let next = &tokens[i + 1];
+                    let preceded_by_passive_head = i >= 2
+                        && tokens[i - 2].is_word()
+                        && tokens[i - 2].has_entry(MorphTag::NOUN)
+                        && !matches!(
+                            tokens[i - 2].lower.as_str(),
+                            "i" | "we" | "you" | "they" | "he" | "she" | "it"
+                        );
                     let verb_takes_poss_np = matches!(
                         prev,
                         "left"
@@ -1408,46 +1833,113 @@ impl Linter for ConfusableLinter {
                             | "described"
                             | "presented"
                             | "completed"
+                            | "use"
+                            | "uses"
+                            | "using"
+                            | "share"
+                            | "shares"
+                            | "spend"
+                            | "spends"
+                            | "spent"
+                            | "save"
+                            | "saves"
+                            | "saved"
+                            | "lose"
+                            | "loses"
+                            | "change"
+                            | "changes"
+                            | "changed"
+                            | "improve"
+                            | "improves"
+                            | "improved"
+                            | "protect"
+                            | "protects"
+                            | "protected"
+                    );
+                    let prep_takes_poss_np = matches!(prev, "in" | "with" | "for" | "of" | "about");
+                    let temporal_or_adv_adj = matches!(
+                        next.lower.as_str(),
+                        "is" | "are"
+                            | "was"
+                            | "were"
+                            | "will"
+                            | "would"
+                            | "can"
+                            | "could"
+                            | "may"
+                            | "might"
+                            | "must"
+                            | "should"
+                            | "has"
+                            | "have"
+                            | "had"
+                            | "to"
+                            | "for"
+                            | "with"
+                            | "in"
+                            | "on"
+                            | "at"
+                            | "by"
+                            | "from"
+                            | "and"
+                            | "or"
+                            | "but"
+                            | "before"
+                            | "after"
+                            | "during"
+                            | "until"
+                            | "overnight"
+                            | "yesterday"
+                            | "today"
+                            | "tomorrow"
+                            | "tonight"
+                            | "now"
+                            | "then"
+                            | "too"
+                            | "long"
+                            | "early"
+                            | "earlier"
+                            | "late"
+                            | "later"
+                            | "last"
+                            | "next"
+                            | "first"
+                            | "still"
+                            | "only"
+                            | "far"
+                            | "right"
+                            | "well"
+                            | "best"
+                            | "alive"
+                            | "intact"
+                            | "years"
+                            | "months"
+                            | "weeks"
+                            | "days"
+                            | "hours"
+                            | "minutes"
+                            | "seconds"
+                            | "decades"
+                            | "centuries"
                     );
                     let next_is_np = next.is_word()
-                        && (next.has_entry(MorphTag::NOUN) || next.has_entry(MorphTag::ADJ))
-                        && !matches!(
-                            next.lower.as_str(),
-                            "is" | "are"
-                                | "was"
-                                | "were"
-                                | "will"
-                                | "would"
-                                | "can"
-                                | "could"
-                                | "may"
-                                | "might"
-                                | "must"
-                                | "should"
-                                | "has"
-                                | "have"
-                                | "had"
-                                | "to"
-                                | "for"
-                                | "with"
-                                | "in"
-                                | "on"
-                                | "at"
-                                | "by"
-                                | "from"
-                                | "and"
-                                | "or"
-                                | "but"
-                                | "before"
-                                | "after"
-                                | "during"
-                                | "until"
-                                | "overnight"
-                                | "yesterday"
-                                | "today"
-                                | "tomorrow"
-                        );
-                    if verb_takes_poss_np && next_is_np {
+                        && !next.is_capitalized
+                        && !temporal_or_adv_adj
+                        && if prep_takes_poss_np {
+                            next.has_entry(MorphTag::NOUN)
+                                && !next.has_entry(MorphTag::VERB)
+                                && !next.has_entry(MorphTag::ADV)
+                                && !next.has_entry(MorphTag::PREP)
+                                && !next.has_entry(MorphTag::CONJ)
+                                && !next.has_entry(MorphTag::DET)
+                                && !next.has_entry(MorphTag::PRON)
+                        } else {
+                            (next.has_entry(MorphTag::NOUN) || next.has_entry(MorphTag::ADJ))
+                                && !next.has_entry(MorphTag::ADV)
+                        };
+                    if ((verb_takes_poss_np && !preceded_by_passive_head) || prep_takes_poss_np)
+                        && next_is_np
+                    {
                         out.push(Finding::new(
                             tok.range.clone(),
                             "en.there-their",
@@ -1737,11 +2229,67 @@ impl Linter for ConfusableLinter {
                     }
                 }
 
-                // 9. Double comparative ("more better", "more faster")
+                // 9. Double comparative ("more better", "more stronger", "more faster")
                 if w == "more"
                     && let Some(next) = tokens.get(i + 1)
                     && next.is_word()
-                    && next.has_entry(MorphTag::COMPARATIVE)
+                    && !next.is_capitalized
+                    && (next.has_entry(MorphTag::COMPARATIVE)
+                        || matches!(
+                            next.lower.as_str(),
+                            "better"
+                                | "worse"
+                                | "bigger"
+                                | "smaller"
+                                | "larger"
+                                | "greater"
+                                | "higher"
+                                | "lower"
+                                | "faster"
+                                | "slower"
+                                | "longer"
+                                | "shorter"
+                                | "older"
+                                | "younger"
+                                | "stronger"
+                                | "weaker"
+                                | "easier"
+                                | "harder"
+                                | "cheaper"
+                                | "richer"
+                                | "poorer"
+                                | "safer"
+                                | "smarter"
+                                | "taller"
+                                | "warmer"
+                                | "colder"
+                                | "darker"
+                                | "lighter"
+                                | "louder"
+                                | "quieter"
+                                | "simpler"
+                                | "cleaner"
+                                | "closer"
+                                | "wider"
+                                | "deeper"
+                                | "heavier"
+                                | "nicer"
+                                | "happier"
+                                | "busier"
+                                | "earlier"
+                                | "later"
+                                | "quicker"
+                                | "brighter"
+                                | "sharper"
+                                | "broader"
+                                | "narrower"
+                                | "healthier"
+                                | "wealthier"
+                                | "stricter"
+                                | "tougher"
+                                | "rougher"
+                                | "smoother"
+                        ))
                     && !matches!(
                         next.lower.as_str(),
                         "likely" | "often" | "recent" | "common"
@@ -1923,7 +2471,10 @@ impl Linter for ConfusableLinter {
                     && !next.is_capitalized
                     && !next.lower.ends_with("'s")
                     && !is_definite_finite_verb(next)
-                    && !next.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                    && (!next.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                        || (matches!(w, "this" | "that")
+                            && !is_clause_start(tokens, i)
+                            && tokens.get(i + 2).is_none_or(|n2| !n2.is_word())))
                     && !next.has_entry(MorphTag::ADJ)
                     && !next.has_entry(MorphTag::ADV)
                     && !next.has_entry(MorphTag::PREP)
@@ -2024,6 +2575,7 @@ impl Linter for ConfusableLinter {
 
                 // 15. `is/are/was/were` + finite present/past verb (`is violates` -> `violates` / `is violating`)
                 if matches!(w, "is" | "are" | "was" | "were")
+                    && !closes_relative_clause(tokens, i)
                     && let Some(next) = tokens.get(i + 1)
                     && next.is_word()
                     && next.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR)
@@ -2141,12 +2693,13 @@ impl Linter for ConfusableLinter {
                     ));
                 }
 
-                // 17. Missing copula: `He/She/It/They/We not <ADJ>` or
+                // 17. Missing copula: `I/He/She/It/They/We not <ADJ>` or
                 //     `If they [really/very/so/quite/still] <predicative ADJ>` at clause start
                 if is_clause_start(tokens, i)
-                    && matches!(w, "he" | "she" | "it" | "they" | "we" | "you")
+                    && matches!(w, "i" | "he" | "she" | "it" | "they" | "we" | "you")
                 {
                     let cop = match w {
+                        "i" => "am",
                         "he" | "she" | "it" => "is",
                         _ => "are",
                     };
@@ -2482,7 +3035,17 @@ impl Linter for ConfusableLinter {
                                 && !n2.has_entry(MorphTag::ADJ)
                                 && (n2.has_entry(MorphTag::VERB)
                                     || n2.has_entry(MorphTag::PREP)
-                                    || n2.has_entry(MorphTag::CONJ)
+                                    || (n2.has_entry(MorphTag::CONJ)
+                                        && !(n2.lower == "and"
+                                            && tokens.get(i + 3).is_some_and(|n3| {
+                                                n3.has_entry(MorphTag::NOUN)
+                                                    && !n3.has_entry(
+                                                        MorphTag::VERB | MorphTag::BASE_FORM,
+                                                    )
+                                            })
+                                            && tokens
+                                                .get(i + 4)
+                                                .is_some_and(|n4| n4.has_entry(MorphTag::NOUN))))
                                     || n2.has_entry(MorphTag::MODAL)))
                     })
                     && let Some(lid) = next.lemma_matching(MorphTag::NOUN | MorphTag::PLURAL)
@@ -2516,6 +3079,7 @@ impl Linter for ConfusableLinter {
                             | "may"
                             | "might"
                             | "to"
+                            | "please"
                     )
                     && let Some(next) = tokens.get(i + 1)
                     && next.is_word()
@@ -2598,6 +3162,7 @@ impl Linter for ConfusableLinter {
                                     | "complete"
                                     | "delete"
                                     | "install"
+                                    | "prepare"
                             )
                             && tokens.get(i + 2).is_none_or(|n2| {
                                 !n2.is_word()
@@ -2645,6 +3210,1026 @@ impl Linter for ConfusableLinter {
                         Kind::Grammar,
                         format!("Use singular “{fix}” to match “{}”.", tokens[i - 1].text),
                         vec![match_case(&verb.text, fix)],
+                    ));
+                }
+
+                // 22. Object pronoun case after unambiguous prepositions/transitive verbs
+                //     ("help they to" -> "them", "with he" -> "him", "for they" -> "them").
+                if matches!(w, "they" | "he" | "she" | "we")
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "help"
+                            | "helps"
+                            | "helped"
+                            | "helping"
+                            | "give"
+                            | "gives"
+                            | "gave"
+                            | "tell"
+                            | "tells"
+                            | "told"
+                            | "ask"
+                            | "asks"
+                            | "asked"
+                            | "teach"
+                            | "teaches"
+                            | "taught"
+                            | "allow"
+                            | "allows"
+                            | "allowed"
+                            | "encourage"
+                            | "encourages"
+                            | "encouraged"
+                            | "with"
+                            | "for"
+                            | "from"
+                            | "between"
+                            | "among"
+                            | "against"
+                            | "without"
+                            | "about"
+                    )
+                    && tokens.get(i + 1).is_none_or(|n| {
+                        !n.is_word()
+                            || n.lower == "to"
+                            || (n.has_entry(MorphTag::PREP) && n.lower != "like")
+                            || matches!(
+                                n.lower.as_str(),
+                                "and" | "or" | "in" | "on" | "at" | "with" | "for" | "from"
+                            )
+                    })
+                {
+                    let obj = match w {
+                        "they" => "them",
+                        "he" => "him",
+                        "she" => "her",
+                        "we" => "us",
+                        _ => unreachable!(),
+                    };
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.pronoun-case",
+                        Kind::Grammar,
+                        format!("Use the object pronoun “{obj}” here."),
+                        vec![match_case(&tok.text, obj)],
+                    ));
+                }
+
+                // 23. High-precision English confusables & fixed expressions:
+                //     "have/has/had mad <det>" -> "made", "I'm don with" -> "done",
+                //     "points of views" -> "points of view", "use to <VB>" -> "used to",
+                //     "is/are/was/were suppose to" -> "supposed to", "some one" -> "someone",
+                //     "to her the/a/my/your/our/their" -> "hear".
+                if w == "mad"
+                    && i > 0
+                    && matches!(tokens[i - 1].lower.as_str(), "have" | "has" | "had")
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        matches!(
+                            n.lower.as_str(),
+                            "a" | "an"
+                                | "the"
+                                | "some"
+                                | "many"
+                                | "this"
+                                | "that"
+                                | "it"
+                                | "me"
+                                | "us"
+                                | "them"
+                        )
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean the past participle “made”?",
+                        vec![match_case(&tok.text, "made")],
+                    ));
+                }
+                if w == "don"
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "i'm"
+                            | "am"
+                            | "is"
+                            | "are"
+                            | "was"
+                            | "were"
+                            | "be"
+                            | "been"
+                            | "have"
+                            | "has"
+                            | "had"
+                    )
+                    && tokens.get(i + 1).is_none_or(|n| {
+                        !n.is_word() || matches!(n.lower.as_str(), "with" | "by" | "for" | "in")
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “done”?",
+                        vec![match_case(&tok.text, "done")],
+                    ));
+                }
+                if w == "her"
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "to" | "can"
+                            | "could"
+                            | "will"
+                            | "would"
+                            | "didn't"
+                            | "don't"
+                            | "doesn't"
+                            | "cannot"
+                            | "can't"
+                    )
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        matches!(
+                            n.lower.as_str(),
+                            "the" | "a" | "an" | "that" | "this" | "what" | "about" | "from"
+                        )
+                    })
+                    && (tokens[i - 1].lower != "to"
+                        || (i >= 2
+                            && matches!(
+                                tokens[i - 2].lower.as_str(),
+                                "like"
+                                    | "want"
+                                    | "wants"
+                                    | "wanted"
+                                    | "need"
+                                    | "needs"
+                                    | "needed"
+                                    | "able"
+                                    | "unable"
+                                    | "hard"
+                                    | "easy"
+                                    | "difficult"
+                                    | "happy"
+                                    | "glad"
+                                    | "sorry"
+                                    | "wait"
+                            )))
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean the verb “hear”?",
+                        vec![match_case(&tok.text, "hear")],
+                    ));
+                }
+                if w == "points"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "of")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "views")
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 2].range.end,
+                        "en.idiom",
+                        Kind::Grammar,
+                        "The plural of “point of view” is “points of view”.",
+                        vec![match_case(&tok.text, "points of view")],
+                    ));
+                }
+                if w == "suppose"
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "am" | "is" | "are" | "was" | "were" | "be" | "been" | "not"
+                    )
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "to")
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.verb-form",
+                        Kind::Grammar,
+                        "Use “supposed to”.",
+                        vec![match_case(&tok.text, "supposed")],
+                    ));
+                }
+                if w == "use"
+                    && i > 0
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "i" | "you" | "he" | "she" | "we" | "they"
+                    )
+                    // Require clause-start or non-relative conjunction before the subject pronoun
+                    // so contact relatives ("The method we use to solve...") and modal questions
+                    // ("Which tool can we use to test?") are never flagged.
+                    && (i == 1
+                        || !tokens[i - 2].is_word()
+                        || matches!(
+                            tokens[i - 2].lower.as_str(),
+                            "and" | "but" | "so" | "because" | "when" | "while" | "if"
+                                | "although" | "though" | "since" | "before" | "after"
+                        ))
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "to")
+                    && tokens.get(i + 2).is_some_and(|n| {
+                        n.is_word() && n.has_entry(MorphTag::VERB | MorphTag::BASE_FORM)
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.verb-form",
+                        Kind::Grammar,
+                        "Use “used to” for past habits.",
+                        vec![match_case(&tok.text, "used")],
+                    ));
+                }
+                if w == "some"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "one")
+                    && (tokens.get(i + 2).is_some_and(|n| {
+                        n.is_word()
+                            && (n.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                                || n.has_entry(MorphTag::MODAL)
+                                || n.lower == "who")
+                    }) || (i > 0
+                        && matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "to" | "for" | "with" | "from" | "by" | "about" | "of"
+                        )
+                        && tokens.get(i + 2).is_none_or(|n| !n.is_word())))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Write “someone” as one word.",
+                        vec![match_case(&tok.text, "someone")],
+                    ));
+                }
+                // "did/do/does a mistake" -> "made/make/makes a mistake"
+                if matches!(w, "did" | "do" | "does")
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "a")
+                    && tokens.get(i + 2).is_some_and(|n| {
+                        matches!(n.lower.as_str(), "mistake" | "decision" | "choice")
+                    })
+                {
+                    let fix = match w {
+                        "did" => "made",
+                        "does" => "makes",
+                        _ => "make",
+                    };
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.collocation",
+                        Kind::Grammar,
+                        format!("Use “{fix}” with “{}”.", tokens[i + 2].text),
+                        vec![match_case(&tok.text, fix)],
+                    ));
+                }
+                // "no fly zone" -> "no-fly zone", "There fore" -> "Therefore", "each others" -> "each other's"
+                if w == "no"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "fly")
+                    && tokens
+                        .get(i + 2)
+                        .is_some_and(|n| matches!(n.lower.as_str(), "zone" | "zones" | "list"))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Hyphenate “no-fly”.",
+                        vec![match_case(&tok.text, "no-fly")],
+                    ));
+                }
+                if w == "there" && tokens.get(i + 1).is_some_and(|n| n.lower == "fore") {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Write “therefore” as one word.",
+                        vec![match_case(&tok.text, "therefore")],
+                    ));
+                }
+                if w == "each" && tokens.get(i + 1).is_some_and(|n| n.lower == "others") {
+                    out.push(Finding::new(
+                        tokens[i + 1].range.clone(),
+                        "en.possessive",
+                        Kind::Grammar,
+                        "Use the possessive “each other's”.",
+                        vec![match_case(&tokens[i + 1].text, "other's")],
+                    ));
+                }
+                if w == "all"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "and")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "all")
+                    && is_clause_start(tokens, i)
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 2].range.end,
+                        "en.idiom",
+                        Kind::Grammar,
+                        "The idiom is “all in all”.",
+                        vec![match_case(&tok.text, "all in all")],
+                    ));
+                }
+                if w == "force" && tokens.get(i + 1).is_some_and(|n| n.lower == "feed") {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Hyphenate “force-feed”.",
+                        vec![match_case(&tok.text, "force-feed")],
+                    ));
+                }
+
+                // 25. Passive `be`/`been`/`is`/`are`/`was`/`were` + irregular past-only VBD
+                //     ("will be took" -> "taken", "was wrote" -> "written", "were gave" -> "given").
+                if matches!(w, "be" | "been" | "is" | "are" | "was" | "were")
+                    && !closes_relative_clause(tokens, i)
+                    && let Some(next) = tokens.get(i + 1)
+                    && next.is_word()
+                    && !next.is_capitalized
+                {
+                    let pp_fix = match next.lower.as_str() {
+                        "took" => Some("taken"),
+                        "wrote" => Some("written"),
+                        "gave" => Some("given"),
+                        "broke" => Some("broken"),
+                        "chose" => Some("chosen"),
+                        "drove" => Some("driven"),
+                        "ate" => Some("eaten"),
+                        "forgot" => Some("forgotten"),
+                        "froze" => Some("frozen"),
+                        "knew" => Some("known"),
+                        "spoke" => Some("spoken"),
+                        "stole" => Some("stolen"),
+                        "threw" => Some("thrown"),
+                        "wore" => Some("worn"),
+                        "shook" => Some("shaken"),
+                        "forbade" => Some("forbidden"),
+                        "forgave" => Some("forgiven"),
+                        "hid" => Some("hidden"),
+                        _ => None,
+                    };
+                    if let Some(fix) = pp_fix {
+                        out.push(Finding::new(
+                            next.range.clone(),
+                            "en.passive-participle",
+                            Kind::Grammar,
+                            format!("Use the past participle “{fix}” after “{}”.", tok.text),
+                            vec![match_case(&next.text, fix)],
+                        ));
+                    }
+                }
+
+                // 26. Infinitive `to` + unambiguous irregular past-only VBD followed by an object
+                //     pronoun/determiner/adv/punct ("to sent them" -> "send", "to wrote a" -> "write").
+                //     Guard stranded prepositional `to` in contact/relative clauses
+                //     ("The person I spoke to told me", "The agency we applied to sent us a letter").
+                let stranded_rel_to = i >= 2
+                    && tokens[i - 1].is_word()
+                    && (closes_relative_clause(tokens, i - 1)
+                        || matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "spoke"
+                                | "talked"
+                                | "applied"
+                                | "wrote"
+                                | "listened"
+                                | "belonged"
+                                | "referred"
+                                | "replied"
+                                | "responded"
+                                | "went"
+                                | "came"
+                                | "led"
+                                | "pointed"
+                                | "turned"
+                                | "moved"
+                                | "returned"
+                                | "agreed"
+                                | "objected"
+                                | "contributed"
+                                | "subscribed"
+                                | "committed"
+                                | "dedicated"
+                                | "devoted"
+                                | "exposed"
+                                | "related"
+                                | "compared"
+                                | "connected"
+                                | "attached"
+                                | "linked"
+                                | "added"
+                                | "sent"
+                                | "gave"
+                                | "handed"
+                                | "showed"
+                                | "explained"
+                                | "introduced"
+                                | "married"
+                                | "engaged"
+                        ));
+                if w == "to"
+                    && !stranded_rel_to
+                    && let Some(next) = tokens.get(i + 1)
+                    && next.is_word()
+                    && !next.is_capitalized
+                    && tokens.get(i + 2).is_some_and(|n2| {
+                        !n2.is_word()
+                            || matches!(
+                                n2.lower.as_str(),
+                                "me" | "him"
+                                    | "her"
+                                    | "us"
+                                    | "them"
+                                    | "it"
+                                    | "you"
+                                    | "a"
+                                    | "an"
+                                    | "the"
+                                    | "this"
+                                    | "that"
+                                    | "these"
+                                    | "those"
+                                    | "my"
+                                    | "our"
+                                    | "their"
+                                    | "his"
+                                    | "your"
+                                    | "some"
+                                    | "more"
+                                    | "about"
+                                    | "with"
+                                    | "in"
+                                    | "on"
+                                    | "out"
+                                    | "up"
+                                    | "down"
+                                    | "back"
+                                    | "away"
+                                    | "over"
+                            )
+                    })
+                {
+                    let inf_fix = match next.lower.as_str() {
+                        "sent" => Some("send"),
+                        "wrote" => Some("write"),
+                        "took" => Some("take"),
+                        "gave" => Some("give"),
+                        "went" => Some("go"),
+                        "came" => Some("come"),
+                        "ate" => Some("eat"),
+                        "spoke" => Some("speak"),
+                        "chose" => Some("choose"),
+                        "drove" => Some("drive"),
+                        "forgot" => Some("forget"),
+                        "knew" => Some("know"),
+                        "stole" => Some("steal"),
+                        "threw" => Some("throw"),
+                        "wore" => Some("wear"),
+                        "bought" => Some("buy"),
+                        "brought" => Some("bring"),
+                        "caught" => Some("catch"),
+                        "taught" => Some("teach"),
+                        "told" => Some("tell"),
+                        _ => None,
+                    };
+                    if let Some(fix) = inf_fix {
+                        out.push(Finding::new(
+                            next.range.clone(),
+                            "en.base-verb",
+                            Kind::Grammar,
+                            format!("Use the base verb “{fix}” after “to”."),
+                            vec![match_case(&next.text, fix)],
+                        ));
+                    }
+                }
+
+                // 28. Comparative + "that" -> "than" before a number or comparative anchor
+                //     ("greater that 10 meters" -> "than", "more that 50%" -> "than").
+                if matches!(
+                    w,
+                    "greater"
+                        | "higher"
+                        | "lower"
+                        | "larger"
+                        | "smaller"
+                        | "older"
+                        | "younger"
+                        | "faster"
+                        | "slower"
+                        | "longer"
+                        | "shorter"
+                        | "bigger"
+                        | "heavier"
+                        | "cheaper"
+                        | "stronger"
+                        | "weaker"
+                        | "wider"
+                        | "deeper"
+                        | "more"
+                        | "less"
+                        | "fewer"
+                        | "better"
+                        | "worse"
+                ) && let Some(that_tok) = tokens.get(i + 1)
+                    && that_tok.lower == "that"
+                    && let Some(after) = tokens.get(i + 2)
+                    && (after
+                        .text
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit())
+                        || matches!(
+                            after.lower.as_str(),
+                            "before" | "expected" | "usual" | "ever"
+                        ))
+                {
+                    out.push(Finding::new(
+                        that_tok.range.clone(),
+                        "en.comparative-than",
+                        Kind::Grammar,
+                        "Use “than” for comparisons.",
+                        vec![match_case(&that_tok.text, "than")],
+                    ));
+                }
+
+                // 30. Inverted existential agreement ("Is there too many people?" -> "Are",
+                //     "Was there many students?" -> "Were").
+                if matches!(w, "is" | "was")
+                    && is_clause_start(tokens, i)
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "there")
+                    && tokens.get(i + 2).is_some_and(|n2| {
+                        matches!(
+                            n2.lower.as_str(),
+                            "many"
+                                | "several"
+                                | "numerous"
+                                | "few"
+                                | "two"
+                                | "three"
+                                | "four"
+                                | "five"
+                                | "six"
+                                | "seven"
+                                | "eight"
+                                | "nine"
+                                | "ten"
+                                | "lots"
+                        ) || (matches!(n2.lower.as_str(), "too" | "so" | "very" | "how")
+                            && tokens
+                                .get(i + 3)
+                                .is_some_and(|n3| matches!(n3.lower.as_str(), "many" | "few")))
+                    })
+                {
+                    let fix = if w == "is" { "are" } else { "were" };
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.existential-agreement",
+                        Kind::Grammar,
+                        format!("Use plural “{fix}” here."),
+                        vec![match_case(&tok.text, fix)],
+                    ));
+                }
+
+                // 31. Indefinite article before strictly uncountable nouns
+                //     ("an advice" -> "advice", "a homework" -> "homework", "an equipment" -> "equipment")
+                //     when NOT modifying a following countable noun ("an information system").
+                if matches!(w, "a" | "an")
+                    && let Some(next) = tokens.get(i + 1)
+                    && next.is_word()
+                    && !next.is_capitalized
+                    && matches!(
+                        next.lower.as_str(),
+                        "homework"
+                            | "equipment"
+                            | "furniture"
+                            | "luggage"
+                            | "baggage"
+                            | "advice"
+                            | "information"
+                            | "software"
+                    )
+                    && tokens.get(i + 2).is_none_or(|n2| {
+                        !n2.is_word()
+                            || (!n2.has_entry(MorphTag::NOUN)
+                                && !n2.has_entry(MorphTag::PROPER_NOUN)
+                                && !n2.has_entry(MorphTag::ADJ))
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.start..next.range.end,
+                        "en.uncountable-article",
+                        Kind::Grammar,
+                        format!(
+                            "“{}” is uncountable and does not take “{}”.",
+                            next.text, tok.text
+                        ),
+                        vec![match_case(&tok.text, &next.text)],
+                    ));
+                }
+
+                // 32. High-precision confusables & phrases ("all the sudden", "as oppose to",
+                //     "far be it for me", "lot's of", "Further more", "use there idea",
+                //     "will effect our", "has bee", "have red a", "ie.", "PHD", "We'Re").
+                if w == "all"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "the")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "sudden")
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 2].range.end,
+                        "en.idiom",
+                        Kind::Grammar,
+                        "The standard phrase is “all of a sudden”.",
+                        vec![match_case(&tok.text, "all of a sudden")],
+                    ));
+                }
+                if w == "as"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "oppose")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "to")
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 2].range.end,
+                        "en.idiom",
+                        Kind::Grammar,
+                        "Use “as opposed to”.",
+                        vec![match_case(&tok.text, "as opposed to")],
+                    ));
+                }
+                if w == "far"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "be")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "it")
+                    && tokens.get(i + 3).is_some_and(|n| n.lower == "for")
+                    && tokens.get(i + 4).is_some_and(|n| n.lower == "me")
+                {
+                    out.push(Finding::new(
+                        tokens[i + 3].range.clone(),
+                        "en.idiom",
+                        Kind::Grammar,
+                        "The idiom is “far be it from me”.",
+                        vec!["from".to_owned()],
+                    ));
+                }
+                if w == "all"
+                    && is_clause_start(tokens, i)
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "though")
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Write “although” as one word.",
+                        vec![match_case(&tok.text, "although")],
+                    ));
+                }
+                if w == "further"
+                    && is_clause_start(tokens, i)
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "more")
+                    && !tokens
+                        .get(i + 2)
+                        .is_some_and(|n2| n2.has_entry(MorphTag::ADJ))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Write “furthermore” as one word.",
+                        vec![match_case(&tok.text, "furthermore")],
+                    ));
+                }
+                if w == "more"
+                    && is_clause_start(tokens, i)
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "over")
+                    && tokens.get(i + 2).is_some_and(|n| n.is_punct(","))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.compound",
+                        Kind::Grammar,
+                        "Write “moreover” as one word.",
+                        vec![match_case(&tok.text, "moreover")],
+                    ));
+                }
+                if matches!(w, "lot's" | "lot’s")
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "of")
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.possessive",
+                        Kind::Grammar,
+                        "Use “lots of” without an apostrophe.",
+                        vec![match_case(&tok.text, "lots")],
+                    ));
+                }
+                if w == "firstly"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "of")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "all")
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 2].range.end,
+                        "en.idiom",
+                        Kind::Grammar,
+                        "Use “first of all”.",
+                        vec![match_case(&tok.text, "first of all")],
+                    ));
+                }
+                if w == "beat"
+                    && is_clause_start(tokens, i)
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "regards")
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “best regards”?",
+                        vec![match_case(&tok.text, "best")],
+                    ));
+                }
+                if w == "out"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "of")
+                    && tokens.get(i + 2).is_some_and(|n| n.lower == "sigh")
+                {
+                    out.push(Finding::new(
+                        tokens[i + 2].range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “out of sight”?",
+                        vec![match_case(&tokens[i + 2].text, "sight")],
+                    ));
+                }
+                if w == "bases"
+                    && i >= 3
+                    && tokens[i - 3].lower == "on"
+                    && tokens[i - 2].lower == "a"
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "daily"
+                            | "weekly"
+                            | "monthly"
+                            | "yearly"
+                            | "regular"
+                            | "permanent"
+                            | "temporary"
+                            | "voluntary"
+                    )
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Use singular “basis” here.",
+                        vec![match_case(&tok.text, "basis")],
+                    ));
+                }
+                if w == "word"
+                    && tokens.get(i + 1).is_some_and(|n| n.lower == "war")
+                    && tokens.get(i + 2).is_some_and(|n| {
+                        matches!(
+                            n.lower.as_str(),
+                            "i" | "ii" | "iii" | "1" | "2" | "one" | "two"
+                        )
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “World War”?",
+                        vec![match_case(&tok.text, "world")],
+                    ));
+                }
+                if w == "word"
+                    && i >= 3
+                    && tokens[i - 1].lower == "the"
+                    && tokens[i - 2].lower == "in"
+                    && tokens.get(i + 1).is_none_or(|n| !n.is_word())
+                    && tokens[..i - 2].iter().rev().take(4).any(|t| {
+                        matches!(
+                            t.lower.as_str(),
+                            "best"
+                                | "worst"
+                                | "biggest"
+                                | "largest"
+                                | "highest"
+                                | "oldest"
+                                | "smallest"
+                                | "fastest"
+                                | "richest"
+                                | "poorest"
+                                | "longest"
+                                | "tallest"
+                                | "greatest"
+                        )
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “world”?",
+                        vec![match_case(&tok.text, "world")],
+                    ));
+                }
+                if w == "bee"
+                    && i > 0
+                    && matches!(tokens[i - 1].lower.as_str(), "have" | "has" | "had")
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        n.is_word()
+                            && (n.has_entry(MorphTag::PAST_PART)
+                                || n.has_entry(MorphTag::PRES_PART)
+                                || n.has_entry(MorphTag::ADV)
+                                || n.has_entry(MorphTag::ADJ))
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “been”?",
+                        vec![match_case(&tok.text, "been")],
+                    ));
+                }
+                if w == "red"
+                    && i > 0
+                    && matches!(tokens[i - 1].lower.as_str(), "have" | "has" | "had")
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        matches!(
+                            n.lower.as_str(),
+                            "a" | "an"
+                                | "the"
+                                | "this"
+                                | "that"
+                                | "my"
+                                | "your"
+                                | "his"
+                                | "her"
+                                | "our"
+                                | "their"
+                                | "some"
+                                | "many"
+                                | "several"
+                        )
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Did you mean “read”?",
+                        vec![match_case(&tok.text, "read")],
+                    ));
+                }
+                if w == "effect"
+                    && i > 0
+                    && !tokens[i - 1].is_capitalized
+                    && !(i >= 2
+                        && matches!(
+                            tokens[i - 2].lower.as_str(),
+                            "a" | "an"
+                                | "the"
+                                | "free"
+                                | "good"
+                                | "ill"
+                                | "iron"
+                                | "strong"
+                                | "weak"
+                        ))
+                    && matches!(
+                        tokens[i - 1].lower.as_str(),
+                        "will"
+                            | "would"
+                            | "can"
+                            | "could"
+                            | "may"
+                            | "might"
+                            | "must"
+                            | "should"
+                            | "shall"
+                            | "does"
+                            | "did"
+                            | "don't"
+                            | "doesn't"
+                            | "didn't"
+                    )
+                    && tokens.get(i + 1).is_some_and(|n| {
+                        matches!(
+                            n.lower.as_str(),
+                            "us" | "them"
+                                | "me"
+                                | "you"
+                                | "him"
+                                | "her"
+                                | "it"
+                                | "people"
+                                | "students"
+                                | "children"
+                                | "society"
+                                | "our"
+                                | "their"
+                                | "my"
+                                | "your"
+                                | "his"
+                                | "its"
+                        )
+                    })
+                {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.confusable",
+                        Kind::Grammar,
+                        "Use the verb “affect” here.",
+                        vec![match_case(&tok.text, "affect")],
+                    ));
+                }
+                if w == "ie"
+                    && tokens.get(i + 1).is_some_and(|n| n.is_punct("."))
+                    && (i == 0 || !tokens[i - 1].is_punct("."))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 1].range.end,
+                        "en.abbreviation",
+                        Kind::Punctuation,
+                        "Write “i.e.” with two periods.",
+                        vec!["i.e.".to_owned()],
+                    ));
+                }
+                if tok.text == "PHD" {
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.casing",
+                        Kind::Capitalization,
+                        "Standard capitalization is “PhD”.",
+                        vec!["PhD".to_owned()],
+                    ));
+                } else if tok.text == "PH"
+                    && tokens.get(i + 1).is_some_and(|n| n.is_punct("."))
+                    && tokens.get(i + 2).is_some_and(|n| n.text == "D")
+                    && tokens.get(i + 3).is_some_and(|n| n.is_punct("."))
+                {
+                    out.push(Finding::new(
+                        tok.range.start..tokens[i + 3].range.end,
+                        "en.casing",
+                        Kind::Capitalization,
+                        "Standard capitalization is “Ph.D.”.",
+                        vec!["Ph.D.".to_owned()],
+                    ));
+                }
+                // Mixed-case contractions ("We'Re" -> "We're", "it'S" -> "it's", "don'T" -> "don't").
+                if let Some((left, right)) = tok.text.split_once(['\'', '’'])
+                    && !left.is_empty()
+                    && !right.is_empty()
+                    && !tok.is_all_caps
+                    && right.chars().next().is_some_and(char::is_uppercase)
+                    && matches!(
+                        w,
+                        "i'm"
+                            | "i've"
+                            | "i'll"
+                            | "i'd"
+                            | "we're"
+                            | "we've"
+                            | "we'll"
+                            | "we'd"
+                            | "you're"
+                            | "you've"
+                            | "you'll"
+                            | "you'd"
+                            | "they're"
+                            | "they've"
+                            | "they'll"
+                            | "they'd"
+                            | "it's"
+                            | "he's"
+                            | "she's"
+                            | "that's"
+                            | "what's"
+                            | "there's"
+                            | "here's"
+                            | "don't"
+                            | "doesn't"
+                            | "didn't"
+                            | "can't"
+                            | "won't"
+                            | "isn't"
+                            | "aren't"
+                            | "wasn't"
+                            | "weren't"
+                            | "hasn't"
+                            | "haven't"
+                            | "hadn't"
+                            | "couldn't"
+                            | "wouldn't"
+                            | "shouldn't"
+                    )
+                {
+                    let apo = if tok.text.contains('’') { "’" } else { "'" };
+                    let fixed = format!("{left}{apo}{}", right.to_lowercase());
+                    out.push(Finding::new(
+                        tok.range.clone(),
+                        "en.casing",
+                        Kind::Capitalization,
+                        "Lowercase the letter after the apostrophe.",
+                        vec![fixed],
                     ));
                 }
             }
