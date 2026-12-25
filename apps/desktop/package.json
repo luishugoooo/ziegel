@@ -16,6 +16,7 @@
     "test": "bun test",
     "check:package": "ELECTRON_RUN_AS_NODE=1 electron scripts/check-package.mjs",
     "setup:tinymist": "bun scripts/setup-tinymist.ts",
+    "setup:proofreader": "bun scripts/setup-proofreader.ts",
     "generate:icons": "bun scripts/generate-icons.ts",
     "package": "bun scripts/package.ts",
     "package:mac": "bun scripts/package.ts --mac",

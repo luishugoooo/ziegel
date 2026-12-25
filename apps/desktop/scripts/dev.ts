@@ -1,6 +1,7 @@
 import { $ } from 'bun';
 
 await $`bun ${import.meta.dir}/setup-tinymist.ts`;
+await $`bun ${import.meta.dir}/setup-proofreader.ts`;
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 

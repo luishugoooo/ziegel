@@ -200,10 +200,12 @@ export const ipcDescriptor = {
     spellcheck: {
       getState: 'ziegel:spellcheck:getState',
       setEnabled: 'ziegel:spellcheck:setEnabled',
+      setStyleEnabled: 'ziegel:spellcheck:setStyleEnabled',
       setLanguages: 'ziegel:spellcheck:setLanguages',
-      setDocumentLanguage: 'ziegel:spellcheck:setDocumentLanguage',
       addWord: 'ziegel:spellcheck:addWord',
       removeWord: 'ziegel:spellcheck:removeWord',
+      check: 'ziegel:spellcheck:check',
+      closeDocument: 'ziegel:spellcheck:closeDocument',
     },
     import: {
       cancelInspection: 'ziegel:import:cancelInspection',

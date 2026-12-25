@@ -538,22 +538,6 @@
   });
 
   let academicWords = $derived(buildAcademicAllowlist(sources));
-  let isActiveTab = $derived(
-    workbench.layout.activeTab?.kind === 'typst' &&
-      workbench.layout.activeTab.filePath === filePath,
-  );
-
-  $effect(() => {
-    const view = editor;
-    if (!view) return;
-    view.dispatch({
-      effects: setWritingContext.of(
-        spellcheck.writingContext('typst', academicWords, (message) =>
-          onNotify?.(message, 'error'),
-        ),
-      ),
-    });
-  });
 
   let sourcesByCitekey = $derived(
     new Map(sources.map((source) => [source.citekey, source])),
@@ -649,12 +633,20 @@
   });
 
   $effect(() => {
-    const projectKey = workbench.project.projectKey;
-    if (!ready || !isActiveTab) return;
-    spellcheck.setDocumentLanguage(
-      documentGraph.language ?? null,
-      projectKey,
-    );
+    const view = editor;
+    if (!view) return;
+    const docId = `typst:${workbench.project.projectKey ?? ''}:${filePath}`;
+    view.dispatch({
+      effects: setWritingContext.of(
+        spellcheck.writingContext(
+          'typst',
+          docId,
+          academicWords,
+          (message) => onNotify?.(message, 'error'),
+          documentGraph.language ?? null,
+        ),
+      ),
+    });
   });
 
   $effect(() => {

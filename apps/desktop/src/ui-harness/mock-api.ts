@@ -193,17 +193,6 @@ function browserTransport(): HarnessTransport {
   };
 }
 
-const suggestions: Record<string, string[]> = {
-  teh: ['the', 'ten', 'tea'],
-  recieve: ['receive', 'relieve'],
-  occured: ['occurred'],
-  seperate: ['separate'],
-  definately: ['definitely'],
-  accomodate: ['accommodate'],
-  speling: ['spelling', 'spilling'],
-  writting: ['writing'],
-};
-
 export async function createZiegelHarness(
   options: InstallHarnessOptions = {},
   transport: HarnessTransport = browserTransport(),
@@ -363,12 +352,6 @@ export async function createZiegelHarness(
         droppedFiles.set(key, file);
         return key;
       },
-    },
-    spellcheck: {
-      ...requests.spellcheck,
-      isWordMisspelled: (word) =>
-        Object.hasOwn(suggestions, word.toLowerCase()),
-      getWordSuggestions: (word) => suggestions[word.toLowerCase()] ?? [],
     },
     toolchains: {
       ...requests.toolchains,

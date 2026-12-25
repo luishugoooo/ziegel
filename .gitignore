@@ -8,4 +8,6 @@ release/
 .DS_Store
 apps/desktop/resources/tinymist/
 apps/desktop/resources/.tinymist-*/
+apps/desktop/resources/proofreader/
+apps/desktop/resources/.proofreader-*/
 apps/desktop/build/icon.svg

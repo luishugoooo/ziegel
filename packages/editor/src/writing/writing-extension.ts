@@ -16,28 +16,39 @@ import {
 } from '@codemirror/view';
 import type { ProseMode } from './prose';
 import {
-  analyzeProse,
-  type SpellcheckBackend,
+  checkProse,
+  type ProofreaderBackend,
   type WritingIssue,
+  type WritingIssueKind,
 } from './spellcheck';
 
 export interface WritingContext {
   mode: ProseMode;
+  docId: string;
+  language?: string | null;
   enabled: boolean;
   revision: number;
   dictionaryWords: ReadonlySet<string>;
   academicWords: ReadonlySet<string>;
   ignoredWords: ReadonlySet<string>;
-  backend?: SpellcheckBackend | null;
+  backend?: ProofreaderBackend | null;
   onAddWord?: (word: string) => void;
   onIgnoreWord?: (word: string) => void;
+}
+
+interface DismissedIssue {
+  kind: WritingIssueKind;
+  rule: string;
+  from: number;
+  to: number;
+  word: string;
 }
 
 interface WritingState {
   context: WritingContext;
   issues: WritingIssue[];
   decorations: DecorationSet;
-  dismissed: ReadonlySet<string>;
+  dismissed: DismissedIssue[];
 }
 
 interface MenuAction {
@@ -49,6 +60,8 @@ interface MenuAction {
 }
 
 interface WritingMenuState {
+  docId: string;
+  language: string | null;
   issue: WritingIssue;
   header?: string;
   actions: MenuAction[];
@@ -57,12 +70,19 @@ interface WritingMenuState {
 
 export const setWritingContext = StateEffect.define<WritingContext>();
 const setWritingIssues = StateEffect.define<WritingIssue[]>();
-const dismissWritingIssue = StateEffect.define<string>();
+const dismissWritingIssue = StateEffect.define<DismissedIssue>();
 const setWritingMenu = StateEffect.define<WritingMenuState | null>();
 const moveWritingMenu = StateEffect.define<number>();
 
-const issueKey = (issue: WritingIssue) =>
-  `${issue.kind}:${issue.from}:${issue.to}:${issue.word}`;
+const issueKey = (
+  issue: Pick<DismissedIssue, 'kind' | 'rule' | 'from' | 'to' | 'word'>,
+) => `${issue.kind}:${issue.rule}:${issue.from}:${issue.to}:${issue.word}`;
+
+function decorationClass(issue: WritingIssue): string {
+  if (issue.kind === 'spelling') return 'ziegel-spell-error';
+  if (issue.kind === 'style') return 'ziegel-style-issue';
+  return 'ziegel-writing-issue';
+}
 
 function buildDecorations(issues: readonly WritingIssue[]): DecorationSet {
   if (!issues.length) return Decoration.none;
@@ -71,12 +91,10 @@ function buildDecorations(issues: readonly WritingIssue[]): DecorationSet {
       .filter((issue) => issue.to > issue.from)
       .map((issue) =>
         Decoration.mark({
-          class:
-            issue.kind === 'spelling'
-              ? 'ziegel-spell-error'
-              : 'ziegel-writing-issue',
+          class: decorationClass(issue),
           attributes: {
             'data-writing-issue': issue.kind,
+            'data-writing-rule': issue.rule,
             title: issue.message,
           },
         }).range(issue.from, issue.to),
@@ -113,6 +131,13 @@ function replaceAction(
   };
 }
 
+function suggestionLabel(issue: WritingIssue, replacement: string): string {
+  if (replacement === '') return 'Delete';
+  if (issue.kind === 'spelling') return replacement;
+  if (/^\s|\s$/.test(replacement)) return `Replace with “${replacement}”`;
+  return replacement;
+}
+
 function buildMenu(
   state: EditorState,
   context: WritingContext,
@@ -120,20 +145,23 @@ function buildMenu(
 ): WritingMenuState {
   const actions: MenuAction[] = [];
   const canEdit = !state.readOnly;
+  const suggestions = issue.suggestions
+    .filter((s) => s !== issue.word)
+    .slice(0, 5);
+  const docId = context.docId;
+  const language = context.language ?? null;
 
   if (issue.kind === 'spelling') {
     if (canEdit) {
-      const normalized = issue.word.normalize('NFC').replace(/’/g, "'");
-      const suggestions = (
-        context.backend?.getWordSuggestions(normalized) ?? []
-      )
-        .map((s) => s.trim())
-        .filter((s) => s && s !== issue.word)
-        .slice(0, 5);
-
       if (suggestions.length) {
         for (const suggestion of suggestions) {
-          actions.push(replaceAction(issue, suggestion, suggestion));
+          actions.push(
+            replaceAction(
+              issue,
+              suggestionLabel(issue, suggestion),
+              suggestion,
+            ),
+          );
         }
       } else {
         actions.push({
@@ -169,6 +197,8 @@ function buildMenu(
       });
     }
     return {
+      docId,
+      language,
       issue,
       actions,
       selected: Math.max(
@@ -178,27 +208,44 @@ function buildMenu(
     };
   }
 
-  if (canEdit && issue.replacement !== undefined) {
-    actions.push(
-      replaceAction(
-        issue,
-        `Replace with “${issue.replacement}”`,
-        issue.replacement,
-      ),
-    );
+  if (canEdit) {
+    for (const suggestion of suggestions) {
+      actions.push(
+        replaceAction(issue, suggestionLabel(issue, suggestion), suggestion),
+      );
+    }
   }
-  const key = issueKey(issue);
+  const dismissedEntry: DismissedIssue = {
+    kind: issue.kind,
+    rule: issue.rule,
+    from: issue.from,
+    to: issue.to,
+    word: issue.word,
+  };
   actions.push({
     label: 'Ignore',
     separatorBefore: actions.length > 0,
     run: (view) => {
       view.dispatch({
-        effects: [dismissWritingIssue.of(key), setWritingMenu.of(null)],
+        effects: [
+          dismissWritingIssue.of(dismissedEntry),
+          setWritingMenu.of(null),
+        ],
       });
       view.focus();
     },
   });
-  return { issue, header: 'Repeated word', actions, selected: 0 };
+  return {
+    docId,
+    language,
+    issue,
+    header: issue.message,
+    actions,
+    selected: Math.max(
+      actions.findIndex((a) => !a.disabled),
+      0,
+    ),
+  };
 }
 
 function nextSelectable(
@@ -262,11 +309,7 @@ function renderMenuTooltip(menu: WritingMenuState): Tooltip {
               });
             }
           });
-          btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            action.run(view);
-          });
+          btn.addEventListener('click', () => action.run(view));
           dom.append(btn);
         });
       };
@@ -289,15 +332,29 @@ const writingMenuField = StateField.define<WritingMenuState | null>({
     if (tr.docChanged) return null;
     let next = value;
     for (const effect of tr.effects) {
-      if (effect.is(setWritingContext) || effect.is(setWritingIssues)) {
-        next = null;
-      } else if (effect.is(setWritingMenu)) {
+      if (effect.is(setWritingMenu)) {
         next = effect.value;
-      } else if (effect.is(moveWritingMenu) && next) {
+      } else if (effect.is(moveWritingMenu) && next?.actions.length) {
         next = {
           ...next,
           selected: nextSelectable(next.actions, next.selected, effect.value),
         };
+      } else if (effect.is(setWritingContext)) {
+        if (
+          next &&
+          (!effect.value.enabled ||
+            effect.value.docId !== next.docId ||
+            (effect.value.language ?? null) !== next.language)
+        ) {
+          next = null;
+        }
+      } else if (effect.is(setWritingIssues)) {
+        if (next) {
+          const activeKey = issueKey(next.issue);
+          if (!effect.value.some((item) => issueKey(item) === activeKey)) {
+            next = null;
+          }
+        }
       }
     }
     return next;
@@ -313,6 +370,8 @@ export function writingExtensions(mode: ProseMode) {
     create: () => ({
       context: {
         mode,
+        docId: '',
+        language: null,
         enabled: false,
         revision: 0,
         dictionaryWords: new Set(),
@@ -321,18 +380,20 @@ export function writingExtensions(mode: ProseMode) {
       },
       issues: [],
       decorations: Decoration.none,
-      dismissed: new Set(),
+      dismissed: [],
     }),
     update(value, tr) {
       let { context, issues, decorations, dismissed } = value;
       let rebuild = false;
 
       if (tr.docChanged) {
-        if (issues.length) {
-          const changed: Array<[number, number]> = [];
+        const changed: Array<[number, number]> = [];
+        if (issues.length || dismissed.length) {
           tr.changes.iterChangedRanges((fromA, toA) => {
             changed.push([fromA, toA]);
           });
+        }
+        if (issues.length) {
           let dropped = false;
           issues = issues
             .filter((issue) => {
@@ -351,27 +412,57 @@ export function writingExtensions(mode: ProseMode) {
           if (dropped) rebuild = true;
           else decorations = decorations.map(tr.changes);
         }
-        if (dismissed.size) dismissed = new Set();
+        if (dismissed.length) {
+          dismissed = dismissed
+            .filter(
+              (entry) =>
+                !changed.some(
+                  ([fromA, toA]) => fromA <= entry.to && toA >= entry.from,
+                ),
+            )
+            .map((entry) => ({
+              ...entry,
+              from: tr.changes.mapPos(entry.from, 1),
+              to: tr.changes.mapPos(entry.to, -1),
+            }))
+            .filter((entry) => entry.to > entry.from);
+        }
       }
 
       for (const effect of tr.effects) {
         if (effect.is(setWritingContext)) {
+          const prevDocId = context.docId;
+          const prevLanguage = context.language ?? null;
           context = effect.value;
-          if (!context.enabled) {
+          const nextLanguage = context.language ?? null;
+          if (
+            !context.enabled ||
+            context.docId !== prevDocId ||
+            nextLanguage !== prevLanguage
+          ) {
             issues = [];
             decorations = Decoration.none;
+            if (!context.enabled || context.docId !== prevDocId) {
+              dismissed = [];
+            }
             rebuild = false;
           }
         } else if (effect.is(setWritingIssues)) {
-          issues = dismissed.size
-            ? effect.value.filter((item) => !dismissed.has(issueKey(item)))
-            : effect.value;
+          if (dismissed.length) {
+            const dismissedKeys = new Set(dismissed.map(issueKey));
+            issues = effect.value.filter(
+              (item) => !dismissedKeys.has(issueKey(item)),
+            );
+          } else {
+            issues = effect.value;
+          }
           rebuild = true;
         } else if (effect.is(dismissWritingIssue)) {
-          const next = new Set(dismissed);
-          next.add(effect.value);
-          dismissed = next;
-          issues = issues.filter((item) => issueKey(item) !== effect.value);
+          const key = issueKey(effect.value);
+          if (!dismissed.some((entry) => issueKey(entry) === key)) {
+            dismissed = [...dismissed, effect.value];
+          }
+          issues = issues.filter((item) => issueKey(item) !== key);
           rebuild = true;
         }
       }
@@ -397,12 +488,18 @@ export function writingExtensions(mode: ProseMode) {
   const plugin = ViewPlugin.fromClass(
     class {
       private timer: ReturnType<typeof setTimeout> | undefined;
-      private cache = new Map<string, boolean>();
-      private cacheRevision = -1;
       private editingWord: { from: number; to: number } | null = null;
+      private requestSeq = 0;
+      private inFlight = false;
+      private needsRerun = false;
+      private activeDocId = '';
+      private lastBackend: ProofreaderBackend | null = null;
       private destroyed = false;
 
       constructor(private readonly view: EditorView) {
+        const { context } = view.state.field(stateField);
+        this.activeDocId = context.docId;
+        this.lastBackend = context.backend ?? null;
         this.schedule(40);
       }
 
@@ -411,18 +508,25 @@ export function writingExtensions(mode: ProseMode) {
         const curr = update.state.field(stateField);
 
         if (prev.context !== curr.context) {
-          if (curr.context.revision !== this.cacheRevision) {
-            this.cache.clear();
-            this.cacheRevision = curr.context.revision;
+          if (prev.context.docId && prev.context.docId !== curr.context.docId) {
+            void prev.context.backend?.closeDocument?.(prev.context.docId);
           }
-          if (!curr.context.enabled) clearTimeout(this.timer);
-          else this.schedule(25);
+          this.activeDocId = curr.context.docId;
+          this.lastBackend = curr.context.backend ?? null;
+          this.requestSeq += 1;
+          if (!curr.context.enabled) {
+            clearTimeout(this.timer);
+            this.needsRerun = false;
+          } else {
+            this.schedule(25);
+          }
           return;
         }
 
         if (!curr.context.enabled) return;
 
         if (update.docChanged) {
+          this.requestSeq += 1;
           const head = update.state.selection.main.head;
           const line = update.state.doc.lineAt(head);
           const rel = head - line.from;
@@ -434,7 +538,7 @@ export function writingExtensions(mode: ProseMode) {
             before || after
               ? { from: head - before.length, to: head + after.length }
               : null;
-          this.schedule(240);
+          this.schedule(180);
           return;
         }
 
@@ -460,20 +564,27 @@ export function writingExtensions(mode: ProseMode) {
 
       private schedule(delayMs: number) {
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.run(), delayMs);
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          if (this.inFlight) {
+            this.needsRerun = true;
+            return;
+          }
+          void this.run();
+        }, delayMs);
       }
 
-      private run() {
+      private async run() {
         if (this.destroyed) return;
-        const { context } = this.view.state.field(stateField);
-        if (!context.enabled) return;
+        const snapshotState = this.view.state;
+        const { context } = snapshotState.field(stateField);
+        if (!context.enabled || !context.backend) return;
 
-        if (context.revision !== this.cacheRevision) {
-          this.cache.clear();
-          this.cacheRevision = context.revision;
-        }
-
-        const selection = this.view.state.selection.main;
+        this.inFlight = true;
+        this.needsRerun = false;
+        const seq = ++this.requestSeq;
+        const doc = snapshotState.doc;
+        const selection = snapshotState.selection.main;
         const activeWordCursor =
           selection.empty &&
           this.editingWord &&
@@ -481,22 +592,53 @@ export function writingExtensions(mode: ProseMode) {
           selection.head <= this.editingWord.to
             ? selection.head
             : null;
+        const snapshotLanguage = context.language ?? null;
 
-        const issues = analyzeProse(this.view.state.doc.toString(), {
-          mode: context.mode,
-          spellcheck: context.backend,
-          dictionaryWords: context.dictionaryWords,
-          academicWords: context.academicWords,
-          ignoredWords: context.ignoredWords,
-          activeWordCursor,
-          cache: this.cache,
-        });
-        this.view.dispatch({ effects: setWritingIssues.of(issues) });
+        try {
+          const issues = await checkProse(doc.toString(), {
+            docId: context.docId,
+            mode: context.mode,
+            backend: context.backend,
+            dictionaryWords: context.dictionaryWords,
+            academicWords: context.academicWords,
+            ignoredWords: context.ignoredWords,
+            activeWordCursor,
+            language: snapshotLanguage,
+          });
+          if (this.destroyed || seq !== this.requestSeq) return;
+          const latest = this.view.state;
+          const latestContext = latest.field(stateField).context;
+          if (
+            latest.doc !== doc ||
+            !latestContext.enabled ||
+            latestContext.revision !== context.revision ||
+            latestContext.docId !== context.docId ||
+            (latestContext.language ?? null) !== snapshotLanguage
+          ) {
+            return;
+          }
+          this.view.dispatch({ effects: setWritingIssues.of(issues) });
+        } catch (error) {
+          if (!this.destroyed) {
+            console.warn('Ziegel proofreader:', error);
+          }
+        } finally {
+          this.inFlight = false;
+          if (!this.destroyed && this.needsRerun && !this.timer) {
+            this.needsRerun = false;
+            this.schedule(25);
+          }
+        }
       }
 
       destroy() {
         this.destroyed = true;
+        this.requestSeq += 1;
+        this.needsRerun = false;
         clearTimeout(this.timer);
+        if (this.activeDocId) {
+          void this.lastBackend?.closeDocument?.(this.activeDocId);
+        }
       }
     },
   );

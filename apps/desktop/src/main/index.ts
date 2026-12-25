@@ -284,6 +284,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
     },
   });
   mainWindow = window;
@@ -575,9 +576,14 @@ if (!app.requestSingleInstanceLock()) {
           deepLinks.dispatch({ kind: 'source', ...source }),
         onError: (error) => console.warn('Ziegel connector:', error.message),
       });
+      try {
+        session.defaultSession.setSpellCheckerEnabled(false);
+      } catch {
+        // Native Chromium spellcheck is permanently disabled in favor of Ziegel Proofreader.
+      }
       const spellcheck = new SpellcheckService({
-        session: session.defaultSession,
         settings,
+        bundle,
         defaultLocale: app.getLocale(),
         onUpdated: (state) =>
           mainWindow?.webContents.send(SPELLCHECK_UPDATED, state),

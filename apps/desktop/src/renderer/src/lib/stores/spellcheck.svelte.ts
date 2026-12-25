@@ -1,13 +1,17 @@
-import type { ProseMode, WritingContext } from '@ziegel/editor/writing';
+import type {
+  ProofreaderBackend,
+  ProseMode,
+  WritingContext,
+} from '@ziegel/editor/writing';
 import type { SpellcheckState } from '../../../../shared/ipc';
 
 const DEFAULT_STATE: SpellcheckState = {
   version: -1,
   enabled: true,
+  styleEnabled: false,
   languages: [],
   activeLanguages: [],
   availableLanguages: [],
-  usesSystemLanguages: false,
   words: [],
 };
 
@@ -15,10 +19,23 @@ class SpellcheckStore {
   state = $state.raw<SpellcheckState>(DEFAULT_STATE);
   ignoredWords = $state.raw<string[]>([]);
   revision = $state(0);
-  private lastDocumentIntent: string | null = null;
+  private readonly backend: ProofreaderBackend = {
+    check: async (request) => {
+      const api = window.ziegel?.spellcheck;
+      if (!api) return [];
+      return api.check(request);
+    },
+    closeDocument: (docId) => {
+      void window.ziegel?.spellcheck.closeDocument(docId).catch(() => {});
+    },
+  };
 
   get enabled() {
     return this.state.enabled;
+  }
+
+  get styleEnabled() {
+    return this.state.styleEnabled;
   }
 
   get languages() {
@@ -33,16 +50,12 @@ class SpellcheckStore {
     return this.state.availableLanguages;
   }
 
-  get usesSystemLanguages() {
-    return this.state.usesSystemLanguages;
-  }
-
   get words() {
     return this.state.words;
   }
 
   private apply(next: SpellcheckState) {
-    if (next.version < this.state.version) return;
+    if (next.version <= this.state.version) return;
     this.state = next;
     this.revision += 1;
   }
@@ -71,22 +84,14 @@ class SpellcheckStore {
     if (api) this.apply(await api.setEnabled(enabled));
   }
 
+  async setStyleEnabled(enabled: boolean) {
+    const api = window.ziegel?.spellcheck;
+    if (api) this.apply(await api.setStyleEnabled(enabled));
+  }
+
   async setLanguages(languages: string[]) {
     const api = window.ziegel?.spellcheck;
     if (api) this.apply(await api.setLanguages(languages));
-  }
-
-  setDocumentLanguage(language: string | null, projectKey?: string | null) {
-    const normalized = language?.trim() || null;
-    const intent = `${projectKey ?? ''}:${normalized ?? ''}`;
-    if (this.state.usesSystemLanguages || intent === this.lastDocumentIntent) {
-      return;
-    }
-    this.lastDocumentIntent = intent;
-    void window.ziegel?.spellcheck
-      .setDocumentLanguage(normalized)
-      .then((next) => this.apply(next))
-      .catch(console.warn);
   }
 
   async addWord(word: string) {
@@ -110,11 +115,15 @@ class SpellcheckStore {
 
   writingContext(
     mode: ProseMode,
+    docId: string,
     academicWords: ReadonlySet<string>,
     onError?: (message: string) => void,
+    language?: string | null,
   ): WritingContext {
     return {
       mode,
+      docId,
+      language: language?.trim() || null,
       enabled: this.enabled,
       revision: this.revision,
       dictionaryWords: new Set(
@@ -124,7 +133,7 @@ class SpellcheckStore {
       ignoredWords: new Set(
         this.ignoredWords.map((word) => word.normalize('NFC').toLowerCase()),
       ),
-      backend: window.ziegel?.spellcheck ?? null,
+      backend: window.ziegel?.spellcheck ? this.backend : null,
       onAddWord: (word) => {
         void this.addWord(word).catch((error: unknown) => {
           const message =

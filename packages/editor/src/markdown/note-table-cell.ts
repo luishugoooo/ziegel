@@ -40,7 +40,7 @@ export function mountTableCell(
       EditorView.contentAttributes.of({
         'aria-label': label,
         class: 'note-table-cell-input',
-        spellcheck: 'true',
+        spellcheck: 'false',
       }),
       keymap.of([
         { key: 'Mod-a', run: selectAll },

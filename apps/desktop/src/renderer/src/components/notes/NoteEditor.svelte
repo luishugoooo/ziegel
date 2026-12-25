@@ -534,9 +534,10 @@
   $effect(() => {
     const view = editor;
     if (!view) return;
+    const docId = `note:${workbench.project.projectKey ?? ''}:${notePath}`;
     view.dispatch({
       effects: setWritingContext.of(
-        spellcheck.writingContext('markdown', academicWords, (message) =>
+        spellcheck.writingContext('markdown', docId, academicWords, (message) =>
           onNotify?.(message, 'error'),
         ),
       ),

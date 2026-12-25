@@ -421,11 +421,13 @@ export interface AppHandlerDependencies {
   spellcheck: Pick<
     SpellcheckService,
     | 'addWord'
+    | 'check'
+    | 'closeDocument'
     | 'getState'
     | 'removeWord'
-    | 'setDocumentLanguage'
     | 'setEnabled'
     | 'setLanguages'
+    | 'setStyleEnabled'
   >;
   libraryImport: Pick<
     LibraryImportService,
@@ -1211,16 +1213,22 @@ export function createAppHandlers({
     spellcheck: {
       getState: () => spellcheck.getState(),
       setEnabled: (enabled) => spellcheck.setEnabled(enabled === true),
+      setStyleEnabled: (enabled) =>
+        spellcheck.setStyleEnabled(enabled === true),
       setLanguages: (languages) =>
         spellcheck.setLanguages(Array.isArray(languages) ? languages : []),
-      setDocumentLanguage: (language) =>
-        spellcheck.setDocumentLanguage(
-          typeof language === 'string' ? language : null,
-        ),
       addWord: (word) =>
         spellcheck.addWord(typeof word === 'string' ? word : ''),
       removeWord: (word) =>
         spellcheck.removeWord(typeof word === 'string' ? word : ''),
+      check: (request) =>
+        spellcheck.check(
+          request && typeof request === 'object'
+            ? request
+            : { docId: '', text: '', spans: [] },
+        ),
+      closeDocument: (docId) =>
+        spellcheck.closeDocument(typeof docId === 'string' ? docId : ''),
     },
     import: {
       cancelInspection: (id) => libraryImport.cancelInspection(id),

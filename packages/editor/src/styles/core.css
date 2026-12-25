@@ -15,7 +15,7 @@
   outline-offset: 2px;
 }
 
-/* Writing checks (spelling + deterministic prose micro-checks) */
+/* Writing checks (spelling, grammar, mechanics, and opt-in style) */
 .ziegel-spell-error {
   text-decoration: underline wavy
     color-mix(in oklab, var(--destructive) 62%, transparent);
@@ -28,9 +28,15 @@
   text-decoration-skip-ink: none;
   text-underline-offset: 2px;
 }
+.ziegel-style-issue {
+  text-decoration: underline dotted
+    color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
 .ziegel-writing-menu {
   min-width: 184px;
-  max-width: 260px;
+  max-width: 280px;
   padding: 4px;
   border-radius: 6px;
   background: var(--popover);
@@ -38,9 +44,11 @@
   font: 13px / 1.35 var(--font-sans);
 }
 .ziegel-writing-menu-header {
-  padding: 3px 8px 4px;
+  padding: 4px 8px 5px;
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted-foreground);
+  white-space: normal;
 }
 .ziegel-writing-menu-item {
   display: flex;

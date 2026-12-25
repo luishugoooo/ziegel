@@ -516,9 +516,9 @@
               {/if}
             </section>
 
-            <section aria-label="Spellcheck" class="grid gap-2.5 border-t pt-4">
+            <section aria-label="Proofreading" class="grid gap-2.5 border-t pt-4">
               <Checkbox
-                label="Check spelling"
+                label="Check spelling and grammar"
                 disabled={spellcheckBusy}
                 bind:checked={
                   () => spellcheck.enabled,
@@ -527,9 +527,19 @@
                   }
                 }
               />
-              {#if spellcheck.enabled && !spellcheck.usesSystemLanguages}
+              {#if spellcheck.enabled}
+                <Checkbox
+                  label="Style suggestions"
+                  disabled={spellcheckBusy}
+                  bind:checked={
+                    () => spellcheck.styleEnabled,
+                    (value) => {
+                      void updateSpellcheck(() => spellcheck.setStyleEnabled(value));
+                    }
+                  }
+                />
                 <div class="flex items-center justify-between gap-4">
-                  <span>Spellcheck languages</span>
+                  <span>Languages</span>
                   {#if addableLanguageOptions.length > 0}
                     <Select
                       label="Add language…"

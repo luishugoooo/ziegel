@@ -29,6 +29,7 @@
     "format": "biome format --write .",
     "check": "biome check . --error-on-warnings",
     "setup:tinymist": "bun run --cwd apps/desktop setup:tinymist",
+    "setup:proofreader": "bun run --cwd apps/desktop setup:proofreader",
     "package:desktop": "bun run --cwd apps/desktop package",
     "postinstall": "bun run --cwd apps/desktop install-electron"
   },

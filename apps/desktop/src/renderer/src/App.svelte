@@ -376,13 +376,6 @@
       });
     }
   });
-
-  $effect(() => {
-    const projectKey = workbench.project.projectKey;
-    if (activeTab?.kind !== 'typst') {
-      spellcheck.setDocumentLanguage(null, projectKey);
-    }
-  });
   let activeSource = $derived(
     activeTab && 'sourceId' in activeTab
       ? workbench.project.sourcesById.get(activeTab.sourceId)
@@ -436,7 +429,7 @@
     ] : []),
     { label: 'Import from Zotero…', icon: BookDown, action: () => openZoteroImport() },
     { label: 'Join synced project…', icon: Cloud, action: openSyncJoin },
-    { label: spellcheck.enabled ? 'Disable spellcheck' : 'Enable spellcheck', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
+    { label: spellcheck.enabled ? 'Disable proofreading' : 'Enable proofreading', icon: SpellCheck, action: () => void spellcheck.setEnabled(!spellcheck.enabled) },
     { label: 'Toggle theme', icon: Moon, action: () => theme.toggle() },
     { label: 'Settings', icon: Settings, shortcut: formatShortcut(','), action: () => { modals.show('settings'); } },
   ]);

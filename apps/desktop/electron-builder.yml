@@ -31,6 +31,14 @@ extraResources:
       - tinymist.exe
       - LICENSE
       - NOTICE
+  - from: resources/proofreader
+    to: proofreader
+    filter:
+      - ziegel-proofreader
+      - ziegel-proofreader.exe
+      - data/**
+      - notices/**
+      - '!data/sources/**'
 # Each architecture stages its binary in the same resource directory.
 concurrency:
   jobs: 1

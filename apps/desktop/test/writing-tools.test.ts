@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EditorState } from '@codemirror/state';
 import {
-  analyzeProse,
   analyzeTypstFile,
   buildAcademicAllowlist,
+  checkProse,
   computeTypstWordStats,
   countTypstSelectedWords,
   countTypstSelectionWords,
@@ -17,16 +17,16 @@ import {
   formatWordCountLabel,
   formatWordCountTooltip,
   resolveTypstDocumentGraph,
-  type SpellcheckBackend,
   setWritingContext,
   summarizeTypstFileWords,
   writingExtensions,
 } from '@ziegel/editor/writing';
+import type { ProofreaderRunner } from '../src/main/proofreader-client';
 import { SettingsStore } from '../src/main/settings-store';
 import {
+  PROOFREADER_LANGUAGES,
   resolveSpellcheckLanguage,
   SpellcheckService,
-  type SpellcheckSession,
 } from '../src/main/spellcheck-service';
 import { makeSource } from './helpers/fixtures';
 
@@ -38,15 +38,6 @@ afterEach(async () => {
     if (dir) await rm(dir, { recursive: true, force: true });
   }
 });
-
-function createMockBackend(knownWords: string[]): SpellcheckBackend {
-  const dict = new Set(knownWords.map((w) => w.normalize('NFC').toLowerCase()));
-  return {
-    isWordMisspelled: (word) => !dict.has(word.normalize('NFC').toLowerCase()),
-    getWordSuggestions: (word) =>
-      dict.has(word.normalize('NFC').toLowerCase()) ? [] : ['fixed'],
-  };
-}
 
 describe('prose extraction and Typst multi-file word count', () => {
   test('extracts Typst prose via typstLanguage while skipping code, math, raw, comments, refs, and URLs', () => {
@@ -418,79 +409,157 @@ describe('prose extraction and Typst multi-file word count', () => {
   });
 });
 
-describe('spellcheck and repeated-word checks', () => {
-  test('flags typos while respecting academic allowlist, dictionary, compounds, NFD accents, and active cursor', () => {
-    const backend = createMockBackend([
-      'the',
-      'paper',
-      'uses',
-      'self',
-      'attention',
-      'for',
-      'with',
-      'also',
-      'and',
-      'customterm',
-      'café',
-      'résumé',
-    ]);
-    const academicWords = buildAcademicAllowlist([
-      makeSource('src-1', {
-        citekey: 'habermas1981',
-        type: 'book',
-        title: 'Theory of Communicative Action',
-        authors: [
-          { kind: 'person', first: 'Jürgen', last: 'Habermas' },
-          { kind: 'person', first: 'Claude', last: 'Lévi-Strauss' },
-        ],
-        year: '1981',
-        abstract: undefined,
-      }),
-    ]);
-
-    const doc =
-      'Habermas’s paper uses Cafe\u0301 and re\u0301sume\u0301 self-attention and self-atention for PDFs with CodeMirror (cf. Fig. 1, COVID-19). Also writting and customterm and dictterm.';
-    const issues = analyzeProse(doc, {
-      mode: 'markdown',
-      spellcheck: backend,
-      academicWords,
-      dictionaryWords: new Set(['dictterm']),
+describe('proofreader end-to-end integration (Rust sidecar)', () => {
+  test('checks spelling, grammar, repetition, academic allowlist, dictionary, NFD accents, cursor, and style default off', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-proofreader-e2e-'));
+    tempDirs.push(dir);
+    const settings = new SettingsStore(dir);
+    const service = new SpellcheckService({
+      settings,
+      defaultLocale: 'en-US',
     });
 
-    expect(issues.map((i) => i.word)).toEqual(['atention', 'writting']);
-    expect(doc.slice(issues[0].from, issues[0].to)).toBe('atention');
+    try {
+      const initial = await service.initialize();
+      expect(initial.enabled).toBe(true);
+      expect(initial.styleEnabled).toBe(false);
+      expect(initial.activeLanguages).toEqual(['en-US']);
+      expect(initial.availableLanguages).toEqual([...PROOFREADER_LANGUAGES]);
 
-    const suppressed = analyzeProse(doc, {
-      mode: 'markdown',
-      spellcheck: backend,
-      academicWords,
-      dictionaryWords: new Set(['dictterm']),
-      activeWordCursor: doc.indexOf('writting') + 4,
-    });
-    expect(suppressed.map((i) => i.word)).toEqual(['atention']);
-  });
+      await service.addWord('dictterm');
 
-  test('flags repeated complete words across spaces or single line breaks, ignores compounds and paragraph breaks', () => {
-    const doc = [
-      'We saw the the result , and  we we-like that that idea : really ?',
-      'Line wrap the',
-      'the next line.',
-      '',
-      'next',
-      '',
-      'next paragraph.',
-    ].join('\n');
-    const issues = analyzeProse(doc, { mode: 'markdown' });
-    expect(
-      issues.map((i) => ({
-        kind: i.kind,
-        word: i.word,
-        replacement: i.replacement,
-      })),
-    ).toEqual([
-      { kind: 'repeated-word', word: 'the the', replacement: 'the' },
-      { kind: 'repeated-word', word: 'the\nthe', replacement: 'the' },
-    ]);
+      const academicWords = buildAcademicAllowlist([
+        makeSource('src-1', {
+          citekey: 'habermas1981',
+          type: 'book',
+          title: 'Theory of Communicative Action',
+          authors: [
+            { kind: 'person', first: 'Jürgen', last: 'Habermas' },
+            { kind: 'person', first: 'Claude', last: 'Lévi-Strauss' },
+          ],
+          year: '1981',
+          abstract: undefined,
+        }),
+      ]);
+
+      const doc = [
+        'Habermas’s paper uses Cafe\u0301 and re\u0301sume\u0301 self-attention with dictterm.',
+        'She go to school in order to check the the writting.',
+        '`writting in inline code` and $writting + 1$.',
+      ].join('\n');
+
+      const issues = await checkProse(doc, {
+        docId: 'note:test.md',
+        mode: 'markdown',
+        backend: service,
+        academicWords,
+      });
+
+      // Grammar, repetition, and spelling are caught in prose only; code/math are skipped; style is off by default.
+      expect(issues.some((i) => i.kind === 'grammar' && i.word === 'go')).toBe(
+        true,
+      );
+      expect(
+        issues.some(
+          (i) => i.kind === 'repetition' && i.word.toLowerCase() === 'the the',
+        ),
+      ).toBe(true);
+      expect(
+        issues.some(
+          (i) =>
+            i.kind === 'spelling' &&
+            i.word === 'writting' &&
+            i.suggestions.includes('writing'),
+        ),
+      ).toBe(true);
+      expect(issues.some((i) => i.kind === 'style')).toBe(false);
+      expect(
+        issues.some(
+          (i) =>
+            i.word === 'Habermas’s' ||
+            i.word === 'dictterm' ||
+            i.word.includes('inline'),
+        ),
+      ).toBe(false);
+      // Only the prose occurrence of `writting` is flagged, not code or math.
+      expect(issues.filter((i) => i.word === 'writting')).toHaveLength(1);
+
+      // Active cursor suppresses the word currently being edited.
+      const writtingPos = doc.indexOf('writting');
+      const suppressed = await checkProse(doc, {
+        docId: 'note:test.md',
+        mode: 'markdown',
+        backend: service,
+        academicWords,
+        activeWordCursor: writtingPos + 4,
+      });
+      expect(suppressed.some((i) => i.word === 'writting')).toBe(false);
+
+      // Opting in to style surfaces stylistic suggestions.
+      const styleOn = await service.setStyleEnabled(true);
+      expect(styleOn.styleEnabled).toBe(true);
+      const withStyle = await checkProse(doc, {
+        docId: 'note:test.md',
+        mode: 'markdown',
+        backend: service,
+        academicWords,
+      });
+      expect(withStyle.some((i) => i.kind === 'style')).toBe(true);
+
+      // Per-document language override checks German & French independently without mutating global state.
+      const deIssues = await checkProse(
+        'Ich ist hier und das ist ein Beispil.',
+        {
+          docId: 'typst:de.typ',
+          mode: 'typst',
+          backend: service,
+          language: 'de',
+        },
+      );
+      expect(deIssues.some((i) => i.kind === 'grammar')).toBe(true);
+      expect(
+        deIssues.some(
+          (i) => i.kind === 'spelling' && i.suggestions.includes('Beispiel'),
+        ),
+      ).toBe(true);
+
+      const frIssues = await checkProse('Les enfants mange des pommes.', {
+        docId: 'typst:fr.typ',
+        mode: 'typst',
+        backend: service,
+        language: 'fr',
+      });
+      expect(frIssues.some((i) => i.kind === 'grammar')).toBe(true);
+
+      // Concurrent/subsequent English note without explicit language still uses configured en-US.
+      const enAgain = await checkProse('She go to school.', {
+        docId: 'note:en.md',
+        mode: 'markdown',
+        backend: service,
+      });
+      expect(enAgain.some((i) => i.kind === 'grammar' && i.word === 'go')).toBe(
+        true,
+      );
+
+      // Re-enabling after stopping the sidecar restarts cleanly without rejecting new requests.
+      await service.setEnabled(false);
+      await service.setEnabled(true);
+      const afterRestart = await checkProse('She go to school.', {
+        docId: 'note:en.md',
+        mode: 'markdown',
+        backend: service,
+      });
+      expect(
+        afterRestart.some((i) => i.kind === 'grammar' && i.word === 'go'),
+      ).toBe(true);
+
+      await service.closeDocument('note:test.md');
+      await service.closeDocument('typst:de.typ');
+      await service.closeDocument('typst:fr.typ');
+      await service.closeDocument('note:en.md');
+    } finally {
+      service.dispose();
+    }
   });
 
   test('writingExtensions drops touched issues on edits and respects readOnly state', () => {
@@ -502,6 +571,7 @@ describe('spellcheck and repeated-word checks', () => {
     state = state.update({
       effects: setWritingContext.of({
         mode: 'markdown',
+        docId: 'note:readonly.md',
         enabled: true,
         revision: 1,
         dictionaryWords: new Set(),
@@ -514,113 +584,141 @@ describe('spellcheck and repeated-word checks', () => {
 });
 
 describe('SpellcheckService', () => {
-  test('resolves BCP-47 and short language tags', () => {
-    const available = ['de-DE', 'en-GB', 'en-US', 'fr-FR', 'pt-BR'];
-    expect(resolveSpellcheckLanguage('de', available)).toBe('de-DE');
-    expect(resolveSpellcheckLanguage('en-gb', available)).toBe('en-GB');
-    expect(resolveSpellcheckLanguage('en', available)).toBe('en-US');
-    expect(resolveSpellcheckLanguage('pt', available)).toBe('pt-BR');
-    expect(resolveSpellcheckLanguage('xx', available)).toBeUndefined();
+  test('resolves BCP-47 and short language tags against bundled proofreader locales', () => {
+    expect(resolveSpellcheckLanguage('de')).toBe('de-DE');
+    expect(resolveSpellcheckLanguage('en-gb')).toBe('en-GB');
+    expect(resolveSpellcheckLanguage('en')).toBe('en-US');
+    expect(resolveSpellcheckLanguage('fr')).toBe('fr-FR');
+    expect(resolveSpellcheckLanguage('xx')).toBeUndefined();
   });
 
-  test('replaces active language per document, versions snapshots, and surfaces dictionary errors', async () => {
+  test('persists languages, style preference, and personal dictionary without OS fallback', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ziegel-spellcheck-'));
     tempDirs.push(dir);
     const settings = new SettingsStore(dir);
 
-    let enabled = true;
-    let activeLanguages: string[] = [];
-    const words = new Set<string>();
-    const listeners: Array<(_event: unknown, lang: string) => void> = [];
-    let failAdd = false;
-    let pauseDictionaryRead = false;
-    const dictionaryReadStarted = Promise.withResolvers<void>();
-    const releaseDictionaryRead = Promise.withResolvers<void>();
-
-    const mockSession: SpellcheckSession = {
-      availableSpellCheckerLanguages: ['de-DE', 'en-GB', 'en-US', 'fr-FR'],
-      setSpellCheckerEnabled: (next) => {
-        enabled = next;
+    const calls: Array<{
+      docId: string;
+      languages: string[];
+      style: boolean;
+      vocabulary: string[];
+    }> = [];
+    const closedDocs: string[] = [];
+    const mockRunner: ProofreaderRunner = {
+      check: async (input) => {
+        calls.push({
+          docId: input.docId,
+          languages: input.languages,
+          style: input.style,
+          vocabulary: input.vocabulary,
+        });
+        return [];
       },
-      getSpellCheckerLanguages: () => [...activeLanguages],
-      setSpellCheckerLanguages: (langs) => {
-        activeLanguages = [...langs];
+      closeDocument: async (docId) => {
+        closedDocs.push(docId);
       },
-      listWordsInSpellCheckerDictionary: async () => {
-        if (pauseDictionaryRead) {
-          pauseDictionaryRead = false;
-          dictionaryReadStarted.resolve();
-          await releaseDictionaryRead.promise;
-        }
-        return Array.from(words);
-      },
-      addWordToSpellCheckerDictionary: (word) => {
-        if (failAdd) return false;
-        words.add(word);
-        return true;
-      },
-      removeWordFromSpellCheckerDictionary: (word) => words.delete(word),
-      on: (_event, listener) => {
-        listeners.push(listener);
-      },
-      off: (_event, listener) => {
-        const idx = listeners.indexOf(listener);
-        if (idx >= 0) listeners.splice(idx, 1);
-      },
+      dispose() {},
     };
 
-    const emitted: Array<{ version: number; activeLanguages: string[] }> = [];
+    const emitted: Array<{
+      version: number;
+      activeLanguages: string[];
+      styleEnabled: boolean;
+    }> = [];
     const service = new SpellcheckService({
-      session: mockSession,
+      runner: mockRunner,
       settings,
-      platform: 'linux',
       defaultLocale: 'en-US',
       onUpdated: (state) =>
         emitted.push({
           version: state.version,
           activeLanguages: state.activeLanguages,
+          styleEnabled: state.styleEnabled,
         }),
     });
 
     const initial = await service.initialize();
     expect(initial.enabled).toBe(true);
+    expect(initial.styleEnabled).toBe(false);
     expect(initial.activeLanguages).toEqual(['en-US']);
 
-    const afterLangs = await service.setLanguages(['en-GB', 'fr']);
+    const afterLangs = await service.setLanguages(['en-GB', 'fr', 'xx']);
     expect(afterLangs.languages).toEqual(['en-GB', 'fr-FR']);
     expect(afterLangs.activeLanguages).toEqual(['en-GB', 'fr-FR']);
 
-    // Out-of-order dictionary read on earlier call cannot emit stale snapshot after newer one.
-    pauseDictionaryRead = true;
-    const earlier = service.setDocumentLanguage('de');
-    await dictionaryReadStarted.promise;
-    const s2 = await service
-      .setDocumentLanguage('fr')
-      .finally(releaseDictionaryRead.resolve);
-    const s1 = await earlier;
-    expect(s2.version).toBeGreaterThan(s1.version);
-    expect(emitted.at(-1)?.activeLanguages).toEqual(['fr-FR']);
+    // Per-request language override does not mutate activeLanguages.
+    await service.check({
+      docId: 'typst:de.typ',
+      text: 'Hallo Welt.',
+      spans: [[0, 11]],
+      language: 'de',
+    });
+    expect(calls.at(-1)?.languages).toEqual(['de-DE']);
+    expect((await service.getState()).activeLanguages).toEqual([
+      'en-GB',
+      'fr-FR',
+    ]);
 
-    const afterClear = await service.setDocumentLanguage(null);
-    expect(afterClear.activeLanguages).toEqual(['en-GB', 'fr-FR']);
+    // Non-numeric span bounds are rejected rather than coerced to 0.
+    const callsBeforeInvalidSpans = calls.length;
+    await service.check({
+      docId: 'note:bad',
+      text: 'Hello world.',
+      spans: [[null as unknown as number, 5]],
+    });
+    expect(calls.length).toBe(callsBeforeInvalidSpans);
 
     expect((await service.addWord('Ziegel')).words).toEqual(['Ziegel']);
-    expect((await service.removeWord('Ziegel')).words).toEqual([]);
+    await service.check({
+      docId: 'note:1',
+      text: 'Hello world.',
+      spans: [[0, 12]],
+      vocabulary: ['Habermas'],
+    });
+    expect(calls.at(-1)).toEqual({
+      docId: 'note:1',
+      languages: ['en-GB', 'fr-FR'],
+      style: false,
+      vocabulary: ['Ziegel', 'Habermas'],
+    });
 
-    // Dictionary add failure surfaces an error instead of failing silently.
-    failAdd = true;
-    await expect(service.addWord('Unsaveable')).rejects.toThrow(
-      /Could not add/,
-    );
-    failAdd = false;
+    await service.setStyleEnabled(true);
+    await service.check({
+      docId: 'note:1',
+      text: 'Hello world.',
+      spans: [[0, 12]],
+    });
+    expect(calls.at(-1)?.style).toBe(true);
+
+    // Personal dictionary and style setting persist across service instances.
+    const reloaded = new SpellcheckService({
+      runner: mockRunner,
+      settings: new SettingsStore(dir),
+      defaultLocale: 'en-US',
+    });
+    const persisted = await reloaded.initialize();
+    expect(persisted.words).toEqual(['Ziegel']);
+    expect(persisted.styleEnabled).toBe(true);
+    expect(persisted.languages).toEqual(['en-GB', 'fr-FR']);
+    reloaded.dispose();
+
+    expect((await service.removeWord('Ziegel')).words).toEqual([]);
+    await expect(service.addWord('   ')).rejects.toThrow(/invalid word/i);
 
     expect((await service.setEnabled(false)).enabled).toBe(false);
-    expect(enabled).toBe(false);
+    const countBeforeDisabled = calls.length;
+    expect(
+      await service.check({
+        docId: 'note:1',
+        text: 'Hello world.',
+        spans: [[0, 12]],
+      }),
+    ).toEqual([]);
+    expect(calls.length).toBe(countBeforeDisabled);
 
-    const before = emitted.length;
-    for (const listener of listeners) listener({}, 'de-DE');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(emitted.length).toBeGreaterThan(before);
+    await service.closeDocument('note:1');
+    expect(closedDocs).toEqual(['note:1']);
+    expect(emitted.length).toBeGreaterThan(0);
 
     service.dispose();
   });

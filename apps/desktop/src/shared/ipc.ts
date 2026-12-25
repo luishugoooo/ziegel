@@ -311,16 +311,46 @@ export interface AppSettings extends NoscoSettings {
   setupCompleted?: boolean;
   connectorToken?: string;
   spellcheckEnabled?: boolean;
+  spellcheckStyleEnabled?: boolean;
   spellcheckLanguages?: string[];
+  spellcheckWords?: string[];
+}
+
+export type ProofreadKind =
+  | 'spelling'
+  | 'grammar'
+  | 'repetition'
+  | 'capitalization'
+  | 'punctuation'
+  | 'style';
+
+export interface ProofreadDiagnostic {
+  language: string;
+  rule: string;
+  kind: ProofreadKind;
+  message: string;
+  from: number;
+  to: number;
+  word: string;
+  suggestions: string[];
+}
+
+export interface ProofreadRequest {
+  docId: string;
+  text: string;
+  spans: Array<[number, number]>;
+  cursorUtf16?: number | null;
+  vocabulary?: string[];
+  language?: string | null;
 }
 
 export interface SpellcheckState {
   version: number;
   enabled: boolean;
+  styleEnabled: boolean;
   languages: string[];
   activeLanguages: string[];
   availableLanguages: string[];
-  usesSystemLanguages: boolean;
   words: string[];
 }
 
@@ -839,14 +869,14 @@ export interface ZiegelApi {
     getAppInfo(): Promise<AppInfo>;
   };
   spellcheck: {
-    isWordMisspelled(word: string): boolean;
-    getWordSuggestions(word: string): string[];
     getState(): Promise<SpellcheckState>;
     setEnabled(enabled: boolean): Promise<SpellcheckState>;
+    setStyleEnabled(enabled: boolean): Promise<SpellcheckState>;
     setLanguages(languages: string[]): Promise<SpellcheckState>;
-    setDocumentLanguage(language: string | null): Promise<SpellcheckState>;
     addWord(word: string): Promise<SpellcheckState>;
     removeWord(word: string): Promise<SpellcheckState>;
+    check(request: ProofreadRequest): Promise<ProofreadDiagnostic[]>;
+    closeDocument(docId: string): Promise<void>;
   };
   import: {
     cancelInspection(sessionId: string): Promise<void>;
@@ -916,14 +946,10 @@ export interface ZiegelApi {
 
 export type ZiegelRequests = Omit<
   ZiegelApi,
-  'events' | 'files' | 'toolchains' | 'spellcheck'
+  'events' | 'files' | 'toolchains'
 > & {
   files: Omit<ZiegelApi['files'], 'getPath' | 'canStartDrag'>;
   toolchains: Omit<ZiegelApi['toolchains'], 'onProgress'>;
-  spellcheck: Omit<
-    ZiegelApi['spellcheck'],
-    'isWordMisspelled' | 'getWordSuggestions'
-  >;
 };
 export const SPELLCHECK_UPDATED = 'ziegel:spellcheck-updated';
 export const IMPORT_PROGRESS = 'ziegel:import-progress';

@@ -390,37 +390,58 @@ export function fixtureTypst(): AppHandlerDependencies['typst'] {
 }
 
 export function fixtureSpellcheck(settings: SettingsStore, publish: Publish) {
-  const words = new Set<string>();
-  let languages: string[] = [];
+  const fixtureTypos: Record<string, string[]> = {
+    teh: ['the'],
+    recieve: ['receive'],
+    writting: ['writing'],
+    seperate: ['separate'],
+    occured: ['occurred'],
+    atention: ['attention'],
+  };
   return new SpellcheckService({
     settings,
-    platform: 'linux',
     defaultLocale: 'en-US',
     onUpdated: (state) => publish(IPC.SPELLCHECK_UPDATED, state),
-    session: {
-      availableSpellCheckerLanguages: [
-        'en-US',
-        'en-GB',
-        'de-DE',
-        'fr-FR',
-        'es-ES',
-      ],
-      setSpellCheckerEnabled() {},
-      getSpellCheckerLanguages: () => languages,
-      setSpellCheckerLanguages(values) {
-        languages = values;
+    runner: {
+      async check(input) {
+        const allow = new Set(
+          input.vocabulary.map((word) => word.trim().toLowerCase()),
+        );
+        const language = input.language ?? input.languages[0] ?? 'en-US';
+        const diagnostics = [];
+        for (const [spanFrom, spanTo] of input.spans) {
+          const slice = input.text.slice(spanFrom, spanTo);
+          for (const match of slice.matchAll(/\p{L}+/gu)) {
+            const word = match[0];
+            const from = spanFrom + match.index;
+            const to = from + word.length;
+            const lower = word.toLowerCase();
+            if (
+              input.cursorUtf16 != null &&
+              input.cursorUtf16 >= from &&
+              input.cursorUtf16 <= to
+            ) {
+              continue;
+            }
+            if (allow.has(lower)) continue;
+            const suggestions = fixtureTypos[lower];
+            if (!suggestions) continue;
+            diagnostics.push({
+              language,
+              rule: 'spelling',
+              kind: 'spelling' as const,
+              message: `Possible spelling mistake: “${word}”`,
+              from,
+              to,
+              word,
+              suggestions,
+            });
+          }
+        }
+        return diagnostics;
       },
-      async listWordsInSpellCheckerDictionary() {
-        return [...words];
-      },
-      addWordToSpellCheckerDictionary(word) {
-        words.add(word);
-        return true;
-      },
-      removeWordFromSpellCheckerDictionary(word) {
-        return words.delete(word);
-      },
-      on() {},
+      async closeDocument() {},
+      dispose() {},
     },
   });
 }

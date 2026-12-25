@@ -17,6 +17,23 @@ function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
+function normalizeSpellcheckWords(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue;
+    const cleaned = entry.trim().normalize('NFC');
+    if (!cleaned || /[\r\n]/.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(cleaned);
+  }
+  unique.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  return unique.length ? unique : undefined;
+}
+
 function parseSettings(raw: unknown): AppSettings {
   const settings = raw as Record<string, unknown> | null;
   const text = (value: unknown) =>
@@ -42,9 +59,12 @@ function parseSettings(raw: unknown): AppSettings {
       typeof settings?.spellcheckEnabled === 'boolean'
         ? settings.spellcheckEnabled
         : undefined,
+    spellcheckStyleEnabled:
+      settings?.spellcheckStyleEnabled === true ? true : undefined,
     spellcheckLanguages: normalizeSpellcheckLanguages(
       settings?.spellcheckLanguages,
     ),
+    spellcheckWords: normalizeSpellcheckWords(settings?.spellcheckWords),
   };
 }
 
