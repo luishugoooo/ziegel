@@ -1,0 +1,7 @@
+/target/
+/data/
+/benchmark/target/
+/benchmark/Cargo.lock
+/benchmark/details.tsv
+
+__pycache__/

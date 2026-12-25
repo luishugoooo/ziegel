@@ -1,0 +1,552 @@
+use ziegel_proofreader::{Error, Kind, Language, Options, Proofreader};
+
+fn load(tag: &str) -> Proofreader {
+    Proofreader::load("data", tag.parse().unwrap())
+        .expect("run 'bun setup.ts' in packages/proofreader before the language tests")
+}
+
+fn corrections(reader: &Proofreader, examples: &[(&str, &str, &str)]) {
+    let mut failures = Vec::new();
+    for &(source, original, fix) in examples {
+        let found = reader.check(source, &Options::default());
+        if !found
+            .iter()
+            .any(|d| d.original == original && d.suggestions.iter().any(|s| s == fix))
+        {
+            failures.push(format!(
+                "{source:?}: expected {original:?} → {fix:?}, got {found:?}"
+            ));
+        }
+        let mut last = 0;
+        for d in &found {
+            assert!(d.bytes.start >= last && d.bytes.start < d.bytes.end);
+            assert_eq!(source[d.bytes.clone()], d.original);
+            assert_eq!(
+                String::from_utf16(&source.encode_utf16().collect::<Vec<_>>()[d.utf16.clone()])
+                    .unwrap(),
+                d.original
+            );
+            assert!(!d.message.is_empty() && !d.rule.is_empty());
+            assert_eq!(d.language, reader.language());
+            last = d.bytes.end;
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn clean(reader: &Proofreader, examples: &[&str]) {
+    let text = examples.join("\n\n");
+    let found = reader.check(&text, &Options::default());
+    assert!(found.is_empty(), "Unexpected diagnostics: {found:#?}");
+}
+
+#[test]
+fn english() {
+    let en = load("en");
+    corrections(
+        &en,
+        &[
+            ("See the diagram bellow.", "bellow", "below"),
+            (
+                "The tables in the library lists all entries.",
+                "lists",
+                "list",
+            ),
+            ("We sailed down the Rievr.", "Rievr", "River"),
+            ("This is an Aemrican study.", "Aemrican", "American"),
+            ("There was several reasons.", "was", "were"),
+            ("One of the reason is clear.", "reason", "reasons"),
+            ("The number of car is growing.", "car", "cars"),
+            ("Children is curious.", "is", "are"),
+            ("That costs to much.", "to", "too"),
+            ("She go to school.", "go", "goes"),
+            ("The cat eat fish.", "eat", "eats"),
+            ("She have a dog.", "have", "has"),
+            ("I seen the results.", "seen", "saw"),
+            ("I did not went.", "went", "go"),
+            ("Their going to visit.", "Their", "They're"),
+            ("this is a test.", "this", "This"),
+            ("They is here.", "is", "are"),
+            ("I has a cat.", "has", "have"),
+            ("He don't know.", "don't", "doesn't"),
+            ("The results shows this.", "shows", "show"),
+            ("The study show a result.", "show", "shows"),
+            ("An university.", "An", "A"),
+            ("This is a apple.", "a", "an"),
+            ("It took a hour.", "a", "an"),
+            ("An MRI and a USB port. A MRI scan.", "A", "An"),
+            ("I could of done it.", "could of", "could have"),
+            ("Its raining.", "Its", "It's"),
+            ("The the answer.", "The the", "The"),
+            ("We will recieve the results.", "recieve", "receive"),
+            ("🙂 This is teh paper.", "teh", "the"),
+            ("I am writting.", "writting", "writing"),
+            ("A sentense.", "sentense", "sentence"),
+            ("A sentence , with spaces.", " ,", ","),
+            ("Hello,world!", ",", ", "),
+            ("We agree. this is true.", "this", "This"),
+            ("The colour is red.", "colour", "color"),
+            ("We need more informations.", "informations", "information"),
+            ("There are several reason.", "reason", "reasons"),
+            (
+                "The number would be decrease soon.",
+                "decrease",
+                "decreased",
+            ),
+            ("We can to improve this.", "can to", "can"),
+            ("After returning i was tired.", "i", "I"),
+            (
+                "The basic requirements of today's man has changed.",
+                "has",
+                "have",
+            ),
+            (
+                "If they really interested in these courses, it's all right.",
+                "really interested",
+                "are really interested",
+            ),
+            ("There are two kind of studies.", "kind", "kinds"),
+            (
+                "They can make a products and sell it.",
+                "products",
+                "product",
+            ),
+        ],
+    );
+    clean(
+        &en,
+        &[
+            "One of the student leaders spoke.",
+            "One of the team was ill.",
+            "The number of people is growing.",
+            "There was lots of rain last week.",
+            "There is lots of work to do.",
+            "A people is defined by its history.",
+            "The change led to much debate.",
+            "These are well known.",
+            "The annual survey also revealed a trend.",
+            "A Bronze Age settlement was found.",
+            "The team visited Shenzhen and spoke with Kori Schulman.",
+            "They heard a loud bellow.",
+            "We can reindex the archive after preprocessing.",
+            "I am not sure about it. This will give rise to a clear view.",
+            "This casts doubt on the claim. An organism's cells then metabolize the compounds.",
+            "The state of the art machine learning models are used in practice.",
+            "A control group of students. I saw it work. We made it work.",
+            "The results show a clear effect. She walks home. They walk home.",
+            "A control group is required. The research questions are listed below.",
+            "We require that he go home. Does she have a pen? She doesn't know.",
+            "She had had enough. We know that that is true.",
+            "A university and an apple. An hour and an honest attempt.",
+            "An MRI and a USB port. The data are clear.",
+            "The study design was robust. The experiments were conducted carefully.",
+            "We used a state-of-the-art method. See Fig. 2 and Smith et al. (2022).",
+            "Ziegel supports Typst, Markdown, and PDF files.",
+            "See https://example.org/teh and test@example.com or @smith2022.",
+            "An infected individual in group may pass to the infectious group.",
+            "The unobservable mesoscale vortices and upwelling show cytochemistry.",
+            "Discretization, combinatorics, multiscale modeling, and desynchronization are standard.",
+            "The brain's ability to communicate and the ability to synchronize remain open questions.",
+            "The applicability of such systems to mature industrial applications is well known.",
+            "These may include customary law, conventions, and treaties.",
+        ],
+    );
+    let mut options = Options::default();
+    let text = "Habermass’s work on self-atention.";
+    options.vocabulary.insert("Habermass");
+    let hits = en.check(text, &options);
+    assert_eq!(
+        hits.iter().map(|d| d.original.as_str()).collect::<Vec<_>>(),
+        ["atention"]
+    );
+    assert_eq!(hits[0].kind, Kind::Spelling);
+}
+
+#[test]
+fn british_spelling() {
+    let gb = load("en-GB");
+    clean(&gb, &["The colour of the centre is grey."]);
+    corrections(&gb, &[("The color is red.", "color", "colour")]);
+}
+
+#[test]
+fn german() {
+    let de = load("de-DE");
+    corrections(
+        &de,
+        &[
+            (
+                "Wir haben keine vollständige Übersetzungen.",
+                "vollständige",
+                "vollständigen",
+            ),
+            ("Die neue Ergebnisse sind da.", "neue", "neuen"),
+            ("Das ist eine grosse Stadt.", "grosse", "große"),
+            ("Ich ist hier.", "ist", "bin"),
+            ("Du geht ins Haus.", "geht", "gehst"),
+            ("Er haben Zeit.", "haben", "hat"),
+            ("Wir geht zur Schule.", "geht", "gehen"),
+            ("Die Kinder spielt im Garten.", "spielt", "spielen"),
+            ("Das ist ein gute Idee.", "ein", "eine"),
+            ("Der Auto fährt.", "Der", "Das"),
+            ("Das ist eine Haus.", "eine", "ein"),
+            ("Ich habe ein Hund.", "ein", "einen"),
+            ("Ich gehe mit den Auto.", "den", "dem"),
+            ("Ich glaube das er recht hat.", "glaube das", "glaube, dass"),
+            ("Seit ihr bereit?", "Seit", "Seid"),
+            ("Das ist ein fehler.", "fehler", "Fehler"),
+            ("Das ist ein Beispil.", "Beispil", "Beispiel"),
+            (
+                "Die Aggregatszustände ändern sich.",
+                "Aggregatszustände",
+                "Aggregatzustände",
+            ),
+            ("Die Studie ist ist wichtig.", "ist ist", "ist"),
+            ("Das ist gut. wir gehen.", "wir", "Wir"),
+            (
+                "Es ist nicht Sommer sondern Winter.",
+                "Sommer sondern",
+                "Sommer, sondern",
+            ),
+            ("Ich mache meine Urlaub.", "meine", "meinen"),
+            (
+                "Sie begegnen Probleme bei der Arbeitssuche.",
+                "Probleme",
+                "Problemen",
+            ),
+            ("Wir arbeiten im Praxis.", "im", "in der"),
+        ],
+    );
+    clean(
+        &de,
+        &[
+            "Das Abkommen wird den Handel verändern.",
+            "Ihr waren die Regeln bekannt.",
+            "Das System wird geprüft werden.",
+            "Wir besuchten Hong Kong.",
+            "Die neue Studie liegt vor.",
+            "Es sind jedoch die nationalen und lokalen Regeln, die zählen.",
+            "Die Architektur, Bildkünste und -medien sowie Vertreter:innen der Forschung sind beteiligt.",
+            "Ihr gelangen immer wieder wundervolle Fotografien.",
+            "Das Ausländerstudium und der Leistungssport wurden gefördert.",
+            "Das ist ein Haus. Ich glaube, dass er recht hat.",
+            "Die Ergebnisse zeigen einen deutlichen Unterschied.",
+            "Die Kinder spielen im Garten. Das ist eine gute Idee.",
+            "Die Frau arbeitet. Das Mädchen liest ein Buch.",
+            "Wir wollen heute ins Kino gehen. Ich kann es machen.",
+            "Die Ergebnisse der Studie sind interessant. Ich bin seit gestern hier.",
+            "Seit ihr hier seid, ist alles besser. Ihr seid zu Hause.",
+            "Die Wissenschaftler haben die Daten ausgewertet.",
+            "Das ist ein Forschungsprojekt. Das Buch, das ich lese, ist gut.",
+            "Der Frau gefällt das. Ich habe einen Hund.",
+            "Es verbleiben jedoch viele allgemeingültige Eigenschaften.",
+            "Geodaten, Molekulargenetik, Phonologie, Spektrogramm und Mikroskopie sind Fachbegriffe.",
+            "Die Formalwissenschaft untersucht gegenkulturellen Einfluss und antimikrobiell wirksame Stoffe.",
+            "Ich wünsche mir eine Uhr und mache mir Gedanken.",
+            "Ich wünsche ihrer Familie viel Gesundheit.",
+            "Sie hätten ein besserer Mensch sein können?",
+            "Im großen Ganzen hat der Feminismus den Frauen genützt.",
+            "In den letzten Jahren hat der Anteil stark zugenommen.",
+            "Zum Beispiel hat ein Abschluss viel Wert.",
+            "Es gibt fachliche Überschneidungen u. a. mit der Soziologie.",
+            "Sie richten Maßnahmen aus, um der Gefahr von Haftungsklagen vorzubeugen.",
+            "Der Wald ist Lebensraum für die Tier- und Pflanzenwelt.",
+        ],
+    );
+}
+
+#[test]
+fn french() {
+    let fr = load("fr");
+    corrections(
+        &fr,
+        &[
+            ("A partir de demain, nous partons.", "A", "À"),
+            ("A la fin du mois, il arrive.", "A", "À"),
+            ("Il a crée une entreprise.", "crée", "créé"),
+            ("Je n’ai pas trouver la page.", "trouver", "trouvé"),
+            ("Il ferme l’œil et ouvre l'oeil.", "oeil", "œil"),
+            ("Je suis un étudiamt.", "étudiamt", "étudiant"),
+            ("Ils est ici.", "est", "sont"),
+            ("Les enfant jouent dans le jardin.", "enfant", "enfants"),
+            ("Les enfants mange des pommes.", "mange", "mangent"),
+            ("Il faut que je fais ce test.", "fais", "fasse"),
+            ("Je vais a Paris.", "a", "à"),
+            ("Je mange un pomme.", "un", "une"),
+            ("Nous sommes content.", "content", "contents"),
+            ("Il y a un erreur.", "un", "une"),
+            ("Je suis aller au cinéma.", "aller", "allé"),
+            ("Il y a  deux espaces.", "  ", " "),
+            ("Je vais à la la maison.", "la la", "la"),
+            (
+                "L’e\u{301}tude est utile. Une erreur d’orthografe.",
+                "orthografe",
+                "orthographe",
+            ),
+            ("Je viens de y aller.", "de y", "d'y"),
+            ("Qu'est-ce que s'est passé ?", "que", "qui"),
+            (
+                "Elle est également l'actrice à avoir reçu le prix de la meilleur actrice.",
+                "meilleur",
+                "meilleure",
+            ),
+            (
+                "Condamné à une peine de prison, ils vont partir.",
+                "Condamné",
+                "Condamnés",
+            ),
+        ],
+    );
+    clean(
+        &fr,
+        &[
+            "Ce qui nous fait rire est simple.",
+            "Son importance est évidente.",
+            "La France et la Chine avaient signé un accord.",
+            "Le rapport précise que la méthode et la procédure sont liées.",
+            "Cet outil pourrait constituer une large utilisation et une nécessaire continuité.",
+            "Je suis fâchée, mais le modèle acoustique reste précis.",
+            "Une représentation prenant en compte les dimensions sociale, politique et symbolique.",
+            "La physique ainsi que la neuropsychologie sont utilisées en neurosciences.",
+            "Les enfants jouent dans le jardin. L’étude est intéressante.",
+            "La figure 2 montre que les données sont correctes.",
+            "Voir https://example.com et le texte suivant.",
+            "La méthode est décrite par Dupont et al. (2022).",
+            "Nous avons analysé les résultats de cette expérience.",
+            "Nous nous sommes rencontrés. C’est une bonne idée.",
+            "Je vais à Paris. Les résultats montrent une différence significative.",
+            "L’e\u{301}tude est inte\u{301}ressante.",
+            "Au niveau de ces frontières se produisent de nombreux phénomènes géologiques.",
+            "Il s'agit d'expliquer les mécanismes par lesquels sont produites les richesses.",
+            "L'hydrogénase, l'uricase et l'osmorégulation sont étudiées en biologie.",
+            "Les Éléments Traces Métalliques ont été mesurés.",
+            "C'est dans cette optique que j'ai entrepris le développement d'une interface.",
+            "Le végétal a une place dans la réflexion sur notre habitat.",
+        ],
+    );
+}
+
+#[test]
+fn language_selection_is_explicit() {
+    assert_eq!(" en_gb ".parse::<Language>().unwrap(), Language::EnglishGb);
+    assert_eq!("DE".parse::<Language>().unwrap(), Language::German);
+    assert_eq!("fr-FR".parse::<Language>().unwrap(), Language::French);
+    assert!(matches!(
+        "es".parse::<Language>(),
+        Err(Error::UnsupportedLanguage(_))
+    ));
+    assert!(matches!(
+        Proofreader::load("missing-packs", Language::EnglishUs),
+        Err(Error::Load { .. })
+    ));
+}
+
+#[test]
+fn german_inflection_and_clause_boundaries() {
+    let de = load("de");
+    let options = Options::default();
+    let mut failures = Vec::new();
+    for (source, corrected) in [
+        (
+            "Ich wohne mit meine Eltern.",
+            "Ich wohne mit meinen Eltern.",
+        ),
+        ("Ich fahre mit diesen Zug.", "Ich fahre mit diesem Zug."),
+        ("Sie spielt mit den Kinder.", "Sie spielt mit den Kindern."),
+        (
+            "Er spricht mit den Freunde.",
+            "Er spricht mit den Freunden.",
+        ),
+        ("Wir arbeiten mit Kinder.", "Wir arbeiten mit Kindern."),
+        ("Das ist ein kleines Hund.", "Das ist ein kleiner Hund."),
+        ("Das ist ein guter Buch.", "Das ist ein gutes Buch."),
+        ("Wir leben im neues Haus.", "Wir leben im neuen Haus."),
+        ("Mit freundliche Grüßen", "Mit freundlichen Grüßen"),
+        ("Ich habe eine neues Auto.", "Ich habe ein neues Auto."),
+        ("Das Dach des Haus ist rot.", "Das Dach des Hauses ist rot."),
+        ("Ich kenne einen Student.", "Ich kenne einen Studenten."),
+        ("Das ist für ihm.", "Das ist für ihn."),
+        ("Ich helfe dich.", "Ich helfe dir."),
+        ("Sie dankt ihren Vater.", "Sie dankt ihrem Vater."),
+        ("Wir besuchen ihm.", "Wir besuchen ihn."),
+        ("Kommst du mit mich?", "Kommst du mit mir?"),
+        ("Heute geht ich nach Hause.", "Heute gehe ich nach Hause."),
+        (
+            "Ich weiß, dass du heute kommt.",
+            "Ich weiß, dass du heute kommst.",
+        ),
+        ("Sie bleibt weil es regnet.", "Sie bleibt, weil es regnet."),
+        (
+            "Wenn ich Zeit habe gehe ich schwimmen.",
+            "Wenn ich Zeit habe, gehe ich schwimmen.",
+        ),
+        (
+            "Sie kommt um uns zu helfen.",
+            "Sie kommt, um uns zu helfen.",
+        ),
+        (
+            "Ich weiß nicht wann er kommt.",
+            "Ich weiß nicht, wann er kommt.",
+        ),
+    ] {
+        let found = de.check(source, &options);
+        if !found.iter().any(|d| {
+            let mut s = source.to_owned();
+            d.apply(&mut s, 0) && s == corrected
+        }) {
+            failures.push(format!("{source} → {corrected} {found:?}"))
+        }
+        let remaining = de.check(corrected, &options);
+        if !remaining.is_empty() {
+            failures.push(format!("{corrected}: {remaining:?}"))
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    clean(
+        &de,
+        &[
+            "Das Gefühl, dass etwas fehlt, bleibt.",
+            "Er versucht zu arbeiten und sich um seine Kinder zu kümmern.",
+            "Ich glaube, dass ich lernen, aber auch arbeiten werde.",
+            "Sind diese technischer Natur?",
+            "Er möchte ein Kriminalist sein.",
+            "Wir haben das Problem, dass Zeit fehlt.",
+            "Das ist eine gute Idee, um den Kindern zu helfen.",
+            "Sie hat dem Kind geholfen.",
+            "Heute hat der Mann Zeit.",
+            "Diese Bücher lese ich oft.",
+            "Das sind Kinder, die neue Bücher lesen.",
+            "Die Menschen, die gute Arbeit leisten, sind zufrieden.",
+            "Ihr alter Job war gut.",
+            "Meine Frau und ich kommen morgen.",
+            "Die Mehrheit der Mitglieder stimmen zu.",
+            "Die Bücher der Frau sind neu.",
+            "Das Kind wird glücklich sein.",
+            "Es ist ein guter Tag für mich.",
+            "Sie vertritt eine Gruppe von Frauen.",
+            "Wenn wir kommen können, melden wir uns.",
+            "Er weiß, dass ich da bin und dass wir bleiben.",
+            "Es wird während der Fahrt nicht regnen.",
+            "Wir sollten nicht zu lange Vorträge halten.",
+            "Er kommt nur wenn nötig.",
+            "Wir sehen uns um ein Uhr.",
+            "Wir blieben dieses Jahr zu Hause.",
+            "Ich habe keine Zeit für mir unbekannte Menschen.",
+        ],
+    );
+}
+
+#[test]
+fn academic_spelling_preserves_neighbouring_errors() {
+    for (tag, valid, repairs) in [
+        (
+            "en",
+            &[
+                "Escherichia coli and Drosophila melanogaster are model organisms.",
+                "A phylogenetic study of biogeography was pre-registered.",
+                "The detector operates at 5 GHz and 400 nm.",
+                "The term comes from λόγος lógos.",
+                "In vitro studies and a priori assumptions matter.",
+                "We followed Smythe et al. (2022).",
+            ][..],
+            &[
+                (
+                    "We measured 500 nm in the experiement.",
+                    "experiement",
+                    "experiment",
+                ),
+                (
+                    "The phylogeneitc data were processed.",
+                    "phylogeneitc",
+                    "phylogenetic",
+                ),
+                ("The word τέχνη appears in the artcle.", "artcle", "article"),
+                ("Smythe (2023) found teh problem.", "teh", "the"),
+            ][..],
+        ),
+        (
+            "de",
+            &[
+                "Die Neurobiologie und die Geowissenschaften sind verwandt.",
+                "Die Fragmenttheorie wurde diskutiert.",
+                "Wir messen 200 nm in 3 min.",
+                "Der Begriff kommt von ψυχή psychḗ.",
+                "Die Arbeits- und Studienreisen waren lang.",
+            ][..],
+            &[
+                (
+                    "Die Neurobiolgoie ist spannend.",
+                    "Neurobiolgoie",
+                    "Neurobiologie",
+                ),
+                (
+                    "Die Geowissenscaften sind spannend.",
+                    "Geowissenscaften",
+                    "Geowissenschaften",
+                ),
+                (
+                    "Das Forschungprojekt ist neu.",
+                    "Forschungprojekt",
+                    "Forschungsprojekt",
+                ),
+                ("Wir messen 200 nm im Labr.", "Labr", "Labor"),
+            ][..],
+        ),
+        (
+            "fr",
+            &[
+                "Le traitement dure 10 min à 37 °C.",
+                "La surface est hydrophobe et oléophile.",
+                "Nous avons étudié Solanum tuberosum.",
+                "La racine grecque ὕδωρ / hýdōr signifie « eau ».",
+            ][..],
+            &[
+                (
+                    "Le traitement dure 10 min dans un laboratoir.",
+                    "laboratoir",
+                    "laboratoire",
+                ),
+                (
+                    "Le système fonctionne à 100 Hz avec une erreure.",
+                    "erreure",
+                    "erreur",
+                ),
+            ][..],
+        ),
+    ] {
+        let reader = load(tag);
+        clean(&reader, valid);
+        corrections(&reader, repairs);
+    }
+}
+
+#[test]
+fn productive_compounds_preserve_linking_and_case_repairs() {
+    let de = load("de");
+    clean(
+        &de,
+        &[
+            "Die Gruppenarbeit ist schwierig.",
+            "Die Projektarbeit ist fertig.",
+            "Das Möbelstück ist neu.",
+            "Das Lebensmittel ist gut.",
+        ],
+    );
+    corrections(
+        &de,
+        &[
+            (
+                "Die Gruppearbeit ist schwierig.",
+                "Gruppearbeit",
+                "Gruppenarbeit",
+            ),
+            (
+                "Die Projektsarbeit ist fertig.",
+                "Projektsarbeit",
+                "Projektarbeit",
+            ),
+            ("Das Möbelsstück ist neu.", "Möbelsstück", "Möbelstück"),
+            ("Das lebensmittel ist gut.", "lebensmittel", "Lebensmittel"),
+        ],
+    );
+}

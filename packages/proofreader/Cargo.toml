@@ -1,0 +1,42 @@
+[package]
+name = "ziegel-proofreader"
+description = "Local, multilingual grammar and spelling checks for Ziegel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["bundled"]
+bundled = ["dep:flate2", "dep:spellbook"]
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+spellbook = { version = "0.4.2", optional = true }
+thiserror = "1"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+
+[[bin]]
+name = "ziegel-proofreader"
+path = "src/bin/ziegel-proofreader.rs"
+required-features = ["bundled"]
+
+[[example]]
+name = "proofread"
+required-features = ["bundled"]
+
+[[test]]
+name = "languages"
+required-features = ["bundled"]
+
+[[test]]
+name = "sidecar"
+required-features = ["bundled"]
+
+[profile.test]
+opt-level = 2
+debug = 0

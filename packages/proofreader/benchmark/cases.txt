@@ -1,0 +1,320 @@
+# Expanded proofreading benchmark: 100 paired error/clean cases per language (300 total).
+# Format: prefix{error|fix}suffix. The right side supplies the paired clean control.
+
+[en-US spelling]
+The survey collected {responces|responses} from several hundred students.
+The two samples were drawn from {diferent|different} populations.
+These archives are freely {avaliable|available} to the public.
+The team repeated the {experimant|experiment} after lunch.
+We found no {signficant|significant} change in temperature.
+A {succesful|successful} replication requires careful planning.
+The researchers reported their {findigns|findings} in a letter.
+The grant covers travel and {accomodation|accommodation} costs.
+Further {analisis|analysis} revealed a seasonal pattern.
+We estimated the {probablity|probability} of failure.
+The library has a large {colection|collection} of maps.
+Each {participantt|participant} received a unique code.
+The {enviroment|environment} changed during the winter.
+The authors discuss the {limitatons|limitations} of their approach.
+The new {measurment|measurement} was more accurate.
+The {commitee|committee} approved the proposal in June.
+They published a {comparisson|comparison} of the two models.
+Please check the {bibliograpy|bibliography} before submission.
+The birds moved in the opposite {direciton|direction}.
+Her {arguement|argument} rests on two assumptions.
+The lab will {recieve|receive} the new sensors next week.
+This chapter examines {seperate|separate} cohorts across three cities.
+An unexpected outage {occured|occurred} during overnight calibration.
+The protocol was {definately|definitely} clearer after the revision.
+Careful {calibraton|calibration} reduced drift across all channels.
+Our {hypotheis|hypothesis} predicts a modest decline after autumn.
+The {methdology|methodology} section outlines each exclusion criterion.
+Such {discrepencies|discrepancies} arise from uneven sampling rates.
+The software tracks {occurences|occurrences} of rare acoustic events.
+Every manuscript undergoes {independant|independent} peer review.
+
+[en-US grammar]
+The authors {argues|argue} that the effect is small.
+The report {describe|describes} the sampling procedure.
+Each of the participants {were|was} given a number.
+The tables in the appendix {lists|list} all observations.
+Neither result {provide|provides} a clear answer.
+We {was|were} surprised by the outcome.
+She {have|has} already submitted her work.
+The children {is|are} waiting outside.
+A new policy came into {affect|effect} in April.
+The researchers left {there|their} instruments outside.
+The machine lost {it's|its} connection to the server.
+Please let me know if {your|you're} available tomorrow.
+The participants were divided {in to|into} two groups.
+We should {of|have} included a control group.
+The patient received {a|an} injection before surgery.
+The council adopted {an|a} uniform policy.
+The authors did not {reported|report} the final score.
+She has {wrote|written} three chapters this year.
+This method is more reliable {then|than} the previous one.
+The results depend {of|on} the initial conditions.
+There {is|are} several explanations for this pattern.
+We have {less|fewer} observations than expected.
+The dataset {contain|contains} several missing values.
+We look forward to {hear|hearing} from you.
+One of the sensors {were|was} disconnected during the storm.
+The figures in the second section {shows|show} a downward trend.
+He {don't|doesn't} agree with the revised threshold.
+They {doesn't|don't} publish raw telemetry logs.
+The clinic ordered {a|an} MRI scan for the patient.
+The manual explains {an|a} useful shortcut for batch imports.
+It took {a|an} hour to reindex the entire archive.
+We could {of|have} avoided the bottleneck with caching.
+They would {of|have} noticed the drift sooner.
+{Its|It's} unclear whether the signal persists overnight.
+{Their|They're} going to repeat the trial next month.
+The members of the committee {has|have} already dispersed.
+The committee reviewed the draft, and the editors {was|were} satisfied.
+The technician had {went|gone} to the field station earlier.
+The glass tube had {broke|broken} under rapid cooling.
+The team has {took|taken} fresh measurements since Tuesday.
+She has {spoke|spoken} with both reviewers about the table.
+The lead author has {chose|chosen} a conservative cutoff.
+I {seen|saw} the anomaly in the baseline chart.
+The software does not {supports|support} legacy binary formats.
+This model can {handles|handle} irregular sampling intervals.
+The results were {more better|better} after outlier removal.
+The group will focus {in|on} long-term coastal erosion.
+The trial resulted {into|in} a slight drop in latency.
+The baseline values are similar {with|to} earlier surveys.
+All devices must comply {to|with} the updated safety standard.
+The estimate is independent {from|of} local humidity.
+The new design is faster {then|than} the reference build.
+This treatment had a strong {affect|effect} on recovery time.
+The sample size was {to|too} small to detect subtle shifts.
+The sensor array consists {in|of} twelve calibrated microphones.
+
+[en-US mechanics]
+The author revised {the the|the} final paragraph.
+We recorded each response {twice twice|twice} for verification.
+The trial ended early. {no|No} explanation was given.
+The report includes a map{,which|, which} shows the site.
+The data were{  | }collected in March.
+The analysis was complete{ .|.}
+The team checked {for for|for} missing timestamps.
+We verified the archive. {all|All} files matched the checksum.
+The table summarizes the findings{;however|; however}, several gaps remain.
+The model converged quickly{ ,|,} even with noisy inputs.
+Each session lasted forty minutes{  | }under identical lighting.
+The appendix lists all parameters{ .|.}
+The reviewers praised {this this|this} transparent workflow.
+The first run failed. {subsequent|Subsequent} runs succeeded without warnings.
+The footnote cites two editions{:first|: first} the 1998 printing and then the 2012 update.
+
+[de-DE spelling]
+Die {Untersuhung|Untersuchung} dauerte mehrere Monate.
+Das {Ergebniss|Ergebnis} überraschte das gesamte Team.
+Die {Teilnemer|Teilnehmer} erhielten einen Fragebogen.
+Die {Wissenschft|Wissenschaft} lebt vom offenen Austausch.
+Wir haben die {Dtaen|Daten} im Juni erhoben.
+Der Bericht enthält eine kurze {Zusamenfassung|Zusammenfassung}.
+Die {Entwiklung|Entwicklung} begann im letzten Winter.
+Die {Universiät|Universität} liegt am Rand der Stadt.
+Die {Bibliotek|Bibliothek} bleibt heute geschlossen.
+Diese {Beobacthung|Beobachtung} bestätigt unsere Vermutung.
+Die {Metohe|Methode} wurde mehrfach überprüft.
+Die Messung war sehr {genaau|genau}.
+Eine weitere {Möglickeit|Möglichkeit} besteht darin, länger zu warten.
+Die {Veröffenlichung|Veröffentlichung} ist für Mai geplant.
+Der {Untersched|Unterschied} war deutlich zu sehen.
+Wir halten diese Erklärung für {warscheinlich|wahrscheinlich}.
+Die {Qualtät|Qualität} der Daten hat sich verbessert.
+Die Gruppe traf sich {regelmässig|regelmäßig} im Labor.
+Der Versuch wurde {erfolgreih|erfolgreich} abgeschlossen.
+Wir brauchen eine unabhängige {Kontrolgruppe|Kontrollgruppe}.
+Die {Auswertug|Auswertung} der Protokolle dauerte zwei Tage.
+Unsere Hypothese wurde durch die {Stichprbe|Stichprobe} gestützt.
+Die {Dokumentaton|Dokumentation} beschreibt jeden einzelnen Schritt.
+Das {Verfarhen|Verfahren} liefert reproduzierbare Werte.
+Eine genaue {Überprüfng|Überprüfung} schließt Messfehler aus.
+Die {Forschug|Forschung} konzentriert sich auf regionale Unterschiede.
+Im Anhang findet sich ein ausführliches {Literaturverzeichniss|Literaturverzeichnis}.
+Der {Vergleih|Vergleich} zeigt eine deutliche Abweichung.
+Die {Veränderug|Veränderung} trat erst nach drei Wochen auf.
+Die {Zusammerarbeit|Zusammenarbeit} zwischen den Instituten lief reibungslos.
+
+[de-DE grammar]
+Die Forscher {untersucht|untersuchen} den Boden.
+Der Bericht {enthalten|enthält} mehrere Tabellen.
+Wir {braucht|brauchen} mehr Zeit für die Auswertung.
+Du {lesen|liest} heute den Bericht.
+Ich {sind|bin} mit dem Ergebnis zufrieden.
+Die Proben aus dem Labor {wurde|wurden} gestern geliefert.
+Er {müssen|muss} die Ergebnisse noch prüfen.
+Das ist {eine|ein} wichtiges Thema.
+Sie fährt mit {den|dem} Zug zur Arbeit.
+Die Studie liefert {ein|einen} wichtigen Hinweis.
+Das Team arbeitet an {einen|einem} neuen Projekt.
+Wir wissen, {das|dass} die Zeit knapp ist.
+Die Daten zeigen{ dass|, dass} die Werte steigen.
+Das Modell, {dass|das} wir verwenden, ist neu.
+{Seid|Seit} gestern liegen die Zahlen vor.
+Ihr {seit|seid} herzlich eingeladen.
+Die neue Methode ist schneller {wie|als} die alte.
+Wir interessieren uns {an|für} die Ergebnisse.
+Er hat das Buch gestern {lesen|gelesen}.
+Sie ist nach Berlin {fahren|gefahren}.
+Die Autorin bedankt sich {bei|für} die Unterstützung.
+Der Versuch wird morgen {wiederholen|wiederholt}.
+Die Analyse basiert {an|auf} einer Umfrage.
+Die Kinder {hat|haben} die Aufgabe verstanden.
+Die Werte in der Tabelle {weicht|weichen} deutlich ab.
+Das Dokument aus dem Archiv {enthielten|enthielt} eine Skizze.
+Er {haben|hat} den Entwurf bereits korrigiert.
+Wir {geht|gehen} morgen ins Archiv.
+Ihr braucht mehr Zeit, doch du {arbeitet|arbeitest} schon am Fazit.
+Du {spricht|sprichst} morgen auf der Tagung.
+Das ist {ein|eine} gute Idee für das Seminar.
+{Der|Das} Auto steht vor dem Institut.
+Ich habe {ein|einen} Hund im Park gesehen.
+Wir arbeiten mit {ein|einem} neuen Messgerät.
+Das Ergebnis stammt aus {einen|einem} älteren Datensatz.
+Die Gruppe diskutiert über {einen|ein} komplexes Problem.
+Er sucht {ein|einen} zuverlässigen Ansatz für die Auswertung.
+Wir glauben, {das|dass} die Stichprobe ausreicht.
+Die Messungen beweisen{ dass|, dass} der Effekt stabil bleibt.
+Das Verfahren, {dass|das} hier beschrieben wird, ist erprobt.
+{Seit|Seid} ihr schon mit dem Kapitel fertig?
+{Seid|Seit} dem Sommer steigen die Temperaturen.
+Dieser Ansatz ist genauer {wie|als} das bisherige Verfahren.
+Die Abweichung ist größer {wie|als} erwartet.
+Das Institut hat den Bericht bereits {schreiben|geschrieben}.
+Sie hat eine klare Lösung {finden|gefunden}.
+Die Daten wurden letzte Woche {veröffentlichen|veröffentlicht}.
+Der Artikel wurde mehrfach {überprüfen|überprüft}.
+Das Ergebnis hängt {an|von} der Stichprobengröße ab.
+Die Methode besteht {in|aus} drei klar getrennten Phasen.
+Wir warten {für|auf} die endgültige Freigabe.
+Die Studierenden nehmen {in|an} der Befragung teil.
+Die Forscherin berichtet {an|über} ihre aktuellen Befunde.
+Das Team {prüfen|prüft} jede einzelne Messung.
+Die Ergebnisse der Umfrage {bestätigt|bestätigen} unsere Annahme.
+
+[de-DE mechanics]
+Die Studie wurde {im im|im} Frühjahr veröffentlicht.
+Die Zahl der {Fälle Fälle|Fälle} ist gesunken.
+Der Versuch ist beendet. {jetzt|Jetzt} beginnt die Auswertung.
+Wir prüfen die {ergebnisse|Ergebnisse} erneut.
+Die Messung war{  | }präzise.
+Der Bericht ist fertig{ .|.}
+Wir dokumentieren {alle alle|alle} Zwischenschritte.
+Die Auswertung ist abgeschlossen. {weitere|Weitere} Tests folgen im Herbst.
+Das ist ein kleiner {fehler|Fehler} im Anhang.
+Die {stichprobe|Stichprobe} umfasst zweihundert Personen.
+Wir vergleichen die {daten|Daten} mit dem Vorjahr.
+Die Kurve steigt stark{,während|, während} die Streuung abnimmt.
+Die Autoren danken dem Team{ ,|,} das die Messung betreute.
+Das Protokoll enthält{  | }alle Rohwerte.
+Die Tabelle zeigt den Mittelwert{ .|.}
+
+[fr-FR spelling]
+Les {résultas|résultats} sont disponibles en ligne.
+Une {expériance|expérience} a confirmé notre hypothèse.
+Cet article présente une {analise|analyse} des résultats.
+Les chercheurs ont comparé deux {méthdes|méthodes}.
+La {bibliotèque|bibliothèque} ouvre à neuf heures.
+Le {dévelopement|développement} du projet a pris un an.
+Chaque {particpant|participant} a reçu une lettre.
+Cette étude présente plusieurs {avanteges|avantages}.
+Les {donnéses|données} sont conservées au laboratoire.
+Une {diférence|différence} apparaît dans le tableau.
+Le groupe a suivi une {formtion|formation} de trois jours.
+La {températre|température} a augmenté pendant la nuit.
+Nous avons reçu une {réponce|réponse} positive.
+La {recherhce|recherche} nécessite des ressources.
+Le rapport contient une {descripton|description} du site.
+Il faut {vérifer|vérifier} les calculs.
+Les étudiants travaillent à la {facultéé|faculté}.
+La {bibliograpie|bibliographie} figure en annexe.
+La {probablité|probabilité} reste faible.
+Le projet respecte les règles de {securite|sécurité}.
+Une erreur d'{orthografe|orthographe} subsiste dans le résumé.
+La {concluson|conclusion} nuance les premières mesures.
+Le laboratoire publie un {rappport|rapport} annuel.
+Cette {hypothse|hypothèse} repose sur trois séries temporelles.
+Les auteurs ont amélioré la {précison|précision} du capteur.
+L'{échantilon|échantillon} regroupe quatre cents volontaires.
+La {procédre|procédure} garantit la reproductibilité des essais.
+Ce {phénomne|phénomène} varie selon la saison.
+Le comité a validé le {protcole|protocole} expérimental.
+Nous avons mesuré la {fréqunce|fréquence} moyenne du signal.
+
+[fr-FR grammar]
+Les chercheurs {travaille|travaillent} dans le même laboratoire.
+Le rapport {contiennent|contient} plusieurs tableaux.
+Nous {avez|avons} reçu les documents.
+Les données {est|sont} disponibles en ligne.
+Elle {as|a} terminé son travail.
+Chaque étudiant {reçoivent|reçoit} une copie du rapport.
+Cette méthode est très {précis|précise}.
+Les conclusions sont {important|importantes}.
+Il propose {un|une} nouvelle approche.
+Les {résultat|résultats} confirment notre hypothèse.
+Les lettres que nous avons {reçu|reçues} sont sur la table.
+Elles sont {arrivé|arrivées} hier soir.
+Les étudiants ont {finis|fini} le travail.
+Il faut que nous {sommes|soyons} prudents.
+Nous allons {étudié|étudier} les effets du traitement.
+Elle a {préparer|préparé} le dossier.
+Les résultats {son|sont} encourageants.
+Le chercheur se rend {a|à} la conférence.
+Nous ignorons {ou|où} se trouve le document.
+Les élèves {on|ont} rendu leur devoir.
+Nous avons besoin {à|de} conseils.
+Il {c'est|s'est} trompé de salle.
+Cette observation permet {à|de} comprendre le phénomène.
+La question {et|est} encore ouverte.
+Les auteurs de cet article {propose|proposent} une synthèse claire.
+La qualité des mesures {restent|reste} élevée.
+Vous {sommes|êtes} prêts pour la soutenance.
+Ils {est|sont} partis avant la fin de la séance.
+Je vais relire le chapitre, mais tu as oublié {un|une} erreur.
+Il y a {un|une} erreur dans la deuxième colonne.
+{Cette|Ce} problème reste facile à reproduire.
+Nous avons examiné {ce|cette} méthode en détail.
+Les {mesure|mesures} confirment la tendance observée.
+Une analyse {complet|complète} figure en annexe.
+Ces valeurs paraissent {fiable|fiables}.
+Nous sommes {content|contents} des premiers essais.
+Les données sont {conservé|conservées} sur un serveur local.
+La procédure a été {appliqué|appliquée} sans modification.
+Les chercheurs ont {obtenus|obtenu} un résultat cohérent.
+Les données que nous avons {analysé|analysées} proviennent du terrain.
+La méthode que le groupe a {choisi|choisie} réduit le bruit.
+Ce modèle peut {confirmé|confirmer} l'hypothèse initiale.
+Le comité doit {vérifié|vérifier} les calculs finaux.
+Les techniciens ont {analyser|analysé} les échantillons.
+Je suis {aller|allé} au laboratoire ce matin.
+Il faut que je {fais|fasse} cette vérification.
+Bien que les résultats {sont|soient} stables, une prudence s'impose.
+Pour que l'étude {peut|puisse} avancer, nous partageons le code.
+Le rapport reste disponible {a|à} la bibliothèque.
+Je vais {a|à} Paris pour le colloque.
+Nous savons {ou|où} les archives sont stockées.
+Les auteurs {on|ont} publié leurs annexes.
+Ces résultats {son|sont} conformes aux attentes.
+Le protocole {et|est} désormais validé.
+Elle {c'est|s'est} appuyée sur trois enquêtes récentes.
+
+[fr-FR mechanics]
+Nous avons comparé {les les|les} deux groupes.
+Il faut {vérifier vérifier|vérifier} le calcul.
+Le rapport est prêt. {nous|Nous} pouvons commencer.
+Les auteurs ont terminé{,mais|, mais} le texte reste confidentiel.
+La méthode est{  | }simple.
+Le travail est terminé{ .|.}
+Le groupe a relu {tous tous|tous} les tableaux.
+Les essais sont achevés. {les|Les} données seront archivées demain.
+L'annexe précise le cadre{,puis|, puis} décrit les variables.
+La courbe reste stable{ ,|,} malgré le changement de saison.
+Les capteurs fonctionnent{  | }sans interruption.
+Le résumé est complet{ .|.}
+Nous avons vérifié {chaque chaque|chaque} référence.
+Le séminaire commence tôt. {merci|Merci} de venir en avance.
+Le dossier comprend trois parties{,dont|, dont} un glossaire technique.
