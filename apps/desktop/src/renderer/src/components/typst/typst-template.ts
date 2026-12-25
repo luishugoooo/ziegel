@@ -901,8 +901,15 @@ function formatSplitTitlePage(
   lecturer: none,
   date: none,
 ) = {
+  let author = if type(author) == array {
+    author.filter(x => x not in (none, "", [])).join([, ])
+  } else {
+    author
+  }
   let shown-date = if date == auto {
     datetime.today().display(${typstString(locale.dateFormat)})
+  } else if type(date) == datetime {
+    date.display(${typstString(locale.dateFormat)})
   } else {
     date
   }
@@ -968,8 +975,15 @@ function formatSplitInlineTitle(locale: LocaleStrings): string {
   lecturer: none,
   date: none,
 ) = {
+  let author = if type(author) == array {
+    author.filter(x => x not in (none, "", [])).join([, ])
+  } else {
+    author
+  }
   let shown-date = if date == auto {
     datetime.today().display(${typstString(locale.dateFormat)})
+  } else if type(date) == datetime {
+    date.display(${typstString(locale.dateFormat)})
   } else {
     date
   }
@@ -1158,7 +1172,7 @@ function templateParts(
     }
     frontMatter.push(
       options.splitComponents
-        ? `#if abstract != none [\n${indentTypst(abstract.join('\n'))}\n]`
+        ? `#if abstract not in (none, "", []) [\n${indentTypst(abstract.join('\n'))}\n]`
         : abstract.join('\n'),
     );
   }
@@ -1332,7 +1346,7 @@ export function generateTypstTemplateFiles(
   const document = [
     '#set document(',
     `  title: if title not in ${placeholderCheck} { title },`,
-    '  author: if type(author) in (str, array) and author not in ("", ()) { author } else { () },',
+    '  author: if type(author) == str and author != "" { author } else if type(author) == array and author.len() > 0 and author.all(a => type(a) == str) { author } else { () },',
     ')',
   ].join('\n');
 
@@ -1369,9 +1383,9 @@ export function generateTypstTemplateFiles(
     '  institution: none,',
     '  course: none,',
     '  lecturer: none,',
-    `  date: ${options.dateMode === 'auto' ? 'auto' : 'none'},`,
+    '  date: none,',
     `  lang: ${typstString(options.language)},`,
-    ...(options.toc ? ['  toc: true,'] : []),
+    ...(options.toc ? ['  toc: false,'] : []),
     `  citation-style: ${typstString(options.citationStyle)},`,
     ...(options.abstract ? ['  abstract: none,'] : []),
     '  body,',

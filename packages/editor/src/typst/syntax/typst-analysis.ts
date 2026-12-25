@@ -689,33 +689,45 @@ function extractStructureFromTokens(
             parenDepth === 0 &&
             bracketDepth === 0 &&
             braceDepth === 0 &&
-            j > i + 2 &&
-            doc.slice(tokens[j - 1].to, t.from).includes('\n')
+            (t.text === ';' ||
+              (j > i + 2 && doc.slice(tokens[j - 1].to, t.from).includes('\n')))
           ) {
             break;
           }
-          if (t.name === 'variableName.function') {
+          if (
+            parenDepth === 0 &&
+            bracketDepth === 0 &&
+            braceDepth === 0 &&
+            t.name === 'variableName.function'
+          ) {
             const call = resolveFunctionCall(doc, tokens, j);
-            if (call && call.openParenIdx !== -1) {
-              for (const arg of parseCallArguments(
-                tokens,
-                call.openParenIdx,
-                call.closeParenIdx,
-              )) {
-                if (!arg.name || !TEMPLATE_OTHER_NAMED_ARGS.has(arg.name)) {
-                  continue;
-                }
-                if (
-                  arg.valueStartIdx === arg.endIdx &&
-                  tokens[arg.valueStartIdx].name === 'string'
-                ) {
-                  if (TEMPLATE_OTHER_STRING_ARGS.has(arg.name)) {
-                    pushStringSpan(otherStringSpans, tokens[arg.valueStartIdx]);
+            if (call) {
+              if (call.openParenIdx !== -1) {
+                for (const arg of parseCallArguments(
+                  tokens,
+                  call.openParenIdx,
+                  call.closeParenIdx,
+                )) {
+                  if (!arg.name || !TEMPLATE_OTHER_NAMED_ARGS.has(arg.name)) {
+                    continue;
                   }
-                } else {
-                  otherRanges.push([arg.from, arg.to]);
+                  if (
+                    arg.valueStartIdx === arg.endIdx &&
+                    tokens[arg.valueStartIdx].name === 'string'
+                  ) {
+                    if (TEMPLATE_OTHER_STRING_ARGS.has(arg.name)) {
+                      pushStringSpan(
+                        otherStringSpans,
+                        tokens[arg.valueStartIdx],
+                      );
+                    }
+                  } else {
+                    otherRanges.push([arg.from, arg.to]);
+                  }
                 }
               }
+              j = call.lastIdx;
+              continue;
             }
           }
           if (isCodeBracketToken(t)) {
@@ -1002,6 +1014,7 @@ function languageFromNamedArgs(
   openParenIdx: number,
   closeParenIdx: number,
   langKey = 'lang',
+  fallbackRegion?: string,
 ): string | undefined {
   let lang: string | undefined;
   let region: string | undefined;
@@ -1012,95 +1025,127 @@ function languageFromNamedArgs(
     const value = unquoteTypstString(tok.text);
     if (!value) continue;
     if (arg.name === langKey) lang = value;
-    else if (langKey === 'lang' && arg.name === 'region') region = value;
+    else if (arg.name === 'region') region = value;
   }
-  return normalizeTypstLanguageTag(lang, region);
+  return normalizeTypstLanguageTag(lang, region ?? fallbackRegion);
 }
 
 function detectTypstLanguageFromTokens(
   doc: string,
   tokens: readonly TypstToken[],
 ): string | undefined {
-  const langVarNames = new Set<string>();
+  const langVars = new Map<string, string | undefined>();
   let showLang: string | undefined;
+  let nestedSetLang: string | undefined;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
 
-  for (let i = 0; i < tokens.length - 2; i++) {
+  for (let i = 0; i < tokens.length; i++) {
     const kw = tokens[i];
-    if (kw.name !== 'keyword') continue;
+    const atTopLevel =
+      parenDepth === 0 && bracketDepth === 0 && braceDepth === 0;
 
-    if (kw.text === '#set' || kw.text === 'set') {
-      const fn = tokens[i + 1];
-      const open = tokens[i + 2];
-      if (
-        fn.name !== 'variableName.function' ||
-        fn.text !== 'text' ||
-        open.text !== '('
-      ) {
-        continue;
-      }
-      const close = findMatchingCodeClose(tokens, i + 2, '(', ')');
-      if (close === -1) continue;
-
-      const explicit = languageFromNamedArgs(tokens, i + 2, close);
-      if (explicit) return explicit;
-
-      for (const arg of parseCallArguments(tokens, i + 2, close)) {
+    if (kw.name === 'keyword' && i < tokens.length - 2) {
+      if (kw.text === '#set' || kw.text === 'set') {
+        const fn = tokens[i + 1];
+        const open = tokens[i + 2];
         if (
-          arg.name === 'lang' &&
-          arg.valueStartIdx === arg.endIdx &&
-          tokens[arg.valueStartIdx].name === 'variableName'
+          fn.name === 'variableName.function' &&
+          fn.text === 'text' &&
+          open.text === '('
         ) {
-          langVarNames.add(tokens[arg.valueStartIdx].text);
-        }
-      }
-      continue;
-    }
-
-    if (
-      !showLang &&
-      (kw.text === '#show' || kw.text === 'show') &&
-      tokens[i + 1]?.text === ':'
-    ) {
-      let parenDepth = 0;
-      let bracketDepth = 0;
-      let braceDepth = 0;
-      for (let j = i + 2; j < tokens.length; j++) {
-        const t = tokens[j];
-        if (
-          parenDepth === 0 &&
-          bracketDepth === 0 &&
-          braceDepth === 0 &&
-          j > i + 2 &&
-          doc.slice(tokens[j - 1].to, t.from).includes('\n')
-        ) {
-          break;
-        }
-        if (t.name === 'variableName.function') {
-          const call = resolveFunctionCall(doc, tokens, j);
-          if (call && call.openParenIdx !== -1) {
-            showLang = languageFromNamedArgs(
-              tokens,
-              call.openParenIdx,
-              call.closeParenIdx,
-            );
-            if (showLang) break;
+          const close = findMatchingCodeClose(tokens, i + 2, '(', ')');
+          if (close !== -1) {
+            const explicit = languageFromNamedArgs(tokens, i + 2, close);
+            if (explicit) {
+              if (atTopLevel) return explicit;
+              if (!nestedSetLang) nestedSetLang = explicit;
+            } else {
+              const args = parseCallArguments(tokens, i + 2, close);
+              let literalRegion: string | undefined;
+              let langVar: string | undefined;
+              for (const arg of args) {
+                if (arg.valueStartIdx !== arg.endIdx) continue;
+                const tok = tokens[arg.valueStartIdx];
+                if (arg.name === 'lang' && tok.name === 'variableName') {
+                  langVar = tok.text;
+                } else if (arg.name === 'region' && tok.name === 'string') {
+                  literalRegion = unquoteTypstString(tok.text) ?? undefined;
+                }
+              }
+              if (langVar && !langVars.has(langVar)) {
+                langVars.set(langVar, literalRegion);
+              }
+            }
           }
         }
-        if (isCodeBracketToken(t)) {
-          if (t.text === '(') parenDepth++;
-          else if (t.text === ')' && parenDepth > 0) parenDepth--;
-          else if (t.text === '[') bracketDepth++;
-          else if (t.text === ']' && bracketDepth > 0) bracketDepth--;
-          else if (t.text === '{') braceDepth++;
-          else if (t.text === '}' && braceDepth > 0) braceDepth--;
+      } else if (
+        atTopLevel &&
+        !showLang &&
+        (kw.text === '#show' || kw.text === 'show') &&
+        tokens[i + 1]?.text === ':'
+      ) {
+        let pDepth = 0;
+        let bDepth = 0;
+        let cDepth = 0;
+        for (let j = i + 2; j < tokens.length; j++) {
+          const t = tokens[j];
+          if (
+            pDepth === 0 &&
+            bDepth === 0 &&
+            cDepth === 0 &&
+            (t.text === ';' ||
+              (j > i + 2 && doc.slice(tokens[j - 1].to, t.from).includes('\n')))
+          ) {
+            break;
+          }
+          if (
+            pDepth === 0 &&
+            bDepth === 0 &&
+            cDepth === 0 &&
+            t.name === 'variableName.function'
+          ) {
+            const call = resolveFunctionCall(doc, tokens, j);
+            if (call) {
+              if (call.openParenIdx !== -1) {
+                showLang = languageFromNamedArgs(
+                  tokens,
+                  call.openParenIdx,
+                  call.closeParenIdx,
+                );
+                if (showLang) break;
+              }
+              j = call.lastIdx;
+              continue;
+            }
+          }
+          if (isCodeBracketToken(t)) {
+            if (t.text === '(') pDepth++;
+            else if (t.text === ')' && pDepth > 0) pDepth--;
+            else if (t.text === '[') bDepth++;
+            else if (t.text === ']' && bDepth > 0) bDepth--;
+            else if (t.text === '{') cDepth++;
+            else if (t.text === '}' && cDepth > 0) cDepth--;
+          }
         }
       }
+    }
+
+    if (isCodeBracketToken(kw)) {
+      if (kw.text === '(') parenDepth++;
+      else if (kw.text === ')' && parenDepth > 0) parenDepth--;
+      else if (kw.text === '[') bracketDepth++;
+      else if (kw.text === ']' && bracketDepth > 0) bracketDepth--;
+      else if (kw.text === '{') braceDepth++;
+      else if (kw.text === '}' && braceDepth > 0) braceDepth--;
     }
   }
 
   if (showLang) return showLang;
+  if (nestedSetLang) return nestedSetLang;
 
-  if (langVarNames.size > 0) {
+  if (langVars.size > 0) {
     for (let i = 0; i < tokens.length - 2; i++) {
       const kw = tokens[i];
       if (kw.name !== 'keyword' || (kw.text !== '#let' && kw.text !== 'let')) {
@@ -1111,8 +1156,14 @@ function detectTypstLanguageFromTokens(
       if (fn.name !== 'variableName.function' || open.text !== '(') continue;
       const close = findMatchingCodeClose(tokens, i + 2, '(', ')');
       if (close === -1) continue;
-      for (const name of langVarNames) {
-        const fallback = languageFromNamedArgs(tokens, i + 2, close, name);
+      for (const [name, region] of langVars) {
+        const fallback = languageFromNamedArgs(
+          tokens,
+          i + 2,
+          close,
+          name,
+          region,
+        );
         if (fallback) return fallback;
       }
     }

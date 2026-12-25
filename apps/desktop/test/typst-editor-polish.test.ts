@@ -103,10 +103,40 @@ test('split templates resolve document language and exclude template controls fr
     resolveTypstDocumentLanguage(path, graph.root, inheritedAnalyses),
   ).toBe('de');
 
-  // An explicit `#set text(lang: ...)` in main.typ overrides `paper.with(lang: ...)`.
+  // An explicit top-level `#set text(lang: ...)` in main.typ overrides `paper.with(lang: ...)`.
   expect(
     analyzeTypstFile(path, `${content}\n#set text(lang: "fr")\n`).language,
   ).toBe('fr');
+
+  // A scoped `#set text(lang: ...)` inside a quote does not override `paper.with(lang: ...)`.
+  expect(
+    analyzeTypstFile(
+      path,
+      `${content}\n#quote[\n  #set text(lang: "en")\n  Hello world.\n]\n`,
+    ).language,
+  ).toBe('de');
+
+  // Nested calls inside `paper.with(...)` and statements after `;` do not leak language or double-count.
+  expect(
+    analyzeTypstFile(
+      path,
+      '#show: paper.with(title: "A", abstract: [#text(lang: "fr")[Bonjour]])\n',
+    ).language,
+  ).toBeUndefined();
+  const afterSemi = analyzeTypstFile(
+    path,
+    '#show: it => it; #text(lang: "fr")[Hi] #outline(title: "Custom")\n',
+  );
+  expect(afterSemi.language).toBeUndefined();
+  expect(afterSemi.otherWords).toBe(1);
+
+  // Layout `#set text(lang: lang, region: "CH")` preserves the region when resolving the `#let` default.
+  expect(
+    analyzeTypstFile(
+      'typst/components/main-layout.typ',
+      '#let paper(lang: "de", body) = [\n  #set text(lang: lang, region: "CH")\n  #body\n]\n',
+    ).language,
+  ).toBe('de-CH');
 });
 
 test('chapters follow cyclic local imports only after checking explicit languages', () => {

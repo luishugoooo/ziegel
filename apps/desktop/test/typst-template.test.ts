@@ -204,7 +204,7 @@ describe('typst-template generator', () => {
     const layout = components[0].content;
     expect(layout).toContain('#if toc [');
     expect(layout).toContain('#outline(indent: auto)');
-    expect(layout).toContain('#if abstract != none [');
+    expect(layout).toContain('#if abstract not in (none, "", []) [');
     expect(layout).toContain('#abstract');
     expect(layout).toContain('#counter(page).update(1)');
     expect(layout).toContain(
@@ -598,6 +598,74 @@ describe('typst-template compilation with bundled Tinymist', () => {
           trickySplit.components,
         ),
       ).toEqual({ success: true, diagnostics: [] });
+
+      // Multi-author arrays, content values, datetime dates, empty abstracts, and blank running headers.
+      for (const titleLayout of ['inline', 'page'] as const) {
+        const multiAuthor = await templatePageText(
+          createDefaultTemplateOptions({
+            title: 'Multi Author',
+            author: 'Ada',
+            studentId: '42',
+            titleLayout,
+            abstract: true,
+            runningHeader: true,
+            pageNumbering: 'top-right',
+            bibliography: false,
+            starterSections: 'minimal',
+          }),
+          (code) =>
+            code
+              .replace(
+                '  author: "Ada",',
+                '  author: ("Ada Lovelace", "Grace Hopper"),',
+              )
+              .replace(
+                '  date: auto,',
+                '  date: datetime(year: 2026, month: 5, day: 1),',
+              )
+              .replace(
+                '  abstract: [\n    // Write your abstract here.\n  ],',
+                '  abstract: [],',
+              ),
+        );
+        const firstPage = multiAuthor[0].join(' ');
+        expect(firstPage).toContain('Ada Lovelace, Grace Hopper');
+        expect(firstPage).toContain('May 01, 2026');
+        expect(multiAuthor.flat().join(' ')).not.toContain('Abstract');
+        expect(multiAuthor.flat().join(' ')).not.toContain('datetime(');
+
+        const contentAuthor = await templatePageText(
+          createDefaultTemplateOptions({
+            title: 'Content Check',
+            author: 'Ada',
+            titleLayout,
+            runningHeader: true,
+            pageNumbering: 'top-right',
+            bibliography: false,
+            starterSections: 'minimal',
+          }),
+          (code) =>
+            code
+              .replace('  title: "Content Check",', '  title: none,')
+              .replace('  author: "Ada",', '  author: [Ada *Lovelace*],'),
+        );
+        expect(contentAuthor[0].join(' ')).toContain('Ada Lovelace');
+      }
+
+      // Deleting `toc: true` or `date: auto` turns them off cleanly even with Roman front matter.
+      const withoutToc = await templatePageText(
+        {
+          ...term,
+          abstract: false,
+          romanFrontMatter: true,
+          bibliography: false,
+        },
+        (code) =>
+          code.replace('  toc: true,\n', '').replace('  date: auto,\n', ''),
+      );
+      expect(withoutToc).toHaveLength(2);
+      expect(withoutToc[1].join(' ')).toContain('Introduction');
+      expect(withoutToc[1].at(-1)).toBe('1');
     },
   );
 
