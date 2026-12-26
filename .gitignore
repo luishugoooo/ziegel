@@ -11,3 +11,6 @@ apps/desktop/resources/.tinymist-*/
 apps/desktop/resources/proofreader/
 apps/desktop/resources/.proofreader-*/
 apps/desktop/build/icon.svg
+apps/desktop/build/icon.png
+apps/desktop/build/icon.ico
+apps/desktop/build/icon.icns
