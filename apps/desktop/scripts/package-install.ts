@@ -55,7 +55,18 @@ export function resolveInstallOptions(
   }[host.nodeName as InstallPlatform];
   let { config } = options;
   if (typeof config !== 'string') {
-    if (host === Platform.LINUX) {
+    if (host === Platform.MAC && !config?.mac?.notarize) {
+      // The framework signature seals Electron's locale data. Signing each
+      // pack separately also follows framework symlinks and repeats the work.
+      config = {
+        ...config,
+        mac: {
+          signIgnore: String.raw`\.lproj/locale\.pak$`,
+          timestamp: 'none',
+          ...config?.mac,
+        },
+      };
+    } else if (host === Platform.LINUX) {
       config = { ...config, deb: { compression: 'gz', ...config?.deb } };
     } else if (host === Platform.WINDOWS) {
       config = {
