@@ -378,12 +378,12 @@ export class ProjectProjector {
         ),
       );
       for (const { path, source: raw } of projection.sourceFiles) {
-        const source = structuredClone(raw);
         desiredPaths.add(path);
         if (!selected(path)) {
-          if (previous.files[path]) data.sources.push(source);
+          if (previous.files[path]) data.sources.push(raw);
           continue;
         }
+        const source = structuredClone(raw);
         try {
           if (!isValidSourceItem(source))
             throw new Error('Invalid source metadata');

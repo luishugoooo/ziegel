@@ -145,6 +145,8 @@ export class LayoutStore {
     return maxPanesForWidth(this.workbenchWidth);
   }
 
+  showSidebarMeta = $derived(this.sidebarWidth >= 232);
+
   get canSplit() {
     return this.panes.length < this.maxPanes;
   }
@@ -168,7 +170,8 @@ export class LayoutStore {
 
   /**
    * Tabs in stable DOM-insertion order so reordering or moving tabs across
-   * panes never moves mounted iframe/editor DOM nodes.
+   * panes never moves mounted iframe/editor DOM nodes. Inactive restored tabs
+   * stay unmounted until first activation to avoid startup storms.
    */
   get mountedTabs(): OpenTab[] {
     const byId = new Map<string, OpenTab>();
@@ -183,7 +186,13 @@ export class LayoutStore {
         byId.delete(id);
       }
     }
-    for (const tab of byId.values()) ordered.push(tab);
+    for (const pane of this.panes) {
+      const active = pane.tabs.find((tab) => tab.id === pane.activeId);
+      if (active && byId.has(active.instanceId)) {
+        ordered.push(active);
+        byId.delete(active.instanceId);
+      }
+    }
     return ordered;
   }
 
@@ -371,17 +380,42 @@ export class LayoutStore {
     }
   }
 
+  private activeInstanceIds(): string[] {
+    const ids: string[] = [];
+    for (const pane of this.panes) {
+      const active = pane.tabs.find((tab) => tab.id === pane.activeId);
+      if (active) ids.push(active.instanceId);
+    }
+    return ids;
+  }
+
+  private ensureActiveMounted() {
+    const activeIds = this.activeInstanceIds();
+    let changed = false;
+    const next = [...this.mountedTabIds];
+    for (const id of activeIds) {
+      if (!next.includes(id)) {
+        next.push(id);
+        changed = true;
+      }
+    }
+    if (changed) this.mountedTabIds = next;
+  }
+
   private syncMountedTabIds() {
-    const activeIds = new Set(
+    const allIds = new Set(
       this.panes.flatMap((pane) => pane.tabs.map((tab) => tab.instanceId)),
     );
-    const kept = this.mountedTabIds.filter((id) => activeIds.has(id));
+    const kept = this.mountedTabIds.filter((id) => allIds.has(id));
     const keptSet = new Set(kept);
-    for (const id of activeIds) {
-      if (!keptSet.has(id)) kept.push(id);
+    for (const id of this.activeInstanceIds()) {
+      if (!keptSet.has(id)) {
+        kept.push(id);
+        keptSet.add(id);
+      }
     }
     this.mountedTabIds = kept;
-    this.handles.retain(activeIds);
+    this.handles.retain(allIds);
   }
 
   private requestPaneFocus(paneId: PaneId) {
@@ -483,7 +517,7 @@ export class LayoutStore {
   focusPane(paneId: PaneId) {
     if (this.focusedPaneId === paneId || !this.getPane(paneId)) return;
     this.focusedPaneId = paneId;
-    this.persistLayout();
+    this.persistLayoutDebounced();
   }
 
   focusPaneByIndex(index: number) {
@@ -551,8 +585,9 @@ export class LayoutStore {
     if (!pane || !tab) return;
     if (pin) tab.preview = false;
     pane.activeId = id;
+    this.ensureActiveMounted();
     if (focus) this.focusedPaneId = paneId;
-    this.persistLayout();
+    this.persistLayoutDebounced();
   }
 
   revealTabInPane(paneId: PaneId, id: string) {
@@ -927,7 +962,7 @@ export class LayoutStore {
     this.panes = saved?.panes ?? [createEmptyPane('pane-1', 1)];
     this.focusedPaneId = saved?.focusedPaneId ?? this.panes[0].id;
     this.nextPaneSeq = saved?.nextPaneSeq ?? 2;
-    this.mountedTabIds = this.allTabs.map(({ instanceId }) => instanceId);
+    this.mountedTabIds = this.activeInstanceIds();
     this.draggedTab = null;
     this.handles.clear();
   }

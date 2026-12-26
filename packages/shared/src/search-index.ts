@@ -158,6 +158,7 @@ export function scoreSemanticSearchChunk(
 interface IndexedChunk {
   hit: SemanticSearchChunk;
   text: string;
+  words: string[];
   unitOrder: number;
   zoneOrder: number;
 }
@@ -253,8 +254,9 @@ export class SemanticSearchIndex {
     const tokens = searchTokens(text);
     if (!tokens.length) return undefined;
     const id = this.nextChunk++;
-    this.chunks.set(id, { hit, text, unitOrder, zoneOrder });
+    const uniqueWords = new Set<string>();
     for (const { word } of tokens) {
+      uniqueWords.add(word);
       let ids = this.postings.get(word);
       if (!ids) {
         ids = new Set();
@@ -262,6 +264,13 @@ export class SemanticSearchIndex {
       }
       ids.add(id);
     }
+    this.chunks.set(id, {
+      hit,
+      text,
+      words: [...uniqueWords],
+      unitOrder,
+      zoneOrder,
+    });
     return id;
   }
 
@@ -270,7 +279,7 @@ export class SemanticSearchIndex {
     const chunk = this.chunks.get(id);
     if (!chunk) return;
     this.chunks.delete(id);
-    for (const { word } of searchTokens(chunk.text)) {
+    for (const word of chunk.words) {
       const ids = this.postings.get(word);
       if (ids?.delete(id) && !ids.size) this.postings.delete(word);
     }

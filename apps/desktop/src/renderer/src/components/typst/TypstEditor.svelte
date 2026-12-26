@@ -199,9 +199,34 @@
       }).catch((error) => { console.error(error); return false; });
     }
 
-    function queueDocumentChange(content: string) {
-      const target = path;
-      queue(() => api.lspChange(target, content, ++documentVersion));
+    let lspChangeTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLspChange: { target: string; doc: EditorState['doc'] | string } | undefined;
+
+    function flushDocumentChange() {
+      if (lspChangeTimer !== undefined) {
+        clearTimeout(lspChangeTimer);
+        lspChangeTimer = undefined;
+      }
+      const next = pendingLspChange;
+      if (!next) return;
+      pendingLspChange = undefined;
+      const content = typeof next.doc === 'string' ? next.doc : next.doc.toString();
+      queue(() => api.lspChange(next.target, content, ++documentVersion));
+    }
+
+    function queueDocumentChange(doc: EditorState['doc'] | string, immediate = false) {
+      pendingLspChange = { target: path, doc };
+      if (immediate) {
+        flushDocumentChange();
+        return;
+      }
+      if (lspChangeTimer !== undefined) clearTimeout(lspChangeTimer);
+      lspChangeTimer = setTimeout(flushDocumentChange, 60);
+    }
+
+    function awaitSynced() {
+      flushDocumentChange();
+      return pending;
     }
 
     function formatBuffer(save: boolean) {
@@ -209,7 +234,7 @@
       formatting ??= (async () => {
         const { state } = view;
         try {
-          if (await pending && active && isCurrentProject() && view.state.doc === state.doc) {
+          if (await awaitSynced() && active && isCurrentProject() && view.state.doc === state.doc) {
             const edits = await api.lspFormat(path);
             if (active && isCurrentProject() && view.state.doc === state.doc && edits.length) {
               view.dispatch({ changes: lspChanges(state, edits), userEvent: 'input.format' });
@@ -324,7 +349,7 @@
         }),
         writingExtensions('typst', (report) => { writingReport = report; }),
         collabCompartment.of([]),
-        typstLsp({ path: () => path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
+        typstLsp({ path: () => path, synced: async () => await awaitSynced() && active && isCurrentProject(), openCitation, onDefinition }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged && !update.selectionSet) return;
           position?.save();
@@ -341,21 +366,20 @@
             } else {
               wordCountTimer = setTimeout(() => {
                 if (active) updateDocSnapshot(view.state);
-              }, 120);
+              }, 300);
             }
           }
           if (update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.load')) return;
           const isCollabRemote = update.transactions.some((transaction) => transaction.annotation(collabRemoteAnnotation));
           if (update.docChanged && !isCollabRemote) {
-            const content = state.doc.toString();
-            if (!collaboration.mirror) controller.edit(content);
-            queueDocumentChange(content);
+            if (!collaboration.mirror) controller.edit(state.doc);
+            queueDocumentChange(state.doc);
           }
           clearTimeout(scrollTimer);
           if (workbench.typst.typstSyncScroll && workbench.typst.hasTypstPreview &&
             !update.transactions.some((transaction) => transaction.annotation(Transaction.userEvent) === 'ziegel.jump')) {
             scrollTimer = setTimeout(async () => {
-              if (!(await pending) || !active || !isCurrentProject() ||
+              if (!(await awaitSynced()) || !active || !isCurrentProject() ||
                 !workbench.typst.typstSyncScroll || view.state.doc !== state.doc ||
                 view.state.selection.main.head !== head) return;
               const targets = workbench.typst.openPreviewsFor(path);
@@ -414,6 +438,7 @@
     let jumpObserver: ResizeObserver | undefined;
     rebindPath = (next) => {
       if (next === path) return;
+      flushDocumentChange();
       const previous = path;
       path = next;
       position?.save();
@@ -500,6 +525,7 @@
       if (collabSession === collaboration) collabSession = undefined;
       clearTimeout(scrollTimer);
       clearTimeout(wordCountTimer);
+      flushDocumentChange();
       const liveKey = `${projectKey}:${path}`;
       view.dom.removeEventListener('keydown', onTab, true);
       liveTypstAnalysis.delete(liveKey, instanceId);
@@ -540,7 +566,11 @@
 
   });
 
-  let academicWords = $derived(buildAcademicAllowlist(sources));
+  let academicWords = $derived(
+    sources === workbench.project.citationSources
+      ? workbench.project.academicWords
+      : buildAcademicAllowlist(sources),
+  );
 
   let sourcesByCitekey = $derived(
     new Map(sources.map((source) => [source.citekey, source])),
@@ -635,8 +665,9 @@
     );
   });
 
+  let documentLanguage = $derived(documentGraph.language ?? null);
   let proofScope = $derived({
-    projectId: workbench.project.snapshot?.project.meta.id ?? '',
+    projectId: workbench.project.projectId,
     path: filePath,
   });
 
@@ -650,7 +681,7 @@
           proofScope,
           academicWords,
           (message) => onNotify?.(message, 'error'),
-          documentGraph.language ?? null,
+          documentLanguage,
         ),
       ),
     });

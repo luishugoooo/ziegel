@@ -56,7 +56,7 @@
         >
           <SourceIcon {source} size={14} strokeWidth={1.75} />
           <span class="min-w-0 flex-1 truncate">{source.title}</span>
-          {#if workbench.layout.sidebarWidth >= 232}
+          {#if workbench.layout.showSidebarMeta}
             <span class="max-w-[44%] shrink-0 truncate text-2xs text-muted-foreground tabular-nums">{trail ?? authorYear(source)}</span>
           {/if}
         </button>

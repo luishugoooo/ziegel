@@ -451,12 +451,9 @@ if (!app.requestSingleInstanceLock()) {
           if (!event.activeProjectId) lsp.stop();
           else if (
             event.snapshot &&
-            event.activeProjectId === event.projectId &&
-            lsp.switchProject(event.activeProjectId, event.snapshot.path)
+            event.activeProjectId === event.projectId
           ) {
-            void lsp
-              .ensureProject(event.activeProjectId, event.snapshot.path)
-              .catch(console.warn);
+            lsp.switchProject(event.activeProjectId, event.snapshot.path);
           }
           mainWindow?.webContents.send(PROJECT_UPDATED, event);
         },
@@ -561,7 +558,10 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow?.webContents.send(EMBEDDINGS_STATUS_UPDATED, status),
       });
       embeddingIndex = embeddings;
-      const connectorToken = await settings.ensureConnectorToken();
+      const [connectorToken, launchSettings] = await Promise.all([
+        settings.ensureConnectorToken(),
+        settings.get(),
+      ]);
       if (quitting) return;
       connector = new ConnectorServer(projects, {
         ...(devSandbox ? { port: 0 } : {}),
@@ -586,8 +586,7 @@ if (!app.requestSingleInstanceLock()) {
       });
       spellcheckService = spellcheck;
       projects.addMutationObserver(spellcheck);
-      await spellcheck.initialize().catch(console.warn);
-      if (quitting) return;
+      void spellcheck.initialize().catch(console.warn);
       const libraryImport = new LibraryImportService(
         projects,
         (event) => {
@@ -623,22 +622,18 @@ if (!app.requestSingleInstanceLock()) {
         publishNoscoAvailability,
         () => deepLinks.consumePendingEvents(),
       );
-      await connector.start();
-      const launchSettings = await settings.get();
+      void connector
+        .start()
+        .catch((error) => console.warn('Ziegel connector:', error));
       if (
         !quitting &&
         launchSettings.setupCompleted &&
         launchSettings.startupBehavior !== 'welcome' &&
         windowSession.projectId !== null
       ) {
-        // Queue before the renderer asks for the active snapshot.
-        const reopen =
-          windowSession.projectId === undefined
-            ? projects
-                .getLastOpenedProjectId()
-                .then((id) => (id ? projects.openRecent(id) : null))
-            : projects.openRecent(windowSession.projectId);
-        await reopen
+        // Queue atomically ahead of renderer IPCs without blocking window creation.
+        void projects
+          .reopenLastProject(windowSession.projectId)
           .then((project) => {
             if (project && !quitting)
               void semanticIndex.indexProjectInBackground().catch(console.warn);

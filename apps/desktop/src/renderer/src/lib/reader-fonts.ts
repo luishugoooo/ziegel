@@ -66,6 +66,11 @@ function collectFromRuleList(
   }
 }
 
+const fontFaceCache = new WeakMap<
+  Pick<Document, 'styleSheets' | 'baseURI'>,
+  { count: number; css: string }
+>();
+
 /**
  * Collect `@font-face` declarations for Ziegel's bundled reader fonts from the
  * parent document stylesheets with absolute URLs suitable for `srcdoc` iframes.
@@ -73,8 +78,10 @@ function collectFromRuleList(
 export function collectReaderFontFaceCss(
   doc: Pick<Document, 'styleSheets' | 'baseURI'>,
 ): string {
-  const out: string[] = [];
   const sheets = doc.styleSheets as unknown as ArrayLike<StyleSheetLike>;
+  const cached = fontFaceCache.get(doc);
+  if (cached && cached.count === sheets.length) return cached.css;
+  const out: string[] = [];
   for (let i = 0; i < sheets.length; i++) {
     const sheet = sheets[i];
     if (!sheet) continue;
@@ -87,5 +94,7 @@ export function collectReaderFontFaceCss(
     if (!rules) continue;
     collectFromRuleList(rules, sheet.href || doc.baseURI, out);
   }
-  return out.join('\n');
+  const css = out.join('\n');
+  fontFaceCache.set(doc, { count: sheets.length, css });
+  return css;
 }

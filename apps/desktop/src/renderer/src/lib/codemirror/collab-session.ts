@@ -7,7 +7,7 @@ import {
 import type { EditorView } from '@codemirror/view';
 import { collabRemoteAnnotation, editorChange } from '@ziegel/editor/loro';
 import type { SyncStatus } from '../../../../shared/ipc';
-import { createCollabMirror } from '../collab-codemirror';
+import type { CollabMirrorHandle } from '../collab-codemirror';
 import { isReadOnly } from '../stores/sync.svelte';
 
 interface SessionOptions {
@@ -24,7 +24,7 @@ interface SessionOptions {
 export function mountCollabMirror(options: SessionOptions) {
   const { view, compartment } = options;
   const { sync, events } = window.ziegel;
-  let mirror: ReturnType<typeof createCollabMirror> | undefined;
+  let mirror: CollabMirrorHandle | undefined;
   let updating = Promise.resolve();
   let stopped = false;
   let generation = 0;
@@ -125,6 +125,11 @@ export function mountCollabMirror(options: SessionOptions) {
             return;
           }
           if (!opened) throw new Error('Could not open mirror');
+          const { createCollabMirror } = await import('../collab-codemirror');
+          if (!active()) {
+            await sync.closeMirror(opened.docId).catch(() => {});
+            return;
+          }
           const { docId } = opened;
           const instance = createCollabMirror({
             docId,

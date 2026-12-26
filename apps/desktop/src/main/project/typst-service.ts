@@ -34,8 +34,12 @@ import {
   sibling,
 } from '../project-files';
 import { validateImportedImage } from './attachment-store';
-import type { OpenProject } from './project-store';
-import { type ProjectCommands, ProjectDraft } from './project-store';
+import {
+  mapWithConcurrency,
+  type OpenProject,
+  type ProjectCommands,
+  ProjectDraft,
+} from './project-store';
 
 export type TypstEntries = Pick<
   ProjectSnapshot,
@@ -73,6 +77,43 @@ export class TypstWorkspace {
     OpenProject,
     { bibVersion: number; content: string }
   >();
+  private cacheRoot?: string;
+  private readonly summaryCache = new Map<
+    string,
+    {
+      mtimeMs: number;
+      size: number;
+      entry: TypstFileSummary | TypstAssetSummary;
+    }
+  >();
+
+  private async cachedFileEntry(
+    root: string,
+    path: string,
+    info: Stats,
+  ): Promise<TypstFileSummary | TypstAssetSummary> {
+    if (this.cacheRoot !== root) {
+      this.cacheRoot = root;
+      this.summaryCache.clear();
+    }
+    const cached = this.summaryCache.get(path);
+    if (
+      cached &&
+      cached.mtimeMs === info.mtimeMs &&
+      cached.size === info.size
+    ) {
+      return cached.entry;
+    }
+    const entry = await typstFileEntry(root, path, info);
+    if (this.cacheRoot === root) {
+      this.summaryCache.set(path, {
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        entry,
+      });
+    }
+    return entry;
+  }
 
   cachedBibliography(project: OpenProject): string | undefined {
     const entry = this.derived.get(project);
@@ -100,24 +141,40 @@ export class TypstWorkspace {
     return content;
   }
 
-  async summary(project: OpenProject, path: string): Promise<TypstFileSummary> {
-    const info = await fileInfo(await projectPath(project.path, path, 'typst'));
+  async summary(
+    project: OpenProject,
+    path: string,
+    content?: string,
+  ): Promise<TypstFileSummary> {
+    const absolute = await projectPath(project.path, path, 'typst');
+    const info = await fileInfo(absolute);
     if (!info) throw new Error(`Typst file not found: ${path}`);
-    return {
+    const text = content ?? (await readFile(absolute, 'utf8'));
+    const entry: TypstFileSummary = {
       path,
       name: basename(path, extname(path)),
       updatedAt: info.mtime.toISOString(),
-      ...analyzeTypstFile(
-        path,
-        await readFile(await projectPath(project.path, path, 'typst'), 'utf8'),
-      ),
+      ...analyzeTypstFile(path, text),
     };
+    if (this.cacheRoot === project.path) {
+      this.summaryCache.set(path, {
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        entry,
+      });
+    }
+    return entry;
   }
 
   async entries(project: OpenProject): Promise<TypstEntries> {
+    if (this.cacheRoot !== project.path) {
+      this.cacheRoot = project.path;
+      this.summaryCache.clear();
+    }
     const typstFiles: ProjectSnapshot['typstFiles'] = [];
     const typstAssets: ProjectSnapshot['typstAssets'] = [];
     const typstFolders: ProjectSnapshot['typstFolders'] = [];
+    const fileTargets: Array<{ path: string; absolute: string }> = [];
 
     async function walk(prefix: string) {
       const absolute = join(project.path, prefix);
@@ -135,17 +192,34 @@ export class TypstWorkspace {
           typstFolders.push({ path, name });
           await walk(path);
         } else if (entry.isFile()) {
-          const info = await fileInfo(join(absolute, name));
-          if (!info?.isFile()) continue;
-          const summary = await typstFileEntry(project.path, path, info);
-          if ('sizeBytes' in summary) typstAssets.push(summary);
-          else typstFiles.push(summary);
+          fileTargets.push({ path, absolute: join(absolute, name) });
         }
       }
     }
 
     if ((await fileInfo(join(project.path, 'typst')))?.isDirectory())
       await walk('typst');
+    const summaries = await mapWithConcurrency(
+      fileTargets,
+      32,
+      async ({ path, absolute }) => {
+        const info = await fileInfo(absolute);
+        if (!info?.isFile()) return undefined;
+        return this.cachedFileEntry(project.path, path, info);
+      },
+    );
+    const seen = new Set<string>();
+    for (const summary of summaries) {
+      if (!summary) continue;
+      seen.add(summary.path);
+      if ('sizeBytes' in summary) typstAssets.push(summary);
+      else typstFiles.push(summary);
+    }
+    if (this.cacheRoot === project.path) {
+      for (const key of this.summaryCache.keys()) {
+        if (!seen.has(key)) this.summaryCache.delete(key);
+      }
+    }
     for (const entries of [typstFiles, typstAssets, typstFolders])
       entries.sort(byTypstPath);
     return { typstFiles, typstAssets, typstFolders };
@@ -179,8 +253,11 @@ export class TypstWorkspace {
       const info = await fileInfo(absolute);
       if (info?.isDirectory()) return this.entries(project);
       const entry = info?.isFile()
-        ? await typstFileEntry(project.path, path, info)
+        ? await this.cachedFileEntry(project.path, path, info)
         : undefined;
+      if (!entry && this.cacheRoot === project.path) {
+        this.summaryCache.delete(path);
+      }
       if (isDeepStrictEqual(entry, files.get(path))) continue;
       if (entry) files.set(path, entry);
       else files.delete(path);
@@ -201,13 +278,13 @@ export class TypstWorkspace {
   }
 
   listTypstFiles(): Promise<TypstFileSummary[]> {
-    return this.commands.run(
+    return this.commands.runRead(
       async () => (await this.entries(this.commands.active())).typstFiles,
     );
   }
 
   readTypstFile(path: string) {
-    return this.commands.run(async () =>
+    return this.commands.runRead(async () =>
       readFile(
         await projectPath(this.commands.active().path, path, 'typst'),
         'utf8',
@@ -245,7 +322,7 @@ export class TypstWorkspace {
         project,
         files.map(({ path }) => path),
       );
-      return this.summary(project, path);
+      return this.summary(project, path, content);
     });
   }
 
@@ -265,7 +342,7 @@ export class TypstWorkspace {
           ],
         },
       );
-      return this.summary(project, path);
+      return this.summary(project, path, content);
     });
   }
 
@@ -287,7 +364,7 @@ export class TypstWorkspace {
   }
 
   readTypstAsset(path: string): Promise<Uint8Array> {
-    return this.commands.run(async () => {
+    return this.commands.runRead(async () => {
       const absolute = await projectPath(
         this.commands.active().path,
         path,
@@ -295,12 +372,13 @@ export class TypstWorkspace {
       );
       if (!(await fileInfo(absolute)))
         throw new Error(`File not found: ${path}`);
-      return new Uint8Array(await readFile(absolute));
+      const buf = await readFile(absolute);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     });
   }
 
   resolveTypstPath(path: string): Promise<string> {
-    return this.commands.run(async () => {
+    return this.commands.runRead(async () => {
       const absolute = await projectPath(
         this.commands.active().path,
         path,

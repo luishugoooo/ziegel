@@ -347,6 +347,7 @@ export interface ProjectCommitOptions {
 
 export interface ProjectCommands {
   run<T>(command: () => Promise<T> | T): Promise<T>;
+  runRead<T>(command: () => Promise<T> | T): Promise<T>;
   active(): OpenProject;
   current(): OpenProject | undefined;
   assertWritable(project: OpenProject): void;
@@ -657,32 +658,40 @@ export class ProjectStore {
   async discoverManagedProjects(root?: string): Promise<OpenProject[]> {
     root ??= await this.managedRoot();
     if (!root) return [];
-    const children = await readdir(root, { withFileTypes: true }).catch(
-      () => [],
+    const children = (
+      await readdir(root, { withFileTypes: true }).catch(() => [])
+    ).filter(
+      (child) => child.isDirectory() && child.name !== '.ziegel-imports',
     );
-    const projects: OpenProject[] = [];
-    for (const child of children) {
-      if (!child.isDirectory() || child.name === '.ziegel-imports') continue;
-      const project = await this.load(join(root, child.name), false).catch(
-        () => undefined,
-      );
-      if (project && isInsideDir(project.path, root)) projects.push(project);
-    }
-    return projects;
+    const loaded = await mapWithConcurrency(children, 16, (child) =>
+      this.load(join(root, child.name), false).catch(() => undefined),
+    );
+    return loaded.filter(
+      (project): project is OpenProject =>
+        project !== undefined && isInsideDir(project.path, root),
+    );
   }
 
-  async mergedRegistry(): Promise<ProjectRegistryEntry[]> {
+  async mergedRegistryWithProjects(): Promise<{
+    entries: ProjectRegistryEntry[];
+    discoveredById: Map<string, OpenProject>;
+  }> {
     const root = await this.managedRoot();
-    const entries = await this.registry();
-    const discovered = await this.discoverManagedProjects(root);
+    const [entries, discovered] = await Promise.all([
+      this.registry(),
+      this.discoverManagedProjects(root),
+    ]);
+    const discoveredById = new Map<string, OpenProject>();
     const merged = new Map<string, ProjectRegistryEntry>();
     const paths = new Set<string>();
     const recentById = new Map(entries.map((entry) => [entry.id, entry]));
-    for (const {
-      path,
-      data: { meta },
-    } of discovered) {
+    for (const project of discovered) {
+      const {
+        path,
+        data: { meta },
+      } = project;
       if (merged.has(meta.id) || paths.has(path)) continue;
+      discoveredById.set(meta.id, project);
       merged.set(meta.id, {
         id: meta.id,
         name: meta.name,
@@ -704,10 +713,17 @@ export class ProjectStore {
       merged.set(entry.id, { ...entry, path, managed });
       paths.add(path);
     }
-    return [...merged.values()].sort(
-      (a, b) =>
-        b.lastOpenedAt.localeCompare(a.lastOpenedAt) ||
-        a.name.localeCompare(b.name),
-    );
+    return {
+      entries: [...merged.values()].sort(
+        (a, b) =>
+          b.lastOpenedAt.localeCompare(a.lastOpenedAt) ||
+          a.name.localeCompare(b.name),
+      ),
+      discoveredById,
+    };
+  }
+
+  async mergedRegistry(): Promise<ProjectRegistryEntry[]> {
+    return (await this.mergedRegistryWithProjects()).entries;
   }
 }

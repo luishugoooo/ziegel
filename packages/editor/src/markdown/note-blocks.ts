@@ -1,8 +1,14 @@
 import { syntaxTree } from '@codemirror/language';
-import { type EditorState, type Range, StateField } from '@codemirror/state';
+import {
+  type ChangeDesc,
+  type EditorState,
+  type Range,
+  StateField,
+  type Transaction,
+} from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { scanHighlightEmbeds } from '@ziegel/shared';
-import { noteContext, previewOptions } from './note-context';
+import { type NoteContext, noteContext, previewOptions } from './note-context';
 import { HighlightCardWidget, highlightIndex } from './note-highlights';
 import {
   getSourceLookups,
@@ -199,6 +205,121 @@ function decorateBlocks(
   return { decorations: Decoration.set(ranged), ranges: ranged, activeKey };
 }
 
+const BLOCK_SYNTAX_RE = /```|~~~|!\[\[|\$\$|\||<!--/;
+
+function blockContextChanged(prev: NoteContext, next: NoteContext): boolean {
+  if (prev === next) return false;
+  return (
+    prev.livePreview !== next.livePreview ||
+    prev.sources !== next.sources ||
+    prev.highlights !== next.highlights ||
+    prev.copyHighlight !== next.copyHighlight ||
+    prev.notePath !== next.notePath ||
+    prev.noteLinks !== next.noteLinks ||
+    prev.pageLabels !== next.pageLabels ||
+    prev.openNote !== next.openNote ||
+    prev.jump !== next.jump ||
+    prev.openReader !== next.openReader ||
+    prev.openExternal !== next.openExternal ||
+    prev.onNotify !== next.onNotify ||
+    prev.flush !== next.flush
+  );
+}
+
+function canMapBlocksThroughChanges(
+  transaction: Transaction,
+  value: ReturnType<typeof blockCandidates>,
+): boolean {
+  const { startState, state, changes } = transaction;
+  let safe = true;
+  changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    if (!safe) return;
+    const oldStart = startState.doc.lineAt(fromA);
+    const oldEnd = startState.doc.lineAt(toA);
+    if (oldStart.number === 1) {
+      safe = false;
+      return;
+    }
+    const oldPrevLine =
+      oldStart.number > 1 ? startState.doc.line(oldStart.number - 1).from : 0;
+    const oldNextLine =
+      oldEnd.number < startState.doc.lines
+        ? startState.doc.line(oldEnd.number + 1).to
+        : startState.doc.length;
+    const padFromA = oldPrevLine;
+    const padToA = oldNextLine;
+    if (value.identity.length > 0 && padFromA < value.identity.length) {
+      safe = false;
+      return;
+    }
+    for (const embed of value.embeds) {
+      if (padFromA <= embed.end && padToA >= embed.start) {
+        safe = false;
+        return;
+      }
+    }
+    for (const candidate of value.candidates) {
+      if (padFromA <= candidate.to && padToA >= candidate.from) {
+        safe = false;
+        return;
+      }
+    }
+    if (BLOCK_SYNTAX_RE.test(startState.doc.sliceString(padFromA, padToA))) {
+      safe = false;
+      return;
+    }
+    const newStart = state.doc.lineAt(fromB);
+    const newEnd = state.doc.lineAt(toB);
+    const padFromB =
+      newStart.number > 1 ? state.doc.line(newStart.number - 1).from : 0;
+    const padToB =
+      newEnd.number < state.doc.lines
+        ? state.doc.line(newEnd.number + 1).to
+        : state.doc.length;
+    if (BLOCK_SYNTAX_RE.test(state.doc.sliceString(padFromB, padToB))) {
+      safe = false;
+    }
+  });
+  return safe;
+}
+
+function mapBlocks(
+  value: ReturnType<typeof blockCandidates> & ReturnType<typeof decorateBlocks>,
+  changes: ChangeDesc,
+  state: EditorState,
+) {
+  const identity = value.identity;
+  const embeds = value.embeds.map((embed) => ({
+    ...embed,
+    start: changes.mapPos(embed.start, 1),
+    end: changes.mapPos(embed.end, -1),
+  }));
+  const candidates = value.candidates.map((candidate) => ({
+    ...candidate,
+    from: changes.mapPos(candidate.from, 1),
+    to: changes.mapPos(candidate.to, -1),
+  }));
+  const activeKey = activeBlockKey(state, candidates);
+  if (activeKey !== value.activeKey) {
+    const blocks = { identity, embeds, candidates };
+    return { ...blocks, ...decorateBlocks(state, blocks) };
+  }
+  const ranges = value.ranges.map((range) =>
+    range.value.range(
+      changes.mapPos(range.from, 1),
+      changes.mapPos(range.to, -1),
+    ),
+  );
+  return {
+    identity,
+    embeds,
+    candidates,
+    decorations: value.decorations.map(changes),
+    ranges,
+    activeKey,
+  };
+}
+
 export const noteBlocks = StateField.define<
   ReturnType<typeof blockCandidates> & ReturnType<typeof decorateBlocks>
 >({
@@ -208,14 +329,30 @@ export const noteBlocks = StateField.define<
   },
   update(value, transaction) {
     const { state, startState } = transaction;
+    const prevContext = startState.field(noteContext);
+    const nextContext = state.field(noteContext);
+    const contextChanged =
+      blockContextChanged(prevContext, nextContext) ||
+      state.readOnly !== startState.readOnly ||
+      state.facet(previewOptions) !== startState.facet(previewOptions);
+    if (
+      transaction.docChanged &&
+      !contextChanged &&
+      canMapBlocksThroughChanges(transaction, value)
+    ) {
+      return mapBlocks(value, transaction.changes, state);
+    }
     const parseChanged =
       transaction.docChanged || syntaxTree(state) !== syntaxTree(startState);
     const blocks = parseChanged ? blockCandidates(state) : value;
-    const contextChanged =
-      state.field(noteContext) !== startState.field(noteContext) ||
-      state.readOnly !== startState.readOnly ||
-      state.facet(previewOptions) !== startState.facet(previewOptions);
-    if (parseChanged || contextChanged) {
+    if (
+      parseChanged ||
+      (contextChanged &&
+        (prevContext.livePreview !== nextContext.livePreview ||
+          blocks.embeds.length > 0 ||
+          blocks.candidates.length > 0 ||
+          blocks.identity.length > 0))
+    ) {
       return { ...blocks, ...decorateBlocks(state, blocks) };
     }
     if (transaction.selection && blocks.candidates.length) {

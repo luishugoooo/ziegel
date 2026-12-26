@@ -122,6 +122,10 @@
     }
   }
 
+  const authorsBySource = $derived(
+    new Map(pool.map((candidate) => [candidate.id, referenceAuthors(candidate)])),
+  );
+
   // Parse linked comments once per project update, not on each keystroke.
   const renderedComments = $derived.by(() => {
     const comments = new Map<string, string>();
@@ -139,7 +143,7 @@
     return [
       text, highlight?.section, highlight?.annotation,
       highlight && renderedComments.get(highlight.id),
-      source.title, source.citekey, referenceAuthors(source), source.year,
+      source.title, source.citekey, authorsBySource.get(source.id), source.year,
     ];
   }
 
@@ -433,7 +437,7 @@
         {/if}
         <span class="min-w-0 flex-1">
           <span class="line-clamp-3 text-xs">{row.text}</span>
-          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{annotationText(row.highlight.annotation, workbench.project.noteLinks, workbench.project.sourcesByCitekey)}</span>{/if}
+          {#if row.highlight?.annotation}<span class="mt-0.5 block truncate text-2xs text-muted-foreground">{renderedComments.get(row.highlight.id) ?? row.highlight.annotation}</span>{/if}
           {#if detail}<span class="mt-0.5 block truncate text-2xs text-muted-foreground" title={detail}>{detail}</span>{/if}
         </span>
         {#if pageRange}

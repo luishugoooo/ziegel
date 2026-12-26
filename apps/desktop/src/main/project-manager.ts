@@ -25,6 +25,7 @@ import {
   type MetadataConsolidationResult,
   type MetadataLookupResult,
   type NoscoInspectResult,
+  type NoteSummary,
   normalizeOpenAlexId,
   normalizeTitle,
   noscoBibItemToSourceFields,
@@ -110,6 +111,7 @@ import {
   ensureProjectAgentsMd,
   findById,
   json,
+  mapWithConcurrency,
   now,
   type OpenProject,
   type ProjectCommands,
@@ -223,6 +225,7 @@ export class ProjectManager {
   private readonly mutationObservers = new Set<ProjectMutationObserver>();
   private readonly commands: ProjectCommands = {
     run: (work) => this.run(work),
+    runRead: (work) => this.store.runRead(work),
     active: () => this.requireActive(),
     current: () => this.active,
     assertWritable: (project) => this.assertWritable(project),
@@ -941,14 +944,21 @@ export class ProjectManager {
       }
     }
     for (const path of deletedNotePaths) this.notes.forget(path);
-    const upsertedNotes = [];
-    for (const [path, content] of noteWrites) {
-      try {
-        upsertedNotes.push(await this.notes.summary(project, path, content));
-      } catch (error) {
-        console.warn('Ziegel could not refresh note summary:', error);
-      }
-    }
+    const noteWriteEntries = [...noteWrites.entries()];
+    const upsertedNotes = (
+      await mapWithConcurrency(
+        noteWriteEntries,
+        32,
+        async ([path, content]) => {
+          try {
+            return await this.notes.summary(project, path, content);
+          } catch (error) {
+            console.warn('Ziegel could not refresh note summary:', error);
+            return undefined;
+          }
+        },
+      )
+    ).filter((entry): entry is NoteSummary => entry !== undefined);
     let entries: TypstEntries | undefined;
     if (typstChanged) {
       try {
@@ -1207,6 +1217,14 @@ export class ProjectManager {
     );
   }
 
+  reopenLastProject(projectId?: string): Promise<ProjectSnapshot | null> {
+    return this.run(async () => {
+      const targetId = projectId ?? (await this.store.registry())[0]?.id;
+      if (!targetId) return null;
+      return this.activate(await this.resolveProject(targetId, true));
+    });
+  }
+
   private async loadForOpening(
     path: string,
     projectId?: string,
@@ -1262,19 +1280,23 @@ export class ProjectManager {
   }
 
   getActiveProject(): Promise<ProjectSnapshot | null> {
-    return this.run(() => (this.active ? this.snapshot(this.active) : null));
+    return this.store.runRead(() =>
+      this.active
+        ? this.snapshot(this.active, this.publishedTypstEntries)
+        : null,
+    );
   }
 
   getActivePath(): Promise<string> {
-    return this.run(() => this.requireActive().path);
+    return this.store.runRead(() => this.requireActive().path);
   }
 
   getLastOpenedProjectId(): Promise<string | undefined> {
-    return this.run(async () => (await this.store.registry())[0]?.id);
+    return this.store.runRead(async () => (await this.store.registry())[0]?.id);
   }
 
   listRecentProjects(): Promise<ProjectRegistryEntry[]> {
-    return this.run(() => this.store.mergedRegistry());
+    return this.store.runRead(() => this.store.mergedRegistry());
   }
 
   renameProject(name: string): Promise<ProjectSnapshot> {
@@ -1372,8 +1394,9 @@ export class ProjectManager {
     version: string,
     ok = true,
   ): Promise<ConnectorStatusResponse> {
-    return this.run(async () => {
-      const entries = await this.store.mergedRegistry();
+    return this.store.runRead(async () => {
+      const { entries, discoveredById } =
+        await this.store.mergedRegistryWithProjects();
       const projects: ConnectorStatusResponse['projects'] = [];
       if (this.active) {
         const { path, data } = this.active;
@@ -1384,21 +1407,30 @@ export class ProjectManager {
           collections: data.collections.map(({ id, name }) => ({ id, name })),
         });
       }
-      for (const entry of entries) {
-        if (entry.id === this.active?.data.meta.id) continue;
-        const project = await this.store
-          .load(entry.path, false)
-          .catch(() => undefined);
-        if (project?.data.meta.id !== entry.id) continue;
-        projects.push({
-          id: entry.id,
-          name: project.data.meta.name,
-          path: project.path,
-          collections: project.data.collections.map(({ id, name }) => ({
-            id,
-            name,
-          })),
-        });
+      const otherEntries = entries.filter(
+        (entry) => entry.id !== this.active?.data.meta.id,
+      );
+      const loadedOthers = await mapWithConcurrency(
+        otherEntries,
+        16,
+        async (entry) => {
+          const project =
+            discoveredById.get(entry.id) ??
+            (await this.store.load(entry.path, false).catch(() => undefined));
+          if (project?.data.meta.id !== entry.id) return undefined;
+          return {
+            id: entry.id,
+            name: project.data.meta.name,
+            path: project.path,
+            collections: project.data.collections.map(({ id, name }) => ({
+              id,
+              name,
+            })),
+          };
+        },
+      );
+      for (const project of loadedOthers) {
+        if (project) projects.push(project);
       }
       return {
         ok,
@@ -2323,7 +2355,7 @@ export class ProjectManager {
   }
 
   listProjectSources(projectId: string): Promise<SourceItem[]> {
-    return this.run(async () =>
+    return this.store.runRead(async () =>
       structuredClone((await this.resolveProject(projectId)).data.sources),
     );
   }
@@ -2415,7 +2447,7 @@ export class ProjectManager {
   async matchConnectorSource(
     payload: ConnectorMatchRequest,
   ): Promise<ConnectorMatchResponse> {
-    return this.run(async () => {
+    return this.store.runRead(async () => {
       const pendingJob = this.findMatchingPendingJob(
         payload.source,
         payload.projectId,

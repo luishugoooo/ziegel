@@ -1091,8 +1091,7 @@ export function createAppHandlers({
         await projects.deriveBibliography(id, true);
         return lsp.openDocument(path, text, version);
       },
-      async lspChange(path, text, version) {
-        await projects.deriveBibliography(undefined, true);
+      lspChange(path, text, version) {
         return lsp.changeDocument(path, text, version);
       },
       async lspSave(path, text) {

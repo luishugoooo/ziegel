@@ -182,6 +182,16 @@ export class SettingsStore {
         `${JSON.stringify(settings, null, 2)}\n`,
         0o600,
       );
+      const info = await stat(this.path).catch(() => undefined);
+      this.cached = info
+        ? {
+            mtimeMs: info.mtimeMs,
+            ctimeMs: info.ctimeMs,
+            size: info.size,
+            ino: info.ino,
+            value: structuredClone(settings),
+          }
+        : undefined;
       return settings;
     });
     this.queue = pending.then(

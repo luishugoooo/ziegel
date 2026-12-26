@@ -85,6 +85,47 @@ interface ActiveIndex {
 const minimumSampleTextChars = 32;
 const MAX_CACHED_PDFS = 24;
 const DEFAULT_PARSE_CONCURRENCY = Math.max(2, Math.min(4, cpus().length - 1));
+const INDEX_META_VERSION = 1;
+
+interface PdfIndexMetaEntry {
+  mtimeMs: number;
+  size: number;
+  engine: SemanticPdfIndex['engine'];
+  noscoVersion?: string;
+}
+
+type PdfIndexMetaMap = Record<string, PdfIndexMetaEntry>;
+
+async function indexMetaPath(root: string) {
+  return projectPath(root, '.ziegel/cache/index-meta.json', 'cache');
+}
+
+async function readIndexMeta(root: string): Promise<PdfIndexMetaMap> {
+  try {
+    const raw = JSON.parse(await readFile(await indexMetaPath(root), 'utf8'));
+    if (
+      raw?.version !== INDEX_META_VERSION ||
+      !raw.entries ||
+      typeof raw.entries !== 'object'
+    )
+      return {};
+    return { ...(raw.entries as PdfIndexMetaMap) };
+  } catch (error) {
+    if (isMissing(error) || error instanceof SyntaxError) return {};
+    return {};
+  }
+}
+
+async function writeIndexMeta(root: string, entries: PdfIndexMetaMap) {
+  const ignorePath = await projectPath(root, '.ziegel/cache/.gitignore');
+  if (!(await fileInfo(ignorePath))) {
+    await atomicWrite(ignorePath, '*\n');
+  }
+  await atomicWrite(
+    await indexMetaPath(root),
+    JSON.stringify({ version: INDEX_META_VERSION, entries }),
+  );
+}
 
 function putCachedPdf(
   cache: Map<string, SemanticPdfIndex>,
@@ -679,54 +720,139 @@ export class SemanticIndexService {
       availability ??= this.nosco.checkAvailability().catch(() => undefined);
       return availability;
     };
-    await Promise.all(
-      project.sources
-        .flatMap((source) =>
-          sourceAttachments(source)
-            .filter((file) => file.kind === 'pdf')
-            .map((attachment) => ({ source, attachment })),
-        )
-        .map(async ({ source, attachment }) => {
-          const pdf = await this.resolvePdf(project, source, attachment);
-          if (!pdf) return;
-          await this.inFlight
-            .get(`${project.path}:${pdf.sha256}`)
-            ?.result.catch(() => undefined);
-          const cached = await this.readCachedIndex(active, pdf.sha256);
-          if (!cached) {
-            await this.index(
-              project,
-              source,
-              false,
-              active,
-              undefined,
-              attachment,
-            );
-            return;
-          }
-          const nosco = await getAvailability();
-          if (
-            (cached.engine === 'unavailable' && nosco?.canInspect) ||
-            (cached.engine === 'inspect' && nosco?.modelMode === 'full')
-          ) {
-            await this.index(
-              project,
-              source,
-              false,
-              active,
-              undefined,
-              attachment,
-            );
-          } else if (
-            cached.engine === 'nosco' &&
-            nosco?.modelMode === 'full' &&
-            nosco.version !== cached.noscoVersion
-          ) {
-            await this.index(project, source, true, active, cached, attachment);
-          }
-        })
-        .map((task) => task.catch(console.warn)),
+    const meta = await readIndexMeta(project.path);
+    let metaDirty = false;
+    const targets = project.sources.flatMap((source) =>
+      sourceAttachments(source)
+        .filter((file) => file.kind === 'pdf')
+        .map((attachment) => ({ source, attachment })),
     );
+    await mapWithConcurrency(targets, 8, async ({ source, attachment }) => {
+      try {
+        const pdf = await this.resolvePdf(project, source, attachment);
+        if (!pdf) return;
+        await this.inFlight
+          .get(`${project.path}:${pdf.sha256}`)
+          ?.result.catch(() => undefined);
+        const filePath = await cachePath(project.path, pdf.sha256);
+        const statInfo = await fileInfo(filePath);
+        let summary: {
+          engine: SemanticPdfIndex['engine'];
+          noscoVersion?: string;
+        } | null = null;
+        let cached: SemanticPdfIndex | null = null;
+        if (statInfo?.isFile()) {
+          const entry = meta[pdf.sha256];
+          if (
+            entry &&
+            entry.mtimeMs === statInfo.mtimeMs &&
+            entry.size === statInfo.size
+          ) {
+            summary = {
+              engine: entry.engine,
+              noscoVersion: entry.noscoVersion,
+            };
+          } else {
+            cached = await this.readCachedIndex(active, pdf.sha256);
+            if (cached) {
+              summary = {
+                engine: cached.engine,
+                noscoVersion: cached.noscoVersion,
+              };
+              meta[pdf.sha256] = {
+                mtimeMs: statInfo.mtimeMs,
+                size: statInfo.size,
+                engine: cached.engine,
+                ...(cached.noscoVersion
+                  ? { noscoVersion: cached.noscoVersion }
+                  : {}),
+              };
+              metaDirty = true;
+            }
+          }
+        }
+        if (!summary) {
+          const indexed = await this.index(
+            project,
+            source,
+            false,
+            active,
+            undefined,
+            attachment,
+          );
+          const nextStat = await fileInfo(filePath);
+          if (indexed && nextStat?.isFile()) {
+            meta[pdf.sha256] = {
+              mtimeMs: nextStat.mtimeMs,
+              size: nextStat.size,
+              engine: indexed.engine,
+              ...(indexed.noscoVersion
+                ? { noscoVersion: indexed.noscoVersion }
+                : {}),
+            };
+            metaDirty = true;
+          }
+          return;
+        }
+        const nosco = await getAvailability();
+        if (
+          (summary.engine === 'unavailable' && nosco?.canInspect) ||
+          (summary.engine === 'inspect' && nosco?.modelMode === 'full')
+        ) {
+          const indexed = await this.index(
+            project,
+            source,
+            false,
+            active,
+            undefined,
+            attachment,
+          );
+          const nextStat = await fileInfo(filePath);
+          if (indexed && nextStat?.isFile()) {
+            meta[pdf.sha256] = {
+              mtimeMs: nextStat.mtimeMs,
+              size: nextStat.size,
+              engine: indexed.engine,
+              ...(indexed.noscoVersion
+                ? { noscoVersion: indexed.noscoVersion }
+                : {}),
+            };
+            metaDirty = true;
+          }
+        } else if (
+          summary.engine === 'nosco' &&
+          nosco?.modelMode === 'full' &&
+          nosco.version !== summary.noscoVersion
+        ) {
+          cached ??= await this.readCachedIndex(active, pdf.sha256);
+          const indexed = await this.index(
+            project,
+            source,
+            true,
+            active,
+            cached ?? undefined,
+            attachment,
+          );
+          const nextStat = await fileInfo(filePath);
+          if (indexed && nextStat?.isFile()) {
+            meta[pdf.sha256] = {
+              mtimeMs: nextStat.mtimeMs,
+              size: nextStat.size,
+              engine: indexed.engine,
+              ...(indexed.noscoVersion
+                ? { noscoVersion: indexed.noscoVersion }
+                : {}),
+            };
+            metaDirty = true;
+          }
+        }
+      } catch (error) {
+        console.warn(error);
+      }
+    });
+    if (metaDirty) {
+      await writeIndexMeta(project.path, meta).catch(console.warn);
+    }
   }
 
   private async currentIndex() {
@@ -767,12 +893,10 @@ export class SemanticIndexService {
       }
       const revision = active.graphRevision;
       const sources = [...active.sources.values()];
-      const entries = await Promise.all(
-        sources.map(async (source) => {
-          const index = await this.sourceIndex(active, source);
-          return index?.engine === 'nosco' ? [[source.id, index] as const] : [];
-        }),
-      );
+      const entries = await mapWithConcurrency(sources, 8, async (source) => {
+        const index = await this.sourceIndex(active, source);
+        return index?.engine === 'nosco' ? [[source.id, index] as const] : [];
+      });
       if (this.active === active && revision === active.graphRevision) {
         if (canReuse && active.visualGraph?.enrichment === enrichmentCache) {
           return active.visualGraph.graph;
@@ -828,12 +952,10 @@ export class SemanticIndexService {
       if (active.graph) return active.graph;
       const revision = active.graphRevision;
       const sources = [...active.sources.values()];
-      const entries = await Promise.all(
-        sources.map(async (source) => {
-          const index = await this.sourceIndex(active, source);
-          return index ? [[source.id, index] as const] : [];
-        }),
-      );
+      const entries = await mapWithConcurrency(sources, 8, async (source) => {
+        const index = await this.sourceIndex(active, source);
+        return index ? [[source.id, index] as const] : [];
+      });
       if (this.active === active && revision === active.graphRevision) {
         active.graph ??= buildCitationGraph(
           sources,
@@ -880,7 +1002,7 @@ export class SemanticIndexService {
         source,
         sha ? (active.pdfs.get(sha) ?? indices[i]) : null,
       );
-      if ((i + 1) % 8 === 0) {
+      if ((i + 1) % 2 === 0) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         if (this.active !== active) return;
       }

@@ -3,15 +3,20 @@ import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { type MetaCrdtDoc, projectMetadata } from '@ziegel/sync-core';
+import {
+  type MetaCrdtDoc,
+  type ProjectProjection,
+  projectMetadata,
+} from '@ziegel/sync-core';
 import { computeFileSha256, fileInfo, sibling } from '../project-files';
 import type { HttpBlobTransferAdapter } from './http-client';
 import { syncFileKind } from './projector';
 import type { DiskSyncStorage } from './storage';
 
-export function manifestBlobs(meta: MetaCrdtDoc) {
-  return projectMetadata(meta)
-    .entries.filter((entry) => entry.kind === 'blob')
+export function manifestBlobs(source: MetaCrdtDoc | ProjectProjection) {
+  const projection = 'entries' in source ? source : projectMetadata(source);
+  return projection.entries
+    .filter((entry) => entry.kind === 'blob')
     .filter((entry) => syncFileKind(entry.path) === 'blob');
 }
 

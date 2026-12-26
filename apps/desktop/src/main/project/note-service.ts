@@ -173,11 +173,11 @@ export class NoteService {
     );
   }
   listNotes(): Promise<NoteSummary[]> {
-    return this.commands.run(() => this.list(this.commands.active()));
+    return this.commands.runRead(() => this.list(this.commands.active()));
   }
 
   readNote(path: string) {
-    return this.commands.run(async () =>
+    return this.commands.runRead(async () =>
       readFile(
         await projectPath(this.commands.active().path, path, 'notes'),
         'utf8',
@@ -186,13 +186,14 @@ export class NoteService {
   }
 
   readNoteImage(path: string): Promise<Uint8Array> {
-    return this.commands.run(async () => {
+    return this.commands.runRead(async () => {
       const absolute = await projectPath(
         this.commands.active().path,
         path,
         'assets',
       );
-      return new Uint8Array(await readFile(absolute));
+      const buf = await readFile(absolute);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     });
   }
 
