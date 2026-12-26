@@ -38,6 +38,7 @@ import {
   TYPST_SHOW_DOCUMENT,
 } from '../shared/ipc';
 import { CitationEnrichmentService } from './citation-enrichment-service';
+import { ensureBundledCliOnPath } from './cli-installer';
 import { ConnectorServer } from './connector-server';
 import { resolveDevSandbox } from './dev-sandbox';
 import { EmbeddingIndexService } from './embedding-index-service';
@@ -655,6 +656,13 @@ if (!app.requestSingleInstanceLock()) {
       if (!quitting) {
         appInitialized = true;
         if (!mainWindow) createWindow();
+        if (app.isPackaged && !devSandbox) {
+          void ensureBundledCliOnPath({
+            isPackaged: app.isPackaged,
+            resourcesPath: process.resourcesPath,
+            appImagePath: process.env.APPIMAGE,
+          }).catch((error) => console.warn('Ziegel CLI PATH setup:', error));
+        }
         if (!devSandbox && launchSettings.noscoSource === 'managed') {
           void toolchains
             .updateInstalledNosco()

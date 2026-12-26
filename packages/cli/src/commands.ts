@@ -15,6 +15,7 @@ import {
   PROJECT_AGENTS_MD,
   PROJECT_AGENTS_MD_HEADING,
   type ProjectData,
+  primaryAttachment,
   type SemanticSearchHit,
   SemanticSearchIndex,
   type SmartCollection,
@@ -287,7 +288,7 @@ export async function runSourcesCommand(
           tags: s.tags,
           collectionIds: s.collectionIds,
           read: isSourceRead(s),
-          hasAttachment: Boolean(s.attachment),
+          hasAttachment: sourceAttachments(s).length > 0,
           highlightCount: s.highlights.length,
         })),
       },
@@ -762,7 +763,9 @@ export async function runHighlightsCommand(
 
     const { data } = await workspace.load();
     const source = resolveSource(data.sources, selector);
-    const attachment = source.attachment;
+    const attachment =
+      sourceAttachments(source).find((a) => a.kind === 'pdf') ??
+      primaryAttachment(source);
     if (!attachment) {
       throw new CliError(
         `Source "${source.citekey}" has no attachment to highlight.`,

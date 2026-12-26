@@ -11,9 +11,12 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
+  assertUniqueProjectSources,
+  assertValidProjectFileData,
   decodeNoscoDocument,
   generateBibtex,
   isLegalFilenameSegment,
+  isValidSourceItem,
   NoscoContractError,
   type NoteSummary,
   type ProjectData,
@@ -22,7 +25,6 @@ import {
   type SemanticPdfIndex,
   type SourceItem,
   scanHighlightEmbeds,
-  validSmartCollections,
 } from '@ziegel/shared/cli';
 import { CliError } from './types';
 
@@ -134,20 +136,15 @@ export function toProjectFileData(data: ProjectData): ProjectFileData {
 
 export async function readProjectFromDisk(root: string): Promise<ProjectData> {
   const raw = await readFile(join(root, PROJECT_META_REL), 'utf8');
-  const file = JSON.parse(raw) as Partial<ProjectFileData>;
-  if (
-    typeof file.meta?.id !== 'string' ||
-    !file.meta.id ||
-    typeof file.meta.name !== 'string' ||
-    typeof file.meta.createdAt !== 'string' ||
-    !Array.isArray(file.collections) ||
-    !validSmartCollections(file.smartCollections) ||
-    !Array.isArray(file.noteCollections) ||
-    !file.noteCollectionIds ||
-    typeof file.noteCollectionIds !== 'object' ||
-    Array.isArray(file.noteCollectionIds)
-  ) {
-    throw new CliError(`Invalid Ziegel project metadata in ${root}`);
+  let file: ProjectFileData;
+  try {
+    file = assertValidProjectFileData(JSON.parse(raw));
+  } catch (error) {
+    throw new CliError(
+      error instanceof Error
+        ? error.message
+        : `Invalid Ziegel project metadata in ${root}`,
+    );
   }
 
   const sourcesDir = join(root, '.ziegel', 'sources');
@@ -161,29 +158,29 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
     );
     for (const entry of entries) {
       const content = await readFile(join(sourcesDir, entry.name), 'utf8');
-      const source = JSON.parse(content) as Partial<SourceItem>;
-      if (
-        typeof source.id !== 'string' ||
-        source.id !== basename(entry.name, '.json') ||
-        typeof source.title !== 'string' ||
-        !Array.isArray(source.authors) ||
-        !Array.isArray(source.tags) ||
-        !Array.isArray(source.collectionIds) ||
-        !Array.isArray(source.highlights)
-      ) {
+      const parsed: unknown = JSON.parse(content);
+      const expectedId = basename(entry.name, '.json');
+      if (!isValidSourceItem(parsed, { expectedId })) {
         throw new CliError(`Invalid source metadata: ${entry.name}`);
       }
       const normalized: SourceItem = {
-        ...(source as SourceItem),
-        authors: source.authors
+        ...parsed,
+        authors: parsed.authors
           .map(parseSourceAuthor)
           .filter((author) => author !== undefined),
-        collectionIds: sortedUnique(source.collectionIds),
+        collectionIds: sortedUnique(parsed.collectionIds),
       };
       const readBy = normalizeReadBy(normalized.readBy);
       if (readBy) normalized.readBy = readBy;
       else delete normalized.readBy;
       sources.push(normalized);
+    }
+    try {
+      assertUniqueProjectSources(sources);
+    } catch (error) {
+      throw new CliError(
+        error instanceof Error ? error.message : 'Duplicate source metadata.',
+      );
     }
     sources.sort((left, right) =>
       left.createdAt < right.createdAt

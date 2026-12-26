@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *) SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SOURCE")" && pwd)"
+RESOURCES_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+APP_DIR="$(CDPATH= cd -- "$RESOURCES_DIR/.." && pwd)"
+
+if [ -x "$APP_DIR/MacOS/Ziegel" ]; then
+  APP_BIN="$APP_DIR/MacOS/Ziegel"
+elif [ -x "$APP_DIR/ziegel" ]; then
+  APP_BIN="$APP_DIR/ziegel"
+elif [ -x "$APP_DIR/Ziegel.exe" ]; then
+  APP_BIN="$APP_DIR/Ziegel.exe"
+else
+  echo "Error: Could not locate the Ziegel executable relative to $SCRIPT_DIR." >&2
+  exit 1
+fi
+
+case "${1:-}" in
+  ziegel://*)
+    exec "$APP_BIN" "$@"
+    ;;
+  --gui)
+    shift
+    exec "$APP_BIN" "$@"
+    ;;
+esac
+
+if [ -f "$RESOURCES_DIR/app.asar" ]; then
+  CLI_ENTRY="$RESOURCES_DIR/app.asar/out/main/cli.js"
+elif [ -f "$RESOURCES_DIR/app/out/main/cli.js" ]; then
+  CLI_ENTRY="$RESOURCES_DIR/app/out/main/cli.js"
+elif [ -f "$APP_DIR/out/main/cli.js" ]; then
+  CLI_ENTRY="$APP_DIR/out/main/cli.js"
+else
+  echo "Error: Could not locate the bundled Ziegel CLI entrypoint in $RESOURCES_DIR." >&2
+  exit 1
+fi
+
+exec env ELECTRON_RUN_AS_NODE=1 "$APP_BIN" "$CLI_ENTRY" "$@"

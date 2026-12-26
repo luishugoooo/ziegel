@@ -24,6 +24,11 @@ asar: true
 # PDF.js uses a prebuilt Node-API canvas binary.
 npmRebuild: false
 extraResources:
+  - from: build/bin
+    to: bin
+    filter:
+      - ziegel
+      - ziegel.cmd
   - from: resources/tinymist
     to: tinymist
     filter:
@@ -75,6 +80,8 @@ linux:
       arch: [x64, arm64]
 deb:
   packageName: ziegel
+  afterInstall: build/linux/after-install.sh
+  afterRemove: build/linux/after-remove.sh
 win:
   icon: build/icon.ico
   target:
@@ -83,3 +90,4 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  include: build/installer.nsh

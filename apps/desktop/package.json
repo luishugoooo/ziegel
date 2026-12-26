@@ -48,6 +48,7 @@
     "@types/node": "^24.19.5",
     "@types/yauzl": "^3.4.0",
     "@ziegel-app/sync-protocol": "workspace:*",
+    "@ziegel/cli": "workspace:*",
     "@ziegel/shared": "workspace:*",
     "@ziegel/sync-core": "workspace:*",
     "@ziegel/ui": "workspace:*",

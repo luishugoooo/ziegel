@@ -6,6 +6,7 @@ export * from './highlights-markdown.js';
 export * from './library.js';
 export * from './nosco-contract.js';
 export * from './paths.js';
+export * from './project-schema.js';
 export { highlightColors, pdfPageLabel } from './reader.js';
 export * from './reader-semantics.js';
 export * from './search-index.js';

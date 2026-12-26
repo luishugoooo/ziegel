@@ -408,7 +408,7 @@ export class ProjectWorkspace {
     const data = await readProjectFromDisk(this.projectPath);
     const source = data.sources.find((item) => item.id === sourceId);
     if (!source) throw new CliError(`Source not found: ${sourceId}`);
-    if (!source.attachment) {
+    if (!source.attachments.length) {
       throw new CliError('Cannot create a highlight without an attachment.');
     }
     const attachment = sourceAttachment(source, input.attachmentSha256);

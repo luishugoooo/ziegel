@@ -342,5 +342,26 @@ describe('ConnectorServer CLI bridge integration', () => {
       body: JSON.stringify({ projectId: 'wrong-project-id', name: 'Nope' }),
     });
     expect(mismatch.status).toBe(409);
+
+    // Browser origins must be rejected on /api/cli/* even with a valid token.
+    const browserGet = await fetch(`${base}/api/cli/project`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: 'http://localhost:3000',
+      },
+    });
+    expect(browserGet.status).toBe(403);
+    expect(browserGet.headers.get('access-control-allow-origin')).toBeNull();
+
+    const browserPreflight = await fetch(`${base}/api/cli/project`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:3000',
+      },
+    });
+    expect(browserPreflight.status).toBe(403);
+    expect(
+      browserPreflight.headers.get('access-control-allow-origin'),
+    ).toBeNull();
   });
 });

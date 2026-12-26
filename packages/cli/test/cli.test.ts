@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   isValidSourceHighlight,
   PROJECT_AGENTS_MD,
+  PROJECT_FORMAT_VERSION,
   type ProjectFileData,
   type SemanticPdfIndex,
   type SourceItem,
@@ -159,7 +160,7 @@ beforeEach(async () => {
       name: 'Qualitative Synthesis',
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
-      version: 1,
+      version: PROJECT_FORMAT_VERSION,
     },
     collections: [
       {
@@ -189,12 +190,14 @@ beforeEach(async () => {
         'A qualitative interview study of distributed research teams coordinating literature synthesis.',
       tags: ['interviews'],
       collectionIds: ['col-methods'],
-      attachment: {
-        kind: 'pdf',
-        path: 'sources/smith2024.pdf',
-        sha256: pdfSha256,
-        pageLabels: ['1', '2', '3'],
-      },
+      attachments: [
+        {
+          kind: 'pdf',
+          path: 'sources/smith2024.pdf',
+          sha256: pdfSha256,
+          pageLabels: ['1', '2', '3'],
+        },
+      ],
       highlights: [],
       createdAt: '2026-01-02T00:00:00.000Z',
       updatedAt: '2026-01-02T00:00:00.000Z',
@@ -211,6 +214,7 @@ beforeEach(async () => {
         'Longitudinal qualitative ethnography of doctoral researchers organizing reading notes.',
       tags: ['ethnography'],
       collectionIds: [],
+      attachments: [],
       highlights: [],
       createdAt: '2026-01-03T00:00:00.000Z',
       updatedAt: '2026-01-03T00:00:00.000Z',
@@ -228,6 +232,7 @@ beforeEach(async () => {
       tags: ['quantitative'],
       collectionIds: [],
       readBy: ['local'],
+      attachments: [],
       highlights: [],
       createdAt: '2026-01-04T00:00:00.000Z',
       updatedAt: '2026-01-04T00:00:00.000Z',

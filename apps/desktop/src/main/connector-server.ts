@@ -508,6 +508,12 @@ export class ConnectorServer {
     response: ServerResponse,
   ): Promise<boolean> {
     if (!pathname.startsWith('/api/cli/')) return false;
+    if (request.headers.origin) {
+      throw new RequestError(
+        403,
+        'Browser origins are not allowed on CLI bridge endpoints.',
+      );
+    }
     this.requireAuthorized(request);
 
     if (method === 'GET' && pathname === '/api/cli/project') {
@@ -734,8 +740,16 @@ export class ConnectorServer {
     if (!host || !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host)) {
       throw new RequestError(403, 'Connector host is not allowed.');
     }
+    const pathname = request.url?.split('?')[0];
+    const isCliPath = Boolean(pathname?.startsWith('/api/cli/'));
     response.setHeader('Vary', 'Origin');
     if (origin) {
+      if (isCliPath) {
+        throw new RequestError(
+          403,
+          'Browser origins are not allowed on CLI bridge endpoints.',
+        );
+      }
       if (!allowedOrigin.test(origin))
         throw new RequestError(403, 'Connector origin is not allowed.');
       response.setHeader('Access-Control-Allow-Origin', origin);
@@ -747,11 +761,11 @@ export class ConnectorServer {
       response.setHeader('Access-Control-Allow-Private-Network', 'true');
     }
 
-    const pathname = request.url?.split('?')[0];
     const uploadMatch = pathname?.match(
       /^\/api\/attachment-uploads\/(pdf|snapshot)$/,
     );
     if (request.method === 'OPTIONS') {
+      if (isCliPath) throw new RequestError(405, 'Method not allowed.');
       response.writeHead(204).end();
     } else if (
       pathname &&
