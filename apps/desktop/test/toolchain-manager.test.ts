@@ -146,8 +146,8 @@ describe('ToolchainManager', () => {
       platform: 'linux',
       arch: 'x64',
     });
-    expect(manager.getNoscoDownloadBytes()).toBe(2948631 + 9818738);
-    expect(manager.getNoscoDownloadBytes({ modelsOnly: true })).toBe(9818738);
+    expect(manager.getNoscoDownloadBytes()).toBe(2934039 + 9825863);
+    expect(manager.getNoscoDownloadBytes({ modelsOnly: true })).toBe(9825863);
   });
 
   test('rejects SHA-256 mismatch and removes temporary staging files', async () => {
