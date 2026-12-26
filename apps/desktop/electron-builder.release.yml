@@ -1,0 +1,13 @@
+extends: ./electron-builder.yml
+publish:
+  provider: github
+  owner: luishugoooo
+  repo: ziegel
+mac:
+  forceCodeSigning: true
+  notarize: true
+  artifactName: Ziegel-${version}-${arch}-mac.${ext}
+dmg:
+  sign: true
+  # Stapling the DMG changes its hash. Only the ZIP belongs in latest-mac.yml.
+  writeUpdateInfo: false

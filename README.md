@@ -13,7 +13,9 @@
 
 ## Getting started
 
-TODO
+For Apple silicon Macs, download the DMG from the [latest desktop release](https://github.com/luishugoooo/ziegel/releases/latest) and drag Ziegel into Applications. Ziegel downloads updates in the background and installs them when you quit. You can also choose **Ziegel → Check for Updates**.
+
+Maintainers can find signing and publishing instructions in [Desktop releases](docs/desktop-releases.md).
 
 ## What is Ziegel Sync?
 

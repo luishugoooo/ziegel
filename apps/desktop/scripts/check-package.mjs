@@ -35,6 +35,11 @@ function resolvePackaged(id) {
   return file;
 }
 
+assert.equal(
+  typeof requireFromApp(resolvePackaged('electron-updater')).MacUpdater,
+  'function',
+);
+
 const { LoroDoc } = requireFromApp(resolvePackaged('loro-crdt'));
 const doc = new LoroDoc();
 doc.getText('note').insert(0, 'test');

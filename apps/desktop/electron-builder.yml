@@ -1,5 +1,7 @@
 appId: app.ziegel.desktop
 productName: Ziegel
+# Local and ad-hoc builds must not discover an update feed from the Git remote.
+publish: null
 protocols:
   - name: Ziegel
     schemes:
@@ -60,8 +62,7 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  # For signed releases, pass -c.mac.notarize=true with APPLE_ID,
-  # APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID in the environment.
+  # Official builds enable notarization in electron-builder.release.yml.
   # For local macOS ad-hoc signing, pass --ad-hoc to the desktop package script.
   notarize: false
   target:
