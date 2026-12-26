@@ -339,8 +339,73 @@ fn is_dialect_sensitive_english(stem: &str) -> bool {
     ]
     .iter()
     .any(|s| stem.ends_with(s))
-        || stem.contains("palaeo")
-        || stem.contains("haemo")
+        || [
+            "palaeo",
+            "paleontolog",
+            "paleolith",
+            "haemo",
+            "haemat",
+            "hemat",
+            "anaesth",
+            "anesth",
+            "paediatr",
+            "pediatr",
+            "orthopaed",
+            "orthoped",
+            "gynaec",
+            "gynec",
+            "ischaem",
+            "ischemic",
+            "anaem",
+            "anemic",
+            "sceptic",
+            "skeptic",
+            "behaviour",
+            "behavior",
+            "judgement",
+            "judgment",
+            "organis",
+            "organiz",
+            "sulphur",
+            "sulfur",
+            "faecal",
+            "fecal",
+            "encyclopaed",
+            "encycloped",
+            "mediaev",
+            "callisthen",
+            "calisthen",
+        ]
+        .iter()
+        .any(|s| stem.contains(s))
+}
+
+fn is_english_al_adj(word: &str, lexicon: &Lexicon) -> bool {
+    if matches!(
+        word,
+        "animal" | "metal" | "coral" | "mural" | "crystal" | "rascal"
+    ) {
+        return false;
+    }
+    let entries = lexicon.lookup(word);
+    entries.iter().any(|e| e.morph.contains(M::ADJ))
+        && !entries.iter().any(|e| e.morph.contains(M::VERB))
+}
+
+fn is_english_ic_adj(word: &str, lexicon: &Lexicon) -> bool {
+    if matches!(word, "public" | "chic" | "mimic" | "antic" | "arsenic") {
+        return false;
+    }
+    let entries = lexicon.lookup(word);
+    (entries.iter().any(|e| e.morph.contains(M::ADJ))
+        && !entries.iter().any(|e| e.morph.contains(M::VERB)))
+        || [
+            "metric", "graphic", "scopic", "logic", "genic", "trophic", "phobic", "philic",
+            "morphic", "static", "dynamic", "thermic", "centric", "lithic", "economic", "chronic",
+            "tropic", "nomic", "pathic", "lytic", "biotic", "istic",
+        ]
+        .iter()
+        .any(|suf| word.len() > suf.len() + 2 && word.ends_with(suf))
 }
 
 /// Productive English nominalization / derivation validated against the active
@@ -349,6 +414,77 @@ fn is_dialect_sensitive_english(stem: &str) -> bool {
 fn english_derived_stem(lower: &str, dictionary: &Dictionary, lexicon: &Lexicon) -> bool {
     let stem = lower.strip_suffix('s').unwrap_or(lower);
     let dialect_sensitive = is_dialect_sensitive_english(stem);
+
+    // Productive -ally adverbs from active-dialect -al / -ic adjectives and
+    // academic discipline/noun bases ("spectrally", "observationally",
+    // "algorithmically", "differentially", "palaeontologically" in en-GB).
+    if lower.ends_with("ally") && lower.len() >= 6 && !matches!(lower, "publically" | "chically") {
+        let al_base = &lower[..lower.len() - 2];
+        // 1. Active-dialect dictionary -al adjective + -ly ("spectral" -> "spectrally",
+        //    "behavioural" -> "behaviourally" in en-GB only).
+        if al_base.len() >= 5
+            && dictionary.check(al_base)
+            && (is_english_al_adj(al_base, lexicon) || al_base.ends_with("ical"))
+        {
+            return true;
+        }
+        // 2. Active-dialect dictionary -ic adjective + -ally ("algorithmic" -> "algorithmically",
+        //    "anaesthetic" -> "anaesthetically" in en-GB only).
+        let ic_base = lower.strip_suffix("ally").filter(|b| b.ends_with("ic"));
+        if let Some(ic) = ic_base
+            && ic.len() >= 4
+            && dictionary.check(ic)
+            && is_english_ic_adj(ic, lexicon)
+        {
+            return true;
+        }
+        // 3. Active-dialect noun/discipline -> -ally ("paleontology" -> "paleontologically",
+        //    "palaeontology" -> "palaeontologically", "calorimetry" -> "calorimetrically",
+        //    "observation" -> "observationally", "tensor" -> "tensorially").
+        if [
+            ("ologically", "ology"),
+            ("graphically", "graphy"),
+            ("metrically", "metry"),
+            ("scopically", "scopy"),
+            ("nomically", "nomy"),
+            ("pathically", "pathy"),
+        ]
+        .iter()
+        .any(|(suf, noun_suf)| {
+            lower
+                .strip_suffix(suf)
+                .is_some_and(|pre| pre.len() >= 3 && dictionary.check(&format!("{pre}{noun_suf}")))
+        }) {
+            return true;
+        }
+        if let Some(ion_base) = lower.strip_suffix("ally")
+            && ion_base.len() >= 6
+            && ion_base.ends_with("ion")
+            && dictionary.check(ion_base)
+        {
+            return true;
+        }
+        if let Some(or_base) = lower.strip_suffix("ially")
+            && or_base.len() >= 5
+            && or_base.ends_with("or")
+            && dictionary.check(or_base)
+        {
+            return true;
+        }
+        // 4. Non-dialect-sensitive ZLEX-attested -al / -ic adjective stems absent from SCOWL
+        //    ("combinatorial" -> "combinatorially", "ergodic" -> "ergodically",
+        //    "anisotropic" -> "anisotropically", "diachronic" -> "diachronically").
+        if !dialect_sensitive
+            && ((al_base.len() >= 6 && is_english_al_adj(al_base, lexicon))
+                || ic_base.is_some_and(|ic| {
+                    ic.len() >= 6
+                        && is_english_ic_adj(ic, lexicon)
+                        && lexicon.lookup(ic).iter().any(|e| e.morph.contains(M::ADJ))
+                }))
+        {
+            return true;
+        }
+    }
 
     // -eity / -eities from -ous / -eous adjectives ("exogeneity" <- "exogenous",
     // "endogeneity" <- "endogenous", "autogeneity" <- "autogenous").
@@ -578,20 +714,21 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
     // 1. Productive scientific prefixes + active-dialect dictionary stem
     //    ("mesoscale", "multiscale", "metapopulation", "cytochemistry", "geospatial").
     const SCI_PREFIXES: &[&str] = &[
-        "multi", "poly", "mono", "semi", "hemi", "quasi", "pseudo", "anti", "auto", "bio", "cyto",
-        "eco", "electro", "endo", "exo", "geo", "hetero", "homo", "hydro", "hyper", "hypo",
-        "immuno", "iso", "macro", "meso", "meta", "micro", "nano", "neo", "neuro", "omni", "paleo",
-        "para", "patho", "peri", "photo", "phyto", "proto", "psycho", "radio", "retro", "socio",
-        "spectro", "stereo", "tele", "thermo", "aero", "agro", "astro", "cardio", "chemo",
-        "chrono", "cryo", "dermato", "ferro", "gastro", "hemo", "histo", "litho", "magneto",
-        "morpho", "myco", "onco", "opto", "ortho", "osteo", "phono", "piezo", "pneumo", "pyro",
-        "seismo", "sero", "somato", "strato", "tecto", "topo", "toxo", "tribo", "viro", "xeno",
-        "zoo", "intra", "extra", "ultra", "infra", "supra", "sub", "inter", "pre", "post", "trans",
-        "counter",
+        "multi", "poly", "mono", "uni", "bi", "tri", "semi", "hemi", "quasi", "pseudo", "anti",
+        "auto", "bio", "cyto", "eco", "electro", "endo", "exo", "geo", "hetero", "homo", "hydro",
+        "hyper", "hypo", "immuno", "iso", "aniso", "macro", "meso", "meta", "micro", "nano", "neo",
+        "neuro", "omni", "paleo", "para", "patho", "peri", "photo", "phyto", "proto", "psycho",
+        "radio", "retro", "socio", "spatio", "spectro", "stereo", "tele", "thermo", "aero", "agro",
+        "astro", "cardio", "chemo", "chrono", "cryo", "dermato", "ferro", "gastro", "hemo",
+        "histo", "litho", "magneto", "morpho", "myco", "onco", "opto", "ortho", "osteo", "phono",
+        "piezo", "pneumo", "pyro", "seismo", "sero", "somato", "strato", "tecto", "topo", "toxo",
+        "tribo", "viro", "xeno", "zoo", "intra", "extra", "ultra", "infra", "supra", "sub",
+        "inter", "pre", "post", "trans", "counter",
     ];
     if SCI_PREFIXES.iter().any(|prefix| {
         lower.strip_prefix(prefix).is_some_and(|tail| {
             tail.len() >= 4
+                && tail != "ally"
                 && (dictionary.check(tail)
                     || (tail.len() >= 6 && english_derived_stem(tail, dictionary, lexicon)))
         })
@@ -605,7 +742,7 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
     const DERIV_PREFIXES: &[&str] = &[
         "un", "non", "de", "re", "up", "down", "over", "under", "mis",
     ];
-    if !matches!(
+    if matches!(
         lower.as_str(),
         "uncorrect"
             | "unpossible"
@@ -621,14 +758,23 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
             | "unregular"
             | "unmature"
             | "unmortal"
-    ) && DERIV_PREFIXES.iter().any(|prefix| {
+            | "unlogically"
+            | "unlegally"
+            | "unmorally"
+            | "unrationally"
+            | "unformally"
+            | "unpartially"
+    ) {
+        return false;
+    }
+    if DERIV_PREFIXES.iter().any(|prefix| {
         lower.strip_prefix(prefix).is_some_and(|tail| {
             tail.len() >= 5
                 && ((dictionary.check(tail)
                     && (lexicon.find_word_id(&lower).is_some()
                         || [
                             "able", "ible", "ization", "isation", "ized", "ised", "izing", "ising",
-                            "ity", "ness", "ing", "ed", "al",
+                            "ity", "ness", "ing", "ed", "al", "ally",
                         ]
                         .iter()
                         .any(|s| tail.ends_with(s))
@@ -639,6 +785,21 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
                     || (tail.len() >= 6 && english_derived_stem(tail, dictionary, lexicon)))
         })
     }) {
+        return true;
+    }
+
+    // Privative Greek/Latin a- prefix on attested -ally adverbs ("ahistorically",
+    // "apolitically", "atypically", "asymptomatically", "asexually").
+    if !dialect_sensitive
+        && lower.len() >= 8
+        && lower.ends_with("ally")
+        && let Some(tail) = lower.strip_prefix('a')
+        && (dictionary.check(tail) || english_derived_stem(tail, dictionary, lexicon))
+        && (lexicon.find_word_id(&lower).is_some()
+            || lexicon.find_word_id(&lower[..lower.len() - 2]).is_some()
+            || (lower.ends_with("ically")
+                && lexicon.find_word_id(&lower[..lower.len() - 4]).is_some()))
+    {
         return true;
     }
 
@@ -753,7 +914,7 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
         return true;
     }
 
-    if dialect_sensitive {
+    if dialect_sensitive || matches!(lower.as_str(), "publically" | "chically") {
         return false;
     }
 

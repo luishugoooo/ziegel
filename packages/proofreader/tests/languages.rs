@@ -933,3 +933,161 @@ fn precision_and_recall_improvements() {
         ],
     );
 }
+
+#[test]
+fn english_ally_adverbs() {
+    let en = load("en");
+    let gb = load("en-GB");
+
+    clean(
+        &en,
+        &[
+            "The model works spectrally, observationally, differentially, and gravitationally.",
+            "We tested it nonparametrically, semiparametrically, combinatorially, and ergodically.",
+            "The effects vary dimensionally, unidimensionally, spatiotemporally, and anisotropically.",
+            "The findings hold econometrically, procedurally, adversarially, and managerially.",
+            "They analyzed the system coaxially, correlationally, tensorially, functorially, and evidentially.",
+            "It behaves diachronically, ahistorically, behaviorally, anesthetically, skeptically, paleontologically, and organizationally.",
+        ],
+    );
+    clean(
+        &gb,
+        &[
+            "The model works spectrally, observationally, differentially, and nonparametrically.",
+            "It behaves behaviourally, anaesthetically, sceptically, palaeontologically, and organisationally.",
+        ],
+    );
+
+    let first_choice = |reader: &Proofreader, examples: &[(&str, &str, &str)]| {
+        let mut failures = Vec::new();
+        for &(source, original, fix) in examples {
+            let found = reader.check(source, &Options::default());
+            if !found.iter().any(|d| {
+                d.original == original && d.suggestions.first().map(String::as_str) == Some(fix)
+            }) {
+                failures.push(format!(
+                    "{source:?}: expected first choice {original:?} → {fix:?}, got {found:?}"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    };
+
+    first_choice(
+        &en,
+        &[
+            ("It is normaly fast.", "normaly", "normally"),
+            ("This is generaly true.", "generaly", "generally"),
+            ("That is totaly clear.", "totaly", "totally"),
+            ("It occurs naturaly here.", "naturaly", "naturally"),
+            ("It was originaly built.", "originaly", "originally"),
+            ("She personaly checked it.", "personaly", "personally"),
+            ("It is legaly binding.", "legaly", "legally"),
+            ("They work localy now.", "localy", "locally"),
+            ("It is socialy accepted.", "socialy", "socially"),
+            ("It was officialy launched.", "officialy", "officially"),
+            ("They are financialy stable.", "financialy", "financially"),
+            ("It decays spectraly.", "spectraly", "spectrally"),
+            (
+                "It was observationaly verified.",
+                "observationaly",
+                "observationally",
+            ),
+            (
+                "Genes are differentialy expressed.",
+                "differentialy",
+                "differentially",
+            ),
+            ("It is basicly done.", "basicly", "basically"),
+            ("We specificly tested this.", "specificly", "specifically"),
+            ("It is economicly viable.", "economicly", "economically"),
+            ("That is politicly sensitive.", "politicly", "politically"),
+            ("She is musicly gifted.", "musicly", "musically"),
+            ("It runs algorithmicly.", "algorithmicly", "algorithmically"),
+            ("The chain mixes ergodicly.", "ergodicly", "ergodically"),
+            ("They accidently deleted it.", "accidently", "accidentally"),
+            ("He incidently mentioned it.", "incidently", "incidentally"),
+            ("It is fundamently sound.", "fundamently", "fundamentally"),
+            ("It will eventully converge.", "eventully", "eventually"),
+            ("Basicly, the model works.", "Basicly", "Basically"),
+            ("Logicly, this follows.", "Logicly", "Logically"),
+            ("Typicly, it converges.", "Typicly", "Typically"),
+            ("Normaly, we expect this.", "Normaly", "Normally"),
+            ("Generaly, the results hold.", "Generaly", "Generally"),
+            ("Specificly, we checked it.", "Specificly", "Specifically"),
+            (
+                "It was obsevationally verified.",
+                "obsevationally",
+                "observationally",
+            ),
+            ("The light splits sprectrally.", "sprectrally", "spectrally"),
+            (
+                "The genes are differntially expressed.",
+                "differntially",
+                "differentially",
+            ),
+            ("They spoke publically about it.", "publically", "publicly"),
+            (
+                "They reacted behaviourally.",
+                "behaviourally",
+                "behaviorally",
+            ),
+            ("They reacted sceptically.", "sceptically", "skeptically"),
+            (
+                "It acted anaesthetically.",
+                "anaesthetically",
+                "anesthetically",
+            ),
+            (
+                "It was dated palaeontologically.",
+                "palaeontologically",
+                "paleontologically",
+            ),
+            (
+                "It changed organisationally.",
+                "organisationally",
+                "organizationally",
+            ),
+        ],
+    );
+    first_choice(
+        &gb,
+        &[
+            (
+                "They reacted behaviorally.",
+                "behaviorally",
+                "behaviourally",
+            ),
+            ("They reacted skeptically.", "skeptically", "sceptically"),
+            (
+                "It acted anesthetically.",
+                "anesthetically",
+                "anaesthetically",
+            ),
+            (
+                "It was dated paleontologically.",
+                "paleontologically",
+                "palaeontologically",
+            ),
+            (
+                "It changed organizationally.",
+                "organizationally",
+                "organisationally",
+            ),
+        ],
+    );
+
+    // Non-adjectival -al / -ic nouns and invalid prefixes stay flagged.
+    for bad in [
+        "It works trially.",
+        "It works animally.",
+        "It works picnically.",
+        "It works unlogically.",
+        "It works unlegally.",
+    ] {
+        assert!(
+            !en.check(bad, &Options::default()).is_empty(),
+            "expected spelling diagnostic for {bad:?}"
+        );
+    }
+}

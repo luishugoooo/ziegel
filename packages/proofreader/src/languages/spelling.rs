@@ -228,7 +228,10 @@ fn probable_name(
             return false;
         }
         if initial || german {
-            distance <= 1 || (distance == 2 && lower.chars().count() >= 8)
+            distance <= 1
+                || (distance == 2 && lower.chars().count() >= 8)
+                || (mode == SpellingMode::English
+                    && english_ally_slip_bonus(&lower, &candidate) > 0)
         } else {
             distance == 1
                 && lower.chars().count() >= 6
@@ -555,31 +558,71 @@ fn fast_lexicon_candidates(
         return;
     }
     let orig_cap = part.starts_with(char::is_uppercase);
-    let mut add = |value: &str| {
-        if lexicon.find_word_id(value).is_some() {
-            if !candidates.iter().any(|c| c == value)
-                && (dictionary.check(value)
-                    || mode == SpellingMode::English
-                        && academic::technical_english(value, dictionary, lexicon))
+    let lower = word.to_lowercase();
+    if mode == SpellingMode::English {
+        // Common English -ally adverb suffix slips ("normaly" -> "normally",
+        // "basicly" -> "basically", "musicly" -> "musically", "accidently" -> "accidentally",
+        // "eventully" -> "eventually", "spectraly" -> "spectrally", "ergodicly" -> "ergodically").
+        for (src, dst) in [
+            ("aly", "ally"),
+            ("icly", "ically"),
+            ("ntly", "ntally"),
+            ("ully", "ually"),
+            ("allly", "ally"),
+            ("alley", "ally"),
+            ("alyl", "ally"),
+            ("laly", "ally"),
+        ] {
+            if let Some(stem) = lower.strip_suffix(src)
+                && stem.len() >= 2
             {
-                candidates.push(value.to_owned());
-            }
-        } else if orig_cap {
-            let lower = value.to_lowercase();
-            if lexicon.find_word_id(&lower).is_some() {
-                let cased = match_case(part, &lower);
+                let candidate = format!("{stem}{dst}");
+                let cased = if orig_cap {
+                    match_case(part, &candidate)
+                } else {
+                    candidate
+                };
                 if !candidates.iter().any(|c| c == &cased)
                     && (dictionary.check(&cased)
-                        || mode == SpellingMode::English
-                            && academic::technical_english(&cased, dictionary, lexicon))
+                        || academic::technical_english(&cased, dictionary, lexicon))
                 {
                     candidates.push(cased);
                 }
             }
         }
-    };
+    }
 
-    let lower = word.to_lowercase();
+    let mut add = |value: &str| {
+        let lower_val = if orig_cap {
+            Some(value.to_lowercase())
+        } else {
+            None
+        };
+        let probe = lower_val.as_deref().unwrap_or(value);
+        let in_lex = lexicon.find_word_id(value).is_some()
+            || (orig_cap && lexicon.find_word_id(probe).is_some());
+        let derived_en_ally = !in_lex
+            && mode == SpellingMode::English
+            && probe.ends_with("ally")
+            && probe.len() >= 6
+            && (lexicon.find_word_id(&probe[..probe.len() - 2]).is_some()
+                || (probe.ends_with("ically")
+                    && lexicon.find_word_id(&probe[..probe.len() - 4]).is_some()));
+        if in_lex || derived_en_ally {
+            let cased = if orig_cap && lexicon.find_word_id(value).is_none() {
+                match_case(part, probe)
+            } else {
+                value.to_owned()
+            };
+            if !candidates.iter().any(|c| c == &cased)
+                && (dictionary.check(&cased)
+                    || mode == SpellingMode::English
+                        && academic::technical_english(&cased, dictionary, lexicon))
+            {
+                candidates.push(cased);
+            }
+        }
+    };
     let alphabet: &[char] = match mode {
         SpellingMode::English => &[
             'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q',
@@ -855,6 +898,7 @@ fn suggest_ranked(
             "choosed" => Some("chose"),
             "docter" => Some("doctor"),
             "docters" => Some("doctors"),
+            "publically" => Some("publicly"),
             _ => None,
         };
         if let Some(first) = preferred {
@@ -905,6 +949,16 @@ fn suggest_ranked(
                 }
             }
         }
+        let lower_norm = normalized.to_lowercase();
+        for (src, dst) in [("sceptic", "skeptic"), ("skeptic", "sceptic")] {
+            if let Some(rest) = lower_norm.strip_prefix(src) {
+                let alt = match_case(part, &format!("{dst}{rest}"));
+                if dictionary.check(&alt) || academic::technical_english(&alt, dictionary, lexicon)
+                {
+                    suggestions.push(alt);
+                }
+            }
+        }
     }
     // Three-stage suggestion lookup:
     // 1. Fast Lexicon-first 1-edit + phonetic search (< 0.5 ms across EN/DE/FR).
@@ -931,7 +985,12 @@ fn suggest_ranked(
         let fd = damerau_levenshtein(&orig_fold, &cand_fold);
         cand_fold == orig_fold
             || d <= 1
-            || (d == 2 && fd <= 2 && orig_chars >= 6 && lexicon.find_word_id(cand).is_some())
+            || (d == 2
+                && fd <= 2
+                && orig_chars >= 6
+                && (lexicon.find_word_id(cand).is_some()
+                    || (mode == SpellingMode::English
+                        && english_ally_slip_bonus(&orig_lower, &cand_lower) > 0)))
     });
     if !has_stage1_hit {
         dictionary
@@ -1009,7 +1068,19 @@ fn suggest_ranked(
             } else {
                 0
             };
-            let lex_penalty = if in_lexicon {
+            let ally_bonus = if mode == SpellingMode::English {
+                english_ally_slip_bonus(&orig_lower, &cand_lower)
+            } else {
+                0
+            };
+            let lex_penalty = if in_lexicon
+                || (mode == SpellingMode::English
+                    && cand_lower.ends_with("ally")
+                    && !cand.contains(' ')
+                    && !cand.contains('-')
+                    && (dictionary.check(&cand)
+                        || academic::technical_english(&cand, dictionary, lexicon)))
+            {
                 0
             } else if !cand.contains(' ') && !cand.contains('-') && dictionary.check(&cand) {
                 8
@@ -1046,7 +1117,8 @@ fn suggest_ranked(
                 edit_type_bonus(&orig_lower, &cand_lower)
             } else {
                 0
-            };
+            }
+            .max(ally_bonus);
             // Only apply Hunspell order to Stage-2/3 Hunspell candidates, NOT to Stage-1
             // `fast_lexicon_candidates` which are enumerated in arbitrary alphabetical order.
             let order_penalty = if cand_idx >= stage1_len {
@@ -1119,6 +1191,39 @@ fn is_vowel(c: char) -> bool {
             | 'ô'
             | 'œ'
     )
+}
+
+/// Strong orthographic slip bonus for common English `-ally` adverb errors:
+/// - Missing doubled `l` (`normaly` -> `normally`, `generaly` -> `generally`, `spectraly` -> `spectrally`)
+/// - Naive `-ic + ly` (`basicly` -> `basically`, `specificly` -> `specifically`, `musicly` -> `musically`)
+/// - Dropped `-al-` before `-ly` (`accidently` -> `accidentally`, `fundamently` -> `fundamentally`)
+/// - Dropped `-a-` in `-ually` (`eventully` -> `eventually`)
+fn english_ally_slip_bonus(orig: &str, cand: &str) -> i32 {
+    if let Some(stem) = orig.strip_suffix("aly")
+        && stem.len() >= 2
+        && cand.strip_suffix("ally") == Some(stem)
+    {
+        return 16;
+    }
+    if let Some(stem) = orig.strip_suffix("icly")
+        && stem.len() >= 2
+        && cand.strip_suffix("ically") == Some(stem)
+    {
+        return 24;
+    }
+    if let Some(stem) = orig.strip_suffix("ntly")
+        && stem.len() >= 4
+        && cand.strip_suffix("ntally") == Some(stem)
+    {
+        return 16;
+    }
+    if let Some(stem) = orig.strip_suffix("ully")
+        && stem.len() >= 2
+        && cand.strip_suffix("ually") == Some(stem)
+    {
+        return 10;
+    }
+    0
 }
 
 /// Edit-type bonus for Damerau-Levenshtein distance 1:
