@@ -283,7 +283,13 @@ export class ProofreaderClient implements ProofreaderRunner {
   }
 
   async closeDocument(docId: string): Promise<void> {
-    if (!docId || !this.child || this.disposed) return;
+    if (!docId) return;
+    const queued = this.queuedDocs.get(docId);
+    if (queued) {
+      this.queuedDocs.delete(docId);
+      queued.resolve({ diagnostics: [] });
+    }
+    if (!this.child || this.disposed) return;
     try {
       await this.send({ op: 'close', docId });
     } catch {

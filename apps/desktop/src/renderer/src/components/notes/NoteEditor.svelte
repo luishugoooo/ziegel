@@ -531,7 +531,9 @@
   });
 
   let academicWords = $derived(
-    citationSources ? workbench.project.academicWords : buildAcademicAllowlist(sources),
+    (citationSources ?? sources) === workbench.project.citationSources
+      ? workbench.project.academicWords
+      : buildAcademicAllowlist(citationSources ?? sources),
   );
 
   let proofScope = $derived({

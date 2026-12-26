@@ -36,8 +36,14 @@ class SpellcheckStore {
     return this.state.languages;
   }
 
+  private readonly backends = new Map<
+    string,
+    NonNullable<WritingContext['backend']>
+  >();
+
   private apply(next: SpellcheckState) {
     if (next.version <= this.state.version) return;
+    this.backends.clear();
     this.state = next;
     this.detected.clear();
   }
@@ -103,7 +109,35 @@ class SpellcheckStore {
       );
     };
     const api = window.ziegel?.spellcheck;
-    let closed = false;
+    let backend: WritingContext['backend'] = null;
+    if (api) {
+      const backendKey = `${docId}\0${language ?? ''}\0${revision}`;
+      backend = this.backends.get(backendKey) ?? null;
+      if (!backend) {
+        let closed = false;
+        backend = {
+          check: async (request) => {
+            const result = await api.check(request);
+            if (
+              !closed &&
+              !language &&
+              result.language &&
+              this.state.version === revision
+            ) {
+              this.detected.set(docId, result.language);
+            }
+            return result.diagnostics;
+          },
+          closeDocument: () => {
+            closed = true;
+            this.backends.delete(backendKey);
+            this.detected.delete(docId);
+            void api.closeDocument(docId).catch(() => {});
+          },
+        };
+        this.backends.set(backendKey, backend);
+      }
+    }
     return {
       mode,
       docId,
@@ -114,27 +148,7 @@ class SpellcheckStore {
       dictionaryWords: new Set(words),
       academicWords,
       ignoredWords: new Set(ignored),
-      backend: api
-        ? {
-            check: async (request) => {
-              const result = await api.check(request);
-              if (
-                !closed &&
-                !language &&
-                result.language &&
-                this.state.version === revision
-              ) {
-                this.detected.set(docId, result.language);
-              }
-              return result.diagnostics;
-            },
-            closeDocument: () => {
-              closed = true;
-              this.detected.delete(docId);
-              void api.closeDocument(docId).catch(() => {});
-            },
-          }
-        : null,
+      backend,
       onAddWord: addWord({}),
       onAddProjectWord: addWord({ projectId: scope.projectId }),
       onIgnoreWord: addWord(scope),

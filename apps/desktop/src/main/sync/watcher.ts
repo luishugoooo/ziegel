@@ -35,6 +35,7 @@ export async function gitCheckoutPending(root: string) {
 
 export class ProjectSyncWatcher {
   private watcher?: FSWatcher;
+  private resolveReady?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private changed = new Set<string>();
   private readonly pending = new Set<ReadonlySet<string>>();
@@ -95,10 +96,12 @@ export class ProjectSyncWatcher {
         return;
       }
       const done = () => {
+        if (this.resolveReady === done) this.resolveReady = undefined;
         watcher.off('ready', done);
         watcher.off('error', done);
         resolveReady();
       };
+      this.resolveReady = done;
       watcher.once('ready', done);
       watcher.once('error', done);
     });
@@ -120,6 +123,7 @@ export class ProjectSyncWatcher {
 
   async close() {
     this.closed = true;
+    this.resolveReady?.();
     clearTimeout(this.timer);
     const paths = new Set(this.changed);
     for (const batch of this.pending) for (const path of batch) paths.add(path);

@@ -184,7 +184,7 @@ class Workbench {
       if (event.projectId === this.project.snapshot?.project.meta.id) {
         const id = this.layout.findTabLocation(`note:${event.path}`)?.tab
           .instanceId;
-        if (id && event.content !== null)
+        if (id && event.content !== null && this.layout.isTabMounted(id))
           this.layout.handles.dispatch(id, 'updateNote', event.content);
       }
     });
@@ -383,7 +383,8 @@ class Workbench {
       for (const file of typstUpdates) {
         const id = this.layout.findTabLocation(`typst:${file.path}`)?.tab
           .instanceId;
-        if (id) this.layout.handles.dispatch(id, 'updateTypst', file.content);
+        if (id && this.layout.isTabMounted(id))
+          this.layout.handles.dispatch(id, 'updateTypst', file.content);
       }
       if (delta) {
         sourcesChanged = Boolean(delta.deletedSourceIds?.length);

@@ -28,12 +28,28 @@ export function sameCitationFields(before: SourceItem, after: SourceItem) {
     before.isbn === after.isbn &&
     before.openAlexId === after.openAlexId &&
     before.attachments.length === after.attachments.length &&
-    before.attachments.every(
-      (file, index) =>
-        file.path === after.attachments[index]?.path &&
-        file.sha256 === after.attachments[index]?.sha256 &&
-        file.name === after.attachments[index]?.name,
-    ) &&
+    before.attachments.every((file, index) => {
+      const other = after.attachments[index];
+      if (
+        file.path !== other?.path ||
+        file.sha256 !== other?.sha256 ||
+        file.name !== other?.name ||
+        file.kind !== other?.kind
+      ) {
+        return false;
+      }
+      const beforeLabels = file.pageLabels;
+      const afterLabels = other.pageLabels;
+      if (beforeLabels === afterLabels) return true;
+      if (
+        !beforeLabels ||
+        !afterLabels ||
+        beforeLabels.length !== afterLabels.length
+      ) {
+        return false;
+      }
+      return beforeLabels.every((label, i) => label === afterLabels[i]);
+    }) &&
     before.collectionIds.length === after.collectionIds.length &&
     before.collectionIds.every(
       (id, index) => id === after.collectionIds[index],

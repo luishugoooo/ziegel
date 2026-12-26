@@ -245,79 +245,104 @@ type LineDiffOp =
   | { kind: 'delete'; count: number }
   | { kind: 'insert'; count: number };
 
+const MAX_MYERS_EDIT_DISTANCE = 1024;
+
 function myersDiffLines(a: string[], b: string[]): LineDiffOp[] {
-  const n = a.length;
-  const m = b.length;
-  const max = n + m;
-  if (max === 0) return [];
-  if (n === 0) return [{ kind: 'insert', count: m }];
-  if (m === 0) return [{ kind: 'delete', count: n }];
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const n = a.length - prefix - suffix;
+  const m = b.length - prefix - suffix;
+  const result: LineDiffOp[] = [];
+  if (prefix > 0) result.push({ kind: 'equal', count: prefix });
 
-  const offset = max;
-  const v = new Int32Array(2 * max + 1);
-  const trace: Int32Array[] = [];
+  const middleOps = (): LineDiffOp[] => {
+    if (n === 0 && m === 0) return [];
+    if (n === 0) return [{ kind: 'insert', count: m }];
+    if (m === 0) return [{ kind: 'delete', count: n }];
 
-  for (let d = 0; d <= max; d++) {
-    trace.push(v.slice());
-    for (let k = -d; k <= d; k += 2) {
-      let x: number;
-      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
-        x = v[offset + k + 1];
-      } else {
-        x = v[offset + k - 1] + 1;
-      }
-      let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
-        x++;
-        y++;
-      }
-      v[offset + k] = x;
-      if (x >= n && y >= m) {
-        const reversed: LineDiffOp[] = [];
-        let cx = n;
-        let cy = m;
-        const pushOp = (kind: LineDiffOp['kind'], count: number) => {
-          if (count <= 0) return;
-          const prev = reversed[reversed.length - 1];
-          if (prev && prev.kind === kind) prev.count += count;
-          else reversed.push({ kind, count });
-        };
-        for (let step = d; step > 0; step--) {
-          const prevV = trace[step];
-          const ck = cx - cy;
-          const prevK =
-            ck === -step ||
-            (ck !== step && prevV[offset + ck - 1] < prevV[offset + ck + 1])
-              ? ck + 1
-              : ck - 1;
-          const prevX = prevV[offset + prevK];
-          const prevY = prevX - prevK;
-          while (cx > prevX && cy > prevY) {
+    const max = n + m;
+    const maxD = Math.min(max, MAX_MYERS_EDIT_DISTANCE);
+    const offset = maxD;
+    const v = new Int32Array(2 * maxD + 1);
+    const trace: Int32Array[] = [];
+
+    for (let d = 0; d <= maxD; d++) {
+      // Store only the active diagonal window [-d..d] (2d + 1 entries).
+      trace.push(v.slice(offset - d, offset + d + 1));
+      for (let k = -d; k <= d; k += 2) {
+        let x: number;
+        if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+          x = v[offset + k + 1];
+        } else {
+          x = v[offset + k - 1] + 1;
+        }
+        let y = x - k;
+        while (x < n && y < m && a[prefix + x] === b[prefix + y]) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        if (x >= n && y >= m) {
+          const reversed: LineDiffOp[] = [];
+          let cx = n;
+          let cy = m;
+          const pushOp = (kind: LineDiffOp['kind'], count: number) => {
+            if (count <= 0) return;
+            const prev = reversed[reversed.length - 1];
+            if (prev && prev.kind === kind) prev.count += count;
+            else reversed.push({ kind, count });
+          };
+          for (let step = d; step > 0; step--) {
+            const prevV = trace[step];
+            const ck = cx - cy;
+            const prevK =
+              ck === -step ||
+              (ck !== step && prevV[step + ck - 1] < prevV[step + ck + 1])
+                ? ck + 1
+                : ck - 1;
+            const prevX = prevV[step + prevK];
+            const prevY = prevX - prevK;
+            while (cx > prevX && cy > prevY) {
+              pushOp('equal', 1);
+              cx--;
+              cy--;
+            }
+            if (cx === prevX) {
+              pushOp('insert', 1);
+              cy--;
+            } else {
+              pushOp('delete', 1);
+              cx--;
+            }
+          }
+          while (cx > 0 && cy > 0) {
             pushOp('equal', 1);
             cx--;
             cy--;
           }
-          if (cx === prevX) {
-            pushOp('insert', 1);
-            cy--;
-          } else {
-            pushOp('delete', 1);
-            cx--;
-          }
+          return reversed.reverse();
         }
-        while (cx > 0 && cy > 0) {
-          pushOp('equal', 1);
-          cx--;
-          cy--;
-        }
-        return reversed.reverse();
       }
     }
-  }
-  return [
-    { kind: 'delete', count: n },
-    { kind: 'insert', count: m },
-  ];
+    return [
+      { kind: 'delete', count: n },
+      { kind: 'insert', count: m },
+    ];
+  };
+
+  result.push(...middleOps());
+  if (suffix > 0) result.push({ kind: 'equal', count: suffix });
+  return result;
 }
 
 function diffToChangeSet(base: string, target: string): ChangeSet {

@@ -319,10 +319,10 @@
     let task: ReturnType<PDFPageProxy['render']> | undefined;
     const cancelQueued = schedulePdfRender(async () => {
       if (!active) return;
-      buffer.width = Math.max(1, Math.floor(layout.width * ratio));
-      buffer.height = Math.max(1, Math.floor(layout.height * ratio));
-      task = page.render({ canvas: buffer, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
       try {
+        buffer.width = Math.max(1, Math.floor(layout.width * ratio));
+        buffer.height = Math.max(1, Math.floor(layout.height * ratio));
+        task = page.render({ canvas: buffer, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
         await task.promise;
         if (!active) return;
         target.width = buffer.width;

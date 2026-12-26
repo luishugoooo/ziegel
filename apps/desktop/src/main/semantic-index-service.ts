@@ -850,6 +850,16 @@ export class SemanticIndexService {
         console.warn(error);
       }
     });
+    if (this.active !== active) return;
+    const validHashes = new Set(
+      targets.map(({ attachment }) => attachment.sha256),
+    );
+    for (const hash of Object.keys(meta)) {
+      if (!validHashes.has(hash)) {
+        delete meta[hash];
+        metaDirty = true;
+      }
+    }
     if (metaDirty) {
       await writeIndexMeta(project.path, meta).catch(console.warn);
     }
