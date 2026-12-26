@@ -13,7 +13,6 @@
   const api = window.ziegel.sync;
   const account = $derived(syncStore.account);
   const status = $derived(syncStore.status);
-  let endpoint = $state('');
   let nickname = $state('');
   let emailChangeStep = $state<'email' | 'code'>();
   let newEmail = $state('');
@@ -62,7 +61,6 @@
     const next = account;
     untrack(() => {
       if (!next) return;
-      if (previous?.endpointUrl !== next.endpointUrl) endpoint = next.endpointUrl;
       if (previous?.user?.id !== next.user?.id || previous?.user?.email !== next.user?.email ||
           previous?.user?.name !== next.user?.name) syncNicknameDraft(next);
       previous = next;
@@ -279,28 +277,6 @@
         syncStore.openProjectSettings();
       }}>Current project sync</Button>
     </section>
-  {/if}
-
-  {#if account}
-    <details class="border-t pt-4 text-xs text-muted-foreground">
-      <summary class="w-fit cursor-pointer rounded-sm">Sync server</summary>
-      <div class="mt-2 flex items-center gap-2">
-        <Input aria-label="Sync server URL" type="url" bind:value={endpoint} />
-        <Button
-          size="sm"
-          disabled={busy || endpoint === account.endpointUrl}
-          onclick={() =>
-            void run(async () => {
-              syncStore.account = await api.setEndpointUrl(endpoint);
-              endpoint = syncStore.account.endpointUrl;
-              syncNicknameDraft(syncStore.account ?? undefined);
-              resetEmailChange();
-            })}
-        >
-          Save
-        </Button>
-      </div>
-    </details>
   {/if}
 
   {#if error || status.reason}

@@ -34,7 +34,13 @@ import {
   type WsTicketResponse,
 } from '@ziegel-app/sync-protocol';
 
-export const DEFAULT_SYNC_URL = 'https://sync.ziegel.example';
+declare const __ZIEGEL_SYNC_URL__: string | undefined;
+
+export const DEFAULT_SYNC_URL = normalizeSyncUrl(
+  typeof __ZIEGEL_SYNC_URL__ === 'string' && __ZIEGEL_SYNC_URL__.trim()
+    ? __ZIEGEL_SYNC_URL__
+    : 'https://sync.ziegel.app',
+);
 const CLOCK_SKEW_THRESHOLD_MS = 2_000;
 
 export function serverClockSkewMs(

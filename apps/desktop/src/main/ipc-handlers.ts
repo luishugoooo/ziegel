@@ -408,7 +408,6 @@ export interface AppHandlerDependencies {
     | 'revokeInvite'
     | 'sendEphemeral'
     | 'setBlobPolicy'
-    | 'setEndpointUrl'
     | 'shareActiveProject'
     | 'signOut'
     | 'startPasskeySignIn'
@@ -592,7 +591,6 @@ export function createAppHandlers({
       completePasskeySignIn: async (...args) =>
         sync.completePasskeySignIn(...args),
       signOut: async (...args) => sync.signOut(...args),
-      setEndpointUrl: async (...args) => sync.setEndpointUrl(...args),
       updateNickname: async (...args) => sync.updateNickname(...args),
       requestEmailChange: async (...args) => sync.requestEmailChange(...args),
       verifyEmailChange: async (...args) => sync.verifyEmailChange(...args),

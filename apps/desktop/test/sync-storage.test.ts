@@ -168,11 +168,11 @@ describe('SyncService storage usage lifecycle', () => {
   test('caches storage across profile edits, ignores missing or malformed storage, handles overlapping refreshes, and clears on sign-out', async () => {
     const server = startStorageMockServer();
     const root = await makeTempDir('ziegel-storage-');
-    const { manager, settings, sync } = createSyncHarness(
+    const { manager, sync } = createSyncHarness(
       join(root, 'registry'),
       join(root, 'projects'),
+      { endpointOverride: server.url },
     );
-    await settings.update({ syncUrl: server.url });
     cleanups.push(async () => {
       await manager.closeProject();
       await sync.dispose();

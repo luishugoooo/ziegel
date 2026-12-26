@@ -395,13 +395,7 @@ describe('remote synced project discovery & opening across devices', () => {
       { message: 'Test warning', kind: 'error' },
     ]);
 
-    // Changing endpoint emits onAccount (signed out for new endpoint)
-    const switched = await device.sync.setEndpointUrl('http://127.0.0.1:41998');
-    expect(switched.user).toBeUndefined();
-    expect(device.accounts.at(-1)?.endpointUrl).toBe('http://127.0.0.1:41998');
-
-    // Switch back and sign out
-    await device.sync.setEndpointUrl(server.url);
+    // Sign out clears user and emits onAccount
     const signedOut = await device.sync.signOut();
     expect(signedOut.user).toBeUndefined();
     expect(device.accounts.at(-1)?.user).toBeUndefined();

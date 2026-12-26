@@ -1,6 +1,8 @@
 {
   "name": "@ziegel-app/sync-protocol",
   "version": "0.3.0",
+  "private": true,
+  "license": "MPL-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -18,8 +20,5 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

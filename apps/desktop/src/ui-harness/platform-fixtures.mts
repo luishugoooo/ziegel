@@ -450,7 +450,7 @@ export function fixtureSync(publish: Publish): AppHandlerDependencies['sync'] {
   const unavailable = async () => {
     throw new Error('Cloud sync is unavailable in the UI harness.');
   };
-  const account = async () => ({ endpointUrl: 'https://sync.ziegel.example' });
+  const account = async () => ({ endpointUrl: 'https://sync.ziegel.app' });
   return {
     getAccount: account,
     refreshAccount: account,
@@ -472,7 +472,6 @@ export function fixtureSync(publish: Publish): AppHandlerDependencies['sync'] {
     startPasskeySignIn: unavailable,
     completePasskeySignIn: unavailable,
     signOut: unavailable,
-    setEndpointUrl: unavailable,
     updateNickname: unavailable,
     requestEmailChange: unavailable,
     verifyEmailChange: unavailable,

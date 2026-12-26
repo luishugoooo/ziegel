@@ -1,6 +1,8 @@
 {
   "name": "@ziegel/sync-core",
   "version": "0.1.0",
+  "private": true,
+  "license": "MPL-2.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -10,7 +12,6 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test"
   },
-  "private": true,
   "dependencies": {
     "@ziegel-app/sync-protocol": "workspace:*",
     "@ziegel/shared": "workspace:*",

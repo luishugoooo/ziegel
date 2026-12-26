@@ -4,7 +4,7 @@ Pod::Spec.new do |s|
   s.summary = 'Apple Pencil gestures for the Ziegel reader'
   s.homepage = 'https://github.com/luishugoooo/ziegel'
   s.author = 'Ziegel'
-  s.license = { :type => 'Proprietary' }
+  s.license = { :type => 'MPL-2.0' }
   s.source = { :git => s.homepage + '.git' }
   s.platform = :ios, '16.4'
   s.swift_version = '5.9'

@@ -29,8 +29,11 @@ function retained(hash: string) {
 const authKey = 'ziegel.session';
 function server(value: string) {
   const url = new URL(value.trim());
+  const localDev =
+    url.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (
-    url.protocol !== 'https:' ||
+    (url.protocol !== 'https:' && !localDev) ||
     url.username ||
     url.password ||
     url.pathname !== '/' ||
@@ -40,6 +43,9 @@ function server(value: string) {
     throw new Error('Use an HTTPS server address.');
   return url.origin;
 }
+const SYNC_URL = server(
+  process.env.EXPO_PUBLIC_SYNC_URL?.trim() || 'https://sync.ziegel.app',
+);
 async function auth() {
   const raw = await SecureStore.getItemAsync(authKey);
   if (!raw) throw new Error('Sign in to Ziegel Sync.');
@@ -48,22 +54,19 @@ async function auth() {
 async function request<T>(
   path: string,
   body?: object,
-  origin?: string,
+  unauthenticated = false,
 ): Promise<T> {
-  const account = origin ? null : await auth();
-  const response = await fetch(
-    (account?.origin ?? server(origin ?? '')) + path,
-    {
-      method: body ? 'POST' : 'GET',
-      headers: {
-        ...(account ? { Authorization: `Bearer ${account.token}` } : {}),
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      redirect: 'error',
-      signal: AbortSignal.timeout(25000),
+  const account = unauthenticated ? null : await auth();
+  const response = await fetch((account?.origin ?? SYNC_URL) + path, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      ...(account ? { Authorization: `Bearer ${account.token}` } : {}),
+      'Content-Type': 'application/json',
     },
-  );
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: 'error',
+    signal: AbortSignal.timeout(25000),
+  });
   if (!response.ok)
     throw new Error(
       (await response.json().catch(() => null))?.message ??
@@ -178,16 +181,16 @@ export const device: Device = {
     const { origin, user } = JSON.parse(raw);
     return { origin, user };
   },
-  async code(origin, email) {
-    await request(routes.otpRequest, { email }, origin);
+  async code(email) {
+    await request(routes.otpRequest, { email }, true);
   },
-  async login(origin, email, code) {
+  async login(email, code) {
     const { token, user } = await request<BearerSession>(
       routes.otpVerify,
       { email, code },
-      origin,
+      true,
     );
-    const account = { origin: server(origin), user };
+    const account = { origin: SYNC_URL, user };
     await SecureStore.setItemAsync(
       authKey,
       JSON.stringify({ ...account, token }),
@@ -206,7 +209,7 @@ export const device: Device = {
       projectId,
     });
     const url = new URL(routes.websocket, (await auth()).origin);
-    url.protocol = 'wss:';
+    url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
     url.searchParams.set('ticket', ticket);
     return url.href;
   },

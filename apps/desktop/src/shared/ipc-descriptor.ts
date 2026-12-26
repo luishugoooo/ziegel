@@ -19,7 +19,6 @@ export const ipcDescriptor = {
       startPasskeySignIn: 'ziegel:sync:startPasskeySignIn',
       completePasskeySignIn: 'ziegel:sync:completePasskeySignIn',
       signOut: 'ziegel:sync:signOut',
-      setEndpointUrl: 'ziegel:sync:setEndpointUrl',
       updateNickname: 'ziegel:sync:updateNickname',
       requestEmailChange: 'ziegel:sync:requestEmailChange',
       verifyEmailChange: 'ziegel:sync:verifyEmailChange',

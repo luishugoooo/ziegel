@@ -445,17 +445,17 @@ describe('SyncService billing lifecycle', () => {
     const registryDir = join(root, 'registry');
     const openedUrls: string[] = [];
     const statuses: SyncStatus[] = [];
-    const {
-      manager,
-      settings,
-      sync: service,
-    } = createSyncHarness(registryDir, projectsDir, {
-      openExternal: async (url) => {
-        openedUrls.push(url);
+    const { manager, sync: service } = createSyncHarness(
+      registryDir,
+      projectsDir,
+      {
+        endpointOverride: server.url,
+        openExternal: async (url) => {
+          openedUrls.push(url);
+        },
+        onStatus: (status) => statuses.push(status),
       },
-      onStatus: (status) => statuses.push(status),
-    });
-    await settings.update({ syncUrl: server.url });
+    );
     cleanups.push(async () => {
       await manager.closeProject();
       await service.dispose();
@@ -596,12 +596,12 @@ describe('SyncService billing lifecycle', () => {
 test('portal return waits for a delayed cancellation while still entitled', async () => {
   const server = startBillingMockServer();
   const root = await makeTempDir('ziegel-portal-');
-  const { sync, settings } = createSyncHarness(
+  const { sync } = createSyncHarness(
     join(root, 'registry'),
     join(root, 'projects'),
+    { endpointOverride: server.url },
   );
   cleanups.push(() => sync.dispose());
-  await settings.update({ syncUrl: server.url });
   const account = await sync.verifyOtp('ada@example.com', '123456');
   expect(account.billing?.plan).toMatchObject({ renews: true });
   server.cancelAfterNextResponse();

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: mailto:support@ziegel.app
+    about: Please report security issues privately via email instead of opening a public issue.

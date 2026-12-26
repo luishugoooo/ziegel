@@ -312,7 +312,6 @@ export interface AppSettings extends NoscoSettings {
   startupBehavior?: StartupBehavior;
   embeddingsEnabled?: boolean;
   projectsDir?: string;
-  syncUrl?: string;
   setupCompleted?: boolean;
   connectorToken?: string;
   spellcheckEnabled?: boolean;
@@ -599,7 +598,6 @@ export interface ZiegelApi {
     startPasskeySignIn(): Promise<{ expiresAt: string }>;
     completePasskeySignIn(code: string): Promise<SyncAccount>;
     signOut(): Promise<SyncAccount>;
-    setEndpointUrl(value: string | null): Promise<SyncAccount>;
     updateNickname(name: string | null): Promise<SyncAccount>;
     requestEmailChange(email: string): Promise<OtpRequestResponse>;
     verifyEmailChange(email: string, code: string): Promise<SyncAccount>;

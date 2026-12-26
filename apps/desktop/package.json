@@ -2,6 +2,7 @@
   "name": "@ziegel/desktop",
   "version": "0.1.0",
   "private": true,
+  "license": "MPL-2.0",
   "description": "An academic workspace for citations, notes, and Typst.",
   "homepage": "https://github.com/luishugoooo/ziegel",
   "author": "Luis Abeler <support@ziegel.app>",

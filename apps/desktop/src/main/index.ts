@@ -77,7 +77,6 @@ if (devSandbox) {
 let mainWindow: BrowserWindow | undefined;
 let windowLifecycle: ReturnType<typeof installWindowLifecycle> | undefined;
 let connector: ConnectorServer | undefined;
-let settingsStore: SettingsStore | undefined;
 let windowSession: WindowSession;
 let quitting = false;
 let noscoService: NoscoService | undefined;
@@ -130,16 +129,12 @@ function registerProtocolClient() {
 
 async function spawnThrowawayDevInstance() {
   if (app.isPackaged) return;
-  const currentSettings = await settingsStore?.get().catch(() => undefined);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ZIEGEL_DEV_SANDBOX: '1',
   };
   delete env.ZIEGEL_DEV_SANDBOX_DIR;
   delete env.ELECTRON_RUN_AS_NODE;
-  if (!env.ZIEGEL_SYNC_URL && currentSettings?.syncUrl) {
-    env.ZIEGEL_SYNC_URL = currentSettings.syncUrl;
-  }
   const args =
     process.defaultApp && process.argv[1]
       ? [resolve(process.argv[1]), '--dev-sandbox']
@@ -395,7 +390,6 @@ if (!app.requestSingleInstanceLock()) {
         : join(app.getPath('documents'), 'Ziegel');
       windowSession = new WindowSession(registryDir);
       const settings = new SettingsStore(registryDir);
-      settingsStore = settings;
       if (
         devSandbox &&
         !devSandbox.runSetup &&

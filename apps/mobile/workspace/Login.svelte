@@ -23,12 +23,11 @@
       busy = true;
       error = '';
       const data = new FormData(e.currentTarget),
-        origin = String(data.get('server')).trim(),
         email = String(data.get('email')).trim();
       try {
-        if (sent) done(await device.login(origin, email, String(data.get('code'))));
+        if (sent) done(await device.login(email, String(data.get('code'))));
         else {
-          await device.code(origin, email);
+          await device.code(email);
           sent = true;
         }
       } catch (e) {
@@ -38,10 +37,6 @@
       }
     }}
   >
-    <label>
-      Sync server
-      <input name="server" type="url" required readonly={sent} placeholder="https://…" />
-    </label>
     <label>
       Email
       <input name="email" type="email" required readonly={sent} autocomplete="email" />

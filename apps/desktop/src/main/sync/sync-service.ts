@@ -412,25 +412,6 @@ export class SyncService {
     return account;
   }
 
-  async setEndpointUrl(value: string | null) {
-    const syncUrl = value?.trim() ? normalizeSyncUrl(value) : undefined;
-    this.authRevision++;
-    this.appliedRefreshSeq = ++this.refreshSeq;
-    this.accountMutationSeq++;
-    this.handoff = undefined;
-    this.cachedAccountState = undefined;
-    await this.options.settings.update({ syncUrl });
-    this.staging?.abort();
-    const link = this.active;
-    if (link) {
-      await this.stop(link);
-      await this.connect(link);
-    }
-    const account = await this.getAccount();
-    this.emitAccount(account);
-    return account;
-  }
-
   async updateNickname(value: string | null) {
     const trimmed = value?.trim() ?? '';
     if (trimmed.length > 80 || /\p{Cc}/u.test(trimmed)) {
@@ -976,16 +957,9 @@ export class SyncService {
   }
 
   private endpoint() {
-    return this.options.settings
-      .get()
-      .then((settings) =>
-        normalizeSyncUrl(
-          settings.syncUrl ??
-            this.options.endpointOverride ??
-            process.env.ZIEGEL_SYNC_URL ??
-            DEFAULT_SYNC_URL,
-        ),
-      );
+    return Promise.resolve(
+      normalizeSyncUrl(this.options.endpointOverride ?? DEFAULT_SYNC_URL),
+    );
   }
 
   private async credential(endpoint: string) {

@@ -830,6 +830,20 @@
                 </div>
               {/if}
             </div>
+            <div class="grid gap-1 border-t pt-4 text-xs text-muted-foreground">
+              <p>Licensed under MPL 2.0. Brand assets reserved.</p>
+              <p>
+                citeproc-js implements the Citation Style Language · © Frank Bennett ·
+                <a
+                  href="https://citationstyles.org/"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="underline underline-offset-2 hover:text-foreground"
+                >
+                  citationstyles.org
+                </a>
+              </p>
+            </div>
           </div>
         {/if}
       </div>

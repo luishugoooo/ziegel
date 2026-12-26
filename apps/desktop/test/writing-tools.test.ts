@@ -82,7 +82,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       'alpha',
       'foo',
       'example.org',
-      'labeler',
+      'alice',
       'example.edu',
       'mispelled_func',
     ]) {
@@ -125,7 +125,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       'writting',
       'teh_code',
       'hl-1',
-      'labeler',
+      'alice',
       'example.edu',
     ]) {
       expect(joined).not.toContain(excluded);

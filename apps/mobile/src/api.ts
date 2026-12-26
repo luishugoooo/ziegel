@@ -9,8 +9,8 @@ export interface Device {
   rows(scope: string): Promise<Row[]>;
   write(scope: string, rows: Row[]): Promise<void>;
   session(): Promise<Session | null>;
-  code(origin: string, email: string): Promise<void>;
-  login(origin: string, email: string, code: string): Promise<Session>;
+  code(email: string): Promise<void>;
+  login(email: string, code: string): Promise<Session>;
   logout(): Promise<void>;
   projects(): Promise<HostedProject[]>;
   socket(project: string): Promise<string>;
