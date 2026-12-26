@@ -18,6 +18,7 @@ import {
   formatNoteLink,
   withNoteIdentity,
 } from '@ziegel/editor/markdown/syntax';
+import { PROJECT_AGENTS_MD, PROJECT_AGENTS_MD_HEADING } from '@ziegel/shared';
 import {
   ProjectManager,
   slugifyProjectName,
@@ -1734,5 +1735,51 @@ test('openProject rejects duplicate highlight IDs across sources', async () => {
   await writeFile(secondPath, JSON.stringify(rawSecond, null, 2));
   await expect(manager.openProject(root)).rejects.toThrow(
     `Duplicate highlight ID: ${hl.id}`,
+  );
+});
+
+test('auto-creates and refreshes minimal AGENTS.md on create and open while protecting custom files and symlinks', async () => {
+  await manager.createProject(root, 'Research');
+  const agentsPath = join(root, 'AGENTS.md');
+  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+
+  // Opening an existing project missing AGENTS.md creates it automatically.
+  await manager.closeProject();
+  await rm(agentsPath);
+  await manager.openProject(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+
+  // Outdated Ziegel-managed AGENTS.md is refreshed on open.
+  await manager.closeProject();
+  await writeFile(
+    agentsPath,
+    `${PROJECT_AGENTS_MD_HEADING}\n\nOld template body.\n`,
+  );
+  await manager.openProject(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
+
+  // Custom user AGENTS.md is never overwritten on open.
+  await manager.closeProject();
+  const customContent = '# My Paper Repo\n\nCustom instructions.\n';
+  await writeFile(agentsPath, customContent);
+  await manager.openProject(root);
+  expect(await readFile(agentsPath, 'utf8')).toBe(customContent);
+
+  // Symlinked AGENTS.md is safely skipped without modifying its target.
+  await manager.closeProject();
+  await rm(agentsPath);
+  const externalFile = join(scratch, 'external-agents.md');
+  await writeFile(externalFile, '# External\n');
+  await symlink(externalFile, agentsPath);
+  await manager.openProject(root);
+  expect(await readFile(externalFile, 'utf8')).toBe('# External\n');
+
+  // Creating a project inside a folder with a custom AGENTS.md preserves it.
+  const existingRepo = join(scratch, 'existing-repo');
+  await mkdir(existingRepo, { recursive: true });
+  await writeFile(join(existingRepo, 'AGENTS.md'), customContent);
+  await manager.createProject(existingRepo, 'Existing Repo');
+  expect(await readFile(join(existingRepo, 'AGENTS.md'), 'utf8')).toBe(
+    customContent,
   );
 });

@@ -107,6 +107,7 @@ export { slugifyProjectName } from './project/project-store';
 
 import {
   bibFieldsChanged,
+  ensureProjectAgentsMd,
   findById,
   json,
   now,
@@ -1175,6 +1176,9 @@ export class ProjectManager {
         throw error;
       }
       if (!isSameProject) {
+        await ensureProjectAgentsMd(project.path).catch((error) =>
+          console.warn('Could not ensure project AGENTS.md:', error),
+        );
         await this.emitMutation(project, {
           type: 'project:activated',
           data: snapshot.project,

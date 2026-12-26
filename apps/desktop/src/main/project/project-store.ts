@@ -19,6 +19,8 @@ import {
   generateBibtex,
   isValidSourceItem,
   normalizeReadBy,
+  PROJECT_AGENTS_MD,
+  PROJECT_AGENTS_MD_HEADING,
   PROJECT_FORMAT_VERSION,
   type ProjectData,
   type ProjectFileData,
@@ -39,6 +41,26 @@ import {
 } from '../project-files';
 
 export const projectFile = '.ziegel/project.json';
+
+export async function ensureProjectAgentsMd(
+  root: string,
+): Promise<'created' | 'updated' | 'unchanged' | 'skipped'> {
+  const rawPath = join(root, 'AGENTS.md');
+  const existingInfo = await fileInfo(rawPath);
+  if (existingInfo && !existingInfo.isFile()) return 'skipped';
+  const agentsPath = await projectPath(root, 'AGENTS.md');
+  if (!existingInfo) {
+    await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+    return 'created';
+  }
+  const existing = await readFile(agentsPath, 'utf8');
+  if (!existing.trimStart().startsWith(PROJECT_AGENTS_MD_HEADING)) {
+    return 'skipped';
+  }
+  if (existing === PROJECT_AGENTS_MD) return 'unchanged';
+  await atomicWrite(agentsPath, PROJECT_AGENTS_MD);
+  return 'updated';
+}
 export interface OpenProject {
   path: string;
   data: ProjectData;
@@ -606,6 +628,7 @@ export class ProjectStore {
         content: canonicalJson(projectFileData(project.data)),
       },
     ]);
+    await ensureProjectAgentsMd(root);
     // The registry indexes projects across volumes. Publish it only after
     // the project is complete so recovery never follows a registry path.
     if (register) await this.rememberNewProject(root, project.data.meta);
