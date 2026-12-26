@@ -15,7 +15,7 @@ Leave a blank line between paragraphs. Type `== Passenger survey` on its own lin
 
 ## Edit the title or layout
 
-By default, your title, author details, date, language and citation style—plus the table of contents or abstract if enabled—sit in a short `#show: paper.with(...)` block at the top of `main.typ`. You can edit them there and start writing right below. If you chose an abstract, replace the whole comment line, including `//`, with your summary.
+By default, your title, author details, date, language, citation style and `show-bibliography`—plus the table of contents or abstract if enabled—sit in a short `#show: paper.with(...)` block at the top of `main.typ`. You can edit them there (for example, set `show-bibliography: false` to keep citations working without rendering the reference list) and start writing right below. If you chose an abstract, replace the whole comment line, including `//`, with your summary.
 
 Open the *components* folder to customize title formatting in `main-title.typ`, or page settings, paragraph spacing, heading styles and the bibliography in `main-layout.typ`. If you named your draft `essay.typ`, look for `essay-title.typ` and `essay-layout.typ`.
 
