@@ -200,6 +200,11 @@ export function remoteCursorDecorations(
       return buildDecorations(state.doc.length);
     },
     update(decorations, tr) {
+      // Local changes reach Loro in the view update listener, after this field
+      // runs. Map the existing marks until the mirror has caught up.
+      if (tr.docChanged && !tr.annotation(collabRemoteAnnotation)) {
+        return decorations.map(tr.changes);
+      }
       if (
         tr.docChanged ||
         tr.effects.some((effect) => effect.is(refreshPresenceEffect))

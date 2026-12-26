@@ -16,7 +16,15 @@ import {
   refreshPresenceEffect,
   remoteCursorDecorations,
 } from '@ziegel/editor/loro';
-import { EphemeralStore, LoroDoc, type VersionVector } from 'loro-crdt/base64';
+import {
+  Cursor,
+  decodeFrontiers,
+  EphemeralStore,
+  encodeFrontiers,
+  LoroDoc,
+  type LoroText,
+  type VersionVector,
+} from 'loro-crdt/base64';
 
 export interface CollabMirrorOptions {
   docId: string;
@@ -49,9 +57,39 @@ export interface CollabMirrorHandle {
   destroy(): Promise<boolean>;
 }
 
+interface RelativeSelection {
+  anchor: Uint8Array;
+  head?: Uint8Array;
+}
+
+function encodeCursor(text: LoroText, offset: number) {
+  const cursor = text.getCursor(offset);
+  if (!cursor) return;
+  try {
+    return cursor.encode();
+  } finally {
+    cursor.free();
+  }
+}
+
+function resolveCursor(doc: LoroDoc, text: LoroText, encoded: Uint8Array) {
+  const cursor = Cursor.decode(encoded);
+  try {
+    if (cursor.containerId() !== text.id) return;
+    const position = doc.getCursorPos(cursor);
+    position?.update?.free();
+    return position?.offset;
+  } finally {
+    cursor.free();
+  }
+}
+
 function parseCursorEntry(
   key: string,
   value: unknown,
+  doc: LoroDoc,
+  text: LoroText,
+  visible: Map<string, RelativeSelection>,
 ): RemoteCursorState | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
@@ -63,13 +101,40 @@ function parseCursorEntry(
   ) {
     return null;
   }
+  let { anchor, head } = record;
+  // Presence can overtake batched text updates. Keep the last known selection
+  // until its replacement's edits arrive, resolving both ends against our text
+  // so concurrent edits and text arriving before presence also move the caret.
+  if (record.frontiers instanceof Uint8Array) {
+    try {
+      if (doc.cmpWithFrontiers(decodeFrontiers(record.frontiers)) >= 0) {
+        if (!(record.relativeAnchor instanceof Uint8Array)) return null;
+        const range: RelativeSelection = { anchor: record.relativeAnchor };
+        if (anchor !== head) {
+          if (!(record.relativeHead instanceof Uint8Array)) return null;
+          range.head = record.relativeHead;
+        }
+        visible.set(key, range);
+      }
+      const range = visible.get(key);
+      if (!range) return null;
+      const start = resolveCursor(doc, text, range.anchor);
+      const end = range.head ? resolveCursor(doc, text, range.head) : start;
+      if (start === undefined || end === undefined) return null;
+      anchor = start;
+      head = end;
+    } catch {
+      // Ignore malformed remote cursor data without interrupting editing.
+      return null;
+    }
+  }
   return {
     key,
     userId: record.userId,
     name: record.name,
     color: collaboratorColor(record.userId),
-    anchor: record.anchor,
-    head: record.head,
+    anchor,
+    head,
     updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
   };
 }
@@ -90,6 +155,7 @@ export function createCollabMirror(
   let doc = createDoc(options.initialSnapshot);
   let text = doc.getText('text');
   const ephemeral = new EphemeralStore(30_000);
+  const visibleSelections = new Map<string, RelativeSelection>();
   const clientKey = options.clientKey ?? crypto.randomUUID();
   const debounceMs = options.debounceMs ?? 45;
   const readOnlyCompartment = new Compartment();
@@ -150,10 +216,13 @@ export function createCollabMirror(
   function getRemoteCursors(): RemoteCursorState[] {
     if (freed) return [];
     const states = ephemeral.getAllStates();
+    for (const key of visibleSelections.keys()) {
+      if (!Object.hasOwn(states, key)) visibleSelections.delete(key);
+    }
     const cursors: RemoteCursorState[] = [];
     for (const [key, value] of Object.entries(states)) {
       if (key === clientKey) continue;
-      const parsed = parseCursorEntry(key, value);
+      const parsed = parseCursorEntry(key, value, doc, text, visibleSelections);
       if (parsed) cursors.push(parsed);
     }
     return cursors;
@@ -225,11 +294,19 @@ export function createCollabMirror(
   function broadcastSelection(view: EditorView) {
     if (destroyed || !options.user) return;
     const { anchor, head } = view.state.selection.main;
+    const relativeAnchor = encodeCursor(text, anchor);
+    const relativeHead =
+      head === anchor ? relativeAnchor : encodeCursor(text, head);
+    if (!relativeAnchor || !relativeHead) return;
     ephemeral.set(clientKey, {
       userId: options.user.id,
       name: userName || options.user.name,
+      // Older clients still read the absolute UTF-16 offsets.
       anchor,
       head,
+      frontiers: encodeFrontiers(doc.frontiers()),
+      relativeAnchor,
+      ...(head === anchor ? {} : { relativeHead }),
       updatedAt: Date.now(),
     });
     const encoded = ephemeral.encode(clientKey);
@@ -293,7 +370,11 @@ export function createCollabMirror(
         setDirty(false);
       }
       const afterText = text.toString();
-      if (afterText === beforeText) return;
+      if (afterText === beforeText) {
+        // Even a net-zero edit can satisfy a pending selection's frontiers.
+        refreshPresenceDecorations();
+        return;
+      }
       applyTextToView(afterText);
     },
     resetSnapshot(snapshot: Uint8Array) {
@@ -305,6 +386,7 @@ export function createCollabMirror(
       const previousText = text;
       const previousVersion = lastSentVersion;
       doc = createDoc(snapshot);
+      visibleSelections.clear();
       text = doc.getText('text');
       lastSentVersion = doc.oplogVersion();
       previousText.free();
@@ -312,7 +394,10 @@ export function createCollabMirror(
       previousVersion.free();
       setDirty(false);
       const afterText = text.toString();
-      if (afterText === beforeText) return;
+      if (afterText === beforeText) {
+        refreshPresenceDecorations();
+        return;
+      }
       applyTextToView(afterText);
     },
     applyRemoteEphemeral(payload: Uint8Array) {
