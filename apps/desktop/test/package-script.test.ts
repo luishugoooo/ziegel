@@ -90,13 +90,10 @@ test('--install builds the native macOS app without archives', () => {
   expect(options.targets).toEqual(Platform.MAC.createTarget('dir', Arch.arm64));
 });
 
-test('local macOS installs skip timestamps and individual locale signatures', () => {
+test('local macOS installs skip timestamps', () => {
   const { config } = resolveInstallOptions({ mac: [] }, Platform.MAC);
   if (typeof config === 'string') throw new Error('Expected inline config');
   expect(config?.mac?.timestamp).toBe('none');
-  const ignore = new RegExp(String(config?.mac?.signIgnore));
-  expect(ignore.test('Resources/en.lproj/locale.pak')).toBe(true);
-  expect(ignore.test('Resources/tinymist/tinymist')).toBe(false);
 });
 
 test('macOS installs preserve explicit signing and notarization settings', () => {
@@ -301,6 +298,14 @@ test('only signed release builds embed the GitHub update feed', async () => {
   expect(release.config.appId).toBe(local.config.appId);
   expect(release.config.mac?.forceCodeSigning).toBe(true);
   expect(release.config.mac?.notarize).toBe(true);
+  expect(release.config.mac?.timestamp).not.toBe('none');
+  for (const { config } of [local, release]) {
+    const ignore = new RegExp(String(config.mac?.signIgnore));
+    expect(ignore.test('Resources/en.lproj/locale.pak')).toBe(true);
+    expect(ignore.test('Resources/tinymist/tinymist')).toBe(false);
+    expect(ignore.test('Resources/proofreader/ziegel-proofreader')).toBe(false);
+    expect(ignore.test('Contents/MacOS/Ziegel')).toBe(false);
+  }
   expect(release.config.dmg?.sign).toBe(true);
   expect(release.config.dmg?.writeUpdateInfo).toBe(false);
   expect(release.config.publish).toEqual({

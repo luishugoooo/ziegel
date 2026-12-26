@@ -87,7 +87,8 @@ jobs:
           (umask 077 && printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$APPLE_API_KEY")
           unset APPLE_API_KEY_BASE64
 
-          bun run electron-builder --config electron-builder.release.yml --mac dmg zip --arm64 --publish never
+          # Log when code signing finishes and the app goes to the notary service.
+          DEBUG=electron-notarize bun run electron-builder --config electron-builder.release.yml --mac dmg zip --arm64 --publish never
           dmg="release/Ziegel-${VERSION}-arm64-mac.dmg"
           codesign --verify --strict "$dmg"
           xcrun notarytool submit "$dmg" --wait --key "$APPLE_API_KEY" \

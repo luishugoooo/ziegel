@@ -44,12 +44,12 @@ base64 -i ~/Downloads/Ziegel.p12 | tr -d '\n' | pbcopy
 
 ## Verify signing without publishing
 
-Push a tag named `v<desktop version>-dry-run.<number>` on a reviewed commit.
+Push the reviewed branch first, then tag its commit as `v<desktop version>-dry-run.<number>`.
 For example, with desktop version `0.1.0` run the following once. Increment
 the final number for another run with a different commit.
 
 ```sh
-git tag v0.1.0-dry-run.1
+git tag -a v0.1.0-dry-run.1 -m "Verify macOS distribution"
 git push origin refs/tags/v0.1.0-dry-run.1
 ```
 

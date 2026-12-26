@@ -59,6 +59,9 @@ mac:
   category: public.app-category.productivity
   icon: build/icon.icns
   hardenedRuntime: true
+  # The framework signature seals these data files. Individually signing them
+  # also repeats timestamp requests through Electron's framework symlinks.
+  signIgnore: '\.lproj/locale\.pak$'
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
