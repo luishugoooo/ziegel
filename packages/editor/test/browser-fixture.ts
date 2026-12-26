@@ -17,6 +17,11 @@ import {
   formatNoteLink,
 } from '@ziegel/editor/markdown/syntax';
 import { createTypstEditor } from '@ziegel/editor/typst';
+import {
+  setWritingContext,
+  type WritingReport,
+  writingExtensions,
+} from '@ziegel/editor/writing';
 import '@ziegel/editor/styles/core.css';
 import '@ziegel/editor/styles/markdown.css';
 import '@ziegel/editor/styles/typst.css';
@@ -160,6 +165,51 @@ export function mountTypst() {
     parent,
     doc: '= Chapter\nHello',
     extensions: EditorState.readOnly.of(true),
+  });
+}
+export let report: WritingReport | undefined;
+export function mountProofreading() {
+  view.destroy();
+  view = createMarkdownEditor({
+    parent,
+    doc: 'She go.',
+    context,
+    extensions: writingExtensions('markdown', (next) => {
+      report = next;
+    }),
+  });
+  view.dispatch({
+    effects: setWritingContext.of({
+      mode: 'markdown',
+      docId: 'test',
+      enabled: true,
+      revision: 1,
+      dictionaryWords: new Set(),
+      academicWords: new Set(),
+      ignoredWords: new Set(),
+      backend: {
+        async check({ text, cursorUtf16 }) {
+          if (cursorUtf16 != null || !/^She go\b/.test(text)) return [];
+          const range = { from: 4, to: 6, word: 'go' };
+          return [
+            {
+              ...range,
+              kind: 'style',
+              rule: 'style',
+              message: 'Consider revising.',
+              suggestions: [],
+            },
+            {
+              ...range,
+              kind: 'grammar',
+              rule: 'agreement',
+              message: 'Check agreement.',
+              suggestions: ['goes'],
+            },
+          ];
+        },
+      },
+    }),
   });
 }
 export function destroy() {

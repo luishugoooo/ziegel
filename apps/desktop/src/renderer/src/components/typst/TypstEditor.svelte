@@ -32,6 +32,7 @@
     setWritingContext,
     summarizeTypstFileWords,
     writingExtensions,
+    type WritingReport,
   } from '@ziegel/editor/writing';
   import ProofreadingMenu from '../writing/ProofreadingMenu.svelte';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
@@ -82,6 +83,7 @@
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+  let writingReport = $state.raw<WritingReport>();
 
   export function openFind() {
     return ready && editor ? openSearchPanel(editor) : false;
@@ -320,7 +322,7 @@
           },
           onError: (message) => onNotify?.(message, 'error'),
         }),
-        writingExtensions('typst'),
+        writingExtensions('typst', (report) => { writingReport = report; }),
         collabCompartment.of([]),
         typstLsp({ path: () => path, synced: async () => await pending && active && isCurrentProject(), openCitation, onDefinition }),
         EditorView.updateListener.of((update) => {
@@ -915,7 +917,7 @@
     {/if}
     <div class="flex shrink-0 items-center gap-3">
       {#if ready}
-        <ProofreadingMenu scope={proofScope} declaration={documentGraph.language} />
+        <ProofreadingMenu scope={proofScope} report={writingReport} declaration={documentGraph.language} />
         <TypstWordCount stats={wordStats} activeFilePath={filePath} />
       {/if}
       <span>Ln {line}, Col {column}</span>

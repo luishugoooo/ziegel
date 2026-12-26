@@ -306,6 +306,26 @@ try {
   );
   await page.evaluate(() => fixture.mountTypst());
   assert.equal(await page.locator('.typst-syn-heading').count(), 1);
+  await page.evaluate(() => fixture.mountProofreading());
+  await page.waitForFunction(() => fixture.report?.issues.length === 2);
+  // Two findings can cover the same range. Open the selected one by identity.
+  await page.evaluate(() => fixture.report?.open(fixture.report.issues[1]));
+  await page.getByText('Check agreement.').waitFor();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => fixture.readText()), 'She goes.');
+  assert.equal(await page.evaluate(() => fixture.report?.issues.length), 0);
+  await page.evaluate(() => fixture.setText('She go'));
+  await page.waitForFunction(() => fixture.report?.status === 'ready');
+  assert.equal(await page.evaluate(() => fixture.report?.issues.length), 0);
+  await page.locator('.cm-content').blur();
+  await page.waitForFunction(() => fixture.report?.issues.length === 2);
+  await page.evaluate(() => fixture.report?.open(fixture.report.issues[0]));
+  await page.getByText('Consider revising.').waitFor();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(
+    await page.evaluate(() => fixture.report?.issues.map((i) => i.kind)),
+    ['grammar'],
+  );
   await page.evaluate(() => fixture.destroy());
   assert.equal(await page.locator('.cm-editor').count(), 0);
   assert.deepEqual(errors, []);

@@ -3,6 +3,7 @@ import {
   Prec,
   StateEffect,
   StateField,
+  type Text,
 } from '@codemirror/state';
 import {
   Decoration,
@@ -50,6 +51,13 @@ interface WritingState {
   issues: WritingIssue[];
   decorations: DecorationSet;
   dismissed: DismissedIssue[];
+}
+
+export interface WritingReport {
+  issues: readonly WritingIssue[];
+  doc: Text;
+  status: 'checking' | 'ready' | 'unavailable';
+  open: (issue: WritingIssue) => void;
 }
 
 interface MenuAction {
@@ -132,7 +140,10 @@ function replaceAction(
   };
 }
 
-function suggestionLabel(issue: WritingIssue, replacement: string): string {
+export function suggestionLabel(
+  issue: WritingIssue,
+  replacement: string,
+): string {
   if (replacement === '') return 'Delete';
   if (issue.kind === 'spelling') return replacement;
   if (/^\s|\s$/.test(replacement)) return `Replace with “${replacement}”`;
@@ -361,7 +372,10 @@ const writingMenuField = StateField.define<WritingMenuState | null>({
     ),
 });
 
-export function writingExtensions(mode: ProseMode) {
+export function writingExtensions(
+  mode: ProseMode,
+  onReport?: (report: WritingReport) => void,
+) {
   const stateField = StateField.define<WritingState>({
     create: () => ({
       context: {
@@ -492,6 +506,33 @@ export function writingExtensions(mode: ProseMode) {
       private lastBackend: ProofreaderBackend | null = null;
       private destroyed = false;
 
+      private report(status: WritingReport['status']) {
+        if (!onReport) return;
+        const { state } = this.view;
+        onReport({
+          issues: state.field(stateField).issues,
+          doc: state.doc,
+          status,
+          open: this.openIssue,
+        });
+      }
+
+      private openIssue = (issue: WritingIssue) => {
+        if (this.destroyed) return;
+        const { view } = this;
+        const { context, issues } = view.state.field(stateField);
+        if (!issues.includes(issue)) return;
+        const menu = buildMenu(view.state, context, issue);
+        view.dispatch({
+          selection: { anchor: issue.from, head: issue.to },
+          effects: [
+            EditorView.scrollIntoView(issue.from, { y: 'center' }),
+            setWritingMenu.of(menu.actions.length ? menu : null),
+          ],
+        });
+        view.focus();
+      };
+
       constructor(private readonly view: EditorView) {
         const { context } = view.state.field(stateField);
         this.activeDocId = context.docId;
@@ -513,6 +554,7 @@ export function writingExtensions(mode: ProseMode) {
           if (!curr.context.enabled) {
             clearTimeout(this.timer);
             this.needsRerun = false;
+            this.report('ready');
           } else {
             this.schedule(25);
           }
@@ -531,11 +573,19 @@ export function writingExtensions(mode: ProseMode) {
           const after =
             line.text.slice(rel).match(/^[\p{L}\p{M}'’-]+/u)?.[0] ?? '';
           this.editingWord =
-            before || after
+            this.view.hasFocus && (before || after)
               ? { from: head - before.length, to: head + after.length }
               : null;
           this.schedule(180);
           return;
+        }
+
+        if (prev.issues !== curr.issues) this.report('ready');
+
+        if (update.focusChanged && !this.view.hasFocus && this.editingWord) {
+          this.editingWord = null;
+          this.requestSeq += 1;
+          this.schedule(0);
         }
 
         if (update.selectionSet) {
@@ -560,6 +610,11 @@ export function writingExtensions(mode: ProseMode) {
 
       private schedule(delayMs: number) {
         clearTimeout(this.timer);
+        if (!this.view.state.field(stateField).context.backend) {
+          this.report('unavailable');
+          return;
+        }
+        this.report('checking');
         this.timer = setTimeout(() => {
           this.timer = undefined;
           if (this.inFlight) {
@@ -615,7 +670,8 @@ export function writingExtensions(mode: ProseMode) {
           }
           this.view.dispatch({ effects: setWritingIssues.of(issues) });
         } catch (error) {
-          if (!this.destroyed) {
+          if (!this.destroyed && seq === this.requestSeq) {
+            this.report('unavailable');
             console.warn('Ziegel proofreader:', error);
           }
         } finally {

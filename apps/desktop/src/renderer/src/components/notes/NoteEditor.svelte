@@ -17,6 +17,7 @@
     buildAcademicAllowlist,
     setWritingContext,
     writingExtensions,
+    type WritingReport,
   } from '@ziegel/editor/writing';
   import ProofreadingMenu from '../writing/ProofreadingMenu.svelte';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
@@ -98,6 +99,7 @@
   let host = $state<HTMLDivElement>();
   let menu = $state<HTMLDivElement>();
   let editor = $state.raw<EditorView>();
+  let writingReport = $state.raw<WritingReport>();
   let cite = $state<MarkdownCitationContext | null>(null);
   let searchableSources = $derived(citationSources ?? sources);
   let ranked = $derived(
@@ -354,7 +356,7 @@
           formatInsert: formatNoteImageInsert,
           onError: (message) => onNotify?.(message, 'error'),
         }),
-        writingExtensions('markdown'),
+        writingExtensions('markdown', (report) => { writingReport = report; }),
         collabCompartment.of([]),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) position?.save();
@@ -783,7 +785,7 @@
               : ''
           : ''}</span
       >
-      {#if ready}<ProofreadingMenu scope={proofScope} />{/if}
+      {#if ready}<ProofreadingMenu scope={proofScope} report={writingReport} />{/if}
       {#if workbench.syncRemoteProjectId && onOpenHistory}
         <button
           type="button"
