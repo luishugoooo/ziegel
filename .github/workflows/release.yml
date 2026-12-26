@@ -1,184 +1,31 @@
-name: Release desktop
-run-name: Desktop ${{ github.ref_name }}
-
+name: Check Ziegel notarization status
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['v0.1.0-notary-status.1']
 
-permissions:
-  contents: read
-
-concurrency:
-  group: desktop-release-${{ github.ref }}
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  macos:
-    name: macOS (Apple silicon)
+  status:
     runs-on: macos-15
     environment: release
-    timeout-minutes: 90
-    outputs:
-      version: ${{ steps.tag.outputs.version }}
-      publish: ${{ steps.tag.outputs.publish }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Verify the release tag
-        id: tag
-        run: |
-          version=$(node -p "require('./apps/desktop/package.json').version")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ "$GITHUB_REF_NAME" == "v$version" ]]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF_NAME##*.}" =~ ^[0-9]+$ && "${GITHUB_REF_NAME%.*}" == "v$version-dry-run" ]]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Expected v$version or v$version-dry-run.NUMBER"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          test "$(uname -m)" = arm64
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-          no-cache: true
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - run: bun install --frozen-lockfile
-
-      - name: Build the app and stage native tools
-        working-directory: apps/desktop
-        run: |
-          bun run generate:icons
-          bun run build
-          bun run setup:tinymist
-          bun run setup:proofreader
-
-      - name: Package and test the corresponding proofreader sources
-        run: python3 packages/proofreader/release.py --out dist
-
-      - name: Sign, notarize and staple the app and disk image
-        working-directory: apps/desktop
+      - name: Check the status of the Ziegel dry runs only
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        shell: bash
         run: |
-          : "${CSC_LINK:?Missing CSC_LINK}" "${CSC_KEY_PASSWORD:?Missing CSC_KEY_PASSWORD}"
-          : "${APPLE_API_KEY_BASE64:?Missing APPLE_API_KEY_BASE64}"
-          : "${APPLE_API_KEY_ID:?Missing APPLE_API_KEY_ID}" "${APPLE_API_ISSUER:?Missing APPLE_API_ISSUER}"
-          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
-          trap 'rm -f "$APPLE_API_KEY"' EXIT
-          (umask 077 && printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$APPLE_API_KEY")
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 -D > "$key"
           unset APPLE_API_KEY_BASE64
-
-          # Log when code signing finishes and the app goes to the notary service.
-          DEBUG=electron-notarize bun run electron-builder --config electron-builder.release.yml --mac dmg zip --arm64 --publish never
-          dmg="release/Ziegel-${VERSION}-arm64-mac.dmg"
-          codesign --verify --strict "$dmg"
-          xcrun notarytool submit "$dmg" --wait --key "$APPLE_API_KEY" \
-            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
-          xcrun stapler staple "$dmg"
-          xcrun stapler validate "$dmg"
-
-      - name: Check packaged dependencies and update feed
-        working-directory: apps/desktop
-        run: |
-          app=release/mac-arm64/Ziegel.app
-          test -s "$app/Contents/Resources/app-update.yml"
-          bun run check:package "$app/Contents/Resources/app.asar"
-          cd release
-          base="Ziegel-${VERSION}-arm64-mac"
-          grep -Fx "version: ${VERSION}" latest-mac.yml
-          grep -Fx "path: $base.zip" latest-mac.yml
-          grep -Fx "sha512: $(openssl dgst -sha512 -binary "$base.zip" | openssl base64 -A)" latest-mac.yml
-          cp "$base.dmg" "$base.zip" "$base.zip.blockmap" latest-mac.yml ../../../dist/
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-macos
-          path: dist/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: ${{ steps.tag.outputs.publish == 'true' && 7 || 1 }}
-
-  verify-macos:
-    name: Verify ${{ matrix.format }} on a clean Mac
-    needs: macos
-    runs-on: macos-15
-    permissions: {}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        format: [dmg, zip]
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-macos
-
-      - name: Inspect the distributed app with Gatekeeper
-        env:
-          FORMAT: ${{ matrix.format }}
-          VERSION: ${{ needs.macos.outputs.version }}
-        run: |
-          file="Ziegel-${VERSION}-arm64-mac.$FORMAT"
-          install_dir=$(mktemp -d)
-          if [[ "$FORMAT" == dmg ]]; then
-            codesign --verify --strict "$file"
-            xcrun stapler validate "$file"
-            spctl --assess --type open --context context:primary-signature --verbose=4 "$file"
-            mount=$(mktemp -d)
-            hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$file"
-            trap 'hdiutil detach "$mount"' EXIT
-            ditto "$mount/Ziegel.app" "$install_dir/Ziegel.app"
-          else
-            ditto -x -k "$file" "$install_dir"
-          fi
-
-          app="$install_dir/Ziegel.app"
-          test "$(lipo -archs "$app/Contents/MacOS/Ziegel")" = arm64
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv --verbose=4 "$app" 2>&1 | grep '^Authority=Developer ID Application:'
-          xcrun stapler validate "$app"
-          syspolicy_check distribution "$app"
-          spctl --assess --type execute --verbose=4 "$app"
-
-  publish:
-    needs: [macos, verify-macos]
-    if: needs.macos.outputs.publish == 'true' && github.ref == format('refs/tags/v{0}', needs.macos.outputs.version)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: release-*
-          merge-multiple: true
-          path: dist
-
-      - name: Publish the complete GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: dist
-        run: |
-          sha256sum --check SHA256SUMS
-          sha256sum Ziegel-* latest*.yml >> SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Ziegel ${GITHUB_REF_NAME#v}" --generate-notes ./*
+          xcrun notarytool history --key "$key" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --output-format json |
+            jq -e '[.history[] | select(.createdDate >= "2026-12-26T20:43:00" and
+              (.name == "Ziegel.zip" or .name == "Ziegel-0.1.0-arm64-mac.dmg")) |
+              {name, createdDate, status}]'
