@@ -239,8 +239,8 @@ pub(super) fn ambiguous_start(ts: &[Token], start: usize) -> bool {
         )
         && ts[start + 1..]
             .iter()
-            .take(18)
-            .take_while(|t| t.is_word() || t.is_punct("-"))
+            .take(24)
+            .take_while(|t| !matches!(t.text.as_str(), "." | "!" | "?" | ";"))
             .any(|t| !t.is_capitalized && t.has_entry(M::VERB | M::FINITE))
     {
         return true;
@@ -257,14 +257,15 @@ pub(super) fn ambiguous_start(ts: &[Token], start: usize) -> bool {
                             || (t.has_entry(M::VERB) && !t.is_capitalized && t.lower.contains("zu"))
                     })
         }
-        // "während" is also a subordinating conjunction ("während der lässige Sohn ... kennt").
+        // "während" is also a subordinating conjunction ("während der lässige Sohn ... kennt",
+        // "– während die Astronomie ...").
         "während" => {
             i == 0
-                || ts[i - 1].is_punct(",")
+                || matches!(ts[i - 1].text.as_str(), "," | "–" | "—" | ";" | ":")
                 || ts[start..]
                     .iter()
-                    .take(16)
-                    .take_while(|t| t.is_word())
+                    .take(24)
+                    .take_while(|t| !matches!(t.text.as_str(), "." | "!" | "?" | ";"))
                     .any(|t| !t.is_capitalized && t.has_entry(M::VERB | M::FINITE))
         }
         "außer" => {
@@ -618,6 +619,34 @@ fn check_phrase(doc: &Document<'_>, ts: &[Token], start: usize, out: &mut Vec<Fi
         return;
     }
     if ambiguous_start(ts, start) {
+        return;
+    }
+    // Extended participial attribute: "die [aus ihr] abgeleitete Analyse",
+    // "das [mit ihm] verbundene Risiko". Here `ihr` is a dative personal pronoun
+    // governed by the preposition, and the following participle agrees with the
+    // outer article (`die`), not with the inner preposition (`aus`).
+    if first.lower == "ihr"
+        && gov == M::DATIVE
+        && start >= 2
+        && matches!(
+            ts[start - 2].lower.as_str(),
+            "der"
+                | "die"
+                | "das"
+                | "den"
+                | "dem"
+                | "des"
+                | "ein"
+                | "eine"
+                | "einem"
+                | "einer"
+                | "einen"
+                | "eines"
+        )
+        && ts
+            .get(start + 1)
+            .is_some_and(|n| !n.is_capitalized && n.has_entry(M::ADJ))
+    {
         return;
     }
     if bare {

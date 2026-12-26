@@ -406,7 +406,8 @@ impl Linter for SubjectVerbLinter {
                     }
                     "wir" => (MorphTag::FIRST, MorphTag::PLURAL),
                     "man" => (MorphTag::THIRD, MorphTag::SINGULAR),
-                    // Guard sentence-initial dative singular feminine `Ihr` ("Ihr gelangen wundervolle Fotos").
+                    // Guard sentence-initial dative singular feminine `Ihr` ("Ihr gelangen wundervolle Fotos",
+                    // "Ihr entsprechen in der Religionswissenschaft...").
                     "ihr"
                         if i == 0
                             && !matches!(
@@ -429,6 +430,30 @@ impl Linter for SubjectVerbLinter {
                                     | "reichten"
                                     | "entging"
                                     | "entgingen"
+                                    | "entsprach"
+                                    | "entsprachen"
+                                    | "entspricht"
+                                    | "entsprechen"
+                                    | "folgte"
+                                    | "folgten"
+                                    | "folgt"
+                                    | "folgen"
+                                    | "gehörte"
+                                    | "gehörten"
+                                    | "gehört"
+                                    | "gehören"
+                                    | "diente"
+                                    | "dienten"
+                                    | "dient"
+                                    | "dienen"
+                                    | "stand"
+                                    | "standen"
+                                    | "steht"
+                                    | "stehen"
+                                    | "lag"
+                                    | "lagen"
+                                    | "liegt"
+                                    | "liegen"
                                     | "war"
                                     | "waren"
                                     | "ist"
@@ -585,6 +610,7 @@ impl Linter for SubjectVerbLinter {
                                 || t.has_entry(MorphTag::DET)
                                 || t.has_entry(MorphTag::ADJ)
                                 || t.has_entry(MorphTag::NUM)
+                                || (is_de_preposition(t) && verb.has_entry(MorphTag::MODAL))
                                 || matches!(
                                     t.lower.as_str(),
                                     "viele"
@@ -615,10 +641,13 @@ impl Linter for SubjectVerbLinter {
                 {
                     continue;
                 }
-                // A postposed plural subject can determine copula number.
+                // A postposed plural predicate nominative determines copula number
+                // ("Ein Beispiel sind alternative Penicillin-Bindeproteine", "Der Grund sind die Kosten").
                 if matches!(verb.lower.as_str(), "sind" | "waren" | "wären")
                     && tokens.get(v_idx + 1).is_some_and(|t| {
                         matches!(t.lower.as_str(), "die" | "diese" | "seine" | "ihre")
+                            || t.has_entry(MorphTag::ADJ | MorphTag::PLURAL)
+                            || t.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
                     })
                 {
                     continue;
@@ -667,12 +696,20 @@ impl Linter for SubjectVerbLinter {
 
             // C. Bare unambiguously-plural subject noun at sentence start
             //    ("Eltern habe nicht nur...", "Kinder spielt...", "Menschen hat...")
+            //    Require direct lexicon attestation so unknown surnames (e.g. "Vorländer"
+            //    falling back to compound suffix "Länder") and singular Greek/Latin -os
+            //    nouns ("Demos") are not forced into plural agreement.
             if tokens.len() >= 3 {
                 let first = &tokens[0];
                 let verb = &tokens[1];
                 if first.is_word()
                     && first.is_capitalized
                     && !first.is_all_caps
+                    && doc.lexicon.find_word_id(&first.text).is_some()
+                    && !matches!(
+                        first.lower.as_str(),
+                        "demos" | "mythos" | "ethos" | "logos" | "kosmos" | "topos" | "pathos"
+                    )
                     && first.has_entry(MorphTag::NOUN | MorphTag::PLURAL | MorphTag::NOMINATIVE)
                     && !first.has_entry(MorphTag::NOUN | MorphTag::SINGULAR)
                     && !first.has_entry(MorphTag::PROPER_NOUN)
@@ -841,19 +878,21 @@ impl Linter for CaseArticleLinter {
                     {
                         Some(MorphTag::ACCUSATIVE)
                     }
-                    // Werden may introduce the future, and a copula may
-                    // precede a dative complement ("ist dem ... ähnlich").
-                    Some("wird")
+                    // Werden/sein may introduce the future or passive with a dative complement
+                    // ("wird der industriellen Revolution eine Bedeutung zugeschrieben",
+                    // "ist dem ... ähnlich").
+                    Some("wird" | "werden")
                         if tokens[n_idx + 1..]
                             .iter()
                             .any(|t| t.has_entry(MorphTag::INFINITIVE)) =>
                     {
                         None
                     }
-                    Some("ist" | "war" | "sind" | "waren")
-                        if slots.iter().any(|&(c, n, g)| {
-                            c == MorphTag::DATIVE && noun_matches(noun, c, n, g)
-                        }) =>
+                    Some(
+                        "ist" | "war" | "sind" | "waren" | "wird" | "wurde" | "werden" | "wurden",
+                    ) if slots
+                        .iter()
+                        .any(|&(c, n, g)| c == MorphTag::DATIVE && noun_matches(noun, c, n, g)) =>
                     {
                         None
                     }
@@ -880,7 +919,7 @@ impl Linter for CaseArticleLinter {
                                 // "In den letzten Jahren hat der Anteil...", "Zum Beispiel hat ein...").
                                 let mut k = i - 2;
                                 let mut is_pp = false;
-                                while k > 0 && i - 2 - k < 5 {
+                                while k > 0 && i - 2 - k < 8 {
                                     k -= 1;
                                     let t = &tokens[k];
                                     if !t.is_word()
@@ -949,7 +988,18 @@ impl Linter for CaseArticleLinter {
                                     | "jeden"
                                     | "welchen"
                             ) || (matches!(aw, "der" | "ein" | "dieser")
-                                && matches!(prev, Some("hat" | "haben" | "hatte" | "hatten"))
+                                && matches!(
+                                    prev,
+                                    Some(
+                                        "hat"
+                                            | "haben"
+                                            | "hatte"
+                                            | "hatten"
+                                            | "habe"
+                                            | "hätte"
+                                            | "hätten"
+                                    )
+                                )
                                 && slots.iter().any(|&(c, n, g)| {
                                     c == MorphTag::NOMINATIVE && noun_matches(noun, c, n, g)
                                 })
@@ -1131,10 +1181,15 @@ impl Linter for VerbComplexLinter {
                 return;
             }
             // Candidate must be an infinitive verb and NOT already a valid past participle
-            // (which automatically skips "verstanden", "erhalten", "bekommen", etc.)
-            // and NOT preceded by "zu".
+            // (which automatically skips "verstanden", "erhalten", "bekommen", etc.),
+            // NOT a modal verb ("verwirklicht werden sollen"), and NOT preceded by "zu".
             if !last.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
                 || last.has_entry(MorphTag::PAST_PART)
+                || last.has_entry(MorphTag::MODAL)
+                || matches!(
+                    last.lower.as_str(),
+                    "können" | "müssen" | "wollen" | "sollen" | "dürfen" | "mögen"
+                )
                 || last.is_capitalized
                 || matches!(tokens[last_idx - 1].lower.as_str(), "zu" | "als" | "wie")
             {

@@ -18,7 +18,7 @@ pub(crate) static WORD: LazyLock<Regex> =
 static BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix) \r?\n[\t\ ]*\r?\n | (?:https?://|www\.|doi:|10\.\d{4,9}/)\S+ |
-        [\w.+-]*@[\w.:-]+ | \b\w*(?:_|\p{L}\d|\d\p{L})\w*\b | [^\s]{128,}",
+        [\w.+-]+\\@[\w-]+(?:\.[\w-]+)+ | [\w.+-]*@[\w.:-]+ | \b\w*(?:_|\p{L}\d|\d\p{L})\w*\b | [^\s]{128,}",
     )
     .unwrap()
 });

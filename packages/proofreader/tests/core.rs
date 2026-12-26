@@ -125,7 +125,7 @@ fn filters_are_applied_before_overlap_resolution_on_cached_results() {
 #[test]
 fn opaque_references_and_repetitions_do_not_cross_paragraphs() {
     let reader = Proofreader::new(Fixture::default());
-    let text = "bad@example.com @bad https://bad.com/ doi:bad 10.1234/bad bad_code bad23\n\nEcho\r\necho echo\n\necho";
+    let text = "bad@example.com bad\\@mail.example.com @bad https://bad.com/ doi:bad 10.1234/bad bad_code bad23\n\nEcho\r\necho echo\n\necho";
     let issues = reader.check(text, &Options::default());
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].original, "Echo\r\necho echo");

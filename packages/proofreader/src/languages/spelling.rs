@@ -167,8 +167,18 @@ fn probable_name(
                     .intersects(MorphTag::PREP | MorphTag::CONJ | MorphTag::ADV | MorphTag::PRON)
             }));
     let after_upper = after.trim_start().starts_with(char::is_uppercase);
-    let name_sequence =
-        after_upper || (!prev_is_func && prev.starts_with(char::is_uppercase) && prev.len() > 1);
+    let prev_is_name_particle = matches!(
+        prev_lower.as_str(),
+        "von" | "van" | "de" | "del" | "della" | "di" | "da" | "du" | "al" | "el" | "ibn" | "bin"
+    );
+    // A capitalized surname directly after a nobility/patronymic particle
+    // ("von Mises", "de Maillet", "al-Tusi", "ibn Sina") is an explicit proper name.
+    if prev_is_name_particle && !german && !initial {
+        return true;
+    }
+    let name_sequence = after_upper
+        || prev_is_name_particle
+        || (!prev_is_func && prev.starts_with(char::is_uppercase) && prev.len() > 1);
     if german {
         // A determiner or inflected adjective provides independent evidence for
         // an ordinary noun, unless followed by another capitalized word in a
@@ -197,8 +207,10 @@ fn probable_name(
             return false;
         }
         let candidate = s.to_lowercase();
+        // Flag missing diacritics ("Ecole" -> "École"), but never strip an authentic
+        // accent from an accented foreign name/loanword ("Ampère" -> "Ampere", "Lemaître" -> "Lemaitre").
         if fold_diacritics(&lower) == fold_diacritics(&candidate) {
-            return true;
+            return !(mode == SpellingMode::English && !word.is_ascii() && s.is_ascii());
         }
         let distance = damerau_levenshtein(&lower, &candidate);
         // Preserve internal typos even in a title or a multi-word name, but do not treat
@@ -347,10 +359,37 @@ pub(super) fn check(
             {
                 continue;
             }
-            // In English, check possessive "'s" stem against the active dialect dictionary.
+            // In English, accept authentic accented spellings of valid dictionary words
+            // ("naïve", "Ampère", "Lemaître", "façade") and possessive "'s" stems.
             if mode == SpellingMode::English
-                && let Some(stem) = normalized.strip_suffix("'s")
-                && dictionary.check(stem)
+                && ((!normalized.is_ascii() && dictionary.check(&fold_diacritics(&normalized)))
+                    || normalized
+                        .strip_suffix("'s")
+                        .is_some_and(|stem| dictionary.check(stem)))
+            {
+                continue;
+            }
+            // In German, accept productive separable-prefix verbs ("mitentscheiden", "mitbestimmen")
+            // whose base verb is in the lexicon before checking noun capitalization.
+            if german
+                && normalized.starts_with(char::is_lowercase)
+                && normalized.chars().count() >= 8
+                && [
+                    "mit", "vor", "nach", "ab", "an", "auf", "aus", "bei", "ein", "los", "weg",
+                    "zu", "zurück", "weiter", "zusammen", "gegen", "über", "unter", "durch", "um",
+                    "wieder", "fort", "heim", "her", "hin", "fest", "frei", "gleich", "hoch",
+                    "klar", "offen", "statt", "teil", "voraus", "vorbei", "vorher",
+                ]
+                .iter()
+                .any(|pre| {
+                    normalized.strip_prefix(pre).is_some_and(|stem| {
+                        stem.chars().count() >= 5
+                            && lexicon
+                                .lookup(stem)
+                                .iter()
+                                .any(|e| e.morph.contains(MorphTag::VERB))
+                    })
+                })
             {
                 continue;
             }

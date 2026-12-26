@@ -496,8 +496,8 @@ fn extract_clause_subject_gn(
             )
         {
             // Guard coordinated subjects ("la qualité et la précision ... sont discutés",
-            // "le coton et le lin sont utilisées"): abort rather than picking only the second NP!
-            if t.lower == "et"
+            // "ni le nombre ni la nature ... n'aient été prédéterminés"): abort rather than picking only the second NP!
+            if matches!(t.lower.as_str(), "et" | "ni")
                 && tokens
                     .get(start)
                     .is_some_and(|t| det_gender_number(&t.lower).is_some())
@@ -720,7 +720,7 @@ impl Linter for AgreementLinter {
                 if i >= 2 && tokens[i - 2].lower == "ainsi" && tokens[i - 1].lower == "que" {
                     continue;
                 }
-                if i > 0 && matches!(tokens[i - 1].lower.as_str(), "et" | "ou") {
+                if i > 0 && matches!(tokens[i - 1].lower.as_str(), "et" | "ou" | "ni") {
                     continue;
                 }
                 if i > 0
@@ -788,6 +788,30 @@ impl Linter for AgreementLinter {
                 {
                     continue;
                 }
+                // Guard fixed PP "en cours" and nouns inside a PP whose modifier stopped early
+                // ("dans certaines séries").
+                if (verb.lower == "cours" && v_idx > 0 && tokens[v_idx - 1].lower == "en")
+                    || (verb.has_entry(MorphTag::NOUN)
+                        && v_idx > 0
+                        && (tokens[v_idx - 1].has_entry(MorphTag::DET)
+                            || tokens[v_idx - 1].has_entry(MorphTag::PREP)
+                            || matches!(
+                                tokens[v_idx - 1].lower.as_str(),
+                                "certaines"
+                                    | "certains"
+                                    | "quelques"
+                                    | "plusieurs"
+                                    | "différentes"
+                                    | "différents"
+                                    | "diverses"
+                                    | "divers"
+                                    | "autres"
+                                    | "toutes"
+                                    | "tous"
+                            )))
+                {
+                    continue;
+                }
                 // Guard "son" / "on" / "et" homophones handled by HomophonePrepositionLinter
                 if matches!(verb.lower.as_str(), "son" | "on" | "et" | "a") {
                     continue;
@@ -820,9 +844,10 @@ impl Linter for AgreementLinter {
                 }
                 let dw = det.lower.as_str();
                 // Guard object clitic "le/la/les" preceded by subject pronoun ("nous les avons")
+                // or gerund preposition "en" ("en les représentant").
                 if matches!(dw, "le" | "la" | "les")
                     && i > 0
-                    && matches!(
+                    && (matches!(
                         tokens[i - 1].lower.as_str(),
                         "je" | "j'"
                             | "tu"
@@ -836,16 +861,19 @@ impl Linter for AgreementLinter {
                             | "qui"
                             | "ne"
                             | "n'"
-                    )
+                    ) || (tokens[i - 1].lower == "en"
+                        && tokens
+                            .get(i + 1)
+                            .is_some_and(|n| n.raw_morph.contains(MorphTag::PRES_PART))))
                 {
                     continue;
                 }
                 let Some((det_g, det_n)) = det_gender_number(dw) else {
                     continue;
                 };
-                // Check optional pre-nominal adjective before head noun ("un nouvelle approche")
-                // Restrict to genuine pre-nominal adjectives so "Le modèle acoustique" doesn't treat
-                // "modèle" as an adjective before "acoustique"!
+                // Check optional pre-nominal adjective before head noun ("un nouvelle approche",
+                // "une large part"). Allow nouns that also have a verb homograph ("part", "place",
+                // "forme", "note", "marche") as long as they aren't auxiliaries.
                 let mut n_idx = i + 1;
                 if tokens.get(n_idx).is_some_and(|t| {
                     t.is_word()
@@ -853,7 +881,7 @@ impl Linter for AgreementLinter {
                         && tokens.get(n_idx + 1).is_some_and(|n| {
                             n.is_word()
                                 && n.has_entry(MorphTag::NOUN)
-                                && !n.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                                && !n.has_entry(MorphTag::AUXILIARY)
                         })
                 }) {
                     n_idx += 1;
@@ -890,18 +918,47 @@ impl Linter for AgreementLinter {
                     continue;
                 }
                 // Guard superlative ("la plus faible"), inclusive writing ("habitant·e·s", "expert·es"),
-                // all-caps acronyms ("La CPI"), foreign capitalized titles ("la Service Dominant Logic"),
-                // and determiners ("un").
+                // optional parenthetical plural ("tâche(s)"), all-caps acronyms ("La CPI"),
+                // foreign capitalized titles ("la Service Dominant Logic"), and determiners ("un").
                 if !noun.is_word()
                     || !noun.has_entry(MorphTag::NOUN)
                     || noun.has_entry(MorphTag::DET)
-                    || noun.has_entry(MorphTag::VERB | MorphTag::FINITE)
+                    || (n_idx == i + 1 && noun.has_entry(MorphTag::VERB | MorphTag::FINITE))
                     || noun.has_entry(MorphTag::PREP)
                     || noun.has_entry(MorphTag::CONJ)
+                    || noun.has_entry(MorphTag::NUM)
+                    || matches!(
+                        noun.lower.as_str(),
+                        "deux"
+                            | "trois"
+                            | "quatre"
+                            | "cinq"
+                            | "six"
+                            | "sept"
+                            | "huit"
+                            | "neuf"
+                            | "dix"
+                            | "onze"
+                            | "douze"
+                            | "treize"
+                            | "quatorze"
+                            | "quinze"
+                            | "seize"
+                            | "vingt"
+                            | "trente"
+                            | "quarante"
+                            | "cinquante"
+                            | "soixante"
+                            | "cent"
+                            | "mille"
+                    )
                     || noun.is_all_caps
                     || noun.is_capitalized
                     || matches!(noun.lower.as_str(), "plus" | "moins" | "mieux")
                     || doc.text[noun.range.end..].starts_with('·')
+                    || doc.text[noun.range.end..].starts_with("(s)")
+                    || doc.text[noun.range.end..].starts_with("(x)")
+                    || doc.text[noun.range.end..].starts_with("(e)")
                 {
                     continue;
                 }
@@ -1124,22 +1181,54 @@ impl Linter for AgreementLinter {
                 let Some(adj) = tokens.get(np.end_idx) else {
                     continue;
                 };
-                // Guard PP complement ("la théorie des jeux moderne" -> `moderne` can modify `théorie`!):
-                // skip `des`/`du`/`au`/`aux` after a noun ONLY when `adj` could agree with that earlier noun.
-                if matches!(tokens[i].lower.as_str(), "des" | "du" | "au" | "aux")
+                // Guard fixed adverbial PPs ("à la fois formel et matériel", "pour cette raison onéreux",
+                // "de cette manière", "en ce sens") where the following adjective modifies the clause subject.
+                if (tokens[i].lower == "la"
+                    && tokens[np.head_idx].lower == "fois"
                     && i > 0
-                    && tokens[i - 1].is_word()
-                    && tokens[i - 1].has_entry(MorphTag::NOUN)
+                    && tokens[i - 1].lower == "à")
+                    || (matches!(
+                        tokens[np.head_idx].lower.as_str(),
+                        "raison" | "manière" | "sens"
+                    ) && i > 0
+                        && matches!(tokens[i - 1].lower.as_str(), "pour" | "de" | "en"))
                 {
-                    let prev_noun = &tokens[i - 1];
-                    let prev_g = noun_unique_gender(prev_noun);
-                    let prev_n = noun_unique_number(prev_noun);
-                    let could_modify_prev = match (prev_g, prev_n) {
-                        (Some(pg), Some(pn)) => adj.has_entry(MorphTag::ADJ | pg | pn),
-                        _ => true,
-                    };
-                    if could_modify_prev {
-                        continue;
+                    continue;
+                }
+                // Guard PP complement ("la théorie des jeux moderne", "interprétation « logique » des
+                // probabilités indépendante"): walk back past optional quoted/bare adjectives to find
+                // an earlier head noun that `adj` could modify.
+                if matches!(tokens[i].lower.as_str(), "des" | "du" | "au" | "aux") && i > 0 {
+                    let mut back = i;
+                    while back > 0 {
+                        let cand = &tokens[back - 1];
+                        if matches!(cand.text.as_str(), "»" | "«" | "\"" | "”" | "“" | ")") {
+                            back -= 1;
+                            continue;
+                        }
+                        if cand.is_word()
+                            && cand.has_entry(MorphTag::ADJ)
+                            && !cand.has_entry(MorphTag::NOUN)
+                        {
+                            back -= 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    if back > 0
+                        && tokens[back - 1].is_word()
+                        && tokens[back - 1].has_entry(MorphTag::NOUN)
+                    {
+                        let prev_noun = &tokens[back - 1];
+                        let prev_g = noun_unique_gender(prev_noun);
+                        let prev_n = noun_unique_number(prev_noun);
+                        let could_modify_prev = match (prev_g, prev_n) {
+                            (Some(pg), Some(pn)) => adj.has_entry(MorphTag::ADJ | pg | pn),
+                            _ => true,
+                        };
+                        if could_modify_prev {
+                            continue;
+                        }
                     }
                 }
                 // Skip present participles (`portant`, `traitant`, `prenant` are invariable in French!)
@@ -1443,6 +1532,8 @@ impl Linter for VerbMoodParticipleLinter {
                 if next.has_entry(MorphTag::VERB | MorphTag::PAST_PART)
                     && !next.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
                     && !next.has_entry(MorphTag::NOUN)
+                    && !next.has_entry(MorphTag::PRON)
+                    && !is_fr_clitic(&next.lower)
                     && let Some(lid) = next.lemma_matching(MorphTag::VERB | MorphTag::PAST_PART)
                     && let Some(inf) = doc.lexicon.inflect(
                         lid,
@@ -1894,7 +1985,31 @@ impl Linter for VerbMoodParticipleLinter {
                                         && tokens[start - 1].is_word()
                                         && (tokens[start - 1].has_entry(MorphTag::NOUN)
                                             || tokens[start - 1].has_entry(MorphTag::ADJ)));
-                                if !preceded_by_prep && let Some(np_gender) = np.gender {
+                                // Guard temporal/adverbial conjunctions ("une fois qu'il a commencé",
+                                // "au moment qu'il a...", "la façon qu'il a...").
+                                let is_adverbial_head = matches!(
+                                    tokens[np.head_idx].lower.as_str(),
+                                    "fois"
+                                        | "moment"
+                                        | "instant"
+                                        | "jour"
+                                        | "temps"
+                                        | "heure"
+                                        | "année"
+                                        | "semaine"
+                                        | "mois"
+                                        | "façon"
+                                        | "manière"
+                                        | "sorte"
+                                        | "mesure"
+                                        | "point"
+                                        | "cas"
+                                        | "raison"
+                                );
+                                if !preceded_by_prep
+                                    && !is_adverbial_head
+                                    && let Some(np_gender) = np.gender
+                                {
                                     ant_gn = Some((np_gender, np.number));
                                 }
                                 break;
@@ -2152,13 +2267,36 @@ impl Linter for HomophonePrepositionLinter {
                 if w == "a" && i > 0 && i + 1 < tokens.len() {
                     let prev = &tokens[i - 1];
                     let next = &tokens[i + 1];
-                    // Guard nominalized adjectives used as the subject of `avoir`
-                    // ("Le végétal a une place", "L'essentiel a été fait").
-                    let prev_is_subject_noun = i >= 2
+                    // Guard nominalized adjectives or post-nominal adjectives ending a subject NP
+                    // ("Le végétal a une place", "Le texte constitutionnel français a plusieurs...",
+                    // "provoqué par les activités humaines a des conséquences").
+                    let prev_ends_subject_np = (i >= 2
                         && prev.has_entry(MorphTag::NOUN)
-                        && det_gender_number(&tokens[i - 2].lower).is_some();
+                        && det_gender_number(&tokens[i - 2].lower).is_some())
+                        || (prev.has_entry(MorphTag::ADJ)
+                            && i >= 2
+                            && !matches!(
+                                tokens[i - 2].lower.as_str(),
+                                "est"
+                                    | "sont"
+                                    | "était"
+                                    | "étaient"
+                                    | "reste"
+                                    | "restent"
+                                    | "semble"
+                                    | "semblent"
+                                    | "paraît"
+                                    | "paraissent"
+                                    | "devient"
+                                    | "deviennent"
+                                    | "demeure"
+                                    | "demeurent"
+                                    | "être"
+                            )
+                            && (tokens[i - 2].has_entry(MorphTag::NOUN)
+                                || tokens[i - 2].has_entry(MorphTag::ADJ)));
                     let prev_is_verb_or_adj = prev.is_word()
-                        && !prev_is_subject_noun
+                        && !prev_ends_subject_np
                         && !matches!(
                             prev.lower.as_str(),
                             "il" | "elle" | "on" | "qui" | "y" | "l'" | "n'" | "qu'" | "en"
@@ -2351,7 +2489,17 @@ impl Linter for HomophonePrepositionLinter {
                     && !tok.is_elision
                 {
                     let elided = match (w, next.lower.as_str()) {
-                        ("de", "y") => Some("d'y"),
+                        // Only elide `de y` when `y` is the lowercase pronoun before an infinitive verb
+                        // ("de y aller"), not a math variable ("valeurs de Y", "distribution de y connaissant x").
+                        ("de", "y")
+                            if next.text == "y"
+                                && tokens.get(i + 2).is_some_and(|n2| {
+                                    n2.is_word()
+                                        && n2.has_entry(MorphTag::VERB | MorphTag::INFINITIVE)
+                                }) =>
+                        {
+                            Some("d'y")
+                        }
                         ("que", "il" | "ils" | "elle" | "elles" | "on" | "un" | "une" | "en") => {
                             Some("qu'")
                         }

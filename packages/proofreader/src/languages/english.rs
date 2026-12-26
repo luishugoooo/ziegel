@@ -6,6 +6,7 @@ use crate::expr::{Linter, for_each_sentence, match_case};
 use crate::lexicon::Lexicon;
 use crate::morph::MorphTag;
 use crate::{Finding, Kind};
+use unicode_normalization::UnicodeNormalization;
 
 pub(super) fn linters() -> Vec<Box<dyn Linter>> {
     vec![
@@ -23,23 +24,89 @@ pub(super) fn linters() -> Vec<Box<dyn Linter>> {
 
 struct ArticleLinter;
 
+fn is_vowel_letter_name(c: char) -> bool {
+    matches!(
+        c.to_ascii_uppercase(),
+        'A' | 'E' | 'F' | 'H' | 'I' | 'L' | 'M' | 'N' | 'O' | 'R' | 'S' | 'X'
+    )
+}
+
 fn vowel_sound(word: &str) -> Option<bool> {
-    let first = word.chars().next()?;
-    if word.len() >= 2 && word.chars().all(|c| c.is_ascii_uppercase()) {
-        return match word {
-            "NASA" | "NATO" | "UNESCO" | "UNICEF" | "JSON" | "GUI" | "WIFI" | "RAM" | "ROM"
-            | "SIM" | "PIN" | "CAD" | "CAM" | "DAG" | "MAC" | "LASER" | "RADAR" => Some(false),
-            "MRI" | "FBI" | "HTML" | "XML" | "URL" | "USB" | "EU" | "UN" | "PDF" | "HTTP"
-            | "HTTPS" | "SSH" | "SQL" | "SSL" | "TLS" | "CPU" | "GPU" | "API" | "CLI" | "SDK"
-            | "LLM" | "NLP" | "UI" | "UX" | "OS" | "ID" | "IP" | "IO" | "MD" | "MS" | "MSc"
-            | "PhD" | "DNA" | "RNA" | "FPGA" | "FST" | "NFC" | "NFD" => {
-                Some("AEFHILMNORSX".contains(first))
+    // Pronunciation of a hyphenated compound ("US-based", "X-ray", "U-turn",
+    // "F-test", "t-test", "y-axis") is determined by its leading component.
+    let head = word.split('-').next().unwrap_or(word);
+    let first = head.chars().next()?;
+
+    // Standalone single ASCII letters ("a U.S. survey", "an F grade") and
+    // single-letter hyphen prefixes ("a U-turn", "an X-ray", "an x-axis",
+    // "a y-axis", "an R-squared") are spoken by their letter name.
+    if head.len() == 1 && first.is_ascii_alphabetic() {
+        return Some(is_vowel_letter_name(first));
+    }
+
+    let stem = head
+        .strip_suffix("'s")
+        .or_else(|| head.strip_suffix("’s"))
+        .unwrap_or(head);
+    let acro = stem
+        .strip_suffix('s')
+        .filter(|s| s.len() >= 2 && s.chars().all(|c| c.is_ascii_uppercase()))
+        .unwrap_or(stem);
+
+    // Mixed-case initialisms / technical symbols (internal uppercase after index 0).
+    let has_internal_upper = acro.chars().skip(1).any(|c| c.is_ascii_uppercase());
+    if has_internal_upper && !acro.chars().all(|c| c.is_ascii_uppercase()) {
+        return match acro {
+            "MSc" | "fMRI" | "mRNA" | "sRNA" | "rRNA" | "miRNA" | "siRNA" | "iOS" | "iPhone"
+            | "iPad" | "eBay" | "ePub" => Some(is_vowel_letter_name(first)),
+            "PhD" | "BSc" | "tRNA" | "dNTP" | "cDNA" | "gDNA" | "pH" | "macOS" | "LaTeX"
+            | "BibTeX" | "JavaScript" | "TypeScript" | "GitHub" | "PostgreSQL" | "MySQL" => {
+                Some(false)
             }
             _ => None,
         };
     }
-    let lower = word.to_lowercase();
-    if lower.starts_with("herb") || lower.starts_with("historic") {
+
+    if acro.len() >= 2 && acro.chars().all(|c| c.is_ascii_uppercase()) {
+        return match acro {
+            "NASA" | "NATO" | "UNESCO" | "UNICEF" | "JSON" | "GUI" | "WIFI" | "RAM" | "ROM"
+            | "SIM" | "PIN" | "CAD" | "CAM" | "DAG" | "MAC" | "LASER" | "RADAR" | "SCOWL"
+            | "COBOL" | "FORTRAN" | "POSIX" | "YAML" | "TOML" | "WASM" | "SARS" | "MERS"
+            | "MANOVA" | "LASSO" | "GARCH" | "BERT" | "CUDA" | "FIFO" | "LIFO" | "DOM" | "REST"
+            | "SOAP" | "MIME" | "SAAS" | "PAAS" | "IAAS" | "FEMA" | "FIFA" | "FOIA" | "GAAP"
+            | "HIPAA" | "MODEM" | "MOOC" | "PISA" | "SCUBA" | "SHAP" | "SONAR" | "STEM"
+            | "SWOT" | "VAR" => Some(false),
+            "AIDS" | "ANSI" | "ASCII" | "ANOVA" | "ARIMA" | "ARMA" | "EFTA" | "ELISA" | "EMBO"
+            | "ERIC" | "OPEC" | "OSHA" | "OWL" => Some(true),
+            "US" | "USA" | "UK" | "EU" | "UN" | "OLS" | "GLS" | "GMM" | "MLE" | "IV" | "ATE"
+            | "ATT" | "ITT" | "LATE" | "RDD" | "DID" | "PCA" | "SVD" | "SVM" | "CNN" | "RNN"
+            | "GAN" | "VAE" | "GPT" | "AI" | "ML" | "DL" | "RL" | "IT" | "HR" | "PR" | "IR"
+            | "MRI" | "FBI" | "CIA" | "NSA" | "FDA" | "EPA" | "SEC" | "NIH" | "NSF" | "ERC"
+            | "DFG" | "OECD" | "WHO" | "WTO" | "IMF" | "NGO" | "GDP" | "GNP" | "CPI" | "CEO"
+            | "CFO" | "CTO" | "MD" | "MS" | "MA" | "BA" | "BS" | "JD" | "MBA" | "HTML" | "XML"
+            | "CSS" | "URL" | "URI" | "USB" | "PDF" | "PNG" | "SVG" | "CSV" | "TSV" | "HTTP"
+            | "HTTPS" | "SSH" | "SQL" | "SSL" | "TLS" | "TCP" | "UDP" | "DNS" | "FTP" | "SFTP"
+            | "RPC" | "IPC" | "RFC" | "ISO" | "IEEE" | "ACM" | "CPU" | "GPU" | "TPU" | "API"
+            | "CLI" | "SDK" | "LLM" | "NLP" | "UI" | "UX" | "OS" | "ID" | "IP" | "IO" | "DNA"
+            | "RNA" | "HIV" | "EEG" | "ECG" | "EKG" | "CT" | "PET" | "FPGA" | "FST" | "NFC"
+            | "NFD" | "SD" | "SE" | "CI" | "OR" | "RR" | "AUC" | "ROC" | "RMSE" | "MAE" | "MSE"
+            | "AIC" | "BIC" | "VIF" | "ICC" | "CFA" | "EFA" | "SEM" | "IRT" | "RCT" | "HRV"
+            | "BMI" | "ICU" | "ER" | "VR" | "AR" | "XR" | "EV" | "LED" | "LCD" | "OLED" | "HDD"
+            | "SSD" | "RAID" | "UTF" | "UUID" | "GUID" | "JWT" | "AES" | "RSA" | "SHA" => {
+                Some(is_vowel_letter_name(first))
+            }
+            _ if !acro
+                .chars()
+                .any(|c| matches!(c, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y')) =>
+            {
+                Some(is_vowel_letter_name(first))
+            }
+            _ => None,
+        };
+    }
+
+    let lower = head.to_lowercase();
+    if lower.starts_with("herb") || lower.starts_with("historic") || lower.starts_with("homage") {
         return None;
     }
     if ["hour", "honest", "honor", "honour", "heir"]
@@ -49,31 +116,54 @@ fn vowel_sound(word: &str) -> Option<bool> {
         return Some(true);
     }
     if [
-        "uni", "use", "user", "usual", "utility", "utili", "euro", "ewe", "eul", "euph", "ubiq",
-        "uran", "one", "once", "ukulele",
+        "unidir", "unimod", "unanim", "uni", "use", "user", "usual", "utility", "utili", "euro",
+        "ewe", "eul", "euph", "ubiq", "uran", "urin", "urol", "usurp", "utens", "uter", "utop",
+        "uvul", "one", "once", "ukulele",
     ]
     .iter()
     .any(|p| lower.starts_with(p))
-        && ![
-            "unin", "unim", "unid", "unint", "uninv", "unir", "uniss", "unill", "unusual", "onero",
-        ]
-        .iter()
-        .any(|p| lower.starts_with(p))
+        && (lower.starts_with("unidir")
+            || lower.starts_with("unimod")
+            || ![
+                "unin", "unim", "unid", "unint", "uninv", "unir", "uniss", "unill", "unusual",
+                "onero",
+            ]
+            .iter()
+            .any(|p| lower.starts_with(p)))
     {
         return Some(false);
     }
-    Some(lower.starts_with(['a', 'e', 'i', 'o', 'u']))
+    let base_first = lower.nfd().next()?;
+    Some(matches!(
+        base_first,
+        'a' | 'e' | 'i' | 'o' | 'u' | 'æ' | 'œ'
+    ))
 }
 
 impl Linter for ArticleLinter {
     fn lint(&self, doc: &Document<'_>, out: &mut Vec<Finding>) {
         for_each_sentence(doc, |_, tokens| {
-            for pair in tokens.windows(2) {
+            for (i, pair) in tokens.windows(2).enumerate() {
                 let (a, b) = (&pair[0], &pair[1]);
                 if !a.is_word() || !b.is_word() {
                     continue;
                 }
                 if !matches!(a.text.as_str(), "a" | "an" | "A" | "An") {
+                    continue;
+                }
+                // Capital "A" used as a variable, label, grade, or DNA base
+                // ("where A is regressed on B", "both A and not-B", "system A or system B")
+                // is not an indefinite article.
+                if a.text == "A"
+                    && (matches!(
+                        b.lower.as_str(),
+                        "and" | "or" | "is" | "was" | "has" | "to" | "vs" | "versus"
+                    ) || (i > 0
+                        && !matches!(
+                            tokens[i - 1].text.as_str(),
+                            "\"" | "“" | "'" | "‘" | "(" | "[" | ":" | "—" | "–"
+                        )))
+                {
                     continue;
                 }
                 if !doc.gap_between(a, b).chars().all(char::is_whitespace) {
@@ -140,9 +230,24 @@ fn is_clause_start(tokens: &[Token], idx: usize) -> bool {
         return true;
     }
     // Only treat `and` as starting a new clause when preceded by a comma (", and the editors...")
-    // so coordinated subjects ("An MRI scanner and a USB controller were...") stay intact.
+    // AND not closing an Oxford-comma list ("stars, planets, and the moon are...",
+    // "al-Khwarizmi, Mondino de Luzzi, and the theorem are...")!
     if prev.is_word() && prev.lower == "and" && idx >= 2 && tokens[idx - 2].is_punct(",") {
-        return true;
+        let in_list = idx >= 3
+            && tokens[idx - 3].is_word()
+            && (tokens[idx - 3].is_capitalized
+                || tokens[idx - 3].has_entry(MorphTag::NOUN)
+                || tokens[idx - 3].has_entry(MorphTag::PROPER_NOUN))
+            && tokens[..idx - 2].iter().rev().take(8).any(|t| {
+                t.is_punct(",")
+                    || matches!(
+                        t.lower.as_str(),
+                        "of" | "in" | "between" | "among" | "with" | "for" | "from"
+                    )
+            });
+        if !in_list {
+            return true;
+        }
     }
     if prev.is_punct(",") && idx >= 2 {
         // After an introductory clause or adverbial phrase: "Although X, the team ..."
@@ -332,12 +437,22 @@ fn skip_pp(tokens: &[Token], mut idx: usize) -> usize {
             continue;
         }
         // Once we have seen the PP's head noun (e.g., "appendix", "section"), stop if the next
-        // token is a finite verb followed by a determiner/object ("in the appendix lists all...").
+        // token is a finite verb followed by a determiner/object ("in the appendix lists all..."),
+        // but keep scanning through pre-nominal noun/adjective modifiers ("first model organisms",
+        // "first direct images").
         if saw_noun
             && t.is_word()
             && (t.has_entry(MorphTag::VERB | MorphTag::FINITE | MorphTag::PRESENT)
                 || t.has_entry(MorphTag::VERB | MorphTag::PAST)
                 || t.has_entry(MorphTag::VERB | MorphTag::BASE_FORM))
+            && !((t.has_entry(MorphTag::NOUN) || t.has_entry(MorphTag::ADJ))
+                && !is_definite_finite_verb(t)
+                && !t.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR)
+                && tokens.get(idx + 1).is_some_and(|n| {
+                    n.is_word()
+                        && !n.has(MorphTag::DET)
+                        && (n.has_entry(MorphTag::NOUN) || n.has_entry(MorphTag::ADJ))
+                }))
         {
             break;
         }
@@ -350,7 +465,31 @@ fn skip_pp(tokens: &[Token], mut idx: usize) -> usize {
                     || t.has_entry(MorphTag::PRES_PART))
                 && !is_definite_finite_verb(t))
         {
-            if t.is_word() && (t.has_entry(MorphTag::NOUN) || t.has_entry(MorphTag::PROPER_NOUN)) {
+            let is_ordinal_or_quant = matches!(
+                t.lower.as_str(),
+                "first"
+                    | "second"
+                    | "third"
+                    | "fourth"
+                    | "fifth"
+                    | "last"
+                    | "next"
+                    | "only"
+                    | "main"
+                    | "major"
+                    | "key"
+                    | "most"
+                    | "best"
+                    | "worst"
+                    | "other"
+                    | "few"
+                    | "many"
+                    | "several"
+            );
+            if t.is_word()
+                && !is_ordinal_or_quant
+                && (t.has_entry(MorphTag::NOUN) || t.has_entry(MorphTag::PROPER_NOUN))
+            {
                 saw_noun = true;
             }
             idx += 1;
@@ -360,6 +499,180 @@ fn skip_pp(tokens: &[Token], mut idx: usize) -> usize {
         }
     }
     idx
+}
+
+fn is_clausal_complement_verb(lower: &str) -> bool {
+    matches!(
+        lower,
+        "say"
+            | "says"
+            | "state"
+            | "states"
+            | "show"
+            | "shows"
+            | "suggest"
+            | "suggests"
+            | "indicate"
+            | "indicates"
+            | "reveal"
+            | "reveals"
+            | "demonstrate"
+            | "demonstrates"
+            | "prove"
+            | "proves"
+            | "confirm"
+            | "confirms"
+            | "imply"
+            | "implies"
+            | "mean"
+            | "means"
+            | "argue"
+            | "argues"
+            | "claim"
+            | "claims"
+            | "find"
+            | "finds"
+            | "believe"
+            | "believes"
+            | "think"
+            | "thinks"
+            | "know"
+            | "knows"
+            | "assume"
+            | "assumes"
+            | "ensure"
+            | "ensures"
+            | "note"
+            | "notes"
+            | "report"
+            | "reports"
+            | "explain"
+            | "explains"
+            | "hold"
+            | "holds"
+            | "require"
+            | "requires"
+            | "insist"
+            | "insists"
+            | "demand"
+            | "demands"
+            | "recommend"
+            | "recommends"
+            | "propose"
+            | "proposes"
+            | "expect"
+            | "expects"
+            | "predict"
+            | "predicts"
+            | "observe"
+            | "observes"
+            | "conclude"
+            | "concludes"
+            | "verify"
+            | "verifies"
+            | "establish"
+            | "establishes"
+            | "maintain"
+            | "maintains"
+            | "assert"
+            | "asserts"
+            | "contend"
+            | "contends"
+            | "doubt"
+            | "doubts"
+            | "hope"
+            | "hopes"
+            | "feel"
+            | "feels"
+            | "see"
+            | "sees"
+            | "hear"
+            | "hears"
+            | "learn"
+            | "learns"
+            | "notice"
+            | "notices"
+            | "realize"
+            | "realizes"
+            | "realise"
+            | "realises"
+            | "understand"
+            | "understands"
+            | "remember"
+            | "remembers"
+            | "discover"
+            | "discovers"
+            | "suspect"
+            | "suspects"
+            | "suppose"
+            | "supposes"
+            | "imagine"
+            | "imagines"
+            | "admit"
+            | "admits"
+            | "agree"
+            | "agrees"
+            | "deny"
+            | "denies"
+            | "warn"
+            | "warns"
+            | "promise"
+            | "promises"
+            | "write"
+            | "writes"
+    )
+}
+
+/// True when a noun-capable token is followed by a relative clause ("a group difference
+/// that is confirmed", "a regression model that predicts", "a survey question which asks",
+/// "a group difference that we observed") rather than acting as a transitive verb.
+fn starts_relative_clause_after_noun(tokens: &[Token], noun_tok: &Token, rel_idx: usize) -> bool {
+    if !noun_tok.has_entry(MorphTag::NOUN) {
+        return false;
+    }
+    let Some(rel) = tokens.get(rel_idx) else {
+        return false;
+    };
+    if !rel.is_word() {
+        return false;
+    }
+    if matches!(
+        rel.lower.as_str(),
+        "which" | "who" | "whom" | "whose" | "where" | "when"
+    ) {
+        return true;
+    }
+    if rel.lower == "that" {
+        let Some(after) = tokens.get(rel_idx + 1) else {
+            return false;
+        };
+        if !after.is_word() {
+            return false;
+        }
+        let after_is_verb = is_definite_finite_verb(after)
+            || after.has(MorphTag::MODAL)
+            || after.has_entry(MorphTag::VERB | MorphTag::FINITE | MorphTag::PRESENT)
+            || after.has_entry(MorphTag::VERB | MorphTag::PAST)
+            || (after.has_entry(MorphTag::ADV)
+                && tokens
+                    .get(rel_idx + 2)
+                    .is_some_and(|v| v.has_entry(MorphTag::VERB) || v.has(MorphTag::MODAL)));
+        if after_is_verb {
+            return true;
+        }
+        if !is_clausal_complement_verb(&noun_tok.lower)
+            && (after.has(MorphTag::DET)
+                || after.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
+                || after.has_entry(MorphTag::PROPER_NOUN)
+                || matches!(
+                    after.lower.as_str(),
+                    "i" | "we" | "you" | "he" | "she" | "it" | "they" | "one" | "there"
+                ))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_definite_finite_verb(tok: &Token) -> bool {
@@ -653,16 +966,81 @@ impl Linter for SubjectVerbLinter {
                     if let Some(verb) = tokens.get(v_idx)
                         && verb.is_word()
                         && !verb.has(MorphTag::MODAL)
+                        && !((verb.has_entry(MorphTag::NOUN) || verb.has_entry(MorphTag::ADJ))
+                            && !is_definite_finite_verb(verb)
+                            && tokens.get(v_idx + 1).is_some_and(|n| {
+                                n.is_word()
+                                    && (n.has_entry(MorphTag::NOUN) || n.has_entry(MorphTag::ADJ))
+                            }))
                     {
                         check_verb_agreement(doc, &first.text, SubjectNum::ThirdSing, verb, out);
                     }
                     continue;
                 }
 
+                // Guard mandative subjunctive with NP subjects ("requires that the jury ignore...").
+                if is_mandative_or_modal_context(tokens, i) {
+                    continue;
+                }
+
                 // Case B2: "Neither <NN> <verb>" / "Each <NN> <verb>" / "Every <NN> <verb>"
                 // Case B3: "(The|This|That|These|Those|A|An|My|Our|Their|His|Her|Its|Several|Many|Both) [modifiers] <head_noun> [PP] <verb>"
+                // Guard subordinating conjunction "that" ("so that the changes are...", "meant that
+                // the discussions were...", "and that trials are..."): never treat complementizer
+                // "that" as a singular demonstrative determiner!
+                if fl == "that" {
+                    let prev_subord = i > 0
+                        && (matches!(
+                            tokens[i - 1].lower.as_str(),
+                            "so" | "and"
+                                | "or"
+                                | "given"
+                                | "assuming"
+                                | "provided"
+                                | "except"
+                                | "in"
+                                | "now"
+                        ) || tokens[i - 1].has_entry(MorphTag::VERB));
+                    let next_starts_clause = tokens.get(i + 1).is_some_and(|n| {
+                        n.is_word()
+                            && (n.has(MorphTag::DET)
+                                || matches!(
+                                    n.lower.as_str(),
+                                    "the"
+                                        | "a"
+                                        | "an"
+                                        | "these"
+                                        | "those"
+                                        | "my"
+                                        | "our"
+                                        | "their"
+                                        | "his"
+                                        | "her"
+                                        | "its"
+                                        | "all"
+                                        | "both"
+                                        | "some"
+                                        | "many"
+                                        | "several"
+                                        | "no"
+                                        | "i"
+                                        | "we"
+                                        | "you"
+                                        | "they"
+                                        | "he"
+                                        | "she"
+                                        | "it"
+                                        | "there"
+                                )
+                                || (n.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
+                                    && !n.has_entry(MorphTag::NOUN | MorphTag::SINGULAR)))
+                    });
+                    if prev_subord || next_starts_clause {
+                        continue;
+                    }
+                }
                 let det_forced_num = match fl {
-                    "each" | "every" | "neither" | "either" | "this" | "that" | "a" | "an" => {
+                    "each" | "every" | "neither" | "either" | "this" | "a" | "an" => {
                         Some(SubjectNum::ThirdSing)
                     }
                     "these" | "those" | "several" | "many" | "both" | "most" | "all" | "some"
@@ -675,7 +1053,9 @@ impl Linter for SubjectVerbLinter {
                             None
                         }
                     }
-                    "the" | "my" | "our" | "their" | "his" | "her" | "its" => None,
+                    // Leave "that" unforced so subordinating conjunction "that [adj...] <plural noun>"
+                    // ("that unobservable mental processes were...") takes the head noun's number.
+                    "the" | "that" | "my" | "our" | "their" | "his" | "her" | "its" => None,
                     _ => continue,
                 };
 
@@ -704,6 +1084,21 @@ impl Linter for SubjectVerbLinter {
                         head_idx = None;
                         j += 1;
                         continue;
+                    }
+                    // Demonstrative pronoun "This/That" directly followed by a 3rd-sg present verb
+                    // ("This helps separate...", "This shows...") is a pronoun subject + verb,
+                    // not a determiner modifying a noun.
+                    if j == i + 1
+                        && matches!(fl, "this" | "that")
+                        && t.has_entry(
+                            MorphTag::VERB
+                                | MorphTag::FINITE
+                                | MorphTag::PRESENT
+                                | MorphTag::THIRD
+                                | MorphTag::SINGULAR,
+                        )
+                    {
+                        break;
                     }
                     // Stop if we hit a preposition, auxiliary, modal, unambiguous verb, or post-NP adverb
                     if is_preposition(t)
@@ -735,11 +1130,22 @@ impl Linter for SubjectVerbLinter {
                         head_idx = None;
                         break;
                     }
+                    // Stop if we hit a relative pronoun after a head noun ("a group difference that...")
+                    // so the subject NP never bleeds into the relative clause.
+                    if head_idx.is_some()
+                        && matches!(
+                            t.lower.as_str(),
+                            "that" | "which" | "who" | "whom" | "whose" | "where" | "when"
+                        )
+                    {
+                        break;
+                    }
                     // If `head_idx` already exists and current token is a verb (like `describe`, `contain`, `lists`, `shows`)
                     // that is followed by a determiner/adj/prep/pronoun/adv (object of the verb), stop!
-                    // Guard noun compounds ("the methodology section outlines", "the sensor array consists"):
-                    // if `t` can be a noun and `j+1` itself is a finite verb, keep scanning!
-                    let next_is_verb_for_compound = t.has_entry(MorphTag::NOUN)
+                    // Guard noun compounds ("the methodology section outlines", "the sensor array consists",
+                    // "a group difference that is confirmed"): if `t` can be a noun and `j+1` is a finite verb
+                    // or introduces a relative clause modifying `t`, keep scanning!
+                    let next_is_verb_for_compound = (t.has_entry(MorphTag::NOUN)
                         && tokens.get(j + 1).is_some_and(|next| {
                             is_definite_finite_verb(next)
                                 || next.has(MorphTag::MODAL)
@@ -747,7 +1153,8 @@ impl Linter for SubjectVerbLinter {
                                     MorphTag::VERB | MorphTag::FINITE | MorphTag::PRESENT,
                                 )
                                 || next.has_entry(MorphTag::VERB | MorphTag::PAST)
-                        });
+                        }))
+                        || starts_relative_clause_after_noun(tokens, t, j + 1);
                     if head_idx.is_some()
                         && !next_is_verb_for_compound
                         && (t.has_entry(MorphTag::VERB | MorphTag::FINITE | MorphTag::PRESENT)
@@ -848,7 +1255,15 @@ impl Linter for SubjectVerbLinter {
                 if tokens.get(h_idx + 1).is_some_and(|t| t.lower == "of")
                     && (matches!(
                         head.lower.as_str(),
-                        "lot" | "majority" | "minority" | "variety" | "group" | "set" | "rest"
+                        "lot"
+                            | "majority"
+                            | "minority"
+                            | "variety"
+                            | "range"
+                            | "spectrum"
+                            | "group"
+                            | "set"
+                            | "rest"
                     ) || (head.lower == "number" && matches!(fl, "a" | "an")))
                 {
                     continue;
@@ -870,9 +1285,20 @@ impl Linter for SubjectVerbLinter {
 
                 // Skip up to 2 prepositional phrases after the head noun:
                 // e.g. "The tables [in the appendix] lists ..."
+                // Abort if a PP introduces an embedded wh-clause ("The study of why things occur is...").
                 let mut v_idx = h_idx + 1;
+                let mut hit_wh_pp = false;
                 for _ in 0..2 {
                     if v_idx < tokens.len() && is_preposition(&tokens[v_idx]) {
+                        if tokens.get(v_idx + 1).is_some_and(|n| {
+                            matches!(
+                                n.lower.as_str(),
+                                "why" | "how" | "what" | "whether" | "when" | "where" | "who"
+                            )
+                        }) {
+                            hit_wh_pp = true;
+                            break;
+                        }
                         let next_v = skip_pp(tokens, v_idx);
                         if next_v == v_idx {
                             break;
@@ -881,6 +1307,9 @@ impl Linter for SubjectVerbLinter {
                     } else {
                         break;
                     }
+                }
+                if hit_wh_pp {
+                    continue;
                 }
 
                 // Do not cross coordinating conjunctions ("The cat and dog are...")
@@ -925,26 +1354,37 @@ impl Linter for SubjectVerbLinter {
                 if verb.is_capitalized {
                     continue;
                 }
+                // Guard preposition "like" ("a quantum particle like an electron...",
+                // "ocean currents like the Atlantic...").
+                if verb.lower == "like" {
+                    continue;
+                }
                 // Guard noun compounds like "a control group is", "the state of the art machine learning models",
-                // "the motion of bodies in free fall", "the development of rotor cipher machines":
-                // if `verb` can be a noun/adj and is followed by a noun/participle/verb/prep, it's a modifier!
+                // "the motion of bodies in free fall", "the development of rotor cipher machines",
+                // "a group difference that is confirmed", "the six base cosmological parameters":
+                // if `verb` can be a noun/adj and is followed by a noun/adj+noun/participle/verb/prep or relative clause, it's not the main verb!
                 if (verb.has_entry(MorphTag::NOUN) || verb.has_entry(MorphTag::ADJ))
                     && !is_definite_finite_verb(verb)
                     && !object_det
-                    && tokens.get(v_idx + 1).is_some_and(|next| {
-                        next.is_capitalized
-                            || next.has_entry(MorphTag::CONJ)
-                            || (next.has_entry(MorphTag::ADV)
-                                && tokens
-                                    .get(v_idx + 2)
-                                    .is_some_and(|t| t.has_entry(MorphTag::VERB)))
-                            || is_definite_finite_verb(next)
-                            || next.has(MorphTag::MODAL)
-                            || next.has_entry(MorphTag::PAST)
-                            || next.has_entry(MorphTag::PRES_PART)
-                            || next.has_entry(MorphTag::NOUN)
-                            || is_preposition(next)
-                    })
+                    && (starts_relative_clause_after_noun(tokens, verb, v_idx + 1)
+                        || tokens.get(v_idx + 1).is_some_and(|next| {
+                            next.is_capitalized
+                                || next.has_entry(MorphTag::CONJ)
+                                || (next.has_entry(MorphTag::ADJ)
+                                    && tokens
+                                        .get(v_idx + 2)
+                                        .is_some_and(|t| t.has_entry(MorphTag::NOUN)))
+                                || (next.has_entry(MorphTag::ADV)
+                                    && tokens
+                                        .get(v_idx + 2)
+                                        .is_some_and(|t| t.has_entry(MorphTag::VERB)))
+                                || is_definite_finite_verb(next)
+                                || next.has(MorphTag::MODAL)
+                                || next.has_entry(MorphTag::PAST)
+                                || next.has_entry(MorphTag::PRES_PART)
+                                || next.has_entry(MorphTag::NOUN)
+                                || is_preposition(next)
+                        }))
                 {
                     continue;
                 }
@@ -993,6 +1433,14 @@ impl Linter for SubjectVerbLinter {
                 let subject = &pair[0];
                 let verb = &pair[1];
                 if !is_clause_start(tokens, i) || !subject.is_word() || !verb.is_word() {
+                    continue;
+                }
+                // Guard relative-clause 3rd-sg verbs ("One common error that results is..."):
+                // after "that", a token that is also VBZ closes the relative clause!
+                if i > 0
+                    && tokens[i - 1].lower == "that"
+                    && subject.has_entry(MorphTag::VERB | MorphTag::THIRD | MorphTag::SINGULAR)
+                {
                     continue;
                 }
                 let is_bare_plural = matches!(
@@ -1095,7 +1543,10 @@ impl Linter for SubjectVerbLinter {
                         continue;
                     }
                     if is_plural_intro
-                        && !matches!(next.lower.as_str(), "data" | "news" | "series" | "species")
+                        && !matches!(
+                            next.lower.as_str(),
+                            "data" | "news" | "series" | "species" | "grounds"
+                        )
                         && !tokens.get(i + 3).is_some_and(|t| {
                             t.is_word()
                                 && t.has_entry(MorphTag::NOUN | MorphTag::SINGULAR)
@@ -1300,9 +1751,18 @@ impl Linter for VerbFormLinter {
                     && !verb.has_entry(MorphTag::PREP)
                     && !matches!(verb.lower.as_str(), "better" | "right" | "well" | "enough")
                 {
-                    // Guard "do/does/did + plural noun" only when not negated ("did things", "does wonders").
+                    // Guard "do/does/did + plural noun" only when not negated ("did things", "does wonders"),
+                    // and interrogative subject-auxiliary inversion ("Can machines think?", "Will models work?").
                     let negated = v_idx > i + 1;
-                    if !negated && is_do && verb.has_entry(MorphTag::NOUN | MorphTag::PLURAL) {
+                    if !negated
+                        && (verb.has_entry(MorphTag::NOUN | MorphTag::PLURAL)
+                            || verb.raw_morph.contains(MorphTag::NOUN | MorphTag::PLURAL))
+                        && (is_do
+                            || (is_modal
+                                && tokens
+                                    .get(v_idx + 1)
+                                    .is_some_and(|n2| n2.has_entry(MorphTag::BASE_FORM))))
+                    {
                         continue;
                     }
                     if let Some(lid) = verb.lemma_matching(MorphTag::VERB) {
@@ -2413,7 +2873,11 @@ impl Linter for ConfusableLinter {
                             Some(("on", "Use “depend on”."))
                         }
                         ("focus" | "focuses" | "focused" | "focusing", "in")
-                            if !tokens.get(i + 1).is_some_and(|n| n.lower == "on") =>
+                            if !tokens.get(i + 1).is_some_and(|n| n.lower == "on")
+                                && !(prev == "focus"
+                                    && i >= 2
+                                    && (tokens[i - 2].has(MorphTag::DET)
+                                        || tokens[i - 2].has_entry(MorphTag::ADJ))) =>
                         {
                             Some(("on", "Use “focus on”."))
                         }
@@ -2500,14 +2964,16 @@ impl Linter for ConfusableLinter {
                             | "type"
                     )
                 {
-                    // Only fire when `next` is the head noun (followed by verb/prep/punct, not another noun modifier).
+                    // Only fire when `next` is the head noun (followed by non-noun verb/prep/punct,
+                    // not a noun adjunct modifying a following noun like "These energy sources").
                     let followed_by_non_noun = tokens.get(i + 2).is_none_or(|n2| {
                         !n2.is_word()
-                            || n2.has_entry(MorphTag::VERB)
-                            || n2.has_entry(MorphTag::MODAL)
-                            || n2.has_entry(MorphTag::PREP)
-                            || n2.has_entry(MorphTag::CONJ)
-                            || n2.has_entry(MorphTag::ADV)
+                            || (!n2.has_entry(MorphTag::NOUN)
+                                && (n2.has_entry(MorphTag::VERB)
+                                    || n2.has_entry(MorphTag::MODAL)
+                                    || n2.has_entry(MorphTag::PREP)
+                                    || n2.has_entry(MorphTag::CONJ)
+                                    || n2.has_entry(MorphTag::ADV)))
                     });
                     if followed_by_non_noun {
                         if matches!(w, "this" | "that")
@@ -2793,14 +3259,34 @@ impl Linter for ConfusableLinter {
                     }
                 }
 
-                // 18. Standalone lowercase English pronoun "i" -> "I" (skip "(i)" / "i.e.")
+                // 18. Standalone lowercase English pronoun "i" -> "I" (skip "(i)" / "i.e." / math variables like "i/2", "i = 1")
                 if tok.text == "i"
-                    && !tokens
-                        .get(i.wrapping_sub(1))
-                        .is_some_and(|p| p.is_punct("(") || p.is_punct("["))
-                    && !tokens
-                        .get(i + 1)
-                        .is_some_and(|n| n.is_punct(".") || n.is_punct(")") || n.is_punct("]"))
+                    && !tokens.get(i.wrapping_sub(1)).is_some_and(|p| {
+                        matches!(
+                            p.text.as_str(),
+                            "(" | "[" | "/" | "=" | "+" | "-" | "*" | "<" | ">" | "^" | "_" | "|"
+                        ) || matches!(
+                            p.lower.as_str(),
+                            "of" | "for" | "let" | "where" | "index" | "step" | "term"
+                        )
+                    })
+                    && !tokens.get(i + 1).is_some_and(|n| {
+                        matches!(
+                            n.text.as_str(),
+                            "." | ")"
+                                | "]"
+                                | "/"
+                                | "="
+                                | "+"
+                                | "-"
+                                | "*"
+                                | "<"
+                                | ">"
+                                | "^"
+                                | "_"
+                                | "|"
+                        )
+                    })
                 {
                     out.push(Finding::new(
                         tok.range.clone(),
@@ -2918,8 +3404,18 @@ impl Linter for ConfusableLinter {
                 }
 
                 // 19b. Indefinite article "a"/"an" + unambiguously plural countable noun
-                //      ("make a products" -> "product"), guarded against noun-adjuncts ("a systems engineer").
+                //      ("make a products" -> "product"), guarded against noun-adjuncts ("a systems engineer"),
+                //      suspended hyphens ("a months- or years-long study"), and mid-sentence symbol "A" ("G to A mutations").
                 if matches!(w, "a" | "an")
+                    && !(tok.text == "A"
+                        && i > 0
+                        && !matches!(
+                            tokens[i - 1].text.as_str(),
+                            "\"" | "“" | "'" | "‘" | "(" | "[" | ":" | "—" | "–"
+                        ))
+                    && !tokens
+                        .get(i + 2)
+                        .is_some_and(|n2| n2.is_punct("-") && n2.attached_left)
                     && let Some(next) = tokens.get(i + 1)
                     && next.is_word()
                     && !next.is_capitalized

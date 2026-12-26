@@ -96,6 +96,7 @@ fn disambiguate_en(doc: &mut Document<'_>) {
                         | "may"
                         | "might"
                 ) && tok.has_entry(MorphTag::VERB)
+                    && !(tok.has_entry(MorphTag::NOUN) && next_morph.contains(MorphTag::VERB))
                 {
                     tok.narrow(|e| e.morph.contains(MorphTag::VERB));
                 } else if matches!(pl.as_str(), "has" | "have" | "had")

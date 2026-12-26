@@ -52,6 +52,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       'This is *bold* and _italic_ prose with @habermas1981, #myvar, and <sec-intro>.',
       'Inline math $alpha + beta = gamma$ and raw `let foo = bar` are skipped.',
       '#quote[Quoted content inside brackets] and https://example.org/foo.',
+      'Contact alice\\@mail.example.edu. Also user.name@sub.example.org.',
       '#figure(caption: [Caption words here])[',
       '  ```python',
       '  def mispelled_func(): pass',
@@ -81,6 +82,8 @@ describe('prose extraction and Typst multi-file word count', () => {
       'alpha',
       'foo',
       'example.org',
+      'labeler',
+      'example.edu',
       'mispelled_func',
     ]) {
       expect(joined).not.toContain(excluded);
@@ -95,6 +98,7 @@ describe('prose extraction and Typst multi-file word count', () => {
       '# Research Notes',
       '',
       'See [the paper](https://example.org/mispelled "teh title") by @habermas1981.',
+      'Reach out at alice\\@mail.example.edu.',
       '',
       '```ts',
       'const writting = 1;',
@@ -121,6 +125,8 @@ describe('prose extraction and Typst multi-file word count', () => {
       'writting',
       'teh_code',
       'hl-1',
+      'labeler',
+      'example.edu',
     ]) {
       expect(joined).not.toContain(excluded);
     }

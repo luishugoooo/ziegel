@@ -240,6 +240,9 @@ interface TypstToken {
   to: number;
 }
 
+export const ESCAPED_EMAIL_RE =
+  /(?<![\p{L}\p{N}._%+\\/@-])[\p{L}\p{N}](?:[\p{L}\p{N}._%+-]*[\p{L}\p{N}])?\\?@[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)+(?!(?:\.[\p{L}\p{N}])|[\p{L}\p{N}_-])/gu;
+
 function collectTypstTokens(doc: string): {
   tokens: TypstToken[];
   excluded: Range[];
@@ -259,6 +262,9 @@ function collectTypstTokens(doc: string): {
       });
     },
   });
+  for (const m of doc.matchAll(ESCAPED_EMAIL_RE)) {
+    excluded.push([m.index, m.index + m[0].length]);
+  }
   return { tokens, excluded };
 }
 

@@ -210,6 +210,30 @@ pub(super) fn context(before: &str, word: &str, after: &str) -> bool {
     {
         return true;
     }
+    // Proper-name particles ("al-Khwarizmi", "Bernstein-von Mises", "Mondino de Luzzi",
+    // "Muhammad ibn Musa", "Jean le Rond", "Benoît de Maillet").
+    let after_trimmed = after.trim_start_matches([' ', '-']);
+    if after_trimmed.starts_with(char::is_uppercase) {
+        if matches!(word, "al" | "el") && after.starts_with('-') {
+            return true;
+        }
+        if matches!(word, "von" | "van")
+            && (before.ends_with('-')
+                || prev.is_empty()
+                || prev.ends_with([',', '(', ')', '–', '—'])
+                || prior.starts_with(char::is_uppercase))
+        {
+            return true;
+        }
+        if matches!(
+            word,
+            "ibn" | "bin" | "de" | "del" | "della" | "di" | "da" | "du" | "des" | "le" | "la"
+        ) && (before.ends_with('-')
+            || (prior.len() >= 2 && prior.starts_with(char::is_uppercase)))
+        {
+            return true;
+        }
+    }
     // A Latin species name needs a plausible genus, not just a Latin
     // ending in isolation. Keep ordinary prose after a name checkable.
     if word.starts_with(char::is_lowercase)
@@ -307,6 +331,229 @@ pub(super) fn context(before: &str, word: &str, after: &str) -> bool {
     false
 }
 
+fn is_dialect_sensitive_english(stem: &str) -> bool {
+    [
+        "isation", "ization", "ised", "ized", "ising", "izing", "iser", "izer", "our", "yse",
+        "yze", "ysed", "yzed", "ysing", "yzing", "logue", "centre", "meter", "metre", "eled",
+        "elled", "eling", "elling", "eler", "eller",
+    ]
+    .iter()
+    .any(|s| stem.ends_with(s))
+        || stem.contains("palaeo")
+        || stem.contains("haemo")
+}
+
+/// Productive English nominalization / derivation validated against the active
+/// dialect dictionary (used directly and after stripping a productive prefix
+/// such as `non-`, `multi-`, `over-`, `under-`, `un-`).
+fn english_derived_stem(lower: &str, dictionary: &Dictionary, lexicon: &Lexicon) -> bool {
+    let stem = lower.strip_suffix('s').unwrap_or(lower);
+    let dialect_sensitive = is_dialect_sensitive_english(stem);
+
+    // -eity / -eities from -ous / -eous adjectives ("exogeneity" <- "exogenous",
+    // "endogeneity" <- "endogenous", "autogeneity" <- "autogenous").
+    if let Some(base) = lower
+        .strip_suffix("eity")
+        .or_else(|| lower.strip_suffix("eities"))
+        && base.len() >= 4
+        && (dictionary.check(&format!("{base}ous")) || dictionary.check(&format!("{base}eous")))
+    {
+        return true;
+    }
+
+    // -ity / -ities from Latinate adjectives in the active dialect dictionary
+    // ("stationarity" <- "stationary", "identifiability" <- "identifiable",
+    // "monotonicity" <- "monotonic", "stochasticity" <- "stochastic").
+    if !dialect_sensitive
+        && let Some(base) = lower
+            .strip_suffix("ity")
+            .or_else(|| lower.strip_suffix("ities"))
+        && base.len() >= 5
+    {
+        let valid_adj = (base.ends_with("ic") && dictionary.check(base))
+            || (base.ends_with("al") && dictionary.check(base))
+            || (base.ends_with("ar")
+                && (dictionary.check(base) || dictionary.check(&format!("{base}y"))))
+            || (base.ends_with("iv") && dictionary.check(&format!("{base}e")))
+            || base
+                .strip_suffix("bil")
+                .is_some_and(|b| b.len() >= 3 && dictionary.check(&format!("{b}ble")));
+        if valid_adj {
+            return true;
+        }
+    }
+
+    // -and / -ands operand nouns from Latinate -ate verbs ("estimand" <- "estimate",
+    // "integrand" <- "integrate").
+    if let Some(base) = lower
+        .strip_suffix("and")
+        .or_else(|| lower.strip_suffix("ands"))
+        && base.len() >= 5
+        && dictionary.check(&format!("{base}ate"))
+    {
+        return true;
+    }
+
+    // -ness abstract nouns from active-dialect dictionary adjectives/participles
+    // ("representativeness" <- "representative", "unbiasedness" <- "unbiased").
+    if !dialect_sensitive
+        && let Some(base) = lower.strip_suffix("ness")
+        && base.len() >= 6
+        && (dictionary.check(base)
+            || base
+                .strip_prefix("un")
+                .is_some_and(|t| t.len() >= 5 && dictionary.check(t)))
+    {
+        return true;
+    }
+
+    // -able / -ible adjectives from active-dialect dictionary verbs
+    // ("computable" <- "compute", "inducible" <- "induce", "customizable" <- "customize").
+    if !dialect_sensitive
+        && let Some(base) = lower
+            .strip_suffix("able")
+            .or_else(|| lower.strip_suffix("ible"))
+        && base.len() >= 5
+        && (dictionary.check(base) || dictionary.check(&format!("{base}e")))
+    {
+        return true;
+    }
+
+    // Productive -ist / -ists / -ism / -isms academic terms from Latinate/dictionary bases
+    // ("frequentist" <- "frequent", "personalist" <- "personal", "internalism" <- "internal",
+    // "methodologists" <- "methodology", "deontologists" <- "deontology", "atomism" <- "atom").
+    if !dialect_sensitive
+        && let Some(base) = lower
+            .strip_suffix("ists")
+            .or_else(|| lower.strip_suffix("ist"))
+            .or_else(|| lower.strip_suffix("isms"))
+            .or_else(|| lower.strip_suffix("ism"))
+        && base.len() >= 4
+    {
+        let valid = (base.ends_with("olog") && dictionary.check(&format!("{base}y")))
+            || (base.len() >= 5
+                && (base.ends_with("al")
+                    || base.ends_with("ic")
+                    || base.ends_with("ent")
+                    || base.ends_with("ant")
+                    || lexicon.find_word_id(lower).is_some())
+                && dictionary.check(base))
+            || (base.len() == 4 && dictionary.check(base) && lexicon.find_word_id(lower).is_some());
+        if valid {
+            return true;
+        }
+    }
+
+    // Productive -oid / -oids scientific terms ("organoids" <- "organ").
+    if !dialect_sensitive
+        && let Some(base) = lower
+            .strip_suffix("oids")
+            .or_else(|| lower.strip_suffix("oid"))
+        && base.len() >= 5
+        && dictionary.check(base)
+    {
+        return true;
+    }
+
+    // Productive neoclassical biomedical/scientific compounds (-virus, -biome, -cyte, -phage, -ase).
+    if !dialect_sensitive
+        && lower.len() >= 8
+        && [
+            "virus", "viruses", "biome", "biomes", "cyte", "cytes", "phage", "phages",
+        ]
+        .iter()
+        .any(|head| {
+            lower
+                .strip_suffix(head)
+                .is_some_and(|pre| pre.len() >= 4 && pre.chars().all(|c| c.is_ascii_lowercase()))
+        })
+        && (lexicon.find_word_id(lower).is_some()
+            || [
+                "micro", "adeno", "lenti", "retro", "podo", "bacterio", "macro", "lympho",
+                "erythro", "myco",
+            ]
+            .iter()
+            .any(|p| lower.starts_with(p)))
+    {
+        return true;
+    }
+
+    // Productive agentive/instrumental -er/-ers/-or/-ors nouns attested in the lexicon
+    // whose verb stem is accepted by the active dialect dictionary ("confounder" <- "confound",
+    // "regressor" <- "regress").
+    if !dialect_sensitive
+        && let Some((base, is_or)) = lower
+            .strip_suffix("ers")
+            .or_else(|| lower.strip_suffix("er"))
+            .map(|b| (b, false))
+            .or_else(|| {
+                lower
+                    .strip_suffix("ors")
+                    .or_else(|| lower.strip_suffix("or"))
+                    .map(|b| (b, true))
+            })
+        && base.len() >= 5
+        && lexicon
+            .lookup(lower)
+            .iter()
+            .any(|e| e.morph.contains(M::NOUN))
+    {
+        let verb_in_dict = |v: &str| {
+            dictionary.check(v) && lexicon.lookup(v).iter().any(|e| e.morph.contains(M::VERB))
+        };
+        let valid_stem = if is_or {
+            verb_in_dict(base) || verb_in_dict(&format!("{base}e"))
+        } else {
+            verb_in_dict(base)
+                || verb_in_dict(&format!("{base}e"))
+                || base
+                    .strip_suffix('i')
+                    .is_some_and(|b| verb_in_dict(&format!("{b}y")))
+        };
+        if valid_stem {
+            return true;
+        }
+    }
+
+    // Regular non-doubling -ed / -ing inflections attested in the lexicon whose verb
+    // lemma (or its -s form, e.g. SCOWL has "jitters" but omitted "jitter") is in the
+    // active dialect dictionary ("jittered", "jittering"). Rejects final-consonant doubling
+    // ("focussed", "travelled", "modelled") to preserve US/GB dialect boundaries.
+    if !dialect_sensitive
+        && let Some(inflect_base) = lower
+            .strip_suffix("ed")
+            .or_else(|| lower.strip_suffix("ing"))
+        && inflect_base.len() >= 5
+    {
+        let entries = lexicon.lookup(lower);
+        let is_inflected = entries.iter().any(|e| {
+            e.morph
+                .intersects(M::PAST | M::PAST_PART | M::PRES_PART | M::ADJ)
+        });
+        if is_inflected {
+            let bytes = inflect_base.as_bytes();
+            let doubled_final =
+                bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2];
+            for entry in entries {
+                let lemma = lexicon.lemma_str(entry.lemma_id);
+                if lemma.len() < 5 || is_dialect_sensitive_english(lemma) {
+                    continue;
+                }
+                // Reject consonant-doubling variants where lemma ends in a single consonant
+                // but inflected base doubled it ("focus" -> "focussed", "bias" -> "biassed").
+                if doubled_final && !lemma.ends_with(&inflect_base[inflect_base.len() - 2..]) {
+                    continue;
+                }
+                if dictionary.check(lemma) || dictionary.check(&format!("{lemma}s")) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
 /// English scientific & productive derivational morphology validated against the
 /// active dialect dictionary (`en-US` or `en-GB`), preventing dialect leakage.
 pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &Lexicon) -> bool {
@@ -315,14 +562,7 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
     }
     let lower = word.to_ascii_lowercase();
     let stem = lower.strip_suffix('s').unwrap_or(&lower);
-    let dialect_sensitive = [
-        "isation", "ization", "our", "yse", "yze", "logue", "centre", "meter", "metre", "eled",
-        "elled", "eling", "elling",
-    ]
-    .iter()
-    .any(|s| stem.ends_with(s))
-        || stem.contains("palaeo")
-        || stem.contains("haemo");
+    let dialect_sensitive = is_dialect_sensitive_english(stem);
 
     // A plural attestation alone is weak evidence when the singular
     // is normally a mass noun ("informations").
@@ -339,23 +579,32 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
     //    ("mesoscale", "multiscale", "metapopulation", "cytochemistry", "geospatial").
     const SCI_PREFIXES: &[&str] = &[
         "multi", "poly", "mono", "semi", "hemi", "quasi", "pseudo", "anti", "auto", "bio", "cyto",
-        "eco", "electro", "geo", "hydro", "hyper", "hypo", "immuno", "iso", "macro", "meso",
-        "meta", "micro", "nano", "neo", "neuro", "paleo", "para", "patho", "photo", "phyto",
-        "proto", "psycho", "radio", "retro", "socio", "spectro", "stereo", "thermo", "chemo",
-        "cryo", "ferro", "magneto", "opto", "piezo", "seismo", "topo", "xeno", "intra", "extra",
-        "ultra", "infra", "supra", "sub", "inter", "pre", "post", "trans", "counter",
+        "eco", "electro", "endo", "exo", "geo", "hetero", "homo", "hydro", "hyper", "hypo",
+        "immuno", "iso", "macro", "meso", "meta", "micro", "nano", "neo", "neuro", "omni", "paleo",
+        "para", "patho", "peri", "photo", "phyto", "proto", "psycho", "radio", "retro", "socio",
+        "spectro", "stereo", "tele", "thermo", "aero", "agro", "astro", "cardio", "chemo",
+        "chrono", "cryo", "dermato", "ferro", "gastro", "hemo", "histo", "litho", "magneto",
+        "morpho", "myco", "onco", "opto", "ortho", "osteo", "phono", "piezo", "pneumo", "pyro",
+        "seismo", "sero", "somato", "strato", "tecto", "topo", "toxo", "tribo", "viro", "xeno",
+        "zoo", "intra", "extra", "ultra", "infra", "supra", "sub", "inter", "pre", "post", "trans",
+        "counter",
     ];
     if SCI_PREFIXES.iter().any(|prefix| {
-        lower
-            .strip_prefix(prefix)
-            .is_some_and(|tail| tail.len() >= 4 && dictionary.check(tail))
+        lower.strip_prefix(prefix).is_some_and(|tail| {
+            tail.len() >= 4
+                && (dictionary.check(tail)
+                    || (tail.len() >= 6 && english_derived_stem(tail, dictionary, lexicon)))
+        })
     }) {
         return true;
     }
 
     // 2. Productive derivational prefixes with dialect-validated stem
-    //    ("unobservable", "desynchronization", "upwelling"), excluding common non-words.
-    const DERIV_PREFIXES: &[&str] = &["un", "non", "de", "re", "up", "down"];
+    //    ("unobservable", "desynchronization", "upwelling", "underreporting", "overfitting",
+    //    "misspecification", "nonstationarity"), excluding common non-words.
+    const DERIV_PREFIXES: &[&str] = &[
+        "un", "non", "de", "re", "up", "down", "over", "under", "mis",
+    ];
     if !matches!(
         lower.as_str(),
         "uncorrect"
@@ -375,16 +624,26 @@ pub(super) fn technical_english(word: &str, dictionary: &Dictionary, lexicon: &L
     ) && DERIV_PREFIXES.iter().any(|prefix| {
         lower.strip_prefix(prefix).is_some_and(|tail| {
             tail.len() >= 5
-                && dictionary.check(tail)
-                && (lexicon.find_word_id(&lower).is_some()
-                    || [
-                        "able", "ible", "ization", "isation", "ized", "ised", "izing", "ising",
-                        "ity", "ness", "ing", "ed", "al",
-                    ]
-                    .iter()
-                    .any(|s| tail.ends_with(s)))
+                && ((dictionary.check(tail)
+                    && (lexicon.find_word_id(&lower).is_some()
+                        || [
+                            "able", "ible", "ization", "isation", "ized", "ised", "izing", "ising",
+                            "ity", "ness", "ing", "ed", "al",
+                        ]
+                        .iter()
+                        .any(|s| tail.ends_with(s))
+                        || (*prefix != "un"
+                            && ["ion", "ions", "ment", "ments", "ive"]
+                                .iter()
+                                .any(|s| tail.ends_with(s)))))
+                    || (tail.len() >= 6 && english_derived_stem(tail, dictionary, lexicon)))
         })
     }) {
+        return true;
+    }
+
+    // 2b. Productive English nominalizations, agentive nouns, and regular verb inflections.
+    if english_derived_stem(&lower, dictionary, lexicon) {
         return true;
     }
 
@@ -1004,6 +1263,41 @@ pub(super) fn terminology(
                 | "auto"
                 | "ex"
                 | "pseudo"
+                | "proto"
+                | "thermo"
+                | "adeno"
+                | "electro"
+                | "crypto"
+                | "geo"
+                | "eco"
+                | "nano"
+                | "meso"
+                | "neo"
+                | "paleo"
+                | "para"
+                | "photo"
+                | "psycho"
+                | "radio"
+                | "retro"
+                | "spectro"
+                | "stereo"
+                | "chemo"
+                | "cryo"
+                | "endo"
+                | "exo"
+                | "hetero"
+                | "homo"
+                | "hyper"
+                | "hypo"
+                | "immuno"
+                | "infra"
+                | "iso"
+                | "mono"
+                | "poly"
+                | "sub"
+                | "supra"
+                | "trans"
+                | "ultra"
         )
     {
         return true;

@@ -380,13 +380,14 @@ fn select<'a>(
     let base = prefix.len();
     let mut selected = BTreeMap::<usize, &Finding>::new();
     for f in findings {
-        // An inline reference can split a sentence into two passages. Suppress
-        // initial casing advice on a continuation before resolving overlaps.
+        // An inline reference or a colon/semicolon-introduced list can split a
+        // sentence across passages or paragraphs. Suppress initial casing advice
+        // on continuations and list items before resolving overlaps.
         if f.rule == "sentence-case"
             && text[..f.range.start].trim().is_empty()
             && !prefix.trim_end().is_empty()
-            && !prefix.ends_with("\n\n")
-            && !prefix.ends_with("\r\n\r\n")
+            && ((!prefix.ends_with("\n\n") && !prefix.ends_with("\r\n\r\n"))
+                || prefix.trim_end().ends_with([':', ';', ',', '—', '–']))
         {
             continue;
         }

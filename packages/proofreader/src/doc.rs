@@ -169,6 +169,14 @@ fn tokenize(text: &str, mode: TokenizerMode) -> Vec<Token> {
                 if next_ch.is_alphanumeric() || is_combining(next_ch) {
                     end = idx + next_ch.len_utf8();
                     iter.next();
+                } else if next_ch == '\u{00AD}' {
+                    let rest = &text[idx + next_ch.len_utf8()..];
+                    if rest.chars().next().is_some_and(char::is_alphabetic) {
+                        end = idx + next_ch.len_utf8();
+                        iter.next();
+                    } else {
+                        break;
+                    }
                 } else if is_apostrophe(next_ch) {
                     let rest = &text[idx + next_ch.len_utf8()..];
                     let has_letter_after = rest.chars().next().is_some_and(char::is_alphabetic);
@@ -202,12 +210,13 @@ fn tokenize(text: &str, mode: TokenizerMode) -> Vec<Token> {
             }
 
             let raw = &text[start..end];
-            let lower = raw.replace('’', "'").to_lowercase();
-            let first = raw.chars().next().unwrap_or(' ');
-            let letter_count = raw.chars().filter(|c| c.is_alphabetic()).count();
+            let clean = raw.replace('\u{00AD}', "");
+            let lower = clean.replace('’', "'").to_lowercase();
+            let first = clean.chars().next().unwrap_or(' ');
+            let letter_count = clean.chars().filter(|c| c.is_alphabetic()).count();
             let is_capitalized = first.is_uppercase();
             let is_all_caps = letter_count >= 2
-                && raw
+                && clean
                     .chars()
                     .filter(|c| c.is_alphabetic())
                     .all(char::is_uppercase);
@@ -291,7 +300,7 @@ fn attach_lexicon(tokens: &mut [Token], lexicon: &Lexicon, mode: TokenizerMode) 
         if tok.kind != TokenKind::Word {
             continue;
         }
-        let normalized = tok.text.replace('’', "'");
+        let normalized = tok.text.replace('’', "'").replace('\u{00AD}', "");
         let mut entries = lexicon.lookup(&normalized).to_vec();
 
         // Sentence-initial or capitalized words: also try lowercase (crucial for EN/FR
@@ -399,14 +408,18 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
         word_lower,
         "al" | "abb"
             | "abs"
+            | "allg"
             | "approx"
             | "apr"
+            | "arab"
             | "art"
             | "aufl"
             | "av"
             | "avr"
             | "bd"
             | "bearb"
+            | "bio"
+            | "biol"
             | "bull"
             | "bzgl"
             | "bzw"
@@ -414,6 +427,7 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "cf"
             | "ch"
             | "chap"
+            | "chem"
             | "chr"
             | "cit"
             | "civ"
@@ -427,11 +441,13 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "ed"
             | "eds"
             | "eg"
+            | "eigentl"
             | "engl"
             | "env"
             | "eq"
             | "eqs"
             | "etc"
+            | "ev"
             | "ex"
             | "fasc"
             | "fig"
@@ -442,29 +458,39 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "geb"
             | "gest"
             | "ggf"
+            | "griech"
+            | "hebr"
             | "hg"
+            | "hist"
             | "hrsg"
             | "ibid"
             | "ie"
             | "incl"
             | "insb"
+            | "ital"
             | "janv"
             | "jh"
             | "jmd"
             | "jmdm"
             | "jmdn"
             | "juil"
+            | "jur"
             | "kap"
+            | "kath"
             | "lat"
             | "lit"
             | "loc"
+            | "math"
             | "max"
+            | "med"
             | "min"
             | "mio"
+            | "mol"
             | "mr"
             | "mrd"
             | "mrs"
             | "ms"
+            | "nat"
             | "no"
             | "nos"
             | "nov"
@@ -472,11 +498,17 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "oct"
             | "op"
             | "p"
+            | "phil"
+            | "phys"
+            | "pol"
             | "pp"
             | "prof"
+            | "prot"
+            | "psych"
             | "ref"
             | "refs"
             | "resp"
+            | "russ"
             | "s"
             | "sec"
             | "secs"
@@ -484,11 +516,15 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "seq"
             | "soc"
             | "sog"
+            | "soz"
+            | "span"
             | "sq"
             | "suiv"
             | "tab"
+            | "techn"
             | "tel"
             | "trad"
+            | "urspr"
             | "usw"
             | "vgl"
             | "vol"
@@ -498,6 +534,7 @@ pub fn is_known_abbreviation(word_lower: &str) -> bool {
             | "zit"
             | "zzt"
             | "éd"
+            | "ökon"
     )
 }
 

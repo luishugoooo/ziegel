@@ -148,8 +148,16 @@ fn boundary(doc: &Document<'_>, ts: &[Token], i: usize, out: &mut Vec<Finding>) 
         "um" | "ohne" | "statt" | "anstatt" => {
             // Reflexive verbs such as "sich um etwas kümmern" govern
             // the preposition even inside an infinitive clause, and a short
-            // NP modifier ("Aktivitäten ohne Auto zu suchen") is not a clause.
-            !(intro == "ohne" && prev.is_capitalized && words.len() <= 3)
+            // NP modifier ("Aktivitäten ohne Auto zu suchen", "ihren Willen ohne
+            // rechtliche Diskriminierung oder ... zu äußern") is not a separate clause.
+            let ohne_pp_modifier = intro == "ohne"
+                && prev.is_capitalized
+                && (words.len() <= 3
+                    || words
+                        .iter()
+                        .take(5)
+                        .any(|w| matches!(w.lower.as_str(), "oder" | "und")));
+            !ohne_pp_modifier
                 && !matches!(
                     prev.lower.as_str(),
                     "sich" | "mich" | "dich" | "uns" | "euch"
@@ -624,7 +632,24 @@ impl Linter for Clauses {
                                                 | "welchem"
                                                 | "sodass"
                                                 | "sofern"
+                                                | "soweit"
+                                                | "solange"
                                                 | "zumal"
+                                                | "inwieweit"
+                                                | "inwiefern"
+                                                | "wodurch"
+                                                | "wobei"
+                                                | "womit"
+                                                | "wofür"
+                                                | "worauf"
+                                                | "woran"
+                                                | "worin"
+                                                | "worüber"
+                                                | "wovor"
+                                                | "wovon"
+                                                | "wozu"
+                                                | "wogegen"
+                                                | "wonach"
                                         )
                                 });
                         // Never fire if the verb right before the noun expects two objects

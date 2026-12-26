@@ -9,6 +9,7 @@ import {
 } from '../markdown/syntax/note-math-syntax';
 import {
   countWordsInText,
+  ESCAPED_EMAIL_RE,
   extractTypstProseSpans,
   extractTypstWordStructure,
   spansOutside,
@@ -109,6 +110,9 @@ export function extractMarkdownProseSpans(doc: string): TextSpan[] {
 
   for (const span of spansOutside(doc, excluded)) {
     for (const m of span.text.matchAll(markdownPageLinks)) {
+      excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
+    }
+    for (const m of span.text.matchAll(ESCAPED_EMAIL_RE)) {
       excluded.push([span.from + m.index, span.from + m.index + m[0].length]);
     }
     for (const citation of findMarkdownCitations(span.text, span.from)) {
