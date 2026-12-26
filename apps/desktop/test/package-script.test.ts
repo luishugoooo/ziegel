@@ -88,6 +88,32 @@ test('--install builds the native macOS app without archives', () => {
   expect(options.targets).toEqual(Platform.MAC.createTarget('dir', Arch.arm64));
 });
 
+test('local macOS installs skip timestamps and individual locale signatures', () => {
+  const { config } = resolveInstallOptions({ mac: [] }, Platform.MAC);
+  if (typeof config === 'string') throw new Error('Expected inline config');
+  expect(config?.mac?.timestamp).toBe('none');
+  const ignore = new RegExp(String(config?.mac?.signIgnore));
+  expect(ignore.test('Resources/en.lproj/locale.pak')).toBe(true);
+  expect(ignore.test('Resources/tinymist/tinymist')).toBe(false);
+});
+
+test('macOS installs preserve explicit signing and notarization settings', () => {
+  for (const mac of [
+    {
+      identity: 'Example',
+      timestamp: 'https://example.com',
+      signIgnore: 'custom',
+    },
+    { notarize: true },
+  ]) {
+    const options = resolveInstallOptions(
+      { mac: [], config: { mac } },
+      Platform.MAC,
+    );
+    expect(options.config).toEqual({ mac });
+  }
+});
+
 test('--install uses fast installer settings and respects overrides', () => {
   expect(resolveInstallOptions({ linux: [] }, Platform.LINUX).config).toEqual({
     deb: { compression: 'gz' },
