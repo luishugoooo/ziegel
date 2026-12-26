@@ -2,9 +2,9 @@
 
 Pushing a stable tag such as `v0.1.0` runs [Release desktop](../.github/workflows/release.yml).
 The workflow builds for Apple silicon, signs and notarizes Ziegel and its disk
-image, verifies the package and publishes a GitHub Release. Separate fresh
-macOS runners verify the app from the DMG and the update ZIP without signing
-credentials. Both checks must pass before publication. A separate publish
+image, verifies the package and publishes a GitHub Release. One fresh Mac
+without signing credentials checks the DMG and update ZIP in separate steps.
+Both checks must pass before publication. A separate publish
 job has write access to the repository. It receives only the release files.
 
 ## Configure Apple credentials
@@ -56,7 +56,7 @@ git push origin refs/tags/v0.1.0-dry-run.1
 This submits real builds to Apple and leaves a public Git tag. The workflow
 keeps the signed Actions artifacts for one day and skips the GitHub Release
 job. On the [run page](https://github.com/luishugoooo/ziegel/actions), confirm
-the build and both verification jobs passed and publication was skipped.
+the build and both verification steps passed and publication was skipped.
 The checks cover the Developer ID signature, stapled tickets, architecture,
 version and Gatekeeper assessment. They do not launch the app or test an
 upgrade from an earlier installation.
