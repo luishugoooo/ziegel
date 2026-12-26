@@ -592,12 +592,41 @@
     }
 
     let scrollSaveTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingScroll:
+      | { sectionIndex: number; x: number; y: number; zoom: number; nonce: number }
+      | undefined;
     function onFrameScroll() {
       if (doc === frameDoc) {
+        const view = doc?.defaultView;
+        if (
+          view &&
+          frame?.clientHeight &&
+          content?.sectionIndex === sectionIndex &&
+          positionedNonce === destination.nonce
+        ) {
+          pendingScroll = {
+            sectionIndex,
+            x: view.scrollX,
+            y: view.scrollY,
+            zoom,
+            nonce: destination.nonce,
+          };
+        }
         if (scrollSaveTimer !== undefined) clearTimeout(scrollSaveTimer);
         scrollSaveTimer = setTimeout(() => {
           scrollSaveTimer = undefined;
-          if (doc === frameDoc) savePosition();
+          const next = pendingScroll;
+          pendingScroll = undefined;
+          if (next && next.nonce === destination.nonce) {
+            saveViewState(positionKey, {
+              sectionIndex: next.sectionIndex,
+              x: next.x,
+              y: next.y,
+              zoom: next.zoom,
+            });
+          } else if (doc === frameDoc) {
+            savePosition();
+          }
         }, 150);
       }
       if (controller.popup && !controller.composer) dismiss();
@@ -617,6 +646,15 @@
         clearTimeout(scrollSaveTimer);
         scrollSaveTimer = undefined;
       }
+      if (pendingScroll && pendingScroll.nonce === destination.nonce) {
+        saveViewState(positionKey, {
+          sectionIndex: pendingScroll.sectionIndex,
+          x: pendingScroll.x,
+          y: pendingScroll.y,
+          zoom: pendingScroll.zoom,
+        });
+      }
+      pendingScroll = undefined;
       selecting = false;
       doc.removeEventListener('selectionchange', onFrameSelectionChange);
       doc.removeEventListener('focusin', focusPane);

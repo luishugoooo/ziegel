@@ -357,7 +357,13 @@ export const typstPreviewBridgeHtml = `<script id="ziegel-preview-bridge">
         if (nextChild === observedChild) return;
         childObserver.disconnect?.();
         observedChild = nextChild;
-        if (observedChild) childObserver.observe(observedChild, { childList: true });
+        if (observedChild) {
+          childObserver.observe(observedChild, {
+            childList: true,
+            attributes: true,
+            attributeFilter: ['data-width', 'data-height', 'viewBox'],
+          });
+        }
       };
       new MutationObserver(() => {
         syncChildObserver();

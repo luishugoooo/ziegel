@@ -180,4 +180,24 @@ describe('documentSave concurrency', () => {
     expect(writes).toEqual(['v1']);
     controller.close();
   });
+
+  it('merges large divergent documents within bounded memory and preserves UTF-16 surrogate pairs', () => {
+    const base = Array.from({ length: 3000 }, (_, i) => `line-${i}`).join('\n');
+    const draft = Array.from({ length: 3000 }, (_, i) => `draft-${i}`).join(
+      '\n',
+    );
+    const incoming = Array.from(
+      { length: 3000 },
+      (_, i) => `incoming-${i}`,
+    ).join('\n');
+    const merged = mergeDocumentText(base, draft, incoming);
+    expect(merged.length).toBeGreaterThan(0);
+
+    const emojiBase = '😀 alpha\nmiddle\nomega 🎉';
+    const emojiDraft = '😀 alpha revised\nmiddle\nomega 🎉';
+    const emojiIncoming = '😀 alpha\nmiddle\nomega 🚀';
+    expect(mergeDocumentText(emojiBase, emojiDraft, emojiIncoming)).toBe(
+      '😀 alpha revised\nmiddle\nomega 🚀',
+    );
+  });
 });

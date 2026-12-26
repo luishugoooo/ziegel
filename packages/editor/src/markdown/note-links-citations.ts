@@ -395,6 +395,23 @@ function complete(context: CompletionContext) {
   return null;
 }
 
+const LITERAL_CONTAINERS = new Set([
+  'FencedCode',
+  'CodeBlock',
+  'InlineCode',
+  'HTMLBlock',
+  'CommentBlock',
+  'Comment',
+  'HTMLTag',
+  'Link',
+  'Image',
+  'URL',
+  'Autolink',
+  'LinkReference',
+  'NoteInlineMath',
+  'NoteDisplayMath',
+]);
+
 const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
   if (
     !transaction.docChanged ||
@@ -407,9 +424,10 @@ const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
     return transaction;
   const index = transaction.startState.field(noteContext).noteLinks;
   if (!index) return transaction;
-  const inserted: { from: number; to: number }[] = [];
-  transaction.changes.iterChangedRanges((_fromA, _toA, from, to) => {
-    if (from < to) inserted.push({ from, to });
+  const inserted: { fromA: number; toA: number; from: number; to: number }[] =
+    [];
+  transaction.changes.iterChangedRanges((fromA, toA, from, to) => {
+    if (from < to) inserted.push({ fromA, toA, from, to });
   });
   if (
     !inserted.some(({ from, to }) =>
@@ -417,17 +435,39 @@ const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
     )
   )
     return transaction;
-  const lineRanges: { from: number; to: number }[] = [];
+  const startTree = syntaxTree(transaction.startState);
+  const rawRanges: { from: number; to: number }[] = [];
   for (const range of inserted) {
-    const startLine = transaction.newDoc.lineAt(range.from);
-    const endLine = transaction.newDoc.lineAt(range.to);
-    const from = startLine.from;
-    const to = endLine.to;
+    let from = transaction.newDoc.lineAt(range.from).from;
+    let to = transaction.newDoc.lineAt(range.to).to;
+    // Expand to any enclosing literal Markdown container from startState so
+    // links typed inside existing HTML comments, fences, or multi-line links
+    // stay literal while valid links pasted before or replacing code still bind.
+    const origFrom = range.fromA;
+    const origTo = range.toA;
+    let node: ReturnType<typeof startTree.resolveInner> | null =
+      startTree.resolveInner(origFrom, -1);
+    while (node) {
+      if (LITERAL_CONTAINERS.has(node.name) && node.from < origFrom) {
+        const mappedFrom = transaction.changes.mapPos(node.from, -1);
+        const mappedTo = transaction.changes.mapPos(node.to, 1);
+        from = Math.min(from, transaction.newDoc.lineAt(mappedFrom).from);
+        if (node.to > origTo) {
+          to = Math.max(to, transaction.newDoc.lineAt(mappedTo).to);
+        }
+      }
+      node = node.parent;
+    }
+    rawRanges.push({ from, to });
+  }
+  rawRanges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const lineRanges: { from: number; to: number }[] = [];
+  for (const range of rawRanges) {
     const prev = lineRanges[lineRanges.length - 1];
-    if (prev && from <= prev.to + 1) {
-      prev.to = Math.max(prev.to, to);
+    if (prev && range.from <= prev.to + 1) {
+      prev.to = Math.max(prev.to, range.to);
     } else {
-      lineRanges.push({ from, to });
+      lineRanges.push({ from: range.from, to: range.to });
     }
   }
   const changes: { from: number; to: number; insert: string }[] = [];
@@ -443,8 +483,6 @@ const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
         !inserted.some((range) => to > range.from && to <= range.to)
       )
         continue;
-      const origPos = transaction.changes.mapPos(from, -1);
-      if (inCodeOrMath(transaction.startState, origPos)) continue;
       const target = index.resolve(match.link);
       if (target) {
         changes.push({

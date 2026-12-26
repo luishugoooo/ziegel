@@ -196,6 +196,14 @@ export class LayoutStore {
     return ordered;
   }
 
+  isTabMounted(instanceId: string): boolean {
+    if (this.mountedTabIds.includes(instanceId)) return true;
+    return this.panes.some((pane) => {
+      const active = pane.tabs.find((tab) => tab.id === pane.activeId);
+      return active?.instanceId === instanceId;
+    });
+  }
+
   isTabVisible(tab: Tab) {
     const id = tabId(tab);
     return this.panes.some((pane) => pane.activeId === id);

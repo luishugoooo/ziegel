@@ -2137,4 +2137,95 @@ describe('cross-note highlights', () => {
       );
     }
   });
+
+  it('keeps noteBlocks sound across display math, HTML comment, and list-indented table edits', () => {
+    const mathDoc = 'Line 1\n\n$$\na + b\n\nc + d\n$$';
+    const mathState = createNoteState(mathDoc);
+    expect(mathState.field(noteBlocks).candidates).toHaveLength(0);
+    const filledBlank = mathState.update({
+      changes: { from: mathDoc.indexOf('\n\nc') + 1, insert: 'x' },
+    }).state;
+    expect(
+      filledBlank
+        .field(noteBlocks)
+        .candidates.some((item) => item.kind === 'math'),
+    ).toBe(true);
+
+    const commentDoc = 'Line 1\n\n<!--\nline 4\n-->\n\n| a | b |\n| - | - |';
+    const commentState = createNoteState(commentDoc);
+    expect(
+      commentState
+        .field(noteBlocks)
+        .candidates.some((item) => item.kind === 'table'),
+    ).toBe(true);
+    const closeStart = commentDoc.indexOf('-->');
+    const unclosedComment = commentState.update({
+      changes: { from: closeStart, to: closeStart + 3, insert: '' },
+    }).state;
+    expect(
+      unclosedComment
+        .field(noteBlocks)
+        .candidates.some((item) => item.kind === 'table'),
+    ).toBe(false);
+
+    const listDoc =
+      'Line 1\n\n-   item 1\n\n    para\n\n    | a | b |\n    | - | - |';
+    const listState = createNoteState(listDoc);
+    expect(
+      listState
+        .field(noteBlocks)
+        .candidates.some((item) => item.kind === 'table'),
+    ).toBe(true);
+    const markerPos = listDoc.indexOf('-   ');
+    const unwrapped = listState.update({
+      changes: { from: markerPos, to: markerPos + 4, insert: '' },
+    }).state;
+    expect(
+      unwrapped
+        .field(noteBlocks)
+        .candidates.some((item) => item.kind === 'table'),
+    ).toBe(false);
+  });
+
+  it('binds pasted note links before or replacing inline code while keeping HTML comments and unclosed fences literal', () => {
+    const noteLinks = createNoteLinkIndex([target]);
+    const makeState = (doc: string) => {
+      const base = createNoteState(doc);
+      return base.update({
+        effects: configureNote.of({ ...base.field(noteContext), noteLinks }),
+      }).state;
+    };
+
+    const beforeCode = makeState('Hello `x`');
+    const pastedBefore = beforeCode.update({
+      changes: { from: 6, insert: '[[Methods]] ' },
+      userEvent: 'input.paste',
+    }).state;
+    expect(pastedBefore.doc.toString()).toBe(
+      `Hello ${formatNoteLink(target)} \`x\``,
+    );
+
+    const replaceCode = makeState('Hello `code` world');
+    const pastedOver = replaceCode.update({
+      changes: { from: 6, to: 12, insert: '[[Methods]]' },
+      userEvent: 'input.paste',
+    }).state;
+    expect(pastedOver.doc.toString()).toBe(
+      `Hello ${formatNoteLink(target)} world`,
+    );
+
+    const inComment = makeState('<!--\n[[Methods]\n-->');
+    const typedInComment = inComment.update({
+      changes: { from: '<!--\n[[Methods]'.length, insert: ']' },
+      userEvent: 'input.type',
+    }).state;
+    expect(typedInComment.doc.toString()).toBe('<!--\n[[Methods]]\n-->');
+
+    const unclosedFence = makeState('```\n');
+    const pastedInFence = unclosedFence.update({
+      changes: { from: 4, insert: '[[Methods]]' },
+      userEvent: 'input.paste',
+    }).state;
+    expect(pastedInFence.doc.toString()).toBe('```\n[[Methods]]');
+  });
 });

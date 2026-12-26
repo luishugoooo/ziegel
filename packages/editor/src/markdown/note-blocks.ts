@@ -83,10 +83,15 @@ export class MathWidget extends WidgetType {
   }
 }
 
-function blockCandidates(state: EditorState) {
-  const markdown = state.doc.toString();
-  const identity = noteIdentityHeader(markdown);
-  const embeds = scanHighlightEmbeds(markdown);
+const BLOCK_CONTAINER_NODES = new Set([
+  'Document',
+  'Blockquote',
+  'BulletList',
+  'OrderedList',
+  'ListItem',
+]);
+
+function scanBlockSyntaxCandidates(state: EditorState) {
   const candidates: Array<Interval & { kind: 'table' | 'math' }> = [];
   syntaxTree(state).iterate({
     enter(node) {
@@ -98,8 +103,22 @@ function blockCandidates(state: EditorState) {
         });
         return false;
       }
+      return BLOCK_CONTAINER_NODES.has(node.name);
     },
   });
+  return candidates;
+}
+
+function readIdentityHeader(state: EditorState) {
+  const limit =
+    state.doc.lines >= 3 ? state.doc.line(3).from : state.doc.length;
+  return noteIdentityHeader(state.doc.sliceString(0, limit));
+}
+
+function blockCandidates(state: EditorState) {
+  const identity = readIdentityHeader(state);
+  const embeds = scanHighlightEmbeds(state.doc.toString());
+  const candidates = scanBlockSyntaxCandidates(state);
   return { identity, embeds, candidates };
 }
 
@@ -205,7 +224,7 @@ function decorateBlocks(
   return { decorations: Decoration.set(ranged), ranges: ranged, activeKey };
 }
 
-const BLOCK_SYNTAX_RE = /```|~~~|!\[\[|\$\$|\||<!--/;
+const EMBED_OR_FENCE_RE = /```|~~~|!\[\[/;
 
 function blockContextChanged(prev: NoteContext, next: NoteContext): boolean {
   if (prev === next) return false;
@@ -226,98 +245,71 @@ function blockContextChanged(prev: NoteContext, next: NoteContext): boolean {
   );
 }
 
-function canMapBlocksThroughChanges(
+function canMapEmbedsThroughChanges(
   transaction: Transaction,
-  value: ReturnType<typeof blockCandidates>,
+  embeds: ReturnType<typeof scanHighlightEmbeds>,
 ): boolean {
   const { startState, state, changes } = transaction;
   let safe = true;
   changes.iterChangedRanges((fromA, toA, fromB, toB) => {
     if (!safe) return;
-    const oldStart = startState.doc.lineAt(fromA);
-    const oldEnd = startState.doc.lineAt(toA);
-    if (oldStart.number === 1) {
-      safe = false;
-      return;
-    }
-    const oldPrevLine =
-      oldStart.number > 1 ? startState.doc.line(oldStart.number - 1).from : 0;
-    const oldNextLine =
-      oldEnd.number < startState.doc.lines
-        ? startState.doc.line(oldEnd.number + 1).to
-        : startState.doc.length;
-    const padFromA = oldPrevLine;
-    const padToA = oldNextLine;
-    if (value.identity.length > 0 && padFromA < value.identity.length) {
-      safe = false;
-      return;
-    }
-    for (const embed of value.embeds) {
-      if (padFromA <= embed.end && padToA >= embed.start) {
+    const oldFrom = startState.doc.lineAt(fromA).from;
+    const oldTo = startState.doc.lineAt(toA).to;
+    for (const embed of embeds) {
+      if (oldFrom <= embed.end && oldTo >= embed.start) {
         safe = false;
         return;
       }
     }
-    for (const candidate of value.candidates) {
-      if (padFromA <= candidate.to && padToA >= candidate.from) {
-        safe = false;
-        return;
-      }
-    }
-    if (BLOCK_SYNTAX_RE.test(startState.doc.sliceString(padFromA, padToA))) {
+    if (EMBED_OR_FENCE_RE.test(startState.doc.sliceString(oldFrom, oldTo))) {
       safe = false;
       return;
     }
-    const newStart = state.doc.lineAt(fromB);
-    const newEnd = state.doc.lineAt(toB);
-    const padFromB =
-      newStart.number > 1 ? state.doc.line(newStart.number - 1).from : 0;
-    const padToB =
-      newEnd.number < state.doc.lines
-        ? state.doc.line(newEnd.number + 1).to
-        : state.doc.length;
-    if (BLOCK_SYNTAX_RE.test(state.doc.sliceString(padFromB, padToB))) {
+    const newFrom = state.doc.lineAt(fromB).from;
+    const newTo = state.doc.lineAt(toB).to;
+    if (EMBED_OR_FENCE_RE.test(state.doc.sliceString(newFrom, newTo))) {
       safe = false;
     }
   });
   return safe;
 }
 
-function mapBlocks(
-  value: ReturnType<typeof blockCandidates> & ReturnType<typeof decorateBlocks>,
+function changesOverlapIntervals(
+  transaction: Transaction,
+  intervals: readonly Interval[],
+): boolean {
+  if (!intervals.length) return false;
+  let overlapsAny = false;
+  transaction.changes.iterChangedRanges((fromA, toA) => {
+    if (overlapsAny) return;
+    for (const interval of intervals) {
+      if (fromA <= interval.to && toA >= interval.from) {
+        overlapsAny = true;
+        return;
+      }
+    }
+  });
+  return overlapsAny;
+}
+
+function candidatesMatchMapped(
+  previous: readonly (Interval & { kind: 'table' | 'math' })[],
+  next: readonly (Interval & { kind: 'table' | 'math' })[],
   changes: ChangeDesc,
-  state: EditorState,
-) {
-  const identity = value.identity;
-  const embeds = value.embeds.map((embed) => ({
-    ...embed,
-    start: changes.mapPos(embed.start, 1),
-    end: changes.mapPos(embed.end, -1),
-  }));
-  const candidates = value.candidates.map((candidate) => ({
-    ...candidate,
-    from: changes.mapPos(candidate.from, 1),
-    to: changes.mapPos(candidate.to, -1),
-  }));
-  const activeKey = activeBlockKey(state, candidates);
-  if (activeKey !== value.activeKey) {
-    const blocks = { identity, embeds, candidates };
-    return { ...blocks, ...decorateBlocks(state, blocks) };
+): boolean {
+  if (previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i++) {
+    const prev = previous[i];
+    const curr = next[i];
+    if (
+      prev.kind !== curr.kind ||
+      changes.mapPos(prev.from, 1) !== curr.from ||
+      changes.mapPos(prev.to, -1) !== curr.to
+    ) {
+      return false;
+    }
   }
-  const ranges = value.ranges.map((range) =>
-    range.value.range(
-      changes.mapPos(range.from, 1),
-      changes.mapPos(range.to, -1),
-    ),
-  );
-  return {
-    identity,
-    embeds,
-    candidates,
-    decorations: value.decorations.map(changes),
-    ranges,
-    activeKey,
-  };
+  return true;
 }
 
 export const noteBlocks = StateField.define<
@@ -335,16 +327,56 @@ export const noteBlocks = StateField.define<
       blockContextChanged(prevContext, nextContext) ||
       state.readOnly !== startState.readOnly ||
       state.facet(previewOptions) !== startState.facet(previewOptions);
-    if (
-      transaction.docChanged &&
-      !contextChanged &&
-      canMapBlocksThroughChanges(transaction, value)
-    ) {
-      return mapBlocks(value, transaction.changes, state);
+    if (transaction.docChanged) {
+      const identity = readIdentityHeader(state);
+      const embedsMapped = canMapEmbedsThroughChanges(
+        transaction,
+        value.embeds,
+      );
+      const embeds = embedsMapped
+        ? value.embeds.map((embed) => ({
+            ...embed,
+            start: transaction.changes.mapPos(embed.start, 1),
+            end: transaction.changes.mapPos(embed.end, -1),
+          }))
+        : scanHighlightEmbeds(state.doc.toString());
+      const candidates = scanBlockSyntaxCandidates(state);
+      const blocks = { identity, embeds, candidates };
+      if (
+        !contextChanged &&
+        embedsMapped &&
+        value.identity === identity &&
+        !changesOverlapIntervals(transaction, value.candidates) &&
+        candidatesMatchMapped(
+          value.candidates,
+          candidates,
+          transaction.changes,
+        ) &&
+        activeBlockKey(state, candidates) === value.activeKey
+      ) {
+        const ranges = value.ranges.map((range) =>
+          range.value.range(
+            transaction.changes.mapPos(range.from, 1),
+            transaction.changes.mapPos(range.to, -1),
+          ),
+        );
+        return {
+          ...blocks,
+          decorations: value.decorations.map(transaction.changes),
+          ranges,
+          activeKey: value.activeKey,
+        };
+      }
+      return { ...blocks, ...decorateBlocks(state, blocks) };
     }
-    const parseChanged =
-      transaction.docChanged || syntaxTree(state) !== syntaxTree(startState);
-    const blocks = parseChanged ? blockCandidates(state) : value;
+    const parseChanged = syntaxTree(state) !== syntaxTree(startState);
+    const blocks = parseChanged
+      ? {
+          identity: value.identity,
+          embeds: value.embeds,
+          candidates: scanBlockSyntaxCandidates(state),
+        }
+      : value;
     if (
       parseChanged ||
       (contextChanged &&

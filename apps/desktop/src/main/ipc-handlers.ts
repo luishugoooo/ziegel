@@ -1092,6 +1092,9 @@ export function createAppHandlers({
         return lsp.openDocument(path, text, version);
       },
       lspChange(path, text, version) {
+        if (projects.isBibliographyStale()) {
+          void projects.deriveBibliography(undefined, true).catch(() => {});
+        }
         return lsp.changeDocument(path, text, version);
       },
       async lspSave(path, text) {

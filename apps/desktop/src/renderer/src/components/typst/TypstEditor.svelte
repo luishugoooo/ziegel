@@ -143,53 +143,11 @@
     let opened = false;
     const collabCompartment = new Compartment();
     let pending: Promise<boolean> = Promise.resolve(false);
+    let lspChangeTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLspChange: { target: string; doc: EditorState['doc'] | string } | undefined;
     let scrollTimer: ReturnType<typeof setTimeout> | undefined;
     let wordCountTimer: ReturnType<typeof setTimeout> | undefined;
     let formatting: Promise<void> | undefined;
-    const updateDocSnapshot = (state: EditorState) => {
-      const text = state.doc.toString();
-      const analysis = analyzeTypstFile(path, text);
-      liveDoc = text;
-      liveTypstAnalysis.set(`${projectKey}:${path}`, instanceId, analysis);
-      workbench.typst.setLiveDependencies(path, instanceId, [
-        ...new Set([...analysis.includes, ...analysis.imports]),
-      ]);
-      liveTypstVersion += 1;
-    };
-    const controller = documentSave(
-      async (content) => {
-        await workbench.layout.fileMutation(instanceId);
-        const target = workbench.layout.currentFilePath(instanceId);
-        if (!target || !isCurrentProject())
-          throw new Error('The project has closed.');
-        await api.write(target, content);
-        if (await pending && isCurrentProject()) await api.lspSave(target, content).catch(console.error);
-      },
-      (status) => {
-        if (active) onDirtyChange?.(status !== 'saved');
-      },
-      () => {
-        if (active)
-          onNotify?.('Could not save the Typst file.', 'error');
-      },
-    );
-    async function flushCurrent() {
-      if (collaboration.mirror) {
-        const saved = await collaboration.mirror.flush();
-        if (!saved) return false;
-        if (await pending && isCurrentProject()) {
-          await api.lspSave(path, view.state.doc.toString()).catch(console.error);
-        }
-        return true;
-      }
-      let doc = view.state.doc;
-      while (await controller.flush()) {
-        if (!active || !isCurrentProject()) return false;
-        if (doc === view.state.doc) return true;
-        doc = view.state.doc;
-      }
-      return false;
-    }
 
     function queue(update: () => Promise<void>) {
       pending = pending.then(async () => {
@@ -198,9 +156,6 @@
         return true;
       }).catch((error) => { console.error(error); return false; });
     }
-
-    let lspChangeTimer: ReturnType<typeof setTimeout> | undefined;
-    let pendingLspChange: { target: string; doc: EditorState['doc'] | string } | undefined;
 
     function flushDocumentChange() {
       if (lspChangeTimer !== undefined) {
@@ -227,6 +182,51 @@
     function awaitSynced() {
       flushDocumentChange();
       return pending;
+    }
+
+    const updateDocSnapshot = (state: EditorState) => {
+      const text = state.doc.toString();
+      const analysis = analyzeTypstFile(path, text);
+      liveDoc = text;
+      liveTypstAnalysis.set(`${projectKey}:${path}`, instanceId, analysis);
+      workbench.typst.setLiveDependencies(path, instanceId, [
+        ...new Set([...analysis.includes, ...analysis.imports]),
+      ]);
+      liveTypstVersion += 1;
+    };
+    const controller = documentSave(
+      async (content) => {
+        await workbench.layout.fileMutation(instanceId);
+        const target = workbench.layout.currentFilePath(instanceId);
+        if (!target || !isCurrentProject())
+          throw new Error('The project has closed.');
+        await api.write(target, content);
+        if (await awaitSynced() && isCurrentProject()) await api.lspSave(target, content).catch(console.error);
+      },
+      (status) => {
+        if (active) onDirtyChange?.(status !== 'saved');
+      },
+      () => {
+        if (active)
+          onNotify?.('Could not save the Typst file.', 'error');
+      },
+    );
+    async function flushCurrent() {
+      if (collaboration.mirror) {
+        const saved = await collaboration.mirror.flush();
+        if (!saved) return false;
+        if (await awaitSynced() && isCurrentProject()) {
+          await api.lspSave(path, view.state.doc.toString()).catch(console.error);
+        }
+        return true;
+      }
+      let doc = view.state.doc;
+      while (await controller.flush()) {
+        if (!active || !isCurrentProject()) return false;
+        if (doc === view.state.doc) return true;
+        doc = view.state.doc;
+      }
+      return false;
     }
 
     function formatBuffer(save: boolean) {

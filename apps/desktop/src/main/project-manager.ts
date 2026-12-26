@@ -2909,6 +2909,11 @@ export class ProjectManager {
 
   listNotes = this.notes.listNotes.bind(this.notes);
 
+  isBibliographyStale(): boolean {
+    if (!this.active) return false;
+    return this.typst.cachedBibliography(this.active) === undefined;
+  }
+
   async deriveBibliography(
     expectedProjectId?: string,
     ifStale = false,

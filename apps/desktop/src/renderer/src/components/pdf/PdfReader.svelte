@@ -451,6 +451,16 @@
     thumbnailUrls.clear();
     thumbnailQueue.length = 0;
     thumbnailQueued.clear();
+    return () => {
+      thumbnailGeneration++;
+      thumbnailQueue.length = 0;
+      thumbnailQueued.clear();
+      if (thumbnailCanvas) {
+        thumbnailCanvas.width = 0;
+        thumbnailCanvas.height = 0;
+        thumbnailCanvas = undefined;
+      }
+    };
   });
 
   function pumpThumbnails() {
@@ -503,9 +513,11 @@
       } catch {
         // Ignore cancelled or unreadable thumbnail pages.
       } finally {
-        if (ownedPage && !pages.has(next)) ownedPage.cleanup();
+        if (ownedPage && !pages.has(next) && !pageRequests.has(next)) {
+          ownedPage.cleanup();
+        }
         thumbnailBusy = false;
-        if (thumbnailGeneration === generation && thumbnailQueue.length > 0) {
+        if (pdf && thumbnailQueue.length > 0) {
           requestAnimationFrame(pumpThumbnails);
         }
       }
@@ -1022,22 +1034,46 @@
     });
   }
 
+  let pendingSavedPosition: Record<string, unknown> | undefined;
+
   function savePosition() {
     if (savePositionTimer !== undefined) {
       clearTimeout(savePositionTimer);
       savePositionTimer = undefined;
     }
+    pendingSavedPosition = undefined;
     const position = readingPosition(readingLine);
     if (position) saveViewState(positionKey, { ...position, zoom, fitPage });
   }
 
   function scheduleSavePosition() {
+    const position = readingPosition(readingLine);
+    if (position) pendingSavedPosition = { ...position, zoom, fitPage };
     if (savePositionTimer !== undefined) clearTimeout(savePositionTimer);
     savePositionTimer = setTimeout(() => {
       savePositionTimer = undefined;
-      savePosition();
+      if (pendingSavedPosition) {
+        const snapshot = pendingSavedPosition;
+        pendingSavedPosition = undefined;
+        saveViewState(positionKey, snapshot);
+      } else {
+        savePosition();
+      }
     }, 150);
   }
+
+  $effect(() => {
+    return () => {
+      if (savePositionTimer !== undefined) {
+        clearTimeout(savePositionTimer);
+        savePositionTimer = undefined;
+      }
+      if (pendingSavedPosition) {
+        saveViewState(positionKey, pendingSavedPosition);
+        pendingSavedPosition = undefined;
+      }
+    };
+  });
 
   function handleScroll() {
     closePeek();
@@ -1111,7 +1147,17 @@
     return () => observer.disconnect();
   });
 
+  let pinchRaf: number | undefined;
+  let pendingPinchZoom: number | undefined;
+  let pendingPinchAnchor: ZoomAnchor | undefined;
+
   function clearPinch() {
+    if (pinchRaf !== undefined) {
+      cancelAnimationFrame(pinchRaf);
+      pinchRaf = undefined;
+    }
+    pendingPinchZoom = undefined;
+    pendingPinchAnchor = undefined;
     clearTimeout(deferredRenderTimer);
     deferredRenderTimer = undefined;
     deferredRenderPercent = null;
@@ -1131,9 +1177,6 @@
     const container = scroll;
     if (!container) return;
     const scrollWheel = createWheelScroll(container);
-    let pinchRaf: number | undefined;
-    let pendingPinchZoom: number | undefined;
-    let pendingPinchAnchor: ZoomAnchor | undefined;
     function flushPinchZoom() {
       pinchRaf = undefined;
       if (pendingPinchZoom === undefined) return;

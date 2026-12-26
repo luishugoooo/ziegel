@@ -412,6 +412,7 @@ const nearObservers = new Map<
     Element | null,
     {
       observer: IntersectionObserver;
+      resizeObserver?: ResizeObserver;
       callbacks: Map<Element, (visible: boolean) => void>;
     }
   >
@@ -431,6 +432,7 @@ export function observeNear(
   let group = byRoot.get(root);
   if (!group) {
     const callbacks = new Map<Element, (visible: boolean) => void>();
+    let skippedWhileHidden = false;
     const observer = new IntersectionObserver(
       (entries) => {
         // Keep rendered canvases & text layers alive when an inactive tab panel is hidden.
@@ -438,18 +440,34 @@ export function observeNear(
           root instanceof HTMLElement &&
           root.clientWidth === 0 &&
           root.clientHeight === 0
-        )
+        ) {
+          skippedWhileHidden = true;
           return;
+        }
         for (const entry of entries)
           callbacks.get(entry.target)?.(entry.isIntersecting);
       },
       { root, rootMargin },
     );
-    group = { observer, callbacks };
+    let resizeObserver: ResizeObserver | undefined;
+    if (root instanceof HTMLElement && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        if (!skippedWhileHidden) return;
+        if (root.clientWidth === 0 && root.clientHeight === 0) return;
+        skippedWhileHidden = false;
+        // Re-observe tracked nodes so pages scrolled/resized off-screen while hidden reconcile cleanly.
+        for (const target of callbacks.keys()) {
+          observer.unobserve(target);
+          observer.observe(target);
+        }
+      });
+      resizeObserver.observe(root);
+    }
+    group = { observer, resizeObserver, callbacks };
     byRoot.set(root, group);
   }
 
-  const { observer, callbacks } = group;
+  const { observer, resizeObserver, callbacks } = group;
   callbacks.set(node, callback);
   observer.observe(node);
   return () => {
@@ -457,6 +475,7 @@ export function observeNear(
     callbacks.delete(node);
     if (callbacks.size) return;
     observer.disconnect();
+    resizeObserver?.disconnect();
     byRoot.delete(root);
   };
 }

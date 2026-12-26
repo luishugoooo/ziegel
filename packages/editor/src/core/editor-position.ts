@@ -72,6 +72,14 @@ export function trackEditorPosition(
     }, 250);
   }
 
+  function onScroll() {
+    if (!pending && scroll.clientHeight) {
+      top = scroll.scrollTop;
+      left = scroll.scrollLeft;
+    }
+    save();
+  }
+
   if (pending) {
     observer = new ResizeObserver(() => {
       if (!scroll.clientHeight) return;
@@ -82,7 +90,7 @@ export function trackEditorPosition(
     });
     observer.observe(scroll);
   }
-  scroll.addEventListener('scroll', save, { passive: true });
+  scroll.addEventListener('scroll', onScroll, { passive: true });
 
   return {
     save,
@@ -90,7 +98,7 @@ export function trackEditorPosition(
       destroyed = true;
       flush();
       observer?.disconnect();
-      scroll.removeEventListener('scroll', save);
+      scroll.removeEventListener('scroll', onScroll);
     },
   };
 }

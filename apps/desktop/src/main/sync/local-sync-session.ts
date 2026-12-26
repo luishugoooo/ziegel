@@ -393,7 +393,10 @@ export class LocalSyncSession {
     if (
       this.managerData &&
       update.changedSourceIds?.size === 0 &&
-      update.data.sources.length === this.managerData.sources.length
+      update.data.sources.length === this.managerData.sources.length &&
+      update.data.sources.every(
+        (source, index) => source.id === this.managerData?.sources[index]?.id,
+      )
     ) {
       const { sources: _sources, ...rest } = update.data;
       this.managerData = {

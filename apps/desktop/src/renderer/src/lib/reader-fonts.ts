@@ -68,7 +68,7 @@ function collectFromRuleList(
 
 const fontFaceCache = new WeakMap<
   Pick<Document, 'styleSheets' | 'baseURI'>,
-  { count: number; css: string }
+  { sheets: StyleSheetLike[]; ruleCounts: number[]; css: string }
 >();
 
 /**
@@ -80,21 +80,53 @@ export function collectReaderFontFaceCss(
 ): string {
   const sheets = doc.styleSheets as unknown as ArrayLike<StyleSheetLike>;
   const cached = fontFaceCache.get(doc);
-  if (cached && cached.count === sheets.length) return cached.css;
+  if (cached && cached.sheets.length === sheets.length) {
+    let matches = true;
+    for (let i = 0; i < sheets.length; i++) {
+      const sheet = sheets[i];
+      if (sheet !== cached.sheets[i]) {
+        matches = false;
+        break;
+      }
+      let ruleCount = -1;
+      try {
+        ruleCount = sheet?.cssRules?.length ?? 0;
+      } catch {
+        ruleCount = -1;
+      }
+      if (ruleCount !== cached.ruleCounts[i]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) return cached.css;
+  }
   const out: string[] = [];
+  const sheetRefs: StyleSheetLike[] = [];
+  const ruleCounts: number[] = [];
+  let hadError = false;
   for (let i = 0; i < sheets.length; i++) {
     const sheet = sheets[i];
-    if (!sheet) continue;
+    sheetRefs.push(sheet);
+    if (!sheet) {
+      ruleCounts.push(0);
+      continue;
+    }
     let rules: ArrayLike<RuleLike> | undefined;
     try {
       rules = sheet.cssRules;
     } catch {
+      hadError = true;
+      ruleCounts.push(-1);
       continue;
     }
+    ruleCounts.push(rules?.length ?? 0);
     if (!rules) continue;
     collectFromRuleList(rules, sheet.href || doc.baseURI, out);
   }
   const css = out.join('\n');
-  fontFaceCache.set(doc, { count: sheets.length, css });
+  if (css || !hadError) {
+    fontFaceCache.set(doc, { sheets: sheetRefs, ruleCounts, css });
+  }
   return css;
 }
