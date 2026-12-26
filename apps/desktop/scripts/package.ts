@@ -112,20 +112,20 @@ if (import.meta.main) {
   if (adHoc) {
     console.info('Using macOS ad-hoc code signing (mac.identity="-").');
   }
-  await $`bun run generate:icons`.cwd(desktopDir);
-  await $`bun run build`.cwd(desktopDir);
   if (install) {
     process.exitCode = await Bun.spawn(
       [process.execPath, 'scripts/package-install.ts', ...builderArgs],
       {
         cwd: desktopDir,
-        env,
+        env: { ...env, NO_UPDATE_NOTIFIER: '1' },
         stdin: 'inherit',
         stdout: 'inherit',
         stderr: 'inherit',
       },
     ).exited;
   } else {
+    await $`bun run generate:icons`.cwd(desktopDir);
+    await $`bun run build`.cwd(desktopDir);
     await $`bun run electron-builder ${builderArgs}`.cwd(desktopDir).env(env);
   }
 }

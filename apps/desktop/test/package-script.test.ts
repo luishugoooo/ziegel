@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { Arch, archFromString, Platform } from 'electron-builder';
+import {
+  Arch,
+  archFromString,
+  type CliOptions,
+  Platform,
+} from 'electron-builder';
 import {
   configureBuildCommand,
   createYargs,
@@ -46,43 +51,58 @@ test('handles --install locally and preserves builder arguments', () => {
   expect(result.builderArgs).not.toContain('--install');
 });
 
-test('--install pins the default package formats to the host architecture', () => {
+test('--install builds only what the host installer consumes', () => {
   const { builderArgs } = resolvePackageInvocation(['--install']);
   const args = configureBuildCommand(createYargs()).parseSync(builderArgs);
-  const options = resolveInstallOptions(args);
+  const options = resolveInstallOptions(args as CliOptions);
   const host = Platform.current();
   const nativeArch = archFromString(process.arch);
   expect(options.publish).toBe('never');
   expect(options.targets?.size).toBe(1);
   const targets = options.targets?.get(host);
   expect(targets?.size).toBe(1);
-  expect(targets?.get(nativeArch)?.length).toBeGreaterThan(0);
+  expect(targets?.get(nativeArch)).toHaveLength(1);
 });
 
-test('--install filters multi-architecture builds on each platform', () => {
-  for (const [platform, flag, formats] of [
-    [Platform.MAC, 'mac', ['dmg', 'zip']],
-    [Platform.LINUX, 'linux', ['AppImage', 'deb']],
-    [Platform.WINDOWS, 'win', ['nsis']],
-  ] as const) {
+test('--install skips release formats and non-native architectures', () => {
+  for (const [platform, args, format] of [
+    [Platform.MAC, { mac: ['zip', 'dmg'] }, 'dir'],
+    [Platform.LINUX, { linux: ['AppImage', 'deb'] }, 'deb'],
+    [Platform.WINDOWS, { win: ['nsis', 'zip'] }, 'nsis'],
+  ] satisfies [Platform, CliOptions, string][]) {
     const options = resolveInstallOptions(
-      { [flag]: [], arm64: true, x64: true },
+      { ...args, arm64: true, x64: true },
       platform,
       Arch.x64,
     );
-    expect(options.targets).toEqual(
-      platform.createTarget([...formats], Arch.x64),
-    );
+    expect(options.targets).toEqual(platform.createTarget(format, Arch.x64));
   }
 });
 
-test('--install keeps only explicitly requested native packages', () => {
+test('--install builds the native macOS app without archives', () => {
   const options = resolveInstallOptions(
     { mac: ['zip:x64', 'dmg:arm64'], linux: ['deb'] },
     Platform.MAC,
     Arch.arm64,
   );
-  expect(options.targets).toEqual(Platform.MAC.createTarget('dmg', Arch.arm64));
+  expect(options.targets).toEqual(Platform.MAC.createTarget('dir', Arch.arm64));
+});
+
+test('--install uses fast installer settings and respects overrides', () => {
+  expect(resolveInstallOptions({ linux: [] }, Platform.LINUX).config).toEqual({
+    deb: { compression: 'gz' },
+  });
+  expect(resolveInstallOptions({ win: [] }, Platform.WINDOWS).config).toEqual({
+    compression: 'store',
+    nsis: { differentialPackage: false },
+  });
+  const config = { compression: 'normal', nsis: { oneClick: true } } as const;
+  expect(
+    resolveInstallOptions({ win: [], config }, Platform.WINDOWS).config,
+  ).toEqual({
+    compression: 'normal',
+    nsis: { oneClick: true, differentialPackage: false },
+  });
 });
 
 test('--install rejects foreign-only and universal builds', () => {

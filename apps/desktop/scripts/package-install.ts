@@ -7,6 +7,7 @@ import {
   archFromString,
   build,
   type CliOptions,
+  DIR_TARGET,
   LinuxPackager,
   MacPackager,
   type Packager,
@@ -21,6 +22,7 @@ import {
   normalizeOptions,
 } from 'electron-builder/out/builder';
 import { wrap } from 'electron-builder/out/cli/cli-util';
+import { generateIcons } from './generate-icons';
 
 const packagers = {
   darwin: MacPackager,
@@ -40,25 +42,30 @@ export function resolveInstallOptions(
   if (!targets) {
     throw new Error(`--install requires packaging for ${host.name}.`);
   }
-  const requested = targets.get(nativeArch);
-  if (targets.size > 0 && !requested) {
+  if (targets.size > 0 && !targets.has(nativeArch)) {
     throw new Error(`--install requires packaging for ${Arch[nativeArch]}.`);
   }
 
-  // Empty target lists let electron-builder add every architecture from the
-  // release config, even when the CLI specifies a single architecture.
-  const defaults = {
-    darwin: ['dmg', 'zip'],
-    linux: ['AppImage', 'deb'],
-    win32: ['nsis'],
+  // Only produce the artifact consumed by the local installer. An empty
+  // target list would re-enable the multi-architecture release config.
+  const target = {
+    darwin: DIR_TARGET,
+    linux: 'deb',
+    win32: 'nsis',
   }[host.nodeName as InstallPlatform];
-  return {
-    ...options,
-    targets: host.createTarget(
-      requested?.length ? requested : defaults,
-      nativeArch,
-    ),
-  };
+  let { config } = options;
+  if (typeof config !== 'string') {
+    if (host === Platform.LINUX) {
+      config = { ...config, deb: { compression: 'gz', ...config?.deb } };
+    } else if (host === Platform.WINDOWS) {
+      config = {
+        compression: 'store',
+        ...config,
+        nsis: { differentialPackage: false, ...config?.nsis },
+      };
+    }
+  }
+  return { ...options, config, targets: host.createTarget(target, nativeArch) };
 }
 
 export function getInstallerPath(
@@ -89,7 +96,7 @@ export function getInstallerPath(
   }
 }
 
-async function runInstaller(command: [string, ...string[]]): Promise<void> {
+async function runCommand(command: [string, ...string[]]): Promise<void> {
   const exitCode = await Bun.spawn(command, {
     stdin: 'inherit',
     stdout: 'inherit',
@@ -109,7 +116,7 @@ async function installMacApp(bundle: string): Promise<void> {
   let keepBackup = false;
 
   try {
-    await runInstaller(['/usr/bin/ditto', bundle, replacement]);
+    await runCommand(['/usr/bin/ditto', bundle, replacement]);
     const backedUp = await rename(destination, backup).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
@@ -139,6 +146,45 @@ async function installMacApp(bundle: string): Promise<void> {
   }
 }
 
+async function buildForInstall(options: BuildOptions): Promise<void> {
+  if (options.prepackaged) {
+    await build(options);
+    return;
+  }
+
+  const ready = Promise.all([
+    runCommand([process.execPath, 'run', 'build']),
+    generateIcons(join(import.meta.dir, '../build'), process.platform),
+  ]);
+  const { config } = options;
+  if (
+    typeof config === 'string' ||
+    config?.extends ||
+    config?.beforePack ||
+    config?.afterExtract
+  ) {
+    // Keep custom hooks intact and give them a complete build.
+    await ready;
+    await build(options);
+    return;
+  }
+
+  // Vite can run while the sidecars are staged and Electron is extracted.
+  // Electron Builder reads the app files immediately after this hook.
+  await Promise.all([
+    ready,
+    build({
+      ...options,
+      config: {
+        ...config,
+        afterExtract: async () => {
+          await ready;
+        },
+      },
+    }),
+  ]);
+}
+
 async function packageAndInstall(args: CliOptions): Promise<void> {
   const host = Platform.current();
   const platform = host.nodeName as InstallPlatform;
@@ -147,7 +193,7 @@ async function packageAndInstall(args: CliOptions): Promise<void> {
 
   const nativeArtifacts: string[] = [];
   let hostPackager: Packager | undefined;
-  await build({
+  await buildForInstall({
     ...options,
     platformPackagerFactory: (info, targetPlatform) => {
       if (targetPlatform === host) {
@@ -203,11 +249,9 @@ async function packageAndInstall(args: CliOptions): Promise<void> {
       '--allow-downgrades',
       artifact,
     ];
-    await runInstaller(
-      process.getuid?.() === 0 ? command : ['sudo', ...command],
-    );
+    await runCommand(process.getuid?.() === 0 ? command : ['sudo', ...command]);
   } else {
-    await runInstaller([artifact, '/S']);
+    await runCommand([artifact, '/S']);
   }
   console.info('Ziegel installed.');
 }

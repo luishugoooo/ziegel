@@ -105,30 +105,41 @@ function icnsHeader(type: string, size: number): Buffer {
 }
 
 function getImage(images: Map<number, Buffer>, size: number): Buffer {
-  const image = images.get(size);
-  if (!image) throw new Error(`Missing ${size}px icon`);
+  let image = images.get(size);
+  if (!image) {
+    image = encodePng(size, rasterize(size));
+    images.set(size, image);
+  }
   return image;
 }
 
-export async function generateIcons(directory: string): Promise<void> {
+export async function generateIcons(
+  directory: string,
+  platform?: NodeJS.Platform,
+): Promise<void> {
   await mkdir(directory, { recursive: true });
-  const sizes = new Set([...icoSizes, ...icnsEntries.map(([, size]) => size)]);
-  const images = new Map(
-    [...sizes].map((size) => [size, encodePng(size, rasterize(size))]),
-  );
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  const images = new Map<number, Buffer>();
+  const writes = [];
+  if (!platform || platform === 'darwin') {
+    writes.push(Bun.write(join(directory, 'icon.icns'), encodeIcns(images)));
+  }
+  if (!platform || platform === 'win32') {
+    writes.push(Bun.write(join(directory, 'icon.ico'), encodeIco(images)));
+  }
+  if (!platform || platform === 'linux') {
+    writes.push(Bun.write(join(directory, 'icon.png'), getImage(images, 1024)));
+  }
+  if (!platform) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <rect width="1024" height="1024" rx="225.28" fill="#a74430"/>
   <g transform="scale(16)" fill="#fbf9f5">
 ${markSvgPaths.map((path) => `    ${path}`).join('\n')}
   </g>
 </svg>
 `;
-  await Promise.all([
-    Bun.write(join(directory, 'icon.svg'), svg),
-    Bun.write(join(directory, 'icon.png'), getImage(images, 1024)),
-    Bun.write(join(directory, 'icon.ico'), encodeIco(images)),
-    Bun.write(join(directory, 'icon.icns'), encodeIcns(images)),
-  ]);
+    writes.push(Bun.write(join(directory, 'icon.svg'), svg));
+  }
+  await Promise.all(writes);
 }
 
 if (import.meta.main) await generateIcons(join(import.meta.dir, '../build'));

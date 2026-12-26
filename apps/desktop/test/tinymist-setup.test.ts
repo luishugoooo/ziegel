@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateIcons } from '../scripts/generate-icons';
@@ -87,6 +87,24 @@ function expectPng(buffer: Buffer, size: number) {
   expect(buffer[24]).toBe(8);
   expect(buffer[25]).toBe(6);
 }
+
+test('local packaging generates only the host icon', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'ziegel-local-icons-'));
+  try {
+    for (const [platform, file] of [
+      ['darwin', 'icon.icns'],
+      ['linux', 'icon.png'],
+      ['win32', 'icon.ico'],
+    ] as const) {
+      const output = join(directory, platform);
+      await generateIcons(output, platform);
+      expect(await readdir(output)).toEqual([file]);
+      expect(Bun.file(join(output, file)).size).toBeGreaterThan(0);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('generates a 1024px PNG and correctly sized PNG entries in ICO and ICNS', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'ziegel-icons-test-'));
