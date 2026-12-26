@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Cloud, Info, Plug, SlidersHorizontal, X } from 'lucide-svelte';
+  import { Cloud, Info, Plug, SlidersHorizontal } from 'lucide-svelte';
   import { untrack } from 'svelte';
   import type {
     AppInfo,
@@ -11,7 +11,8 @@
     ToolchainProgressEvent,
   } from '../../../../shared/ipc';
   import { needsNoscoInstall as isNoscoInstallNeeded } from '../../../../shared/setup';
-  import { formatLanguageLabel } from '@ziegel/editor/writing';
+  import { languageNames, PROOFREADER_LANGUAGES } from '../../../../shared/proofreading';
+  import DictionaryDialog from '../writing/DictionaryDialog.svelte';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import {
     type NoteFont,
@@ -125,16 +126,15 @@
   let embeddingsProgress = $state<ToolchainProgressEvent | null>(null);
   let embeddingsError = $state('');
   let copyingToken = $state(false);
-  let languageToAdd = $state('');
+  let dictionaryOpen = $state(false);
   let spellcheckBusy = $state(false);
-  let addableLanguageOptions = $derived(
-    spellcheck.availableLanguages
-      .filter((code) => !spellcheck.languages.includes(code))
-      .map((code) => ({
-        value: code,
-        label: formatLanguageLabel(code),
-      })),
-  );
+  let languageOptions = $derived([
+    ...(spellcheck.languages.length > 1
+      ? [{ value: 'custom', label: `Automatic (${spellcheck.languages.join(', ')})` }]
+      : []),
+    { value: 'auto', label: 'Automatic' },
+    ...PROOFREADER_LANGUAGES.map(value => ({ value, label: languageNames[value] })),
+  ]);
   let needsNoscoInstall = $derived(isNoscoInstallNeeded(availability));
   let activeTabLabel = $derived(
     tabs.find((tab) => tab.id === activeTab)?.label ?? 'Settings',
@@ -249,22 +249,6 @@
     } finally {
       spellcheckBusy = false;
     }
-  }
-
-  function addSpellcheckLanguage(code: string) {
-    if (!code || spellcheck.languages.includes(code)) return;
-    languageToAdd = '';
-    void updateSpellcheck(() =>
-      spellcheck.setLanguages([...spellcheck.languages, code]),
-    );
-  }
-
-  function removeSpellcheckLanguage(code: string) {
-    void updateSpellcheck(() =>
-      spellcheck.setLanguages(
-        spellcheck.languages.filter((entry) => entry !== code),
-      ),
-    );
   }
 
   async function copyConnectorToken() {
@@ -539,66 +523,40 @@
                   }
                 />
                 <div class="flex items-center justify-between gap-4">
-                  <span>Languages</span>
-                  {#if addableLanguageOptions.length > 0}
-                    <Select
-                      label="Add language…"
-                      class="w-44"
-                      disabled={spellcheckBusy}
-                      bind:value={languageToAdd}
-                      options={addableLanguageOptions}
-                      onValueChange={addSpellcheckLanguage}
-                    />
-                  {:else}
-                    <span class="text-xs text-muted-foreground">
-                      {spellcheck.activeLanguages.join(', ') || 'Default'}
-                    </span>
-                  {/if}
+                  <span>Default language</span>
+                  <Select
+                    label="Default language"
+                    class="w-40"
+                    disabled={spellcheckBusy}
+                    value={spellcheck.languages.length > 1 ? 'custom' : spellcheck.languages[0] ?? 'auto'}
+                    options={languageOptions}
+                    onValueChange={(value) => {
+                      if (value !== 'custom') void updateSpellcheck(() =>
+                        spellcheck.setLanguages(value === 'auto' ? [] : [value]));
+                    }}
+                  />
                 </div>
-                {#if spellcheck.languages.length > 0}
-                  <div class="flex flex-wrap gap-1.5">
-                    {#each spellcheck.languages as code (code)}
-                      <span class="inline-flex h-6 items-center gap-1 rounded-sm border bg-muted/60 px-2 text-xs text-foreground">
-                        <span>{formatLanguageLabel(code)}</span>
-                        <button
-                          type="button"
-                          class="grid size-4 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                          aria-label={`Remove ${code}`}
-                          disabled={spellcheckBusy}
-                          onclick={() => removeSpellcheckLanguage(code)}
-                        >
-                          <X size={11} strokeWidth={1.75} />
-                        </button>
-                      </span>
-                    {/each}
+                {#if spellcheck.languages.length !== 1 || !spellcheck.languages[0].startsWith('en-')}
+                  <div class="flex items-center justify-between gap-4">
+                    <span>Preferred English</span>
+                    <Select
+                      label="Preferred English"
+                      class="w-40"
+                      disabled={spellcheckBusy}
+                      value={spellcheck.state.english}
+                      options={[{ value: 'en-GB', label: 'British' }, { value: 'en-US', label: 'American' }]}
+                      onValueChange={(value) => void updateSpellcheck(() =>
+                        spellcheck.update({ kind: 'english', value: value === 'en-GB' ? 'en-GB' : 'en-US' }))}
+                    />
                   </div>
                 {/if}
               {/if}
-              {#if spellcheck.enabled && spellcheck.words.length > 0}
-                <details class="text-xs text-muted-foreground">
-                  <summary class="w-fit cursor-pointer rounded-sm">
-                    Dictionary
-                    <span class="ml-1 text-2xs tabular-nums">
-                      ({spellcheck.words.length})
-                    </span>
-                  </summary>
-                  <div class="mt-2 flex flex-wrap gap-1 pl-3">
-                    {#each spellcheck.words as word (word)}
-                      <span class="inline-flex h-5 items-center gap-1 rounded-sm border bg-muted/50 px-1.5 text-2xs text-foreground">
-                        <span>{word}</span>
-                        <button
-                          type="button"
-                          class="grid size-3.5 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                          aria-label={`Remove ${word} from dictionary`}
-                          disabled={spellcheckBusy}
-                          onclick={() => void updateSpellcheck(() => spellcheck.removeWord(word))}
-                        >
-                          <X size={10} strokeWidth={1.75} />
-                        </button>
-                      </span>
-                    {/each}
-                  </div>
-                </details>
+              <div class="flex items-center justify-between gap-4">
+                <span>Personal dictionary</span>
+                <Button variant="outline" onclick={() => { dictionaryOpen = true; }}>Manage…</Button>
+              </div>
+              {#if dictionaryOpen}
+                <DictionaryDialog bind:open={dictionaryOpen} projectId={workbench.project.snapshot?.project.meta.id} personal />
               {/if}
             </section>
 

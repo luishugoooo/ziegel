@@ -1,5 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
-import type { ProofreadDiagnostic } from '../shared/ipc';
+import type { ProofreadDiagnostic, ProofreadResult } from '../shared/ipc';
 import {
   type ProofreaderBundle,
   type ProofreaderBundleOptions,
@@ -18,7 +18,7 @@ export interface ProofreaderCheckInput {
 }
 
 export interface ProofreaderRunner {
-  check(input: ProofreaderCheckInput): Promise<ProofreadDiagnostic[]>;
+  check(input: ProofreaderCheckInput): Promise<ProofreadResult>;
   closeDocument(docId: string): Promise<void>;
   dispose(): void;
 }
@@ -33,6 +33,7 @@ interface WireResponse {
   id?: number;
   ok?: boolean;
   error?: string;
+  language?: string;
   diagnostics?: ProofreadDiagnostic[];
 }
 
@@ -215,8 +216,8 @@ export class ProofreaderClient implements ProofreaderRunner {
     });
   }
 
-  async check(input: ProofreaderCheckInput): Promise<ProofreadDiagnostic[]> {
-    if (!input.spans.length) return [];
+  async check(input: ProofreaderCheckInput): Promise<ProofreadResult> {
+    if (!input.spans.length) return { diagnostics: [] };
     const response = await this.send({
       op: 'check',
       docId: input.docId,
@@ -228,7 +229,12 @@ export class ProofreaderClient implements ProofreaderRunner {
       style: input.style,
       vocabulary: input.vocabulary,
     });
-    return Array.isArray(response.diagnostics) ? response.diagnostics : [];
+    return {
+      language: response.language,
+      diagnostics: Array.isArray(response.diagnostics)
+        ? response.diagnostics
+        : [],
+    };
   }
 
   async closeDocument(docId: string): Promise<void> {

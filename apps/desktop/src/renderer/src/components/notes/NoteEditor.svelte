@@ -18,6 +18,7 @@
     setWritingContext,
     writingExtensions,
   } from '@ziegel/editor/writing';
+  import ProofreadingMenu from '../writing/ProofreadingMenu.svelte';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { isReadOnly } from '../../lib/stores/sync.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
@@ -531,13 +532,17 @@
     buildAcademicAllowlist(citationSources ?? sources),
   );
 
+  let proofScope = $derived({
+    projectId: workbench.project.snapshot?.project.meta.id ?? '',
+    path: notePath,
+  });
+
   $effect(() => {
     const view = editor;
     if (!view) return;
-    const docId = `note:${workbench.project.projectKey ?? ''}:${notePath}`;
     view.dispatch({
       effects: setWritingContext.of(
-        spellcheck.writingContext('markdown', docId, academicWords, (message) =>
+        spellcheck.writingContext('markdown', proofScope, academicWords, (message) =>
           onNotify?.(message, 'error'),
         ),
       ),
@@ -778,6 +783,7 @@
               : ''
           : ''}</span
       >
+      {#if ready}<ProofreadingMenu scope={proofScope} />{/if}
       {#if workbench.syncRemoteProjectId && onOpenHistory}
         <button
           type="button"

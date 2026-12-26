@@ -28,6 +28,7 @@ import {
   resolveSpellcheckLanguage,
   SpellcheckService,
 } from '../src/main/spellcheck-service';
+import { documentProofreading } from '../src/shared/proofreading';
 import { makeSource } from './helpers/fixtures';
 
 const tempDirs: string[] = [];
@@ -423,10 +424,10 @@ describe('proofreader end-to-end integration (Rust sidecar)', () => {
       const initial = await service.initialize();
       expect(initial.enabled).toBe(true);
       expect(initial.styleEnabled).toBe(false);
-      expect(initial.activeLanguages).toEqual(['en-US']);
+      expect(initial.activeLanguages).toEqual(['en-US', 'de-DE', 'fr-FR']);
       expect(initial.availableLanguages).toEqual([...PROOFREADER_LANGUAGES]);
 
-      await service.addWord('dictterm');
+      await service.update({ kind: 'words', scope: {}, add: ['dictterm'] });
 
       const academicWords = buildAcademicAllowlist([
         makeSource('src-1', {
@@ -592,6 +593,122 @@ describe('SpellcheckService', () => {
     expect(resolveSpellcheckLanguage('xx')).toBeUndefined();
   });
 
+  test('reports the detected language even for a document without issues', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-detection-'));
+    tempDirs.push(dir);
+    const service = new SpellcheckService({ settings: new SettingsStore(dir) });
+    try {
+      const text = 'Das ist ein Buch und es ist gut.';
+      const result = await service.checkWithLanguage({
+        docId: 'notes/test.md',
+        text,
+        spans: [[0, text.length]],
+      });
+      expect(result.language).toBe('de-DE');
+      expect(result.diagnostics).toEqual([]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  test('keeps preferences and vocabulary scoped through restarts, moves and deletion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ziegel-proof-scopes-'));
+    tempDirs.push(dir);
+    const create = () =>
+      new SpellcheckService({
+        settings: new SettingsStore(dir),
+        defaultLocale: 'de-DE',
+      });
+    const service = create();
+    const project = { projectId: 'alpha' };
+    const note = { ...project, path: 'notes/test.md' };
+    const chapter = { ...project, path: 'typst/chapters/one.typ' };
+    const base = { ...project, projectPath: dir };
+    await Promise.all([
+      service.update({
+        kind: 'words',
+        scope: project,
+        add: ['Fichte', 'Hegel', 'hegel'],
+      }),
+      service.update({ kind: 'words', scope: project, add: ['Kant'] }),
+      service.update({
+        kind: 'words',
+        scope: note,
+        add: ['Cafe\u0301', 'Café'],
+      }),
+      service.update({ kind: 'language', document: note, value: 'off' }),
+      service.update({ kind: 'language', document: chapter, value: 'fr-FR' }),
+      service.update({ kind: 'english', value: 'en-GB' }),
+    ]);
+    service.dispose();
+    const reopened = create();
+    const state = await reopened.initialize();
+    expect(state.activeLanguages).toEqual(['de-DE', 'en-GB', 'fr-FR']);
+    expect(documentProofreading(state, note)).toMatchObject({
+      selection: 'off',
+      ignored: ['Café'],
+      words: ['Fichte', 'Hegel', 'Kant'],
+    });
+    expect(
+      documentProofreading(state, { ...note, projectId: 'beta' }),
+    ).toMatchObject({ selection: 'auto', ignored: [], words: [] });
+    expect(documentProofreading(state, chapter, 'de')).toMatchObject({
+      language: 'fr-FR',
+      ignored: [],
+      words: ['Fichte', 'Hegel', 'Kant'],
+    });
+    await reopened.onProjectMutation({
+      ...base,
+      type: 'note:moved',
+      path: note.path,
+      newPath: 'notes/renamed.md',
+      content: '',
+    });
+    await reopened.onProjectMutation({
+      ...base,
+      type: 'typst:entryMoved',
+      path: 'typst/chapters',
+      newPath: 'typst/parts',
+      kind: 'folder',
+    });
+    const moved = { ...project, path: 'typst/parts/one.typ' };
+    const renamed = { ...project, path: 'notes/renamed.md' };
+    const after = await reopened.getState();
+    expect(documentProofreading(after, note).ignored).toEqual([]);
+    expect(documentProofreading(after, renamed)).toMatchObject({
+      selection: 'off',
+      ignored: ['Café'],
+    });
+    expect(documentProofreading(after, moved, 'de').language).toBe('fr-FR');
+    const reset = await reopened.update({
+      kind: 'language',
+      document: moved,
+      value: 'auto',
+    });
+    expect(documentProofreading(reset, moved, 'en').language).toBe('en-GB');
+    expect(documentProofreading(reset, moved, 'en-US').language).toBe('en-US');
+    expect(documentProofreading(reset, moved).language).toBeUndefined();
+    await reopened.onProjectMutation({
+      ...base,
+      type: 'note:deleted',
+      path: renamed.path,
+    });
+    const edited = await reopened.update({
+      kind: 'words',
+      scope: project,
+      remove: ['Kant'],
+      add: ['Schelling'],
+    });
+    expect(edited.projects.alpha.documents).toBeUndefined();
+    expect(edited.projects.alpha.words).toEqual([
+      'Fichte',
+      'Hegel',
+      'Schelling',
+    ]);
+    expect(edited.words).toEqual([]);
+    reopened.dispose();
+  });
+
   test('persists languages, style preference, and personal dictionary without OS fallback', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ziegel-spellcheck-'));
     tempDirs.push(dir);
@@ -612,7 +729,7 @@ describe('SpellcheckService', () => {
           style: input.style,
           vocabulary: input.vocabulary,
         });
-        return [];
+        return { diagnostics: [], language: input.languages[0] };
       },
       closeDocument: async (docId) => {
         closedDocs.push(docId);
@@ -640,7 +757,7 @@ describe('SpellcheckService', () => {
     const initial = await service.initialize();
     expect(initial.enabled).toBe(true);
     expect(initial.styleEnabled).toBe(false);
-    expect(initial.activeLanguages).toEqual(['en-US']);
+    expect(initial.activeLanguages).toEqual(['en-US', 'de-DE', 'fr-FR']);
 
     const afterLangs = await service.setLanguages(['en-GB', 'fr', 'xx']);
     expect(afterLangs.languages).toEqual(['en-GB', 'fr-FR']);
@@ -668,7 +785,10 @@ describe('SpellcheckService', () => {
     });
     expect(calls.length).toBe(callsBeforeInvalidSpans);
 
-    expect((await service.addWord('Ziegel')).words).toEqual(['Ziegel']);
+    expect(
+      (await service.update({ kind: 'words', scope: {}, add: ['Ziegel'] }))
+        .words,
+    ).toEqual(['Ziegel']);
     await service.check({
       docId: 'note:1',
       text: 'Hello world.',
@@ -702,8 +822,13 @@ describe('SpellcheckService', () => {
     expect(persisted.languages).toEqual(['en-GB', 'fr-FR']);
     reloaded.dispose();
 
-    expect((await service.removeWord('Ziegel')).words).toEqual([]);
-    await expect(service.addWord('   ')).rejects.toThrow(/invalid word/i);
+    expect(
+      (await service.update({ kind: 'words', scope: {}, remove: ['Ziegel'] }))
+        .words,
+    ).toEqual([]);
+    await expect(
+      service.update({ kind: 'words', scope: {}, add: ['   '] }),
+    ).rejects.toThrow(/invalid word/i);
 
     expect((await service.setEnabled(false)).enabled).toBe(false);
     const countBeforeDisabled = calls.length;

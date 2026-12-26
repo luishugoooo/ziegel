@@ -33,6 +33,7 @@
     summarizeTypstFileWords,
     writingExtensions,
   } from '@ziegel/editor/writing';
+  import ProofreadingMenu from '../writing/ProofreadingMenu.svelte';
   import { spellcheck } from '../../lib/stores/spellcheck.svelte';
   import { workbench } from '../../lib/stores/workbench.svelte';
   import { isTypstImageAsset, typstParentFolder } from '../../lib/typst-tree';
@@ -632,15 +633,19 @@
     );
   });
 
+  let proofScope = $derived({
+    projectId: workbench.project.snapshot?.project.meta.id ?? '',
+    path: filePath,
+  });
+
   $effect(() => {
     const view = editor;
     if (!view) return;
-    const docId = `typst:${workbench.project.projectKey ?? ''}:${filePath}`;
     view.dispatch({
       effects: setWritingContext.of(
         spellcheck.writingContext(
           'typst',
-          docId,
+          proofScope,
           academicWords,
           (message) => onNotify?.(message, 'error'),
           documentGraph.language ?? null,
@@ -910,6 +915,7 @@
     {/if}
     <div class="flex shrink-0 items-center gap-3">
       {#if ready}
+        <ProofreadingMenu scope={proofScope} declaration={documentGraph.language} />
         <TypstWordCount stats={wordStats} activeFilePath={filePath} />
       {/if}
       <span>Ln {line}, Col {column}</span>

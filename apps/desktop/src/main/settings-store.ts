@@ -2,6 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppSettings } from '../shared/ipc';
+import {
+  type DocumentProofreading,
+  isLanguage,
+  type ProjectProofreading,
+} from '../shared/proofreading';
 import { atomicWrite, isMissing } from './project-files';
 
 function normalizeSpellcheckLanguages(value: unknown): string[] | undefined {
@@ -34,6 +39,32 @@ function normalizeSpellcheckWords(value: unknown): string[] | undefined {
   return unique.length ? unique : undefined;
 }
 
+function normalizeProjects(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const projects = new Map<string, ProjectProofreading>();
+  for (const [id, project] of Object.entries(raw)) {
+    if (!project || typeof project !== 'object') continue;
+    const words = normalizeSpellcheckWords(project.words);
+    const documents = new Map<string, DocumentProofreading>();
+    for (const [path, value] of Object.entries(project.documents ?? {})) {
+      if (!value || typeof value !== 'object') continue;
+      const doc = value as DocumentProofreading;
+      const language =
+        doc.language === 'off' || isLanguage(doc.language)
+          ? doc.language
+          : undefined;
+      const ignored = normalizeSpellcheckWords(doc.ignored);
+      if (language || ignored) documents.set(path, { language, ignored });
+    }
+    if (words || documents.size)
+      projects.set(id, {
+        words,
+        documents: documents.size ? Object.fromEntries(documents) : undefined,
+      });
+  }
+  return projects.size ? Object.fromEntries(projects) : undefined;
+}
+
 function parseSettings(raw: unknown): AppSettings {
   const settings = raw as Record<string, unknown> | null;
   const text = (value: unknown) =>
@@ -64,6 +95,12 @@ function parseSettings(raw: unknown): AppSettings {
     spellcheckLanguages: normalizeSpellcheckLanguages(
       settings?.spellcheckLanguages,
     ),
+    spellcheckEnglish:
+      settings?.spellcheckEnglish === 'en-GB' ||
+      settings?.spellcheckEnglish === 'en-US'
+        ? settings.spellcheckEnglish
+        : undefined,
+    spellcheckProjects: normalizeProjects(settings?.spellcheckProjects),
     spellcheckWords: normalizeSpellcheckWords(settings?.spellcheckWords),
   };
 }
@@ -131,9 +168,16 @@ export class SettingsStore {
     return token;
   }
 
-  update(changes: Partial<AppSettings>): Promise<AppSettings> {
+  update(
+    changes:
+      | Partial<AppSettings>
+      | ((current: AppSettings) => Partial<AppSettings> | undefined),
+  ): Promise<AppSettings> {
     const pending = this.queue.then(async () => {
-      const settings = parseSettings({ ...(await this.get()), ...changes });
+      const current = await this.get();
+      const patch = typeof changes === 'function' ? changes(current) : changes;
+      if (!patch) return current;
+      const settings = parseSettings({ ...current, ...patch });
       await atomicWrite(
         this.path,
         `${JSON.stringify(settings, null, 2)}\n`,

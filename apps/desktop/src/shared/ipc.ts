@@ -45,6 +45,11 @@ import type {
   ProjectMember,
   ProjectRole,
 } from '@ziegel-app/sync-protocol';
+import type {
+  English,
+  ProjectProofreading,
+  ProofreadingChange,
+} from './proofreading';
 
 export interface ProjectSnapshot {
   revision?: number;
@@ -314,6 +319,8 @@ export interface AppSettings extends NoscoSettings {
   spellcheckStyleEnabled?: boolean;
   spellcheckLanguages?: string[];
   spellcheckWords?: string[];
+  spellcheckEnglish?: English;
+  spellcheckProjects?: Record<string, ProjectProofreading>;
 }
 
 export type ProofreadKind =
@@ -335,6 +342,11 @@ export interface ProofreadDiagnostic {
   suggestions: string[];
 }
 
+export interface ProofreadResult {
+  language?: string;
+  diagnostics: ProofreadDiagnostic[];
+}
+
 export interface ProofreadRequest {
   docId: string;
   text: string;
@@ -351,6 +363,8 @@ export interface SpellcheckState {
   languages: string[];
   activeLanguages: string[];
   availableLanguages: string[];
+  english: English;
+  projects: Record<string, ProjectProofreading>;
   words: string[];
 }
 
@@ -873,9 +887,8 @@ export interface ZiegelApi {
     setEnabled(enabled: boolean): Promise<SpellcheckState>;
     setStyleEnabled(enabled: boolean): Promise<SpellcheckState>;
     setLanguages(languages: string[]): Promise<SpellcheckState>;
-    addWord(word: string): Promise<SpellcheckState>;
-    removeWord(word: string): Promise<SpellcheckState>;
-    check(request: ProofreadRequest): Promise<ProofreadDiagnostic[]>;
+    update(change: ProofreadingChange): Promise<SpellcheckState>;
+    check(request: ProofreadRequest): Promise<ProofreadResult>;
     closeDocument(docId: string): Promise<void>;
   };
   import: {

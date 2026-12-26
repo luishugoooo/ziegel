@@ -1,8 +1,17 @@
 import type {
+  AppSettings,
   ProofreadDiagnostic,
   ProofreadRequest,
+  ProofreadResult,
   SpellcheckState,
 } from '../shared/ipc';
+import {
+  type English,
+  isLanguage,
+  PROOFREADER_LANGUAGES,
+  type ProofreadingChange,
+} from '../shared/proofreading';
+import type { ProjectMutationEvent } from './project-events';
 import type { ProofreaderBundleOptions } from './proofreader-binary';
 import {
   ProofreaderClient,
@@ -10,12 +19,7 @@ import {
 } from './proofreader-client';
 import type { SettingsStore } from './settings-store';
 
-export const PROOFREADER_LANGUAGES = [
-  'de-DE',
-  'en-GB',
-  'en-US',
-  'fr-FR',
-] as const;
+export { PROOFREADER_LANGUAGES };
 
 const MAX_CHECK_TEXT_UNITS = 2_000_000;
 const MAX_CHECK_SPANS = 50_000;
@@ -103,6 +107,42 @@ function sanitizeSpans(
   return result;
 }
 
+function editWords(
+  existing: string[] = [],
+  change: Extract<ProofreadingChange, { kind: 'words' }>,
+) {
+  const { add = [], remove = [] } = change;
+  if (
+    !Array.isArray(add) ||
+    !Array.isArray(remove) ||
+    [...add, ...remove].some(
+      (word) =>
+        typeof word !== 'string' ||
+        !word.trim() ||
+        word.length > MAX_VOCABULARY_WORD_LEN ||
+        /[\r\n]/.test(word),
+    )
+  ) {
+    throw new Error(
+      'Invalid word. Enter one word per line, up to 256 characters.',
+    );
+  }
+  const removed = new Set(
+    remove.map((word) => word.normalize('NFC').trim().toLowerCase()),
+  );
+  const words = [
+    ...existing.filter((word) => !removed.has(word.toLowerCase())),
+    ...add,
+  ];
+  if (
+    new Set(words.map((word) => word.trim().normalize('NFC').toLowerCase()))
+      .size > MAX_CHECK_VOCABULARY
+  ) {
+    throw new Error('A dictionary can contain up to 20,000 words.');
+  }
+  return words;
+}
+
 export class SpellcheckService {
   private readonly settings: SettingsStore;
   private readonly runner: ProofreaderRunner;
@@ -128,17 +168,24 @@ export class SpellcheckService {
     this.runner.dispose();
   }
 
-  private resolveActiveLanguages(configured: readonly string[]): string[] {
-    const available = PROOFREADER_LANGUAGES;
-    const resolved: string[] = [];
-    const add = (tag: string) => {
-      const match = resolveSpellcheckLanguage(tag, available);
-      if (match && !resolved.includes(match)) resolved.push(match);
-    };
-    for (const lang of configured) add(lang);
-    if (!resolved.length) add(this.defaultLocale);
-    if (!resolved.length) add('en-US');
-    return resolved;
+  private preferences(current: AppSettings) {
+    const languages = [
+      ...new Set(
+        (current.spellcheckLanguages ?? [])
+          .map((tag) => resolveSpellcheckLanguage(tag))
+          .filter((tag): tag is string => !!tag),
+      ),
+    ];
+    const locale = resolveSpellcheckLanguage(this.defaultLocale);
+    const preferred = languages.find((tag) => tag.startsWith('en-')) ?? locale;
+    const english: English =
+      current.spellcheckEnglish ?? (preferred === 'en-GB' ? 'en-GB' : 'en-US');
+    // Keep an existing shortlist. Automatic uses the system language for short or ambiguous prose.
+    const primary = locale && !locale.startsWith('en-') ? locale : english;
+    const activeLanguages = languages.length
+      ? languages
+      : [...new Set([primary, english, 'de-DE', 'fr-FR'])];
+    return { languages, english, activeLanguages };
   }
 
   private async snapshot(version: number): Promise<SpellcheckState> {
@@ -146,14 +193,7 @@ export class SpellcheckService {
     const enabled = current.spellcheckEnabled !== false;
     const styleEnabled = current.spellcheckStyleEnabled === true;
     const availableLanguages = [...PROOFREADER_LANGUAGES];
-    const languages = Array.from(
-      new Set(
-        (current.spellcheckLanguages ?? [])
-          .map((entry) => resolveSpellcheckLanguage(entry, availableLanguages))
-          .filter((entry): entry is string => Boolean(entry)),
-      ),
-    );
-    const activeLanguages = this.resolveActiveLanguages(languages);
+    const { languages, activeLanguages, english } = this.preferences(current);
     const words = current.spellcheckWords ?? [];
     return {
       version,
@@ -162,6 +202,8 @@ export class SpellcheckService {
       languages,
       activeLanguages,
       availableLanguages,
+      english,
+      projects: current.spellcheckProjects ?? {},
       words,
     };
   }
@@ -204,48 +246,106 @@ export class SpellcheckService {
     );
     await this.settings.update({
       spellcheckLanguages: cleaned.length ? cleaned : undefined,
+      ...(cleaned[0] === 'en-GB' || cleaned[0] === 'en-US'
+        ? { spellcheckEnglish: cleaned[0] }
+        : {}),
     });
     return this.emitState();
   }
 
-  async addWord(rawWord: string): Promise<SpellcheckState> {
-    const word = rawWord.trim().normalize('NFC');
-    if (!word || word.length > MAX_VOCABULARY_WORD_LEN || /[\r\n]/.test(word)) {
-      throw new Error('Could not add an invalid word to the dictionary.');
-    }
-    const current = await this.settings.get();
-    const existing = current.spellcheckWords ?? [];
-    const key = word.toLowerCase();
-    if (!existing.some((entry) => entry.toLowerCase() === key)) {
-      await this.settings.update({ spellcheckWords: [...existing, word] });
-    }
+  async update(change: ProofreadingChange): Promise<SpellcheckState> {
+    await this.settings.update((current) => {
+      if (change.kind === 'english') {
+        const english = change.value;
+        if (english !== 'en-GB' && english !== 'en-US')
+          throw new Error('Invalid English preference.');
+        return {
+          spellcheckEnglish: english,
+          spellcheckLanguages: current.spellcheckLanguages?.map((tag) =>
+            tag.startsWith('en-') ? english : tag,
+          ),
+        };
+      }
+      const { projectId, path } =
+        change.kind === 'words' ? change.scope : change.document;
+      if (
+        change.kind === 'words' &&
+        projectId === undefined &&
+        path === undefined
+      ) {
+        return { spellcheckWords: editWords(current.spellcheckWords, change) };
+      }
+      if (!projectId || typeof projectId !== 'string')
+        throw new Error('Missing project.');
+      const projects = current.spellcheckProjects ?? {};
+      const project = Object.hasOwn(projects, projectId)
+        ? projects[projectId]
+        : {};
+      if (change.kind === 'words' && path === undefined) {
+        project.words = editWords(project.words, change);
+      } else {
+        if (!path || typeof path !== 'string' || !/^(notes|typst)\//.test(path))
+          throw new Error('Missing document.');
+        project.documents ??= {};
+        project.documents[path] ??= {};
+        const doc = project.documents[path];
+        if (change.kind === 'language') {
+          if (
+            change.value !== 'auto' &&
+            change.value !== 'off' &&
+            !isLanguage(change.value)
+          )
+            throw new Error('Invalid language.');
+          doc.language = change.value === 'auto' ? undefined : change.value;
+        } else {
+          doc.ignored = editWords(doc.ignored, change);
+        }
+      }
+      return { spellcheckProjects: { ...projects, [projectId]: project } };
+    });
     return this.emitState();
   }
 
-  async removeWord(rawWord: string): Promise<SpellcheckState> {
-    const word = rawWord.trim().normalize('NFC');
-    if (!word) return this.getState();
-    const current = await this.settings.get();
-    const existing = current.spellcheckWords ?? [];
-    const key = word.toLowerCase();
-    const next = existing.filter((entry) => entry.toLowerCase() !== key);
-    if (next.length !== existing.length) {
-      await this.settings.update({
-        spellcheckWords: next.length ? next : undefined,
-      });
-    }
-    return this.emitState();
+  async onProjectMutation(event: ProjectMutationEvent) {
+    if (
+      event.type !== 'note:moved' &&
+      event.type !== 'note:deleted' &&
+      event.type !== 'typst:entryMoved' &&
+      event.type !== 'typst:entryDeleted'
+    )
+      return;
+    let changed = false;
+    await this.settings.update((current) => {
+      const documents =
+        current.spellcheckProjects?.[event.projectId]?.documents;
+      if (!documents) return;
+      for (const [path, doc] of Object.entries(documents)) {
+        if (path !== event.path && !path.startsWith(`${event.path}/`)) continue;
+        delete documents[path];
+        if ('newPath' in event)
+          documents[event.newPath + path.slice(event.path.length)] = doc;
+        changed = true;
+      }
+      return changed
+        ? { spellcheckProjects: current.spellcheckProjects }
+        : undefined;
+    });
+    if (changed) await this.emitState();
   }
 
   async check(request: ProofreadRequest): Promise<ProofreadDiagnostic[]> {
-    if (this.disposed) return [];
+    return (await this.checkWithLanguage(request)).diagnostics;
+  }
+
+  async checkWithLanguage(request: ProofreadRequest): Promise<ProofreadResult> {
+    if (this.disposed) return { diagnostics: [] };
     const current = await this.settings.get();
-    if (current.spellcheckEnabled === false) return [];
+    if (current.spellcheckEnabled === false) return { diagnostics: [] };
 
     const text = typeof request.text === 'string' ? request.text : '';
-    if (!text || text.length > MAX_CHECK_TEXT_UNITS) return [];
+    if (!text || text.length > MAX_CHECK_TEXT_UNITS) return { diagnostics: [] };
     const spans = sanitizeSpans(request.spans, text.length);
-    if (!spans.length) return [];
+    if (!spans.length) return { diagnostics: [] };
 
     const docId =
       typeof request.docId === 'string'
@@ -266,7 +366,7 @@ export class SpellcheckService {
         : null;
     const languages = explicitLanguage
       ? [explicitLanguage]
-      : this.resolveActiveLanguages(current.spellcheckLanguages ?? []);
+      : this.preferences(current).activeLanguages;
 
     const vocabSet = new Set<string>();
     const addVocab = (entry: unknown) => {

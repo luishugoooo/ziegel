@@ -438,7 +438,7 @@ export function fixtureSpellcheck(settings: SettingsStore, publish: Publish) {
             });
           }
         }
-        return diagnostics;
+        return { language, diagnostics };
       },
       async closeDocument() {},
       dispose() {},

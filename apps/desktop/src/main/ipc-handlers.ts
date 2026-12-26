@@ -420,11 +420,10 @@ export interface AppHandlerDependencies {
   >;
   spellcheck: Pick<
     SpellcheckService,
-    | 'addWord'
-    | 'check'
+    | 'update'
+    | 'checkWithLanguage'
     | 'closeDocument'
     | 'getState'
-    | 'removeWord'
     | 'setEnabled'
     | 'setLanguages'
     | 'setStyleEnabled'
@@ -1217,12 +1216,9 @@ export function createAppHandlers({
         spellcheck.setStyleEnabled(enabled === true),
       setLanguages: (languages) =>
         spellcheck.setLanguages(Array.isArray(languages) ? languages : []),
-      addWord: (word) =>
-        spellcheck.addWord(typeof word === 'string' ? word : ''),
-      removeWord: (word) =>
-        spellcheck.removeWord(typeof word === 'string' ? word : ''),
+      update: (change) => spellcheck.update(change),
       check: (request) =>
-        spellcheck.check(
+        spellcheck.checkWithLanguage(
           request && typeof request === 'object'
             ? request
             : { docId: '', text: '', spans: [] },

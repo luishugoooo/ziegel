@@ -33,6 +33,7 @@ export interface WritingContext {
   ignoredWords: ReadonlySet<string>;
   backend?: ProofreaderBackend | null;
   onAddWord?: (word: string) => void;
+  onAddProjectWord?: (word: string) => void;
   onIgnoreWord?: (word: string) => void;
 }
 
@@ -172,29 +173,24 @@ function buildMenu(
       }
     }
 
-    if (context.onAddWord) {
-      const addWord = context.onAddWord;
+    const wordActions = [
+      ['Ignore in this document', context.onIgnoreWord],
+      ['Add to project dictionary', context.onAddProjectWord],
+      ['Add to personal dictionary', context.onAddWord],
+    ] as const;
+    let separatorBefore = actions.length > 0;
+    for (const [label, apply] of wordActions) {
+      if (!apply) continue;
       actions.push({
-        label: 'Add to dictionary',
-        separatorBefore: actions.length > 0,
+        label,
+        separatorBefore,
         run: (view) => {
           view.dispatch({ effects: setWritingMenu.of(null) });
-          addWord(issue.word);
+          apply(issue.word);
           view.focus();
         },
       });
-    }
-    if (context.onIgnoreWord) {
-      const ignore = context.onIgnoreWord;
-      actions.push({
-        label: 'Ignore in session',
-        separatorBefore: actions.length > 0 && !context.onAddWord,
-        run: (view) => {
-          view.dispatch({ effects: setWritingMenu.of(null) });
-          ignore(issue.word);
-          view.focus();
-        },
-      });
+      separatorBefore = false;
     }
     return {
       docId,

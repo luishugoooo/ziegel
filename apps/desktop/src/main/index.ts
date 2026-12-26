@@ -589,6 +589,7 @@ if (!app.requestSingleInstanceLock()) {
           mainWindow?.webContents.send(SPELLCHECK_UPDATED, state),
       });
       spellcheckService = spellcheck;
+      projects.addMutationObserver(spellcheck);
       await spellcheck.initialize().catch(console.warn);
       if (quitting) return;
       const libraryImport = new LibraryImportService(

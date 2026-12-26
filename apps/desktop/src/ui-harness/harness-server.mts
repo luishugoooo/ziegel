@@ -116,6 +116,7 @@ async function createWorkspace(
     () => void indexInBackground().catch(console.warn),
   );
   const spellcheck = fixtureSpellcheck(settings, publish);
+  projects.addMutationObserver(spellcheck);
 
   const handlerTable = createAppHandlers({
     projects,
