@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test';
-import { Arch } from 'electron-builder';
+import { Arch, archFromString, Platform } from 'electron-builder';
 import {
   configureBuildCommand,
   createYargs,
   normalizeOptions,
 } from 'electron-builder/out/builder';
 import { resolvePackageInvocation } from '../scripts/package';
-import { getInstallerPath } from '../scripts/package-install';
+import {
+  getInstallerPath,
+  resolveInstallOptions,
+} from '../scripts/package-install';
 
 test('defaults to --publish never and preserves signing env without --ad-hoc', () => {
   const baseEnv: NodeJS.ProcessEnv = {
@@ -41,6 +44,53 @@ test('handles --install locally and preserves builder arguments', () => {
     'never',
   ]);
   expect(result.builderArgs).not.toContain('--install');
+});
+
+test('--install pins the default package formats to the host architecture', () => {
+  const { builderArgs } = resolvePackageInvocation(['--install']);
+  const args = configureBuildCommand(createYargs()).parseSync(builderArgs);
+  const options = resolveInstallOptions(args);
+  const host = Platform.current();
+  const nativeArch = archFromString(process.arch);
+  expect(options.publish).toBe('never');
+  expect(options.targets?.size).toBe(1);
+  const targets = options.targets?.get(host);
+  expect(targets?.size).toBe(1);
+  expect(targets?.get(nativeArch)?.length).toBeGreaterThan(0);
+});
+
+test('--install filters multi-architecture builds on each platform', () => {
+  for (const [platform, flag, formats] of [
+    [Platform.MAC, 'mac', ['dmg', 'zip']],
+    [Platform.LINUX, 'linux', ['AppImage', 'deb']],
+    [Platform.WINDOWS, 'win', ['nsis']],
+  ] as const) {
+    const options = resolveInstallOptions(
+      { [flag]: [], arm64: true, x64: true },
+      platform,
+      Arch.x64,
+    );
+    expect(options.targets).toEqual(
+      platform.createTarget([...formats], Arch.x64),
+    );
+  }
+});
+
+test('--install keeps only explicitly requested native packages', () => {
+  const options = resolveInstallOptions(
+    { mac: ['zip:x64', 'dmg:arm64'], linux: ['deb'] },
+    Platform.MAC,
+    Arch.arm64,
+  );
+  expect(options.targets).toEqual(Platform.MAC.createTarget('dmg', Arch.arm64));
+});
+
+test('--install rejects foreign-only and universal builds', () => {
+  for (const args of [{ mac: ['zip:x64'] }, { mac: [], universal: true }]) {
+    expect(() => resolveInstallOptions(args, Platform.MAC, Arch.arm64)).toThrow(
+      '--install requires packaging for arm64',
+    );
+  }
 });
 
 test('selects only the native Debian installer', () => {

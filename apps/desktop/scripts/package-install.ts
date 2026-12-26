@@ -15,6 +15,7 @@ import {
   WinPackager,
 } from 'electron-builder';
 import {
+  type BuildOptions,
   configureBuildCommand,
   createYargs,
   normalizeOptions,
@@ -28,6 +29,37 @@ const packagers = {
 };
 
 type InstallPlatform = keyof typeof packagers;
+
+export function resolveInstallOptions(
+  args: CliOptions,
+  host = Platform.current(),
+  nativeArch = archFromString(process.arch),
+): BuildOptions {
+  const options = normalizeOptions(args);
+  const targets = options.targets?.get(host);
+  if (!targets) {
+    throw new Error(`--install requires packaging for ${host.name}.`);
+  }
+  const requested = targets.get(nativeArch);
+  if (targets.size > 0 && !requested) {
+    throw new Error(`--install requires packaging for ${Arch[nativeArch]}.`);
+  }
+
+  // Empty target lists let electron-builder add every architecture from the
+  // release config, even when the CLI specifies a single architecture.
+  const defaults = {
+    darwin: ['dmg', 'zip'],
+    linux: ['AppImage', 'deb'],
+    win32: ['nsis'],
+  }[host.nodeName as InstallPlatform];
+  return {
+    ...options,
+    targets: host.createTarget(
+      requested?.length ? requested : defaults,
+      nativeArch,
+    ),
+  };
+}
 
 export function getInstallerPath(
   {
@@ -111,13 +143,9 @@ async function packageAndInstall(args: CliOptions): Promise<void> {
   const host = Platform.current();
   const platform = host.nodeName as InstallPlatform;
   const nativeArch = archFromString(process.arch);
-  const options = normalizeOptions(args);
-  if (!options.targets?.has(host)) {
-    throw new Error(`--install requires packaging for ${host.name}.`);
-  }
+  const options = resolveInstallOptions(args, host, nativeArch);
 
   const nativeArtifacts: string[] = [];
-  const universalApps: string[] = [];
   let hostPackager: Packager | undefined;
   await build({
     ...options,
@@ -132,7 +160,6 @@ async function packageAndInstall(args: CliOptions): Promise<void> {
                 `${packager.appInfo.productFilename}.app`,
               );
               if (arch === nativeArch) nativeArtifacts.push(bundle);
-              if (arch === Arch.universal) universalApps.push(bundle);
             }
           },
         );
@@ -152,7 +179,7 @@ async function packageAndInstall(args: CliOptions): Promise<void> {
   if (hostPackager?.cancellationToken.cancelled) {
     throw new Error('Packaging was canceled before installation.');
   }
-  const artifact = [...nativeArtifacts, ...universalApps].find(existsSync);
+  const artifact = nativeArtifacts.find(existsSync);
   if (!artifact) {
     const target = {
       darwin: 'macOS app bundle',
