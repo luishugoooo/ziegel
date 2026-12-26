@@ -71,6 +71,7 @@ describe('typst-template generator', () => {
   date: auto,
   lang: "en",
   citation-style: "apa",
+  show-bibliography: true,
 )
 
 = Introduction
@@ -86,6 +87,10 @@ describe('typst-template generator', () => {
       'title: if title not in (none, "", []) { title },',
     );
     expect(layout.content).toContain('#set text(lang: lang, size: 11pt)');
+    expect(layout.content).toContain('show-bibliography: false,');
+    expect(layout.content).toContain(
+      '#show bibliography: it => if show-bibliography {',
+    );
     expect(layout.content).toContain(
       '#bibliography("../../../references.bib", style: citation-style)',
     );
@@ -170,6 +175,21 @@ describe('typst-template generator', () => {
     expect(withoutBib).not.toContain('#bibliography(');
     expect(withoutBib).not.toContain('#pagebreak(');
     expect(withoutBib).toContain('#set cite(style: "ieee")');
+
+    const splitWithoutBib = generateTypstTemplateFiles(
+      'typst/main.typ',
+      createDefaultTemplateOptions({
+        bibliography: false,
+        citationStyle: 'ieee',
+      }),
+    );
+    expect(splitWithoutBib.content).not.toContain('show-bibliography');
+    expect(splitWithoutBib.components[0].content).not.toContain(
+      'show-bibliography',
+    );
+    expect(splitWithoutBib.components[0].content).toContain(
+      '#set cite(style: citation-style)',
+    );
   });
 
   test('keeps critical variables and controls editable in the draft while hiding layout machinery', () => {
@@ -195,6 +215,7 @@ describe('typst-template generator', () => {
   lang: "de",
   toc: true,
   citation-style: "apa",
+  show-bibliography: true,
   abstract: [
     // Kurze Zusammenfassung der Arbeit.
   ],
@@ -442,6 +463,68 @@ describe('typst-template compilation with bundled Tinymist', () => {
       expect(cited[0].join(' ')).toContain('I. Introduction');
       expect(cited[1]).toContain('Bibliography');
       expect(cited[1].join(' ')).toContain('Night trains');
+    },
+  );
+
+  test.skipIf(!existsSync(bundled))(
+    'toggles bibliography rendering off without breaking citations or leaving a bibliography page',
+    async () => {
+      const bib = [
+        '@book{lee2026, author={Alex Lee}, title={Night trains}, year={2026}}',
+        '@article{smith2024, author={Ada Smith}, title={Solar rail}, journal={Transit}, year={2024}}',
+      ].join('\n');
+
+      for (const [citationStyle, expectedCitation] of [
+        ['apa', 'Lee, 2026'],
+        ['ieee', '[1]'],
+        ['chicago-notes', 'Alex Lee, Night Trains'],
+      ] as const) {
+        const options = createDefaultTemplateOptions({
+          title: 'Citation check',
+          starterSections: 'minimal',
+          toc: true,
+          citationStyle,
+        });
+        const hidden = await templatePageText(
+          options,
+          (code) =>
+            code
+              .replace(
+                '  show-bibliography: true,',
+                '  show-bibliography: false,',
+              )
+              .replace(
+                '= Introduction',
+                '#set bibliography(full: true)\n= Introduction\n\nSee @lee2026 and @smith2024[p. 12].',
+              ),
+          bib,
+        );
+        expect(hidden).toHaveLength(1);
+        const text = hidden[0].join(' ');
+        expect(text).toContain(expectedCitation);
+        expect(text).not.toContain('Bibliography');
+        if (citationStyle !== 'chicago-notes') {
+          expect(text).not.toContain('Night trains');
+        }
+      }
+
+      // Deleting `show-bibliography: true` from paper.with(...) also hides only the bibliography.
+      const omitted = await templatePageText(
+        createDefaultTemplateOptions({
+          title: 'Omitted toggle',
+          starterSections: 'minimal',
+          citationStyle: 'ieee',
+        }),
+        (code) =>
+          code
+            .replace('  show-bibliography: true,\n', '')
+            .replace('= Introduction', '= Introduction\n\nSee @lee2026.'),
+        bib,
+      );
+      expect(omitted).toHaveLength(1);
+      expect(omitted[0].join(' ')).toContain('[1]');
+      expect(omitted[0].join(' ')).not.toContain('Bibliography');
+      expect(omitted[0].join(' ')).not.toContain('Night trains');
     },
   );
 

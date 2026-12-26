@@ -1206,13 +1206,24 @@ function templateParts(
     .join('\n\n');
 
   // Keep the bibliography available for resolving @keys even before the
-  // first citation. Only its printed page depends on the citation query.
+  // first citation or when rendering is toggled off via show-bibliography.
   const bibliography = options.bibliography
     ? [
-        '#show bibliography: it => context if it.full or query(cite).len() > 0 {',
-        '  pagebreak(weak: true)',
-        '  it',
-        '}',
+        ...(options.splitComponents
+          ? [
+              '#show bibliography: it => if show-bibliography {',
+              '  context if it.full or query(cite).len() > 0 {',
+              '    pagebreak(weak: true)',
+              '    it',
+              '  }',
+              '}',
+            ]
+          : [
+              '#show bibliography: it => context if it.full or query(cite).len() > 0 {',
+              '  pagebreak(weak: true)',
+              '  it',
+              '}',
+            ]),
         `#bibliography(${typstString(options.bibliographyPath ?? '../references.bib')}, style: ${citeStyle})`,
       ].join('\n')
     : '';
@@ -1387,6 +1398,7 @@ export function generateTypstTemplateFiles(
     `  lang: ${typstString(options.language)},`,
     ...(options.toc ? ['  toc: false,'] : []),
     `  citation-style: ${typstString(options.citationStyle)},`,
+    ...(options.bibliography ? ['  show-bibliography: false,'] : []),
     ...(options.abstract ? ['  abstract: none,'] : []),
     '  body,',
   ];
@@ -1415,6 +1427,9 @@ export function generateTypstTemplateFiles(
     mainArgs.push('  toc: true,');
   }
   mainArgs.push(`  citation-style: ${typstString(options.citationStyle)},`);
+  if (options.bibliography) {
+    mainArgs.push('  show-bibliography: true,');
+  }
   if (options.abstract) {
     mainArgs.push(`  abstract: [\n    ${abstractPrompt}\n  ],`);
   }
