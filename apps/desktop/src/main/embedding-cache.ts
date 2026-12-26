@@ -164,8 +164,16 @@ async function writeShardFile(
   buffer.writeUInt32LE(1, 4);
   buffer.writeUInt32LE(json.length, 8);
   json.copy(buffer, 12);
-  for (let i = 0; i < vectors.length; i++)
-    buffer.writeFloatLE(vectors[i], offset + i * 4);
+  const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  if (littleEndian) {
+    Buffer.from(vectors.buffer, vectors.byteOffset, vectors.byteLength).copy(
+      buffer,
+      offset,
+    );
+  } else {
+    for (let i = 0; i < vectors.length; i++)
+      buffer.writeFloatLE(vectors[i], offset + i * 4);
+  }
   await ensureIgnore(root);
   await atomicWrite(path, buffer);
 }

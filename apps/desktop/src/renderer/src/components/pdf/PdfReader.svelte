@@ -7,7 +7,10 @@
   import { fromAction } from 'svelte/attachments';
   import { SvelteMap } from 'svelte/reactivity';
   import { resolveEffectivePdfPageCount } from '../../lib/auto-read';
-  import { createPdfPresenceClient, type PdfViewerPresence } from '../../lib/collab-codemirror';
+  import type {
+    PdfPresenceHandle,
+    PdfViewerPresence,
+  } from '../../lib/collab-codemirror';
   import { projectViewKey, readViewState, saveViewState } from '../../lib/view-state';
   import { modals } from '../../lib/stores/modals.svelte';
   import { syncStore } from '../../lib/stores/sync.svelte';
@@ -64,9 +67,16 @@
   let scroll = $state<HTMLDivElement>();
   let pdf = $state.raw<PDFDocumentProxy>();
   const MAX_CACHED_PAGES = 24;
+  const MAX_CACHED_THUMBNAILS = 160;
   const pages = new SvelteMap<number, PDFPageProxy | null>();
   const pageRequests = new Map<number, Promise<PDFPageProxy | undefined>>();
   const pageBaseSizes = new Map<number, { width: number; height: number }>();
+  const thumbnailUrls = new SvelteMap<number, { url: string; width: number; height: number }>();
+  const thumbnailQueue: number[] = [];
+  const thumbnailQueued = new Set<number>();
+  let thumbnailGeneration = 0;
+  let thumbnailBusy = false;
+  let thumbnailCanvas: HTMLCanvasElement | undefined;
   const pageCount = $derived(pdf?.numPages ?? 0);
   const pageNumbers = $derived(Array.from({ length: pageCount }, (_, index) => index + 1));
   let firstPage = $state.raw<PDFPageProxy>();
@@ -214,7 +224,7 @@
   let resolvingTarget: ReaderJumpLocation | undefined;
   const presenceUserId = $derived(syncStore.account?.user?.id);
   let remoteViewers = $state<PdfViewerPresence[]>([]);
-  let activePdfPresence = $state.raw<ReturnType<typeof createPdfPresenceClient>>();
+  let activePdfPresence = $state.raw<PdfPresenceHandle>();
 
   $effect(() => {
     const linkedProject = workbench.syncRemoteProjectId;
@@ -226,28 +236,40 @@
     if (!userId) return;
     const account = untrack(() => syncStore.account?.user);
     if (!account) return;
-    const client = createPdfPresenceClient({
-      user: { id: userId, name: account.name || account.email },
-      onBroadcast: (payload) => {
-        void window.ziegel.sync?.sendEphemeral('meta', payload).catch(() => {});
-      },
-    });
-    activePdfPresence = client;
-    const offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
-      if (event.docId !== 'meta') return;
-      client.applyRemote(event.payload);
-      remoteViewers = client.getViewersForSource(id);
-    });
-    const timer = setInterval(() => {
-      client.setViewing(id, pageNumber);
-      remoteViewers = client.getViewersForSource(id);
-    }, 15_000);
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+    void import('../../lib/collab-codemirror')
+      .then(({ createPdfPresenceClient }) => {
+        if (cancelled) return;
+        const client = createPdfPresenceClient({
+          user: { id: userId, name: account.name || account.email },
+          onBroadcast: (payload) => {
+            void window.ziegel.sync?.sendEphemeral('meta', payload).catch(() => {});
+          },
+        });
+        activePdfPresence = client;
+        client.setViewing(id, pageNumber);
+        const offEphemeral = window.ziegel.events.onSyncEphemeral?.((event) => {
+          if (event.docId !== 'meta') return;
+          client.applyRemote(event.payload);
+          remoteViewers = client.getViewersForSource(id);
+        });
+        const timer = setInterval(() => {
+          client.setViewing(id, pageNumber);
+          remoteViewers = client.getViewersForSource(id);
+        }, 15_000);
+        cleanup = () => {
+          clearInterval(timer);
+          offEphemeral?.();
+          client.clear();
+          activePdfPresence = undefined;
+          remoteViewers = [];
+        };
+      })
+      .catch(() => {});
     return () => {
-      clearInterval(timer);
-      offEphemeral?.();
-      client.clear();
-      activePdfPresence = undefined;
-      remoteViewers = [];
+      cancelled = true;
+      cleanup?.();
     };
   });
 
@@ -420,6 +442,87 @@
       page?.cleanup();
       excess--;
     }
+  }
+
+  $effect(() => {
+    void pdf;
+    void rotation;
+    thumbnailGeneration++;
+    thumbnailUrls.clear();
+    thumbnailQueue.length = 0;
+    thumbnailQueued.clear();
+  });
+
+  function pumpThumbnails() {
+    if (thumbnailBusy) return;
+    const document = pdf;
+    const generation = thumbnailGeneration;
+    const currentRotation = rotation;
+    const next = thumbnailQueue.shift();
+    if (!document || next === undefined) return;
+    thumbnailQueued.delete(next);
+    if (thumbnailUrls.has(next)) {
+      pumpThumbnails();
+      return;
+    }
+    thumbnailBusy = true;
+    void (async () => {
+      let ownedPage: PDFPageProxy | undefined;
+      try {
+        let page = pages.get(next) ?? undefined;
+        if (!page) {
+          page = await document.getPage(next);
+          if (pdf !== document || thumbnailGeneration !== generation) {
+            page.cleanup();
+            return;
+          }
+          ownedPage = page;
+        }
+        const base = page.getViewport({ scale: 1 });
+        if (!pageBaseSizes.has(next)) {
+          pageBaseSizes.set(next, { width: base.width, height: base.height });
+        }
+        const unit = page.getViewport({ scale: 1, rotation: (page.rotate + currentRotation) % 360 });
+        const thumbWidth = 75;
+        const thumbScale = thumbWidth / unit.width;
+        const thumbHeight = Math.max(1, Math.round(unit.height * thumbScale));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const canvas = (thumbnailCanvas ??= window.document.createElement('canvas'));
+        canvas.width = Math.max(1, Math.floor(thumbWidth * dpr));
+        canvas.height = Math.max(1, Math.floor(thumbHeight * dpr));
+        const layout = page.getViewport({ scale: thumbScale, rotation: (page.rotate + currentRotation) % 360 });
+        await page.render({ canvas, viewport: layout, transform: [dpr, 0, 0, dpr, 0, 0] }).promise;
+        if (pdf !== document || thumbnailGeneration !== generation) return;
+        const url = canvas.toDataURL('image/webp', 0.82);
+        thumbnailUrls.set(next, { url, width: thumbWidth, height: thumbHeight });
+        while (thumbnailUrls.size > MAX_CACHED_THUMBNAILS) {
+          const oldest = thumbnailUrls.keys().next().value;
+          if (oldest === undefined) break;
+          thumbnailUrls.delete(oldest);
+        }
+      } catch {
+        // Ignore cancelled or unreadable thumbnail pages.
+      } finally {
+        if (ownedPage && !pages.has(next)) ownedPage.cleanup();
+        thumbnailBusy = false;
+        if (thumbnailGeneration === generation && thumbnailQueue.length > 0) {
+          requestAnimationFrame(pumpThumbnails);
+        }
+      }
+    })();
+  }
+
+  function observeThumbnail(node: HTMLElement, number: number) {
+    return observeNear(
+      node,
+      (visible) => {
+        if (!visible || thumbnailUrls.has(number) || thumbnailQueued.has(number)) return;
+        thumbnailQueued.add(number);
+        thumbnailQueue.push(number);
+        pumpThumbnails();
+      },
+      '200px 0px',
+    );
   }
 
   function loadPage(number: number) {
@@ -1028,18 +1131,16 @@
     const container = scroll;
     if (!container) return;
     const scrollWheel = createWheelScroll(container);
-    function wheel(event: WheelEvent) {
-      if (!event.ctrlKey && (event.deltaX || event.deltaY)) findSequence = undefined;
-      scrollWheel(event);
-      if (!event.ctrlKey || !pageCount) return;
-      event.preventDefault();
-      if (!event.deltaY) return;
-      const next = zoomFromWheel(percent, event.deltaY, event.deltaMode);
-      if (next === percent && typeof zoom === 'number') return;
-      const page = event.target instanceof Element
-        ? event.target.closest<HTMLElement>('[data-pdf-page]')
-        : null;
-      const anchor = { x: event.clientX, y: event.clientY, page: page ?? pageElement(pageNumber) };
+    let pinchRaf: number | undefined;
+    let pendingPinchZoom: number | undefined;
+    let pendingPinchAnchor: ZoomAnchor | undefined;
+    function flushPinchZoom() {
+      pinchRaf = undefined;
+      if (pendingPinchZoom === undefined) return;
+      const next = pendingPinchZoom;
+      const anchor = pendingPinchAnchor;
+      pendingPinchZoom = undefined;
+      pendingPinchAnchor = undefined;
       deferRender(140, () => {
         if (typeof zoom === 'number') {
           const rounded = Math.round(zoom);
@@ -1047,6 +1148,24 @@
         }
       });
       changeZoom(next, anchor);
+    }
+    function wheel(event: WheelEvent) {
+      if (!event.ctrlKey && (event.deltaX || event.deltaY)) findSequence = undefined;
+      scrollWheel(event);
+      if (!event.ctrlKey || !pageCount) return;
+      event.preventDefault();
+      if (!event.deltaY) return;
+      const base = pendingPinchZoom ?? percent;
+      const next = zoomFromWheel(base, event.deltaY, event.deltaMode);
+      if (next === base && typeof zoom === 'number' && pendingPinchZoom === undefined) return;
+      const page = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-pdf-page]')
+        : null;
+      pendingPinchZoom = next;
+      pendingPinchAnchor = { x: event.clientX, y: event.clientY, page: page ?? pageElement(pageNumber) };
+      if (pinchRaf === undefined) {
+        pinchRaf = requestAnimationFrame(flushPinchZoom);
+      }
     }
     function clearFindSequenceOnPointer() {
       findSequence = undefined;
@@ -1060,6 +1179,7 @@
     container.addEventListener('pointerdown', clearFindSequenceOnPointer);
     container.addEventListener('keydown', clearFindSequenceOnKey);
     return () => {
+      if (pinchRaf !== undefined) cancelAnimationFrame(pinchRaf);
       container.removeEventListener('wheel', wheel);
       container.removeEventListener('pointerdown', clearFindSequenceOnPointer);
       container.removeEventListener('keydown', clearFindSequenceOnKey);
@@ -1086,7 +1206,7 @@
       closePeek();
     });
     if (!target || !container || !scroll || container !== scroll || !target.isConnected || !point || !ratio) {
-      savePosition();
+      scheduleSavePosition();
       return;
     }
     const next = target.getBoundingClientRect();
@@ -1095,7 +1215,7 @@
     lastScrollTop = container.scrollTop;
     trackPage();
     lastReadingPosition = readingPosition() ?? lastReadingPosition;
-    savePosition();
+    scheduleSavePosition();
   }
 
   async function goToOutline(destination: Outline[number]['dest']) {
@@ -1494,13 +1614,20 @@
 
   {#snippet thumbnails()}
     {#each pageNumbers as number (number)}
-      {const page = $derived(pages.get(number))}
+      {const thumb = $derived(thumbnailUrls.get(number))}
       <button type="button" class={['flex w-full flex-col items-center gap-1 rounded-sm p-2 text-xs tabular-nums hover:bg-sidebar-accent/60', number === pageNumber && 'bg-sidebar-accent']} onclick={() => goTo(number)}>
-        {#if page}
-          <PdfPage {page} scale={75 / pageViewport(page).width} {rotation} thumbnail />
+        {#if thumb}
+          <img
+            src={thumb.url}
+            alt=""
+            width={thumb.width}
+            height={thumb.height}
+            draggable="false"
+            class="block bg-ziegel-paper shadow-paper"
+          />
         {:else if defaultViewport}
           <span class="block bg-ziegel-paper shadow-paper" style:width="75px"
-            style:height="{75 * defaultViewport.height / defaultViewport.width}px" {@attach (node) => loadNear(node, number)}></span>
+            style:height="{75 * defaultViewport.height / defaultViewport.width}px" {@attach (node) => observeThumbnail(node, number)}></span>
         {/if}
         <span class="max-w-full truncate" title={labelForPage(number)}>{labelForPage(number)}</span>
       </button>

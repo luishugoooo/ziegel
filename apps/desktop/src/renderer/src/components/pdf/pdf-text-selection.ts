@@ -778,6 +778,18 @@ export function selectPdfText(scroll: HTMLElement, options: Options) {
     drag = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
+    cancelAnimationFrame(moveFrame);
+    moveFrame = 0;
+  }
+
+  let moveFrame = 0;
+
+  function scheduleUpdateFocus() {
+    if (moveFrame) return;
+    moveFrame = requestAnimationFrame(() => {
+      moveFrame = 0;
+      updateFocus();
+    });
   }
 
   function updateFocus() {
@@ -952,7 +964,7 @@ export function selectPdfText(scroll: HTMLElement, options: Options) {
       }
       drag.x = event.clientX;
       drag.y = event.clientY;
-      updateFocus();
+      scheduleUpdateFocus();
       if (!frame) frame = requestAnimationFrame(scrollAtEdge);
     },
     listener,
@@ -962,6 +974,8 @@ export function selectPdfText(scroll: HTMLElement, options: Options) {
     (event) => {
       if (!drag || event.pointerId !== drag.pointer || event.button !== 0)
         return;
+      cancelAnimationFrame(moveFrame);
+      moveFrame = 0;
       drag.x = event.clientX;
       drag.y = event.clientY;
       updateFocus();

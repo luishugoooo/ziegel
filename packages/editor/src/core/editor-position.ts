@@ -35,11 +35,17 @@ export function trackEditorPosition(
       : 0;
   let pending = shouldRestoreScroll() && (top > 0 || left > 0);
   let observer: ResizeObserver | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let destroyed = false;
   let lastSaved:
     | { anchor: number; head: number; top: number; left: number }
     | undefined;
 
-  function save() {
+  function flush() {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     // Hidden tabs can report zero scroll offsets while retaining their position.
     if (!pending && scroll.clientHeight) {
       top = scroll.scrollTop;
@@ -57,13 +63,22 @@ export function trackEditorPosition(
     persist(lastSaved);
   }
 
+  function save() {
+    if (destroyed) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!destroyed) flush();
+    }, 250);
+  }
+
   if (pending) {
     observer = new ResizeObserver(() => {
       if (!scroll.clientHeight) return;
       if (shouldRestoreScroll()) scroll.scrollTo(left, top);
       pending = false;
       observer?.disconnect();
-      save();
+      flush();
     });
     observer.observe(scroll);
   }
@@ -72,7 +87,8 @@ export function trackEditorPosition(
   return {
     save,
     destroy() {
-      save();
+      destroyed = true;
+      flush();
       observer?.disconnect();
       scroll.removeEventListener('scroll', save);
     },

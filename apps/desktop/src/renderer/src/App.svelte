@@ -591,7 +591,7 @@
                   {instanceId}
                   {source}
                   attachmentSha256={hash}
-                  sources={workbench.project.sources}
+                  sources={workbench.project.citationSources}
                   semanticIndex={workbench.semantic.semanticIndices[attachment?.sha256 ?? ""]}
                   citationGraph={workbench.semantic.citationGraph}
                   onOpenSourceInspector={(id) => workbench.layout.openTab({ kind: 'source', sourceId: id })}

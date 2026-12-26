@@ -1,6 +1,7 @@
 import {
   formatAuthorName,
-  matchBibItemToSources,
+  indexCitationSources,
+  matchBibItemToIndexedSources,
   type NoscoBibItem,
   type SourceItem,
 } from '@ziegel/shared';
@@ -26,6 +27,10 @@ export function createPdfReferences(options: {
 }) {
   const imported = new SvelteMap<NoscoBibItem, SourceItem>();
   const importing = new SvelteSet<NoscoBibItem>();
+  const sourceIndex = $derived(indexCitationSources(options.sources()));
+  const sourcesById = $derived(
+    new Map(options.sources().map((source) => [source.id, source])),
+  );
 
   return {
     get canAdd() {
@@ -33,11 +38,10 @@ export function createPdfReferences(options: {
     },
     isAdding: (bib: NoscoBibItem) => importing.has(bib),
     match(bib: NoscoBibItem) {
-      const sources = options.sources();
       const added = imported.get(bib);
       return added
-        ? (sources.find(({ id }) => id === added.id) ?? added)
-        : matchBibItemToSources(bib, sources);
+        ? (sourcesById.get(added.id) ?? added)
+        : matchBibItemToIndexedSources(bib, sourceIndex);
     },
     async add(bib: NoscoBibItem) {
       const addSource = options.addSource();

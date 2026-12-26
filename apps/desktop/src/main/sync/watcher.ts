@@ -50,8 +50,8 @@ export class ProjectSyncWatcher {
     const head = await gitHeadPath(this.root);
     if (this.closed) return;
     const git = gitFile(this.root);
-    this.watcher = watch([this.root, head], {
-      ignoreInitial: false,
+    const watcher = watch([this.root, head], {
+      ignoreInitial: true,
       followSymlinks: false,
       atomic: true,
       ignored: (absolute, stats) => {
@@ -88,6 +88,20 @@ export class ProjectSyncWatcher {
         this.retry([path]);
       })
       .on('error', this.onError);
+    this.watcher = watcher;
+    await new Promise<void>((resolveReady) => {
+      if (this.closed) {
+        resolveReady();
+        return;
+      }
+      const done = () => {
+        watcher.off('ready', done);
+        watcher.off('error', done);
+        resolveReady();
+      };
+      watcher.once('ready', done);
+      watcher.once('error', done);
+    });
   }
 
   retry(paths: Iterable<string>) {

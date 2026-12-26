@@ -465,6 +465,8 @@ export interface PdfViewerPresence {
   updatedAt: number;
 }
 
+export type PdfPresenceHandle = ReturnType<typeof createPdfPresenceClient>;
+
 export function createPdfPresenceClient(options: {
   user: { id: string; name: string };
   clientKey?: string;

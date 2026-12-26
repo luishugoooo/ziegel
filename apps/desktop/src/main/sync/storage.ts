@@ -163,7 +163,10 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     const dirInfo = await fileInfo(syncDir);
     if (dirInfo?.isDirectory()) {
       const entries = (await readdir(syncDir)).filter(
-        (name) => name !== '.gitignore' && name !== 'blobs',
+        (name) =>
+          name !== '.gitignore' &&
+          name !== 'blobs' &&
+          name !== 'stat-cache.json',
       );
       if (entries.length > 0)
         throw recovery(
@@ -188,7 +191,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
         const db = new DatabaseSync(path);
         try {
           db.exec(
-            `PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;`,
+            `PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`,
           );
           const version = db.prepare('PRAGMA user_version').get()?.user_version;
           if (version === 0 && !exists) {
@@ -244,7 +247,10 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     }
   }
 
+  private projectedHashesCache?: ProjectedHashes;
+
   async close() {
+    this.projectedHashesCache = undefined;
     const pending = this.database;
     this.database = undefined;
     if (pending) (await pending).close();
@@ -485,25 +491,34 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   }
 
   async loadProjectedHashes(): Promise<ProjectedHashes> {
-    return this.use((db) => {
-      const files: ProjectedHashes['files'] = Object.create(null);
-      const rows = db
-        .prepare(
-          'SELECT * FROM projection_state WHERE materialized_hash IS NOT NULL',
-        )
-        .all() as unknown as ProjectionRow[];
-      for (const row of rows) {
-        files[row.path] = {
-          sha256: row.materialized_hash,
-          kind: row.kind,
-          docId: row.materialized_doc_id ?? undefined,
-          frontiers: row.materialized_frontier
-            ? JSON.parse(row.materialized_frontier)
-            : undefined,
-        };
-      }
-      return { files, folders: readValue<string[]>(db, 'folders') ?? [] };
-    });
+    if (!this.projectedHashesCache) {
+      this.projectedHashesCache = await this.use((db) => {
+        const files: ProjectedHashes['files'] = Object.create(null);
+        const rows = db
+          .prepare(
+            'SELECT * FROM projection_state WHERE materialized_hash IS NOT NULL',
+          )
+          .all() as unknown as ProjectionRow[];
+        for (const row of rows) {
+          files[row.path] = {
+            sha256: row.materialized_hash,
+            kind: row.kind,
+            docId: row.materialized_doc_id ?? undefined,
+            frontiers: row.materialized_frontier
+              ? JSON.parse(row.materialized_frontier)
+              : undefined,
+          };
+        }
+        return { files, folders: readValue<string[]>(db, 'folders') ?? [] };
+      });
+    }
+    return {
+      files: Object.assign(
+        Object.create(null),
+        this.projectedHashesCache.files,
+      ),
+      folders: [...this.projectedHashesCache.folders],
+    };
   }
 
   finishProjection(
@@ -512,6 +527,7 @@ export class DiskSyncStorage implements SyncStorageAdapter {
     waiting: ReadonlyMap<string, string>,
     missing: ReadonlySet<string> = new Set(),
   ) {
+    this.projectedHashesCache = undefined;
     return this.use((db) =>
       transaction(db, () => {
         const set = db.prepare(`INSERT INTO projection_state
@@ -611,5 +627,9 @@ export class DiskSyncStorage implements SyncStorageAdapter {
   blobPath(blobId: string) {
     if (!/^[a-f0-9]{64}$/.test(blobId)) throw new Error('Invalid blob hash');
     return this.path(`blobs/${blobId}`);
+  }
+
+  statCachePath() {
+    return this.path('stat-cache.json');
   }
 }

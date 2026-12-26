@@ -17,6 +17,7 @@
     rectStyle,
     rotatePoint,
     rotateRect,
+    schedulePdfRender,
     simplifyFreehandPoints,
     strokeSvgPath,
     strokesBoundingRect,
@@ -313,30 +314,36 @@
     const layout = renderViewport;
     const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(16_000_000 / (layout.width * layout.height)));
     const buffer = document.createElement('canvas');
-    buffer.width = Math.max(1, Math.floor(layout.width * ratio));
-    buffer.height = Math.max(1, Math.floor(layout.height * ratio));
     renderError = false;
     let active = true;
-    const task = page.render({ canvas: buffer, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
-    void task.promise.then(() => {
+    let task: ReturnType<PDFPageProxy['render']> | undefined;
+    const cancelQueued = schedulePdfRender(async () => {
       if (!active) return;
-      target.width = buffer.width;
-      target.height = buffer.height;
-      target.getContext('2d')?.drawImage(buffer, 0, 0);
-      buffer.width = 0;
-      buffer.height = 0;
-      canvasReady = true;
-    }).catch(() => {
-      buffer.width = 0;
-      buffer.height = 0;
-      if (active) {
-        renderError = true;
+      buffer.width = Math.max(1, Math.floor(layout.width * ratio));
+      buffer.height = Math.max(1, Math.floor(layout.height * ratio));
+      task = page.render({ canvas: buffer, viewport: layout, transform: [ratio, 0, 0, ratio, 0, 0] });
+      try {
+        await task.promise;
+        if (!active) return;
+        target.width = buffer.width;
+        target.height = buffer.height;
+        target.getContext('2d')?.drawImage(buffer, 0, 0);
+        buffer.width = 0;
+        buffer.height = 0;
         canvasReady = true;
+      } catch {
+        buffer.width = 0;
+        buffer.height = 0;
+        if (active) {
+          renderError = true;
+          canvasReady = true;
+        }
       }
     });
     return () => {
       active = false;
-      task.cancel();
+      cancelQueued();
+      task?.cancel();
       buffer.width = 0;
       buffer.height = 0;
       if (!visible || !target.isConnected) {

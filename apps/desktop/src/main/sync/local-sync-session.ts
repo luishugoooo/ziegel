@@ -1,7 +1,7 @@
 import { COPYFILE_EXCL } from 'node:constants';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, rm } from 'node:fs/promises';
-import { dirname, posix, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   assertValidProjectFileData,
@@ -45,6 +45,7 @@ import type {
   FileHistoryPreview,
   FileHistoryRestoreResult,
 } from '../../shared/ipc';
+import { mapWithConcurrency } from '../project/project-store';
 import type { ProjectCommand, SyncProjectionUpdate } from '../project-events';
 import {
   atomicWrite,
@@ -171,6 +172,10 @@ export class LocalSyncSession {
   private readonly warnings = new Set<string>();
   private watcher?: ProjectSyncWatcher;
   private managerData?: ProjectData;
+  private statCache?: Map<
+    string,
+    { mtimeMs: number; size: number; sha256: string }
+  >;
   private readonly cursors = new Map<
     string,
     Omit<DurableDocument, 'snapshot'>
@@ -334,6 +339,72 @@ export class LocalSyncSession {
     }
   }
 
+  private async getStatCache() {
+    if (this.statCache) return this.statCache;
+    const cache = new Map<
+      string,
+      { mtimeMs: number; size: number; sha256: string }
+    >();
+    try {
+      const path = await this.storage.statCachePath();
+      const raw = JSON.parse(await readFile(path, 'utf8'));
+      if (raw && typeof raw === 'object') {
+        for (const [key, entry] of Object.entries(raw)) {
+          const item = entry as {
+            mtimeMs?: unknown;
+            size?: unknown;
+            sha256?: unknown;
+          };
+          if (
+            typeof item?.mtimeMs === 'number' &&
+            typeof item?.size === 'number' &&
+            typeof item?.sha256 === 'string'
+          ) {
+            cache.set(key, {
+              mtimeMs: item.mtimeMs,
+              size: item.size,
+              sha256: item.sha256,
+            });
+          }
+        }
+      }
+    } catch {
+      // Missing or invalid stat cache rebuilds transparently.
+    }
+    this.statCache = cache;
+    return cache;
+  }
+
+  private async saveStatCache() {
+    if (!this.statCache) return;
+    try {
+      const path = await this.storage.statCachePath();
+      await atomicWrite(
+        path,
+        JSON.stringify(Object.fromEntries(this.statCache)),
+      );
+    } catch {
+      // Rebuildable cache; ignore persistence failures.
+    }
+  }
+
+  private updateManagerData(update: SyncProjectionUpdate) {
+    if (!update.data) return;
+    if (
+      this.managerData &&
+      update.changedSourceIds?.size === 0 &&
+      update.data.sources.length === this.managerData.sources.length
+    ) {
+      const { sources: _sources, ...rest } = update.data;
+      this.managerData = {
+        ...structuredClone(rest),
+        sources: this.managerData.sources,
+      };
+      return;
+    }
+    this.managerData = structuredClone(update.data);
+  }
+
   async projectCachedBlobs() {
     if (
       (await this.checkGitHead()) ||
@@ -348,13 +419,13 @@ export class LocalSyncSession {
       if (paths.size) {
         const update = await this.ingestExternal(paths);
         if (update) {
-          if (update.data) this.managerData = structuredClone(update.data);
+          this.updateManagerData(update);
           return update;
         }
       }
     }
     const update = await this.project();
-    if (update.data) this.managerData = structuredClone(update.data);
+    this.updateManagerData(update);
     return update;
   }
 
@@ -1572,6 +1643,14 @@ export class LocalSyncSession {
     const metadata = new Set<string>();
     const ingested = new Map<string, ProjectionBaseline>();
     const dirty = await this.storage.dirtyPaths();
+    const statCache = await this.getStatCache();
+    let statCacheDirty = false;
+    const racyCutoff = Date.now() - 2000;
+    const fileCandidates: Array<{
+      path: string;
+      kind: ReturnType<typeof syncFileKind>;
+      previous: ProjectedFile | undefined;
+    }> = [];
     for (const path of paths) {
       const kind = syncFileKind(path);
       const previous = Object.hasOwn(hashes.files, path)
@@ -1588,40 +1667,124 @@ export class LocalSyncSession {
         !['notes', 'typst', 'sources'].includes(path)
       )
         continue;
+      fileCandidates.push({ path, kind, previous });
+    }
+    type ProbedCandidate =
+      | { path: string; status: 'error'; error: unknown }
+      | { path: string; status: 'directory' }
+      | { path: string; status: 'ignore' }
+      | {
+          path: string;
+          status: 'missing';
+          previous: ProjectedFile | undefined;
+        }
+      | { path: string; status: 'unchanged' }
+      | {
+          path: string;
+          status: 'changed';
+          kind: 'text' | 'blob';
+          absolute: string;
+          hash: string;
+          bytes?: Buffer;
+          previous: ProjectedFile | undefined;
+        };
+    const probed = await mapWithConcurrency<
+      (typeof fileCandidates)[number],
+      ProbedCandidate
+    >(fileCandidates, 16, async ({ path, kind, previous }) => {
       try {
+        const rawInfo = await fileInfo(join(this.storage.root, path));
         let absolute: string;
         let directory = false;
         let entryInfo: Awaited<ReturnType<typeof fileInfo>>;
-        try {
+        if (rawInfo?.isDirectory()) {
           absolute = await syncPath(this.storage.root, path, true);
           entryInfo = await fileInfo(absolute);
-          directory = Boolean(entryInfo);
-        } catch {
+          directory = Boolean(entryInfo?.isDirectory());
+        } else {
           absolute = await syncPath(this.storage.root, path);
+          entryInfo = await fileInfo(absolute);
         }
-        if (directory) {
-          if (bootstrap || path.startsWith('typst/')) {
-            getManifest().ensure(path, 'folder');
-          }
-          continue;
-        }
-        if (!kind) continue;
-        const info = entryInfo ?? (await fileInfo(absolute));
-        if (!info) {
-          // A missing folder is ignored. Missing tracked files are edits.
-          const node = getManifest().get(path);
-          if (previous && node && previous.docId === node.docId) {
-            if (node.kind === 'blob') removedDocs.add(node.docId);
-            getManifest().remove(path);
-          }
-          continue;
-        }
+        if (directory) return { path, status: 'directory' };
+        if (!kind) return { path, status: 'ignore' };
+        if (!entryInfo) return { path, status: 'missing', previous };
         const observed = dirty.get(path);
+        const expectedHash = observed?.hash ?? previous?.sha256;
+        if (kind === 'blob' && expectedHash) {
+          const cached = statCache.get(path);
+          if (
+            cached &&
+            cached.mtimeMs === entryInfo.mtimeMs &&
+            cached.size === entryInfo.size &&
+            cached.sha256 === expectedHash &&
+            entryInfo.mtimeMs < racyCutoff
+          ) {
+            return { path, status: 'unchanged' };
+          }
+        }
         const bytes = kind === 'text' ? await readFile(absolute) : undefined;
         const hash = bytes
           ? hashContent(bytes)
           : await computeFileSha256(absolute);
-        if (hash === (observed?.hash ?? previous?.sha256)) continue;
+        if (kind === 'blob') {
+          const prev = statCache.get(path);
+          if (
+            !prev ||
+            prev.mtimeMs !== entryInfo.mtimeMs ||
+            prev.size !== entryInfo.size ||
+            prev.sha256 !== hash
+          ) {
+            statCache.set(path, {
+              mtimeMs: entryInfo.mtimeMs,
+              size: entryInfo.size,
+              sha256: hash,
+            });
+            statCacheDirty = true;
+          }
+        }
+        if (hash === expectedHash) return { path, status: 'unchanged' };
+        return {
+          path,
+          status: 'changed',
+          kind,
+          absolute,
+          hash,
+          bytes,
+          previous,
+        };
+      } catch (error) {
+        return { path, status: 'error', error };
+      }
+    });
+    for (const item of probed) {
+      if (item.status === 'error') {
+        this.warn({
+          kind: 'manifest',
+          id: item.path,
+          reason: String(item.error),
+        });
+        continue;
+      }
+      if (item.status === 'directory') {
+        if (bootstrap || item.path.startsWith('typst/')) {
+          getManifest().ensure(item.path, 'folder');
+        }
+        continue;
+      }
+      if (item.status === 'ignore' || item.status === 'unchanged') continue;
+      if (item.status === 'missing') {
+        if (statCache.delete(item.path)) statCacheDirty = true;
+        // A missing folder is ignored. Missing tracked files are edits.
+        const node = getManifest().get(item.path);
+        if (item.previous && node && item.previous.docId === node.docId) {
+          if (node.kind === 'blob') removedDocs.add(node.docId);
+          getManifest().remove(item.path);
+        }
+        continue;
+      }
+      const { path, kind, absolute, hash, bytes, previous } = item;
+      const observed = dirty.get(path);
+      try {
         let text: ProjectionBaseline['text'];
         if (kind === 'blob') {
           const blob = await this.cacheBlob(path, absolute, hash);
@@ -1664,6 +1827,9 @@ export class LocalSyncSession {
       } catch (error) {
         this.warn({ kind: 'manifest', id: path, reason: String(error) });
       }
+    }
+    if (statCacheDirty) {
+      await this.saveStatCache();
     }
     const bootstrapAuthorId = bootstrap
       ? explicitBootstrapAuthorId?.trim() ||

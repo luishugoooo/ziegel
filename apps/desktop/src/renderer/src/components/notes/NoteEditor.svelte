@@ -395,7 +395,7 @@
           if (!update.docChanged || isRemote) return;
           if (session.mirror) return;
           lastPersisted = '';
-          controller.edit(update.state.doc.toString());
+          controller.edit(update.state.doc);
         }),
       ],
     });
@@ -531,11 +531,11 @@
   });
 
   let academicWords = $derived(
-    buildAcademicAllowlist(citationSources ?? sources),
+    citationSources ? workbench.project.academicWords : buildAcademicAllowlist(sources),
   );
 
   let proofScope = $derived({
-    projectId: workbench.project.snapshot?.project.meta.id ?? '',
+    projectId: workbench.project.projectId,
     path: notePath,
   });
 

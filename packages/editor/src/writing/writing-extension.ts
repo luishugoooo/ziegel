@@ -372,6 +372,33 @@ const writingMenuField = StateField.define<WritingMenuState | null>({
     ),
 });
 
+function sameStringSet(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const entry of a) {
+    if (!b.has(entry)) return false;
+  }
+  return true;
+}
+
+function sameWritingContext(a: WritingContext, b: WritingContext): boolean {
+  return (
+    a === b ||
+    (a.mode === b.mode &&
+      a.enabled === b.enabled &&
+      a.revision === b.revision &&
+      a.docId === b.docId &&
+      a.backend === b.backend &&
+      (a.language ?? null) === (b.language ?? null) &&
+      sameStringSet(a.dictionaryWords, b.dictionaryWords) &&
+      sameStringSet(a.academicWords, b.academicWords) &&
+      sameStringSet(a.ignoredWords, b.ignoredWords))
+  );
+}
+
 export function writingExtensions(
   mode: ProseMode,
   onReport?: (report: WritingReport) => void,
@@ -506,11 +533,33 @@ export function writingExtensions(
       private lastBackend: ProofreaderBackend | null = null;
       private destroyed = false;
 
+      private lastReportedStatus?: WritingReport['status'];
+      private lastReportedIssues?: readonly WritingIssue[];
+      private lastReportedDoc?: EditorState['doc'];
+
       private report(status: WritingReport['status']) {
         if (!onReport) return;
         const { state } = this.view;
+        const issues = state.field(stateField).issues;
+        if (
+          status === 'checking' &&
+          this.lastReportedStatus === 'checking' &&
+          this.lastReportedIssues === issues
+        ) {
+          return;
+        }
+        if (
+          this.lastReportedStatus === status &&
+          this.lastReportedIssues === issues &&
+          this.lastReportedDoc === state.doc
+        ) {
+          return;
+        }
+        this.lastReportedStatus = status;
+        this.lastReportedIssues = issues;
+        this.lastReportedDoc = state.doc;
         onReport({
-          issues: state.field(stateField).issues,
+          issues,
           doc: state.doc,
           status,
           open: this.openIssue,
@@ -544,7 +593,7 @@ export function writingExtensions(
         const prev = update.startState.field(stateField);
         const curr = update.state.field(stateField);
 
-        if (prev.context !== curr.context) {
+        if (!sameWritingContext(prev.context, curr.context)) {
           if (prev.context.docId && prev.context.docId !== curr.context.docId) {
             void prev.context.backend?.closeDocument?.(prev.context.docId);
           }

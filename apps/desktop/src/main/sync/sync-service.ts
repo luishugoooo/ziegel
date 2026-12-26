@@ -784,7 +784,9 @@ export class SyncService {
   async ensureBlobAvailable(blobId: string) {
     const link = this.requireLink();
     if (
-      !manifestBlobs(link.session.meta).some((blob) => blob.blobId === blobId)
+      !manifestBlobs(link.session.getProjection()).some(
+        (blob) => blob.blobId === blobId,
+      )
     )
       throw new Error('Unknown project blob.');
     await this.cacheBlob(link, blobId);
@@ -1149,7 +1151,9 @@ export class SyncService {
           try {
             await blobs.upload(
               entry.blobIds ??
-                manifestBlobs(session.meta).map(({ blobId }) => blobId),
+                manifestBlobs(session.getProjection()).map(
+                  ({ blobId }) => blobId,
+                ),
               signal,
               generation,
             );
@@ -1381,7 +1385,7 @@ export class SyncService {
   private downloadAttachments(link: ActiveLink, transport: Transport) {
     transport.assetsChanged = true;
     if (transport.background || transport.assetRetry) return;
-    const blobs = manifestBlobs(link.session.meta).filter(
+    const blobs = manifestBlobs(link.session.getProjection()).filter(
       (blob) =>
         !blob.path.startsWith('sources/') ||
         link.config.blobPolicy === 'offline-all',
@@ -1433,7 +1437,7 @@ export class SyncService {
   }
 
   private async ensureAttachment(link: ActiveLink, path: string) {
-    const entry = manifestBlobs(link.session.meta).find(
+    const entry = manifestBlobs(link.session.getProjection()).find(
       (blob) => blob.path === path,
     );
     if (!entry) return;

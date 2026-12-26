@@ -34,6 +34,7 @@ import {
 } from './embedding-cache';
 import { checkEmbeddingsHardware } from './hardware-probe';
 import type { LlamaEmbeddingsRuntime } from './llama-embeddings-runtime';
+import { mapWithConcurrency } from './project/project-store';
 import type { ProjectManager } from './project-manager';
 import type { SettingsStore } from './settings-store';
 import {
@@ -739,19 +740,19 @@ export class EmbeddingIndexService {
       return;
     }
     const manifest = await readEmbeddingManifest(project.path);
-    for (const id of sourceIds) {
+    await mapWithConcurrency(sourceIds, 8, async (id) => {
       if (!this.isCurrent(session)) return;
       const source = project.sources.get(id);
-      if (!source) continue;
+      if (!source) return;
       const current = this.sourceGuard(session, project, source.id);
       session.queue.delete(source.id);
       const prepared = await this.prepareSource(project, source);
-      if (!current()) continue;
+      if (!current()) return;
       const cached = await this.lookupSource(project.path, prepared, manifest);
-      if (!current()) continue;
+      if (!current()) return;
       if (cached) await this.publishSource(project, prepared, cached, current);
       else session.queue.set(source.id, prepared);
-    }
+    });
   }
 
   private kickDrain(session: Session): void {

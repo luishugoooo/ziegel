@@ -481,7 +481,7 @@ export class AttachmentStore {
   }
 
   private async ensureAttachmentReady(id: string, hash?: string) {
-    const target = await this.commands.run(() => {
+    const target = await this.commands.runRead(() => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
       const file = sourceAttachment(source, hash);
@@ -526,16 +526,15 @@ export class AttachmentStore {
     expectedSha256?: string,
   ): Promise<Uint8Array | null> {
     await this.ensureAttachmentReady(id, expectedSha256);
-    return this.commands.run(async () => {
+    return this.commands.runRead(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
       const file = sourceAttachment(source, expectedSha256);
       if (file?.kind !== 'pdf') return null;
-      return new Uint8Array(
-        await readFile(
-          await projectPath(project.path, file.path, 'pdfSources'),
-        ),
+      const buf = await readFile(
+        await projectPath(project.path, file.path, 'pdfSources'),
       );
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     });
   }
 
@@ -560,7 +559,7 @@ export class AttachmentStore {
     sha256: string;
   } | null> {
     await this.ensureAttachmentReady(id, expectedSha256);
-    return this.commands.run(async () => {
+    return this.commands.runRead(async () => {
       const project = this.commands.active();
       const source = findById(project.data.sources, id, 'Source');
       const attachment = sourceAttachment(source, expectedSha256);

@@ -417,20 +417,44 @@ const bindTypedNoteLinks = EditorState.transactionFilter.of((transaction) => {
     )
   )
     return transaction;
-  const changes = findNoteLinks(transaction.newDoc.toString()).flatMap(
-    ({ from, to, link }) => {
+  const lineRanges: { from: number; to: number }[] = [];
+  for (const range of inserted) {
+    const startLine = transaction.newDoc.lineAt(range.from);
+    const endLine = transaction.newDoc.lineAt(range.to);
+    const from = startLine.from;
+    const to = endLine.to;
+    const prev = lineRanges[lineRanges.length - 1];
+    if (prev && from <= prev.to + 1) {
+      prev.to = Math.max(prev.to, to);
+    } else {
+      lineRanges.push({ from, to });
+    }
+  }
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const { from: sliceFrom, to: sliceTo } of lineRanges) {
+    const slice = transaction.newDoc.sliceString(sliceFrom, sliceTo);
+    if (!slice.includes('[[')) continue;
+    for (const match of findNoteLinks(slice)) {
+      const from = sliceFrom + match.from;
+      const to = sliceFrom + match.to;
       if (
-        link.id ||
+        match.link.id ||
         transaction.newDoc.sliceString(Math.max(0, from - 1), from) === '!' ||
         !inserted.some((range) => to > range.from && to <= range.to)
       )
-        return [];
-      const target = index.resolve(link);
-      return target
-        ? [{ from, to, insert: formatNoteLink(target, link.title) }]
-        : [];
-    },
-  );
+        continue;
+      const origPos = transaction.changes.mapPos(from, -1);
+      if (inCodeOrMath(transaction.startState, origPos)) continue;
+      const target = index.resolve(match.link);
+      if (target) {
+        changes.push({
+          from,
+          to,
+          insert: formatNoteLink(target, match.link.title),
+        });
+      }
+    }
+  }
   return changes.length
     ? [transaction, { changes, sequential: true }]
     : transaction;

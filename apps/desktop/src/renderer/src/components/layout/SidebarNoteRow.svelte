@@ -112,61 +112,63 @@
   </ContextMenu.Trigger>
   <ContextMenu.Portal>
     <ContextMenu.Content class={menuSurface}>
-      <ContextMenu.Item
-        class={menuItem}
-        onSelect={() => workbench.layout.openTab(tab)}
-      >
-        Open
-      </ContextMenu.Item>
-      {#if availableNoteCollections.length}
-        <ContextMenu.Sub>
-          <ContextMenu.SubTrigger class={menuItem}>
-            <span class="flex-1">Add to collection</span>
-            <ChevronRight
-              size={12}
-              strokeWidth={1.75}
-              class="text-muted-foreground"
-            />
-          </ContextMenu.SubTrigger>
-          <ContextMenu.Portal>
-            <ContextMenu.SubContent class={menuSurface}>
-              {#each availableNoteCollections as entry (entry.id)}
-                <ContextMenu.Item
-                  class={menuItem}
-                  onSelect={() => addToCollection(entry.id)}
-                >
-                  <span class="truncate">{entry.label}</span>
-                </ContextMenu.Item>
-              {/each}
-            </ContextMenu.SubContent>
-          </ContextMenu.Portal>
-        </ContextMenu.Sub>
-      {/if}
-      {#if collectionId}
-        <ContextMenu.Item class={menuItem} onSelect={removeFromCollection}>
-          Remove from collection
+      {#if menuOpen}
+        <ContextMenu.Item
+          class={menuItem}
+          onSelect={() => workbench.layout.openTab(tab)}
+        >
+          Open
+        </ContextMenu.Item>
+        {#if availableNoteCollections.length}
+          <ContextMenu.Sub>
+            <ContextMenu.SubTrigger class={menuItem}>
+              <span class="flex-1">Add to collection</span>
+              <ChevronRight
+                size={12}
+                strokeWidth={1.75}
+                class="text-muted-foreground"
+              />
+            </ContextMenu.SubTrigger>
+            <ContextMenu.Portal>
+              <ContextMenu.SubContent class={menuSurface}>
+                {#each availableNoteCollections as entry (entry.id)}
+                  <ContextMenu.Item
+                    class={menuItem}
+                    onSelect={() => addToCollection(entry.id)}
+                  >
+                    <span class="truncate">{entry.label}</span>
+                  </ContextMenu.Item>
+                {/each}
+              </ContextMenu.SubContent>
+            </ContextMenu.Portal>
+          </ContextMenu.Sub>
+        {/if}
+        {#if collectionId}
+          <ContextMenu.Item class={menuItem} onSelect={removeFromCollection}>
+            Remove from collection
+          </ContextMenu.Item>
+        {/if}
+        <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
+          Export as Markdown…
+        </ContextMenu.Item>
+        <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
+          Rename…
+        </ContextMenu.Item>
+        <ContextMenu.Item
+          class={menuItem}
+          onSelect={() =>
+            void workbench.project.run(() => window.ziegel.notes.reveal(note.path))}
+        >
+          Reveal in folder
+        </ContextMenu.Item>
+        <ContextMenu.Separator class="my-1 h-px bg-border" />
+        <ContextMenu.Item
+          class={cn(menuItem, 'text-destructive')}
+          onSelect={() => deleteNote(note)}
+        >
+          Delete note…
         </ContextMenu.Item>
       {/if}
-      <ContextMenu.Item class={menuItem} onSelect={exportMarkdown}>
-        Export as Markdown…
-      </ContextMenu.Item>
-      <ContextMenu.Item class={menuItem} onSelect={() => renameNote(note)}>
-        Rename…
-      </ContextMenu.Item>
-      <ContextMenu.Item
-        class={menuItem}
-        onSelect={() =>
-          void workbench.project.run(() => window.ziegel.notes.reveal(note.path))}
-      >
-        Reveal in folder
-      </ContextMenu.Item>
-      <ContextMenu.Separator class="my-1 h-px bg-border" />
-      <ContextMenu.Item
-        class={cn(menuItem, 'text-destructive')}
-        onSelect={() => deleteNote(note)}
-      >
-        Delete note…
-      </ContextMenu.Item>
     </ContextMenu.Content>
   </ContextMenu.Portal>
 </ContextMenu.Root>

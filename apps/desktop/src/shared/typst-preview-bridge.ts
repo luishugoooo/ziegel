@@ -241,7 +241,9 @@ export const typstPreviewBridgeHtml = `<script id="ziegel-preview-bridge">
       for (const [key, variable] of Object.entries(theme)) style.setProperty('--ziegel-' + variable, data.tokens[key]);
       const shadow = data.tokens.shadowPaper?.split(/,(?![^()]*\\))/).map(part => 'drop-shadow(' + part.trim() + ')').join(' ');
       if (shadow) style.setProperty('--ziegel-svg-paper-shadow', shadow);
-      if (!data.tokens.dark || !data.tokens.dimPagesInDark) style.setProperty('--ziegel-page-filter', 'none');
+      const dimPages = Boolean(data.tokens.dark && data.tokens.dimPagesInDark);
+      document.documentElement.toggleAttribute?.('data-dim-pages', dimPages);
+      if (!dimPages) style.setProperty('--ziegel-page-filter', 'none');
       style.colorScheme = data.tokens.dark ? 'dark' : 'light';
     } else if (data.type === 'zoom') {
       mode = data.mode;
@@ -337,17 +339,32 @@ export const typstPreviewBridgeHtml = `<script id="ziegel-preview-bridge">
       const jump = container.handleTypstLocation;
       container.handleTypstLocation = function (...args) { if (sync) return jump.apply(this, args); };
     }
-    if (app) new MutationObserver(records => {
-      if (!records.some(change => change.target === app || change.target === app.firstElementChild)) return;
-      layout = undefined;
-      if (gapAnchor) {
-        const { index, top } = gapAnchor;
-        gapAnchor = undefined;
-        const page = metrics()?.pages[index];
-        if (page) main.scrollTop += page.getBoundingClientRect().top + main.scrollTop - top;
-      }
-      schedule();
-    }).observe(app, { childList: true, subtree: true });
+    if (app) {
+      let observedChild = null;
+      const onStructureChange = () => {
+        layout = undefined;
+        if (gapAnchor) {
+          const { index, top } = gapAnchor;
+          gapAnchor = undefined;
+          const page = metrics()?.pages[index];
+          if (page) main.scrollTop += page.getBoundingClientRect().top + main.scrollTop - top;
+        }
+        schedule();
+      };
+      const childObserver = new MutationObserver(onStructureChange);
+      const syncChildObserver = () => {
+        const nextChild = app.firstElementChild;
+        if (nextChild === observedChild) return;
+        childObserver.disconnect?.();
+        observedChild = nextChild;
+        if (observedChild) childObserver.observe(observedChild, { childList: true });
+      };
+      new MutationObserver(() => {
+        syncChildObserver();
+        onStructureChange();
+      }).observe(app, { childList: true });
+      syncChildObserver();
+    }
     if (main) scrollWheel = createWheelScroll(main);
     main?.addEventListener('scroll', schedule, { passive: true });
     addEventListener('resize', schedule);

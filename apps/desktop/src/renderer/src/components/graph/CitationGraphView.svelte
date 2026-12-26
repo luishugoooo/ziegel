@@ -90,12 +90,8 @@
   let contextSeq = 0;
 
   let graph = $derived(promotion?.graph ?? workbench.semantic.visualCitationGraph);
-  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
-  let projectSources = $derived(
-    new Map(
-      (workbench.project.snapshot?.project.sources ?? []).map((item) => [item.id, item]),
-    ),
-  );
+  let collections = $derived(workbench.project.collections);
+  let projectSources = $derived(workbench.project.sourcesById);
   let enrichmentStatus = $derived(workbench.semantic.citationEnrichmentStatus);
   let enriching = $derived(enrichmentStatus?.state === 'enriching');
   let enrichedAt = $derived(graph?.enrichedAt);

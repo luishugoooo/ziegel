@@ -39,8 +39,9 @@ const previewStyle = `<style id="ziegel-preview-style">
   fill: var(--ziegel-paper, white);
   filter: var(--ziegel-svg-paper-shadow, drop-shadow(0 1px 2px #0003));
 }
-.typst-page canvas, svg.typst-doc > g.typst-page > :not(foreignObject, .tsel, :has(foreignObject, .tsel)),
-svg.typst-doc g.typst-page :has(> .tsel) > :not(foreignObject, .tsel, :has(foreignObject, .tsel)) {
+html[data-dim-pages] .typst-page canvas,
+html[data-dim-pages] svg.typst-doc > g.typst-page > :not(foreignObject, .tsel, :has(foreignObject, .tsel)),
+html[data-dim-pages] svg.typst-doc g.typst-page :has(> .tsel) > :not(foreignObject, .tsel, :has(foreignObject, .tsel)) {
   filter: var(--ziegel-page-filter, none);
 }
 #typst-app .tsel, #typst-app .tsel span { cursor: text; }

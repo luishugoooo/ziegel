@@ -23,10 +23,8 @@
   let draft = $state(sourceDraft(initial));
   let selected = $state([...initial.collectionIds]);
   let busy = $state(false);
-  let collections = $derived(workbench.project.snapshot?.project.collections ?? []);
-  let projectSources = $derived(new Map(
-    workbench.project.snapshot?.project.sources.map((item) => [item.id, item]) ?? [],
-  ));
+  let collections = $derived(workbench.project.collections);
+  let projectSources = $derived(workbench.project.sourcesById);
   let citedBy = $derived.by(() => {
     const papers = new Map<SourceItem, Set<number>>();
     for (const entry of workbench.semantic.citationGraph?.citedBySource[source.id] ?? []) {

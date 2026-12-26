@@ -52,6 +52,15 @@ export class ProofreaderClient implements ProofreaderRunner {
   private nextId = 1;
   private buffer = '';
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly inFlightDocs = new Set<string>();
+  private readonly queuedDocs = new Map<
+    string,
+    {
+      input: ProofreaderCheckInput;
+      resolve: (value: ProofreadResult) => void;
+      reject: (error: Error) => void;
+    }
+  >();
   private disposed = false;
 
   constructor(options: ProofreaderClientOptions = {}) {
@@ -175,6 +184,11 @@ export class ProofreaderClient implements ProofreaderRunner {
       clearTimeout(entry.timer);
       entry.reject(error);
     }
+    this.inFlightDocs.clear();
+    for (const [docId, queued] of this.queuedDocs) {
+      this.queuedDocs.delete(docId);
+      queued.reject(error);
+    }
   }
 
   private async send(payload: Record<string, unknown>): Promise<WireResponse> {
@@ -216,8 +230,9 @@ export class ProofreaderClient implements ProofreaderRunner {
     });
   }
 
-  async check(input: ProofreaderCheckInput): Promise<ProofreadResult> {
-    if (!input.spans.length) return { diagnostics: [] };
+  private async runCheck(
+    input: ProofreaderCheckInput,
+  ): Promise<ProofreadResult> {
     const response = await this.send({
       op: 'check',
       docId: input.docId,
@@ -235,6 +250,36 @@ export class ProofreaderClient implements ProofreaderRunner {
         ? response.diagnostics
         : [],
     };
+  }
+
+  private pumpQueuedDoc(docId: string) {
+    const next = this.queuedDocs.get(docId);
+    if (!next) {
+      this.inFlightDocs.delete(docId);
+      return;
+    }
+    this.queuedDocs.delete(docId);
+    void this.runCheck(next.input)
+      .then(next.resolve, next.reject)
+      .finally(() => this.pumpQueuedDoc(docId));
+  }
+
+  async check(input: ProofreaderCheckInput): Promise<ProofreadResult> {
+    if (!input.spans.length) return { diagnostics: [] };
+    if (!input.docId) return this.runCheck(input);
+    if (this.inFlightDocs.has(input.docId)) {
+      const previous = this.queuedDocs.get(input.docId);
+      if (previous) previous.resolve({ diagnostics: [] });
+      return new Promise<ProofreadResult>((resolve, reject) => {
+        this.queuedDocs.set(input.docId, { input, resolve, reject });
+      });
+    }
+    this.inFlightDocs.add(input.docId);
+    try {
+      return await this.runCheck(input);
+    } finally {
+      this.pumpQueuedDoc(input.docId);
+    }
   }
 
   async closeDocument(docId: string): Promise<void> {

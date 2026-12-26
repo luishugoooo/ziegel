@@ -591,9 +591,16 @@
       } else shell?.handleKey(event, true);
     }
 
+    let scrollSaveTimer: ReturnType<typeof setTimeout> | undefined;
     function onFrameScroll() {
-      if (doc === frameDoc) savePosition();
-      if (!controller.composer) dismiss();
+      if (doc === frameDoc) {
+        if (scrollSaveTimer !== undefined) clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = setTimeout(() => {
+          scrollSaveTimer = undefined;
+          if (doc === frameDoc) savePosition();
+        }, 150);
+      }
+      if (controller.popup && !controller.composer) dismiss();
     }
 
     doc.addEventListener('selectionchange', onFrameSelectionChange);
@@ -606,6 +613,10 @@
     else doc.addEventListener('keydown', onFrameKeyDown);
     doc.addEventListener('scroll', onFrameScroll);
     return () => {
+      if (scrollSaveTimer !== undefined) {
+        clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = undefined;
+      }
       selecting = false;
       doc.removeEventListener('selectionchange', onFrameSelectionChange);
       doc.removeEventListener('focusin', focusPane);

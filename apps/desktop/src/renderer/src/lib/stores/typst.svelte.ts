@@ -64,7 +64,7 @@ export class TypstStore {
     this.liveGraphVersion += 1;
   }
 
-  private dependenciesByPath(): Map<string, readonly string[]> {
+  private dependenciesByPath = $derived.by(() => {
     void this.liveGraphVersion;
     const map = new Map<string, readonly string[]>();
     for (const file of this.project.typstFiles) {
@@ -78,32 +78,31 @@ export class TypstStore {
       if (latest) map.set(path, latest);
     }
     return map;
-  }
+  });
 
   documentGraphFor(filePath: string) {
-    return resolveTypstDocumentGraph(filePath, this.dependenciesByPath());
+    return resolveTypstDocumentGraph(filePath, this.dependenciesByPath);
   }
 
   documentRootFor(filePath: string) {
     return this.documentGraphFor(filePath).root;
   }
 
-  get documentRoots(): Set<string> {
-    const deps = this.dependenciesByPath();
-    return resolveTypstDocumentRoots(
-      [...deps.entries()].map(([path, includes]) => ({
+  documentRoots = $derived(
+    resolveTypstDocumentRoots(
+      [...this.dependenciesByPath.entries()].map(([path, includes]) => ({
         path,
         includes: [...includes],
       })),
-    );
-  }
+    ),
+  );
 
   openPreviewsFor(filePath: string): string[] {
     const previewPaths = this.layout.allTabs.flatMap((tab) =>
       tab.kind === 'typst-preview' ? [tab.filePath] : [],
     );
     if (!previewPaths.length) return [];
-    const deps = this.dependenciesByPath();
+    const deps = this.dependenciesByPath;
     const matches: string[] = [];
     for (const previewPath of previewPaths) {
       if (previewPath === filePath) {
@@ -386,7 +385,7 @@ export class TypstStore {
       );
       if (diagnostic) return { filePath: path, diagnostic };
     }
-    const deps = this.dependenciesByPath();
+    const deps = this.dependenciesByPath;
     const visited = new Set<string>([filePath]);
     const queue = [...(deps.get(filePath) ?? [])];
     while (queue.length) {

@@ -407,30 +407,46 @@ export function rectStyle({ x, y, width, height }: HighlightRect) {
 }
 
 const nearObservers = new Map<
-  Element | null,
-  {
-    observer: IntersectionObserver;
-    callbacks: Map<Element, (visible: boolean) => void>;
-  }
+  string,
+  Map<
+    Element | null,
+    {
+      observer: IntersectionObserver;
+      callbacks: Map<Element, (visible: boolean) => void>;
+    }
+  >
 >();
 
 export function observeNear(
   node: HTMLElement,
   callback: (visible: boolean) => void,
+  rootMargin = '600px 0px',
 ) {
   const root = node.closest('[data-pdf-scroll]');
-  let group = nearObservers.get(root);
+  let byRoot = nearObservers.get(rootMargin);
+  if (!byRoot) {
+    byRoot = new Map();
+    nearObservers.set(rootMargin, byRoot);
+  }
+  let group = byRoot.get(root);
   if (!group) {
     const callbacks = new Map<Element, (visible: boolean) => void>();
     const observer = new IntersectionObserver(
       (entries) => {
+        // Keep rendered canvases & text layers alive when an inactive tab panel is hidden.
+        if (
+          root instanceof HTMLElement &&
+          root.clientWidth === 0 &&
+          root.clientHeight === 0
+        )
+          return;
         for (const entry of entries)
           callbacks.get(entry.target)?.(entry.isIntersecting);
       },
-      { root, rootMargin: '600px 0px' },
+      { root, rootMargin },
     );
     group = { observer, callbacks };
-    nearObservers.set(root, group);
+    byRoot.set(root, group);
   }
 
   const { observer, callbacks } = group;
@@ -441,7 +457,43 @@ export function observeNear(
     callbacks.delete(node);
     if (callbacks.size) return;
     observer.disconnect();
-    nearObservers.delete(root);
+    byRoot.delete(root);
+  };
+}
+
+const MAX_CONCURRENT_PDF_RENDERS = 2;
+let activePdfRenders = 0;
+const pdfRenderQueue: Array<{
+  cancelled: boolean;
+  start: () => Promise<void>;
+}> = [];
+
+function pumpPdfRenderQueue() {
+  while (
+    activePdfRenders < MAX_CONCURRENT_PDF_RENDERS &&
+    pdfRenderQueue.length > 0
+  ) {
+    const next = pdfRenderQueue.shift();
+    if (!next || next.cancelled) continue;
+    activePdfRenders++;
+    void next
+      .start()
+      .catch(() => {})
+      .finally(() => {
+        activePdfRenders--;
+        pumpPdfRenderQueue();
+      });
+  }
+}
+
+export function schedulePdfRender(start: () => Promise<void>) {
+  const job = { cancelled: false, start };
+  pdfRenderQueue.push(job);
+  pumpPdfRenderQueue();
+  return () => {
+    job.cancelled = true;
+    const index = pdfRenderQueue.indexOf(job);
+    if (index >= 0) pdfRenderQueue.splice(index, 1);
   };
 }
 

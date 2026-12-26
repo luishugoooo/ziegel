@@ -4,6 +4,7 @@ import {
   highlightUses,
   noteTitleKey,
 } from '@ziegel/editor/markdown/syntax';
+import { buildAcademicAllowlist } from '@ziegel/editor/writing';
 import type {
   Collection,
   NoteSummary,
@@ -211,12 +212,14 @@ export class ProjectStore {
     }
   }
 
+  projectId = $derived(this.#snapshot?.project.meta.id ?? '');
   sourcesById = $derived(
     new Map(this.sources.map((source) => [source.id, source])),
   );
   sourcesByCitekey = $derived(
     new Map(this.sources.map((source) => [source.citekey, source])),
   );
+  academicWords = $derived(buildAcademicAllowlist(this.citationSources));
   notesByPath = $derived(new Map(this.notes.map((note) => [note.path, note])));
 
   noteLinks = $derived(createNoteLinkIndex(this.linkNotes));
