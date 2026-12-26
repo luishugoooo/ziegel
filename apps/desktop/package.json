@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "css-tree": "^3.2.1",
+    "electron-updater": "^6.8.11",
     "loro-crdt": "catalog:",
     "pdfjs-dist": "^6.5.438"
   },

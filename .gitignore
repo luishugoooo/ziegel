@@ -10,6 +10,7 @@ release/
 .env.*
 !.env.example
 *.p12
+*.p8
 *.pfx
 *.pem
 *.key

@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test';
+import { join } from 'node:path';
 import {
   Arch,
   archFromString,
   type CliOptions,
+  Packager,
   Platform,
 } from 'electron-builder';
 import {
@@ -281,5 +283,29 @@ test('produces valid electron-builder CLI options for macOS ad-hoc signing', () 
     identity: '-',
     notarize: 'false',
     timestamp: 'none',
+  });
+});
+
+test('only signed release builds embed the GitHub update feed', async () => {
+  const projectDir = join(import.meta.dir, '..');
+  const local = new Packager({ projectDir });
+  await local.validateConfig();
+  expect(local.config.publish).toBeNull();
+  expect(local.config.mac?.notarize).toBe(false);
+
+  const release = new Packager({
+    projectDir,
+    config: join(projectDir, 'electron-builder.release.yml'),
+  });
+  await release.validateConfig();
+  expect(release.config.appId).toBe(local.config.appId);
+  expect(release.config.mac?.forceCodeSigning).toBe(true);
+  expect(release.config.mac?.notarize).toBe(true);
+  expect(release.config.dmg?.sign).toBe(true);
+  expect(release.config.dmg?.writeUpdateInfo).toBe(false);
+  expect(release.config.publish).toEqual({
+    provider: 'github',
+    owner: 'luishugoooo',
+    repo: 'ziegel',
   });
 });

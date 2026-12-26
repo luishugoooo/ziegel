@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -40,6 +41,7 @@ import {
 import { CitationEnrichmentService } from './citation-enrichment-service';
 import { ensureBundledCliOnPath } from './cli-installer';
 import { ConnectorServer } from './connector-server';
+import { startDesktopUpdates } from './desktop-updates';
 import { resolveDevSandbox } from './dev-sandbox';
 import { EmbeddingIndexService } from './embedding-index-service';
 import { registerIpcHandlers, titleBarColors } from './ipc-handlers';
@@ -79,6 +81,7 @@ let windowLifecycle: ReturnType<typeof installWindowLifecycle> | undefined;
 let connector: ConnectorServer | undefined;
 let windowSession: WindowSession;
 let quitting = false;
+let updates: Awaited<ReturnType<typeof startDesktopUpdates>> | undefined;
 let noscoService: NoscoService | undefined;
 let syncService: SyncService | undefined;
 let tinymistLsp: TinymistLspService | undefined;
@@ -156,6 +159,15 @@ function installApplicationMenu() {
             label: app.name,
             submenu: [
               { role: 'about' as const },
+              ...(updates
+                ? [
+                    {
+                      label: 'Check for Updates…',
+                      click: () =>
+                        void updates?.checkManually().catch(console.warn),
+                    },
+                  ]
+                : []),
               { type: 'separator' as const },
               { role: 'services' as const },
               { type: 'separator' as const },
@@ -383,6 +395,17 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(async () => {
       if (quitting) return;
+      if (
+        app.isPackaged &&
+        process.platform === 'darwin' &&
+        process.arch === 'arm64' &&
+        existsSync(join(process.resourcesPath, 'app-update.yml'))
+      ) {
+        updates = await startDesktopUpdates().catch((error) => {
+          console.warn('Could not start desktop updates:', error);
+          return undefined;
+        });
+      }
       installApplicationMenu();
       const registryDir = app.getPath('userData');
       const defaultProjectsDir = devSandbox
@@ -683,6 +706,7 @@ if (!app.requestSingleInstanceLock()) {
   const shutdownAndExit = async () => {
     if (quitting) return;
     quitting = true;
+    updates?.stop();
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       await libraryImportService?.dispose(2500);
