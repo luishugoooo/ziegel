@@ -5,7 +5,7 @@
 <script lang="ts">
   import {
     attachmentLabel, sourceAttachments,
-    detectDuplicateOrPreprint,
+    DuplicateMatcher,
     type SourceItem,
   } from '@ziegel/shared';
   import { Tabs } from 'bits-ui';
@@ -121,11 +121,12 @@
   let includeHighlights = $state(true);
   let includeDuplicates = $state(false);
   let destinationHashes = $derived(new Set(destinationSources.flatMap(sourceAttachments).map(file => file.sha256)));
+  let duplicates = $derived(new DuplicateMatcher(destinationSources));
   let sourceRows = $derived(
     (loadedProject && loadedProject.id === selectedProjectId ? loadedProject.sources : []).map((source) => ({
       source,
       duplicate: (sourceAttachments(source).some(file => destinationHashes.has(file.sha256))) ||
-        detectDuplicateOrPreprint(source, destinationSources) !== null,
+        duplicates.hasMatch(source),
     })),
   );
   let filteredSources = $derived(sourceRows.filter(({ source }) => matchesSource(source, sourceQuery)));

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { rewriteAnnotation } from '@ziegel/editor/markdown/syntax';
 import {
   attachmentExtensionForKind,
-  detectDuplicateOrPreprint,
+  DuplicateMatcher,
   type SourceAttachment,
   type SourceItem,
   setSourceAttachments,
@@ -86,12 +86,15 @@ export function copySourcesFromProject(
         if (!sourceByHash.has(file.sha256))
           sourceByHash.set(file.sha256, existing);
     }
+    const duplicates = forceDuplicate
+      ? undefined
+      : new DuplicateMatcher(data.sources);
     const updatedPdfHashes = new Set<string>();
 
     try {
       for (const sourceId of new Set(input.sourceIds)) {
         const original = findById(fromProject.data.sources, sourceId, 'Source');
-        if (!forceDuplicate) {
+        if (duplicates) {
           const exact = sourceAttachments(original)
             .map((file) => sourceByHash.get(file.sha256))
             .find(Boolean);
@@ -101,7 +104,7 @@ export function copySourcesFromProject(
                 confidence: 'exact' as const,
                 existingSourceId: exact.id,
               }
-            : detectDuplicateOrPreprint(original, data.sources);
+            : duplicates.match(original);
           if (match) {
             if (match.confidence === 'exact') {
               keys.set(
@@ -250,6 +253,7 @@ export function copySourcesFromProject(
         }
 
         draft.insert(source);
+        duplicates?.add(source);
         for (const file of sourceAttachments(source))
           if (!sourceByHash.has(file.sha256))
             sourceByHash.set(file.sha256, source);

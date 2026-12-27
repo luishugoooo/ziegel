@@ -1780,3 +1780,18 @@ test('auto-creates and refreshes minimal AGENTS.md on create and open while prot
     customContent,
   );
 });
+
+test('copy recognizes a duplicate inserted earlier in the same batch', async () => {
+  const origin = await manager.createProject(root, 'Origin');
+  const first = await manager.addSource({ title: 'A study of cognition' });
+  const second = await manager.addSource({ title: 'Study of cognition' });
+  await manager.createProject(join(scratch, 'copy-batch'), 'Destination');
+  const { copied, skipped } = await manager.copySourcesFromProject({
+    fromProjectId: origin.project.meta.id,
+    sourceIds: [first.id, second.id],
+  });
+  expect(copied).toHaveLength(1);
+  expect(skipped).toMatchObject([
+    { sourceId: second.id, existingSourceId: copied[0].id },
+  ]);
+});
