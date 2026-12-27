@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import {
   type Collection,
   isSmartCollection,
   isSourceAuthor,
+  isValidCitekey,
+  isValidCollectionList,
   isValidSourceHighlight,
   LOCAL_READ_KEY,
   type NoteSummary,
+  optionalSourceTextFields,
   type ProjectData,
   type SemanticPdfIndex,
   type SourceHighlight,
@@ -15,21 +18,22 @@ import {
   sourceAttachment,
   sourceTypeLabels,
 } from '@ziegel/shared/cli';
+import { projectPath, recoverProjectFiles } from '@ziegel/shared/project-files';
 import { BridgeClient, type BridgeProbeResult, probeBridge } from './bridge';
 import {
+  acquireProjectLock,
   canonicalProjectRoot,
-  deleteSourceFile,
   findNearestProjectRoot,
   listNotesFromDisk,
   normalizeReadBy,
+  planCitekeyChange,
   readCachedPdfIndex,
   readNoteFromDisk,
   readProjectFromDisk,
+  saveChanges,
   sortedUnique,
   writeBibliographyFile,
   writeNoteToDisk,
-  writeProjectFileData,
-  writeSourceFile,
 } from './project-fs';
 import {
   type BridgeConfig,
@@ -48,29 +52,37 @@ function sameCanonicalPath(a: string, b: string): boolean {
     : a === b;
 }
 
-export interface WorkspaceOpenResult {
-  workspace: ProjectWorkspace;
-}
-
 export class ProjectWorkspace {
   private constructor(
     readonly mode: ExecutionMode,
     readonly projectPath: string,
-    readonly projectId: string,
+    private readonly data: ProjectData,
+    private readonly notes?: NoteSummary[],
     readonly bridge?: BridgeClient,
     readonly bridgeConfig?: BridgeConfig,
     readonly forcedStandalone = false,
   ) {}
 
+  get projectId() {
+    return this.data.meta.id;
+  }
+  private releaseLock?: () => Promise<void>;
+
+  async close() {
+    await this.releaseLock?.();
+    this.releaseLock = undefined;
+  }
+
   static async open(
     options: GlobalOptions,
     cwd: string,
     env: Record<string, string | undefined>,
+    writable = false,
   ): Promise<ProjectWorkspace> {
     const explicitProject = options.project ?? env.ZIEGEL_PROJECT?.trim();
     let targetRoot: string | undefined;
     if (explicitProject) {
-      targetRoot = await canonicalProjectRoot(explicitProject);
+      targetRoot = await canonicalProjectRoot(resolve(cwd, explicitProject));
     } else {
       targetRoot = await findNearestProjectRoot(cwd);
     }
@@ -87,92 +99,77 @@ export class ProjectWorkspace {
         )
       : undefined;
 
-    if (!targetRoot) {
-      if (probe?.activeProject && !options.standalone) {
-        const root = activeBridgePath ?? probe.activeProject.path;
-        const projectId = probe.activeProject.project.meta.id;
+    const active = probe?.activeProject;
+    if (
+      active &&
+      activeBridgePath &&
+      (!targetRoot || sameCanonicalPath(targetRoot, activeBridgePath))
+    ) {
+      if (!options.standalone)
         return new ProjectWorkspace(
           'bridge',
-          root,
-          projectId,
-          new BridgeClient(probe.config, projectId),
+          activeBridgePath,
+          active.project,
+          active.notes,
+          new BridgeClient(probe.config, active.project.meta.id),
           probe.config,
         );
-      }
-      throw new CliError(
-        'No Ziegel project found in this directory or any parent directory. Pass --project <path> or set ZIEGEL_PROJECT.',
-        1,
-        'PROJECT_NOT_FOUND',
-      );
-    }
-
-    const projectOpenInDesktop =
-      Boolean(probe?.activeProject && activeBridgePath) &&
-      sameCanonicalPath(targetRoot, activeBridgePath as string);
-
-    if (projectOpenInDesktop && probe?.activeProject) {
-      if (options.standalone && !options.force) {
+      if (targetRoot && !options.force)
         throw new CliError(
-          `Conflict: Ziegel Desktop currently has this project open (${targetRoot}). Omit --standalone to route safely through the live bridge, or pass --force to override.`,
+          'Ziegel Desktop has this project open. Omit --standalone to use the bridge.',
           1,
           'OPEN_PROJECT_CONFLICT',
         );
-      }
-      if (!options.standalone) {
-        const projectId = probe.activeProject.project.meta.id;
-        return new ProjectWorkspace(
-          'bridge',
-          targetRoot,
-          projectId,
-          new BridgeClient(probe.config, projectId),
-          probe.config,
-        );
-      }
-      const disk = await readProjectFromDisk(targetRoot);
-      return new ProjectWorkspace(
+    }
+    if (!targetRoot)
+      throw new CliError(
+        'No Ziegel project found. Pass --project <path> or set ZIEGEL_PROJECT.',
+        1,
+        'PROJECT_NOT_FOUND',
+      );
+
+    const releaseLock = writable
+      ? await acquireProjectLock(targetRoot)
+      : undefined;
+    try {
+      if (writable) await recoverProjectFiles(targetRoot);
+      const data = await readProjectFromDisk(targetRoot);
+      const workspace = new ProjectWorkspace(
         'standalone',
         targetRoot,
-        disk.meta.id,
+        data,
         undefined,
-        probe.config,
-        true,
+        undefined,
+        probe?.config,
+        Boolean(
+          activeBridgePath && sameCanonicalPath(targetRoot, activeBridgePath),
+        ),
       );
+      workspace.releaseLock = releaseLock;
+      return workspace;
+    } catch (error) {
+      await releaseLock?.();
+      throw error;
     }
-
-    const disk = await readProjectFromDisk(targetRoot);
-    return new ProjectWorkspace(
-      'standalone',
-      targetRoot,
-      disk.meta.id,
-      undefined,
-      probe?.config,
-      false,
-    );
   }
 
-  async load(): Promise<{ data: ProjectData; notes: NoteSummary[] }> {
-    if (this.mode === 'bridge' && this.bridge) {
-      const snapshot = await this.bridge.getProject();
-      if (!snapshot || snapshot.project.meta.id !== this.projectId) {
-        throw new CliError(
-          'The active project in Ziegel Desktop changed during execution.',
-          1,
-          'BRIDGE_CONFLICT',
-        );
-      }
-      return { data: snapshot.project, notes: snapshot.notes };
-    }
-    const data = await readProjectFromDisk(this.projectPath);
-    const notes = await listNotesFromDisk(this.projectPath, data);
-    return { data, notes };
+  async load(
+    includeNotes = true,
+  ): Promise<{ data: ProjectData; notes: NoteSummary[] }> {
+    return {
+      data: this.data,
+      notes: includeNotes
+        ? (this.notes ?? (await listNotesFromDisk(this.projectPath, this.data)))
+        : [],
+    };
   }
 
   async readCachedPdfIndex(sha256: string): Promise<SemanticPdfIndex | null> {
     return readCachedPdfIndex(this.projectPath, sha256);
   }
 
-  attachmentAbsolutePath(relativePath: string): string {
-    return join(this.projectPath, relativePath);
+  attachmentAbsolutePath(relativePath: string) {
+    return projectPath(this.projectPath, relativePath, 'sources');
   }
 
   async updateSource(
@@ -183,14 +180,15 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.updateSource(sourceId, changes, read);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     const source = data.sources.find((item) => item.id === sourceId);
     if (!source) throw new CliError(`Source not found: ${sourceId}`);
 
+    const previousKey = source.citekey;
     if (changes) {
       if (changes.citekey !== undefined) {
         const citekey = changes.citekey.trim();
-        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(citekey)) {
+        if (!isValidCitekey(citekey)) {
           throw new CliError(
             'Citation key must start with a letter or number and contain only letters, numbers, periods, underscores, colons, or hyphens.',
           );
@@ -233,32 +231,10 @@ export class ProjectWorkspace {
         }
         source.collectionIds = sortedUnique(changes.collectionIds);
       }
-      const optionalTextKeys = [
-        'year',
-        'venue',
-        'volume',
-        'issue',
-        'pages',
-        'publisher',
-        'doi',
-        'arxivId',
-        'pmid',
-        'pmcid',
-        'isbn',
-        'openAlexId',
-        'url',
-        'abstract',
-        'date',
-        'accessed',
-        'edition',
-        'place',
-        'series',
-        'language',
-        'issn',
-        'number',
-        'version',
-      ] as const;
-      for (const key of optionalTextKeys) {
+      for (const field of ['editors', 'translators'] as const) {
+        if (changes[field]) source[field] = changes[field];
+      }
+      for (const key of optionalSourceTextFields) {
         if (Object.hasOwn(changes, key)) {
           const val = changes[key];
           if (val === undefined || val === '') delete source[key];
@@ -278,8 +254,12 @@ export class ProjectWorkspace {
     }
 
     source.updatedAt = new Date().toISOString();
-    await writeSourceFile(this.projectPath, source);
-    await writeBibliographyFile(this.projectPath, data.sources);
+    await saveChanges(this.projectPath, data, {
+      ...(previousKey === source.citekey
+        ? { sources: [source] }
+        : await planCitekeyChange(this.projectPath, data, source, previousKey)),
+      bibliography: true,
+    });
     return source;
   }
 
@@ -288,7 +268,7 @@ export class ProjectWorkspace {
       return this.bridge.bulkSources(action, LOCAL_READ_KEY);
     }
 
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
 
     if (action.kind === 'saveFilter' || action.kind === 'deleteFilter') {
       const id = action.kind === 'saveFilter' ? action.filter.id : action.id;
@@ -304,7 +284,7 @@ export class ProjectWorkspace {
       data.smartCollections = saved.sort((a, b) =>
         a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
       );
-      await writeProjectFileData(this.projectPath, data);
+      await saveChanges(this.projectPath, data, { metadata: true });
       return 1;
     }
 
@@ -320,10 +300,10 @@ export class ProjectWorkspace {
 
     if (action.kind === 'delete') {
       data.sources = data.sources.filter((source) => !ids?.has(source.id));
-      for (const source of selected) {
-        await deleteSourceFile(this.projectPath, source.id);
-      }
-      await writeBibliographyFile(this.projectPath, data.sources);
+      await saveChanges(this.projectPath, data, {
+        deleted: selected,
+        bibliography: true,
+      });
       return selected.length;
     }
 
@@ -347,7 +327,7 @@ export class ProjectWorkspace {
       }
     }
 
-    let updatedCount = 0;
+    const changed: SourceItem[] = [];
     const timestamp = new Date().toISOString();
     for (const source of selected) {
       const key =
@@ -358,7 +338,10 @@ export class ProjectWorkspace {
             : 'tags';
       const current = source[key] ?? [];
       const next = new Set(current);
-      if (action.kind === 'renameTag') {
+      if (action.kind === 'tags') {
+        for (const tag of action.add) next.add(tag);
+        for (const tag of action.remove) next.delete(tag);
+      } else if (action.kind === 'renameTag') {
         next.delete(action.tag);
         if (action.replacement !== null) next.add(action.replacement.trim());
       } else {
@@ -381,21 +364,59 @@ export class ProjectWorkspace {
       if (key === 'readBy' && !nextArr.length) delete source.readBy;
       else source[key] = nextArr;
       source.updatedAt = timestamp;
-      await writeSourceFile(this.projectPath, source);
-      updatedCount++;
+      changed.push(source);
     }
+    await saveChanges(this.projectPath, data, {
+      metadata: projectMetaDirty,
+      sources: changed,
+      bibliography:
+        changed.length > 0 &&
+        action.kind !== 'read' &&
+        action.kind !== 'collection',
+    });
+    return changed.length;
+  }
 
-    if (projectMetaDirty) {
-      await writeProjectFileData(this.projectPath, data);
-    }
-    if (
-      updatedCount > 0 &&
-      action.kind !== 'read' &&
-      action.kind !== 'collection'
-    ) {
-      await writeBibliographyFile(this.projectPath, data.sources);
-    }
-    return updatedCount;
+  async addSources(sources: SourceItem[], pdf?: Uint8Array) {
+    if (this.bridge) return this.bridge.addSources(sources, pdf);
+    const files = pdf
+      ? [
+          {
+            path: await this.attachmentAbsolutePath(
+              sources[0].attachments[0].path,
+            ),
+            content: pdf,
+          },
+        ]
+      : [];
+    this.data.sources.push(...sources);
+    await saveChanges(this.projectPath, this.data, {
+      sources,
+      files,
+      bibliography: true,
+    });
+    return sources;
+  }
+
+  async attachPdf(
+    source: SourceItem,
+    attachment: SourceItem['attachments'][number],
+    pdf: Uint8Array,
+  ) {
+    if (this.bridge)
+      return this.bridge.attachPdf(source.id, pdf, attachment.name);
+    source.attachments.push(attachment);
+    source.updatedAt = new Date().toISOString();
+    await saveChanges(this.projectPath, this.data, {
+      sources: [source],
+      files: [
+        {
+          path: await this.attachmentAbsolutePath(attachment.path),
+          content: pdf,
+        },
+      ],
+    });
+    return source;
   }
 
   async addHighlight(
@@ -405,7 +426,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.addHighlight(sourceId, input);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     const source = data.sources.find((item) => item.id === sourceId);
     if (!source) throw new CliError(`Source not found: ${sourceId}`);
     if (!source.attachments.length) {
@@ -430,7 +451,7 @@ export class ProjectWorkspace {
     }
     source.highlights.push(highlight);
     source.updatedAt = timestamp;
-    await writeSourceFile(this.projectPath, source);
+    await saveChanges(this.projectPath, data, { sources: [source] });
     return highlight;
   }
 
@@ -442,7 +463,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.updateHighlight(sourceId, highlightId, changes);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     const source = data.sources.find((item) => item.id === sourceId);
     if (!source) throw new CliError(`Source not found: ${sourceId}`);
     const highlight = source.highlights.find((item) => item.id === highlightId);
@@ -463,7 +484,7 @@ export class ProjectWorkspace {
       throw new CliError('Invalid highlight payload.');
     }
     source.updatedAt = timestamp;
-    await writeSourceFile(this.projectPath, source);
+    await saveChanges(this.projectPath, data, { sources: [source] });
     return highlight;
   }
 
@@ -471,7 +492,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.deleteHighlight(sourceId, highlightId);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     const source = data.sources.find((item) => item.id === sourceId);
     if (!source) throw new CliError(`Source not found: ${sourceId}`);
     if (!source.highlights.some((item) => item.id === highlightId)) {
@@ -481,31 +502,75 @@ export class ProjectWorkspace {
       (item) => item.id !== highlightId,
     );
     source.updatedAt = new Date().toISOString();
-    await writeSourceFile(this.projectPath, source);
+    await saveChanges(this.projectPath, data, { sources: [source] });
   }
 
-  async createCollection(
-    name: string,
-    parentId?: string | null,
-  ): Promise<Collection> {
-    if (this.mode === 'bridge' && this.bridge) {
-      return this.bridge.createCollection(name, parentId);
-    }
-    const trimmed = name.trim();
-    if (!trimmed) throw new CliError('Collection name is required.');
-    const data = await readProjectFromDisk(this.projectPath);
-    if (parentId && !data.collections.some((c) => c.id === parentId)) {
-      throw new CliError(`Parent collection not found: ${parentId}`);
-    }
-    const collection: Collection = {
-      id: randomUUID(),
-      name: trimmed,
-      ...(parentId !== undefined ? { parentId } : {}),
-      createdAt: new Date().toISOString(),
-    };
-    data.collections.push(collection);
-    await writeProjectFileData(this.projectPath, data);
+  async changeCollection(
+    action: 'create' | 'update' | 'delete',
+    notes: boolean,
+    changes: Partial<Pick<Collection, 'name' | 'parentId'>>,
+    id?: string,
+  ) {
+    if (this.bridge)
+      return this.bridge.changeCollection(action, notes, changes, id);
+    const data = this.data;
+    const entries = notes ? data.noteCollections : data.collections;
+    const changed: SourceItem[] = [];
+    const collection =
+      action === 'create'
+        ? {
+            id: randomUUID(),
+            name: changes.name ?? '',
+            createdAt: new Date().toISOString(),
+            ...changes,
+          }
+        : entries.find((c) => c.id === id);
+    if (!collection) throw new CliError('Collection not found.');
+    if (action === 'delete') {
+      entries.splice(entries.indexOf(collection), 1);
+      for (const child of entries)
+        if (child.parentId === id) child.parentId = collection.parentId;
+      if (notes) {
+        for (const [path, ids] of Object.entries(data.noteCollectionIds)) {
+          const kept = ids.filter((value) => value !== id);
+          if (kept.length) data.noteCollectionIds[path] = kept;
+          else delete data.noteCollectionIds[path];
+        }
+      } else {
+        for (const source of data.sources) {
+          if (!source.collectionIds.includes(collection.id)) continue;
+          source.collectionIds = source.collectionIds.filter(
+            (value) => value !== id,
+          );
+          source.updatedAt = new Date().toISOString();
+          changed.push(source);
+        }
+      }
+    } else if (action === 'create') entries.push(collection);
+    else Object.assign(collection, changes);
+    if (!isValidCollectionList(entries))
+      throw new CliError('Invalid collection parent or circular hierarchy.', 2);
+    await saveChanges(this.projectPath, data, {
+      metadata: true,
+      sources: changed,
+    });
     return collection;
+  }
+
+  async updateNoteCollections(path: string, ids: string[]) {
+    if (this.bridge) return this.bridge.updateNoteCollections(path, ids);
+    if (ids.length) this.data.noteCollectionIds[path] = sortedUnique(ids);
+    else delete this.data.noteCollectionIds[path];
+    await saveChanges(this.projectPath, this.data, { metadata: true });
+  }
+
+  async visitNotes(visit: (note: NoteSummary, content: string) => void) {
+    if (this.bridge) {
+      for (const note of this.notes ?? [])
+        visit(note, await this.bridge.readNote(note.path));
+    } else {
+      await listNotesFromDisk(this.projectPath, this.data, visit);
+    }
   }
 
   async readNote(path: string): Promise<string> {
@@ -523,7 +588,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.createNote(path, content, collectionId);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     return writeNoteToDisk(this.projectPath, data, path, content, {
       create: true,
       collectionId,
@@ -534,7 +599,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.writeNote(path, content);
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     return writeNoteToDisk(this.projectPath, data, path, content, {
       create: false,
     });
@@ -544,7 +609,7 @@ export class ProjectWorkspace {
     if (this.mode === 'bridge' && this.bridge) {
       return this.bridge.regenerateBib();
     }
-    const data = await readProjectFromDisk(this.projectPath);
+    const data = this.data;
     return writeBibliographyFile(this.projectPath, data.sources);
   }
 }

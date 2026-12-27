@@ -1,14 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   assertUniqueProjectSources,
@@ -26,55 +16,34 @@ import {
   type SourceItem,
   scanHighlightEmbeds,
 } from '@ziegel/shared/cli';
+import {
+  atomicWrite,
+  canonicalJson,
+  commitFiles,
+  type FileChange,
+  fileInfo,
+  isMissing,
+  projectPath,
+} from '@ziegel/shared/project-files';
 import { CliError } from './types';
+
+export { atomicWrite, canonicalJson };
 
 export const PROJECT_META_REL = '.ziegel/project.json';
 
-function isMissing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
-}
-
-async function fileInfo(path: string) {
+export async function acquireProjectLock(root: string) {
+  const path = await projectPath(root, '.ziegel/.ziegel-cli.lock');
   try {
-    return await lstat(path);
+    await writeFile(path, String(process.pid), { flag: 'wx' });
   } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new CliError(
+      `Another CLI write is in progress. Retry after it finishes. If it crashed, verify the PID in ${path} before removing the stale lock.`,
+      1,
+      'PROJECT_BUSY',
+    );
   }
-}
-
-function canonicalize(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (value && typeof value === 'object') {
-    const sorted: Record<string, unknown> = Object.create(null);
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const entry = (value as Record<string, unknown>)[key];
-      if (entry !== undefined) sorted[key] = canonicalize(entry);
-    }
-    return sorted;
-  }
-  return value;
-}
-
-export function canonicalJson(value: unknown): string {
-  return `${JSON.stringify(canonicalize(value), null, 2)}\n`;
-}
-
-export async function atomicWrite(
-  targetPath: string,
-  content: string | Uint8Array,
-  mode?: number,
-): Promise<void> {
-  await mkdir(dirname(targetPath), { recursive: true });
-  const tempPath = join(dirname(targetPath), `.ziegel-${randomUUID()}.tmp`);
-  let installed = false;
-  try {
-    await writeFile(tempPath, content, { flag: 'wx', mode });
-    await rename(tempPath, targetPath);
-    installed = true;
-  } finally {
-    if (!installed) await rm(tempPath, { force: true }).catch(() => {});
-  }
+  return () => rm(path, { force: true });
 }
 
 export async function findNearestProjectRoot(
@@ -135,7 +104,7 @@ export function toProjectFileData(data: ProjectData): ProjectFileData {
 }
 
 export async function readProjectFromDisk(root: string): Promise<ProjectData> {
-  const raw = await readFile(join(root, PROJECT_META_REL), 'utf8');
+  const raw = await readFile(await projectPath(root, PROJECT_META_REL), 'utf8');
   let file: ProjectFileData;
   try {
     file = assertValidProjectFileData(JSON.parse(raw));
@@ -147,7 +116,9 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
     );
   }
 
-  const sourcesDir = join(root, '.ziegel', 'sources');
+  const sourcesDir = await projectPath(root, '.ziegel/sources', undefined, {
+    directory: true,
+  });
   const dirInfo = await fileInfo(sourcesDir);
   const sources: SourceItem[] = [];
   if (dirInfo?.isDirectory()) {
@@ -156,24 +127,32 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
         !entry.name.startsWith('.ziegel-') &&
         extname(entry.name).toLowerCase() === '.json',
     );
-    for (const entry of entries) {
-      const content = await readFile(join(sourcesDir, entry.name), 'utf8');
-      const parsed: unknown = JSON.parse(content);
-      const expectedId = basename(entry.name, '.json');
-      if (!isValidSourceItem(parsed, { expectedId })) {
-        throw new CliError(`Invalid source metadata: ${entry.name}`);
-      }
-      const normalized: SourceItem = {
-        ...parsed,
-        authors: parsed.authors
-          .map(parseSourceAuthor)
-          .filter((author) => author !== undefined),
-        collectionIds: sortedUnique(parsed.collectionIds),
-      };
-      const readBy = normalizeReadBy(normalized.readBy);
-      if (readBy) normalized.readBy = readBy;
-      else delete normalized.readBy;
-      sources.push(normalized);
+    for (let start = 0; start < entries.length; start += 32) {
+      await Promise.all(
+        entries.slice(start, start + 32).map(async (entry) => {
+          if (!entry.isFile())
+            throw new CliError(
+              `Expected a regular source metadata file: ${entry.name}`,
+            );
+          const content = await readFile(join(sourcesDir, entry.name), 'utf8');
+          const parsed: unknown = JSON.parse(content);
+          const expectedId = basename(entry.name, '.json');
+          if (!isValidSourceItem(parsed, { expectedId })) {
+            throw new CliError(`Invalid source metadata: ${entry.name}`);
+          }
+          const normalized: SourceItem = {
+            ...parsed,
+            authors: parsed.authors
+              .map(parseSourceAuthor)
+              .filter((author) => author !== undefined),
+            collectionIds: sortedUnique(parsed.collectionIds),
+          };
+          const readBy = normalizeReadBy(normalized.readBy);
+          if (readBy) normalized.readBy = readBy;
+          else delete normalized.readBy;
+          sources.push(normalized);
+        }),
+      );
     }
     try {
       assertUniqueProjectSources(sources);
@@ -207,40 +186,68 @@ export async function readProjectFromDisk(root: string): Promise<ProjectData> {
   };
 }
 
-export async function writeProjectFileData(
+export async function saveChanges(
   root: string,
   data: ProjectData,
+  options: {
+    metadata?: boolean;
+    sources?: SourceItem[];
+    deleted?: SourceItem[];
+    bibliography?: boolean;
+    files?: FileChange[];
+  },
 ): Promise<void> {
-  data.meta.updatedAt = new Date().toISOString();
-  await atomicWrite(
-    join(root, PROJECT_META_REL),
-    canonicalJson(toProjectFileData(data)),
-  );
-}
-
-export async function writeSourceFile(
-  root: string,
-  source: SourceItem,
-): Promise<void> {
-  if (!isLegalFilenameSegment(source.id)) {
-    throw new CliError(`Invalid source id: ${source.id}`);
+  const changes = options.files ? [...options.files] : [];
+  if (options.metadata) {
+    data.meta.updatedAt = new Date().toISOString();
+    const meta = assertValidProjectFileData(toProjectFileData(data));
+    changes.push({
+      path: await projectPath(root, PROJECT_META_REL),
+      content: canonicalJson(meta),
+    });
   }
-  await atomicWrite(
-    join(root, '.ziegel', 'sources', `${source.id}.json`),
-    canonicalJson(source),
-  );
-}
-
-export async function deleteSourceFile(
-  root: string,
-  sourceId: string,
-): Promise<void> {
-  if (!isLegalFilenameSegment(sourceId)) {
-    throw new CliError(`Invalid source id: ${sourceId}`);
+  for (const source of options.sources ?? []) {
+    if (!isValidSourceItem(source))
+      throw new CliError('Invalid source metadata.');
+    changes.push({
+      path: await projectPath(
+        root,
+        `.ziegel/sources/${source.id}.json`,
+        'sourceData',
+      ),
+      content: canonicalJson(source),
+    });
   }
-  await rm(join(root, '.ziegel', 'sources', `${sourceId}.json`), {
-    force: true,
-  });
+  for (const source of options.deleted ?? []) {
+    changes.push({
+      path: await projectPath(
+        root,
+        `.ziegel/sources/${source.id}.json`,
+        'sourceData',
+      ),
+    });
+    for (const file of source.attachments) {
+      if (
+        !data.sources.some((s) =>
+          s.attachments.some(
+            (a) => a.path.toLowerCase() === file.path.toLowerCase(),
+          ),
+        )
+      ) {
+        const path = await projectPath(root, file.path, 'sources');
+        if (!changes.some((change) => change.path === path))
+          changes.push({ path });
+      }
+    }
+  }
+  if (options.bibliography) {
+    assertUniqueProjectSources(data.sources);
+    changes.push({
+      path: await projectPath(root, 'references.bib'),
+      content: generateBibtex(data.sources),
+    });
+  }
+  await commitFiles(root, changes);
 }
 
 export async function writeBibliographyFile(
@@ -248,7 +255,7 @@ export async function writeBibliographyFile(
   sources: readonly SourceItem[],
 ): Promise<string> {
   const bibtex = generateBibtex([...sources]);
-  const bibPath = join(root, 'references.bib');
+  const bibPath = await projectPath(root, 'references.bib');
   const existing = await readFile(bibPath, 'utf8').catch((error: unknown) => {
     if (!isMissing(error)) throw error;
     return undefined;
@@ -264,7 +271,11 @@ export async function readCachedPdfIndex(
   sha256: string,
 ): Promise<SemanticPdfIndex | null> {
   if (!/^[a-f0-9]{64}$/.test(sha256)) return null;
-  const cacheFile = join(root, '.ziegel', 'cache', `${sha256}.json`);
+  const cacheFile = await projectPath(
+    root,
+    `.ziegel/cache/${sha256}.json`,
+    'cache',
+  );
   try {
     const parsed = JSON.parse(await readFile(cacheFile, 'utf8'));
     if (
@@ -296,7 +307,13 @@ export async function readCachedPdfIndex(
 }
 
 export function validateNoteRelativePath(notePath: string): string {
-  const normalized = notePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const normalized = notePath.replace(/\\/g, '/');
+  if (
+    normalized.startsWith('/') ||
+    normalized.endsWith('/') ||
+    !normalized.trim()
+  )
+    throw new CliError('Expected a relative note path.', 2);
   const withPrefix = normalized.startsWith('notes/')
     ? normalized
     : `notes/${normalized}`;
@@ -314,9 +331,10 @@ export function validateNoteRelativePath(notePath: string): string {
   return withExt;
 }
 
-async function listNotePathsRecursive(
+async function listTextPaths(
   root: string,
-  prefix = 'notes',
+  prefix: string,
+  extension: string,
 ): Promise<string[]> {
   const dir = join(root, prefix);
   const info = await fileInfo(dir);
@@ -327,8 +345,11 @@ async function listNotePathsRecursive(
     if (entry.name.startsWith('.ziegel-')) continue;
     const rel = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) {
-      results.push(...(await listNotePathsRecursive(root, rel)));
-    } else if (entry.isFile() && extname(entry.name).toLowerCase() === '.md') {
+      results.push(...(await listTextPaths(root, rel, extension)));
+    } else if (
+      entry.isFile() &&
+      extname(entry.name).toLowerCase() === extension
+    ) {
       results.push(rel);
     }
   }
@@ -343,12 +364,13 @@ function extractNoteTitle(content: string, fallbackName: string): string {
 export async function listNotesFromDisk(
   root: string,
   project: ProjectData,
+  visit?: (note: NoteSummary, content: string) => void,
 ): Promise<NoteSummary[]> {
-  const paths = await listNotePathsRecursive(root);
+  const paths = await listTextPaths(root, 'notes', '.md');
   const validCollectionIds = new Set(project.noteCollections.map((c) => c.id));
   const summaries: NoteSummary[] = [];
   for (const rel of paths) {
-    const abs = join(root, rel);
+    const abs = await projectPath(root, rel, 'notes');
     const info = await fileInfo(abs);
     if (!info?.isFile()) continue;
     const content = await readFile(abs, 'utf8');
@@ -359,14 +381,16 @@ export async function listNotesFromDisk(
         validCollectionIds.has(id),
       ),
     );
-    summaries.push({
+    const summary = {
       path: rel,
       name,
       title: extractNoteTitle(content, name),
       collectionIds,
       updatedAt: info.mtime.toISOString(),
       ...(highlightIds.length ? { highlightIds } : {}),
-    });
+    };
+    visit?.(summary, content);
+    summaries.push(summary);
   }
   return summaries;
 }
@@ -376,7 +400,7 @@ export async function readNoteFromDisk(
   notePath: string,
 ): Promise<string> {
   const rel = validateNoteRelativePath(notePath);
-  const abs = join(root, rel);
+  const abs = await projectPath(root, rel, 'notes');
   try {
     return await readFile(abs, 'utf8');
   } catch (error) {
@@ -393,7 +417,7 @@ export async function writeNoteToDisk(
   options: { create: boolean; collectionId?: string },
 ): Promise<NoteSummary> {
   const rel = validateNoteRelativePath(notePath);
-  const abs = join(root, rel);
+  const abs = await projectPath(root, rel, 'notes');
   const exists = Boolean(await fileInfo(abs));
   if (options.create && exists) {
     throw new CliError(`Note already exists: ${rel}`);
@@ -406,9 +430,11 @@ export async function writeNoteToDisk(
       throw new CliError(`Note collection not found: ${options.collectionId}`);
     }
     project.noteCollectionIds[rel] = [options.collectionId];
-    await writeProjectFileData(root, project);
   }
-  await atomicWrite(abs, content);
+  await saveChanges(root, project, {
+    metadata: Boolean(options.create && options.collectionId),
+    files: [{ path: abs, content }],
+  });
   const info = await fileInfo(abs);
   const name = basename(rel, extname(rel));
   const highlightIds = scanHighlightEmbeds(content).map((embed) => embed.id);
@@ -420,4 +446,48 @@ export async function writeNoteToDisk(
     updatedAt: (info?.mtime ?? new Date()).toISOString(),
     ...(highlightIds.length ? { highlightIds } : {}),
   };
+}
+
+// Use the editor parsers so a key change leaves literal code, links and labels intact.
+export async function planCitekeyChange(
+  root: string,
+  data: ProjectData,
+  source: SourceItem,
+  from: string,
+) {
+  const { rewriteMarkdownCitations, rewriteTypstCitations } = await import(
+    '@ziegel/editor/citations/rewrite'
+  );
+  const sources = new Map(
+    data.sources.map((s) => [s === source ? from : s.citekey, s]),
+  );
+  const rewrite = (text: string) =>
+    rewriteMarkdownCitations(text, from, source.citekey, sources);
+  const changed = new Set([source]);
+  const files: FileChange[] = [];
+  for (const item of data.sources) {
+    for (const highlight of item.highlights) {
+      if (!highlight.annotation) continue;
+      const next = rewrite(highlight.annotation);
+      if (next === highlight.annotation) continue;
+      highlight.annotation = next;
+      item.updatedAt = highlight.updatedAt = source.updatedAt;
+      changed.add(item);
+    }
+  }
+  for (const [kind, extension] of [
+    ['notes', '.md'],
+    ['typst', '.typ'],
+  ] as const) {
+    for (const path of await listTextPaths(root, kind, extension)) {
+      const absolute = await projectPath(root, path, kind);
+      const previous = await readFile(absolute, 'utf8');
+      const content =
+        kind === 'notes'
+          ? rewrite(previous)
+          : rewriteTypstCitations(previous, from, source.citekey);
+      if (previous !== content) files.push({ path: absolute, content });
+    }
+  }
+  return { sources: [...changed], files };
 }

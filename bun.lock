@@ -149,7 +149,9 @@
         "ziegel": "./src/bin.ts",
       },
       "dependencies": {
+        "@ziegel/editor": "workspace:*",
         "@ziegel/shared": "workspace:*",
+        "pdfjs-dist": "^6.5.438",
       },
     },
     "packages/editor": {

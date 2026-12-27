@@ -362,7 +362,10 @@ export class SemanticSearchIndex {
     });
   }
 
-  setSourcePdfIndex(source: SourceItem, index: SemanticPdfIndex | null): void {
+  setSourcePdfIndex(
+    source: SourceItem,
+    index: Pick<SemanticPdfIndex, 'document'> | null,
+  ): void {
     const chunks = this.sourceChunks(source.id);
     const doc = index?.document;
     const abstract = doc?.header.abstract_text;

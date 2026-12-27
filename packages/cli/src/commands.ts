@@ -1,44 +1,57 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
+  buildSemanticOutline,
   type FilterField,
   type FilterOperator,
   type FilterRule,
   filterFields,
   formatHighlightEmbed,
   generateBibtex,
+  generateRis,
   highlightsInReadingOrder,
+  isManagedProjectAgentsMd,
   isSmartCollection,
   noteFromSourceMarkdown,
   operatorsFor,
   PROJECT_AGENTS_MD,
-  PROJECT_AGENTS_MD_HEADING,
   type ProjectData,
-  primaryAttachment,
+  pdfPageLabel,
   type SemanticSearchHit,
   SemanticSearchIndex,
   type SmartCollection,
   type SourceHighlight,
   type SourceItem,
-  type SourceType,
   sourceAttachments,
   sourceTypeLabels,
+  toCslItem,
 } from '@ziegel/shared/cli';
+import { projectPath } from '@ziegel/shared/project-files';
 import {
   booleanFlag,
   intFlag,
+  noPositionals,
   type ParsedArgs,
   parseCommandArgs,
   stringFlag,
   stringListFlag,
+  windowFlags,
+  windowResults,
 } from './args';
+import {
+  addSources,
+  emit,
+  manageSource,
+  metadata,
+  metadataFlags,
+} from './library';
+import { pdfGeometry, readPdfText, selectPdf } from './pdf';
 import {
   computePdfHighlightAnchor,
   extractDocumentPassages,
   normalizeHighlightColor,
   parseHighlightRectFlag,
-  readPdfPageBoxes,
 } from './pdf-anchor';
 import {
   atomicWrite,
@@ -62,24 +75,11 @@ import {
   type CliHighlightInput,
   type CliHighlightUpdateFields,
   type CliIo,
-  type CliSourceUpdateFields,
   type GlobalOptions,
 } from './types';
-import { ProjectWorkspace } from './workspace';
+import type { ProjectWorkspace } from './workspace';
 
-function emit(
-  io: CliIo,
-  globals: GlobalOptions,
-  payload: unknown,
-  renderHuman: () => string,
-): void {
-  if (globals.json) {
-    io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
-  } else {
-    const text = renderHuman();
-    io.stdout(text.endsWith('\n') ? text : `${text}\n`);
-  }
-}
+export { runCiteCommand, runCreateCommand, runTagsCommand } from './library';
 
 function formatSourceSummaryLine(
   source: SourceItem,
@@ -122,6 +122,7 @@ export async function runInitCommand(
     stdout: { type: 'boolean' },
     print: { type: 'boolean' },
   });
+  noPositionals(parsed);
   const printOnly =
     booleanFlag(parsed, 'stdout') || booleanFlag(parsed, 'print');
   if (printOnly) {
@@ -131,7 +132,7 @@ export async function runInitCommand(
 
   const explicitProject = globals.project ?? io.env.ZIEGEL_PROJECT?.trim();
   const root = explicitProject
-    ? await canonicalProjectRoot(explicitProject)
+    ? await canonicalProjectRoot(resolve(io.cwd, explicitProject))
     : await findNearestProjectRoot(io.cwd);
   if (!root) {
     throw new CliError(
@@ -141,7 +142,7 @@ export async function runInitCommand(
     );
   }
 
-  const agentsPath = join(root, 'AGENTS.md');
+  const agentsPath = await projectPath(root, 'AGENTS.md');
   let existing: string | undefined;
   try {
     existing = await readFile(agentsPath, 'utf8');
@@ -150,10 +151,7 @@ export async function runInitCommand(
   }
 
   if (existing !== undefined) {
-    const isManaged = existing
-      .trimStart()
-      .startsWith(PROJECT_AGENTS_MD_HEADING);
-    if (!isManaged && !globals.force) {
+    if (!isManagedProjectAgentsMd(existing) && !globals.force) {
       throw new CliError(
         `A custom AGENTS.md already exists at ${agentsPath}. Pass --force to overwrite it.`,
         1,
@@ -185,9 +183,9 @@ export async function runStatusCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
-  parseCommandArgs(args, {});
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
+  noPositionals(parseCommandArgs(args, {}));
   const { data, notes } = await workspace.load();
   const highlightCount = data.sources.reduce(
     (sum, source) => sum + source.highlights.length,
@@ -209,6 +207,7 @@ export async function runStatusCommand(
       sources: data.sources.length,
       highlights: highlightCount,
       notes: notes.length,
+      noteCollections: data.noteCollections.length,
       collections: data.collections.length,
       smartCollections: data.smartCollections?.length ?? 0,
     },
@@ -229,6 +228,7 @@ export async function runStatusCommand(
       `Highlights:        ${payload.counts.highlights}`,
       `Notes:             ${payload.counts.notes}`,
       `Collections:       ${payload.counts.collections}`,
+      `Note collections:  ${payload.counts.noteCollections}`,
       `Smart collections: ${payload.counts.smartCollections}`,
     ].join('\n');
   });
@@ -239,12 +239,20 @@ export async function runSourcesCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
 
+  if (action === 'add' || action === 'import')
+    return addSources(action, args, globals, io, workspace);
+  if (action === 'delete' || action === 'attach')
+    return manageSource(action, args, globals, io, workspace);
   if (action === 'list') {
     const parsed = parseCommandArgs(args, {
+      ...windowFlags,
+      type: { type: 'string' },
+      year: { type: 'string' },
+      attachment: { type: 'string' },
       tag: { type: 'string', short: 't', multiple: true },
       collection: { type: 'string', short: 'c' },
       'smart-collection': { type: 'string' },
@@ -260,14 +268,34 @@ export async function runSourcesCommand(
     if (booleanFlag(parsed, 'read') && booleanFlag(parsed, 'unread')) {
       throw new CliError('Cannot pass both --read and --unread.', 2);
     }
-    const { data } = await workspace.load();
-    const sources = filterSources(data, {
+    const { data } = await workspace.load(false);
+    const matches = filterSources(data, {
       tags: stringListFlag(parsed, 'tag'),
       collection: stringFlag(parsed, 'collection'),
       smartCollection: stringFlag(parsed, 'smart-collection'),
       read,
       query: stringFlag(parsed, 'query') ?? parsed.positionals.join(' ').trim(),
     });
+    const type = stringFlag(parsed, 'type');
+    const year = stringFlag(parsed, 'year');
+    const attachment = stringFlag(parsed, 'attachment');
+    if (type !== undefined && !Object.hasOwn(sourceTypeLabels, type))
+      throw new CliError(`Invalid source type: ${type}`, 2);
+    if (
+      attachment !== undefined &&
+      !['none', 'pdf', 'epub', 'snapshot'].includes(attachment)
+    )
+      throw new CliError('Choose pdf, epub, snapshot or none.', 2);
+    const filtered = matches.filter(
+      (s) =>
+        (!type || s.type === type) &&
+        (!year || s.year === year) &&
+        (!attachment ||
+          (attachment === 'none'
+            ? !s.attachments.length
+            : s.attachments.some((a) => a.kind === attachment))),
+    );
+    const sources = windowResults(filtered, parsed);
     const collectionsById = new Map(
       data.collections.map((c) => [c.id, c.name]),
     );
@@ -277,6 +305,7 @@ export async function runSourcesCommand(
       {
         mode: workspace.mode,
         count: sources.length,
+        totalMatched: filtered.length,
         sources: sources.map((s) => ({
           id: s.id,
           citekey: s.citekey,
@@ -288,6 +317,7 @@ export async function runSourcesCommand(
           tags: s.tags,
           collectionIds: s.collectionIds,
           read: isSourceRead(s),
+          attachmentKinds: s.attachments.map((a) => a.kind),
           hasAttachment: sourceAttachments(s).length > 0,
           highlightCount: s.highlights.length,
         })),
@@ -308,7 +338,7 @@ export async function runSourcesCommand(
     if (!selector) {
       throw new CliError('Usage: ziegel sources show <id|citekey|query>', 2);
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
     const collections = source.collectionIds
       .map((id) => data.collections.find((c) => c.id === id))
@@ -361,42 +391,101 @@ export async function runSourcesCommand(
     return;
   }
 
+  if (action === 'outline' || action === 'references') {
+    const parsed = parseCommandArgs(args, {
+      attachment: { type: 'string' },
+      ...windowFlags,
+    });
+    const { data } = await workspace.load(false);
+    const source = resolveSource(data.sources, parsed.positionals.join(' '));
+    const pdf = selectPdf(source, stringFlag(parsed, 'attachment'));
+    const cached = await workspace.readCachedPdfIndex(pdf.sha256);
+    if (cached?.engine !== 'nosco')
+      throw new CliError(
+        'Structured sections and references require Nosco indexing in Ziegel Desktop. Use sources text for plain PDF text.',
+        1,
+        'PDF_CACHE_MISSING',
+      );
+    const base = {
+      mode: workspace.mode,
+      sourceId: source.id,
+      citekey: source.citekey,
+      attachmentSha256: pdf.sha256,
+    };
+    if (action === 'references') {
+      const all = cached.document.references ?? [];
+      const references = windowResults(all, parsed);
+      emit(
+        io,
+        globals,
+        { ...base, totalMatched: all.length, references },
+        () =>
+          references
+            .map((r) =>
+              [r.label, r.title ?? r.raw_citation, r.doi]
+                .filter(Boolean)
+                .join(' · '),
+            )
+            .join('\n') || 'No references found.',
+      );
+    } else {
+      const all = buildSemanticOutline(cached.document);
+      const outline = windowResults(all, parsed);
+      function render(items: typeof outline): string[] {
+        return items.flatMap((item) => [
+          '  '.repeat(item.depth) +
+            [item.number, item.title, item.page ? `(p. ${item.page})` : '']
+              .filter(Boolean)
+              .join(' '),
+          ...render(item.children),
+        ]);
+      }
+      emit(
+        io,
+        globals,
+        { ...base, totalMatched: all.length, outline },
+        () => render(outline).join('\n') || 'No sections found.',
+      );
+    }
+    return;
+  }
   if (action === 'text') {
     const parsed = parseCommandArgs(args, {
       section: { type: 'string', short: 's' },
       page: { type: 'string', short: 'p' },
       query: { type: 'string', short: 'q' },
-      limit: { type: 'string', short: 'l' },
+      ...windowFlags,
+      attachment: { type: 'string' },
+      raw: { type: 'boolean' },
+      passage: { type: 'string' },
     });
     const selector = parsed.positionals.join(' ').trim();
     if (!selector) {
       throw new CliError('Usage: ziegel sources text <id|citekey|query>', 2);
     }
     const pageFilter = intFlag(parsed, 'page');
-    const limit = intFlag(parsed, 'limit');
+    const passageIndex = intFlag(parsed, 'passage');
     const sectionFilter = stringFlag(parsed, 'section')?.trim().toLowerCase();
     const queryFilter = stringFlag(parsed, 'query')?.trim().toLowerCase();
 
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
-    const pdf = sourceAttachments(source).find((a) => a.kind === 'pdf');
-    if (!pdf) {
+    const pdf = selectPdf(source, stringFlag(parsed, 'attachment'));
+    const index = await readPdfText(workspace, pdf, booleanFlag(parsed, 'raw'));
+    if (pageFilter && pageFilter > index.document.physical_page_count)
       throw new CliError(
-        `Source "${source.citekey}" has no PDF attachment.`,
-        1,
-        'NO_PDF_ATTACHMENT',
+        `Page out of range (1–${index.document.physical_page_count}).`,
+        2,
       );
-    }
-    const index = await workspace.readCachedPdfIndex(pdf.sha256);
-    if (!index) {
+    if (sectionFilter && index.engine === 'pdfjs')
       throw new CliError(
-        `No cached Nosco PDF index found for "${source.citekey}" (.ziegel/cache/${pdf.sha256}.json). Open the project in Ziegel Desktop to extract the PDF first.`,
+        'Section filtering needs a Nosco index. Use --page or --query instead.',
         1,
         'PDF_CACHE_MISSING',
       );
-    }
-
     let passages = extractDocumentPassages(index.document);
+    if (passageIndex !== undefined)
+      passages = passages.filter((p) => p.index === passageIndex);
     if (sectionFilter) {
       passages = passages.filter((p) =>
         (p.section ?? '').toLowerCase().includes(sectionFilter),
@@ -415,9 +504,7 @@ export async function runSourcesCommand(
       );
     }
     const totalMatched = passages.length;
-    if (limit !== undefined && limit >= 0) {
-      passages = passages.slice(0, limit);
-    }
+    passages = windowResults(passages, parsed);
 
     emit(
       io,
@@ -428,23 +515,30 @@ export async function runSourcesCommand(
         citekey: source.citekey,
         title: source.title,
         attachmentSha256: pdf.sha256,
-        physicalPageCount: index.physicalPageCount,
+        engine: index.engine,
+        extractionStatus: index.document.extraction_status,
+        failedPages: index.document.failed_pages,
+        physicalPageCount: index.document.physical_page_count,
         totalMatched,
         passages: passages.map((p) => ({
           index: p.index,
           kind: p.kind,
           section: p.section ?? null,
           page: p.page ?? null,
+          pageLabel: p.page
+            ? pdfPageLabel(p.page, index.document.page_labels ?? pdf.pageLabels)
+            : null,
+          pages: [...new Set(p.bboxes.map((b) => b.page))],
           hasBBoxes: p.bboxes.length > 0,
           text: p.text,
         })),
       },
       () => {
-        if (!passages.length)
-          return 'No matching passages in cached PDF index.';
+        if (!passages.length) return 'No matching PDF passages.';
         return passages
           .map((p) => {
             const header = [
+              `#${p.index}`,
               p.page ? `p. ${p.page}` : undefined,
               p.section ?? p.kind,
             ]
@@ -458,14 +552,19 @@ export async function runSourcesCommand(
     return;
   }
 
-  if (action === 'tag') {
+  if (action === 'tag' || action === 'read' || action === 'unread') {
     const parsed = parseCommandArgs(args, {
-      add: { type: 'string', multiple: true },
-      remove: { type: 'string', multiple: true },
+      ...(action === 'tag'
+        ? {
+            add: { type: 'string' as const, multiple: true },
+            remove: { type: 'string' as const, multiple: true },
+          }
+        : {}),
       ids: { type: 'string', multiple: true },
       query: { type: 'string', short: 'q' },
       collection: { type: 'string', short: 'c' },
       tag: { type: 'string', short: 't', multiple: true },
+      'smart-collection': { type: 'string' },
     });
     const addTags = stringListFlag(parsed, 'add')
       .flatMap((v) => v.split(','))
@@ -475,40 +574,66 @@ export async function runSourcesCommand(
       .flatMap((v) => v.split(','))
       .map((t) => t.trim())
       .filter(Boolean);
-    if (!addTags.length && !removeTags.length) {
+    if (action === 'tag' && !addTags.length && !removeTags.length) {
       throw new CliError(
         'Provide at least one --add <tag> or --remove <tag>.',
         2,
       );
     }
 
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const idTokens = stringListFlag(parsed, 'ids')
       .flatMap((v) => v.split(','))
       .map((v) => v.trim())
       .filter(Boolean);
     const selectors = [...parsed.positionals, ...idTokens];
-    const query = stringFlag(parsed, 'query');
-    const collection = stringFlag(parsed, 'collection');
-    const existingTags = stringListFlag(parsed, 'tag');
-
-    let targets: SourceItem[];
-    if (selectors.length > 0) {
-      const seen = new Map<string, SourceItem>();
-      for (const selector of selectors) {
-        const resolved = resolveSource(data.sources, selector);
-        seen.set(resolved.id, resolved);
-      }
-      targets = [...seen.values()];
-    } else if (query || collection || existingTags.length) {
-      targets = filterSources(data, { query, collection, tags: existingTags });
-    } else {
+    const query = stringFlag(parsed, 'query')?.trim();
+    const collection = stringFlag(parsed, 'collection')?.trim();
+    const smartCollection = stringFlag(parsed, 'smart-collection')?.trim();
+    const tags = stringListFlag(parsed, 'tag');
+    if (
+      !selectors.length &&
+      !query &&
+      !collection &&
+      !smartCollection &&
+      !tags.length
+    )
       throw new CliError(
-        'Specify target sources via positional arguments, --ids, --query, --collection, or --tag.',
+        'Specify sources, --ids, --query, --collection, --smart-collection or --tag.',
         2,
       );
+    const selected = new Set(
+      selectors.map((token) => resolveSource(data.sources, token).id),
+    );
+    const targets = filterSources(data, {
+      query,
+      collection,
+      smartCollection,
+      tags,
+    }).filter((s) => !selected.size || selected.has(s.id));
+    const targetIds = targets.map((s) => s.id);
+    if (action !== 'tag') {
+      const updated = targetIds.length
+        ? await workspace.bulkSources({
+            kind: 'read',
+            ids: targetIds,
+            read: action === 'read',
+          })
+        : 0;
+      emit(
+        io,
+        globals,
+        {
+          mode: workspace.mode,
+          updated,
+          matched: targets.length,
+          sourceIds: targetIds,
+          citekeys: targets.map((s) => s.citekey),
+        },
+        () => `Marked ${updated} source(s) ${action}.`,
+      );
+      return;
     }
-
     if (targets.length === 0) {
       emit(
         io,
@@ -526,25 +651,14 @@ export async function runSourcesCommand(
       return;
     }
 
-    const targetIds = targets.map((s) => s.id);
-    let updatedTotal = 0;
-    for (const tag of addTags) {
-      updatedTotal += await workspace.bulkSources({
-        kind: 'tag',
-        ids: targetIds,
-        value: tag,
-        remove: false,
-      });
-    }
-    for (const tag of removeTags) {
-      updatedTotal += await workspace.bulkSources({
-        kind: 'tag',
-        ids: targetIds,
-        value: tag,
-        remove: true,
-      });
-    }
-
+    if (addTags.some((tag) => removeTags.includes(tag)))
+      throw new CliError('Cannot add and remove the same tag.', 2);
+    const updatedTotal = await workspace.bulkSources({
+      kind: 'tags',
+      ids: targetIds,
+      add: addTags,
+      remove: removeTags,
+    });
     emit(
       io,
       globals,
@@ -564,7 +678,7 @@ export async function runSourcesCommand(
         ]
           .filter(Boolean)
           .join(' ');
-        return `Updated tags (${ops}) on ${targets.length} source${targets.length === 1 ? '' : 's'}: ${targets.map((s) => s.citekey).join(', ')}`;
+        return `Updated tags (${ops}) on ${updatedTotal} source${updatedTotal === 1 ? '' : 's'}: ${targets.map((s) => s.citekey).join(', ')}`;
       },
     );
     return;
@@ -572,17 +686,11 @@ export async function runSourcesCommand(
 
   if (action === 'update') {
     const parsed = parseCommandArgs(args, {
-      title: { type: 'string' },
-      year: { type: 'string' },
-      venue: { type: 'string' },
-      publisher: { type: 'string' },
-      type: { type: 'string' },
-      citekey: { type: 'string' },
-      doi: { type: 'string' },
-      url: { type: 'string' },
-      abstract: { type: 'string' },
+      ...metadataFlags,
       read: { type: 'boolean' },
       unread: { type: 'boolean' },
+      collection: { type: 'string', multiple: true },
+      tag: { type: 'string', multiple: true },
       'add-collection': { type: 'string', multiple: true },
       'remove-collection': { type: 'string', multiple: true },
       'add-tag': { type: 'string', multiple: true },
@@ -595,37 +703,13 @@ export async function runSourcesCommand(
     if (booleanFlag(parsed, 'read') && booleanFlag(parsed, 'unread')) {
       throw new CliError('Cannot pass both --read and --unread.', 2);
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
-    const changes: CliSourceUpdateFields = {};
-
-    const directFields = [
-      'title',
-      'year',
-      'venue',
-      'publisher',
-      'citekey',
-      'doi',
-      'url',
-      'abstract',
-    ] as const;
-    for (const key of directFields) {
-      const val = stringFlag(parsed, key);
-      if (val !== undefined) changes[key] = val;
-    }
-
-    const typeFlag = stringFlag(parsed, 'type');
-    if (typeFlag !== undefined) {
-      if (!Object.hasOwn(sourceTypeLabels, typeFlag)) {
-        throw new CliError(
-          `Invalid source type "${typeFlag}". Valid types: ${Object.keys(sourceTypeLabels).join(', ')}`,
-          2,
-        );
-      }
-      changes.type = typeFlag as SourceType;
-    }
-
-    const addCols = stringListFlag(parsed, 'add-collection');
+    const changes = metadata(parsed);
+    const addCols = [
+      ...stringListFlag(parsed, 'add-collection'),
+      ...stringListFlag(parsed, 'collection'),
+    ];
     const removeCols = stringListFlag(parsed, 'remove-collection');
     if (addCols.length || removeCols.length) {
       const next = new Set(source.collectionIds);
@@ -638,7 +722,10 @@ export async function runSourcesCommand(
       changes.collectionIds = [...next];
     }
 
-    const addTags = stringListFlag(parsed, 'add-tag');
+    const addTags = [
+      ...stringListFlag(parsed, 'add-tag'),
+      ...stringListFlag(parsed, 'tag'),
+    ];
     const removeTags = stringListFlag(parsed, 'remove-tag');
     if (addTags.length || removeTags.length) {
       const next = new Set(source.tags);
@@ -679,51 +766,103 @@ export async function runHighlightsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
 
-  if (action === 'list') {
-    const parsed = parseCommandArgs(args, {
-      page: { type: 'string', short: 'p' },
-      color: { type: 'string', short: 'c' },
-    });
-    const selector = parsed.positionals.join(' ').trim();
-    if (!selector) {
-      throw new CliError('Usage: ziegel highlights list <source>', 2);
-    }
-    const { data } = await workspace.load();
-    const source = resolveSource(data.sources, selector);
-    const pageFilter = intFlag(parsed, 'page');
-    const colorFlag = stringFlag(parsed, 'color');
-    const colorFilter = colorFlag
-      ? normalizeHighlightColor(colorFlag)
-      : undefined;
-
-    let highlights = highlightsInReadingOrder(source.highlights);
-    if (pageFilter !== undefined) {
-      highlights = highlights.filter(
-        (h) => h.anchor.kind === 'pdf' && h.anchor.page === pageFilter,
+  if (action === 'show') {
+    const parsed = parseCommandArgs(args, {});
+    if (parsed.positionals.length !== 1)
+      throw new CliError('Usage: ziegel highlights show <highlightId>', 2);
+    const id = parsed.positionals[0];
+    const { data, notes } = await workspace.load();
+    const source = data.sources.find((s) =>
+      s.highlights.some((h) => h.id === id),
+    );
+    const highlight = source?.highlights.find((h) => h.id === id);
+    if (!source || !highlight)
+      throw new CliError(
+        `Highlight not found: ${id}`,
+        1,
+        'HIGHLIGHT_NOT_FOUND',
       );
-    }
-    if (colorFilter) {
-      highlights = highlights.filter((h) => h.color === colorFilter);
-    }
-
+    const paths = notes
+      .filter((n) => n.highlightIds?.includes(id))
+      .map((n) => n.path);
+    const embed = formatHighlightEmbed(id);
     emit(
       io,
       globals,
       {
         mode: workspace.mode,
-        sourceId: source.id,
         citekey: source.citekey,
+        highlight,
+        embed,
+        notes: paths,
+      },
+      () =>
+        [
+          `@${source.citekey}`,
+          formatHighlightLine(highlight),
+          embed,
+          ...paths,
+        ].join('\n'),
+    );
+    return;
+  }
+  if (action === 'list') {
+    const parsed = parseCommandArgs(args, {
+      ...windowFlags,
+      page: { type: 'string', short: 'p' },
+      color: { type: 'string', short: 'c' },
+      query: { type: 'string', short: 'q' },
+    });
+    const selector = parsed.positionals.join(' ').trim();
+    const { data } = await workspace.load(false);
+    const source = selector ? resolveSource(data.sources, selector) : undefined;
+    const page = intFlag(parsed, 'page');
+    const color = stringFlag(parsed, 'color');
+    const filter = color ? normalizeHighlightColor(color) : undefined;
+    const query = stringFlag(parsed, 'query')?.toLowerCase();
+    const matches = (source ? [source] : data.sources).flatMap((s) =>
+      highlightsInReadingOrder(s.highlights)
+        .filter(
+          (h) =>
+            (!page ||
+              (h.anchor.kind === 'pdf' &&
+                (h.anchor.page === page ||
+                  h.anchor.continuations?.some((c) => c.page === page)))) &&
+            (!filter || h.color === filter) &&
+            (!query ||
+              [h.text, h.annotation, h.section]
+                .join(' ')
+                .toLowerCase()
+                .includes(query)),
+        )
+        .map((h) => ({
+          ...h,
+          citekey: s.citekey,
+          embed: formatHighlightEmbed(h.id),
+        })),
+    );
+    const highlights = windowResults(matches, parsed);
+    emit(
+      io,
+      globals,
+      {
+        mode: workspace.mode,
+        sourceId: source?.id,
+        citekey: source?.citekey,
         count: highlights.length,
+        totalMatched: matches.length,
         highlights,
       },
       () =>
-        highlights.length
-          ? highlights.map(formatHighlightLine).join('\n\n')
-          : `No highlights on ${source.citekey}.`,
+        highlights
+          .map(
+            (h) => (source ? '' : `@${h.citekey}\n`) + formatHighlightLine(h),
+          )
+          .join('\n\n') || 'No matching highlights.',
     );
     return;
   }
@@ -731,6 +870,9 @@ export async function runHighlightsCommand(
   if (action === 'add') {
     const parsed = parseCommandArgs(args, {
       text: { type: 'string', short: 't' },
+      passage: { type: 'string' },
+      attachment: { type: 'string' },
+      raw: { type: 'boolean' },
       page: { type: 'string', short: 'p' },
       color: { type: 'string', short: 'c' },
       comment: { type: 'string', short: 'm' },
@@ -745,14 +887,11 @@ export async function runHighlightsCommand(
         2,
       );
     }
-    const text = stringFlag(parsed, 'text');
-    if (!text?.trim()) {
-      throw new CliError('Option --text is required.', 2);
-    }
+    const requestedText = stringFlag(parsed, 'text');
+    const passageIndex = intFlag(parsed, 'passage');
+    if (!requestedText?.trim() && passageIndex === undefined)
+      throw new CliError('Provide --text or --passage.', 2);
     const page = intFlag(parsed, 'page');
-    if (page !== undefined && page < 1) {
-      throw new CliError('Option --page must be >= 1.', 2);
-    }
     const colorFlag = stringFlag(parsed, 'color');
     const comment =
       stringFlag(parsed, 'comment') ?? stringFlag(parsed, 'annotation');
@@ -761,43 +900,50 @@ export async function runHighlightsCommand(
       parseHighlightRectFlag,
     );
 
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
-    const attachment =
-      sourceAttachments(source).find((a) => a.kind === 'pdf') ??
-      primaryAttachment(source);
-    if (!attachment) {
+    const attachment = selectPdf(source, stringFlag(parsed, 'attachment'));
+    if (explicitRects.length && (!page || passageIndex !== undefined))
       throw new CliError(
-        `Source "${source.citekey}" has no attachment to highlight.`,
+        'Explicit --rect needs --page and --text without --passage.',
+        2,
       );
-    }
-
-    if (attachment.kind !== 'pdf') {
-      throw new CliError(
-        `Highlighting ${attachment.kind} attachments via CLI is not yet supported; only PDF attachments are supported.`,
-      );
-    }
-
     const semanticIndex = explicitRects.length
       ? null
-      : await workspace.readCachedPdfIndex(attachment.sha256);
-    const pageBoxes =
-      !explicitRects.length && semanticIndex
-        ? await readPdfPageBoxes(
-            workspace.attachmentAbsolutePath(attachment.path),
-          )
+      : await readPdfText(workspace, attachment, booleanFlag(parsed, 'raw'));
+    const passage =
+      semanticIndex && passageIndex !== undefined
+        ? extractDocumentPassages(semanticIndex.document)[passageIndex]
         : undefined;
-
-    const computed = computePdfHighlightAnchor({
+    if (passageIndex !== undefined && !passage)
+      throw new CliError(`Passage not found: ${passageIndex}`, 2);
+    const text = requestedText ?? passage?.text ?? '';
+    const options = {
       text,
       color: colorFlag,
       page,
       section,
-      explicitRects: explicitRects.length ? explicitRects : undefined,
+      passageIndex,
+      explicitRects,
       semanticIndex,
-      pageBoxes,
+    };
+    let computed = computePdfHighlightAnchor({
+      ...options,
+      pageBoxes: semanticIndex?.boxes,
     });
-
+    if (!semanticIndex?.boxes) {
+      const pages = new Set([
+        computed.page,
+        ...(computed.continuations ?? []).map((c) => c.page),
+      ]);
+      const pageBoxes = await pdfGeometry(workspace, attachment, pages);
+      if (!explicitRects.length)
+        computed = computePdfHighlightAnchor({
+          ...options,
+          passageIndex: computed.passageIndex,
+          pageBoxes,
+        });
+    } else computed.anchorMethod = 'pdfjs';
     const input: CliHighlightInput = {
       attachmentSha256: attachment.sha256,
       anchor: {
@@ -808,13 +954,14 @@ export async function runHighlightsCommand(
           ? { continuations: computed.continuations }
           : {}),
       },
-      text: text.trim(),
+      text: computed.matchedText ?? text.trim(),
       ...(comment?.trim() ? { annotation: comment.trim() } : {}),
       ...(computed.section ? { section: computed.section } : {}),
       color: computed.color,
     };
 
     const highlight = await workspace.addHighlight(source.id, input);
+    const embed = formatHighlightEmbed(highlight.id);
     emit(
       io,
       globals,
@@ -823,19 +970,11 @@ export async function runHighlightsCommand(
         sourceId: source.id,
         citekey: source.citekey,
         anchorMethod: computed.anchorMethod,
+        embed,
         highlight,
       },
-      () => {
-        const anchorNote =
-          computed.anchorMethod === 'nosco-bbox'
-            ? 'anchored via Nosco PDF bbox'
-            : computed.anchorMethod === 'explicit-rects'
-              ? 'anchored via explicit rect'
-              : computed.anchorMethod === 'nosco-page'
-                ? 'matched Nosco text (page fallback rect)'
-                : 'fallback rect (no PDF cache match)';
-        return `Added highlight ${highlight.id} on ${source.citekey} (p. ${computed.page}, ${highlight.color}, ${anchorNote})`;
-      },
+      () =>
+        `Added highlight ${highlight.id} on @${source.citekey} (p. ${computed.page}, ${highlight.color}, ${computed.anchorMethod})\n${embed}`,
     );
     return;
   }
@@ -857,9 +996,15 @@ export async function runHighlightsCommand(
     }
     const highlightId = parsed.positionals.at(-1) as string;
     const selector = parsed.positionals.slice(0, -1).join(' ');
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
 
+    if (
+      booleanFlag(parsed, 'clear-comment') &&
+      (stringFlag(parsed, 'comment') !== undefined ||
+        stringFlag(parsed, 'annotation') !== undefined)
+    )
+      throw new CliError('Cannot set and clear a comment together.', 2);
     const changes: CliHighlightUpdateFields = {};
     const text = stringFlag(parsed, 'text');
     if (text !== undefined) changes.text = text;
@@ -903,7 +1048,7 @@ export async function runHighlightsCommand(
     }
     const highlightId = parsed.positionals.at(-1) as string;
     const selector = parsed.positionals.slice(0, -1).join(' ');
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const source = resolveSource(data.sources, selector);
     await workspace.deleteHighlight(source.id, highlightId);
     emit(
@@ -1017,6 +1162,18 @@ function buildRulesFromFlags(
     }
     rules.push(rule);
   }
+  for (const rule of rules) {
+    if (rule.field === 'type' && !Object.hasOwn(sourceTypeLabels, rule.value))
+      throw new CliError(`Invalid source type: ${rule.value}`, 2);
+    if (
+      rule.field === 'attachment' &&
+      rule.value &&
+      !['pdf', 'epub', 'snapshot'].includes(rule.value)
+    )
+      throw new CliError('Choose pdf, epub or snapshot.', 2);
+    if (rule.field === 'read' && !['read', 'unread'].includes(rule.value))
+      throw new CliError('Choose read or unread.', 2);
+  }
   return { rules, hasRuleFlags: rules.length > 0 };
 }
 
@@ -1044,13 +1201,13 @@ export async function runSmartCollectionsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
 
   if (action === 'list') {
-    parseCommandArgs(args, {});
-    const { data } = await workspace.load();
+    noPositionals(parseCommandArgs(args, {}));
+    const { data } = await workspace.load(false);
     const list = data.smartCollections ?? [];
     emit(
       io,
@@ -1097,7 +1254,7 @@ export async function runSmartCollectionsCommand(
     if (matchRaw !== 'all' && matchRaw !== 'any') {
       throw new CliError('Option --match must be "all" or "any".', 2);
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const collectionFlag = stringFlag(parsed, 'collection');
     const collectionId = collectionFlag
       ? resolveCollection(data.collections, collectionFlag).id
@@ -1132,7 +1289,10 @@ export async function runSmartCollectionsCommand(
   }
 
   if (action === 'update') {
-    const parsed = parseCommandArgs(args, SMART_COLLECTION_FLAG_SCHEMA);
+    const parsed = parseCommandArgs(args, {
+      ...SMART_COLLECTION_FLAG_SCHEMA,
+      'clear-rules': { type: 'boolean' },
+    });
     const selector = parsed.positionals.join(' ').trim();
     if (!selector) {
       throw new CliError(
@@ -1140,7 +1300,7 @@ export async function runSmartCollectionsCommand(
         2,
       );
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const existing = resolveSmartCollection(data.smartCollections, selector);
     const matchFlag = stringFlag(parsed, 'match');
     if (matchFlag !== undefined && matchFlag !== 'all' && matchFlag !== 'any') {
@@ -1153,6 +1313,8 @@ export async function runSmartCollectionsCommand(
           ? resolveCollection(data.collections, collectionFlag).id
           : ''
         : existing.collection;
+    if (!Object.keys(parsed.flags).length)
+      throw new CliError('Provide at least one update flag.', 2);
     const { rules, hasRuleFlags } = buildRulesFromFlags(parsed, data);
     const updated: SmartCollection = {
       id: existing.id,
@@ -1160,7 +1322,10 @@ export async function runSmartCollectionsCommand(
       query: stringFlag(parsed, 'query') ?? existing.query,
       collection: collectionId,
       match: (matchFlag as 'all' | 'any' | undefined) ?? existing.match,
-      rules: hasRuleFlags ? rules : existing.rules,
+      rules:
+        hasRuleFlags || booleanFlag(parsed, 'clear-rules')
+          ? rules
+          : existing.rules,
     };
     if (!isSmartCollection(updated)) {
       throw new CliError('Invalid smart collection definition.');
@@ -1188,7 +1353,7 @@ export async function runSmartCollectionsCommand(
     if (!selector) {
       throw new CliError('Usage: ziegel smart-collections delete <id|name>', 2);
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const target = resolveSmartCollection(data.smartCollections, selector);
     await workspace.bulkSources({ kind: 'deleteFilter', id: target.id });
     emit(
@@ -1211,7 +1376,7 @@ export async function runSmartCollectionsCommand(
     if (!selector) {
       throw new CliError('Usage: ziegel smart-collections eval <id|name>', 2);
     }
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
     const filter = resolveSmartCollection(data.smartCollections, selector);
     const sources = evaluateSmartCollection(data, filter);
     const collectionsById = new Map(
@@ -1253,86 +1418,189 @@ export async function runCollectionsCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
 
-  if (action === 'list') {
-    parseCommandArgs(args, {});
-    const { data } = await workspace.load();
-    const counts = new Map<string, number>();
-    for (const source of data.sources) {
-      for (const id of source.collectionIds) {
-        counts.set(id, (counts.get(id) ?? 0) + 1);
-      }
+  const parsed = parseCommandArgs(args, {
+    notes: { type: 'boolean' },
+    ...(action === 'create' || action === 'update'
+      ? { parent: { type: 'string' as const, short: 'p' } }
+      : {}),
+    ...(action === 'update'
+      ? {
+          name: { type: 'string' as const },
+          root: { type: 'boolean' as const },
+        }
+      : {}),
+  });
+  const forNotes = booleanFlag(parsed, 'notes');
+  const { data, notes } = await workspace.load(forNotes);
+  const entries = forNotes ? data.noteCollections : data.collections;
+  const selector = parsed.positionals.join(' ').trim();
+  if (action === 'add' || action === 'remove') {
+    const [target, ...items] = parsed.positionals;
+    if (!target || !items.length || (forNotes && items.length !== 1))
+      throw new CliError(
+        'Provide a collection and one or more sources, or a single note with --notes.',
+        2,
+      );
+    const collection = resolveCollection(entries, target);
+    const remove = action === 'remove';
+    let updated: number;
+    if (forNotes) {
+      const note = resolveNote(notes, items[0]);
+      const ids = new Set(note.collectionIds);
+      const changed = ids.has(collection.id) === remove;
+      if (remove) ids.delete(collection.id);
+      else ids.add(collection.id);
+      if (changed) await workspace.updateNoteCollections(note.path, [...ids]);
+      updated = Number(changed);
+    } else {
+      const ids = [
+        ...new Set(items.map((item) => resolveSource(data.sources, item).id)),
+      ];
+      updated = await workspace.bulkSources({
+        kind: 'collection',
+        value: collection.id,
+        ids,
+        remove,
+      });
     }
     emit(
       io,
       globals,
-      {
-        mode: workspace.mode,
-        count: data.collections.length,
-        collections: data.collections.map((c) => ({
-          ...c,
-          sourceCount: counts.get(c.id) ?? 0,
-        })),
-      },
-      () =>
-        data.collections.length
-          ? data.collections
-              .map(
-                (c) =>
-                  `${c.name} (${c.id}) — ${counts.get(c.id) ?? 0} source${(counts.get(c.id) ?? 0) === 1 ? '' : 's'}`,
-              )
-              .join('\n')
-          : 'No collections.',
+      { mode: workspace.mode, collection, updated },
+      () => `Updated ${updated} item(s) in "${collection.name}".`,
     );
     return;
   }
-
-  if (action === 'create') {
-    const parsed = parseCommandArgs(args, {
-      parent: { type: 'string', short: 'p' },
-    });
-    const name = parsed.positionals.join(' ').trim();
-    if (!name) {
-      throw new CliError('Usage: ziegel collections create "<name>"', 2);
-    }
-    const parentFlag = stringFlag(parsed, 'parent');
-    let parentId: string | undefined;
-    if (parentFlag) {
-      const { data } = await workspace.load();
-      parentId = resolveCollection(data.collections, parentFlag).id;
-    }
-    const collection = await workspace.createCollection(name, parentId);
+  if (action === 'list') {
+    noPositionals(parsed);
+    const counts = new Map<string, number>();
+    for (const item of forNotes ? notes : data.sources)
+      for (const id of item.collectionIds)
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    const collections = entries.map((c) => ({
+      ...c,
+      [forNotes ? 'noteCount' : 'sourceCount']: counts.get(c.id) ?? 0,
+    }));
+    emit(
+      io,
+      globals,
+      { mode: workspace.mode, count: entries.length, collections },
+      () =>
+        entries
+          .map(
+            (c) =>
+              `${c.name} (${c.id})${c.parentId ? ` · parent ${c.parentId}` : ''} — ${counts.get(c.id) ?? 0} ${forNotes ? 'notes' : 'sources'}`,
+          )
+          .join('\n') || 'No collections.',
+    );
+    return;
+  }
+  if (action === 'create' || action === 'update' || action === 'delete') {
+    if (!selector) throw new CliError('Provide a collection name or ID.', 2);
+    const target =
+      action === 'create' ? undefined : resolveCollection(entries, selector);
+    const name =
+      action === 'create' ? selector : stringFlag(parsed, 'name')?.trim();
+    if (name === '') throw new CliError('Empty collection name.', 2);
+    const parent = stringFlag(parsed, 'parent');
+    const root = booleanFlag(parsed, 'root');
+    if (root && parent !== undefined)
+      throw new CliError('Choose --parent or --root.', 2);
+    const parentId = root
+      ? null
+      : parent !== undefined
+        ? resolveCollection(entries, parent).id
+        : undefined;
+    if (action === 'update' && name === undefined && parentId === undefined)
+      throw new CliError('Provide --name, --parent or --root.', 2);
+    if (
+      target &&
+      action === 'delete' &&
+      !forNotes &&
+      data.smartCollections?.some(
+        (sc) =>
+          sc.collection === target.id ||
+          sc.rules.some(
+            (r) => r.field === 'collection' && r.value === target.id,
+          ),
+      )
+    )
+      throw new CliError(
+        'Update smart collections referencing this collection before deleting it.',
+      );
+    const result = await workspace.changeCollection(
+      action,
+      forNotes,
+      {
+        ...(name ? { name } : {}),
+        ...(parentId !== undefined ? { parentId } : {}),
+      },
+      target?.id,
+    );
+    const collection = target && action === 'delete' ? target : result;
     emit(
       io,
       globals,
       { mode: workspace.mode, collection },
-      () => `Created collection "${collection.name}" (${collection.id})`,
+      () =>
+        `${action === 'create' ? 'Created' : action === 'delete' ? 'Deleted' : 'Updated'} collection "${collection.name}" (${collection.id})`,
     );
     return;
   }
-
   throw new CliError(`Unknown collections subcommand: ${action}`, 2);
 }
 
+function validateEmbeds(data: ProjectData, ids: string[]) {
+  for (const id of ids)
+    if (!data.sources.some((s) => s.highlights.some((h) => h.id === id)))
+      throw new CliError(
+        `Highlight not found: ${id}`,
+        1,
+        'HIGHLIGHT_NOT_FOUND',
+      );
+}
 export async function runNotesCommand(
   subcommand: string | undefined,
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const action = subcommand ?? 'list';
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
 
   if (action === 'list') {
-    parseCommandArgs(args, {});
-    const { notes } = await workspace.load();
+    const parsed = parseCommandArgs(args, {
+      ...windowFlags,
+      collection: { type: 'string' },
+      query: { type: 'string', short: 'q' },
+    });
+    noPositionals(parsed);
+    const { notes: all, data } = await workspace.load();
+    const name = stringFlag(parsed, 'collection');
+    const id = name
+      ? resolveCollection(data.noteCollections, name).id
+      : undefined;
+    const query = stringFlag(parsed, 'query')?.toLowerCase();
+    const matches = all.filter(
+      (note) =>
+        (!id || note.collectionIds.includes(id)) &&
+        (!query ||
+          [note.path, note.title].join(' ').toLowerCase().includes(query)),
+    );
+    const notes = windowResults(matches, parsed);
     emit(
       io,
       globals,
-      { mode: workspace.mode, count: notes.length, notes },
+      {
+        mode: workspace.mode,
+        count: notes.length,
+        totalMatched: matches.length,
+        notes,
+      },
       () =>
         notes.length
           ? notes
@@ -1373,7 +1641,7 @@ export async function runNotesCommand(
       throw new CliError('Usage: ziegel notes create <path> [options]', 2);
     }
     const notePath = validateNoteRelativePath(rawPath);
-    const { data } = await workspace.load();
+    const { data } = await workspace.load(false);
 
     let collectionId: string | undefined;
     const colFlag = stringFlag(parsed, 'collection');
@@ -1384,8 +1652,13 @@ export async function runNotesCommand(
     const fromSourceFlag = stringFlag(parsed, 'from-source');
     const title = stringFlag(parsed, 'title');
     const body = stringFlag(parsed, 'content');
-    const embedIds = stringListFlag(parsed, 'embed-highlight');
+    const embedIds = stringListFlag(parsed, 'embed-highlight').map((id) =>
+      id.trim(),
+    );
 
+    if (!fromSourceFlag && booleanFlag(parsed, 'include-highlights'))
+      throw new CliError('--include-highlights requires --from-source.', 2);
+    validateEmbeds(data, embedIds);
     let content: string;
     if (fromSourceFlag) {
       const source = resolveSource(data.sources, fromSourceFlag);
@@ -1431,7 +1704,9 @@ export async function runNotesCommand(
       throw new CliError('Usage: ziegel notes append <note> [options]', 2);
     }
     const appendText = stringFlag(parsed, 'content');
-    const embedIds = stringListFlag(parsed, 'embed-highlight');
+    const embedIds = stringListFlag(parsed, 'embed-highlight').map((id) =>
+      id.trim(),
+    );
     if (!appendText && !embedIds.length) {
       throw new CliError(
         'Provide --content "<text>" and/or --embed-highlight <id>.',
@@ -1439,7 +1714,8 @@ export async function runNotesCommand(
       );
     }
 
-    const { notes } = await workspace.load();
+    const { data, notes } = await workspace.load();
+    validateEmbeds(data, embedIds);
     const note = resolveNote(notes, selector);
     const existing = await workspace.readNote(note.path);
     const blocks: string[] = [];
@@ -1466,12 +1742,21 @@ export async function runSearchCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const parsed = parseCommandArgs(args, {
     zone: { type: 'string', short: 'z', multiple: true },
-    limit: { type: 'string', short: 'l' },
+    ...windowFlags,
+    source: { type: 'string' },
+    tag: { type: 'string', multiple: true },
+    collection: { type: 'string' },
+    'smart-collection': { type: 'string' },
+    'cached-only': { type: 'boolean' },
+    query: { type: 'string', short: 'q' },
   });
-  const query = parsed.positionals.join(' ').trim();
+  const query = (
+    stringFlag(parsed, 'query') ?? parsed.positionals.join(' ')
+  ).trim();
   if (!query) {
     throw new CliError(
       'Usage: ziegel search <query> [--zone ...] [--limit <n>]',
@@ -1497,29 +1782,85 @@ export async function runSearchCommand(
     }
   }
 
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
-  const { data, notes } = await workspace.load();
+  const selector = stringFlag(parsed, 'source');
+  const scope = {
+    tags: stringListFlag(parsed, 'tag'),
+    collection: stringFlag(parsed, 'collection'),
+    smartCollection: stringFlag(parsed, 'smart-collection'),
+  };
+  const scoped = Boolean(
+    selector || scope.tags.length || scope.collection || scope.smartCollection,
+  );
+  const includeNotes = !scoped && (!zones.length || zones.includes('note'));
+  const { data } = await workspace.load(false);
+  const requested = selector
+    ? resolveSource(data.sources, selector)
+    : undefined;
+  const sources = filterSources(data, scope).filter(
+    (s) => !requested || s.id === requested.id,
+  );
   const index = new SemanticSearchIndex();
-
-  for (const source of data.sources) {
-    const pdf = sourceAttachments(source).find((a) => a.kind === 'pdf');
-    const cached = pdf ? await workspace.readCachedPdfIndex(pdf.sha256) : null;
-    index.setSource(source, cached);
+  const warnings: string[] = [];
+  const files = new Map<string, { source: SourceItem; hash?: string }>();
+  const includePdf =
+    !zones.length ||
+    zones.some((zone) => zone !== 'note' && zone !== 'highlight');
+  for (const source of sources) {
+    index.setSourceMetadata(source);
+    files.set(source.id, { source });
+    if (!includePdf) continue;
+    const pdfs = source.attachments.filter((a) => a.kind === 'pdf');
+    for (const [i, pdf] of pdfs.entries()) {
+      try {
+        const text = booleanFlag(parsed, 'cached-only')
+          ? await workspace.readCachedPdfIndex(pdf.sha256)
+          : await readPdfText(workspace, pdf);
+        if (!text) continue;
+        const id = i === 0 ? source.id : `${source.id}:${pdf.sha256}`;
+        files.set(id, { source, hash: pdf.sha256 });
+        index.setSourcePdfIndex(
+          i === 0 ? source : { ...source, id, abstract: undefined },
+          text,
+        );
+      } catch (error) {
+        warnings.push(
+          pdf.path +
+            ': ' +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      }
+    }
   }
-  for (const note of notes) {
-    const content = await workspace.readNote(note.path).catch(() => '');
-    index.setNote({ path: note.path, title: note.title, content });
+  if (includeNotes) {
+    await workspace.visitNotes((note, content) => {
+      index.setNote({ path: note.path, title: note.title, content });
+    });
   }
-
-  const hits = index.search(query, {
-    ...(zones.length ? { zones } : {}),
-    limit,
-  });
-
-  // Also surface metadata matches (title/author/citekey/tags) when no zone restricts them out.
+  const offset = intFlag(parsed, 'offset') ?? 0;
+  const hits = index
+    .search(query, {
+      ...(zones.length ? { zones } : {}),
+      limit: limit + offset,
+    })
+    .slice(offset)
+    .map((hit) => {
+      const file = files.get(hit.sourceId ?? '');
+      const source = file?.source;
+      const hash = hit.highlightId
+        ? source?.highlights.find((h) => h.id === hit.highlightId)
+            ?.attachmentSha256
+        : file?.hash;
+      return {
+        ...hit,
+        sourceId: source?.id,
+        citekey: source?.citekey,
+        attachmentSha256: hash,
+      };
+    });
   const metadataMatches = !zones.length
-    ? data.sources
+    ? sources
         .filter((s) => matchesSourceQuery(s, query))
+        .slice(offset, offset + limit)
         .map((s) => ({
           id: s.id,
           citekey: s.citekey,
@@ -1538,6 +1879,7 @@ export async function runSearchCommand(
       hitCount: hits.length,
       hits,
       metadataMatches,
+      warnings,
     },
     () => {
       const lines: string[] = [];
@@ -1555,6 +1897,8 @@ export async function runSearchCommand(
         for (const hit of hits) {
           const loc = [
             hit.zone,
+            hit.citekey ? `@${hit.citekey}` : undefined,
+            hit.highlightId,
             hit.page ? `p. ${hit.page}` : undefined,
             hit.section,
             hit.notePath,
@@ -1564,6 +1908,7 @@ export async function runSearchCommand(
           lines.push(`  [${loc}] ${hit.title}\n    ${hit.snippet}`);
         }
       }
+      for (const warning of warnings) lines.push(`Skipped ${warning}`);
       return lines.length ? lines.join('\n') : `No results for "${query}".`;
     },
   );
@@ -1573,18 +1918,46 @@ export async function runBibCommand(
   args: readonly string[],
   globals: GlobalOptions,
   io: CliIo,
+  workspace: ProjectWorkspace,
 ): Promise<void> {
   const parsed = parseCommandArgs(args, {
     write: { type: 'boolean', short: 'w' },
+    source: { type: 'string', multiple: true },
+    format: { type: 'string', short: 'f' },
   });
+  noPositionals(parsed);
   const write = booleanFlag(parsed, 'write');
-  const workspace = await ProjectWorkspace.open(globals, io.cwd, io.env);
+  const selectors = stringListFlag(parsed, 'source');
+  const format = stringFlag(parsed, 'format') ?? 'bibtex';
+  if (write && (selectors.length || format !== 'bibtex'))
+    throw new CliError(
+      '--write always regenerates the entire BibTeX file. Remove --source and --format.',
+      2,
+    );
   let bibtex: string;
   if (write) {
     bibtex = await workspace.regenerateBib();
   } else {
-    const { data } = await workspace.load();
-    bibtex = generateBibtex(data.sources);
+    const { data } = await workspace.load(false);
+    const sources = selectors.length
+      ? selectors.map((s) => resolveSource(data.sources, s))
+      : data.sources;
+    if (format === 'ris' || format === 'csl-json') {
+      const content =
+        format === 'ris'
+          ? generateRis(sources)
+          : JSON.stringify(sources.map(toCslItem), null, 2);
+      emit(
+        io,
+        globals,
+        { mode: workspace.mode, format, content },
+        () => content,
+      );
+      return;
+    }
+    if (format !== 'bibtex')
+      throw new CliError('Choose bibtex, ris or csl-json.', 2);
+    bibtex = generateBibtex(sources);
   }
   emit(
     io,

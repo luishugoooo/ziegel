@@ -18,7 +18,7 @@ import {
   formatNoteLink,
   withNoteIdentity,
 } from '@ziegel/editor/markdown/syntax';
-import { PROJECT_AGENTS_MD, PROJECT_AGENTS_MD_HEADING } from '@ziegel/shared';
+import { LEGACY_PROJECT_AGENTS_MD, PROJECT_AGENTS_MD } from '@ziegel/shared';
 import {
   ProjectManager,
   slugifyProjectName,
@@ -1751,16 +1751,13 @@ test('auto-creates and refreshes minimal AGENTS.md on create and open while prot
 
   // Outdated Ziegel-managed AGENTS.md is refreshed on open.
   await manager.closeProject();
-  await writeFile(
-    agentsPath,
-    `${PROJECT_AGENTS_MD_HEADING}\n\nOld template body.\n`,
-  );
+  await writeFile(agentsPath, LEGACY_PROJECT_AGENTS_MD);
   await manager.openProject(root);
   expect(await readFile(agentsPath, 'utf8')).toBe(PROJECT_AGENTS_MD);
 
   // Custom user AGENTS.md is never overwritten on open.
   await manager.closeProject();
-  const customContent = '# My Paper Repo\n\nCustom instructions.\n';
+  const customContent = `${PROJECT_AGENTS_MD}\nCustom instructions.\n`;
   await writeFile(agentsPath, customContent);
   await manager.openProject(root);
   expect(await readFile(agentsPath, 'utf8')).toBe(customContent);

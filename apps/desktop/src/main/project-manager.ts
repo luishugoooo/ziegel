@@ -20,6 +20,7 @@ import {
   extractIsbn,
   extractMetadataFromHtml,
   isBookCompatibleIsbnMatch,
+  isValidCitekey,
   listOpenAccessPdfCandidates,
   type MetadataConsolidationOptions,
   type MetadataConsolidationResult,
@@ -2436,6 +2437,64 @@ export class ProjectManager {
       .rememberNewProject(publishedPath, data.meta)
       .catch(console.warn);
     return publishedPath;
+  }
+
+  /** Insert a validated CLI batch in one project transaction, preserving requested citation keys. */
+  addCliSources(
+    projectId: string,
+    inputs: Array<SourceInput & { citekey: string }>,
+    uploadedPdf?: string,
+    displayName?: string,
+  ) {
+    return this.run(async () => {
+      const project = this.requireActive(projectId);
+      this.assertWritable(project);
+      const draft = new ProjectDraft(project);
+      const keys = new Set(
+        project.data.sources.map((source) => source.citekey),
+      );
+      const sources = inputs.map((input) => {
+        const citekey = input.citekey;
+        if (!isValidCitekey(citekey) || keys.has(citekey))
+          throw new Error(`Invalid or duplicate citation key: ${citekey}`);
+        keys.add(citekey);
+        const source: SourceItem = {
+          id: randomUUID(),
+          citekey,
+          type: 'misc',
+          title: input.title,
+          authors: [],
+          tags: [],
+          collectionIds: [],
+          attachments: [],
+          highlights: [],
+          createdAt: now(),
+          updatedAt: now(),
+        };
+        applySourceFields(source, input);
+        validateSource(draft.data, source);
+        draft.insert(source);
+        return source;
+      });
+      if (uploadedPdf) {
+        if (sources.length !== 1)
+          throw new Error('A PDF requires a single source.');
+        await this.attachments.saveSourceWithAttachment(
+          project,
+          draft,
+          sources[0],
+          { localFilePath: uploadedPdf, displayName },
+        );
+      } else {
+        await this.commit(project, draft, [], {
+          mutations: sources.map((source) => ({
+            type: 'source:upserted' as const,
+            source: structuredClone(source),
+          })),
+        });
+      }
+      return structuredClone(sources);
+    });
   }
 
   addSource(input: SourceInput, projectId?: string): Promise<SourceItem> {

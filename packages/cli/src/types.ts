@@ -32,6 +32,7 @@ export interface BridgeProjectSnapshot {
 }
 
 export type CliLibraryAction =
+  | { kind: 'tags'; ids: string[]; add: string[]; remove: string[] }
   | {
       kind: 'tag' | 'collection';
       ids: string[];
@@ -51,8 +52,8 @@ export type CliSourceUpdateFields = Partial<
     | 'createdAt'
     | 'updatedAt'
     | 'readBy'
-    | 'attachment'
-    | 'additionalAttachments'
+    | 'attachments'
+    | 'importOrigins'
     | 'highlights'
   >
 >;
@@ -85,12 +86,13 @@ export interface GlobalOptions {
 }
 
 export interface HighlightAnchorComputation {
+  passageIndex?: number;
   page: number;
   rects: HighlightRect[];
   continuations?: { page: number; rects: HighlightRect[] }[];
   section?: string;
   matchedText?: string;
-  anchorMethod: 'explicit-rects' | 'nosco-bbox' | 'nosco-page' | 'fallback';
+  anchorMethod: 'explicit-rects' | 'nosco-bbox' | 'pdfjs';
   color: HighlightColor;
 }
 

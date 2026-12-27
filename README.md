@@ -17,6 +17,24 @@ For Apple silicon Macs, download the DMG from the [latest desktop release](https
 
 Maintainers can find signing and publishing instructions in [Desktop releases](docs/desktop-releases.md).
 
+## Command line
+
+Run `ziegel --help` for the command list or `ziegel sources add --help` for one action. From a source checkout, use `bun packages/cli/src/bin.ts` in place of `ziegel`. The CLI finds the nearest project or uses the active desktop project. Pass `--project <directory>` to target a specific one. Check `ziegel status` to see which project and mode were selected.
+
+```sh
+ziegel create study
+cd study
+ziegel sources add --pdf ../paper.pdf --title "Field Methods" --author "Ada Jones" --year 2026 --citekey jones2026
+ziegel sources text jones2026 --page 2 --json
+ziegel cite jones2026 --page 2 --format typst
+```
+
+Use a zero-based passage index from the text output with `ziegel highlights add jones2026 --passage 3 --comment "Key result"`. Paste the returned `![[hl:ID]]` on its own line in Markdown. PDF page numbers start at 1. Text extraction works before desktop indexing, while section outlines and extracted bibliographies require a Nosco index.
+
+Edit Markdown and Typst directly. Use the CLI for PDFs, references and project metadata. Ziegel manages `.ziegel/` and `references.bib`. Run `ziegel init` to install the short project instructions for agents. Identifier and URL lookups with `sources lookup` or `sources add --lookup` use online providers.
+
+For automation, `--json` writes results to stdout and errors to stderr. Exit codes are 0 for success, 1 for an operation that failed and 2 for invalid usage.
+
 ## What is Ziegel Sync?
 
 Ziegel will always be free, local-first and never requires you to sign up for an account. Ziegel Sync is an optional service that enables online synchronization and collaboration for your projects. In particular, Sync offers:

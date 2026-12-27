@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./citations": "./src/citations/index.ts",
+    "./citations/rewrite": "./src/citations/rewrite.ts",
     "./core": "./src/core/index.ts",
     "./loro": "./src/loro/index.ts",
     "./markdown": "./src/markdown/index.ts",

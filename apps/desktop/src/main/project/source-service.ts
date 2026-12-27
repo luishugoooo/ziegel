@@ -375,15 +375,34 @@ export class SourceService {
     });
   }
 
-  updateSource(id: string, changes: SourceUpdateFields): Promise<SourceItem> {
+  updateSource(
+    id: string,
+    changes: SourceUpdateFields,
+    options?: { projectId?: string; read?: boolean; readerKey: string },
+  ): Promise<SourceItem> {
     return this.commands.run(async () => {
       const project = this.commands.active();
+      if (options?.projectId && project.data.meta.id !== options.projectId)
+        throw new Error('The active project changed.');
       this.commands.assertWritable(project);
       const draft = new ProjectDraft(project);
       const { data } = draft;
       const before = findById(data.sources, id, 'Source');
       const source = draft.update(before);
-      applySourceFields(source, changes);
+      const hasMetadata = Object.keys(changes).length > 0;
+      if (hasMetadata) applySourceFields(source, changes);
+      if (options?.read !== undefined) {
+        const key = options.readerKey.trim();
+        if (!key) throw new Error('Reader identity is required.');
+        const current = source.readBy ?? [];
+        const next = options.read
+          ? sortedUniqueIds([...current, key])
+          : current.filter((entry) => entry !== key);
+        if (next.length) source.readBy = next;
+        else delete source.readBy;
+      }
+      if (!hasMetadata && isDeepStrictEqual(before.readBy, source.readBy))
+        return structuredClone(source);
       if (changes.citekey !== undefined) {
         const citekey =
           typeof changes.citekey === 'string' ? changes.citekey.trim() : '';
@@ -415,28 +434,7 @@ export class SourceService {
     read: boolean,
     readerKey: string,
   ): Promise<SourceItem> {
-    return this.commands.run(async () => {
-      const project = this.commands.active();
-      this.commands.assertWritable(project);
-      const key = readerKey.trim();
-      if (!key) throw new Error('Reader identity is required.');
-      const draft = new ProjectDraft(project);
-      const { data } = draft;
-      const source = draft.update(findById(data.sources, id, 'Source'));
-      const before = structuredClone(source);
-      const current = source.readBy ?? [];
-      const next = read
-        ? sortedUniqueIds([...current, key])
-        : current.filter((entry) => entry !== key);
-      if (next.length) source.readBy = next;
-      else delete source.readBy;
-      if (isDeepStrictEqual(before.readBy, source.readBy)) {
-        return structuredClone(source);
-      }
-      validateSource(data, source);
-      await this.saveSourceEdit(project, draft, source);
-      return structuredClone(source);
-    });
+    return this.updateSource(id, {}, { read, readerKey });
   }
 
   localizeSourceReadBy(
@@ -596,7 +594,9 @@ export class SourceService {
 
   bulk(
     projectId: string,
-    action: LibraryAction,
+    action:
+      | LibraryAction
+      | { kind: 'tags'; ids: string[]; add: string[]; remove: string[] },
     reader?: string,
   ): Promise<number> {
     return this.commands.run(async () => {
@@ -671,7 +671,10 @@ export class SourceService {
               : 'tags';
         const current = source[key] ?? [];
         const next = new Set(current);
-        if (action.kind === 'renameTag') {
+        if (action.kind === 'tags') {
+          for (const tag of action.add) next.add(tag);
+          for (const tag of action.remove) next.delete(tag);
+        } else if (action.kind === 'renameTag') {
           next.delete(action.tag);
           if (action.replacement !== null)
             next.add(requiredName(action.replacement));
