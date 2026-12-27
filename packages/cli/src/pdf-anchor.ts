@@ -7,7 +7,6 @@ import {
   type NoscoDocument,
   paragraphs,
   rootSections,
-  type SemanticPdfIndex,
 } from '@ziegel/shared/cli';
 import { CliError, type HighlightAnchorComputation } from './types';
 
@@ -38,7 +37,7 @@ export function normalizeHighlightColor(
   if (!raw) return 'amber';
   const key = raw.trim().toLowerCase();
   const mapped = COLOR_ALIASES[key];
-  if (!mapped) {
+  if (!Object.hasOwn(COLOR_ALIASES, key)) {
     throw new CliError(
       `Unsupported highlight color "${raw}". Use amber, ziegel, sage, or slate (aliases: yellow, red, green, blue).`,
       2,
@@ -49,7 +48,11 @@ export function normalizeHighlightColor(
 
 export function parseHighlightRectFlag(raw: string): HighlightRect {
   const parts = raw.split(',').map((part) => Number(part.trim()));
-  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+  if (
+    raw.split(',').some((s) => !s.trim()) ||
+    parts.length !== 4 ||
+    parts.some((n) => !Number.isFinite(n))
+  ) {
     throw new CliError(
       `Invalid --rect "${raw}". Expected "x,y,width,height" in normalized 0..1 coordinates.`,
       2,
@@ -63,8 +66,8 @@ export function parseHighlightRectFlag(raw: string): HighlightRect {
     height <= 0 ||
     x > 1 ||
     y > 1 ||
-    width > 1 ||
-    height > 1
+    x + width > 1 ||
+    y + height > 1
   ) {
     throw new CliError(`Rect "${raw}" is out of normalized 0..1 bounds.`, 2);
   }
@@ -511,7 +514,8 @@ export function computePdfHighlightAnchor(options: {
   page?: number;
   section?: string;
   explicitRects?: HighlightRect[];
-  semanticIndex?: SemanticPdfIndex | null;
+  semanticIndex?: { document: NoscoDocument } | null;
+  passageIndex?: number;
   pageBoxes?: Map<number, PdfPageBox>;
 }): HighlightAnchorComputation {
   const color = normalizeHighlightColor(options.color);
@@ -541,90 +545,74 @@ export function computePdfHighlightAnchor(options: {
       ),
     ];
 
-    // Prefer passages matching the requested page first when --page is specified.
-    const ordered = options.page
-      ? [
-          ...passages.filter(
-            (p) =>
-              p.page === options.page ||
-              p.bboxes.some((box) => box.page === options.page),
-          ),
-          ...passages.filter(
-            (p) =>
-              p.page !== options.page &&
-              !p.bboxes.some((box) => box.page === options.page),
-          ),
-        ]
-      : passages;
-
-    for (const passage of ordered) {
+    let match: HighlightAnchorComputation | undefined;
+    for (const passage of passages) {
+      if (
+        options.passageIndex !== undefined &&
+        passage.index !== options.passageIndex
+      )
+        continue;
+      if (options.page && !passage.bboxes.some((b) => b.page === options.page))
+        continue;
+      if (!passage.bboxes.length) continue;
       const { key, offsets } = normalizeForMatch(passage.text);
       for (const needle of needles) {
         const at = key.indexOf(needle);
         if (at < 0) continue;
+        if (match || key.indexOf(needle, at + 1) >= 0)
+          throw new CliError(
+            'Multiple matches. Specify --page, --passage or a longer quote.',
+            1,
+            'AMBIGUOUS_QUOTE',
+          );
         const charStart = offsets[at]?.start ?? 0;
         const charEnd =
           offsets[at + needle.length - 1]?.end ?? passage.text.length;
         const totalLen = Math.max(1, passage.text.length);
-        const scopedBoxes =
-          options.page && passage.bboxes.some((b) => b.page === options.page)
-            ? passage.bboxes.filter((b) => b.page === options.page)
-            : passage.bboxes;
-
-        if (scopedBoxes.length > 0) {
-          const sliced = sliceBBoxesForSubrange(
-            scopedBoxes,
-            charStart / totalLen,
-            charEnd / totalLen,
+        const sliced = sliceBBoxesForSubrange(
+          passage.bboxes,
+          charStart / totalLen,
+          charEnd / totalLen,
+        );
+        if (options.page && !sliced.some((b) => b.page === options.page))
+          continue;
+        const byPage = new Map<number, HighlightRect[]>();
+        for (const box of sliced) {
+          const pageBox = options.pageBoxes?.get(box.page) ?? defaultBox;
+          const rect = noscoBBoxToNormalizedRect(
+            box,
+            pageBox.view,
+            pageBox.rotate,
           );
-          const byPage = new Map<number, HighlightRect[]>();
-          for (const box of sliced) {
-            const pageBox = options.pageBoxes?.get(box.page) ?? defaultBox;
-            const rect = noscoBBoxToNormalizedRect(
-              box,
-              pageBox.view,
-              pageBox.rotate,
-            );
-            const list = byPage.get(box.page) ?? [];
-            list.push(rect);
-            byPage.set(box.page, list);
-          }
-          const sortedPages = [...byPage.keys()].sort((a, b) => a - b);
-          const firstPage = sortedPages[0];
-          const firstRects = byPage.get(firstPage) ?? [];
-          const continuations = sortedPages.slice(1).map((pageNum) => ({
-            page: pageNum,
-            rects: byPage.get(pageNum) ?? [],
-          }));
-          return {
-            page: firstPage,
-            rects: firstRects,
-            ...(continuations.length ? { continuations } : {}),
-            section: options.section ?? passage.section,
-            matchedText: passage.text.slice(charStart, charEnd),
-            anchorMethod: 'nosco-bbox',
-            color,
-          };
+          const list = byPage.get(box.page) ?? [];
+          list.push(rect);
+          byPage.set(box.page, list);
         }
-
-        // Passage matched in Nosco text (e.g. abstract without bbox) — preserve page & section.
-        return {
-          page: options.page ?? passage.page ?? 1,
-          rects: [{ x: 0.08, y: 0.14, width: 0.84, height: 0.04 }],
+        const sortedPages = [...byPage.keys()].sort((a, b) => a - b);
+        const firstPage = sortedPages[0];
+        const firstRects = byPage.get(firstPage) ?? [];
+        const continuations = sortedPages.slice(1).map((pageNum) => ({
+          page: pageNum,
+          rects: byPage.get(pageNum) ?? [],
+        }));
+        match = {
+          passageIndex: passage.index,
+          page: firstPage,
+          rects: firstRects,
+          ...(continuations.length ? { continuations } : {}),
           section: options.section ?? passage.section,
           matchedText: passage.text.slice(charStart, charEnd),
-          anchorMethod: 'nosco-page',
+          anchorMethod: 'nosco-bbox',
           color,
         };
+        break;
       }
     }
+    if (match) return match;
   }
-
-  return {
-    page: options.page ?? 1,
-    rects: [{ x: 0.08, y: 0.12, width: 0.84, height: 0.03 }],
-    section: options.section,
-    anchorMethod: 'fallback',
-    color,
-  };
+  throw new CliError(
+    'No matching passage with coordinates. Check "ziegel sources text", specify --passage, or supply --page and --rect.',
+    1,
+    'QUOTE_NOT_FOUND',
+  );
 }

@@ -1,7 +1,9 @@
 import { extractGlobalOptions } from './args';
 import {
   runBibCommand,
+  runCiteCommand,
   runCollectionsCommand,
+  runCreateCommand,
   runHighlightsCommand,
   runInitCommand,
   runNotesCommand,
@@ -9,21 +11,40 @@ import {
   runSmartCollectionsCommand,
   runSourcesCommand,
   runStatusCommand,
+  runTagsCommand,
 } from './commands';
 import { CLI_VERSION, getHelpText } from './help';
+import { runLookupCommand } from './library';
 import { CliError, type CliIo } from './types';
+import { ProjectWorkspace } from './workspace';
 
 export * from './pdf-anchor';
 export * from './project-fs';
 export * from './types';
 export * from './workspace';
 
-const SUBCOMMAND_GROUPS = new Set([
-  'sources',
-  'highlights',
-  'smart-collections',
-  'collections',
-  'notes',
+const groups = new Map([
+  ['sources', runSourcesCommand],
+  ['highlights', runHighlightsCommand],
+  ['smart-collections', runSmartCollectionsCommand],
+  ['collections', runCollectionsCommand],
+  ['notes', runNotesCommand],
+  ['tags', runTagsCommand],
+]);
+const readOnlyActions = new Set([
+  'sources show',
+  'sources text',
+  'sources outline',
+  'sources references',
+  'highlights show',
+  'smart-collections eval',
+  'notes read',
+]);
+const commands = new Map([
+  ['status', runStatusCommand],
+  ['search', runSearchCommand],
+  ['bib', runBibCommand],
+  ['cite', runCiteCommand],
 ]);
 
 export async function runCli(
@@ -35,7 +56,7 @@ export async function runCli(
     env: process.env,
   },
 ): Promise<number> {
-  let jsonOutput = false;
+  let jsonOutput = argv.includes('--json');
   try {
     const { globals, rest } = extractGlobalOptions(argv);
     jsonOutput = globals.json;
@@ -53,80 +74,57 @@ export async function runCli(
 
     const command = rest[0];
     const maybeSubcommand =
-      command &&
-      SUBCOMMAND_GROUPS.has(command) &&
-      rest[1] &&
-      !rest[1].startsWith('-')
+      command && groups.has(command) && rest[1] && !rest[1].startsWith('-')
         ? rest[1]
         : undefined;
 
     if (globals.help || !command || command === 'help') {
       const helpCmd = command === 'help' ? rest[1] : command;
       const helpSub = command === 'help' ? rest[2] : maybeSubcommand;
-      io.stdout(getHelpText(helpCmd, helpSub));
+      const help = getHelpText(helpCmd, helpSub);
+      io.stdout(globals.json ? `${JSON.stringify({ help })}\n` : help);
       return 0;
     }
 
-    switch (command) {
-      case 'status':
-        await runStatusCommand(rest.slice(1), globals, io);
-        return 0;
-      case 'init':
-      case 'agents-md':
-        await runInitCommand(rest.slice(1), globals, io);
-        return 0;
-      case 'sources':
-        await runSourcesCommand(
-          maybeSubcommand,
-          rest.slice(maybeSubcommand ? 2 : 1),
-          globals,
-          io,
-        );
-        return 0;
-      case 'highlights':
-        await runHighlightsCommand(
-          maybeSubcommand,
-          rest.slice(maybeSubcommand ? 2 : 1),
-          globals,
-          io,
-        );
-        return 0;
-      case 'smart-collections':
-        await runSmartCollectionsCommand(
-          maybeSubcommand,
-          rest.slice(maybeSubcommand ? 2 : 1),
-          globals,
-          io,
-        );
-        return 0;
-      case 'collections':
-        await runCollectionsCommand(
-          maybeSubcommand,
-          rest.slice(maybeSubcommand ? 2 : 1),
-          globals,
-          io,
-        );
-        return 0;
-      case 'notes':
-        await runNotesCommand(
-          maybeSubcommand,
-          rest.slice(maybeSubcommand ? 2 : 1),
-          globals,
-          io,
-        );
-        return 0;
-      case 'search':
-        await runSearchCommand(rest.slice(1), globals, io);
-        return 0;
-      case 'bib':
-        await runBibCommand(rest.slice(1), globals, io);
-        return 0;
-      default:
-        throw new CliError(
-          `Unknown command: ${command}. Run "ziegel --help" for usage.`,
-          2,
-          'UNKNOWN_COMMAND',
-        );
+    if (command === 'init' || command === 'agents-md' || command === 'create') {
+      await (command === 'create' ? runCreateCommand : runInitCommand)(
+        rest.slice(1),
+        globals,
+        io,
+      );
+      return 0;
+    }
+    if (command === 'sources' && maybeSubcommand === 'lookup') {
+      await runLookupCommand(rest.slice(2), globals, io);
+      return 0;
+    }
+    const group = groups.get(command);
+    const single = commands.get(command);
+    if (!group && !single)
+      throw new CliError(
+        `Unknown command: ${command}. Run "ziegel --help" for usage.`,
+        2,
+        'UNKNOWN_COMMAND',
+      );
+    const action = maybeSubcommand ?? 'list';
+    if (group) getHelpText(command, action);
+    const args = rest.slice(maybeSubcommand ? 2 : 1);
+    const writable = group
+      ? action !== 'list' && !readOnlyActions.has(`${command} ${action}`)
+      : command === 'bib' &&
+        args.some((a) => a === '-w' || a.startsWith('--write'));
+    const workspace = await ProjectWorkspace.open(
+      globals,
+      io.cwd,
+      io.env,
+      writable,
+    );
+    try {
+      if (group) await group(action, args, globals, io, workspace);
+      else if (single) await single(args, globals, io, workspace);
+      return 0;
+    } finally {
+      await workspace.close();
     }
   } catch (error: unknown) {
     const cliError =
@@ -142,7 +140,9 @@ export async function runCli(
           {
             ok: false,
             error: cliError.message,
-            ...(cliError.code ? { code: cliError.code } : {}),
+            code:
+              cliError.code ??
+              (cliError.exitCode === 2 ? 'USAGE' : 'COMMAND_FAILED'),
           },
           null,
           2,

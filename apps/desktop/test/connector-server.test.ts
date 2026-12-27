@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -489,4 +489,144 @@ test('removes unused uploads on stop and closeNow', async () => {
     await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await connector.start()).toBe(true);
   }
+});
+
+test('CLI round trips metadata, PDF uploads, collections and comments through the live project', async () => {
+  const { runCli } = await import('@ziegel/cli');
+  await manager.createProject(root, 'Research');
+  async function execute(...args: string[]) {
+    let stdout = '',
+      stderr = '';
+    const code = await runCli([...args, '--json'], {
+      cwd: root,
+      env: {
+        ZIEGEL_BRIDGE_URL: endpoint(''),
+        ZIEGEL_BRIDGE_TOKEN: 'test-token',
+      },
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+    });
+    if (code) throw new Error(stderr);
+    return JSON.parse(stdout);
+  }
+  expect((await execute('status')).mode).toBe('bridge');
+  await expect(execute('status', '--standalone')).rejects.toThrow(
+    'OPEN_PROJECT_CONFLICT',
+  );
+  const pdf = join(scratch, 'field.pdf');
+  await writeFile(pdf, '%PDF-1.7\n');
+  const { source } = await execute(
+    'sources',
+    'add',
+    '--title',
+    'Field Methods',
+    '--author',
+    'Ada Jones',
+    '--citekey',
+    'jones',
+    '--pdf',
+    pdf,
+  );
+  expect(source).toMatchObject({
+    citekey: 'jones',
+    authors: [{ kind: 'person', last: 'Jones', first: 'Ada' }],
+  });
+  expect(source.attachments[0].name).toBe('field.pdf');
+  await execute('sources', 'add', '--title', 'Survey', '--citekey', 'survey');
+  const attached = await execute('sources', 'attach', 'survey', pdf);
+  expect(attached.source.attachments[0].sha256).toBe(
+    source.attachments[0].sha256,
+  );
+  expect(attached.source.attachments[0].name).toBe('field.pdf');
+  await execute(
+    'sources',
+    'tag',
+    'jones',
+    'survey',
+    '--add',
+    'field',
+    '--add',
+    'methods',
+  );
+  expect(
+    (await execute('sources', 'list', '--tag', 'field', '--tag', 'methods'))
+      .count,
+  ).toBe(2);
+  const collection = (await execute('collections', 'create', 'Methods'))
+    .collection;
+  await execute(
+    'sources',
+    'update',
+    'jones',
+    '--add-collection',
+    'Methods',
+    '--year',
+    '2026',
+    '--read',
+  );
+  await execute('collections', 'update', 'Methods', '--name', 'Design');
+  expect(
+    (await execute('sources', 'list', '--collection', 'Design')).count,
+  ).toBe(1);
+  await execute('collections', 'delete', collection.id);
+  await execute('collections', 'create', 'Reading', '--notes');
+  await execute('notes', 'create', 'Summary', '--collection', 'Reading');
+  expect(
+    (await execute('collections', 'list', '--notes')).collections[0].noteCount,
+  ).toBe(1);
+  await execute('collections', 'remove', 'Reading', 'Summary', '--notes');
+  expect(
+    (await execute('collections', 'list', '--notes')).collections[0].noteCount,
+  ).toBe(0);
+  const highlight = await manager.addHighlight(source.id, {
+    attachmentSha256: source.attachments[0].sha256,
+    text: 'Quote',
+    color: 'sage',
+    annotation: 'Before',
+    anchor: {
+      kind: 'pdf',
+      page: 1,
+      rects: [{ x: 0.1, y: 0.1, width: 0.1, height: 0.1 }],
+    },
+  });
+  await execute(
+    'highlights',
+    'update',
+    'jones',
+    highlight.id,
+    '--clear-comment',
+  );
+  const latest = (await manager.getActiveProject())?.project.sources.find(
+    (s) => s.id === source.id,
+  );
+  expect(latest?.highlights[0].annotation).toBeUndefined();
+  expect(latest?.collectionIds).toEqual([]);
+  expect(latest?.year).toBe('2026');
+  expect((await execute('bib', '--write')).bibtex).toContain('jones');
+  await execute('sources', 'delete', 'survey', '--yes');
+  expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
+});
+
+test('CLI rejects a failed bridge authentication without writing behind the desktop', async () => {
+  const { runCli } = await import('@ziegel/cli');
+  await manager.createProject(root, 'Research');
+  let error = '';
+  const code = await runCli(
+    ['sources', 'add', '--title', 'Unexpected', '--json'],
+    {
+      cwd: root,
+      env: { ZIEGEL_BRIDGE_URL: endpoint(''), ZIEGEL_BRIDGE_TOKEN: 'wrong' },
+      stdout: () => {},
+      stderr: (text) => {
+        error += text;
+      },
+    },
+  );
+  expect(code).toBe(1);
+  expect(JSON.parse(error).code).toBe('BRIDGE_AUTH');
+  expect((await manager.getActiveProject())?.project.sources).toHaveLength(0);
 });

@@ -11,9 +11,7 @@ import {
 import { CliError } from './types';
 
 export function isSourceRead(source: SourceItem): boolean {
-  return Boolean(
-    source.readBy?.includes(LOCAL_READ_KEY) || source.readBy?.length,
-  );
+  return source.readBy?.includes(LOCAL_READ_KEY) ?? false;
 }
 
 export function formatSourceAuthors(source: SourceItem): string {
@@ -34,6 +32,13 @@ export function matchesSourceQuery(source: SourceItem, query: string): boolean {
     source.publisher ?? '',
     source.abstract ?? '',
     source.doi ?? '',
+    source.url ?? '',
+    source.arxivId ?? '',
+    source.isbn ?? '',
+    source.pmid ?? '',
+    source.pmcid ?? '',
+    source.openAlexId ?? '',
+    ...source.attachments.flatMap((a) => [a.path, a.name ?? '']),
     ...source.authors.map(formatAuthorName),
     ...source.tags,
   ]
@@ -102,6 +107,12 @@ export function resolveSource(
   );
   if (byTitleExact.length === 1) return byTitleExact[0];
 
+  if (trimmed.startsWith('@'))
+    throw new CliError(
+      `Citation key not found: ${trimmed}`,
+      1,
+      'SOURCE_NOT_FOUND',
+    );
   const byQuery = sources.filter((s) => matchesSourceQuery(s, trimmed));
   if (byQuery.length === 1) return byQuery[0];
   if (byQuery.length > 1) {
@@ -111,10 +122,12 @@ export function resolveSource(
       .join('\n');
     throw new CliError(
       `Ambiguous source selector "${selector}" matched ${byQuery.length} sources:\n${preview}\nUse the citekey or source ID to disambiguate.`,
+      1,
+      'AMBIGUOUS_SOURCE',
     );
   }
 
-  throw new CliError(`Source not found: ${selector}`);
+  throw new CliError(`Source not found: ${selector}`, 1, 'SOURCE_NOT_FOUND');
 }
 
 export function evaluateSmartCollection(

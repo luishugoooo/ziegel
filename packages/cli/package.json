@@ -18,6 +18,8 @@
     "check:aot": "bun check --no-script --aot ./src/bin.ts"
   },
   "dependencies": {
-    "@ziegel/shared": "workspace:*"
+    "@ziegel/editor": "workspace:*",
+    "@ziegel/shared": "workspace:*",
+    "pdfjs-dist": "^6.5.438"
   }
 }

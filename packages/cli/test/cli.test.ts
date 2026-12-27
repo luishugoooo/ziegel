@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -20,17 +27,24 @@ import {
 
 function buildMinimalPdf(
   pages: Array<{ width: number; height: number; rotate?: number }>,
+  text?: string,
 ): Uint8Array {
   const header = Buffer.from('%PDF-1.7\n%âãÏÓ\n', 'latin1');
   const pageIds = pages.map((_, idx) => 3 + idx);
+  const stream = `BT /F1 14 Tf 50 650 Td (${text ?? ''}) Tj ET`;
   const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Catalog /Pages 2 0 R ${text ? '/PageLabels << /Nums [0 << /S /r >>] >>' : ''} >>`,
     `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`,
     ...pages.map(
       ({ width, height, rotate }) =>
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}]${rotate ? ` /Rotate ${rotate}` : ''} /Resources << >> >>`,
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}]${rotate ? ` /Rotate ${rotate}` : ''} ${text ? `/Resources << /Font << /F1 ${pages.length + 3} 0 R >> >> /Contents ${pages.length + 4} 0 R` : '/Resources << >>'} >>`,
     ),
   ];
+  if (text)
+    objects.push(
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    );
   let body = '';
   const offsets = objects.map((object, index) => {
     const offset = header.length + body.length;
@@ -323,14 +337,13 @@ describe('Demo 1: read paper text and highlight key results with accurate PDF bo
     expect(boxes.get(1)).toEqual({ view: [0, 0, 612, 792], rotate: 0 });
     expect(boxes.get(2)).toEqual({ view: [0, 0, 595, 842], rotate: 90 });
 
-    const fallback = computePdfHighlightAnchor({
-      text: 'Some quote',
-      page: 2,
-      color: 'yellow',
-    });
-    expect(fallback.anchorMethod).toBe('fallback');
-    expect(fallback.color).toBe('amber');
-    expect(fallback.page).toBe(2);
+    expect(() =>
+      computePdfHighlightAnchor({
+        text: 'Some quote',
+        page: 2,
+        color: 'yellow',
+      }),
+    ).toThrow('No matching passage');
   });
 
   test('reads Results section from Nosco cache, adds anchored highlight, updates, embeds in note, and deletes', async () => {
@@ -586,5 +599,368 @@ describe('Demo 2: batch tag qualitative papers and create/evaluate smart filter'
     expect(delSc.exitCode).toBe(0);
     const afterDel = await readProjectFromDisk(projectDir);
     expect(afterDel.smartCollections ?? []).toHaveLength(0);
+  });
+});
+
+async function json(...args: string[]) {
+  const result = await execCli([...args, '--json']);
+  expect(result.stderr).toBe('');
+  expect(result.exitCode).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+test('creates a project at a relative path, preserves custom instructions and refuses to overwrite', async () => {
+  const root = join(projectDir, 'sub');
+  await mkdir(root);
+  await writeFile(join(root, 'AGENTS.md'), 'Custom');
+  const result = await json('create', 'sub', '--name', 'Reading');
+  expect(result.project.path).toBe(root);
+  expect((await json('status', '--project', 'sub')).counts.sources).toBe(0);
+  expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe('Custom');
+  expect((await execCli(['create', 'sub'])).exitCode).toBe(1);
+  expect(PROJECT_AGENTS_MD).toContain('directly');
+  expect(PROJECT_AGENTS_MD).toContain('pdftotext');
+});
+
+test('adds, edits, renames and safely deletes a reference and its citations', async () => {
+  const { source } = await json(
+    'sources',
+    'add',
+    '--title',
+    'Field Methods',
+    '--author',
+    'Jones, Ada',
+    '--author',
+    'Min Lee',
+    '--type',
+    'book',
+    '--year',
+    '2026',
+    '--citekey',
+    'jones2026',
+    '--collection',
+    'Methods',
+    '--tag',
+    'qual',
+  );
+  expect(source.authors).toHaveLength(2);
+  expect((await json('cite', '@jones2026', '--page', '6')).typst).toBe(
+    '@jones2026[p. 6]',
+  );
+  expect((await json('bib', '--source', 'jones2026')).bibtex).not.toContain(
+    'smith2024',
+  );
+  expect(
+    (await json('sources', 'list', '--type', 'book', '--year', '2026')).count,
+  ).toBe(1);
+  await mkdir(join(projectDir, 'typst'));
+  const note = join(projectDir, 'notes', 'methods.md');
+  const typst = join(projectDir, 'typst', 'paper.typ');
+  await writeFile(note, 'See [@jones2026]. `@jones2026`');
+  await writeFile(typst, 'See @jones2026. // @jones2026');
+  await json(
+    'sources',
+    'update',
+    'jones2026',
+    '--citekey',
+    'methods',
+    '--isbn',
+    '123',
+    '--editor',
+    'Ada Jones',
+    '--edition',
+    '2',
+  );
+  expect(await readFile(note, 'utf8')).toBe('See [@methods]. `@jones2026`');
+  expect(await readFile(typst, 'utf8')).toBe('See @methods. // @jones2026');
+  const updated = await json('sources', 'show', 'methods');
+  expect(updated.source).toMatchObject({
+    isbn: '123',
+    edition: '2',
+    editors: [{ last: 'Jones' }],
+  });
+  expect((await execCli(['sources', 'delete', 'methods'])).exitCode).toBe(2);
+  expect(
+    (await execCli(['sources', 'delete', 'Field Methods', '--yes'])).exitCode,
+  ).toBe(2);
+  await json('sources', 'delete', 'methods', '--yes');
+  expect(
+    await readFile(join(projectDir, 'references.bib'), 'utf8'),
+  ).not.toContain('@book{methods');
+  expect(await readFile(note, 'utf8')).toContain('[@methods]');
+});
+
+test('imports bibliography metadata as a batch, rejects collisions and round trips RIS and CSL-JSON', async () => {
+  const path = join(projectDir, 'incoming.bib');
+  await writeFile(
+    path,
+    '@book{a1,title={First},author={Jones, Ada},file={/private.pdf}}\n@article{smith2024,title={Second}}',
+  );
+  const invalid = await execCli(['sources', 'import', path, '--json']);
+  expect(JSON.parse(invalid.stderr).code).toBe('DUPLICATE_CITEKEY');
+  expect((await json('status')).counts.sources).toBe(3);
+  await writeFile(
+    path,
+    '@book{a1,title={First},author={Jones, Ada},file={/private.pdf}}\n@article{a2,title={Second}}',
+  );
+  const imported = await json(
+    'sources',
+    'import',
+    'incoming.bib',
+    '--tag',
+    'batch',
+  );
+  expect(imported.count).toBe(2);
+  expect(imported.sources[0].attachments).toEqual([]);
+  for (const [format, ext] of [
+    ['ris', 'ris'],
+    ['csl-json', 'json'],
+  ]) {
+    const exported = await json('bib', '--source', 'a1', '--format', format);
+    await writeFile(join(projectDir, `references.${ext}`), exported.content);
+    await json('create', format);
+    const result = await json(
+      'sources',
+      'import',
+      `references.${ext}`,
+      '--project',
+      format,
+    );
+    expect(result.sources[0].title).toBe('First');
+  }
+});
+
+test('reads an unindexed secondary PDF, scopes search and anchors the selected passage', async () => {
+  const bytes = buildMinimalPdf(
+    [{ width: 612, height: 792 }],
+    'Daily notes increased recall by 32%.',
+  );
+  await writeFile(join(projectDir, 'paper.pdf'), bytes);
+  const { source } = await json('sources', 'attach', 'smith2024', 'paper.pdf');
+  const hash = source.attachments[1].sha256;
+  const text = await json(
+    'sources',
+    'text',
+    'smith2024',
+    '--attachment',
+    'paper.pdf',
+    '--query',
+    'recall',
+  );
+  expect(text).toMatchObject({
+    engine: 'pdfjs',
+    totalMatched: 1,
+    passages: [{ index: 0, page: 1, hasBBoxes: true }],
+  });
+  const search = await json(
+    'search',
+    'recall',
+    '--source',
+    'smith2024',
+    '--zone',
+    'body',
+  );
+  expect(search.hits[0]).toMatchObject({
+    sourceId: 'src-smith',
+    citekey: 'smith2024',
+    attachmentSha256: hash,
+    page: 1,
+  });
+  const added = await json(
+    'highlights',
+    'add',
+    'smith2024',
+    '--attachment',
+    hash.slice(0, 8),
+    '--passage',
+    '0',
+  );
+  expect(added.highlight.attachmentSha256).toBe(hash);
+  expect(added.highlight.anchor.rects[0].x).toBeCloseTo(50 / 612);
+  expect(added.embed).toBe(`![[hl:${added.highlight.id}]]`);
+  await writeFile(join(projectDir, 'notes', 'direct.md'), `${added.embed}\n`);
+  expect((await json('highlights', 'show', added.highlight.id)).notes).toEqual([
+    'notes/direct.md',
+  ]);
+  const notes = await json('search', 'recall', '--zone', 'note');
+  expect(notes.hits[0].notePath).toBe('notes/direct.md');
+  const citation = await json(
+    'cite',
+    'smith2024',
+    '--highlight',
+    added.highlight.id,
+  );
+  expect(citation.link).toContain(hash);
+  expect(citation.markdown).toBe('[@smith2024, p. i]');
+  expect((await json('highlights', 'list', '--query', 'recall')).count).toBe(1);
+});
+
+test('refuses guessed or wrong-page highlights, duplicate quotes and missing embeds', async () => {
+  for (const args of [
+    ['--text', 'fabricated quote'],
+    ['--text', 'citation errors', '--page', '1'],
+    ['--text', 'interviews'],
+    ['--passage', '99'],
+    ['--text', 'q', '--page', '2', '--rect', '0.9,0,0.2,0.5'],
+  ]) {
+    const failed = await execCli([
+      'highlights',
+      'add',
+      'smith2024',
+      ...args,
+      '--json',
+    ]);
+    expect(failed.stdout).toBe('');
+    expect(JSON.parse(failed.stderr).ok).toBe(false);
+  }
+  expect((await json('status')).counts.highlights).toBe(0);
+  expect(
+    (await execCli(['notes', 'create', 'Missing', '--embed-highlight', 'nope']))
+      .exitCode,
+  ).toBe(1);
+  const result = await json('highlights', 'add', 'smith2024', '--passage', '3');
+  expect(
+    (await json('highlights', 'list', '--page', '3')).highlights[0].id,
+  ).toBe(result.highlight.id);
+  expect((await json('sources', 'outline', 'smith2024')).outline[1].title).toBe(
+    'Results',
+  );
+  expect(
+    (
+      await json(
+        'sources',
+        'text',
+        'smith2024',
+        '--offset',
+        '1',
+        '--limit',
+        '1',
+      )
+    ).passages[0].index,
+  ).toBe(1);
+});
+
+test('bulk operations count changed sources, intersect filters and preserve saved rules', async () => {
+  const tagged = await json(
+    'sources',
+    'tag',
+    '--query',
+    'qualitative',
+    '--add',
+    'a',
+    '--add',
+    'b',
+  );
+  expect(tagged.updated).toBe(2);
+  expect(
+    (await json('sources', 'tag', '--query', 'qualitative', '--add', 'b'))
+      .updated,
+  ).toBe(0);
+  expect(
+    (
+      await json(
+        'sources',
+        'tag',
+        'smith2024',
+        'lee2023',
+        '--collection',
+        'Methods',
+        '--add',
+        'x',
+      )
+    ).updated,
+  ).toBe(1);
+  await json('smart-collections', 'create', 'Queue', '--tag', 'a', '--unread');
+  await json('tags', 'rename', 'a', 'new');
+  expect((await json('smart-collections', 'eval', 'Queue')).count).toBe(2);
+  await json('sources', 'read', '--smart-collection', 'Queue');
+  expect((await json('smart-collections', 'eval', 'Queue')).count).toBe(0);
+  await json('sources', 'unread', 'smith2024');
+  expect((await json('smart-collections', 'eval', 'Queue')).count).toBe(1);
+  expect((await json('tags', 'delete', 'b')).updated).toBe(2);
+});
+
+test('keeps note and source trees distinct, prevents cycles and preserves child collections', async () => {
+  await json('collections', 'create', 'Methods', '--notes');
+  await writeFile(join(projectDir, 'notes', 'direct.md'), '# Direct edit');
+  await json('collections', 'add', 'Methods', 'direct', '--notes');
+  expect((await json('notes', 'list', '--collection', 'Methods')).count).toBe(
+    1,
+  );
+  await json('collections', 'create', 'Child', '--parent', 'Methods');
+  expect(
+    (await execCli(['collections', 'update', 'Methods', '--parent', 'Child']))
+      .exitCode,
+  ).toBe(2);
+  await json('collections', 'add', 'Methods', 'lee2023', 'patel2025');
+  expect((await json('sources', 'list', '--collection', 'Methods')).count).toBe(
+    3,
+  );
+  await json('collections', 'delete', 'Methods');
+  expect(
+    (await json('collections', 'list')).collections[0].parentId,
+  ).toBeUndefined();
+  expect(
+    (await json('collections', 'list', '--notes')).collections[0].noteCount,
+  ).toBe(1);
+  expect(
+    (await json('sources', 'show', 'lee2023')).source.collectionIds,
+  ).toEqual([]);
+});
+
+test('rejects unsafe paths, busy writes, invalid arguments and nonlocal bridge URLs', async () => {
+  await symlink(scratch, join(projectDir, 'notes', 'link'), 'dir');
+  expect((await execCli(['notes', 'create', 'link/outside'])).exitCode).toBe(1);
+  expect(await Bun.file(join(scratch, 'outside.md')).exists()).toBe(false);
+  for (const args of [
+    ['status', 'extra'],
+    ['sources', 'list', '--limit', '-1'],
+    ['sources', 'show', '--project'],
+    ['sources', 'text', 'smith2024', '--page', '0'],
+    ['sources', 'oops', '--help'],
+    ['sources', 'list', '--constructor'],
+    ['sources', 'update', 'lee2023', '--year', '--read'],
+    ['status', '--bridge-url', 'https://example.com'],
+  ]) {
+    const res = await execCli([...args, '--json']);
+    expect(res.exitCode).toBe(2);
+    expect(JSON.parse(res.stderr).code).toBeTruthy();
+    expect(res.stdout).toBe('');
+  }
+  await writeFile(join(projectDir, '.ziegel', '.ziegel-cli.lock'), '1');
+  const res = await execCli([
+    'sources',
+    'update',
+    'lee2023',
+    '--read',
+    '--json',
+  ]);
+  expect(JSON.parse(res.stderr).code).toBe('PROJECT_BUSY');
+  expect((await json('sources', 'show', 'lee2023')).read).toBe(false);
+});
+
+test('lookup previews a BibTeX entry outside a project and add preserves explicit overrides', async () => {
+  const entry =
+    '@book{key,title={Source title},author={Jones, Ada},year={2025}}';
+  const preview = await execCli(['sources', 'lookup', entry, '--json'], {
+    cwd: scratch,
+  });
+  expect(preview.stderr).toBe('');
+  expect(JSON.parse(preview.stdout).source.title).toBe('Source title');
+  const { source } = await json(
+    'sources',
+    'add',
+    '--lookup',
+    entry,
+    '--title',
+    'Edited',
+    '--citekey',
+    'edited',
+  );
+  expect(source).toMatchObject({
+    title: 'Edited',
+    year: '2025',
+    citekey: 'edited',
+    authors: [{ last: 'Jones' }],
   });
 });

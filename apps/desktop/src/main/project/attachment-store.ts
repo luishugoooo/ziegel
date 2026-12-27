@@ -339,7 +339,9 @@ export class AttachmentStore {
     project: OpenProject,
     draft: ProjectDraft,
     source: SourceItem,
-    input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'>,
+    input: Pick<SourceInput, 'localFilePath' | 'pdfUrl'> & {
+      displayName?: string;
+    },
     stagedAttachment?: StagedAttachment,
   ) {
     let staged = stagedAttachment;
@@ -365,7 +367,7 @@ export class AttachmentStore {
         );
       }
       const name = input.localFilePath
-        ? basename(input.localFilePath)
+        ? (input.displayName ?? basename(input.localFilePath))
         : undefined;
       await this.installFiles(
         project,
@@ -386,6 +388,7 @@ export class AttachmentStore {
     id: string,
     paths: string[],
     projectId?: string,
+    displayName?: string,
   ): Promise<SourceItem> {
     const { project, title, url } = await this.commands.run(() => {
       const project = this.commands.active();
@@ -410,7 +413,7 @@ export class AttachmentStore {
           randomUUID(),
         );
         if (kind === 'pdf') await this.inspectStagedPdf(staged);
-        files.push({ staged, name: basename(localFilePath) });
+        files.push({ staged, name: displayName ?? basename(localFilePath) });
       }
       return await this.commands.run(async () => {
         if (this.commands.current() !== project)

@@ -41,24 +41,8 @@ export function extractGlobalOptions(argv: readonly string[]): {
       rest.push(...argv.slice(i));
       break;
     }
-    if (arg === '-h' || arg === '--help') {
-      globals.help = true;
-      continue;
-    }
-    if (arg === '-V' || arg === '--version') {
-      globals.version = true;
-      continue;
-    }
-    if (arg === '--json') {
-      globals.json = true;
-      continue;
-    }
-    if (arg === '--standalone') {
-      globals.standalone = true;
-      continue;
-    }
-    if (arg === '--force') {
-      globals.force = true;
+    if (arg === '-h' || arg === '-V') {
+      globals[arg === '-h' ? 'help' : 'version'] = true;
       continue;
     }
     if (arg.startsWith('--')) {
@@ -66,7 +50,7 @@ export function extractGlobalOptions(argv: readonly string[]): {
       const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
       if (GLOBAL_VALUE_FLAGS.has(name)) {
         const value = eq >= 0 ? arg.slice(eq + 1) : argv[++i];
-        if (value === undefined) {
+        if (!value?.trim() || (eq < 0 && value.startsWith('-'))) {
           throw new CliError(`Option --${name} requires a value.`, 2);
         }
         if (name === 'project') globals.project = value;
@@ -75,11 +59,11 @@ export function extractGlobalOptions(argv: readonly string[]): {
         continue;
       }
       if (GLOBAL_BOOLEAN_FLAGS.has(name)) {
-        if (name === 'json') globals.json = true;
-        else if (name === 'standalone') globals.standalone = true;
-        else if (name === 'force') globals.force = true;
-        else if (name === 'help') globals.help = true;
-        else if (name === 'version') globals.version = true;
+        const value = eq < 0 ? 'true' : arg.slice(eq + 1);
+        if (!['true', 'false', '1', '0'].includes(value))
+          throw new CliError(`Invalid boolean value for --${name}`, 2);
+        globals[name as 'help' | 'json' | 'version' | 'standalone' | 'force'] =
+          value === 'true' || value === '1';
         continue;
       }
     }
@@ -99,7 +83,8 @@ export function parseCommandArgs(
   }
 
   const positionals: string[] = [];
-  const flags: Record<string, string | boolean | string[]> = {};
+  const flags: Record<string, string | boolean | string[]> =
+    Object.create(null);
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -142,10 +127,12 @@ export function parseCommandArgs(
     }
 
     const spec = schema[name];
-    if (!spec) {
+    if (!Object.hasOwn(schema, name)) {
       throw new CliError(`Unknown option: --${name}`, 2);
     }
 
+    if (!spec.multiple && Object.hasOwn(flags, name))
+      throw new CliError(`Option --${name} may only be specified once.`, 2);
     if (spec.type === 'boolean') {
       if (inlineValue !== undefined) {
         if (inlineValue === 'true' || inlineValue === '1') flags[name] = true;
@@ -163,7 +150,10 @@ export function parseCommandArgs(
     }
 
     const value = inlineValue !== undefined ? inlineValue : args[++i];
-    if (value === undefined) {
+    if (
+      value === undefined ||
+      (inlineValue === undefined && /^-(?:-|[a-zA-Z])/.test(value))
+    ) {
       throw new CliError(`Option --${name} requires a value.`, 2);
     }
     if (spec.multiple) {
@@ -201,8 +191,34 @@ export function intFlag(parsed: ParsedArgs, name: string): number | undefined {
   const raw = stringFlag(parsed, name);
   if (raw === undefined) return undefined;
   const num = Number(raw);
-  if (!Number.isSafeInteger(num)) {
-    throw new CliError(`Option --${name} must be an integer: ${raw}`, 2);
+  if (
+    !/^[0-9]+$/.test(raw) ||
+    !Number.isSafeInteger(num) ||
+    (name === 'page' && num < 1)
+  ) {
+    throw new CliError(
+      `Option --${name} must be a ${name === 'page' ? 'positive' : 'non-negative'} integer: ${raw}`,
+      2,
+    );
   }
   return num;
+}
+
+export function noPositionals(parsed: ParsedArgs) {
+  if (parsed.positionals.length)
+    throw new CliError(`Unexpected argument: ${parsed.positionals[0]}`, 2);
+}
+
+export const windowFlags = {
+  limit: { type: 'string', short: 'l' },
+  offset: { type: 'string' },
+} as const;
+export function windowResults<T>(
+  items: T[],
+  parsed: ParsedArgs,
+  defaultLimit?: number,
+) {
+  const offset = intFlag(parsed, 'offset') ?? 0;
+  const limit = intFlag(parsed, 'limit') ?? defaultLimit;
+  return items.slice(offset, limit === undefined ? undefined : offset + limit);
 }

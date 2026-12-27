@@ -596,7 +596,9 @@ export class SourceService {
 
   bulk(
     projectId: string,
-    action: LibraryAction,
+    action:
+      | LibraryAction
+      | { kind: 'tags'; ids: string[]; add: string[]; remove: string[] },
     reader?: string,
   ): Promise<number> {
     return this.commands.run(async () => {
@@ -671,7 +673,10 @@ export class SourceService {
               : 'tags';
         const current = source[key] ?? [];
         const next = new Set(current);
-        if (action.kind === 'renameTag') {
+        if (action.kind === 'tags') {
+          for (const tag of action.add) next.add(tag);
+          for (const tag of action.remove) next.delete(tag);
+        } else if (action.kind === 'renameTag') {
           next.delete(action.tag);
           if (action.replacement !== null)
             next.add(requiredName(action.replacement));

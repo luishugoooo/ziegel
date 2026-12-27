@@ -27,7 +27,7 @@ import {
 import type {
   HighlightInput,
   HighlightUpdateFields,
-  LibraryAction,
+  SourceInput,
   SourceUpdateFields,
 } from '../shared/ipc';
 import { createPdfStreamValidator, maxPdfBytes } from './pdf-header';
@@ -529,6 +529,73 @@ export class ConnectorServer {
     const body = await readJsonBody(request, maxCliBodyBytes);
     if (!record(body)) throw new RequestError(400, 'Invalid JSON object.');
 
+    if (
+      pathname === '/api/cli/sources/add' ||
+      pathname === '/api/cli/sources/attach'
+    ) {
+      const projectId = await this.requireActiveCliProject(body.projectId);
+      const upload =
+        typeof body.uploadId === 'string'
+          ? this.uploads.get(body.uploadId)
+          : undefined;
+      if (body.uploadId !== undefined && upload?.kind !== 'pdf')
+        throw new RequestError(400, 'Expected an unused PDF upload.');
+      if (upload) {
+        this.uploads.delete(body.uploadId as string);
+        clearTimeout(upload.timer);
+      }
+      try {
+        const pdfName = body.pdfName;
+        if (
+          pdfName !== undefined &&
+          (typeof pdfName !== 'string' ||
+            !pdfName.trim() ||
+            /[/\\\0]/.test(pdfName))
+        )
+          throw new RequestError(400, 'Expected a PDF filename.');
+        if (pathname.endsWith('/attach')) {
+          const id = body.sourceId;
+          if (!upload || typeof id !== 'string')
+            throw new RequestError(400, 'Provide a sourceId and PDF upload.');
+          const source = await this.runCliAction(() =>
+            this.manager.attachFiles(id, [upload.path], projectId, pdfName),
+          );
+          send(response, 201, { ok: true, source });
+        } else {
+          if (
+            !Array.isArray(body.sources) ||
+            !body.sources.length ||
+            !body.sources.every(
+              (s) =>
+                record(s) &&
+                isValidConnectorSource(s) &&
+                typeof s.citekey === 'string',
+            )
+          )
+            throw new RequestError(
+              400,
+              'Provide valid source metadata and citation keys.',
+            );
+          const inputs = body.sources as Array<
+            SourceInput & { citekey: string }
+          >;
+          const sources = await this.runCliAction(() =>
+            this.manager.addCliSources(
+              projectId,
+              inputs,
+              upload?.path,
+              pdfName,
+            ),
+          );
+          send(response, 201, { ok: true, sources });
+        }
+      } finally {
+        if (upload)
+          await rm(upload.path, { force: true }).catch(() => undefined);
+      }
+      return true;
+    }
+
     if (pathname === '/api/cli/sources/update') {
       await this.requireActiveCliProject(body.projectId);
       if (typeof body.sourceId !== 'string' || !body.sourceId.trim()) {
@@ -573,6 +640,15 @@ export class ConnectorServer {
       if (!record(body.action) || typeof body.action.kind !== 'string') {
         throw new RequestError(400, 'A bulk library action is required.');
       }
+      if (
+        body.action.kind === 'tags' &&
+        ![body.action.add, body.action.remove].every(
+          (list) =>
+            Array.isArray(list) &&
+            list.every((tag) => typeof tag === 'string' && tag.trim()),
+        )
+      )
+        throw new RequestError(400, 'Provide lists of tags to add and remove.');
       const reader =
         typeof body.reader === 'string' && body.reader.trim()
           ? body.reader
@@ -580,7 +656,9 @@ export class ConnectorServer {
       const updated = await this.runCliAction(() =>
         this.manager.bulkSources(
           projectId,
-          body.action as unknown as LibraryAction,
+          body.action as unknown as Parameters<
+            ProjectManager['bulkSources']
+          >[1],
           reader,
         ),
       );
@@ -627,6 +705,7 @@ export class ConnectorServer {
       }
       const sourceId = body.sourceId;
       const highlightId = body.highlightId;
+      if (body.changes.annotation === null) body.changes.annotation = undefined;
       const highlight = await this.runCliAction(() =>
         this.manager.updateHighlight(
           sourceId,
@@ -657,22 +736,60 @@ export class ConnectorServer {
       return true;
     }
 
-    if (pathname === '/api/cli/collections/create') {
+    if (/^\/api\/cli\/collections\/(create|update|delete)$/.test(pathname)) {
       await this.requireActiveCliProject(body.projectId);
-      if (typeof body.name !== 'string' || !body.name.trim()) {
-        throw new RequestError(400, 'A collection name is required.');
-      }
+      const notes = body.notes === true;
+      const id = body.id;
       const name = body.name;
-      const parentId =
-        typeof body.parentId === 'string'
-          ? body.parentId
-          : body.parentId === null
-            ? null
-            : undefined;
-      const collection = await this.runCliAction(() =>
-        this.manager.addCollection({ name, parentId }),
+      const parentId = body.parentId;
+      if (name !== undefined && (typeof name !== 'string' || !name.trim()))
+        throw new RequestError(400, 'Invalid collection name.');
+      if (parentId != null && typeof parentId !== 'string')
+        throw new RequestError(400, 'Invalid collection parent.');
+      if (pathname.endsWith('/create')) {
+        if (!name)
+          throw new RequestError(400, 'A collection name is required.');
+        const collection = await this.runCliAction(() =>
+          notes
+            ? this.manager.addNoteCollection({ name, parentId })
+            : this.manager.addCollection({ name, parentId }),
+        );
+        send(response, 201, { ok: true, collection });
+      } else {
+        if (typeof id !== 'string' || !id)
+          throw new RequestError(400, 'Provide a collection ID.');
+        if (pathname.endsWith('/delete')) {
+          await this.runCliAction(() =>
+            notes
+              ? this.manager.deleteNoteCollection(id)
+              : this.manager.deleteCollection(id),
+          );
+          send(response, 200, { ok: true });
+        } else {
+          const collection = await this.runCliAction(() =>
+            notes
+              ? this.manager.updateNoteCollection(id, { name, parentId })
+              : this.manager.updateCollection(id, { name, parentId }),
+          );
+          send(response, 200, { ok: true, collection });
+        }
+      }
+      return true;
+    }
+
+    if (pathname === '/api/cli/notes/collections') {
+      await this.requireActiveCliProject(body.projectId);
+      const { path, collectionIds } = body;
+      if (
+        typeof path !== 'string' ||
+        !Array.isArray(collectionIds) ||
+        !collectionIds.every((id) => typeof id === 'string')
+      )
+        throw new RequestError(400, 'Provide a note path and collection IDs.');
+      const note = await this.runCliAction(() =>
+        this.manager.updateNoteCollections(path, collectionIds),
       );
-      send(response, 201, { ok: true, collection });
+      send(response, 200, { ok: true, note });
       return true;
     }
 
