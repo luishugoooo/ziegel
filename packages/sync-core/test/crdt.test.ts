@@ -792,3 +792,61 @@ test('concurrent rename and page label extraction merge per attachment field', (
     right.free();
   }
 });
+
+test('projection distinguishes membership maps from JSON lookalikes and ignores deleted entries', () => {
+  const doc = MetaCrdtDoc.bootstrap(
+    {
+      ...project,
+      collections: ['real', 'fake'].map((id) => ({
+        id,
+        name: id,
+        createdAt: time,
+        parentId: null,
+      })),
+      sources: [
+        source('a', { collectionIds: ['real'], readBy: ['z', 'b', 'gone'] }),
+        source('b'),
+        source('deleted'),
+      ],
+    },
+    [],
+  );
+  try {
+    doc.deleteSource('deleted');
+    doc.setSourceReadBy('a', 'gone', false);
+    const readers = doc.sourceReadBy.ensureMergeableMap('a');
+    readers.set('fake', { tag: true });
+    const inactive = readers.ensureMergeableMap('inactive');
+    inactive.set('tag', 1);
+    inactive.free();
+    readers.free();
+    doc.sourceReadBy.set('b', { fake: { tag: true } });
+    const a = doc.sources.ensureMergeableMap('a');
+    const memberships = a.ensureMergeableMap('collectionIds');
+    memberships.set('fake', { tag: true });
+    memberships.free();
+    a.free();
+    const b = doc.sources.ensureMergeableMap('b');
+    b.set('collectionIds', { fake: { tag: true } });
+    b.free();
+    doc.sources.set('bad', source('bad'));
+    const invalid = doc.highlights.ensureMergeableMap(highlight.id);
+    for (const [key, value] of Object.entries(highlight))
+      invalid.set(key, value);
+    invalid.free();
+    const result = projectMetadata(doc);
+    expect(result.project.sources).toEqual([
+      source('a', { collectionIds: ['real'], readBy: ['b', 'z'] }),
+      source('b'),
+    ]);
+    expect(result.warnings).toEqual([
+      { kind: 'highlight', id: highlight.id, reason: 'Invalid highlight' },
+      { kind: 'source', id: 'bad', reason: 'Invalid or colliding source path' },
+    ]);
+    // A non-JSON register forces the handle-based fallback.
+    doc.sources.set('bad', Uint8Array.of(1));
+    expect(projectMetadata(doc)).toEqual(result);
+  } finally {
+    doc.free();
+  }
+});
