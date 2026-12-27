@@ -8,6 +8,6 @@ With Ziegel open, go to *Settings → Connector* and click *Copy pairing token*.
 
 ## Save a paper
 
-Open the article or PDF in your browser and click the extension icon. Check the title, pick a project and collection, and click *Save to Ziegel*.
+Open the article or PDF in your browser and click the extension icon. Check the title, pick a project and collection, and click *Save to Ziegel* (or *Save webpage* for pages the connector doesn’t recognize as papers).
 
 For web articles, check *Save snapshot* to keep a readable copy offline. If the page also links to a PDF, you can save both under the same reference, and [highlight passages](/docs/highlights) in the saved page just as you would in a PDF.
