@@ -16,7 +16,7 @@ The desktop app is free forever and works completely offline, with no account re
 
 ## Overleaf
 
-Overleaf puts your writing behind a browser tab, a remote compile queue and a paywall. Ziegel runs Typst natively on your computer, so the PDF preview updates as you type, completely offline.
+Overleaf Cloud compiles LaTeX online, with a shorter compile timeout on the free plan. Ziegel runs Typst natively on your computer, so the PDF preview updates as you type, completely offline.
 
 You also get a full reference manager, linked notes, [Zotero import](/docs/zotero) and Git-ready project folders out of the box, for free. On Overleaf Cloud, [Git](https://docs.overleaf.com/integrations-and-add-ons/git-integration-and-github-synchronization) and [Zotero](https://docs.overleaf.com/integrations-and-add-ons/reference-manager-integrations/zotero) sync require a paid plan, and you’re still managing your PDFs and notes somewhere else.
 
@@ -30,7 +30,7 @@ In Ziegel, citations are plain text like `@weber2025[p. 1]`. Move paragraphs fre
 
 ## Zotero + Obsidian
 
-Obsidian is great for plain Markdown and backlinks, and you get both in Ziegel. What you skip is wiring up Better BibTeX, Zotero plugins and Pandoc. Obsidian also has no way of keeping your annotations in sync once you change them in Zotero.
+Obsidian is great for plain Markdown and backlinks, and you get both in Ziegel. What you skip is wiring up Better BibTeX, Zotero plugins and Pandoc. Syncing Zotero annotations in Obsidian takes a plugin.
 
 In Ziegel, highlights stay live everywhere you use them. Embed a passage from a PDF into a note, edit its comment in either place, and when you’re ready to write, [search for that thought](/docs/citations) and drop the quote straight into your Typst draft with its citation. No re-importing, no plugin upkeep and no leaving the app to typeset your paper.
 

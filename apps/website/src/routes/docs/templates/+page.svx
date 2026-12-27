@@ -9,7 +9,7 @@ You don’t need to know Typst to write your first paper in Ziegel. Pick a templ
 3. In the new file, find `= Introduction` and type a sentence on the blank line below it, like “What would passengers have done if the night train hadn’t been available?”
 4. Click *Preview* to see your title, headings and first paragraph typeset beside your draft. Keep typing and watch the page update live.
 
-[![The Essay preset with the night train title entered, Bibliography checked and the generated Typst file on the right.](/docs/template-essay.png)](/docs/template-essay.png)
+[![The Essay preset with Bibliography checked and main.typ open beside tabs for main-layout.typ and main-title.typ.](/docs/template-essay.png)](/docs/template-essay.png)
 
 Leave a blank line between paragraphs. Type `== Passenger survey` on its own line to start a subsection. Typst handles the spacing above and below each heading.
 
