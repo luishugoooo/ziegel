@@ -1,4 +1,4 @@
-import { readdir, readFile, realpath } from 'node:fs/promises';
+import { readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   assertUniqueProjectSources,
@@ -30,6 +30,21 @@ import { CliError } from './types';
 export { atomicWrite, canonicalJson };
 
 export const PROJECT_META_REL = '.ziegel/project.json';
+
+export async function acquireProjectLock(root: string) {
+  const path = await projectPath(root, '.ziegel/.ziegel-cli.lock');
+  try {
+    await writeFile(path, String(process.pid), { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new CliError(
+      `Another CLI write is in progress. Retry after it finishes. If it crashed, verify the PID in ${path} before removing the stale lock.`,
+      1,
+      'PROJECT_BUSY',
+    );
+  }
+  return () => rm(path, { force: true });
+}
 
 export async function findNearestProjectRoot(
   startDir: string,

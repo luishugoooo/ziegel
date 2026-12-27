@@ -558,7 +558,8 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   ).toBe(2);
   const collection = (await execute('collections', 'create', 'Methods'))
     .collection;
-  await execute(
+  projectEvents.length = 0;
+  const edited = await execute(
     'sources',
     'update',
     'jones',
@@ -568,6 +569,12 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
     '2026',
     '--read',
   );
+  expect(edited.read).toBe(true);
+  expect(
+    projectEvents
+      .flatMap((event) => event.upsertedSources ?? [])
+      .filter((item) => item.id === source.id),
+  ).toHaveLength(1);
   await execute('collections', 'update', 'Methods', '--name', 'Design');
   expect(
     (await execute('sources', 'list', '--collection', 'Design')).count,
@@ -607,6 +614,16 @@ test('CLI round trips metadata, PDF uploads, collections and comments through th
   expect(latest?.collectionIds).toEqual([]);
   expect(latest?.year).toBe('2026');
   expect((await execute('bib', '--write')).bibtex).toContain('jones');
+  const cleared = await execute(
+    'sources',
+    'update',
+    'jones',
+    '--year',
+    '',
+    '--unread',
+  );
+  expect(cleared.read).toBe(false);
+  expect(cleared.source.year).toBeUndefined();
   await execute('sources', 'delete', 'survey', '--yes');
   expect((await manager.getActiveProject())?.project.sources).toHaveLength(1);
 });

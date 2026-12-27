@@ -17,10 +17,10 @@ import {
   assertValidProjectFileData,
   extendedTextFields,
   generateBibtex,
+  isManagedProjectAgentsMd,
   isValidSourceItem,
   normalizeReadBy,
   PROJECT_AGENTS_MD,
-  PROJECT_AGENTS_MD_HEADING,
   PROJECT_FORMAT_VERSION,
   type ProjectData,
   type ProjectFileData,
@@ -54,7 +54,7 @@ export async function ensureProjectAgentsMd(
     return 'created';
   }
   const existing = await readFile(agentsPath, 'utf8');
-  if (!existing.trimStart().startsWith(PROJECT_AGENTS_MD_HEADING)) {
+  if (!isManagedProjectAgentsMd(existing)) {
     return 'skipped';
   }
   if (existing === PROJECT_AGENTS_MD) return 'unchanged';

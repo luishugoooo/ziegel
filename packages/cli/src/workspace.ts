@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { realpath, rm, writeFile } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   type Collection,
@@ -21,6 +21,7 @@ import {
 import { projectPath, recoverProjectFiles } from '@ziegel/shared/project-files';
 import { BridgeClient, type BridgeProbeResult, probeBridge } from './bridge';
 import {
+  acquireProjectLock,
   canonicalProjectRoot,
   findNearestProjectRoot,
   listNotesFromDisk,
@@ -65,11 +66,11 @@ export class ProjectWorkspace {
   get projectId() {
     return this.data.meta.id;
   }
-  private lock?: string;
+  private releaseLock?: () => Promise<void>;
 
   async close() {
-    if (this.lock) await rm(this.lock, { force: true });
-    this.lock = undefined;
+    await this.releaseLock?.();
+    this.releaseLock = undefined;
   }
 
   static async open(
@@ -127,23 +128,9 @@ export class ProjectWorkspace {
         'PROJECT_NOT_FOUND',
       );
 
-    let lock: string | undefined;
-    if (writable) {
-      const path = await projectPath(targetRoot, '.ziegel/.ziegel-cli.lock');
-      try {
-        await writeFile(path, String(process.pid), { flag: 'wx' });
-        lock = path;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        throw new CliError(
-          'Another CLI write is in progress. Retry after it finishes. If it crashed, verify the PID in ' +
-            path +
-            ' before removing the stale lock.',
-          1,
-          'PROJECT_BUSY',
-        );
-      }
-    }
+    const releaseLock = writable
+      ? await acquireProjectLock(targetRoot)
+      : undefined;
     try {
       if (writable) await recoverProjectFiles(targetRoot);
       const data = await readProjectFromDisk(targetRoot);
@@ -158,10 +145,10 @@ export class ProjectWorkspace {
           activeBridgePath && sameCanonicalPath(targetRoot, activeBridgePath),
         ),
       );
-      workspace.lock = lock;
+      workspace.releaseLock = releaseLock;
       return workspace;
     } catch (error) {
-      if (lock) await rm(lock, { force: true });
+      await releaseLock?.();
       throw error;
     }
   }

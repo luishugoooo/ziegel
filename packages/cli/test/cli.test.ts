@@ -312,6 +312,11 @@ describe('CLI parsing, help, and project discovery', () => {
     expect(second.exitCode).toBe(0);
     expect(JSON.parse(second.stdout).status).toBe('unchanged');
 
+    const custom = `${PROJECT_AGENTS_MD}\nUse British spelling.\n`;
+    await writeFile(join(projectDir, 'AGENTS.md'), custom);
+    expect((await execCli(['init'])).exitCode).toBe(1);
+    expect(await readFile(join(projectDir, 'AGENTS.md'), 'utf8')).toBe(custom);
+
     // Protect custom AGENTS.md
     await writeFile(join(projectDir, 'AGENTS.md'), '# Custom Instructions\n');
     const blocked = await execCli(['init', '--json']);
@@ -620,6 +625,23 @@ test('creates a project at a relative path, preserves custom instructions and re
   expect((await execCli(['create', 'sub'])).exitCode).toBe(1);
   expect(PROJECT_AGENTS_MD).toContain('directly');
   expect(PROJECT_AGENTS_MD).toContain('pdftotext');
+});
+
+test('concurrent creates have a single winner and preserve its project ID', async () => {
+  const results = await Promise.all(
+    ['One', 'Two'].map((name) =>
+      execCli(['create', 'shared', '--name', name, '--json']),
+    ),
+  );
+  const [success, conflict] = results.sort((a, b) => a.exitCode - b.exitCode);
+  expect(success.exitCode).toBe(0);
+  expect(conflict.exitCode).toBe(1);
+  const winner = JSON.parse(success.stdout).project;
+  const data = await readProjectFromDisk(join(projectDir, 'shared'));
+  expect(data.meta).toMatchObject({ id: winner.id, name: winner.name });
+  expect(['PROJECT_BUSY', 'PROJECT_EXISTS']).toContain(
+    JSON.parse(conflict.stderr).code,
+  );
 });
 
 test('adds, edits, renames and safely deletes a reference and its citations', async () => {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 import {
   buildSourceLink,
@@ -23,11 +23,7 @@ import {
   stripUndefined,
 } from '@ziegel/shared/cli';
 import { hasPdfMagic } from '@ziegel/shared/identifiers';
-import {
-  atomicWrite,
-  fileInfo,
-  projectPath,
-} from '@ziegel/shared/project-files';
+import { fileInfo, projectPath } from '@ziegel/shared/project-files';
 import {
   booleanFlag,
   type FlagSchema,
@@ -39,7 +35,7 @@ import {
   stringListFlag,
 } from './args';
 import { readPdfLabels } from './pdf';
-import { saveChanges, sortedUnique } from './project-fs';
+import { acquireProjectLock, saveChanges, sortedUnique } from './project-fs';
 import { resolveCollection, resolveSource } from './resolve';
 import {
   CliError,
@@ -72,37 +68,55 @@ export async function runCreateCommand(
   if (!name) throw new CliError('Provide a project name.', 2);
   await mkdir(path, { recursive: true });
   const root = await realpath(path);
-  for (const file of ['.ziegel/project.json', 'references.bib'])
-    if (await fileInfo(await projectPath(root, file)))
-      throw new CliError(`Already exists: ${file}`, 1, 'PROJECT_EXISTS');
   const agents = await projectPath(root, 'AGENTS.md');
-  const writeAgents = !(await fileInfo(agents));
-  const now = new Date().toISOString();
-  const data: ProjectData = {
-    meta: {
-      id: randomUUID(),
-      name,
-      createdAt: now,
-      updatedAt: now,
-      version: PROJECT_FORMAT_VERSION,
-    },
-    collections: [],
-    noteCollections: [],
-    noteCollectionIds: {},
-    sources: [],
-  };
-  for (const dir of ['.ziegel/sources', 'sources', 'notes', 'typst'])
-    await mkdir(await projectPath(root, dir, undefined, { directory: true }), {
-      recursive: true,
-    });
-  await saveChanges(root, data, { metadata: true, bibliography: true });
-  if (writeAgents) await atomicWrite(agents, PROJECT_AGENTS_MD);
-  emit(
-    io,
-    globals,
-    { project: { ...data.meta, path: root } },
-    () => `Created ${name} at ${root}`,
+  const bibliography = await projectPath(root, 'references.bib');
+  if (await fileInfo(bibliography))
+    throw new CliError('Already exists: references.bib', 1, 'PROJECT_EXISTS');
+  await mkdir(
+    await projectPath(root, '.ziegel', undefined, { directory: true }),
+    { recursive: true },
   );
+  const releaseLock = await acquireProjectLock(root);
+  try {
+    for (const file of ['.ziegel/project.json', 'references.bib'])
+      if (await fileInfo(await projectPath(root, file)))
+        throw new CliError(`Already exists: ${file}`, 1, 'PROJECT_EXISTS');
+    const now = new Date().toISOString();
+    const data: ProjectData = {
+      meta: {
+        id: randomUUID(),
+        name,
+        createdAt: now,
+        updatedAt: now,
+        version: PROJECT_FORMAT_VERSION,
+      },
+      collections: [],
+      noteCollections: [],
+      noteCollectionIds: {},
+      sources: [],
+    };
+    for (const dir of ['.ziegel/sources', 'sources', 'notes', 'typst'])
+      await mkdir(
+        await projectPath(root, dir, undefined, { directory: true }),
+        {
+          recursive: true,
+        },
+      );
+    await saveChanges(root, data, { metadata: true, bibliography: true });
+    try {
+      await writeFile(agents, PROJECT_AGENTS_MD, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    emit(
+      io,
+      globals,
+      { project: { ...data.meta, path: root } },
+      () => `Created ${name} at ${root}`,
+    );
+  } finally {
+    await releaseLock();
+  }
 }
 
 const textFields = ['title', 'citekey', ...optionalSourceTextFields] as const;

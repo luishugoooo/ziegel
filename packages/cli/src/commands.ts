@@ -11,11 +11,11 @@ import {
   generateBibtex,
   generateRis,
   highlightsInReadingOrder,
+  isManagedProjectAgentsMd,
   isSmartCollection,
   noteFromSourceMarkdown,
   operatorsFor,
   PROJECT_AGENTS_MD,
-  PROJECT_AGENTS_MD_HEADING,
   type ProjectData,
   pdfPageLabel,
   type SemanticSearchHit,
@@ -151,10 +151,7 @@ export async function runInitCommand(
   }
 
   if (existing !== undefined) {
-    const isManaged = existing
-      .trimStart()
-      .startsWith(PROJECT_AGENTS_MD_HEADING);
-    if (!isManaged && !globals.force) {
+    if (!isManagedProjectAgentsMd(existing) && !globals.force) {
       throw new CliError(
         `A custom AGENTS.md already exists at ${agentsPath}. Pass --force to overwrite it.`,
         1,

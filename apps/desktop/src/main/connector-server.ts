@@ -20,6 +20,7 @@ import {
   extendedTextFields,
   isSourceAuthor,
   LOCAL_READ_KEY,
+  optionalSourceTextFields,
   parseZiegelUrl,
   type SourceLink,
   sourceTypeLabels,
@@ -597,7 +598,7 @@ export class ConnectorServer {
     }
 
     if (pathname === '/api/cli/sources/update') {
-      await this.requireActiveCliProject(body.projectId);
+      const projectId = await this.requireActiveCliProject(body.projectId);
       if (typeof body.sourceId !== 'string' || !body.sourceId.trim()) {
         throw new RequestError(400, 'A sourceId is required.');
       }
@@ -613,24 +614,17 @@ export class ConnectorServer {
       if (!changes && read === undefined) {
         throw new RequestError(400, 'Provide source changes or a read state.');
       }
-      const source = await this.runCliAction(async () => {
-        let updated =
-          changes && Object.keys(changes).length > 0
-            ? await this.manager.updateSource(sourceId, changes)
-            : undefined;
-        if (read !== undefined) {
-          updated = await this.manager.setSourceRead(sourceId, read, readerKey);
-        }
-        if (!updated) {
-          const active = await this.manager.getActiveProject();
-          const current = active?.project.sources.find(
-            (item) => item.id === sourceId,
-          );
-          if (!current) throw new Error('Source not found.');
-          return current;
-        }
-        return updated;
-      });
+      if (changes) {
+        for (const key of optionalSourceTextFields)
+          if (changes[key] === '') changes[key] = undefined;
+      }
+      const source = await this.runCliAction(() =>
+        this.manager.updateSource(sourceId, changes ?? {}, {
+          projectId,
+          read,
+          readerKey,
+        }),
+      );
       send(response, 200, { ok: true, source });
       return true;
     }
