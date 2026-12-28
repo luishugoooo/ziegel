@@ -368,9 +368,15 @@ test('build produces Chromium and Firefox packages with valid manifests and icon
       manifest.action.default_popup,
       'popup.css',
       'popup.js',
+      'inter-LICENSE',
+      'inter-latin-wght-normal.woff2',
     ]) {
       expect(await Bun.file(join(dist, name)).exists()).toBe(true);
     }
+
+    const fontCss = await Bun.file(join(dist, 'inter.css')).text();
+    expect(fontCss.match(/@font-face/g)).toHaveLength(1);
+    expect(fontCss).toContain('./inter-latin-wght-normal.woff2');
 
     for (const size of [16, 32, 48, 128]) {
       expect(manifest.action.default_icon[size]).toBe(
