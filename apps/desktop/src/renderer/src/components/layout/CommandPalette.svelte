@@ -484,12 +484,14 @@
                 )}
             >
               <FolderOpen size={14} strokeWidth={1.75} class={iconClass} />
-              <span class="min-w-0 flex-1 truncate">{entry.name}</span>
-              <span
-                title={entry.path}
-                class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
-                >{entry.managed ? "Managed" : entry.path}</span
-              >
+              <span title={entry.path} class="min-w-0 flex-1 truncate">{entry.name}</span>
+              {#if !entry.managed}
+                <span
+                  title={entry.path}
+                  class="max-w-[42%] shrink-0 truncate text-2xs text-muted-foreground"
+                  >{entry.path}</span
+                >
+              {/if}
             </Command.Item>
           {/each}
           {#each remoteProjects as entry (entry.id)}

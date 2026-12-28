@@ -655,7 +655,7 @@ export function createAppHandlers({
       },
       async pickProjectsDir() {
         const { filePaths } = await dialog.showOpenDialog({
-          title: 'Choose the managed projects folder',
+          title: 'Choose the projects folder',
           properties: ['openDirectory', 'createDirectory'],
         });
         return filePaths[0] ?? null;

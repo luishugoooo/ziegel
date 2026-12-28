@@ -668,7 +668,7 @@
                   useCustomFolder = false;
                 }}
               >
-                Managed folder
+                Default folder
               </Button>
               <Button
                 size="sm"

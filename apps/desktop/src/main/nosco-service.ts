@@ -477,7 +477,7 @@ export class NoscoService {
     if (!paths.binaryPath) {
       throw new NoscoError(
         'binary-missing',
-        'Install managed Nosco in Settings.',
+        'Install the PDF engine in Settings.',
       );
     }
     const binaryKey = this.binaryKey(paths);
@@ -560,7 +560,7 @@ export class NoscoService {
     if (!paths.binaryPath)
       throw new NoscoError(
         'binary-missing',
-        'Install managed Nosco in Settings.',
+        'Install the PDF engine in Settings.',
       );
     try {
       const { stdout } = await exec(paths.binaryPath, args, {
@@ -670,7 +670,7 @@ export class NoscoService {
         modelMode,
         error:
           modelMode === 'none'
-            ? 'Nosco models are unavailable. Choose a models folder or install managed Nosco.'
+            ? 'PDF engine models are unavailable. Choose a models folder or install the PDF engine in Settings.'
             : undefined,
       };
     } catch (error) {

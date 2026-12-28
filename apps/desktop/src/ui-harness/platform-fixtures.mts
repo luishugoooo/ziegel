@@ -151,7 +151,7 @@ export class FixtureNosco extends NoscoService {
     if (!(await this.checkAvailability()).available)
       throw new NoscoError(
         'binary-missing',
-        'Install managed Nosco in Settings.',
+        'Install the PDF engine in Settings.',
       );
     for (const project of Object.values(this.seed.projects)) {
       const matched = project.project.sources.find(
@@ -200,7 +200,7 @@ export function fixtureNoscoInstaller(
         stage: 'downloading',
         receivedBytes: 8,
         totalBytes: 16,
-        message: 'Installing Nosco…',
+        message: 'Installing PDF engine…',
       });
       nosco.setInstalled(true);
       progress({ stage: 'done', message: 'Installed' });

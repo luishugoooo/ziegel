@@ -22,7 +22,7 @@ export function noscoInstallProgressPercent(
 export function formatNoscoInstallProgress(
   event: NoscoInstallProgressEvent | null,
 ): string {
-  if (!event) return 'Installing Nosco…';
+  if (!event) return 'Installing PDF engine…';
   if (event.stage === 'downloading') {
     const label = event.message ?? 'Downloading…';
     const percent = noscoInstallProgressPercent(event);
