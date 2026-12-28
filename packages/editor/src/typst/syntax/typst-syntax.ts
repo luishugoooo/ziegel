@@ -483,3 +483,98 @@ export function isTypstUnclosedRawSelection(
     state.modes.at(-1)?.kind === 'markup'
   );
 }
+
+export interface TypstMathSpan {
+  from: number;
+  to: number;
+  body: string;
+  display: boolean;
+}
+
+function dedentMathBody(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.includes('\n')) return trimmed;
+  const lines = raw
+    .replace(/^\r?\n/, '')
+    .replace(/\r?\n[ \t]*$/, '')
+    .split('\n');
+  let minIndent = Number.POSITIVE_INFINITY;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const indent = /^[ \t]*/.exec(line)?.[0].length ?? 0;
+    if (indent < minIndent) minIndent = indent;
+  }
+  if (!Number.isFinite(minIndent) || minIndent === 0) {
+    return lines.join('\n').trim();
+  }
+  return lines
+    .map((line) => (line.trim() ? line.slice(minIndent) : ''))
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Finds the closed Typst math equation (`$...$` or `$ ... $`) enclosing the
+ * given selection range, ignoring comments, strings, raw blocks, and escapes.
+ */
+export function findTypstMathAt(
+  doc: Text,
+  from: number,
+  to = from,
+): TypstMathSpan | null {
+  const state = createTypstParserState();
+  let mathStart: number | null = null;
+
+  for (let lineNumber = 1; lineNumber <= doc.lines; lineNumber++) {
+    const line = doc.line(lineNumber);
+    startTypstLine(state, line.text);
+
+    const stream = new StringStream(line.text, 2, 2);
+    while (!stream.eol()) {
+      stream.start = stream.pos;
+      const wasMath = state.math;
+      typstParser.token(stream, state);
+      if (stream.pos === stream.start) stream.next();
+
+      if (!wasMath && state.math) {
+        mathStart = line.from + stream.start;
+      } else if (wasMath && !state.math && mathStart !== null) {
+        const spanFrom = mathStart;
+        const spanTo = line.from + stream.pos;
+        mathStart = null;
+
+        const inside =
+          from === to
+            ? from > spanFrom && from < spanTo
+            : from >= spanFrom && to <= spanTo;
+        if (inside) {
+          const rawInner = doc.sliceString(spanFrom + 1, spanTo - 1);
+          const display =
+            rawInner.length > 0 && /^\s/.test(rawInner) && /\s$/.test(rawInner);
+          return {
+            from: spanFrom,
+            to: spanTo,
+            body: dedentMathBody(rawInner),
+            display,
+          };
+        }
+        if (spanFrom > to) return null;
+      }
+    }
+
+    if (mathStart === null && line.to > to) return null;
+  }
+
+  return null;
+}
+
+/**
+ * Formats a Typst math body as an inline (`$...$`) or block (`$ ... $`) equation.
+ */
+export function formatTypstMath(body: string, display: boolean): string {
+  const trimmed = body.trim();
+  if (!trimmed) return '';
+  if (!display) return `$${trimmed}$`;
+  if (trimmed.includes('\n')) return `$\n${trimmed}\n$`;
+  return `$ ${trimmed} $`;
+}
